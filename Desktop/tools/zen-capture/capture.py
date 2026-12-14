@@ -5,12 +5,13 @@ Runs Zen 1.26b under Xvfb with a fresh temporary profile and drives it over
 Marionette in the chrome context. Serves deterministic local HTML pages from
 an in-process loopback HTTP server (no external network requests during capture).
 
-Outputs .re/zen-capture/<state>.{png,json} for 5 states:
-  1. default       - Default window with sidebar and local tabs
-  2. compact-mode  - Compact Mode enabled (sidebar hidden)
-  3. split-view    - Split View with two local pages side by side
-  4. glance        - Glance overlay open on a local link
-  5. space-switch  - Switched to a second Space with its own local tab
+Outputs .re/zen-capture/<state>.{png,json} for 6 states:
+  1. default       - Default window with sidebar and local tabs (light)
+  2. default-dark  - Default window with OS and content color scheme set to dark
+  3. compact-mode  - Compact Mode enabled (sidebar hidden)
+  4. split-view    - Split View with two local pages side by side
+  5. glance        - Glance overlay open on a local link
+  6. space-switch  - Switched to a second Space with its own local tab
 """
 
 from __future__ import annotations
@@ -43,7 +44,14 @@ LOGICAL_WIDTH = 1440
 LOGICAL_HEIGHT = 900
 DEFAULT_SCALE = 2
 
-STATES = ("default", "compact-mode", "split-view", "glance", "space-switch")
+STATES = (
+    "default",
+    "default-dark",
+    "compact-mode",
+    "split-view",
+    "glance",
+    "space-switch",
+)
 
 CHROME_SELECTORS: list[tuple[str, str]] = [
     ("main_window", "#main-window"),
@@ -100,6 +108,9 @@ def _page_html(title: str, badge: str, accent: str, bg: str, body: str) -> bytes
   <meta charset="utf-8" />
   <title>{title}</title>
   <style>
+    :root {{
+      color-scheme: light dark;
+    }}
     * {{ box-sizing: border-box; }}
     html, body {{
       margin: 0;
@@ -148,6 +159,20 @@ def _page_html(title: str, badge: str, accent: str, bg: str, body: str) -> bytes
       color: #ffffff;
       text-decoration: none;
       font-weight: 600;
+    }}
+    @media (prefers-color-scheme: dark) {{
+      html, body {{
+        background: #141417;
+        color: #f4f4f5;
+      }}
+      main {{
+        background: #1e1e23;
+        border-color: rgba(255, 255, 255, 0.1);
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+      }}
+      p {{
+        color: #d4d4d8;
+      }}
     }}
   </style>
 </head>
@@ -295,7 +320,10 @@ def write_profile_prefs(profile_dir: Path, marionette_port: int, scale: int) -> 
         'user_pref("app.update.enabled", false);',
         'user_pref("extensions.getAddons.cache.enabled", false);',
         'user_pref("browser.uitour.enabled", false);',
+        'user_pref("browser.chrome.disableRemoteControlCueForTests", true);',
         'user_pref("ui.prefersReducedMotion", 1);',
+        'user_pref("ui.systemUsesDarkTheme", 0);',
+        'user_pref("layout.css.prefers-color-scheme.content-override", 2);',
         f'user_pref("layout.css.devPixelsPerPx", "{float(scale):.1f}");',
     ]
     (profile_dir / "user.js").write_text("\n".join(prefs) + "\n", encoding="utf-8")
@@ -413,6 +441,114 @@ def open_and_load_tab(client: Marionette, url: str, select: bool = True) -> None
     )
 
 
+def disable_local_developer_mode(client: Marionette, base_url: str) -> None:
+    """Deny Zen's auto-enabled localhost Developer Mode for the loopback fixture origin.
+
+    Zen 1.26b automatically enables `.zen-browser-toolbar[developer]` (navy striped bar)
+    and `[zen-developer-mode]` (dashed orange tab outline) for `localhost`, `127.0.0.1`,
+    and `::1` via `src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs`. Denying the
+    `zen-developer-mode` permission for our local fixture server origin matches what a
+    normal user sees on normal websites while leaving `zen.browser-toolbar.enabled` true
+    so Split View keeps its real pane toolbar.
+    """
+    exec_async_checked(
+        client,
+        """
+        const [baseUrl, done] = arguments;
+        (async () => {
+          const {
+            setDeveloperModeAllowed,
+            isDeveloperModeAllowed,
+          } = ChromeUtils.importESModule(
+            "resource:///modules/zen/browsertoolbar/ZenBrowserToolbar.sys.mjs"
+          );
+          const uri = Services.io.newURI(baseUrl);
+          setDeveloperModeAllowed(uri, false);
+          if (isDeveloperModeAllowed(uri)) {
+            throw new Error("Failed to disable zen-developer-mode for " + baseUrl);
+          }
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          done({ ok: true, value: { origin: baseUrl } });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [base_url],
+    )
+
+
+def prepare_for_capture(client: Marionette, *, allow_focus: bool = False) -> None:
+    """Strip Marionette remote-control chrome cues and clear chrome focus before capture."""
+    exec_async_checked(
+        client,
+        """
+        const [allowFocus, done] = arguments;
+        (async () => {
+          const root = document.documentElement;
+          root.removeAttribute("remotecontrol");
+
+          if (!allowFocus) {
+            const active = document.activeElement;
+            if (
+              active &&
+              active !== root &&
+              active !== document.body &&
+              active !== gBrowser.selectedBrowser &&
+              typeof active.blur === "function"
+            ) {
+              active.blur();
+            }
+            if (gBrowser.selectedBrowser) {
+              gBrowser.selectedBrowser.focus();
+            }
+          }
+
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+          if (root.hasAttribute("remotecontrol")) {
+            throw new Error("Chrome root still has remotecontrol attribute before capture");
+          }
+          const remoteBox = document.getElementById("remote-control-box");
+          if (remoteBox) {
+            const cs = window.getComputedStyle(remoteBox);
+            const rect = remoteBox.getBoundingClientRect();
+            if (cs.visibility === "visible" && rect.width > 0 && rect.height > 0) {
+              throw new Error(
+                "Remote control icon #remote-control-box is still visible: " +
+                JSON.stringify({ visibility: cs.visibility, width: rect.width, height: rect.height })
+              );
+            }
+          }
+          const devToolbars = document.querySelectorAll(".zen-browser-toolbar[developer]");
+          if (devToolbars.length > 0) {
+            throw new Error(
+              "Unexpected .zen-browser-toolbar[developer] present before capture: count=" +
+              devToolbars.length
+            );
+          }
+          const devTabs = document.querySelectorAll(".tabbrowser-tab[zen-developer-mode]");
+          if (devTabs.length > 0) {
+            throw new Error(
+              "Unexpected .tabbrowser-tab[zen-developer-mode] present before capture: count=" +
+              devTabs.length
+            );
+          }
+          if (!allowFocus) {
+            const focusVisible = Array.from(document.querySelectorAll(":focus-visible")).filter(
+              el => el.tagName.toLowerCase() !== "browser"
+            );
+            if (focusVisible.length > 0) {
+              throw new Error(
+                "Unexpected :focus-visible chrome elements before capture: " +
+                focusVisible.map(el => el.tagName + (el.id ? "#" + el.id : "")).join(", ")
+              );
+            }
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [allow_focus],
+    )
+
+
 def settle_ui(client: Marionette, delay_ms: int = 350) -> None:
     exec_async_checked(
         client,
@@ -521,6 +657,8 @@ def collect_chrome_metadata(
           "zen-split-view",
           "zen-welcome-stage",
           "zen-workspace-id",
+          "zen-should-be-dark-mode",
+          "remotecontrol",
         ]) {
           if (root.hasAttribute(attr)) {
             rootAttrs[attr] = root.getAttribute(attr);
@@ -570,7 +708,10 @@ def save_capture(
     zen_version: str,
     expected_scale: int,
     state_details: dict[str, Any],
+    *,
+    allow_focus: bool = False,
 ) -> tuple[Path, Path, tuple[int, int]]:
+    prepare_for_capture(client, allow_focus=allow_focus)
     metadata = collect_chrome_metadata(client, state, zen_version, expected_scale, state_details)
     b64 = client.screenshot(full=True)
     png_bytes = base64.b64decode(b64)
@@ -626,6 +767,141 @@ def capture_default(client: Marionette, base_url: str) -> dict[str, Any]:
         """
     )
     return details
+
+
+def capture_default_dark(client: Marionette) -> dict[str, Any]:
+    chrome_info = exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          Services.prefs.setIntPref("ui.systemUsesDarkTheme", 1);
+          Services.prefs.setIntPref("layout.css.prefers-color-scheme.content-override", 0);
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            const mqlDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+            const themeDark = typeof gZenThemePicker !== "undefined" ? gZenThemePicker.isDarkMode : mqlDark;
+            const rootScheme = window.getComputedStyle(document.documentElement).colorScheme;
+            if (mqlDark && themeDark && rootScheme.includes("dark")) {
+              break;
+            }
+            await new Promise(r => setTimeout(r, 50));
+          }
+          await new Promise(r => setTimeout(r, 350));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+          const mqlDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          const themeDark = typeof gZenThemePicker !== "undefined" ? gZenThemePicker.isDarkMode : null;
+          const rootScheme = window.getComputedStyle(document.documentElement).colorScheme;
+          const toolboxBg = window.getComputedStyle(
+            document.getElementById("main-window")
+          ).backgroundColor;
+          if (!mqlDark) {
+            throw new Error("default-dark: chrome prefers-color-scheme: dark did not become true");
+          }
+          if (themeDark !== true) {
+            throw new Error("default-dark: gZenThemePicker.isDarkMode is not true: " + themeDark);
+          }
+          if (!rootScheme.includes("dark")) {
+            throw new Error("default-dark: chrome root color-scheme is not dark: " + rootScheme);
+          }
+          const toolbox = document.getElementById("navigator-toolbox");
+          const rect = toolbox ? toolbox.getBoundingClientRect() : null;
+          if (!rect || rect.width < 100) {
+            throw new Error("default-dark: sidebar #navigator-toolbox is not visible");
+          }
+          const realTabs = gBrowser.tabs.filter(t => !t.hasAttribute("zen-empty-tab"));
+          done({
+            ok: true,
+            value: {
+              active_url: gBrowser.selectedBrowser.currentURI.spec,
+              tab_count: realTabs.length,
+              compact_mode: gZenCompactModeManager.preference,
+              sidebar_width_css: Number(rect.width.toFixed(2)),
+              active_workspace_uuid: gZenWorkspaces.activeWorkspace,
+              chrome_prefers_dark: mqlDark,
+              theme_picker_dark: themeDark,
+              root_color_scheme: rootScheme,
+              main_window_bg: toolboxBg,
+            },
+          });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+
+    # Verify the selected tab's web content also observes prefers-color-scheme: dark.
+    expected_url = chrome_info["active_url"]
+    client.set_context(client.CONTEXT_CONTENT)
+    try:
+        content_info = None
+        for handle in client.window_handles:
+            client.switch_to_window(handle)
+            info = client.execute_script(
+                """
+                return {
+                  href: window.location.href,
+                  content_prefers_dark: window.matchMedia("(prefers-color-scheme: dark)").matches,
+                  content_body_bg: window.getComputedStyle(document.body).backgroundColor,
+                };
+                """
+            )
+            if info.get("href") == expected_url:
+                content_info = info
+                break
+    finally:
+        client.set_context(client.CONTEXT_CHROME)
+
+    if content_info is None:
+        raise RuntimeError(
+            f"default-dark: could not locate content window for {expected_url!r}"
+        )
+    if not content_info.get("content_prefers_dark"):
+        raise RuntimeError(
+            f"default-dark: content prefers-color-scheme: dark is false: {content_info!r}"
+        )
+    if content_info.get("content_body_bg") != "rgb(20, 20, 23)":
+        raise RuntimeError(
+            f"default-dark: content page did not apply dark background rgb(20, 20, 23): {content_info!r}"
+        )
+    settle_ui(client)
+    chrome_info.update(
+        {
+            "content_prefers_dark": content_info["content_prefers_dark"],
+            "content_body_bg": content_info["content_body_bg"],
+        }
+    )
+    return chrome_info
+
+
+def exit_default_dark(client: Marionette) -> None:
+    exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          Services.prefs.setIntPref("ui.systemUsesDarkTheme", 0);
+          Services.prefs.setIntPref("layout.css.prefers-color-scheme.content-override", 2);
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            const mqlDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+            const themeDark = typeof gZenThemePicker !== "undefined" ? gZenThemePicker.isDarkMode : mqlDark;
+            if (!mqlDark && !themeDark) {
+              break;
+            }
+            await new Promise(r => setTimeout(r, 50));
+          }
+          await new Promise(r => setTimeout(r, 350));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
+            throw new Error("exit_default_dark: chrome is still in dark mode");
+          }
+          if (typeof gZenThemePicker !== "undefined" && gZenThemePicker.isDarkMode) {
+            throw new Error("exit_default_dark: gZenThemePicker.isDarkMode is still true");
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
 
 
 def capture_compact_mode(client: Marionette) -> dict[str, Any]:
@@ -1043,35 +1319,42 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
         client.start_session()
         client.set_context(client.CONTEXT_CHROME)
         wait_for_zen_ready(client)
+        disable_local_developer_mode(client, base_url)
         client.set_window_rect(x=0, y=0, width=LOGICAL_WIDTH, height=LOGICAL_HEIGHT)
         settle_ui(client, delay_ms=500)
 
         results: list[tuple[str, Path, Path, tuple[int, int]]] = []
 
-        # 1. Default window with sidebar
+        # 1. Default window with sidebar (light)
         details = capture_default(client, base_url)
         png, js, size = save_capture(client, out_dir, "default", zen_version, scale, details)
         results.append(("default", png, js, size))
 
-        # 2. Compact Mode
+        # 2. Default window with OS and content color scheme set to dark
+        details = capture_default_dark(client)
+        png, js, size = save_capture(client, out_dir, "default-dark", zen_version, scale, details)
+        results.append(("default-dark", png, js, size))
+        exit_default_dark(client)
+
+        # 3. Compact Mode
         details = capture_compact_mode(client)
         png, js, size = save_capture(client, out_dir, "compact-mode", zen_version, scale, details)
         results.append(("compact-mode", png, js, size))
         exit_compact_mode(client)
 
-        # 3. Split View with two local pages
+        # 4. Split View with two local pages
         details = capture_split_view(client, base_url)
         png, js, size = save_capture(client, out_dir, "split-view", zen_version, scale, details)
         results.append(("split-view", png, js, size))
         exit_split_view(client, base_url)
 
-        # 4. Glance open on a local link
+        # 5. Glance open on a local link
         details = capture_glance(client, base_url)
         png, js, size = save_capture(client, out_dir, "glance", zen_version, scale, details)
         results.append(("glance", png, js, size))
         exit_glance(client)
 
-        # 5. Space switch
+        # 6. Space switch
         details = capture_space_switch(client, base_url)
         png, js, size = save_capture(client, out_dir, "space-switch", zen_version, scale, details)
         results.append(("space-switch", png, js, size))
