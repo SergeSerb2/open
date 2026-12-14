@@ -654,6 +654,10 @@ def p0_06_identity_through_journey(b: Any, fx: FixtureServer, ctx: ScenarioConte
 
     ctx.step("after_8")
     wait_durable(b, [t, g], timeout=75.0)
+    if ctx.negative and ctx.is_zen():
+        # Set after W2 closes so step 7 still syncs unpinned tabs T and G; on quit
+        # restore, Zen then uses Firefox SessionStore where max_serialize_back=0 applies.
+        b.set_raw_zen_pref("zen.window-sync.sync-only-pinned-tabs", True)
     b.quit()
     b.relaunch()
     w1, tabs8, spaces8, _, tree8 = rebind_after_restart(
@@ -2140,10 +2144,10 @@ LIMITED_BACK_HISTORY_ZEN_PREFS = (
 P0_SCENARIOS: list[ScenarioSpec] = [
     ScenarioSpec("P0-01", "Pinned close resets, unloads and switches away", "loopback", p0_01_pinned_close, "after_4"),
     ScenarioSpec("P0-02", "Back history after a clean quit", "loopback", p0_02_back_history_quit, "after_5", neg_startup_zen_prefs=LIMITED_BACK_HISTORY_ZEN_PREFS),
-    ScenarioSpec("P0-03", "Back history after a forced kill", "loopback", p0_03_back_history_kill, "after_6", neg_startup_zen_prefs=(("browser.sessionstore.resume_from_crash", False),)),
+    ScenarioSpec("P0-03", "Back history after a forced kill", "loopback", p0_03_back_history_kill, "after_6", neg_startup_zen_prefs=(("browser.startup.page", 0), ("browser.sessionstore.resume_from_crash", False))),
     ScenarioSpec("P0-04", "Essentials tile and split-pane selection", "loopback", p0_04_essentials_and_split_selection, "step_3"),
     ScenarioSpec("P0-05", "Real store extension works (non-zero)", "network", p0_05_real_extension, "after_3"),
-    ScenarioSpec("P0-06", "Tab identity through Space, Glance, split, W2, restart", "loopback", p0_06_identity_through_journey, "after_8", neg_startup_zen_prefs=LIMITED_BACK_HISTORY_ZEN_PREFS),
+    ScenarioSpec("P0-06", "Tab identity through Space, Glance, split, W2, restart", "loopback", p0_06_identity_through_journey, "after_8", neg_startup_zen_prefs=(("browser.sessionstore.max_serialize_back", 0),)),
     ScenarioSpec("P0-07", "Pinned tab in folder survives close and restart", "loopback", p0_07_pinned_in_folder_restart, "after_4"),
     ScenarioSpec("P0-08", "Isolated containers + extension across restart", "network", p0_08_isolated_containers_extension_restart, "after_3"),
     ScenarioSpec("P0-09", "Build identity on three OSes", "loopback", p0_09_build_identity, "step_1", open_only=True),
