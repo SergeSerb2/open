@@ -80,6 +80,8 @@ source_set("tab_data") {
 
 source_set("tab_actions") {
   sources = [
+    "shortcuts.cc",
+    "shortcuts.h",
     "tab_actions.cc",
     "tab_actions.h",
   ]
@@ -89,8 +91,10 @@ source_set("tab_actions") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui:browser_commands",
+    "//components/prefs",
     "//components/tabs:public",
     "//content/public/browser",
     "//ui/base",
+    "//ui/base/clipboard",
   ]
 }

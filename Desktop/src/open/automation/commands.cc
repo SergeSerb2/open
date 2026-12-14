@@ -55,6 +55,7 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/automation/extensions.h"
 #include "open/chromium_revision.h"
+#include "open/shortcuts.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
@@ -190,120 +191,20 @@ Dict Hello() {
       .Set("implemented", std::move(implemented));
 }
 
-std::string Chord(const ui::Accelerator& accelerator) {
-  std::string result;
-  int modifiers = accelerator.modifiers();
-  if (modifiers & ui::EF_PLATFORM_ACCELERATOR) {
-    result += "Accel+";
-    modifiers &= ~ui::EF_PLATFORM_ACCELERATOR;
-  }
-  if (modifiers & ui::EF_CONTROL_DOWN) {
-    result += "Ctrl+";
-  }
-  if (modifiers & ui::EF_ALT_DOWN) {
-    result += "Alt+";
-  }
-  if (modifiers & ui::EF_SHIFT_DOWN) {
-    result += "Shift+";
-  }
-  if (modifiers & ui::EF_COMMAND_DOWN) {
-    result += "Meta+";
-  }
-  if (accelerator.key_code() >= ui::VKEY_A &&
-      accelerator.key_code() <= ui::VKEY_Z) {
-    result += static_cast<char>('A' + accelerator.key_code() - ui::VKEY_A);
-    return result;
-  }
-  ui::DomKey key;
-  ui::KeyboardCode code;
-  if (!ui::DomCodeToUsLayoutDomKey(
-          ui::UsLayoutKeyboardCodeToDomCode(accelerator.key_code()), 0, &key,
-          &code)) {
-    return {};
-  }
-  return result + ui::KeycodeConverter::DomKeyToKeyString(key);
-}
-
 List Shortcuts() {
-  // Map registered browser commands to the protocol's action names.
-  // Registered commands with no accelerator still have a protocol entry.
-  constexpr struct {
-    std::string_view action;
-    int command;
-  } actions[] = {
-      {"close-tab", IDC_CLOSE_TAB},
-      {"close-window", IDC_CLOSE_WINDOW},
-      {"new-tab", IDC_NEW_TAB},
-      {"back", IDC_BACK},
-      {"forward", IDC_FORWARD},
-      {"next-tab", IDC_SELECT_NEXT_TAB},
-      {"previous-tab", IDC_SELECT_PREVIOUS_TAB},
-      {"duplicate-tab", IDC_DUPLICATE_TAB},
-      {"key_savePage", IDC_SAVE_PAGE},
-      {"openFileKb", IDC_OPEN_FILE},
-      {"key_newNavigator", IDC_NEW_WINDOW},
-      {"key_privatebrowsing", IDC_NEW_INCOGNITO_WINDOW},
-      {"key_restoreLastClosedTabOrWindowOrSession", IDC_RESTORE_TAB},
-      {"focusURLBar", IDC_FOCUS_LOCATION},
-      {"key_quitApplication", IDC_EXIT},
-      {"key_find", IDC_FIND},
-      {"key_reload", IDC_RELOAD},
-      {"key_preferences", IDC_OPTIONS},
-      {"addBookmarkAsKb", IDC_BOOKMARK_THIS_TAB},
-      {"key_openAddons", IDC_MANAGE_EXTENSIONS},
-      {"printKb", IDC_PRINT},
-  };
-  auto entry = [](std::string_view action, List chords,
-                  std::string_view conflict, bool locked) {
-    return Dict()
-        .Set("action", action)
-        .Set("chords", std::move(chords))
-        .Set("conflict", conflict)
-        .Set("locked", locked);
-  };
   List shortcuts;
-  const auto mappings = GetAcceleratorList();
-  for (const auto& [action, command] : actions) {
+  for (const auto& item :
+       ListShortcuts(ProfileManager::GetLastUsedProfile())) {
     List chords;
-    auto add = [&](const ui::Accelerator& accelerator) {
-      auto chord = Chord(accelerator);
-      if (!chord.empty() && !std::ranges::contains(chords, Value(chord))) {
-        chords.Append(std::move(chord));
-      }
-    };
-#if BUILDFLAG(IS_MAC)
-    ui::Accelerator accelerator;
-    if (GetAcceleratorForCommandId(command, &accelerator)) {
-      add(accelerator);
+    for (const auto& chord : item.chords) {
+      chords.Append(chord);
     }
-#endif
-    for (const auto& mapping : mappings) {
-      if (mapping.command_id == command) {
-        add(ui::Accelerator(mapping.keycode, mapping.modifiers));
-      }
-    }
-    shortcuts.Append(
-        entry(action, std::move(chords),
-              IsReservedCommand(command) ? "browser" : "website",
-              command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
+    shortcuts.Append(Dict()
+                         .Set("action", item.action)
+                         .Set("chords", std::move(chords))
+                         .Set("conflict", item.conflict)
+                         .Set("locked", item.locked));
   }
-  shortcuts.Append(entry("glance-split", List(), "browser", false));
-  shortcuts.Append(entry("glance-expand", List(), "browser", false));
-  const auto [select, cycle] = GetSpaceShortcutModifiers();
-  for (int i = 1; i <= 10; ++i) {
-    auto key = static_cast<ui::KeyboardCode>(ui::VKEY_0 + i % 10);
-    shortcuts.Append(entry("space-switch-" + base::NumberToString(i),
-                           List().Append(Chord(ui::Accelerator(key, select))),
-                           "browser", false));
-  }
-  shortcuts.Append(
-      entry("space-forward",
-            List().Append(Chord(ui::Accelerator(ui::VKEY_RIGHT, cycle))),
-            "browser", false));
-  shortcuts.Append(
-      entry("space-backward",
-            List().Append(Chord(ui::Accelerator(ui::VKEY_LEFT, cycle))),
-            "browser", false));
   return shortcuts;
 }
 
@@ -1304,12 +1205,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "pref.set") {
     const auto& name = *args.FindString("name");
+    if (name.starts_with("shortcuts.conflict.")) {
+      const auto* value = args.FindString("value");
+      if (!value) {
+        return std::move(reply).Run(Error("invalid_args", "Expected string"));
+      }
+      const auto action = std::string_view(name).substr(
+          std::string_view("shortcuts.conflict.").size());
+      const auto status = SetShortcutConflict(
+          ProfileManager::GetLastUsedProfile(), action, *value);
+      if (status == ShortcutPrefError::kInvalidArgs) {
+        return std::move(reply).Run(
+            Error("invalid_args", "Invalid shortcut conflict preference"));
+      }
+      if (status == ShortcutPrefError::kLocked) {
+        return std::move(reply).Run(
+            Error("rejected", "Shortcut conflict policy is locked",
+                  Dict().Set("reason", "conflict-locked")));
+      }
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
       const bool known = name == "pinned.close_behavior" ||
                          name == "tabs.select_recently_used_on_close" ||
                          name == "spaces.wrap_around" ||
-                         name == "urlbar.replace_newtab" ||
-                         name.starts_with("shortcuts.conflict.");
+                         name == "urlbar.replace_newtab";
       return std::move(reply).Run(
           Error(known ? "not_implemented" : "invalid_args", "Preference"));
     }
@@ -1324,6 +1244,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "command.run") {
     const auto& action = *args.FindString("action");
+    if (action == "compact-mode-toggle" ||
+        action == "compact-mode-show-sidebar") {
+      auto& spaces = WindowSpaces::From(window);
+      if (action == "compact-mode-toggle") {
+        spaces.ToggleCompactMode(window);
+      } else {
+        spaces.ToggleCompactSidebar(window);
+      }
+      auto* view = BrowserView::GetBrowserViewForBrowser(window);
+      view->InvalidateLayout();
+      if (auto* widget = view->GetWidget()) {
+        widget->LayoutRootViewIfNecessary();
+      }
+      return std::move(reply).Run(Success());
+    }
     if (action != "glance-split" && action != "glance-expand") {
       return std::move(reply).Run(Error("not_implemented", action));
     }
