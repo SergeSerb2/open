@@ -14,3 +14,4 @@ Newest last. Each row: date, decision, evidence, who decided, reversible?
 | 8 | pending | Zen MPL-2.0 code reuse | User question | User | Partly |
 | 9 | 2026-12-14 | Weekly quota floors: stop a provider at Claude 50 %, Antigravity Gemini 50 %, Codex 60 % remaining. Antigravity's separate Claude/GPT pool has no floor (use to 0 %). Read with OpenBarCLI `usage --format json` on the Mac | User messages 2026-12-14 00:23, 00:26 | User | Yes |
 | 10 | 2026-12-14 | Antigravity Gemini children use `gemini-4-neon` only. Never Carbon, Argon, Hydrogen or the Orchestrator models. Antigravity Claude models (Opus, Sonnet) stay allowed | User message 2026-12-14 00:28 | User | Yes |
+| 11 | 2026-12-14 | Automation input (`input.key`, `input.click`) is synthesized at the browser's own event entry point inside the browser process. Allowed: it never touches the OS pointer or keyboard. OS-level injection stays banned | `scenarios/PROTOCOL.md`; scenarios lane question 1 | Lead | Yes |
