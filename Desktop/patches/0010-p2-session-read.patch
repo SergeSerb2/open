@@ -1,0 +1,103 @@
+--- a/components/sessions/core/command_storage_backend.h
++++ b/components/sessions/core/command_storage_backend.h
+@@ -126,6 +126,7 @@
+ 
+   // Returns the commands from the last session file.
+   ReadCommandsResult ReadLastSessionCommands();
++  std::pair<int, ReadCommandsResult> ReadCurrentSessionCommands();
+ 
+   // Deletes the file containing the commands for the last session.
+   void DeleteLastSession();
+@@ -281,6 +282,7 @@
+ 
+   // Incremented every time a command is written.
+   int commands_written_ = 0;
++  int completed_writes_ = 0;
+ 
+   // Timestamp when this session was started.
+   base::Time timestamp_;
+--- a/components/sessions/core/command_storage_backend.cc
++++ b/components/sessions/core/command_storage_backend.cc
+@@ -548,6 +548,7 @@
+   base::UmaHistogramTimes(GetHistogramName("AppendCommands", slice, "Duration"),
+                           base::TimeTicks::Now() - start_time);
+   if (open_file_) {
++    ++completed_writes_;
+     int64_t file_size = open_file_->file->GetLength();
+     if (file_size >= 0) {
+       base::UmaHistogramCounts10M(
+@@ -606,6 +607,19 @@
+   result.commands = std::move(read_result.commands);
+   result.status = read_result.status;
+   return result;
++}
++
++std::pair<int, CommandStorageBackend::ReadCommandsResult>
++CommandStorageBackend::ReadCurrentSessionCommands() {
++  ReadCommandsResult result;
++  if (open_file_) {
++    auto read = SessionFileReader::Read(open_file_->path, encryptor_.get());
++    result.commands = std::move(read.commands);
++    result.status = read.status;
++  } else {
++    result.status = CommandStorageReadStatus::kNoFile;
++  }
++  return {completed_writes_, std::move(result)};
+ }
+ 
+ void CommandStorageBackend::DeleteLastSession() {
+--- a/components/sessions/core/command_storage_manager.h
++++ b/components/sessions/core/command_storage_manager.h
+@@ -134,6 +134,11 @@
+   // deleted.
+   void GetLastSessionCommands(GetCommandsCallback callback);
+ 
++  // Read committed data on the writer sequence without flushing pending edits.
++  using CurrentCallback = base::OnceCallback<void(
++      int, std::vector<std::unique_ptr<SessionCommand>>, CommandStorageReadStatus)>;
++  void GetCurrentSessionCommands(CurrentCallback callback);
++
+ #if DCHECK_IS_ON()
+   // Returns the state of this class and logs for the
+   // chrome://internals/session-service debug page. The logs are in reverse
+--- a/components/sessions/core/command_storage_manager.cc
++++ b/components/sessions/core/command_storage_manager.cc
+@@ -490,6 +490,27 @@
+   }
+ }
+ 
++void CommandStorageManager::GetCurrentSessionCommands(CurrentCallback callback) {
++  auto stage = GetEncryptSessionStorageStage();
++  auto backend = stage == EncryptSessionStorageStage::kClearOnly ||
++                         stage == EncryptSessionStorageStage::kWriteBothReadOnlyClear
++                     ? backend_ : encrypted_backend_;
++  if (!backend) {
++    std::move(callback).Run(0, {}, CommandStorageReadStatus::kNoFile);
++    return;
++  }
++  backend_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&CommandStorageBackend::ReadCurrentSessionCommands, backend),
++      base::BindOnce(
++          [](CurrentCallback done,
++             std::pair<int, CommandStorageBackend::ReadCommandsResult> result) {
++            std::move(done).Run(result.first, std::move(result.second.commands),
++                                result.second.status);
++          },
++          std::move(callback)));
++}
++
+ void CommandStorageManager::GetLastSessionCommands(
+     GetCommandsCallback callback) {
+   EncryptSessionStorageStage encrypt_stage = GetEncryptSessionStorageStage();
+--- a/chrome/browser/sessions/session_service.h
++++ b/chrome/browser/sessions/session_service.h
+@@ -57,6 +57,8 @@
+ class SessionService : public SessionServiceBase {
+   friend class SessionServiceTestHelper;
+  public:
++  using SessionServiceBase::command_storage_manager;
++
+   // Creates a SessionService for the specified profile.
+   explicit SessionService(Profile* profile);
+ 

@@ -1,6 +1,7 @@
 #include "open/automation/commands.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -11,6 +12,8 @@
 #include "base/version_info/version_info.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -24,6 +27,10 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/command_storage_manager.h"
+#include "components/sessions/core/command_storage_read_status.h"
+#include "components/sessions/core/session_service_commands.h"
+#include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -71,6 +78,7 @@ constexpr Command kCommands[] = {
     {"tab.move", "tab:s space:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
+    {"session.status", "tab:s"},
     {"tab.get", "tab:s window:i? history:b?"},
     {"tab.open", "window:i url:s space:s? container:s? foreground:b?"},
     {"tab.activate", "window:i tab:s"},
@@ -87,7 +95,6 @@ constexpr Command kCommands[] = {
 
 constexpr std::string_view kPending[] = {
     "pref.set",
-    "session.status",
     "shortcuts.list",
     "extensions.list",
     "folder.create",
@@ -533,6 +540,40 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
 }
 #endif
 
+void SavedHistory(SessionID id,
+                  Reply reply,
+                  int sequence,
+                  std::vector<std::unique_ptr<sessions::SessionCommand>> commands,
+                  sessions::CommandStorageReadStatus status) {
+  if (sessions::IsCommandStorageReadError(status)) {
+    return std::move(reply).Run(Error("internal", "Cannot read session"));
+  }
+  std::vector<std::unique_ptr<sessions::SessionWindow>> windows;
+  SessionID active = SessionID::InvalidValue();
+  std::string platform;
+  std::set<SessionID> discarded;
+  auto replay = sessions::RestoreSessionFromCommands(
+      commands, &windows, &active, &platform, &discarded);
+  if (replay == sessions::SessionReplayResult::kCorruptedCommand) {
+    return std::move(reply).Run(Error("internal", "Invalid session command"));
+  }
+  auto result = Dict().Set("save_seq", sequence).Set("saved", Value());
+  for (const auto& window : windows) {
+    for (const auto& tab : window->tabs) {
+      if (tab->tab_id == id) {
+        List entries;
+        for (const auto& entry : tab->navigations) {
+          entries.Append(Dict().Set("url", entry.virtual_url().spec()));
+        }
+        result.Set("saved", Dict()
+                                .Set("entries", std::move(entries))
+                                .Set("index", tab->current_navigation_index));
+      }
+    }
+  }
+  std::move(reply).Run(Success(Value(std::move(result))));
+}
+
 void RunScript(ModelTab* tab,
                std::string_view cmd,
                const Dict& args,
@@ -742,6 +783,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return Click(window, tab, args, std::move(reply));
   }
 #endif
+  if (cmd == "session.status") {
+    auto* service = SessionServiceFactory::GetForProfileIfExisting(
+        tab->GetBrowserWindowInterface()->GetProfile());
+    if (!service) {
+      return std::move(reply).Run(Error("rejected", "No session service",
+                                        Dict().Set("reason", "private-window")));
+    }
+    return service->command_storage_manager()->GetCurrentSessionCommands(
+        base::BindOnce(&SavedHistory,
+                       sessions::SessionTabHelper::IdForTab(tab->GetContents()),
+                       std::move(reply)));
+  }
   if (cmd.starts_with("page.")) {
     return RunScript(tab, cmd, args, std::move(reply));
   }
