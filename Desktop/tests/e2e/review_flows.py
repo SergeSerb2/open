@@ -160,6 +160,21 @@ class Flows:
         assert [p["tab"] for p in self.state()["split"]["panes"]] == [self.root, other, child]
         assert self.state()["glance"] is None
 
+    def check_limit(self):
+        panes = [self.root, self.page("b"), self.page("c"), self.page("d")]
+        split = self.call("split.create", tabs=panes, layout="grid")["split"]
+        child = self.preview(self.root)
+        assert not self.state()["glance"]["parent_interactive"]
+        self.expect_error("rejected", "command.run", window=self.window, action="glance-split")
+        assert self.state()["glance"]["tab"] == child
+        self.call("command.run", window=self.window, action="glance-expand")
+        assert self.state()["glance"] is None
+        assert self.state()["split"] is None
+        assert self.state()["content"]["tab"] == child
+        self.activate(self.root)
+        assert self.state()["split"]["id"] == split
+        assert [p["tab"] for p in self.state()["split"]["panes"]] == panes
+
     def check_peer(self):
         other = self.page("peer")
         self.call("split.create", tabs=[self.root, other], layout="vsep")
