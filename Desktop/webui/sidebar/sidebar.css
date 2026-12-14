@@ -437,6 +437,7 @@ svg[filled] {
 
 [data-open='tab-close'],
 [data-open='tab-reset'],
+[data-open='folder-reset'],
 [data-open='tab-reset-pin'] {
   display: none;
   flex: none;
@@ -445,7 +446,8 @@ svg[filled] {
 }
 
 [data-open='tab-close'],
-[data-open='tab-reset'] {
+[data-open='tab-reset'],
+[data-open='folder-reset'] {
   --open-tab-button-line-rotation: 45deg;
   --open-tab-button-line-length: 15px;
   position: relative;
@@ -486,7 +488,8 @@ svg[filled] {
 }
 
 /* Pinned tabs show a minus that unloads the tab. */
-[data-open='tab-reset'] {
+[data-open='tab-reset'],
+[data-open='folder-reset'] {
   --open-tab-button-line-rotation: 0deg;
   --open-tab-button-line-length: 12px;
 }
@@ -705,6 +708,7 @@ svg[filled] {
    ========================================================================== */
 
 [data-open='folder'] {
+  position: relative;
   display: flex;
   flex-direction: column;
   margin: 0 0 0 var(--open-tab-margin);
@@ -716,6 +720,21 @@ svg[filled] {
 
   &[collapsed] > [data-open='folder-items'] {
     overflow-y: clip;
+  }
+}
+
+[data-open='folder-reset'] {
+  position: absolute;
+  inset-block-start: var(--open-tab-margin);
+  inset-inline-end: 8px;
+
+  [data-open='folder'][has-active] > [data-open='folder-label']:hover + &,
+  [data-open='folder'][has-active] > &:is(:hover, :focus-visible) {
+    display: block;
+  }
+
+  &:hover {
+    background: var(--open-hover-bg);
   }
 }
 
@@ -906,6 +925,7 @@ svg[filled] {
 }
 
 #space-editor,
+#folder-editor,
 #tab-menu {
   width: min(200px, 95vw);
   border: 1px solid var(--open-element-bg);

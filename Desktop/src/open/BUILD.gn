@@ -64,9 +64,11 @@ source_set("tab_data") {
     "//ui/base/unowned_user_data",
   ]
   deps = [
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//components/prefs",
     "//components/tabs:public",
     "//content/public/browser",
   ]

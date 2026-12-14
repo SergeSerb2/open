@@ -1,6 +1,7 @@
 #include "open/tab_actions.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -36,12 +37,14 @@ void Place(tabs::TabInterface* tab, bool first) {
   }
 }
 
-void SwitchAway(tabs::TabInterface* tab) {
+void SwitchAway(tabs::TabInterface* tab,
+                const Folder* excluded_folder = nullptr) {
   auto* window = tab->GetBrowserWindowInterface();
   auto& spaces = WindowSpaces::From(window);
   tabs::TabInterface* recent = nullptr;
   for (auto* other : *window->GetTabStripModel()) {
     if (other != tab && OpenTabData::From(other).Visible(spaces.active()) &&
+        (!excluded_folder || !spaces.Contains(*excluded_folder, other)) &&
         (!recent || OpenTabData::From(other).last_selected() >
                         OpenTabData::From(recent).last_selected())) {
       recent = other;
@@ -94,15 +97,17 @@ void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
   }
 }
 
+SpaceShortcutModifiers GetSpaceShortcutModifiers() {
+#if BUILDFLAG(IS_MAC)
+  return {ui::EF_CONTROL_DOWN, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN};
+#else
+  return {ui::EF_ALT_DOWN, ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN};
+#endif
+}
+
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key) {
-#if BUILDFLAG(IS_MAC)
-  constexpr int number = ui::EF_CONTROL_DOWN;
-  constexpr int cycle = ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN;
-#else
-  constexpr int number = ui::EF_ALT_DOWN;
-  constexpr int cycle = ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN;
-#endif
+  const auto [number, cycle] = GetSpaceShortcutModifiers();
   auto& spaces = WindowSpaces::From(window);
   const auto& list = spaces.all();
   size_t index;
@@ -164,11 +169,109 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
   }
 }
 
+base::expected<std::string, std::string_view> CreateFolder(
+    BrowserWindowInterface* window,
+    const std::vector<tabs::TabInterface*>& tabs,
+    std::string name,
+    const Folder* parent) {
+  auto& spaces = WindowSpaces::From(window);
+  if (window->GetProfile()->IsOffTheRecord()) {
+    return base::unexpected("private-window");
+  }
+  if (parent && spaces.FolderLevel(*parent) + 1 >= kMaxFolderDepth) {
+    return base::unexpected("folder-depth");
+  }
+  std::string space = parent         ? parent->space
+                      : tabs.empty() ? spaces.active()
+                                     : OpenTabData::From(tabs.front()).space();
+  for (auto* tab : tabs) {
+    const auto& data = OpenTabData::From(tab);
+    if (data.kind() == TabKind::kEssential) {
+      return base::unexpected("essential");
+    }
+    if (tab->IsSplit()) {
+      return base::unexpected("split");
+    }
+    if (tab->GetBrowserWindowInterface() != window || data.space() != space) {
+      return base::unexpected("different-space");
+    }
+  }
+  if (name.empty()) {
+    name = parent ? "Subfolder" : "New Folder";
+  }
+  auto id = spaces.CreateFolder(window, space, std::move(name), parent);
+  for (auto* tab : tabs) {
+    MoveTabToFolder(tab, spaces.FindFolder(id));
+  }
+  return base::ok(std::move(id));
+}
+
+bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
+  auto& data = OpenTabData::From(tab);
+  if (tab->IsSplit() || data.kind() == TabKind::kEssential ||
+      (folder && folder->space != data.space())) {
+    return false;
+  }
+  if (folder && !SetTabKind(tab, TabKind::kPinned).empty()) {
+    return false;
+  }
+  data.SetFolder(tab, folder);
+  Place(tab, false);
+  return true;
+}
+
+void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
+  auto& spaces = WindowSpaces::From(window);
+  auto* strip = window->GetTabStripModel();
+  auto* active = strip->GetActiveTab();
+  if (active && spaces.Contains(folder, active)) {
+    SwitchAway(active, &folder);
+  }
+  for (auto* tab : *strip) {
+    if (spaces.Contains(folder, tab)) {
+      ResetPin(tab, true);
+    }
+  }
+  spaces.SetFolderCollapsed(window, folder.id, true);
+  spaces.Save(window);
+}
+
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space) {
+  std::map<std::optional<std::string>, std::vector<PinnedItem>> siblings;
+  for (auto* tab : *window->GetTabStripModel()) {
+    const auto& data = OpenTabData::From(tab);
+    if (data.kind() == TabKind::kPinned && data.space() == space) {
+      siblings[data.folder()].push_back({tab, nullptr, {}});
+    }
+  }
+  for (const auto& folder : WindowSpaces::From(window).folders()) {
+    if (folder.space == space) {
+      siblings[folder.parent].push_back({nullptr, &folder, {}});
+    }
+  }
+  auto nest =
+      [&](auto&& self,
+          const std::optional<std::string>& parent) -> std::vector<PinnedItem> {
+    auto items = std::move(siblings[parent]);
+    for (auto& item : items) {
+      if (item.folder) {
+        item.children = self(self, item.folder->id);
+      }
+    }
+    return items;
+  };
+  return nest(nest, std::nullopt);
+}
+
 void ResetPin(tabs::TabInterface* tab, bool unload) {
   auto* window = tab->GetBrowserWindowInterface();
   auto* old = tab->GetContents();
   if (unload && tab->IsActivated()) {
     SwitchAway(tab);
+  }
+  if (unload) {
+    WindowSpaces::From(window).ForgetRevealedTab(tab);
   }
   content::WebContents::CreateParams params(old->GetBrowserContext());
   params.initially_hidden = true;

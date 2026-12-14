@@ -1,0 +1,30 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2316,6 +2316,7 @@
+ 
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+   RegisterSessionServiceLogProfilePrefs(registry);
++  registry->RegisterDictionaryPref("open.folders");
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+ 
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -962,6 +962,7 @@
+       auto saved = window->extra_data.find(open_desktop::kWindowKey);
+       if (saved != window->extra_data.end()) {
+         spaces.Restore(saved->second);
++        spaces.RestoreFolders(browser);
+       }
+       bool did_show_browser = false;
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1482,6 +1482,7 @@
+     deps += [
+       "//open:surfaces",
+       "//open:tab_actions",
++      "//open:ui",
+     ]
+   }
+ 

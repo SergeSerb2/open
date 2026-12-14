@@ -34,6 +34,7 @@ export interface Folder {
   readonly id: string;
   readonly name: string;
   readonly collapsed: boolean;
+  readonly revealed: readonly string[];
   // Tabs and nested folders, in order.
   readonly items: readonly Item[];
 }
@@ -73,6 +74,7 @@ export interface SidebarActions {
   resetPinnedTab(tabId: string): void; // back to the pinned URL
   unloadTab(tabId: string): void; // pinned tab reset button
   toggleFolder(folderId: string): void;
+  unloadFolder(folderId: string): void;
   switchSpace(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;

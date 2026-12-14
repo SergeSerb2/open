@@ -20,6 +20,7 @@ struct Folder {
   string id;
   string name;
   bool collapsed;
+  array<string> revealed;
   array<Item> items;
 };
 
@@ -40,6 +41,16 @@ struct SidebarModel {
   string active_space_id;
   array<Item> pinned;
   array<Row> tabs;
+  bool folders_available;
+};
+
+struct SidebarRegion {
+  string id;
+  double x;
+  double y;
+  double width;
+  double height;
+  bool visible;
 };
 
 enum Kind { kNormal, kPinned, kEssential };
@@ -48,6 +59,7 @@ interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
   EditSpace(Space? space);
+  GetRowBounds() => (array<SidebarRegion> rows);
 };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
@@ -63,6 +75,10 @@ interface Sidebar {
   ResetPinnedTab(string id);
   UnloadTab(string id);
   ToggleFolder(string id) => (bool accepted);
+  UnloadFolder(string id);
+  CreateFolder(array<string> tabs, string name, string? parent);
+  RenameFolder(string id, string name);
+  MoveToFolder(string tab, string? folder);
   SwitchSpace(string id);
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);

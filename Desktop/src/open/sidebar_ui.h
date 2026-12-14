@@ -21,6 +21,7 @@ class SidebarUI : public ui::MojoWebUIController {
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
   void SetImplicitHover(bool hovered);
+  void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback);
   void BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver);
 
  private:

@@ -112,12 +112,13 @@ function createFolder(id) {
     const label = el("div", "folder-label", { role: "button", tabindex: "-1" });
     const icon = el("span", "folder-icon");
     icon.append(folderIcon());
+    const reset = el("button", "folder-reset", { "aria-label": "Unload Folder Tabs" });
     label.append(icon, el("span", "folder-name"));
-    folder.append(label, el("div", "folder-items"));
+    folder.append(label, reset, el("div", "folder-items"));
     return folder;
 }
-function holdsActive(items) {
-    return items.some(item => (item.kind === "tab" ? item.active : holdsActive(item.items)));
+function descendantTabs(items) {
+    return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
 }
 function createSpaceButton(id) {
     return el("button", "space-button", { "data-id": id });
@@ -201,6 +202,7 @@ export function mountSidebar(sidebar, actions) {
             case "tab-close": return actions.close(tabId);
             case "tab-reset": return actions.unloadTab(tabId);
             case "tab-reset-pin": return actions.resetPinnedTab(tabId);
+            case "folder-reset": return actions.unloadFolder(button.closest('[data-open="folder"]').dataset["id"]);
             case "folder-label": return actions.toggleFolder(button.closest('[data-open="folder"]').dataset["id"]);
             case "new-tab": return actions.newTab();
             case "clear-tabs": return actions.closeUnpinned();
@@ -213,12 +215,19 @@ export function mountSidebar(sidebar, actions) {
             actions.activate(tabId);
         }
     });
-    // Enter or Space on a focused tab activates it.
+    // Enter or Space activates a focused tab or toggles a folder.
     sidebar.addEventListener("keydown", event => {
-        const row = event.target.closest('[data-open="tab"]');
-        if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+        if (event.key !== "Enter" && event.key !== " ") {
+            return;
+        }
+        const target = event.target;
+        if (target.matches('[data-open="tab"]')) {
             event.preventDefault();
-            actions.activate(row.dataset["id"]);
+            actions.activate(target.dataset["id"]);
+        }
+        else if (target.matches('[data-open="folder-label"]')) {
+            event.preventDefault();
+            actions.toggleFolder(target.closest('[data-open="folder"]').dataset["id"]);
         }
     });
     // A link dropped on a tab row loads in that tab (prototype sidebar.ts).
@@ -271,7 +280,10 @@ export function mountSidebar(sidebar, actions) {
                 folderRows.set(data.id, row);
             }
             liveFolders.add(data.id);
-            const active = holdsActive(data.items);
+            const revealed = data.collapsed
+                ? descendantTabs(data.items).filter(tab => data.revealed.includes(tab.id))
+                : [];
+            const active = revealed.length > 0;
             toggle(row, "collapsed", data.collapsed);
             toggle(row, "has-active", active);
             const label = find(row, "folder-label");
@@ -280,8 +292,7 @@ export function mountSidebar(sidebar, actions) {
             svg.setAttribute("state", data.collapsed ? "close" : "open");
             svg.setAttribute("active", String(data.collapsed && active));
             find(row, "folder-name").textContent = data.name;
-            // A collapsed folder keeps only its active tab in view.
-            const items = data.collapsed ? data.items.filter(item => item.kind === "tab" && item.active) : data.items;
+            const items = data.collapsed ? revealed : data.items;
             place(row.querySelector(':scope > [data-open="folder-items"]'), items.map(pinnedItem));
             return row;
         };
