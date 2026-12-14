@@ -1,0 +1,9 @@
+# Open Desktop pin selected 2026-12-14 (America/Vancouver).
+# GET https://versionhistory.googleapis.com/v1/chrome/platforms/{linux,mac,win}/channels/all/versions/all/releases?filter=version%3E%3D160.0.8195.19%2Cversion%3C160.0.8196.0&pageSize=1000
+# All three platforms published .19 on Beta. Only mac and win also listed
+# .20 (Extended). No response had another page or a later release.
+# git ls-remote --tags https://chromium.googlesource.com/chromium/src 'refs/tags/160.0.8195.*'
+CHROMIUM_TAG=160.0.8195.19
+CHROMIUM_COMMIT=5a8465c2f0d8a642643ed08b19b7070c354b5cad
+# git ls-remote https://chromium.googlesource.com/chromium/tools/depot_tools HEAD
+DEPOT_TOOLS_COMMIT=6cd960f098bf518beda9848c4fc0b75ca5124f82
