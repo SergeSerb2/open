@@ -204,6 +204,22 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
     if (folder.space != space) {
       continue;
     }
+    // Synced strips can transfer a split before the next session restore.
+    // Publish its entire ancestry before notifying either sidebar. Revealed
+    // rows belong to the window and are not part of the shared record.
+    if (peer_) {
+      auto& peer = From(peer_.get());
+      if (auto* copy = peer.FindMutableFolder(folder.id)) {
+        copy->name = folder.name;
+        if (copy->collapsed != folder.collapsed) {
+          copy->collapsed = folder.collapsed;
+          copy->revealed.clear();
+        }
+      } else {
+        peer.folders_.push_back(folder);
+        peer.folders_.back().revealed.clear();
+      }
+    }
     auto item = base::DictValue()
                     .Set("id", folder.id)
                     .Set("name", folder.name)
