@@ -1,5 +1,9 @@
 # Open: rules for agents
 
+## Open Desktop (user decision, 2026-12-13)
+
+Work under `Desktop/` and `docs/desktop/` is **Open Desktop**: a Chromium-based browser for macOS, Windows and Linux that matches **Zen 1.26b** one to one. For that work, `docs/desktop/GOAL.md`, `docs/desktop/GLOSSARY.md`, `docs/desktop/LANES.md` and `docs/desktop/DECISIONS.md` override this file's Arc-parity, macOS-only, Swift/AppKit, engine-path and child-model lines. Hard rules 1–3, 5 and 6 still apply, and rule 1 also covers Zen's brand. The rest of this file describes **native Open**, the macOS app that stays as the quality floor.
+
 Open is a macOS browser that replicates Arc (The Browser Company) as close to 1:1 as possible in design, sidebar features, and hotkeys. Arc is being sunset. Open has no Arc account or Arc login; it provides optional, zero-knowledge end-to-end encrypted Open Accounts and self-hosted sync (`docs/sync.md`, `SyncServer/`). The internal architecture is our own, and the top engineering goal is a lightweight, fast, snappy app.
 
 Installed Arc: 1.172.2 (build 90755) at `/Applications/Arc.app`. The unmodified Arc 1.170.0 (build 89123) static reference is at `~/Library/Caches/OpenRE/arc-reference/`; its engine, `ArcCore.framework`, is a Chromium 156.0.8078.48 fork.
