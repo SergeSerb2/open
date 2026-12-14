@@ -7,6 +7,7 @@
 #include "base/i18n/case_conversion.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -35,6 +36,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "open/overlays.h"
+#include "open/shortcuts.h"
 #include "open/tab_actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
@@ -57,32 +59,26 @@ struct Action {
   std::string_view id;
   std::string_view title;
   int command = 0;
-  ui::KeyboardCode key = ui::VKEY_UNKNOWN;
-  int modifiers = 0;
 };
 constexpr int kUnavailable = -1;
 constexpr Action kActions[] = {
-    {"compact-mode-toggle", "Toggle Compact Mode", 0, ui::VKEY_S,
-     ui::EF_PLATFORM_ACCELERATOR},
+    {"compact-mode-toggle", "Toggle Compact Mode"},
     {"theme-picker", "Open Theme Picker", IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL},
-    {"library", "Open Library", kUnavailable},
+    {"library", "Open Library"},
     {"new-split-view", "New Split View", IDC_NEW_SPLIT_TAB},
     {"expand-view", "Expand current view"},
     {"new-space", "New Space"},
     {"new-folder", "New Folder"},
     {"collapse-folders", "Collapse All Folders"},
     {"expand-folders", "Expand All Folders"},
-    {"copy-url", "Copy Current URL", 0, ui::VKEY_C,
-     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
+    {"copy-url", "Copy Current URL"},
     {"key_preferences", "Settings", IDC_OPTIONS},
     {"key_privatebrowsing", "Open Private Window", IDC_NEW_INCOGNITO_WINDOW},
     {"key_newNavigator", "Open New Window", IDC_NEW_WINDOW},
     {"blank-window", "New Blank Window"},
-    {"little-window", "New Little Window", kUnavailable},
-    {"pin-tab", "Pin Tab", 0, ui::VKEY_D,
-     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
-    {"unpin-tab", "Unpin Tab", 0, ui::VKEY_D,
-     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
+    {"little-window", "New Little Window"},
+    {"pin-tab", "Pin Tab"},
+    {"unpin-tab", "Unpin Tab"},
     {"space-routing", "Open Space Routing", kUnavailable},
     {"new-boost", "New Boost", kUnavailable},
     {"space-forward", "Next Space"},
@@ -139,7 +135,7 @@ bool Available(Window* window, const Action& action) {
   if (id == "remove-essential")
     return editable && data.kind() == TabKind::kEssential;
   if (id == "pinned-tab-reset-shortcut")
-    return tab->IsPinned() && data.Changed(tab->GetURL());
+    return tab->IsPinned() && data.Changed(tab);
   if (id == "space-forward" || id == "space-backward")
     return spaces.all().size() > 1;
   if (id == "new-space" || id == "new-folder")
@@ -155,12 +151,54 @@ bool Available(Window* window, const Action& action) {
   return true;
 }
 
+// Only decode parameter names for comparison. Keep the bytes, ordering and
+// multiplicity of all retained fields, including signed values and the
+// fragment.
+GURL StripTracking(const GURL& url) {
+  if (!url.SchemeIsHTTPOrHTTPS() || !url.has_query())
+    return url;
+  constexpr std::string_view trackers[] = {"utm_source",
+                                           "utm_medium",
+                                           "utm_campaign",
+                                           "utm_term",
+                                           "utm_content",
+                                           "utm_id",
+                                           "utm_source_platform",
+                                           "utm_creative_format",
+                                           "utm_marketing_tactic",
+                                           "fbclid",
+                                           "gclid",
+                                           "dclid",
+                                           "mc_eid",
+                                           "mc_cid",
+                                           "msclkid",
+                                           "igshid"};
+  auto fields = base::SplitStringPiece(url.query(), "&", base::KEEP_WHITESPACE,
+                                       base::SPLIT_WANT_ALL);
+  if (!std::erase_if(fields, [&](std::string_view field) {
+        auto key = base::UnescapeURLComponent(field.substr(0, field.find('=')),
+                                              base::UnescapeRule::NORMAL);
+        return std::ranges::contains(trackers, base::ToLowerASCII(key));
+      }))
+    return url;
+  const std::string query = base::JoinString(fields, "&");
+  GURL::Replacements change;
+  if (fields.empty())
+    change.ClearQuery();
+  else
+    change.SetQueryStr(query);
+  return url.ReplaceComponents(change);
+}
+
 void CopyUrl(Window* window, bool markdown) {
+  bool strip =
+      window->GetProfile()->GetPrefs()->GetBoolean("open.strip_on_share");
   std::vector<std::u16string> urls;
   for (auto* tab : *window->GetTabStripModel()) {
     if (!tab->IsSelected())
       continue;
-    auto value = base::UTF8ToUTF16(tab->GetURL().spec());
+    auto value = base::UTF8ToUTF16(
+        (strip ? StripTracking(tab->GetURL()) : tab->GetURL()).spec());
     urls.push_back(markdown ? u"[" + tab->GetTitle() + u"](" + value + u")"
                             : value);
   }
@@ -239,9 +277,17 @@ std::vector<Row> Actions(Window* window,
         continue;
       std::optional<std::string> shortcut;
       ui::Accelerator key;
-      if (action.key != ui::VKEY_UNKNOWN)
-        shortcut = base::UTF16ToUTF8(
-            ui::Accelerator(action.key, action.modifiers).GetShortcutText());
+      auto id = action.id;
+      if (id == "pin-tab" || id == "unpin-tab")
+        id = "toggle-pin-tab";
+      else if (id == "library")
+        id = "library-toggle";
+      else if (id == "blank-window")
+        id = "new-unsynced-window";
+      else if (id == "little-window")
+        id = "new-little-window";
+      if (const auto* binding = FindShortcut(id))
+        shortcut = binding->Chord(true);
       else if (action.command &&
                GetAcceleratorForCommandId(action.command, &key))
         shortcut = base::UTF16ToUTF8(key.GetShortcutText());
@@ -343,7 +389,7 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   else if (id == "expand-view")
     RemovePane(tab);
   else if (id == "blank-window")
-    chrome::OpenEmptyWindow(window->GetProfile(), false);
+    return OpenUnsyncedWindow(window->GetProfile()) != nullptr;
   else if (id.starts_with("appearance-"))
     ThemeServiceFactory::GetForProfile(window->GetProfile())
         ->SetBrowserColorScheme(Appearance(id));
@@ -438,7 +484,7 @@ void Urlbar::Refresh() {
         for (auto* tab : SidebarTabs(window())) {
           auto& data = OpenTabData::From(tab);
           if (!tab->IsActivated() && tab->GetURL() == url && !data.parent() &&
-              data.Visible(WindowSpaces::From(window()).active())) {
+              data.Visible(WindowSpaces::From(window()))) {
             row->kind = Kind::kSwitchTab;
             row->id = "tab:" + OpenTabData::Id(tab) + ":" + row->id;
             row->tab_id = OpenTabData::Id(tab);
@@ -592,7 +638,7 @@ void Urlbar::PickResult(const std::string& id) {
   } else if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
     if (tab && std::ranges::contains(SidebarTabs(browser), tab) &&
-        OpenTabData::From(tab).Visible(spaces.active()))
+        OpenTabData::From(tab).Visible(spaces))
       ActivateInWindow(browser, tab);
   } else {
     GURL url(*picked->url);

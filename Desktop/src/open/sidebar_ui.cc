@@ -1,5 +1,8 @@
 #include "open/sidebar_ui.h"
 
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ui/browser_commands.h"
+
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -71,15 +74,15 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
     row->split_id = split->ToString();
   }
   const bool local = tab->GetBrowserWindowInterface() == window;
-  row->active = local && (tab->IsActivated() ||
-                          (data.glance() && data.glance()->IsActivated()));
+  row->active = IsActiveInWindow(window, tab) ||
+                (data.glance() && IsActiveInWindow(window, data.glance()));
   row->favicon_url = Favicon(tab->GetURL());
   row->unloaded =
       !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->audible = contents->IsCurrentlyAudible();
-  if (data.Changed(tab->GetURL())) {
+  if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
     row->changed_url = mojom::ChangedUrl::New(
         Favicon(pin.virtual_url()), pin.title().empty()
@@ -159,6 +162,8 @@ class SidebarUI::Handler
 
   void OnTabEvents(const std::vector<tabs_api::mojom::TabsEventPtr>&) override {
     ScheduleUpdate();
+    if (window_)
+      spaces().NotifyPeers(window_.get());
   }
 
   void OnTabStripServiceDestroyed() override {
@@ -189,6 +194,7 @@ class SidebarUI::Handler
     model->revision = spaces().requested_revision();
     model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
+    model->library_open = spaces().library_open();
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
@@ -196,7 +202,7 @@ class SidebarUI::Handler
     }
     for (auto* tab : SidebarTabs(window_.get())) {
       auto& data = OpenTabData::From(tab);
-      if (data.parent() || !data.Visible(model->active_space_id)) {
+      if (data.parent() || !data.Visible(spaces())) {
         continue;
       }
       switch (data.kind()) {
@@ -220,8 +226,8 @@ class SidebarUI::Handler
   tabs::TabInterface* Find(const std::string& id) {
     auto* tab = OpenTabData::Find(id);
     return tab && window_ && !OpenTabData::From(tab).parent() &&
-                   window_->GetTabStripModel()->ContainsTab(tab->GetHandle()) &&
-                   OpenTabData::From(tab).Visible(spaces().active())
+                   std::ranges::contains(SidebarTabs(window_.get()), tab) &&
+                   OpenTabData::From(tab).Visible(spaces())
                ? tab
                : nullptr;
   }
@@ -236,7 +242,7 @@ class SidebarUI::Handler
     auto* tab = OpenTabData::Find(id);
     if (window_ && tab && !OpenTabData::From(tab).parent() &&
         std::ranges::contains(SidebarTabs(window_.get()), tab) &&
-        OpenTabData::From(tab).Visible(spaces().active())) {
+        OpenTabData::From(tab).Visible(spaces())) {
       ActivateInWindow(window_.get(), tab);
       if (window_) {
         spaces().SidebarActed(id);
@@ -246,6 +252,13 @@ class SidebarUI::Handler
 
   void ToggleSplit(const std::string& id) override {
     if (auto* tab = Find(id)) {
+      if (tab->GetBrowserWindowInterface() != window_.get()) {
+        auto* active = window_->GetTabStripModel()->GetActiveTab();
+        ActivateInWindow(window_.get(), tab, /*exchange_active=*/false);
+        if (!tab->IsSplit() && active &&
+            active->GetBrowserWindowInterface() == window_.get())
+          ActivateTab(active);
+      }
       open_desktop::ToggleSplit(tab);
       if (window_) {
         spaces().SidebarActed(id);
@@ -266,6 +279,8 @@ class SidebarUI::Handler
     const TabKind target = kind == mojom::Kind::kEssential ? TabKind::kEssential
                            : kind == mojom::Kind::kPinned  ? TabKind::kPinned
                                                            : TabKind::kNormal;
+    if (tab && tab->GetBrowserWindowInterface() != window_.get())
+      ActivateInWindow(window_.get(), tab);
     std::move(done).Run(tab && SetTabKind(tab, target).empty());
   }
 
@@ -280,13 +295,9 @@ class SidebarUI::Handler
 
   void NewTab() override {
     if (window_) {
-#if BUILDFLAG(IS_MAC)
       if (auto* delegate =
               SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
         delegate->NewTab();
-#else
-      chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
-#endif
     }
   }
 
@@ -383,8 +394,21 @@ class SidebarUI::Handler
   }
 
   void OpenLibrary(OpenLibraryCallback done) override {
-    // The Library drawer is not available in this build.
-    std::move(done).Run(false);
+    auto* delegate =
+        window_ ? SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
+                : nullptr;
+    if (delegate)
+      delegate->ToggleLibrary();
+    std::move(done).Run(delegate != nullptr);
+  }
+
+  void OpenLibraryPage(bool history) override {
+    if (!window_ || !spaces().library_open())
+      return;
+    SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
+        ->ToggleLibrary();
+    chrome::ExecuteCommand(window_.get(),
+                           history ? IDC_SHOW_HISTORY : IDC_SHOW_DOWNLOADS);
   }
 
   void CreateNew() override {

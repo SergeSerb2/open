@@ -1,0 +1,370 @@
+--- a/chrome/browser/extensions/open_tab_helper.cc
++++ b/chrome/browser/extensions/open_tab_helper.cc
+@@ -199,6 +199,8 @@
+
+   NavigateParams navigate_params(&browser, validated_url,
+                                  ui::PAGE_TRANSITION_LINK);
++  // An extension opening a new tab does not inherit a Space's identity.
++  navigate_params.open_container = std::string();
+   navigate_params.disposition =
+       active ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+              : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2317,6 +2317,8 @@
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+   RegisterSessionServiceLogProfilePrefs(registry);
+   registry->RegisterDictionaryPref("open.folders");
++  registry->RegisterDictionaryPref("open.containers");
++  registry->RegisterBooleanPref("open.strip_on_share", true);
+   registry->RegisterBooleanPref("open.compact", false);
+   registry->RegisterBooleanPref("open.compact.flash", false);
+   registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1236,8 +1236,13 @@
+     scoped_refptr<content::SessionStorageNamespaceHandle>
+         session_storage_namespace;
+     if (!tab.session_storage_persistent_id.empty()) {
++      auto entry = tab.extra_data.find(open_desktop::kTabKey);
++      std::string container;
++      if (entry != tab.extra_data.end())
++        container = open_desktop::OpenTabData::RestoredContainer(entry->second);
+       session_storage_namespace =
+-          profile_->GetDefaultStoragePartition()
++          profile_->GetStoragePartition(open_desktop::ContainerStoragePartitionConfig(
++              profile_, container))
+               ->GetDOMStorageContext()
+               ->RecreateSessionStorage(tab.session_storage_persistent_id);
+     }
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -66,6 +66,9 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "open/tab_data.h"
++#include "content/public/browser/partition_session_storage.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+
+ #if BUILDFLAG(IS_MAC)
+@@ -90,6 +93,13 @@
+ using sessions::SerializedNavigationEntry;
+
+ namespace {
++content::SessionStorageNamespaceHandle* TabNamespace(content::WebContents* tab) {
++  const auto& config =
++      tab->GetSiteInstance()->GetSecurityPrincipal().GetStoragePartitionConfig();
++  if (config.partition_domain() == open_desktop::kContainerPartitionDomain)
++    return content::GetPartitionSessionStorage(tab->GetController(), config);
++  return tab->GetController().GetDefaultSessionStorageNamespace();
++}
+
+ // User data key for WebContents to derive their types.
+ const void* const kSessionServiceBaseUserDataKey =
+@@ -331,12 +341,8 @@
+
+   // Record the association between the SessionStorageNamespaceHandle and the
+   // tab.
+-  //
+-  // TODO(ajwong): This should be processing the whole map rather than
+-  // just the default. This in particular will not work for tabs with only
+-  // isolated apps which won't have a default partition.
+   content::SessionStorageNamespaceHandle* session_storage_namespace =
+-      contents->GetController().GetDefaultSessionStorageNamespace();
++      TabNamespace(contents);
+   ScheduleCommand(sessions::CreateSessionStorageAssociatedCommand(
+       session_tab_helper->session_id(), session_storage_namespace->id()));
+   session_storage_namespace->SetShouldPersist(true);
+@@ -353,7 +359,7 @@
+       sessions::SessionTabHelper::FromWebContents(contents);
+   if (ShouldDeleteSessionStorageOnTabClosing(session_tab_helper->window_id())) {
+     content::SessionStorageNamespaceHandle* session_storage_namespace =
+-        contents->GetController().GetDefaultSessionStorageNamespace();
++        TabNamespace(contents);
+     // Allow the associated sessionStorage to get deleted; the tab close is
+     // being committed and it won't be needed in session restore.
+     session_storage_namespace->SetShouldPersist(false);
+@@ -743,7 +749,7 @@
+
+   // Record the association between the sessionStorage namespace and the tab.
+   content::SessionStorageNamespaceHandle* session_storage_namespace =
+-      tab->GetController().GetDefaultSessionStorageNamespace();
++      TabNamespace(tab);
+   ScheduleCommand(sessions::CreateSessionStorageAssociatedCommand(
+       session_tab_helper->session_id(), session_storage_namespace->id()));
+ }
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -640,7 +640,7 @@
+   const auto& spaces = open_desktop::WindowSpaces::From(
+       tab->GetBrowserWindowInterface());
+   if (open_desktop::OpenTabData::From(tab).parent() ||
+-      !open_desktop::OpenTabData::From(tab).Visible(spaces.active())) {
++      !open_desktop::OpenTabData::From(tab).Visible(spaces)) {
+     return false;
+   }
+   // Do not select the tab if it is in a collapsed group.
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -36,6 +36,7 @@
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/restore_type.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
++#include "content/public/browser/site_instance.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "open/tab_data.h"
+@@ -69,10 +70,23 @@
+   // SessionStorageNamespaceHandle objects. Also remove the
+   // session_storage_namespace_handle.h include since we only need that to
+   // assign into the map.
+-  content::SessionStorageNamespaceHandleMap session_storage_namespace_map =
+-      content::CreateMapWithDefaultSessionStorageNamespace(
+-          browser->GetProfile(), session_storage_namespace);
++  std::string open_container;
++  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
++    open_container = open_desktop::OpenTabData::RestoredContainer(it->second);
++  }
++  content::SessionStorageNamespaceHandleMap session_storage_namespace_map;
++  if (session_storage_namespace) {
++    session_storage_namespace_map.emplace(
++        open_desktop::ContainerStoragePartitionConfig(browser->GetProfile(),
++                                                       open_container),
++        session_storage_namespace);
++  }
+   WebContents::CreateParams create_params(browser->GetProfile());
++  if (!open_container.empty()) {
++    const GURL& selected_url = navigations.at(static_cast<size_t>(selected_navigation)).virtual_url();
++    create_params.site_instance = open_desktop::CreateContainerSiteInstance(
++        browser->GetProfile(), selected_url, open_container);
++  }
+   create_params.initially_hidden = initially_hidden;
+   create_params.desired_renderer_state =
+       WebContents::CreateParams::kNoRendererProcess;
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -4,6 +4,8 @@
+
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "open/tab_actions.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -589,10 +591,24 @@
+   // subsequent navigation is cross-process (i.e. cross-SiteInstance), then it
+   // will stay in the same BrowsingInstance (creating frame proxies as needed)
+   // preserving the requested opener relationship along the way.
++  std::string open_container;
++  if (!params.opener) {
++    if (params.open_container.has_value()) {
++      open_container = *params.open_container;
++    } else if (params.browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++      auto& spaces = open_desktop::WindowSpaces::From(params.browser);
++      const auto* active = spaces.Find(spaces.active());
++      CHECK(active);
++      open_container = active->container;
++    }
++  }
+   scoped_refptr<content::SiteInstance> initial_site_instance_for_new_contents =
+       params.opener ? params.opener->GetSiteInstance()
+-                    : tab_util::GetSiteInstanceForNewTab(
+-                          params.browser->GetProfile(), url);
++      : !open_container.empty()
++          ? open_desktop::CreateContainerSiteInstance(
++                params.browser->GetProfile(), url, open_container)
++          : tab_util::GetSiteInstanceForNewTab(params.browser->GetProfile(),
++                                               url);
+
+   WebContents::CreateParams create_params(
+       params.browser->GetProfile(), initial_site_instance_for_new_contents);
+@@ -855,6 +871,25 @@
+     }
+   }
+
++  // Only an explicit source may supply an identity. The selected tab
++  // synthesized below for browser commands is not a navigation initiator.
++  if (!params->open_container && !params->opener) {
++    auto* source = params->source_site_instance.get();
++    if (!source && params->source_contents)
++      source = params->source_contents->GetSiteInstance();
++    if (params->initiator_origin &&
++        params->initiator_origin->scheme() == "chrome-extension") {
++      params->open_container = std::string();
++    } else if (source) {
++      const auto& partition =
++          source->GetSecurityPrincipal().GetStoragePartitionConfig();
++      params->open_container =
++          partition.partition_domain() == open_desktop::kContainerPartitionDomain
++              ? partition.partition_name()
++              : std::string();
++    }
++  }
++
+   // If no source WebContents was specified, we use the selected one from the
+   // target browser. This must happen before GetBrowserAndTabForDisposition()
+   // has a chance to replace |params->browser| with another one, but after the
+@@ -1035,6 +1070,7 @@
+     params->opener = nullptr;
+     params->source_contents = nullptr;
+     params->source_site_instance = nullptr;
++    params->open_container.reset();
+     params->referrer = content::Referrer();
+   }
+
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -416,6 +416,9 @@
+   // call.
+   std::unique_ptr<ChromeNavigationUIData> navigation_ui_data;
+
++  // Optional Open Desktop container ID ("" = default storage; unset = inherit Space).
++  std::optional<std::string> open_container;
++
+  private:
+   NavigateParams();
+ };
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -5167,7 +5167,7 @@
+       delegate()->GetBrowserWindowInterface());
+   auto is_tab_invalid = [this, &focused_group, &spaces](int i) {
+     const auto& data = open_desktop::OpenTabData::From(GetTabAtIndex(i));
+-    if (data.parent() || !data.Visible(spaces.active())) {
++    if (data.parent() || !data.Visible(spaces)) {
+       return true;
+     }
+     // Do not select the tab if it is in a collapsed group.
+@@ -6780,7 +6780,7 @@
+       auto* tab = GetTabAtIndex(i);
+       if ((i < start_index || i >= start_index + block_size) &&
+           is_eligible(i) && !open_desktop::OpenTabData::From(tab).parent() &&
+-          open_desktop::OpenTabData::From(tab).Visible(spaces.active()) &&
++          open_desktop::OpenTabData::From(tab).Visible(spaces) &&
+           (recent == kNoTab ||
+            open_desktop::OpenTabData::From(tab).last_selected() >
+                open_desktop::OpenTabData::From(GetTabAtIndex(recent))
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -187,12 +187,14 @@
+
+   if (browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+     auto& spaces = open_desktop::WindowSpaces::From(browser_);
+-    if (spaces.closing()) {
++    if (spaces.transferring()) {
+       return;
+     }
+-    spaces.BeginClose();
+-    open_desktop::ReturnSplits(browser_);
+-    spaces.EndClose();
++    if (!spaces.closing()) {
++      spaces.BeginClose();
++      auto moving = spaces.BeginTransfer();
++      open_desktop::ReturnTabs(browser_, !browser_shutdown::IsTryingToQuit());
++    }
+   }
+
+   // Don't use GetForProfileIfExisting here, we want to force creation of the
+@@ -585,9 +587,17 @@
+   }
+
+   UnloadListenerSet tabs_needing_beforeunload;
++  // A synced window close reparents live pages. They must never be queued
++  // for beforeunload or ClosePage. App shutdown still closes every page.
++  const bool transfer = !browser_shutdown::IsTryingToQuit() &&
++      browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !open_desktop::WindowSpaces::From(browser_).Peers(browser_).empty();
+   for (int i = 0; i < browser_->tab_strip_model()->count(); ++i) {
+     content::WebContents* const contents =
+         browser_->tab_strip_model()->GetWebContentsAt(i);
++    if (transfer && !open_desktop::OpenTabData::From(
++            browser_->tab_strip_model()->GetTabAtIndex(i)).parent())
++      continue;
+     // Evaluate tab unload handlers (e.g., `ActorTaskUnloadHandler`) first.
+     // If a handler indicates that beforeunload should be skipped for this tab
+     // (for example, if the user already confirmed tab closure via a custom
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -5112,11 +5112,13 @@
+   fallback_popup_anchor_ = std::make_unique<views::ViewSubregionAnchor>(
+       kFallbackPopupAnchorElementId, *this);
+
+-#if BUILDFLAG(IS_MAC)
+   if (GetIsNormalType()) {
++    open_desktop::InitializeWindow(browser_);
++    open_desktop::InstallSyncPreview(browser_, multi_contents_view_);
++#if BUILDFLAG(IS_MAC)
+     open_desktop::InstallOverlays(this);
+-  }
+ #endif
++  }
+   initialized_ = true;
+   // `View::AddChildViewAtImpl()` runs `PropagateThemeChanged()` before
+   // `AddedToWidget()`, so the initial `OnThemeChanged()` returned early before
+--- a/content/browser/browsing_instance.cc
++++ b/content/browser/browsing_instance.cc
+@@ -79,7 +79,7 @@
+   // `instance` is for a guest, we should always set the site to ensure that it
+   // carries guest information contained within SiteInfo.
+   if (SiteInstanceImpl::ShouldAssignSiteForUrlInfo(url_info) ||
+-      isolation_context_.is_guest()) {
++      isolation_context_.is_guest() || is_fixed_storage_partition_) {
+     if (base::FeatureList::IsEnabled(features::kPrecomputeSiteInfo)) {
+       instance->SetSiteInfoAndOriginalUrl(site_info, url_info.url);
+     } else {
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -34,6 +34,7 @@
+  */
+
+ #include "content/browser/renderer_host/navigation_controller_impl.h"
++#include "content/public/browser/partition_session_storage.h"
+
+ #include <algorithm>
+ #include <ranges>
+@@ -3751,6 +3752,12 @@
+   return session_storage_namespace_ptr;
+ }
+
++SessionStorageNamespaceHandle* GetPartitionSessionStorage(
++    NavigationController& controller, const StoragePartitionConfig& partition) {
++  return static_cast<NavigationControllerImpl&>(controller)
++      .GetSessionStorageNamespace(partition);
++}
++
+ SessionStorageNamespaceHandle*
+ NavigationControllerImpl::GetDefaultSessionStorageNamespace() {
+   return GetSessionStorageNamespace(
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -414,6 +414,7 @@
+     "service_worker_running_info.h",
+     "service_worker_version_base_info.cc",
+     "service_worker_version_base_info.h",
++    "partition_session_storage.h",
+     "session_storage_namespace_handle.cc",
+     "session_storage_namespace_handle.h",
+     "session_storage_usage_info.h",
+--- /dev/null
++++ b/content/public/browser/partition_session_storage.h
+@@ -0,0 +1,17 @@
++#ifndef CONTENT_PUBLIC_BROWSER_PARTITION_SESSION_STORAGE_H_
++#define CONTENT_PUBLIC_BROWSER_PARTITION_SESSION_STORAGE_H_
++
++#include "content/common/content_export.h"
++
++namespace content {
++class NavigationController;
++class SessionStorageNamespaceHandle;
++class StoragePartitionConfig;
++
++// Return the namespace for a tab with a fixed storage partition, creating
++// it even when session recording starts before the first renderer exists.
++CONTENT_EXPORT SessionStorageNamespaceHandle* GetPartitionSessionStorage(
++    NavigationController& controller, const StoragePartitionConfig& partition);
++}  // namespace content
++
++#endif

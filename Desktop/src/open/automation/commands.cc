@@ -6,11 +6,15 @@
 #include <string>
 #include <utility>
 
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/version_info/version_info.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -42,6 +46,8 @@
 #include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -51,9 +57,11 @@
 #include "open/automation/extensions.h"
 #include "open/chromium_revision.h"
 #include "open/overlays.h"
+#include "open/shortcuts.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ime/input_method.h"
@@ -61,8 +69,10 @@
 #include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
+#include "ui/compositor/layer.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -109,6 +119,8 @@ constexpr Command kCommands[] = {
     {"space.activate", "window:i space:s"},
     {"folder.create", "tabs:l name:s parent:s?"},
     {"folder.set_collapsed", "folder:s collapsed:b"},
+    {"container.create", "name:s"},
+    {"capture.window", "window:i path:s"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
@@ -126,15 +138,13 @@ constexpr Command kCommands[] = {
 #endif
 };
 
-constexpr std::string_view kPending[] = {
-    "container.create",
-    "capture.window",
 #if !BUILDFLAG(IS_MAC)
+constexpr std::string_view kPending[] = {
     "input.key",
     "input.type",
     "input.click",
-#endif
 };
+#endif
 
 bool Valid(const Dict& args, std::string_view schema) {
   size_t found = 0;
@@ -184,144 +194,19 @@ Dict Hello() {
       .Set("implemented", std::move(implemented));
 }
 
-std::string Chord(const ui::Accelerator& accelerator) {
-  std::string result;
-  int modifiers = accelerator.modifiers();
-  if (modifiers & ui::EF_PLATFORM_ACCELERATOR) {
-    result += "Accel+";
-    modifiers &= ~ui::EF_PLATFORM_ACCELERATOR;
-  }
-  if (modifiers & ui::EF_CONTROL_DOWN) {
-    result += "Ctrl+";
-  }
-  if (modifiers & ui::EF_ALT_DOWN) {
-    result += "Alt+";
-  }
-  if (modifiers & ui::EF_SHIFT_DOWN) {
-    result += "Shift+";
-  }
-  if (modifiers & ui::EF_COMMAND_DOWN) {
-    result += "Meta+";
-  }
-  if (accelerator.key_code() >= ui::VKEY_A &&
-      accelerator.key_code() <= ui::VKEY_Z) {
-    result += static_cast<char>('A' + accelerator.key_code() - ui::VKEY_A);
-    return result;
-  }
-  ui::DomKey key;
-  ui::KeyboardCode code;
-  if (!ui::DomCodeToUsLayoutDomKey(
-          ui::UsLayoutKeyboardCodeToDomCode(accelerator.key_code()), 0, &key,
-          &code)) {
-    return {};
-  }
-  return result + ui::KeycodeConverter::DomKeyToKeyString(key);
-}
-
 List Shortcuts() {
-  // Map registered browser commands to the protocol's action names.
-  // Registered commands with no accelerator still have a protocol entry.
-  constexpr struct {
-    std::string_view action;
-    int command;
-  } actions[] = {
-      {"close-tab", IDC_CLOSE_TAB},
-      {"close-window", IDC_CLOSE_WINDOW},
-      {"new-tab", IDC_NEW_TAB},
-      {"back", IDC_BACK},
-      {"forward", IDC_FORWARD},
-      {"next-tab", IDC_SELECT_NEXT_TAB},
-      {"previous-tab", IDC_SELECT_PREVIOUS_TAB},
-      {"duplicate-tab", IDC_DUPLICATE_TAB},
-      {"key_savePage", IDC_SAVE_PAGE},
-      {"openFileKb", IDC_OPEN_FILE},
-      {"key_newNavigator", IDC_NEW_WINDOW},
-      {"key_privatebrowsing", IDC_NEW_INCOGNITO_WINDOW},
-      {"key_restoreLastClosedTabOrWindowOrSession", IDC_RESTORE_TAB},
-      {"focusURLBar", IDC_FOCUS_LOCATION},
-      {"key_quitApplication", IDC_EXIT},
-      {"key_find", IDC_FIND},
-      {"key_reload", IDC_RELOAD},
-      {"key_preferences", IDC_OPTIONS},
-      {"addBookmarkAsKb", IDC_BOOKMARK_THIS_TAB},
-      {"key_openAddons", IDC_MANAGE_EXTENSIONS},
-      {"printKb", IDC_PRINT},
-  };
-  auto entry = [](std::string_view action, List chords,
-                  std::string_view conflict, bool locked) {
-    return Dict()
-        .Set("action", action)
-        .Set("chords", std::move(chords))
-        .Set("conflict", conflict)
-        .Set("locked", locked);
-  };
   List shortcuts;
-#if BUILDFLAG(IS_MAC)
-  auto& policies = ProfileManager::GetLastUsedProfile()->GetPrefs()->GetDict(
-      "open.shortcut_conflicts");
-#endif
-  const auto mappings = GetAcceleratorList();
-  for (const auto& [action, command] : actions) {
+  for (const auto& item : ListShortcuts(ProfileManager::GetLastUsedProfile())) {
     List chords;
-    auto add = [&](const ui::Accelerator& accelerator) {
-      auto chord = Chord(accelerator);
-      if (!chord.empty() && !std::ranges::contains(chords, Value(chord))) {
-        chords.Append(std::move(chord));
-      }
-    };
-#if BUILDFLAG(IS_MAC)
-    if (command == IDC_SAVE_PAGE) {
-      auto* policy = policies.FindString(action);
-      shortcuts.Append(entry(action, List().Append("Accel+Alt+Shift+S"),
-                             policy ? *policy : "website", false));
-      continue;
+    for (const auto& chord : item.chords) {
+      chords.Append(chord);
     }
-    ui::Accelerator accelerator;
-    if (GetAcceleratorForCommandId(command, &accelerator)) {
-      add(accelerator);
-    }
-#endif
-    for (const auto& mapping : mappings) {
-      if (mapping.command_id == command) {
-        add(ui::Accelerator(mapping.keycode, mapping.modifiers));
-      }
-    }
-    shortcuts.Append(
-        entry(action, std::move(chords),
-              IsReservedCommand(command) ? "browser" : "website",
-              command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
+    shortcuts.Append(Dict()
+                         .Set("action", item.action)
+                         .Set("chords", std::move(chords))
+                         .Set("conflict", item.conflict)
+                         .Set("locked", item.locked));
   }
-#if BUILDFLAG(IS_MAC)
-  for (auto [id, chord] :
-       {std::pair{"toggle-pin-tab", "Accel+Shift+D"},
-        std::pair{"compact-mode-toggle", "Accel+S"},
-        std::pair{"compact-mode-show-sidebar", "Accel+Alt+S"}}) {
-    auto* policy = policies.FindString(id);
-    shortcuts.Append(
-        entry(id, List().Append(chord), policy ? *policy : "ask", false));
-  }
-  shortcuts.Append(
-      entry("copy-url", List().Append("Accel+Shift+C"), "browser", false));
-  shortcuts.Append(entry("copy-url-markdown",
-                         List().Append("Accel+Alt+Shift+C"), "browser", false));
-#endif
-  shortcuts.Append(entry("glance-split", List(), "browser", false));
-  shortcuts.Append(entry("glance-expand", List(), "browser", false));
-  const auto [select, cycle] = GetSpaceShortcutModifiers();
-  for (int i = 1; i <= 10; ++i) {
-    auto key = static_cast<ui::KeyboardCode>(ui::VKEY_0 + i % 10);
-    shortcuts.Append(entry("space-switch-" + base::NumberToString(i),
-                           List().Append(Chord(ui::Accelerator(key, select))),
-                           "browser", false));
-  }
-  shortcuts.Append(
-      entry("space-forward",
-            List().Append(Chord(ui::Accelerator(ui::VKEY_RIGHT, cycle))),
-            "browser", false));
-  shortcuts.Append(
-      entry("space-backward",
-            List().Append(Chord(ui::Accelerator(ui::VKEY_LEFT, cycle))),
-            "browser", false));
   return shortcuts;
 }
 
@@ -426,10 +311,10 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
                                  : "normal")
           .Set("space", essential ? Value() : Value(data.space()))
           .Set("folder", data.folder() ? Value(*data.folder()) : Value())
-          .Set("container", "")
+          .Set("container", data.container())
           .Set("title", contents->GetTitle())
           .Set("url", contents->GetLastCommittedURL().spec())
-          .Set("active", local && tab->IsActivated())
+          .Set("active", IsActiveInWindow(scope ? scope : owner, tab))
           .Set("loaded", local && Live(contents))
           .Set("loading", local && contents->IsLoading())
           .Set("chrome_tab_id",
@@ -439,7 +324,7 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
           .Set("glance",
                data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
-  result.Set("pinned_changed", data.Changed(tab->GetURL()));
+  result.Set("pinned_changed", data.Changed(tab));
   if (auto split = tab->GetSplit()) {
     auto panes = SplitPanes(tab);
     result.Set(
@@ -455,8 +340,10 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
     List entries;
     for (int i = 0; i < controller.GetEntryCount(); ++i) {
       auto* entry = controller.GetEntryAtIndex(i);
+      // Session serialization records the user-facing navigation URL. This
+      // differs from the implementation URL for pages such as New Tab.
       entries.Append(Dict()
-                         .Set("url", entry->GetURL().spec())
+                         .Set("url", entry->GetVirtualURL().spec())
                          .Set("title", entry->GetTitle()));
     }
     result.Set("history",
@@ -529,7 +416,7 @@ Dict Tree(Window* window) {
         continue;
       }
       if (data.kind() == TabKind::kEssential) {
-        if (space.id == model.active()) {
+        if (space.id == model.active() && data.Visible(model)) {
           essentials.Append(Describe(tab, window, false));
         }
       } else if (data.kind() == TabKind::kNormal && data.space() == space.id) {
@@ -566,7 +453,7 @@ Dict Tree(Window* window) {
                       .Set("name", space.name)
                       .Set("active", space.id == model.active())
                       .Set("icon", space.icon ? Value(*space.icon) : Value())
-                      .Set("container", "")
+                      .Set("container", space.container)
                       .Set("pinned", std::move(pinned))
                       .Set("tabs", std::move(normal)));
   }
@@ -597,20 +484,16 @@ void Layout(Window* window, Reply reply) {
                             "visible", child->IsDrawn() && !bounds.IsEmpty()));
     }
   };
-#if BUILDFLAG(IS_MAC)
+  // When compact is idle the real strip is hidden but remains laid out.
+  // A held drawer supplies its own sidebar and switcher bounds.
   auto* sidebar = VisibleSidebar(view);
-  if (!IsCompact(view))
+  if (!sidebar || !IsCompact(view)) {
     add("sidebar", view->vertical_tab_strip_region_view_for_testing());
-#else
-  auto* sidebar =
-      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-  add("sidebar", view->vertical_tab_strip_region_view_for_testing());
-#endif
+    sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  }
   add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
-  if (view->GetViewByID(kGlanceViewId)) {
-    add("glance", view->GetActiveContentsWebView());
-  }
+  add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
@@ -643,13 +526,15 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              if ((id != "sidebar" &&
-                   ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
-                    !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
-                         .is_valid())) ||
-                  !std::isfinite(row->x) || !std::isfinite(row->y) ||
-                  !std::isfinite(row->width) || !std::isfinite(row->height) ||
-                  row->width < 0 || row->height < 0) {
+              const bool named = id == "space_switcher" || id == "sidebar";
+              const bool uuid_row =
+                  (id.starts_with("tab:") || id.starts_with("folder:")) &&
+                  base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
+                      .is_valid();
+              if ((!named && !uuid_row) || !std::isfinite(row->x) ||
+                  !std::isfinite(row->y) || !std::isfinite(row->width) ||
+                  !std::isfinite(row->height) || row->width < 0 ||
+                  row->height < 0) {
                 return std::move(done).Run(
                     Error("internal", "Invalid sidebar bounds"));
               }
@@ -668,23 +553,119 @@ void Layout(Window* window, Reply reply) {
       Rows()));
 }
 
+bool WriteSnapshotPng(base::FilePath path, SkBitmap bitmap) {
+  auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+  if (!png) {
+    return false;
+  }
+  if (!path.DirName().empty() && !base::CreateDirectory(path.DirName())) {
+    return false;
+  }
+  return base::WriteFile(path, *png);
+}
+
+void CaptureLayout(base::WeakPtr<Window> owner,
+                   std::string path,
+                   Reply reply,
+                   Dict layout) {
+  if (!layout.FindBool("ok").value())
+    return std::move(reply).Run(std::move(layout));
+  if (!owner)
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
+  auto* window = owner.get();
+  if (path.empty()) {
+    return std::move(reply).Run(Error("invalid_args", "Empty capture path"));
+  }
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view->GetWidget();
+  widget->LayoutRootViewIfNecessary();
+  auto* layer = widget->GetLayer();
+  auto* compositor = widget->GetCompositor();
+  if (!layer || !compositor) {
+    return std::move(reply).Run(Error("internal", "No compositor layer"));
+  }
+  const double scale = compositor->device_scale_factor();
+  auto request = std::make_unique<viz::CopyOutputRequest>(
+      viz::CopyOutputRequest::ResultFormat::RGBA,
+      viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+      base::BindOnce(
+          [](base::WeakPtr<Window> window, std::string path, double scale,
+             Value layout, Reply reply,
+             std::unique_ptr<viz::CopyOutputResult> result) {
+            if (!window) {
+              return std::move(reply).Run(
+                  Error("no_such_window", "Window closed"));
+            }
+            if (!result || result->IsEmpty()) {
+              return std::move(reply).Run(
+                  Error("internal", "Empty compositor snapshot"));
+            }
+            auto scoped = result->ScopedAccessSkBitmap();
+            SkBitmap source = scoped.GetOutScopedBitmap();
+            if (!source.readyToDraw()) {
+              return std::move(reply).Run(
+                  Error("internal", "Invalid snapshot bitmap"));
+            }
+            SkBitmap copy;
+            if (!copy.tryAllocPixels(source.info()) ||
+                !source.readPixels(copy.info(), copy.getPixels(),
+                                   copy.rowBytes(), 0, 0)) {
+              return std::move(reply).Run(
+                  Error("internal", "Failed to copy snapshot bitmap"));
+            }
+            auto file = base::FilePath::FromUTF8Unsafe(path);
+            base::ThreadPool::PostTaskAndReplyWithResult(
+                FROM_HERE, {base::MayBlock()},
+                base::BindOnce(&WriteSnapshotPng, std::move(file),
+                               std::move(copy)),
+                base::BindOnce(
+                    [](base::WeakPtr<Window> window, std::string path,
+                       double scale, Value layout, Reply reply, bool wrote) {
+                      if (!wrote) {
+                        return std::move(reply).Run(
+                            Error("internal", "Failed to write PNG"));
+                      }
+                      if (!window) {
+                        return std::move(reply).Run(
+                            Error("no_such_window", "Window closed"));
+                      }
+                      std::move(reply).Run(Success(
+                          Value(Dict()
+                                    .Set("path", std::move(path))
+                                    .Set("scale", scale)
+                                    .Set("layout", std::move(layout)))));
+                    },
+                    window, std::move(path), scale, std::move(layout),
+                    std::move(reply)));
+          },
+          window->GetWeakPtr(), path, scale, std::move(*layout.Find("result")),
+          std::move(reply)));
+  request->set_result_task_runner(
+      base::SequencedTaskRunner::GetCurrentDefault());
+  layer->RequestCopyOfOutput(std::move(request));
+  compositor->ScheduleFullRedraw();
+}
+
 Dict State(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* sidebar = view->vertical_tab_strip_region_view_for_testing();
   auto* bar = view->GetLocationBarView();
   ModelTab* active = window->GetTabStripModel()->GetActiveTab();
+  auto& spaces = WindowSpaces::From(window);
+  auto* vertical = tabs::VerticalTabStripStateController::From(window);
+  const bool sidebar_visible = sidebar && sidebar->IsDrawn();
+  const int sidebar_width = sidebar_visible ? sidebar->width()
+                            : vertical      ? vertical->GetUncollapsedWidth()
+                                            : 0;
   auto state =
       Dict()
           .Set("window", Id(window))
-          .Set("active_space", WindowSpaces::From(window).active())
+          .Set("active_space", spaces.active())
           .Set("sidebar",
                Dict()
-                   .Set("visible", sidebar && sidebar->IsDrawn())
-                   .Set("width", sidebar ? sidebar->width() : 0)
-                   .Set("expanded",
-                        sidebar &&
-                            !tabs::VerticalTabStripStateController::From(window)
-                                 ->IsCollapsed())
+                   .Set("visible", sidebar_visible)
+                   .Set("width", sidebar_width)
+                   .Set("expanded", vertical && !vertical->IsCollapsed())
                    .Set("side", "left"))
           .Set("urlbar",
                Dict()
@@ -694,15 +675,8 @@ Dict State(Window* window) {
                    .Set("query", bar ? bar->GetOmniboxView()->GetText()
                                      : std::u16string()))
           .Set("glance", Value());
-#if BUILDFLAG(IS_MAC)
   state.FindDict("urlbar")->Set("search_mode", Value());
   state.FindDict("urlbar")->Set("results", List());
-#else
-  state.Set("missing", List()
-                           .Append("compact")
-                           .Append("urlbar.search_mode")
-                           .Append("urlbar.results"));
-#endif
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
   if (parent) {
     state.Set("glance",
@@ -730,9 +704,7 @@ Dict State(Window* window) {
     toasts.Append(Dict().Set("kind", "split-limit"));
   }
   state.Set("toasts", std::move(toasts));
-#if BUILDFLAG(IS_MAC)
   ReadOverlays(view, state);
-#endif
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -748,7 +720,15 @@ Dict State(Window* window) {
   } else {
     state.Set("split", Value());
   }
-  if (active) {
+  const auto& placeholder = spaces.placeholder_tab();
+  if (!placeholder.empty()) {
+    auto* preview = view->GetViewByID(kSyncPreviewId);
+    CHECK(preview && preview->GetVisible());
+    state.Set("split", Value());
+    state.Set("glance", Value());
+    state.Set("focus", Dict().Set("area", "none").Set("tab", Value()));
+    state.Set("content", Dict().Set("tab", placeholder).Set("live", false));
+  } else if (active) {
     state.Set("content", Dict()
                              .Set("tab", OpenTabData::Id(active))
                              .Set("live", Live(active->GetContents())));
@@ -759,13 +739,14 @@ Dict State(Window* window) {
 Dict OpenTab(Window* window, const Dict& args) {
   const auto* space = args.FindString("space");
   auto& spaces = WindowSpaces::From(window);
-  if (space && !spaces.Find(*space)) {
-    return Error("no_such_space", *space);
+  auto* target = spaces.Find(space ? *space : spaces.active());
+  if (!target) {
+    return Error("no_such_space", space ? *space : spaces.active());
   }
   const auto* container = args.FindString("container");
-  if (container && !container->empty()) {
-    return Error("not_implemented", "Containers",
-                 Dict().Set("arg", "container").Set("value", *container));
+  if (container && !container->empty() &&
+      !HasContainer(window->GetProfile(), *container)) {
+    return Error("invalid_args", "Unknown container");
   }
   GURL url(*args.FindString("url"));
   if (!url.is_valid()) {
@@ -774,10 +755,12 @@ Dict OpenTab(Window* window, const Dict& args) {
   // Navigate constructs the TabModel synchronously. Consume the requested
   // Space there so creation and activation already use the final index.
   NavigateParams params(window, url, ui::PAGE_TRANSITION_TYPED);
-  params.disposition = args.FindBool("foreground").value_or(true)
-                           ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
-                           : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
-  auto insertion = spaces.SetInsertionSpace(space ? *space : spaces.active());
+  params.disposition =
+      args.FindBool("foreground").value_or(true)
+          ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+          : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  params.open_container = container ? *container : target->container;
+  auto insertion = spaces.SetInsertionSpace(target->id);
   Navigate(&params);
   if (!params.navigated_or_inserted_contents) {
     return Error("rejected", "Tab was not opened",
@@ -914,7 +897,14 @@ void Click(Window* window,
   content::WebContents* contents = tab->GetContents();
   std::string selector;
   if (surface == "sidebar") {
-    if (!OpenTabData::From(tab).Visible(WindowSpaces::From(window).active())) {
+    // This endpoint acknowledges row activation and split selection. A
+    // context menu does neither, so reject it before dispatching input.
+    if (const auto* button = args.FindString("button");
+        button && *button != "left")
+      return std::move(reply).Run(
+          Error("not_implemented", "Sidebar mouse button",
+                Dict().Set("arg", "button").Set("value", *button)));
+    if (!OpenTabData::From(tab).Visible(WindowSpaces::From(window))) {
       return std::move(reply).Run(Error("not_visible", "Tab in another Space"));
     }
     auto* sidebar = VisibleSidebar(view);
@@ -1064,16 +1054,23 @@ List Windows() {
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     auto* active = window->GetTabStripModel()->GetActiveTab();
     auto* frame = window->GetWindow();
+    const auto& spaces = WindowSpaces::From(window);
+    const auto& placeholder = spaces.placeholder_tab();
+    const Value active_id = !placeholder.empty() ? Value(placeholder)
+                            : active ? Value(OpenTabData::Id(active))
+                                     : Value();
     windows.Append(
         Dict()
             .Set("id", Id(window))
-            .Set("kind",
-                 window->GetType() == Window::TYPE_NORMAL ? "normal" : "popup")
-            .Set("synced", WindowSpaces::From(window).peer() != nullptr)
+            .Set("kind", spaces.little()                            ? "little"
+                         : window->GetType() == Window::TYPE_NORMAL ? "normal"
+                                                                    : "popup")
+            .Set("synced", window->GetType() == Window::TYPE_NORMAL &&
+                               !window->GetProfile()->IsOffTheRecord() &&
+                               spaces.synced())
             .Set("focused", window == focused)
-            .Set("active_space", WindowSpaces::From(window).active())
-            .Set("active_tab",
-                 active ? Value(OpenTabData::Id(active)) : Value())
+            .Set("active_space", spaces.active())
+            .Set("active_tab", active_id.Clone())
             .Set("bounds", Bounds(frame->GetBounds())));
   }
   return windows;
@@ -1082,10 +1079,12 @@ List Windows() {
 void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   auto it = std::ranges::find(kCommands, cmd, &Command::name);
   if (it == std::end(kCommands)) {
-    return std::move(reply).Run(Error(std::ranges::contains(kPending, cmd)
-                                          ? "not_implemented"
-                                          : "unknown_command",
-                                      cmd));
+#if !BUILDFLAG(IS_MAC)
+    if (std::ranges::contains(kPending, cmd)) {
+      return std::move(reply).Run(Error("not_implemented", cmd));
+    }
+#endif
+    return std::move(reply).Run(Error("unknown_command", cmd));
   }
   if (!Valid(args, it->arguments)) {
     return std::move(reply).Run(Error("invalid_args", cmd));
@@ -1112,30 +1111,29 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "shortcuts.list") {
     return std::move(reply).Run(Success(Value(Shortcuts())));
   }
-  if (cmd == "window.new") {
-    Window* source = nullptr;
-    if (args.FindBool("synced").value_or(true)) {
-      for (auto* candidate : GetAllBrowserWindowInterfaces()) {
-        if (candidate->GetType() == Window::TYPE_NORMAL &&
-            candidate->GetProfile() == ProfileManager::GetLastUsedProfile() &&
-            !WindowSpaces::From(candidate).peer()) {
-          source = candidate;
-          break;
-        }
-      }
-      if (!source) {
-        return std::move(reply).Run(
-            Error("not_implemented", "Additional synced windows"));
-      }
+  if (cmd == "container.create") {
+    std::string name = *args.FindString("name");
+    base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    if (name.empty() || name.size() > 400) {
+      return std::move(reply).Run(Error("invalid_args", "Invalid container"));
     }
-    auto* created =
-        chrome::OpenEmptyWindow(ProfileManager::GetLastUsedProfile(), false);
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    if (profile->IsOffTheRecord()) {
+      return std::move(reply).Run(
+          Error("rejected", "Private window",
+                Dict().Set("reason", "private-window")));
+    }
+    return std::move(reply).Run(Success(
+        Value(Dict().Set("container", CreateContainer(profile, name)))));
+  }
+  if (cmd == "window.new") {
+    const bool synced = args.FindBool("synced").value_or(true);
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    auto* created = synced ? chrome::OpenEmptyWindow(profile, false)
+                           : OpenUnsyncedWindow(profile);
     if (!created) {
       return std::move(reply).Run(Error("rejected", "Cannot open window",
                                         Dict().Set("reason", "window")));
-    }
-    if (source) {
-      WindowSpaces::From(created).Link(created, source);
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("window", Id(created)))));
@@ -1165,7 +1163,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(
                view->GetWidget()->GetNativeView())) {
         if (widget != install && !widget->IsClosed() && widget->IsVisible() &&
-            widget->widget_delegate() && widget->widget_delegate()->AsDialogDelegate()) {
+            widget->widget_delegate() &&
+            widget->widget_delegate()->AsDialogDelegate()) {
           return std::move(reply).Run(
               Error("not_implemented", "Dialog details"));
         }
@@ -1181,41 +1180,43 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "pref.set") {
     const auto& name = *args.FindString("name");
-#if BUILDFLAG(IS_MAC)
     auto* prefs = ProfileManager::GetLastUsedProfile()->GetPrefs();
-    if (name == "urlbar.replace_newtab") {
+    if (name == "urlbar.replace_newtab" ||
+        name == "privacy.query_stripping.strip_on_share.enabled") {
       auto value = args.FindBool("value");
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
-      prefs->SetBoolean("open.urlbar.replace_newtab", *value);
+      prefs->SetBoolean(name == "urlbar.replace_newtab"
+                            ? "open.urlbar.replace_newtab"
+                            : "open.strip_on_share",
+                        *value);
       return std::move(reply).Run(Success());
     }
-    constexpr std::string_view prefix = "shortcuts.conflict.";
-    if (name.starts_with(prefix)) {
-      auto action = name.substr(prefix.size());
-      auto* value = args.FindString("value");
-      if (!value ||
-          (*value != "ask" && *value != "browser" && *value != "website"))
+    if (name.starts_with("shortcuts.conflict.")) {
+      const auto* value = args.FindString("value");
+      if (!value) {
+        return std::move(reply).Run(Error("invalid_args", "Expected string"));
+      }
+      const auto action = std::string_view(name).substr(
+          std::string_view("shortcuts.conflict.").size());
+      const auto status = SetShortcutConflict(
+          ProfileManager::GetLastUsedProfile(), action, *value);
+      if (status == ShortcutPrefError::kInvalidArgs) {
         return std::move(reply).Run(
-            Error("invalid_args", "Invalid shortcut policy"));
-      if (action == "close-tab" || action == "close-window")
+            Error("invalid_args", "Invalid shortcut conflict preference"));
+      }
+      if (status == ShortcutPrefError::kLocked) {
         return std::move(reply).Run(
-            Error("rejected", action, Dict().Set("reason", "locked")));
-      if (action != "key_savePage" && action != "toggle-pin-tab" &&
-          action != "compact-mode-toggle" &&
-          action != "compact-mode-show-sidebar")
-        return std::move(reply).Run(Error("not_implemented", action));
-      ScopedDictPrefUpdate(prefs, "open.shortcut_conflicts")
-          ->Set(action, *value);
+            Error("rejected", "Shortcut conflict policy is locked",
+                  Dict().Set("reason", "conflict-locked")));
+      }
       return std::move(reply).Run(Success());
     }
-#endif
     if (name != "glance.activation_modifiers") {
       const bool known = name == "pinned.close_behavior" ||
                          name == "tabs.select_recently_used_on_close" ||
                          name == "spaces.wrap_around" ||
-                         name == "urlbar.replace_newtab" ||
-                         name.starts_with("shortcuts.conflict.");
+                         name == "urlbar.replace_newtab";
       return std::move(reply).Run(
           Error(known ? "not_implemented" : "invalid_args", "Preference"));
     }
@@ -1231,14 +1232,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "command.run") {
     const auto& action = *args.FindString("action");
     if (action != "glance-split" && action != "glance-expand") {
-#if BUILDFLAG(IS_MAC)
       if (ImplementsAction(action))
         return std::move(reply).Run(
             RunAction(window, action)
                 ? Success()
                 : Error("rejected", action,
                         Dict().Set("reason", "unavailable")));
-#endif
       return std::move(reply).Run(Error("not_implemented", action));
     }
     if (!RunGlance(window, action == "glance-split" ? GlanceCommand::kSplit
@@ -1288,18 +1287,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!ValidSpace(name, glyph)) {
       return std::move(reply).Run(Error("invalid_args", "Invalid Space"));
     }
+    std::string container_id;
     if (auto* container = args.FindString("container");
         container && !container->empty()) {
-      return std::move(reply).Run(
-          Error("not_implemented", "Containers",
-                Dict().Set("arg", "container").Set("value", *container)));
+      if (!HasContainer(window->GetProfile(), *container)) {
+        return std::move(reply).Run(Error("invalid_args", "Unknown container"));
+      }
+      container_id = *container;
     }
     if (window->GetProfile()->IsOffTheRecord()) {
       return std::move(reply).Run(
           Error("rejected", "Private window",
                 Dict().Set("reason", "private-window")));
     }
-    auto id = WindowSpaces::From(window).Create(window, name, glyph);
+    auto id =
+        WindowSpaces::From(window).Create(window, name, glyph, container_id);
     return std::move(reply).Run(Success(Value(Dict().Set("space", id))));
   }
   if (cmd == "space.activate") {
@@ -1312,6 +1314,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success());
   }
   if (cmd == "window.focus") {
+    RestorePreview(window);
     window->GetWindow()->Activate();
     return std::move(reply).Run(Success());
   }
@@ -1324,6 +1327,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.layout") {
     return Layout(window, std::move(reply));
+  }
+  if (cmd == "capture.window") {
+    return Layout(window,
+                  base::BindOnce(&CaptureLayout, window->GetWeakPtr(),
+                                 *args.FindString("path"), std::move(reply)));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));

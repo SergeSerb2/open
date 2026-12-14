@@ -1,0 +1,9 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1496,4 +1496,6 @@
+       "//chrome/browser/ui/views/extensions:extension_install_dialog_view",
+       "//components/devtools/simple_devtools_protocol_client",
++      "//components/viz/common",
++      "//ui/gfx/codec",
+       "//open:surfaces",
+       "//open:tab_actions",

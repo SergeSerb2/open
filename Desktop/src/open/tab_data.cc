@@ -19,15 +19,19 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -54,9 +58,48 @@ struct RestoredTab : base::SupportsUserData::Data {
 DEFINE_USER_DATA(WindowSpaces);
 DEFINE_USER_DATA(OpenTabData);
 
+bool HasContainer(Profile* profile, const std::string& id) {
+  return !id.empty() &&
+         profile->GetPrefs()->GetDict(kContainersPref).contains(id);
+}
+
+std::string CreateContainer(Profile* profile, std::string name) {
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kContainersPref);
+    update->Set(id, std::move(name));
+  }
+  prefs->CommitPendingWrite();
+  return id;
+}
+
+content::StoragePartitionConfig ContainerStoragePartitionConfig(
+    content::BrowserContext* context,
+    const std::string& container_id) {
+  if (container_id.empty()) {
+    return content::StoragePartitionConfig::CreateDefault(context);
+  }
+  return content::StoragePartitionConfig::Create(
+      context, kContainerPartitionDomain, container_id,
+      context->IsOffTheRecord());
+}
+
+scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
+    content::BrowserContext* context,
+    const GURL& url,
+    const std::string& container_id) {
+  if (container_id.empty()) {
+    return nullptr;
+  }
+  return content::SiteInstance::CreateForFixedStoragePartition(
+      context, url, ContainerStoragePartitionConfig(context, container_id));
+}
+
 WindowSpaces::WindowSpaces(ui::UnownedUserDataHost& host)
     : spaces_({{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Default",
-                std::nullopt, ""}}),
+                std::nullopt, "", ""}}),
       active_(spaces_.front().id),
       registration_(host, *this) {}
 
@@ -104,18 +147,67 @@ WindowSpaces& WindowSpaces::From(BrowserWindowInterface* window) {
   return *Get(window->GetUnownedUserDataHost());
 }
 
-void WindowSpaces::Link(BrowserWindowInterface* window,
-                        BrowserWindowInterface* source) {
-  auto& original = From(source);
-  spaces_ = original.spaces_;
-  folders_ = original.folders_;
-  active_ = original.active_;
-  peer_ = source->GetWeakPtr();
-  original.peer_ = window->GetWeakPtr();
-  for (auto* tab : *window->GetTabStripModel()) {
-    OpenTabData::From(tab).Move(tab, active_);
+WindowSpaces* WindowSpaces::MaybeFrom(BrowserWindowInterface* window) {
+  return window ? Get(window->GetUnownedUserDataHost()) : nullptr;
+}
+
+void WindowSpaces::Initialize(
+    BrowserWindowInterface* window,
+    bool synced,
+    base::RepeatingCallback<void(BrowserWindowInterface*)> focus) {
+  synced_ = synced && !window->GetProfile()->IsOffTheRecord();
+  focus_ = window->RegisterDidBecomeActive(std::move(focus));
+  const auto peers = Peers(window);
+  if (!peers.empty()) {
+    auto& original = From(peers.front());
+    spaces_ = original.spaces_;
+    active_ = original.active_;
+    RestoreFolders(window);
   }
-  Save(window);
+}
+
+std::vector<BrowserWindowInterface*> WindowSpaces::Peers(
+    BrowserWindowInterface* window) const {
+  std::vector<BrowserWindowInterface*> peers;
+  if (!synced_ || !window ||
+      window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      window->GetProfile()->IsOffTheRecord()) {
+    return peers;
+  }
+  for (auto* candidate : GetAllBrowserWindowInterfaces()) {
+    if (candidate == window ||
+        candidate->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        candidate->GetProfile() != window->GetProfile()) {
+      continue;
+    }
+    auto* other = MaybeFrom(candidate);
+    if (other && other->synced() && !other->closing() && !other->restoring_) {
+      peers.push_back(candidate);
+    }
+  }
+  return peers;
+}
+
+void WindowSpaces::NotifyPeers(BrowserWindowInterface* window) const {
+  for (auto* peer : Peers(window)) {
+    From(peer).changed_.Notify();
+  }
+}
+
+void WindowSpaces::SetPlaceholder(BrowserWindowInterface* window,
+                                  std::string tab_id) {
+  placeholder_tab_ = std::move(tab_id);
+  changed_.Notify();
+  NotifyPeers(window);
+}
+
+void WindowSpaces::ClearPlaceholder(BrowserWindowInterface* window) {
+  if (placeholder_tab_.empty()) {
+    return;
+  }
+  placeholder_tab_.clear();
+  changed_.Notify();
+  NotifyPeers(window);
 }
 
 void WindowSpaces::RestoreFolders(BrowserWindowInterface* window) {
@@ -208,8 +300,10 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
     // Synced strips can transfer a split before the next session restore.
     // Publish its entire ancestry before notifying either sidebar. Revealed
     // rows belong to the window and are not part of the shared record.
-    if (peer_) {
-      auto& peer = From(peer_.get());
+    for (auto* target : Peers(window)) {
+      auto& peer = From(target);
+      if (!peer.Find(space))
+        continue;
       if (auto* copy = peer.FindMutableFolder(folder.id)) {
         copy->name = folder.name;
         if (copy->collapsed != folder.collapsed) {
@@ -350,13 +444,15 @@ Space* WindowSpaces::Find(const std::string& id) {
 
 std::string WindowSpaces::Create(BrowserWindowInterface* window,
                                  std::string name,
-                                 std::optional<std::string> icon) {
+                                 std::optional<std::string> icon,
+                                 std::string container) {
   spaces_.push_back({base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                     std::move(name), std::move(icon), ""});
-  if (peer_) {
-    auto& other = From(peer_.get());
+                     std::move(name), std::move(icon), "",
+                     std::move(container)});
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
     other.spaces_.push_back(spaces_.back());
-    other.Save(peer_.get());
+    other.Save(peer);
   }
   Save(window);
   return spaces_.back().id;
@@ -366,16 +462,19 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
                           Space& space,
                           std::string name) {
   space.name = std::move(name);
-  if (peer_) {
-    auto& other = From(peer_.get());
-    other.Find(space.id)->name = space.name;
-    other.Save(peer_.get());
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
+    if (auto* match = other.Find(space.id)) {
+      match->name = space.name;
+      other.Save(peer);
+    }
   }
   Save(window);
 }
 
 std::string WindowSpaces::TakeInsertionSpace() {
-  return insertion_space_.empty() ? active_ : std::exchange(insertion_space_, {});
+  return insertion_space_.empty() ? active_
+                                  : std::exchange(insertion_space_, {});
 }
 
 int WindowSpaces::ConstrainIndex(TabStripModel& strip,
@@ -397,9 +496,8 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
       pin = *pinned;
     }
     const bool essential = pin && data.kind() == TabKind::kEssential;
-    const auto& space = !pin && data.kind() == TabKind::kEssential
-                            ? active_
-                            : data.space();
+    const auto& space =
+        !pin && data.kind() == TabKind::kEssential ? active_ : data.space();
     // PinnedItems emits direct children first, then folders in creation
     // order, recursively. Keep native indices in the same depth-first order.
     std::array<size_t, kMaxFolderDepth> path{};
@@ -439,11 +537,18 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     tab = parent;
   }
   auto& data = OpenTabData::From(tab);
-  if (restoring_) {
+  if (restoring_ || transferring_) {
     return;
   }
+  placeholder_tab_.clear();
   if (data.kind() == TabKind::kEssential) {
-    changed_.Notify();
+    if (!data.Visible(*this)) {
+      auto match =
+          std::ranges::find(spaces_, data.container(), &Space::container);
+      CHECK(match != spaces_.end());
+      active_ = match->id;
+    }
+    Save(tab->GetBrowserWindowInterface());
     return;
   }
   active_ = data.space();
@@ -462,9 +567,13 @@ std::string WindowSpaces::Serialize() const {
     if (space.icon) {
       item.Set("icon", *space.icon);
     }
+    if (!space.container.empty()) {
+      item.Set("container", space.container);
+    }
     list.Append(std::move(item));
   }
   return base::WriteJson(base::DictValue()
+                             .Set("synced", synced_)
                              .Set("active", active_)
                              .Set("spaces", std::move(list)))
       .value();
@@ -472,14 +581,17 @@ std::string WindowSpaces::Serialize() const {
 
 void WindowSpaces::Restore(const std::string& data) {
   auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC).value();
+  // Sessions predating window sync contain only normal synced windows.
+  synced_ = state.FindBool("synced").value_or(true);
   active_ = *state.FindString("active");
   spaces_.clear();
   for (const auto& value : *state.FindList("spaces")) {
     const auto& item = value.GetDict();
     const auto* icon = item.FindString("icon");
+    const auto* container = item.FindString("container");
     spaces_.push_back({*item.FindString("id"), *item.FindString("name"),
                        icon ? std::make_optional(*icon) : std::nullopt,
-                       *item.FindString("last")});
+                       *item.FindString("last"), container ? *container : ""});
   }
 }
 
@@ -512,9 +624,7 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
                                 Serialize());
   }
   changed_.Notify();
-  if (peer_) {
-    From(peer_.get()).changed_.Notify();
-  }
+  NotifyPeers(window);
 }
 
 // Keep the browser's trusted input separate from renderer navigation requests.
@@ -550,6 +660,22 @@ class OpenTabData::Interaction
   void OnFocusChangedInPage(
       const content::FocusedNodeDetails& details) override {
     focused_ = !details.node_bounds_in_screen.IsEmpty();
+  }
+
+  void TitleWasSet(content::NavigationEntry*) override { NotifyTabPeers(); }
+
+  void DidFinishNavigation(content::NavigationHandle*) override {
+    NotifyTabPeers();
+  }
+
+  void NotifyTabPeers() {
+    if (auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents())) {
+      if (auto* window = tab->GetBrowserWindowInterface()) {
+        if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
+          spaces->NotifyPeers(window);
+        }
+      }
+    }
   }
 
   void RenderFrameDeleted(content::RenderFrameHost* frame) override {
@@ -656,11 +782,20 @@ bool OpenTabData::ConfirmEscape(tabs::TabInterface* preview) {
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
     : interaction_(std::make_unique<Interaction>(tab)),
-      space_(WindowSpaces::From(tab.GetBrowserWindowInterface()).TakeInsertionSpace()),
+      space_(WindowSpaces::From(tab.GetBrowserWindowInterface())
+                 .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
   if (!restored) {
     id_ = base::Uuid::GenerateRandomV4();
+    const auto& partition = tab.GetContents()
+                                ->GetSiteInstance()
+                                ->GetSecurityPrincipal()
+                                .GetStoragePartitionConfig();
+    if (!partition.is_default() &&
+        partition.partition_domain() == kContainerPartitionDomain) {
+      container_ = partition.partition_name();
+    }
   } else {
     const auto& value = static_cast<RestoredTab*>(restored.get())->data;
     // P2 stored just the UUID. Preserve its identity when upgrading a session.
@@ -669,6 +804,9 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
           base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
       id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
       space_ = *data.FindString("space");
+      if (const auto* container = data.FindString("container")) {
+        container_ = *container;
+      }
       single_left_ = data.FindBool("single_left").value_or(false);
       grid_ = data.FindBool("grid").value_or(false);
       if (const auto* url = data.FindString("pin")) {
@@ -705,10 +843,23 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       }));
   pinned_ = tab.RegisterPinnedStateChanged(
       base::BindRepeating(&OpenTabData::OnPinned, base::Unretained(this)));
+  if (auto* window = tab.GetBrowserWindowInterface()) {
+    WindowSpaces::From(window).NotifyPeers(window);
+  }
 }
 
 OpenTabData::~OpenTabData() {
+  const std::string id = id_.AsLowercaseString();
   Index().erase(id_);
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
+      if (spaces->placeholder_tab() == id) {
+        spaces->ClearPlaceholder(window);
+      } else if (spaces->synced()) {
+        spaces->NotifyChanged();
+      }
+    }
+  }
 }
 
 OpenTabData& OpenTabData::From(tabs::TabInterface* tab) {
@@ -729,6 +880,15 @@ void OpenTabData::StageRestore(content::WebContents* contents,
   contents->SetUserData(kTabKey, std::make_unique<RestoredTab>(data));
 }
 
+std::string OpenTabData::RestoredContainer(const std::string& data) {
+  if (!data.starts_with('{')) {
+    return {};
+  }
+  auto parsed = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
+  const auto* container = parsed ? parsed->FindString("container") : nullptr;
+  return container ? *container : std::string();
+}
+
 std::string OpenTabData::Id(const tabs::TabInterface* tab) {
   return From(tab).id_.AsLowercaseString();
 }
@@ -747,6 +907,9 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   auto row = base::DictValue()
                  .Set("id", data.id_.AsLowercaseString())
                  .Set("space", data.space_);
+  if (!data.container_.empty()) {
+    row.Set("container", data.container_);
+  }
   if (data.grid_) {
     row.Set("grid", true);
     if (data.single_left_) {
@@ -776,11 +939,22 @@ void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
   }
 }
 
-bool OpenTabData::Visible(const std::string& active) const {
-  return kind_ == TabKind::kEssential || space_ == active;
+bool OpenTabData::Visible(const WindowSpaces& spaces) const {
+  if (kind_ != TabKind::kEssential)
+    return space_ == spaces.active();
+  auto active = std::ranges::find(spaces.all(), spaces.active(), &Space::id);
+  CHECK(active != spaces.all().end());
+  return container_ == active->container ||
+         (active->container.empty() &&
+          !std::ranges::contains(spaces.all(), container_, &Space::container));
 }
 
-bool OpenTabData::Changed(const GURL& url) const {
+bool OpenTabData::Changed(const tabs::TabInterface* tab) const {
+  auto* contents = tab->GetContents();
+  if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    return false;
+  }
+  const GURL& url = tab->GetURL();
   return kind_ == TabKind::kPinned && !url.is_empty() && !url.IsAboutBlank() &&
          !pinned_entry_->virtual_url().EqualsIgnoringRef(url);
 }

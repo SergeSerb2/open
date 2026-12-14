@@ -80,8 +80,18 @@ const actions: SidebarActions = {
 const render = location.hash === '#compact' ?
     mountDrawer(root, actions) : mountSidebar(root, actions);
 
-// The Library drawer is a separate browser feature.
-root.querySelector<HTMLButtonElement>('[data-open=library]')!.disabled = true;
+const library = document.createElement('nav');
+library.setAttribute('aria-label', 'Library');
+library.id = 'library';
+library.hidden = true;
+root.after(library);
+
+function libraryButton(label: string, run: () => void) {
+  const button = document.createElement('button');
+  button.textContent = label;
+  button.onclick = run;
+  library.append(button);
+}
 
 page.showSidebar.addListener(model => {
   spaces = model.spaces;
@@ -105,6 +115,21 @@ page.showSidebar.addListener(model => {
     pinned,
     tabs: model.tabs.map(row),
   });
+  library.hidden = !model.libraryOpen;
+  if (model.libraryOpen) {
+    library.replaceChildren();
+    libraryButton('Close Library', actions.openLibrary);
+    libraryButton('Downloads', () => sidebar.openLibraryPage(false));
+    libraryButton('History', () => sidebar.openLibraryPage(true));
+    if (model.foldersAvailable) {
+      for (const space of spaces) {
+        libraryButton(space.name, () => {
+          actions.openLibrary();
+          actions.switchSpace(space.id);
+        });
+      }
+    }
+  }
   if (model.revision) {
     sidebar.rendered(model.revision);
   }
@@ -114,11 +139,13 @@ page.showSidebar.addListener(model => {
 });
 page.getRowBounds.addListener(() => {
   const rows = Array.from(root.querySelectorAll<HTMLElement>(
-      '[data-open=tab], [data-open=folder-label]'), element => {
+      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher]'), element => {
     const folder = element.closest<HTMLElement>('[data-open=folder]');
     const id = element.matches('[data-open=tab]')
       ? 'tab:' + element.dataset['id']
-      : 'folder:' + folder!.dataset['id'];
+      : element.matches('[data-open=space-switcher]')
+        ? 'space_switcher'
+        : 'folder:' + folder!.dataset['id'];
     const {x, y, width, height} = element.getBoundingClientRect();
     return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
   });

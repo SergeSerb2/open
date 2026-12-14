@@ -29,6 +29,12 @@ bool AddModifier(std::string_view name, NSEventModifierFlags& flags) {
 }
 
 ui::KeyboardCode Key(std::string_view name) {
+  if (name == "*")
+    return ui::VKEY_8;
+  if (name == "F3")
+    return ui::VKEY_F3;
+  if (name == "F5")
+    return ui::VKEY_F5;
   if (name.size() == 1) {
     return ui::KeyboardCodeFromCharCode(name.front());
   }

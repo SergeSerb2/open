@@ -1009,3 +1009,26 @@ svg[filled] {
   color: var(--open-branding-bg);
   box-shadow: var(--open-selected-shadow);
 }
+
+#library:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  overflow: auto;
+  background: Canvas;
+  color: CanvasText;
+  z-index: 1;
+}
+
+#library button {
+  padding: 8px;
+  text-align: start;
+  border-radius: 6px;
+}
+
+#library button:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}

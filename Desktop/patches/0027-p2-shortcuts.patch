@@ -1,0 +1,202 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1045,4 +1045,14 @@
+   defines = [ "ZLIB_CONST" ]
+
++  if (is_mac || is_linux || is_win) {
++    sources += [
++      "//open/floating_view.h",
++      "//open/overlays.cc",
++      "//open/overlays.h",
++      "//open/urlbar.cc",
++      "//open/urlbar.h",
++    ]
++  }
++
+   if (is_mac || is_linux) {
+     sources += [
+@@ -1057,10 +1067,5 @@
+       sources += [
+         "//open/automation/input_mac.mm",
+-        "//open/floating_view.h",
+-        "//open/overlays.cc",
+-        "//open/overlays.h",
+         "//open/overlays_mac.mm",
+-        "//open/urlbar.cc",
+-        "//open/urlbar.h",
+       ]
+     }
+@@ -1489,6 +1494,9 @@
+   ]
+
+-  if (is_mac || is_linux) {
++  if (is_mac || is_linux || is_win) {
+     deps += [
++      "//open:surfaces",
++      "//open:tab_actions",
++      "//open:ui",
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
+@@ -1498,7 +1506,4 @@
+       "//components/viz/common",
+       "//ui/gfx/codec",
+-      "//open:surfaces",
+-      "//open:tab_actions",
+-      "//open:ui",
+     ]
+   }
+--- a/chrome/browser/ui/accelerator_table.cc
++++ b/chrome/browser/ui/accelerator_table.cc
+@@ -54,25 +54,22 @@
+
+ #if !BUILDFLAG(IS_MAC)
+     {ui::VKEY_D, ui::EF_PLATFORM_ACCELERATOR, IDC_BOOKMARK_THIS_TAB},
+-    {ui::VKEY_D, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+-     IDC_BOOKMARK_ALL_TABS},
+     {ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR, IDC_CLOSE_TAB},
+     {ui::VKEY_W, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_CLOSE_WINDOW},
+     {ui::VKEY_F, ui::EF_PLATFORM_ACCELERATOR, IDC_FIND},
+-    {ui::VKEY_A, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+-     IDC_TAB_SEARCH},
+     {ui::VKEY_G, ui::EF_PLATFORM_ACCELERATOR, IDC_FIND_NEXT},
+     {ui::VKEY_G, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_FIND_PREVIOUS},
+     {ui::VKEY_L, ui::EF_PLATFORM_ACCELERATOR, IDC_FOCUS_LOCATION},
+     {ui::VKEY_T, ui::EF_PLATFORM_ACCELERATOR, IDC_NEW_TAB},
+-    {ui::VKEY_O, ui::EF_PLATFORM_ACCELERATOR, IDC_OPEN_FILE},
+     {ui::VKEY_P, ui::EF_PLATFORM_ACCELERATOR, IDC_PRINT},
+     {ui::VKEY_R, ui::EF_PLATFORM_ACCELERATOR, IDC_RELOAD},
+     {ui::VKEY_R, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_RELOAD_BYPASSING_CACHE},
+-    {ui::VKEY_S, ui::EF_PLATFORM_ACCELERATOR, IDC_SAVE_PAGE},
++    {ui::VKEY_S,
++     ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
++     IDC_SAVE_PAGE},
+     {ui::VKEY_9, ui::EF_PLATFORM_ACCELERATOR, IDC_SELECT_LAST_TAB},
+     {ui::VKEY_NUMPAD9, ui::EF_PLATFORM_ACCELERATOR, IDC_SELECT_LAST_TAB},
+     // Control modifier is rarely used on Mac, so we allow it only in several
+@@ -130,7 +127,7 @@
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+     {ui::VKEY_I, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FEEDBACK},
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-    {ui::VKEY_N, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
++    {ui::VKEY_P, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_NEW_INCOGNITO_WINDOW},
+     {ui::VKEY_N, ui::EF_PLATFORM_ACCELERATOR, IDC_NEW_WINDOW},
+     {ui::VKEY_T, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+@@ -143,7 +140,6 @@
+     {ui::VKEY_LEFT, ui::EF_ALT_DOWN, IDC_BACK},
+     {ui::VKEY_LEFT, ui::EF_ALTGR_DOWN, IDC_BACK},
+     {ui::VKEY_B, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_BOOKMARKS},
+-    {ui::VKEY_D, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_DUPLICATE_TAB},
+     {ui::VKEY_D, ui::EF_ALT_DOWN, IDC_FOCUS_LOCATION},
+     {ui::VKEY_E, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
+     {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
+--- a/chrome/browser/ui/cocoa/accelerators_cocoa.mm
++++ b/chrome/browser/ui/cocoa/accelerators_cocoa.mm
+@@ -40,13 +40,14 @@
+     {IDC_DEV_TOOLS_INSPECT, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN, ui::VKEY_C},
+     {IDC_FIND, ui::EF_COMMAND_DOWN, ui::VKEY_F},
+     {IDC_NEW_INCOGNITO_WINDOW, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+-     ui::VKEY_N},
++     ui::VKEY_P},
+     {IDC_NEW_TAB, ui::EF_COMMAND_DOWN, ui::VKEY_T},
+     {IDC_NEW_WINDOW, ui::EF_COMMAND_DOWN, ui::VKEY_N},
+     {IDC_PASTE, ui::EF_COMMAND_DOWN, ui::VKEY_V},
+     {IDC_PRINT, ui::EF_COMMAND_DOWN, ui::VKEY_P},
+     {IDC_RESTORE_TAB, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_T},
+-    {IDC_SAVE_PAGE, ui::EF_COMMAND_DOWN, ui::VKEY_S},
++    {IDC_SAVE_PAGE,
++     ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_S},
+     {IDC_SHOW_BOOKMARK_BAR, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+      ui::VKEY_B},
+     {IDC_SHOW_BOOKMARK_MANAGER, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN,
+@@ -65,7 +66,6 @@
+     {IDC_WEB_APP_SETTINGS, ui::EF_COMMAND_DOWN, ui::VKEY_OEM_COMMA},
+     {IDC_HIDE_APP, ui::EF_COMMAND_DOWN, ui::VKEY_H},
+     {IDC_EXIT, ui::EF_COMMAND_DOWN, ui::VKEY_Q},
+-    {IDC_OPEN_FILE, ui::EF_COMMAND_DOWN, ui::VKEY_O},
+     {IDC_FOCUS_LOCATION, ui::EF_COMMAND_DOWN, ui::VKEY_L},
+
+     // The key combinations for IDC_CLOSE_WINDOW and IDC_CLOSE_TAB are context
+@@ -99,8 +99,6 @@
+     {IDC_HOME, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_H},
+     {IDC_BACK, ui::EF_COMMAND_DOWN, ui::VKEY_OEM_4},
+     {IDC_FORWARD, ui::EF_COMMAND_DOWN, ui::VKEY_OEM_6},
+-    {IDC_BOOKMARK_ALL_TABS, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+-     ui::VKEY_D},
+     {IDC_MINIMIZE_WINDOW, ui::EF_COMMAND_DOWN, ui::VKEY_M},
+     {IDC_CYCLE_TO_NEXT_TAB, ui::EF_CONTROL_DOWN, ui::VKEY_TAB},
+     {IDC_CYCLE_TO_PREV_TAB, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN,
+@@ -113,10 +111,8 @@
+     {IDC_FEEDBACK, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
+      ui::VKEY_I},
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-    {IDC_TAB_SEARCH, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN, ui::VKEY_A},
+     {IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN,
+      ui::VKEY_L},
+-    {IDC_NEW_SPLIT_TAB, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN, ui::VKEY_N},
+ };
+
+ ui::Accelerator AcceleratorForCloseWindow() {
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -5,9 +5,7 @@
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "open/tab_actions.h"
+ #include "open/surfaces.h"
+-#if BUILDFLAG(IS_MAC)
+ #include "open/overlays.h"
+-#endif
+
+ #include <stdint.h>
+
+@@ -1810,9 +1808,7 @@
+                                      int reason) {
+   CHECK(new_contents, base::NotFatalUntil::M162);
+   TRACE_EVENT0("ui", "BrowserView::OnActiveTabChanged");
+-#if BUILDFLAG(IS_MAC)
+   open_desktop::OverlayTabChanged(this, new_contents);
+-#endif
+   open_desktop::HideGlance(multi_contents_view_);
+   views::WebView* active_contents_view = GetActiveContentsWebView();
+   bool tab_change_in_split_view =
+@@ -3132,9 +3128,14 @@
+       ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
+
+   if (GetIsNormalType() &&
+-      event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
+-      open_desktop::HandleSpaceShortcut(browser_, accelerator)) {
+-    return content::KeyboardEventProcessingResult::HANDLED;
++      event.GetType() == blink::WebInputEvent::Type::kRawKeyDown) {
++#if !BUILDFLAG(IS_MAC)
++    if (open_desktop::OverlayKey(this, event))
++      return content::KeyboardEventProcessingResult::HANDLED;
++#endif
++    if (accelerator.key_code() == ui::VKEY_ESCAPE &&
++        open_desktop::HandleSpaceShortcut(browser_, accelerator))
++      return content::KeyboardEventProcessingResult::HANDLED;
+   }
+
+   // What we have to do here is as follows:
+@@ -4836,9 +4837,7 @@
+   }
+
+   LayoutSuperclass<views::View>(this);
+-#if BUILDFLAG(IS_MAC)
+   open_desktop::LayoutOverlays(this);
+-#endif
+
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+@@ -5115,9 +5114,7 @@
+   if (GetIsNormalType()) {
+     open_desktop::InitializeWindow(browser_);
+     open_desktop::InstallSyncPreview(browser_, multi_contents_view_);
+-#if BUILDFLAG(IS_MAC)
+     open_desktop::InstallOverlays(this);
+-#endif
+   }
+   initialized_ = true;
+   // `View::AddChildViewAtImpl()` runs `PropagateThemeChanged()` before

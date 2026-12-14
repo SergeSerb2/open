@@ -2146,7 +2146,26 @@ def p0_24_default_shortcut_table(b: Any, fx: FixtureServer, ctx: ScenarioContext
     }
     ctx.assert_non_empty(present, "compared kbs action set non-empty")
     ctx.ref("kbs_action_count", len(present))
-    ctx.ref("kbs_table", present)
+    if ctx.is_open() and IS_MAC:
+        # P0.md: chords are [ref on Linux; spec for macOS and Windows].
+        # Apply the documented macOS bindings from docs/desktop/spec/kbs.md
+        # while keeping the Linux Zen reference untouched.
+        expected = {k: dict(v) for k, v in ctx.existing_refs["kbs_table"].items()}
+        for i in range(1, 11):
+            expected[f"space-switch-{i}"]["chords"] = [space_chord(i)]
+        expected["back"]["chords"] = [BACK_CHORD, "Accel+ArrowLeft"]
+        expected["forward"]["chords"] = [FORWARD_CHORD, "Accel+ArrowRight"]
+        expected["new-little-window"]["chords"] = ["Accel+Alt+N"]
+        expected["focusURLBar2"]["chords"] = []
+        expected["key_openAddons"]["chords"] = ["Accel+Shift+A"]
+        ctx.assert_eq(present, expected, "[spec/macOS] kbs_table")
+    elif ctx.is_open() and sys.platform == "win32":
+        expected = {k: dict(v) for k, v in ctx.existing_refs["kbs_table"].items()}
+        expected["key_openAddons"]["chords"] = ["Accel+Shift+A"]
+        expected["key_quitApplication"]["chords"] = ["Accel+Shift+Q"]
+        ctx.assert_eq(present, expected, "[spec/Windows] kbs_table")
+    else:
+        ctx.ref("kbs_table", present)
 
 
 def p0_25_page_blocked_shortcut(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
