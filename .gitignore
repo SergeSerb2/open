@@ -22,3 +22,4 @@ Packages/OpenKit/Sources/OpenAdBlock/Resources/resources.json
 Engine/fork/scripts/.cache/
 *.rej
 *.orig
+__pycache__/

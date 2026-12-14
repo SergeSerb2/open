@@ -1,0 +1,1118 @@
+{
+  "hello": {
+    "arch": "aarch64-gcc3",
+    "engine": {
+      "commit": "20261210081844",
+      "version": "162.0"
+    },
+    "implemented": [
+      "hello",
+      "app.quit",
+      "pref.set",
+      "session.status",
+      "events.subscribe",
+      "window.list",
+      "window.new",
+      "window.focus",
+      "window.close",
+      "sidebar.tree",
+      "tab.get",
+      "ui.state",
+      "ui.layout",
+      "shortcuts.list",
+      "extensions.list",
+      "dialog.list",
+      "page.nonce.get",
+      "tab.open",
+      "tab.navigate",
+      "tab.activate",
+      "tab.close",
+      "tab.set_kind",
+      "tab.move",
+      "space.create",
+      "space.activate",
+      "folder.create",
+      "folder.set_collapsed",
+      "split.create",
+      "container.create",
+      "page.nonce.set",
+      "page.eval",
+      "input.key",
+      "input.type",
+      "input.click",
+      "command.run",
+      "extensions.load_unpacked",
+      "extensions.install_from_store",
+      "extensions.open_popup",
+      "dialog.respond",
+      "capture.window"
+    ],
+    "os": "linux",
+    "product": "Zen",
+    "protocol": 1,
+    "version": "1.26b"
+  },
+  "pinned_extension": {
+    "amo_id": "addon@darkreader.org",
+    "amo_sha256": "3706da506ffde8c9f1d4da6bf75b63652d2a2745a597675a598a2e01c397fe3d",
+    "amo_version": "4.9.137",
+    "amo_xpi_url": "https://addons.mozilla.org/firefox/downloads/file/5370005/darkreader-4.9.137.xpi",
+    "chrome_store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+    "name": "Dark Reader"
+  },
+  "scenario_source_hash": "38e90504dfb9e217",
+  "scenarios": {
+    "P0-01": {
+      "info": {},
+      "refs": {
+        "active_tab_after_close": "F/p/start"
+      },
+      "skipped_open_checks": [
+        "after_4: A kept same ID"
+      ],
+      "title": "Pinned close resets, unloads and switches away"
+    },
+    "P0-02": {
+      "info": {},
+      "refs": {
+        "after_back_url": "F/h/9",
+        "after_forwards_urls": [
+          "F/h/10",
+          "F/h/11",
+          "F/h/12"
+        ],
+        "history_entries": [
+          "F/h/1",
+          "F/h/2",
+          "F/h/3",
+          "F/h/4",
+          "F/h/5",
+          "F/h/6",
+          "F/h/7",
+          "F/h/8",
+          "F/h/9",
+          "F/h/10",
+          "F/h/11",
+          "F/h/12"
+        ],
+        "history_index": 9
+      },
+      "skipped_open_checks": [
+        "after_5: tab L0 kept OpenTabId across restart",
+        "after_5: tab H kept OpenTabId across restart"
+      ],
+      "title": "Back history after a clean quit"
+    },
+    "P0-03": {
+      "info": {
+        "time_to_durable_s": 55.95
+      },
+      "refs": {
+        "after_back_url": "F/h/9",
+        "after_forwards_urls": [
+          "F/h/10",
+          "F/h/11",
+          "F/h/12"
+        ],
+        "history_entries": [
+          "F/h/1",
+          "F/h/2",
+          "F/h/3",
+          "F/h/4",
+          "F/h/5",
+          "F/h/6",
+          "F/h/7",
+          "F/h/8",
+          "F/h/9",
+          "F/h/10",
+          "F/h/11",
+          "F/h/12"
+        ],
+        "history_index": 9
+      },
+      "skipped_open_checks": [
+        "after_6: tab L0 kept OpenTabId across restart",
+        "after_6: tab H kept OpenTabId across restart"
+      ],
+      "title": "Back history after a forced kill"
+    },
+    "P0-04": {
+      "info": {},
+      "refs": {
+        "focus_tab_matches_step3": true,
+        "focus_tab_matches_step4": true,
+        "focus_tab_matches_step5": true,
+        "focus_tab_matches_step7": true,
+        "focus_tab_matches_step8": true,
+        "focus_tab_matches_step9": true
+      },
+      "skipped_open_checks": [],
+      "title": "Essentials tile and split-pane selection"
+    },
+    "P0-05": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [
+        "step_2: Chrome Web Store install prompt (AMO used on Zen)",
+        "after_3: extension source is store"
+      ],
+      "title": "Real store extension works (non-zero)"
+    },
+    "P0-06": {
+      "info": {},
+      "refs": {
+        "T_history_after_kill": [
+          "F/glance-src",
+          "F/glance-src-2"
+        ],
+        "T_history_after_quit": [
+          "F/glance-src",
+          "F/glance-src-2"
+        ],
+        "T_history_index_after_kill": 1,
+        "T_history_index_after_quit": 1,
+        "T_live_in_after_W2_select_G": "W2",
+        "T_url_after_back": "F/glance-src",
+        "active_space_after_move": "S1",
+        "focus_after_click_G": {
+          "area": "page",
+          "is_G": true
+        },
+        "focus_after_click_T": {
+          "area": "page",
+          "is_T": true
+        }
+      },
+      "skipped_open_checks": [
+        "after_8: tab L0 kept OpenTabId across restart",
+        "after_8: tab T kept OpenTabId across restart",
+        "after_8: tab G kept OpenTabId across restart",
+        "after_8: space S2 kept SpaceId across restart",
+        "after_9: tab L0 kept OpenTabId across restart",
+        "after_9: tab T kept OpenTabId across restart",
+        "after_9: tab G kept OpenTabId across restart",
+        "after_9: space S2 kept SpaceId across restart"
+      ],
+      "title": "Tab identity through Space, Glance, split, W2, restart"
+    },
+    "P0-07": {
+      "info": {},
+      "refs": {
+        "box_collapsed_after_restart": false
+      },
+      "skipped_open_checks": [
+        "after_5: tab L0 kept OpenTabId across restart",
+        "after_5: tab P kept OpenTabId across restart",
+        "after_5: tab Q kept OpenTabId across restart",
+        "after_5: tab O kept OpenTabId across restart",
+        "after_5: folder Box kept FolderId across restart"
+      ],
+      "title": "Pinned tab in folder survives close and restart"
+    },
+    "P0-08": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [
+        "after_7: tab L0 kept OpenTabId across restart",
+        "after_7: tab TA kept OpenTabId across restart",
+        "after_7: tab TB kept OpenTabId across restart",
+        "after_7: tab TD kept OpenTabId across restart"
+      ],
+      "title": "Isolated containers + extension across restart"
+    },
+    "P0-10": {
+      "info": {},
+      "refs": {
+        "compact-mode_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "compact-mode_regions": {
+          "content": {
+            "height": 884,
+            "visible": true,
+            "width": 1424,
+            "x": 8,
+            "y": 8
+          },
+          "sidebar": {
+            "height": 892,
+            "visible": false,
+            "width": 202,
+            "x": -197,
+            "y": 4
+          },
+          "space_switcher": {
+            "height": 0,
+            "visible": false,
+            "width": 0,
+            "x": 0,
+            "y": 0
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": false,
+            "width": 176,
+            "x": -184,
+            "y": 47.5
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": -183,
+            "y": 47
+          }
+        },
+        "compact-mode_scale": 2,
+        "default-dark_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "default-dark_regions": {
+          "content": {
+            "height": 884,
+            "visible": true,
+            "width": 1246,
+            "x": 186,
+            "y": 8
+          },
+          "sidebar": {
+            "height": 900,
+            "visible": true,
+            "width": 186,
+            "x": 0,
+            "y": 0
+          },
+          "space_switcher": {
+            "height": 0,
+            "visible": false,
+            "width": 0,
+            "x": 0,
+            "y": 0
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": true,
+            "width": 176,
+            "x": 5,
+            "y": 41
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": 6,
+            "y": 40.5
+          }
+        },
+        "default-dark_scale": 2,
+        "default_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "default_regions": {
+          "content": {
+            "height": 884,
+            "visible": true,
+            "width": 1246,
+            "x": 186,
+            "y": 8
+          },
+          "sidebar": {
+            "height": 900,
+            "visible": true,
+            "width": 186,
+            "x": 0,
+            "y": 0
+          },
+          "space_switcher": {
+            "height": 0,
+            "visible": false,
+            "width": 0,
+            "x": 0,
+            "y": 0
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": true,
+            "width": 176,
+            "x": 5,
+            "y": 41
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": 6,
+            "y": 40.5
+          }
+        },
+        "default_scale": 2,
+        "glance_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "glance_regions": {
+          "content": {
+            "height": 884,
+            "visible": true,
+            "width": 1246,
+            "x": 186,
+            "y": 8
+          },
+          "glance": {
+            "height": 884,
+            "visible": true,
+            "width": 996.8,
+            "x": 310.6,
+            "y": 8
+          },
+          "sidebar": {
+            "height": 900,
+            "visible": true,
+            "width": 186,
+            "x": 0,
+            "y": 0
+          },
+          "space_switcher": {
+            "height": 0,
+            "visible": false,
+            "width": 0,
+            "x": 0,
+            "y": 0
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": true,
+            "width": 176,
+            "x": 5,
+            "y": 41
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": 6,
+            "y": 40.5
+          }
+        },
+        "glance_scale": 2,
+        "glance_width_ratio": 0.8,
+        "space-switch_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "space-switch_regions": {
+          "content": {
+            "height": 884,
+            "visible": true,
+            "width": 1246,
+            "x": 186,
+            "y": 8
+          },
+          "glance": {
+            "height": 884,
+            "visible": true,
+            "width": 996.8,
+            "x": 310.6,
+            "y": 8
+          },
+          "sidebar": {
+            "height": 900,
+            "visible": true,
+            "width": 186,
+            "x": 0,
+            "y": 0
+          },
+          "space_switcher": {
+            "height": 30,
+            "visible": true,
+            "width": 110,
+            "x": 39,
+            "y": 865
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": true,
+            "width": 176,
+            "x": 5,
+            "y": 41
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": 6,
+            "y": 40.5
+          }
+        },
+        "space-switch_scale": 2,
+        "split-view_client": {
+          "height": 900,
+          "width": 1440
+        },
+        "split-view_regions": {
+          "content": {
+            "height": 893,
+            "visible": true,
+            "width": 1255,
+            "x": 186,
+            "y": -1
+          },
+          "sidebar": {
+            "height": 900,
+            "visible": true,
+            "width": 186,
+            "x": 0,
+            "y": 0
+          },
+          "space_switcher": {
+            "height": 0,
+            "visible": false,
+            "width": 0,
+            "x": 0,
+            "y": 0
+          },
+          "toolbar": {
+            "height": 37,
+            "visible": true,
+            "width": 176,
+            "x": 5,
+            "y": 41
+          },
+          "urlbar": {
+            "height": 38,
+            "visible": true,
+            "width": 174,
+            "x": 6,
+            "y": 40.5
+          }
+        },
+        "split-view_scale": 2
+      },
+      "skipped_open_checks": [
+        "state_default_dark: tab L0 kept OpenTabId across restart",
+        "state_default_dark: tab home kept OpenTabId across restart",
+        "state_default_dark: tab notes kept OpenTabId across restart",
+        "state_default_dark: tab L0 kept OpenTabId across restart",
+        "state_default_dark: tab home kept OpenTabId across restart",
+        "state_default_dark: tab notes kept OpenTabId across restart"
+      ],
+      "title": "Window geometry matches Zen at matching scale"
+    },
+    "P0-11": {
+      "info": {},
+      "refs": {
+        "active_after_space_switch_is_n3": false,
+        "ext_created_tab_space": "S2",
+        "got_onActivated_for_n3": false,
+        "pinned_flags": {
+          "F/p/ess": true,
+          "F/p/n1": false,
+          "F/p/n2": false,
+          "F/p/pin": true,
+          "F/p/start": false
+        }
+      },
+      "skipped_open_checks": [
+        "step_2_and_3: exact ID set match across all Spaces after 3"
+      ],
+      "title": "chrome.tabs sees exactly the sidebar's tabs"
+    },
+    "P0-12": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [],
+      "title": "Window sync keeps one live page per tab"
+    },
+    "P0-13": {
+      "info": {},
+      "refs": {
+        "step2_active": "F/p/a2",
+        "step2_s1_urls": [
+          "F/p/a3",
+          "F/p/a2",
+          "F/p/a1",
+          "F/p/start"
+        ],
+        "step2_s2_urls": [
+          "F/p/b2",
+          "F/p/b1"
+        ],
+        "step3_a4_index": 0,
+        "step3_s1_urls": [
+          "F/p/a4",
+          "F/p/a3",
+          "F/p/a2",
+          "F/p/a1",
+          "F/p/start"
+        ],
+        "step3_s2_urls": [
+          "F/p/b2",
+          "F/p/b1"
+        ],
+        "step4_active": "F/p/a2",
+        "step4_s1_urls": [
+          "F/p/a3",
+          "F/p/a2",
+          "F/p/a1",
+          "F/p/start"
+        ],
+        "step4_s2_urls": [
+          "F/p/b2",
+          "F/p/b1"
+        ],
+        "step5_b1_space": "S2",
+        "step5_s1_urls": [
+          "F/p/b1",
+          "F/p/a3",
+          "F/p/a2",
+          "F/p/a1",
+          "F/p/start"
+        ],
+        "step5_s2_urls": [
+          "F/p/b2"
+        ]
+      },
+      "skipped_open_checks": [],
+      "title": "Spaces stay separate runs"
+    },
+    "P0-14": {
+      "info": {},
+      "refs": {
+        "P_pinned_changed_after_kill": false,
+        "P_pinned_changed_after_quit": false,
+        "P_url_after_kill": "F/p/p-2",
+        "P_url_after_quit": "F/p/p-2"
+      },
+      "skipped_open_checks": [
+        "after_T1: tab L0 kept OpenTabId across restart",
+        "after_T1: tab P kept OpenTabId across restart",
+        "after_T1: tab Q kept OpenTabId across restart",
+        "after_T1: tab N kept OpenTabId across restart",
+        "after_T1: tab N2 kept OpenTabId across restart",
+        "after_T1: tab M kept OpenTabId across restart",
+        "after_T1: tab E kept OpenTabId across restart",
+        "after_T1: space S2 kept SpaceId across restart",
+        "after_T1: folder Box kept FolderId across restart",
+        "after_T2: tab L0 kept OpenTabId across restart",
+        "after_T2: tab P kept OpenTabId across restart",
+        "after_T2: tab Q kept OpenTabId across restart",
+        "after_T2: tab N kept OpenTabId across restart",
+        "after_T2: tab N2 kept OpenTabId across restart",
+        "after_T2: tab M kept OpenTabId across restart",
+        "after_T2: tab E kept OpenTabId across restart",
+        "after_T2: space S2 kept SpaceId across restart",
+        "after_T2: folder Box kept FolderId across restart"
+      ],
+      "title": "Whole sidebar tree survives quit and kill"
+    },
+    "P0-16": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [],
+      "title": "Glance opens, hides with parent, expands in place"
+    },
+    "P0-17": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [],
+      "title": "Glance promotes into a split with its parent"
+    },
+    "P0-18": {
+      "info": {},
+      "refs": {
+        "after_close_E_rects": {
+          "C": {
+            "height": 437.5,
+            "visible": true,
+            "width": 842.03,
+            "x": 186,
+            "y": 8
+          },
+          "D": {
+            "height": 437.5,
+            "visible": true,
+            "width": 842.03,
+            "x": 186,
+            "y": 454.5
+          }
+        },
+        "after_close_F_rects": {
+          "C": {
+            "height": 437.5,
+            "visible": true,
+            "width": 619.5,
+            "x": 186,
+            "y": 8
+          },
+          "D": {
+            "height": 437.5,
+            "visible": true,
+            "width": 619.5,
+            "x": 186,
+            "y": 454.5
+          },
+          "E": {
+            "height": 594.22,
+            "visible": true,
+            "width": 619.5,
+            "x": 813.5,
+            "y": 8
+          }
+        },
+        "vsep_pane_rects": {
+          "A": {
+            "height": 884,
+            "visible": true,
+            "width": 619.5,
+            "x": 186,
+            "y": 8
+          },
+          "B": {
+            "height": 884,
+            "visible": true,
+            "width": 619.5,
+            "x": 813.5,
+            "y": 8
+          },
+          "content": {
+            "height": 893,
+            "visible": true,
+            "width": 1255,
+            "x": 186,
+            "y": -1
+          }
+        }
+      },
+      "skipped_open_checks": [],
+      "title": "Split View creates, refuses 5th pane, dissolves"
+    },
+    "P0-19": {
+      "info": {},
+      "refs": {
+        "loaded_before_activate": [
+          false,
+          false,
+          false
+        ]
+      },
+      "skipped_open_checks": [
+        "after_2: tab L0 kept OpenTabId across restart",
+        "after_2: tab A kept OpenTabId across restart",
+        "after_2: tab B kept OpenTabId across restart",
+        "after_2: tab C kept OpenTabId across restart",
+        "after_2: tab O kept OpenTabId across restart"
+      ],
+      "title": "Three-pane split restores lazily"
+    },
+    "P0-20": {
+      "info": {},
+      "refs": {
+        "nested_tab_indent_dx": 14
+      },
+      "skipped_open_checks": [
+        "after_4: tab L0 kept OpenTabId across restart",
+        "after_4: tab X kept OpenTabId across restart",
+        "after_4: tab Y kept OpenTabId across restart",
+        "after_4: tab Z kept OpenTabId across restart",
+        "after_4: tab N kept OpenTabId across restart",
+        "after_4: folder Box kept FolderId across restart",
+        "after_4: folder Inner kept FolderId across restart"
+      ],
+      "title": "Folders nest, collapse around active tab, restore"
+    },
+    "P0-21": {
+      "info": {},
+      "refs": {
+        "content_rect_compact": {
+          "height": 884,
+          "visible": true,
+          "width": 1424,
+          "x": 8,
+          "y": 8
+        }
+      },
+      "skipped_open_checks": [
+        "after_4: tab L0 kept OpenTabId across restart",
+        "after_4: tab T kept OpenTabId across restart"
+      ],
+      "title": "Compact Mode toggles by shortcut and survives restart"
+    },
+    "P0-22": {
+      "info": {},
+      "refs": {
+        "active_after_close_tab_cmd": "F/p/start",
+        "t1_closed_by_command": true
+      },
+      "skipped_open_checks": [],
+      "title": "Command bar opens on new tab and runs commands"
+    },
+    "P0-24": {
+      "info": {},
+      "refs": {
+        "kbs_action_count": 50,
+        "kbs_table": {
+          "addBookmarkAsKb": {
+            "chords": [
+              "Accel+D"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "back": {
+            "chords": [
+              "Alt+ArrowLeft"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "close-all-unpinned-tabs": {
+            "chords": [
+              "Accel+Shift+K"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "close-tab": {
+            "chords": [
+              "Accel+W"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "close-window": {
+            "chords": [
+              "Accel+Shift+W"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "compact-mode-show-sidebar": {
+            "chords": [
+              "Accel+Alt+S"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "compact-mode-toggle": {
+            "chords": [
+              "Accel+S"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "copy-url": {
+            "chords": [
+              "Accel+Shift+C"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "copy-url-markdown": {
+            "chords": [
+              "Accel+Alt+Shift+C"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "duplicate-tab": {
+            "chords": [],
+            "conflict": "ask",
+            "locked": false
+          },
+          "focusURLBar": {
+            "chords": [
+              "Accel+L"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "focusURLBar2": {
+            "chords": [
+              "Alt+D"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "forward": {
+            "chords": [
+              "Alt+ArrowRight"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "glance-expand": {
+            "chords": [
+              "Accel+O"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "key_find": {
+            "chords": [
+              "Accel+F"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "key_newNavigator": {
+            "chords": [
+              "Accel+N"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "key_openAddons": {
+            "chords": [
+              "Accel+Shift+F"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "key_preferences": {
+            "chords": [
+              "Accel+,"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "key_privatebrowsing": {
+            "chords": [
+              "Accel+Shift+P"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "key_quitApplication": {
+            "chords": [
+              "Accel+Q"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "key_reload": {
+            "chords": [
+              "Accel+R"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "key_restoreLastClosedTabOrWindowOrSession": {
+            "chords": [
+              "Accel+Shift+T"
+            ],
+            "conflict": "browser",
+            "locked": false
+          },
+          "key_savePage": {
+            "chords": [
+              "Accel+Alt+Shift+S"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "key_selectAll": {
+            "chords": [
+              "Accel+A"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "library-toggle": {
+            "chords": [
+              "Alt+Shift+L"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "new-empty-split-view": {
+            "chords": [
+              "Accel+Shift+*"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "new-little-window": {
+            "chords": [
+              "Alt+L"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "new-tab": {
+            "chords": [
+              "Accel+T"
+            ],
+            "conflict": "browser",
+            "locked": true
+          },
+          "new-unsynced-window": {
+            "chords": [
+              "Accel+Shift+N"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "pinned-tab-reset-shortcut": {
+            "chords": [],
+            "conflict": "ask",
+            "locked": false
+          },
+          "printKb": {
+            "chords": [
+              "Accel+P"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "space-backward": {
+            "chords": [
+              "Accel+Alt+ArrowLeft"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "space-create": {
+            "chords": [],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-forward": {
+            "chords": [
+              "Accel+Alt+ArrowRight"
+            ],
+            "conflict": "website",
+            "locked": false
+          },
+          "space-switch-1": {
+            "chords": [
+              "Alt+1"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-10": {
+            "chords": [
+              "Alt+0"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-2": {
+            "chords": [
+              "Alt+2"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-3": {
+            "chords": [
+              "Alt+3"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-4": {
+            "chords": [
+              "Alt+4"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-5": {
+            "chords": [
+              "Alt+5"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-6": {
+            "chords": [
+              "Alt+6"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-7": {
+            "chords": [
+              "Alt+7"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-8": {
+            "chords": [
+              "Alt+8"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "space-switch-9": {
+            "chords": [
+              "Alt+9"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "split-view-grid": {
+            "chords": [
+              "Accel+Alt+G"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "split-view-horizontal": {
+            "chords": [
+              "Accel+Alt+H"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "split-view-unsplit": {
+            "chords": [
+              "Accel+Alt+U"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "split-view-vertical": {
+            "chords": [
+              "Accel+Alt+V"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "toggle-pin-tab": {
+            "chords": [
+              "Accel+Shift+D"
+            ],
+            "conflict": "ask",
+            "locked": false
+          },
+          "toggle-sidebar": {
+            "chords": [],
+            "conflict": "ask",
+            "locked": false
+          }
+        }
+      },
+      "skipped_open_checks": [],
+      "title": "Default shortcut table matches"
+    },
+    "P0-25": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [],
+      "title": "Page-blocked shortcut asks then overrides"
+    },
+    "P0-26": {
+      "info": {},
+      "refs": {},
+      "skipped_open_checks": [],
+      "title": "Closing tab selects most recently used tab"
+    }
+  },
+  "zen_version": "1.26b"
+}

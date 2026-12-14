@@ -1,0 +1,314 @@
+"""Protocol v1 backend for Open Desktop (NDJSON over Unix socket / named pipe).
+
+Framing is derived from Unified/tests/e2e/open_client.py, rewritten for
+Automation Socket Protocol v1 (docs/desktop/scenarios/PROTOCOL.md).
+No Open Desktop build exists yet, so this backend is ready for M2 runs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from protocol import (
+    CLOSED_ERROR_CODES,
+    PROTOCOL_VERSION,
+    ProtocolError,
+    WaitTimeoutError,
+    wait_until,
+)
+
+MAX_LINE_BYTES = 16 * 1024 * 1024
+
+
+class OpenSocketClient:
+    """Persistent Protocol v1 NDJSON connection over AF_UNIX stream socket."""
+
+    def __init__(self, sock: socket.socket, timeout: float = 120.0) -> None:
+        self._sock = sock
+        self._sock.settimeout(timeout)
+        self._buffer = b""
+        self._next_id = 1
+        self._events: list[dict[str, Any]] = []
+
+    @classmethod
+    def connect(cls, socket_path: str, timeout: float = 120.0) -> "OpenSocketClient":
+        if sys.platform == "win32":
+            raise NotImplementedError(
+                f"Windows named pipe client ({socket_path}) requires win32 pipe transport"
+            )
+        if not hasattr(socket, "AF_UNIX"):
+            raise OSError("Python build lacks AF_UNIX support")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(socket_path)
+        return cls(sock, timeout=timeout)
+
+    @classmethod
+    def wait_for(
+        cls,
+        socket_path: str,
+        *,
+        deadline_s: float = 60.0,
+        poll_s: float = 0.2,
+        timeout: float = 120.0,
+    ) -> "OpenSocketClient":
+        end = time.monotonic() + deadline_s
+        last_error: BaseException | None = None
+        while time.monotonic() < end:
+            client: OpenSocketClient | None = None
+            try:
+                client = cls.connect(socket_path, timeout=10.0)
+                hello = client.call("hello")
+                if hello.get("protocol") != PROTOCOL_VERSION:
+                    raise ProtocolError(
+                        "hello",
+                        "internal",
+                        f"Expected protocol {PROTOCOL_VERSION}, got {hello.get('protocol')!r}",
+                    )
+                client._sock.settimeout(timeout)
+                return client
+            except (OSError, ConnectionError, ProtocolError, json.JSONDecodeError) as e:
+                if client is not None:
+                    client.close()
+                last_error = e
+                time.sleep(poll_s)
+        raise WaitTimeoutError(f"Open automation socket at {socket_path}", last_error)
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _read_line(self) -> dict[str, Any]:
+        while b"\n" not in self._buffer:
+            chunk = self._sock.recv(1 << 20)
+            if not chunk:
+                raise ConnectionError("Open automation socket closed")
+            self._buffer += chunk
+            if len(self._buffer) > MAX_LINE_BYTES:
+                raise ConnectionError("Protocol v1 line exceeded 16 MiB limit")
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        if len(line) > MAX_LINE_BYTES:
+            raise ConnectionError("Protocol v1 line exceeded 16 MiB limit")
+        return json.loads(line.decode("utf-8"))
+
+    def request(
+        self,
+        cmd: str,
+        args: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        message = {"id": req_id, "cmd": cmd, "args": args or {}}
+        raw = (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
+        if len(raw) > MAX_LINE_BYTES:
+            raise ValueError("Outbound Protocol v1 message exceeded 16 MiB")
+
+        prev_timeout = self._sock.gettimeout()
+        if timeout is not None:
+            self._sock.settimeout(timeout)
+        try:
+            self._sock.sendall(raw)
+            while True:
+                obj = self._read_line()
+                if "event" in obj and "id" not in obj:
+                    self._events.append(obj)
+                    continue
+                if obj.get("id") != req_id:
+                    raise ConnectionError(
+                        f"Out-of-order response id {obj.get('id')!r} for request {req_id}"
+                    )
+                return obj
+        finally:
+            self._sock.settimeout(prev_timeout)
+
+    def call(self, cmd: str, _timeout: float | None = None, **args: Any) -> Any:
+        resp = self.request(cmd, args, timeout=_timeout)
+        if not resp.get("ok"):
+            err = resp.get("error") or {}
+            code = str(err.get("code", "internal"))
+            if code not in CLOSED_ERROR_CODES:
+                code = "internal"
+            raise ProtocolError(
+                cmd,
+                code,
+                str(err.get("message", "")),
+                err.get("data") if isinstance(err.get("data"), dict) else {},
+            )
+        return resp.get("result")
+
+    def drain_events(self) -> list[dict[str, Any]]:
+        out = list(self._events)
+        self._events.clear()
+        return out
+
+    def wait_for_event(self, name: str, *, timeout: float = 30.0) -> dict[str, Any]:
+        for i, ev in enumerate(self._events):
+            if ev.get("event") == name:
+                return self._events.pop(i)
+        deadline = time.monotonic() + timeout
+        prev_timeout = self._sock.gettimeout()
+        try:
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise WaitTimeoutError(f"event {name}", list(self._events))
+                self._sock.settimeout(rem)
+                obj = self._read_line()
+                if "event" in obj and "id" not in obj:
+                    if obj.get("event") == name:
+                        return obj
+                    self._events.append(obj)
+        finally:
+            self._sock.settimeout(prev_timeout)
+
+
+class OpenBackend:
+    """Lifecycle + Protocol v1 backend for Open Desktop."""
+
+    name = "open"
+
+    def __init__(
+        self,
+        binary_path: Path,
+        *,
+        fixture_origin: str,
+        scale: int = 2,
+        dark_mode: bool = False,
+        extra_args: list[str] | None = None,
+        log_dir: Path | None = None,
+    ) -> None:
+        self.binary_path = binary_path
+        self.fixture_origin = fixture_origin
+        self.scale = scale
+        self.dark_mode = dark_mode
+        self.extra_args = list(extra_args or [])
+        self.log_dir = log_dir
+
+        self.profile_dir = Path(tempfile.mkdtemp(prefix="open-e2e-profile-"))
+        self.socket_path = str(self.profile_dir / "automation.sock")
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._client: OpenSocketClient | None = None
+        self._event_client: OpenSocketClient | None = None
+        self._hello_cache: dict[str, Any] | None = None
+
+    def launch(self, *, dark_mode: bool | None = None) -> dict[str, Any]:
+        if dark_mode is not None:
+            self.dark_mode = dark_mode
+        if not self.binary_path.is_file():
+            raise FileNotFoundError(f"Open Desktop binary not found: {self.binary_path}")
+
+        if os.path.exists(self.socket_path):
+            os.unlink(self.socket_path)
+
+        cmd = [
+            str(self.binary_path),
+            f"--user-data-dir={self.profile_dir}",
+            f"--automation-socket={self.socket_path}",
+            "--host-resolver-rules=MAP fixture.test 127.0.0.1, MAP alt.test 127.0.0.1",
+            "--force-prefers-reduced-motion",
+            f"--force-device-scale-factor={self.scale}",
+            "--window-size=1440,900",
+        ]
+        if self.dark_mode:
+            cmd.append("--force-dark-mode")
+        cmd.extend(self.extra_args)
+
+        stderr_target: Any = subprocess.PIPE
+        if self.log_dir is not None:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            stderr_target = open(self.log_dir / "open-stderr.log", "ab")
+
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target)
+        self._client = OpenSocketClient.wait_for(self.socket_path, deadline_s=60.0)
+        self._event_client = OpenSocketClient.connect(self.socket_path, timeout=60.0)
+        self._event_client.call(
+            "events.subscribe",
+            names=["app.ready", "tab.load_finished", "dialog.opened"],
+        )
+        self._hello_cache = self._client.call("hello")
+        self._event_client.wait_for_event("app.ready", timeout=30.0)
+        return self._hello_cache
+
+    def call(self, cmd: str, _timeout: float | None = None, **args: Any) -> Any:
+        if self._client is None:
+            raise RuntimeError("OpenBackend is not launched")
+        return self._client.call(cmd, _timeout=_timeout, **args)
+
+    def quit(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.call("app.quit")
+            finally:
+                self._client.close()
+                self._client = None
+        if self._event_client is not None:
+            self._event_client.close()
+            self._event_client = None
+        if self._proc is not None:
+            self._proc.wait(timeout=30.0)
+            self._proc = None
+
+    def kill(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        if self._event_client is not None:
+            self._event_client.close()
+            self._event_client = None
+        if self._proc is not None:
+            if sys.platform == "win32":
+                self._proc.kill()
+            else:
+                os.kill(self._proc.pid, signal.SIGKILL)
+            self._proc.wait(timeout=15.0)
+            self._proc = None
+
+    def relaunch(self, *, dark_mode: bool | None = None) -> dict[str, Any]:
+        return self.launch(dark_mode=dark_mode)
+
+    def set_raw_zen_pref(self, name: str, value: Any) -> None:
+        raise ProtocolError(
+            "set_raw_zen_pref",
+            "not_implemented",
+            f"Raw Zen pref {name!r} is Zen-backend only",
+        )
+
+    def set_perturbation(self, name: str, value: Any) -> None:
+        raise ProtocolError(
+            "set_perturbation",
+            "not_implemented",
+            f"Zen shim perturbation {name!r} is Zen-backend only",
+        )
+
+    def wait_for_load(self, tab: str, *, expected_url: str | None = None, timeout: float = 15.0) -> dict[str, Any]:
+        def _check() -> dict[str, Any] | None:
+            info = self.call("tab.get", tab=tab)
+            if not info.get("loaded") or info.get("loading"):
+                return None
+            if expected_url is not None and info.get("url") != expected_url:
+                return None
+            return info
+
+        return wait_until(_check, timeout=timeout, interval=0.1, what=f"tab {tab} load ({expected_url})")
+
+    def close(self) -> None:
+        if self._proc is not None:
+            try:
+                self.kill()
+            except Exception:
+                pass
+        shutil.rmtree(self.profile_dir, ignore_errors=True)
