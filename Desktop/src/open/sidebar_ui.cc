@@ -1,5 +1,6 @@
 #include "open/sidebar_ui.h"
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -119,7 +120,7 @@ class SidebarUI::Handler
       model->spaces.push_back(
           mojom::Space::New(space.id, space.name, space.icon));
     }
-    for (auto* tab : *window_->GetTabStripModel()) {
+    for (auto* tab : SidebarTabs(window_.get())) {
       auto& data = OpenTabData::From(tab);
       if (data.parent() || !data.Visible(model->active_space_id)) {
         continue;
@@ -133,11 +134,14 @@ class SidebarUI::Handler
       if (auto split = tab->GetSplit()) {
         row->split_id = split->ToString();
       }
-      row->active = tab->IsActivated() || (data.glance() && data.glance()->IsActivated());
+      const bool local = tab->GetBrowserWindowInterface() == window_.get();
+      row->active = local && (tab->IsActivated() ||
+                              (data.glance() && data.glance()->IsActivated()));
       row->favicon_url = Favicon(tab->GetURL());
-      row->unloaded = !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
+      row->unloaded =
+          !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
       row->multiselected =
-          tab->IsSelected() &&
+          local && tab->IsSelected() &&
           window_->GetTabStripModel()->selection_model().size() > 1;
       row->audible = contents->IsCurrentlyAudible();
       if (data.Changed(tab->GetURL())) {
@@ -172,8 +176,11 @@ class SidebarUI::Handler
   }
 
   void Activate(const std::string& id) override {
-    if (auto* tab = Find(id)) {
-      ActivateTab(tab);
+    auto* tab = OpenTabData::Find(id);
+    if (window_ && tab &&
+        std::ranges::contains(SidebarTabs(window_.get()), tab) &&
+        OpenTabData::From(tab).Visible(spaces().active())) {
+      ActivateInWindow(window_.get(), tab);
     }
   }
 
@@ -333,6 +340,8 @@ void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)
 
+OverlayUI::~OverlayUI() = default;
+
 void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
   if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
     receiver_.Bind(std::move(receiver));
@@ -340,13 +349,13 @@ void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
 }
 
 void OverlayUI::Run(mojom::GlanceAction action) {
-  auto* host = static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
   if (host->window) {
-    RunGlance(host->window.get(), action == mojom::GlanceAction::kClose
-                                      ? GlanceCommand::kClose
-                                      : action == mojom::GlanceAction::kSplit
-                                            ? GlanceCommand::kSplit
-                                            : GlanceCommand::kExpand);
+    RunGlance(host->window.get(),
+              action == mojom::GlanceAction::kClose   ? GlanceCommand::kClose
+              : action == mojom::GlanceAction::kSplit ? GlanceCommand::kSplit
+                                                      : GlanceCommand::kExpand);
   }
 }
 

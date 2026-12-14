@@ -46,6 +46,9 @@ class WindowSpaces {
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
+  void Link(BrowserWindowInterface* window, BrowserWindowInterface* source);
+  BrowserWindowInterface* peer() const { return peer_.get(); }
+  void Unlink() { peer_.reset(); }
   Space* Find(const std::string& id);
   std::string Create(BrowserWindowInterface* window,
                      std::string name,
@@ -65,6 +68,7 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  base::WeakPtr<BrowserWindowInterface> peer_;
   base::TimeTicks limit_until_;
   std::vector<Space> spaces_;
   std::string active_;

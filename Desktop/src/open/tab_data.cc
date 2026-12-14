@@ -10,17 +10,17 @@
 #include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/prefs/pref_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
-#include "chrome/browser/profiles/profile.h"
-#include "components/prefs/pref_service.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
-#include "content/public/browser/web_contents.h"
 
 namespace open_desktop {
 namespace {
@@ -52,6 +52,19 @@ WindowSpaces::~WindowSpaces() = default;
 
 WindowSpaces& WindowSpaces::From(BrowserWindowInterface* window) {
   return *Get(window->GetUnownedUserDataHost());
+}
+
+void WindowSpaces::Link(BrowserWindowInterface* window,
+                        BrowserWindowInterface* source) {
+  auto& original = From(source);
+  spaces_ = original.spaces_;
+  active_ = original.active_;
+  peer_ = source->GetWeakPtr();
+  original.peer_ = window->GetWeakPtr();
+  for (auto* tab : *window->GetTabStripModel()) {
+    OpenTabData::From(tab).Move(tab, active_);
+  }
+  Save(window);
 }
 
 Space* WindowSpaces::Find(const std::string& id) {
@@ -163,6 +176,9 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
                                 Serialize());
   }
   changed_.Notify();
+  if (peer_) {
+    From(peer_.get()).changed_.Notify();
+  }
 }
 
 // Keep the browser's trusted input separate from renderer navigation requests.
@@ -171,13 +187,17 @@ class OpenTabData::Interaction : public content::WebContentsObserver {
  public:
   explicit Interaction(tabs::TabInterface& tab)
       : content::WebContentsObserver(tab.GetContents()),
-        discarded_(tab.RegisterWillDiscardContents(base::BindRepeating(
-            &Interaction::Reattach, base::Unretained(this)))) {}
+        discarded_(tab.RegisterWillDiscardContents(
+            base::BindRepeating(&Interaction::Reattach,
+                                base::Unretained(this)))) {}
+
+  ~Interaction() override = default;
 
   bool Consume() { return std::exchange(glance_click_, false); }
 
  private:
-  void Reattach(tabs::TabInterface*, content::WebContents*,
+  void Reattach(tabs::TabInterface*,
+                content::WebContents*,
                 content::WebContents* replacement) {
     glance_click_ = false;
     Observe(replacement);
@@ -196,12 +216,15 @@ class OpenTabData::Interaction : public content::WebContentsObserver {
     if (tab->IsSplit() && !tab->IsActivated()) {
       window->GetTabStripModel()->ActivateTab(tab->GetHandle());
     }
-    const auto& pref = window->GetProfile()->GetPrefs()->GetString(kGlanceModifier);
-    const int modifier = pref == "alt" ? Input::kAltKey :
-                         pref == "ctrl" ? Input::kControlKey :
-                         pref == "meta" ? Input::kMetaKey : Input::kShiftKey;
-    glance_click_ = (event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
-                       Input::kMetaKey | Input::kShiftKey)) == modifier;
+    const auto& pref =
+        window->GetProfile()->GetPrefs()->GetString(kGlanceModifier);
+    const int modifier = pref == "alt"    ? Input::kAltKey
+                         : pref == "ctrl" ? Input::kControlKey
+                         : pref == "meta" ? Input::kMetaKey
+                                          : Input::kShiftKey;
+    glance_click_ = (event.GetModifiers() &
+                     (Input::kAltKey | Input::kControlKey | Input::kMetaKey |
+                      Input::kShiftKey)) == modifier;
   }
 
   bool glance_click_ = false;
@@ -212,7 +235,8 @@ bool OpenTabData::ConsumeGlanceClick() {
   return interaction_->Consume();
 }
 
-void OpenTabData::Attach(tabs::TabInterface* parent, tabs::TabInterface* preview) {
+void OpenTabData::Attach(tabs::TabInterface* parent,
+                         tabs::TabInterface* preview) {
   parent_ = parent->GetWeakPtr();
   From(parent).glance_ = preview->GetWeakPtr();
 }

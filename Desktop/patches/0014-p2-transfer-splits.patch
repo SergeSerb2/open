@@ -1,0 +1,31 @@
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/unload_controller.h"
++#include "open/tab_actions.h"
+ 
+ #include <algorithm>
+ 
+@@ -184,6 +185,10 @@
+     return;
+   }
+ 
++  if (browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    open_desktop::ReturnSplits(browser_);
++  }
++
+   // Don't use GetForProfileIfExisting here, we want to force creation of the
+   // session service so that user can restore what was open.
+   SessionServiceBase* service =
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -601,6 +601,7 @@
+     sources = [ "unload_controller.cc" ]
+     public_deps = [ ":unload_controller" ]
+     deps = [
++      "//open:tab_actions",
+       ":browser_commands",
+       ":browser_live_tab_context",
+       ":browser_manager_service",

@@ -65,6 +65,68 @@ bool ValidSpace(const std::string& name,
          name.size() <= 400 && (!icon || icon->size() <= 64);
 }
 
+// A split moves as one native collection. Project the remote members in the
+// sidebar by Open ID so selecting one doesn't create a second live page.
+Panes SidebarTabs(BrowserWindowInterface* window) {
+  Panes tabs;
+  for (auto* tab : *window->GetTabStripModel()) {
+    tabs.push_back(tab);
+  }
+  auto& spaces = WindowSpaces::From(window);
+  if (auto* peer = spaces.peer()) {
+    for (auto* tab : *peer->GetTabStripModel()) {
+      if (tab->IsSplit() && spaces.Find(OpenTabData::From(tab).space())) {
+        tabs.push_back(tab);
+      }
+    }
+  }
+  return tabs;
+}
+
+void ActivateInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
+  auto* source = tab->GetBrowserWindowInterface();
+  if (source != window) {
+    auto* from = source->GetTabStripModel();
+    auto* to = window->GetTabStripModel();
+    if (static_cast<size_t>(from->count()) == SplitPanes(tab).size()) {
+      chrome::NewTab(source, NewTabTypes::kNewTabCommand);
+    }
+    const int index =
+        WindowSpaces::From(window).ConstrainIndex(*to, tab, to->count());
+    const bool pinned = tab->IsPinned();
+    auto collection = from->DetachSplitTabForInsertion(*tab->GetSplit());
+    to->InsertDetachedSplitTabAt(std::move(collection), index, pinned);
+  }
+  ActivateTab(tab);
+}
+
+void ReturnSplits(BrowserWindowInterface* window) {
+  auto& spaces = WindowSpaces::From(window);
+  auto* peer = spaces.peer();
+  if (!peer) {
+    return;
+  }
+  spaces.Unlink();
+  WindowSpaces::From(peer).Unlink();
+  auto* from = window->GetTabStripModel();
+  auto* to = peer->GetTabStripModel();
+  Panes groups;
+  for (auto* tab : *from) {
+    if (tab->IsSplit() && SplitPanes(tab).front() == tab &&
+        WindowSpaces::From(peer).Find(OpenTabData::From(tab).space())) {
+      groups.push_back(tab);
+    }
+  }
+  for (auto* tab : groups) {
+    const int index =
+        WindowSpaces::From(peer).ConstrainIndex(*to, tab, to->count());
+    const bool pinned = tab->IsPinned();
+    auto collection = from->DetachSplitTabForInsertion(*tab->GetSplit());
+    to->InsertDetachedSplitTabAt(std::move(collection), index, pinned);
+  }
+  WindowSpaces::From(peer).Save(peer);
+}
+
 Panes SplitPanes(tabs::TabInterface* tab) {
   auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
   return strip->GetSplitData(tab->GetSplit().value())->ListTabs();
@@ -97,11 +159,13 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
   for (auto* pane : panes) {
     const auto& data = OpenTabData::From(pane);
     if (pane->GetBrowserWindowInterface() != window ||
-        !data.Visible(spaces.active()) || pane->IsPinned() != panes.front()->IsPinned() ||
+        !data.Visible(spaces.active()) ||
+        pane->IsPinned() != panes.front()->IsPinned() ||
         data.kind() == TabKind::kEssential) {
       return "incompatible-tabs";
     }
-    if (pane->IsSplit() && !std::ranges::all_of(SplitPanes(pane), [&](auto* member) {
+    if (pane->IsSplit() &&
+        !std::ranges::all_of(SplitPanes(pane), [&](auto* member) {
           return std::ranges::contains(panes, member);
         })) {
       return "partial-split";
@@ -114,8 +178,9 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
     }
     OpenTabData::From(pane).SetGrid(pane, layout == "grid");
   }
-  const auto orientation = layout == "hsep" ? split_tabs::SplitTabLayout::kStacked
-                                            : split_tabs::SplitTabLayout::kSideBySide;
+  const auto orientation = layout == "hsep"
+                               ? split_tabs::SplitTabLayout::kStacked
+                               : split_tabs::SplitTabLayout::kSideBySide;
   strip->AddToNewSplit(handles, split_tabs::SplitTabVisualData(orientation),
                        split_tabs::SplitTabCreatedSource::kTabContextMenu);
   if (!std::ranges::contains(panes, strip->GetActiveTab())) {
@@ -173,7 +238,8 @@ void ToggleSplit(tabs::TabInterface* tab) {
     RemovePane(tab);
     return;
   }
-  auto* active = tab->GetBrowserWindowInterface()->GetTabStripModel()->GetActiveTab();
+  auto* active =
+      tab->GetBrowserWindowInterface()->GetTabStripModel()->GetActiveTab();
   if (active != tab) {
     auto panes = active->IsSplit() ? SplitPanes(active) : Panes{active};
     panes.push_back(tab);
@@ -323,7 +389,8 @@ void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
   if (auto* preview = OpenTabData::From(tab).glance()) {
     OpenTabData::From(preview).Detach();
-    window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_USER_GESTURE);
+    window->GetTabStripModel()->CloseTab(preview->GetHandle(),
+                                         CLOSE_USER_GESTURE);
   }
   if (tab->IsSplit() && SplitPanes(tab).size() > 2) {
     RemovePane(tab);

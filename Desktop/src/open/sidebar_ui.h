@@ -33,6 +33,7 @@ class SidebarUI : public ui::MojoWebUIController {
 class OverlayUI : public ui::MojoWebUIController, public mojom::Glance {
  public:
   explicit OverlayUI(content::WebUI* web_ui);
+  ~OverlayUI() override;
   void BindInterface(mojo::PendingReceiver<mojom::Glance> receiver);
   void Run(mojom::GlanceAction action) override;
 

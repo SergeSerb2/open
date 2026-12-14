@@ -29,13 +29,13 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
+#include "components/prefs/pref_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/command_storage_manager.h"
 #include "components/sessions/core/command_storage_read_status.h"
 #include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
-#include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -184,7 +184,9 @@ ModelTab* FindTab(Window* scope, const std::string& id) {
     return nullptr;
   }
   auto* owner = tab->GetBrowserWindowInterface();
-  return owner && (!scope || owner == scope) &&
+  return owner &&
+                 (!scope || owner == scope ||
+                  std::ranges::contains(SidebarTabs(scope), tab)) &&
                  owner->GetTabStripModel()->ContainsTab(tab->GetHandle())
              ? tab
              : nullptr;
@@ -209,31 +211,38 @@ Dict Describe(ModelTab* tab, bool history) {
   const auto& data = OpenTabData::From(tab);
   const bool essential = data.kind() == TabKind::kEssential;
   const auto& pin = data.pinned_entry();
-  auto result = Dict()
-                    .Set("id", OpenTabData::Id(tab))
-                    .Set("window", window)
-                    .Set("live_in_window", window)
-                    .Set("kind", essential ? "essential"
-                                 : pin     ? "pinned"
-                                           : "normal")
-                    .Set("space", essential ? Value() : Value(data.space()))
-                    .Set("folder", Value())
-                    .Set("container", "")
-                    .Set("title", contents->GetTitle())
-                    .Set("url", contents->GetLastCommittedURL().spec())
-                    .Set("active", tab->IsActivated())
-                    .Set("loaded", Live(contents))
-                    .Set("loading", contents->IsLoading())
-                    .Set("chrome_tab_id",
-                         sessions::SessionTabHelper::IdForTab(contents).id())
-                    .Set("glance_parent", data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
-                    .Set("glance", data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
+  auto result =
+      Dict()
+          .Set("id", OpenTabData::Id(tab))
+          .Set("window", window)
+          .Set("live_in_window", window)
+          .Set("kind", essential ? "essential"
+                       : pin     ? "pinned"
+                                 : "normal")
+          .Set("space", essential ? Value() : Value(data.space()))
+          .Set("folder", Value())
+          .Set("container", "")
+          .Set("title", contents->GetTitle())
+          .Set("url", contents->GetLastCommittedURL().spec())
+          .Set("active", tab->IsActivated())
+          .Set("loaded", Live(contents))
+          .Set("loading", contents->IsLoading())
+          .Set("chrome_tab_id",
+               sessions::SessionTabHelper::IdForTab(contents).id())
+          .Set("glance_parent",
+               data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
+          .Set("glance",
+               data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab->GetURL()));
   if (auto split = tab->GetSplit()) {
     auto panes = SplitPanes(tab);
-    result.Set("split", Dict().Set("id", split->ToString()).Set(
-        "index", static_cast<int>(std::ranges::find(panes, tab) - panes.begin())));
+    result.Set(
+        "split",
+        Dict()
+            .Set("id", split->ToString())
+            .Set("index", static_cast<int>(std::ranges::find(panes, tab) -
+                                           panes.begin())));
   } else {
     result.Set("split", Value());
   }
@@ -256,9 +265,10 @@ Dict Describe(ModelTab* tab, bool history) {
 Dict Tree(Window* window) {
   const auto& model = WindowSpaces::From(window);
   List spaces, essentials;
+  auto tabs = SidebarTabs(window);
   for (const auto& space : model.all()) {
     List pinned, normal;
-    for (auto* tab : *window->GetTabStripModel()) {
+    for (auto* tab : tabs) {
       const auto& data = OpenTabData::From(tab);
       if (data.parent()) {
         continue;
@@ -376,9 +386,10 @@ Dict State(Window* window) {
                               .Append("urlbar.results"));
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
   if (parent) {
-    state.Set("glance", Dict().Set("tab", OpenTabData::Id(active))
-                               .Set("parent", OpenTabData::Id(parent))
-                               .Set("parent_interactive", false));
+    state.Set("glance", Dict()
+                            .Set("tab", OpenTabData::Id(active))
+                            .Set("parent", OpenTabData::Id(parent))
+                            .Set("parent_interactive", false));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -400,9 +411,12 @@ Dict State(Window* window) {
   if (active && active->IsSplit()) {
     List panes;
     for (auto* pane : SplitPanes(active)) {
-      panes.Append(Dict().Set("tab", OpenTabData::Id(pane)).Set("active", pane == active));
+      panes.Append(Dict()
+                       .Set("tab", OpenTabData::Id(pane))
+                       .Set("active", pane == active));
     }
-    state.Set("split", Dict().Set("id", active->GetSplit()->ToString())
+    state.Set("split", Dict()
+                           .Set("id", active->GetSplit()->ToString())
                            .Set("layout", SplitLayout(active))
                            .Set("panes", std::move(panes)));
   } else {
@@ -462,7 +476,7 @@ Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
         Value(Describe(tab, args.FindBool("history").value_or(false))));
   }
   if (cmd == "tab.activate") {
-    ActivateTab(tab);
+    ActivateInWindow(FindWindow(*args.FindInt("window")), tab);
   } else if (cmd == "tab.close") {
     CloseTab(tab);
   } else if (cmd == "tab.set_kind") {
@@ -516,7 +530,7 @@ void ClickAt(base::WeakPtr<Window> window,
              Reply reply,
              Value geometry) {
   if (!window || !tab ||
-      !window->GetTabStripModel()->ContainsTab(tab->GetHandle())) {
+      !std::ranges::contains(SidebarTabs(window.get()), tab.get())) {
     return std::move(reply).Run(Error("no_such_tab", "Tab left window"));
   }
   if (geometry.is_none()) {
@@ -526,10 +540,9 @@ void ClickAt(base::WeakPtr<Window> window,
   auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
   const bool sidebar =
       *args.FindDict("target")->FindString("surface") == "sidebar";
-  auto* target = sidebar ? view->GetViewByID(kSidebarViewId)
-                         : PageTarget(view, tab.get());
-  if (!target || !target->IsDrawn() ||
-      !geometry.is_dict()) {
+  auto* target =
+      sidebar ? view->GetViewByID(kSidebarViewId) : PageTarget(view, tab.get());
+  if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
   auto bounds = ClientBounds(view, target);
@@ -546,11 +559,14 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // The sidebar sends its command over Mojo from the renderer click handler.
   // Wait for the input frame before accepting the next state query.
-  static_cast<views::WebView*>(target)->web_contents()->GetPrimaryMainFrame()
+  static_cast<views::WebView*>(target)
+      ->web_contents()
+      ->GetPrimaryMainFrame()
       ->InsertVisualStateCallback(base::BindOnce(
           [](Reply reply, Dict result, bool presented) {
             std::move(reply).Run(std::move(result));
-          }, std::move(reply), std::move(result)));
+          },
+          std::move(reply), std::move(result)));
 }
 
 void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
@@ -598,11 +614,12 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
 }
 #endif
 
-void SavedHistory(SessionID id,
-                  Reply reply,
-                  int sequence,
-                  std::vector<std::unique_ptr<sessions::SessionCommand>> commands,
-                  sessions::CommandStorageReadStatus status) {
+void SavedHistory(
+    SessionID id,
+    Reply reply,
+    int sequence,
+    std::vector<std::unique_ptr<sessions::SessionCommand>> commands,
+    sessions::CommandStorageReadStatus status) {
   if (sessions::IsCommandStorageReadError(status)) {
     return std::move(reply).Run(Error("internal", "Cannot read session"));
   }
@@ -681,17 +698,17 @@ List Windows() {
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     auto* active = window->GetTabStripModel()->GetActiveTab();
     auto* frame = window->GetWindow();
-    windows.Append(Dict()
-                       .Set("id", Id(window))
-                       .Set("kind", window->GetType() == Window::TYPE_NORMAL
-                                        ? "normal"
-                                        : "popup")
-                       .Set("synced", false)
-                       .Set("focused", window == focused)
-                       .Set("active_space", WindowSpaces::From(window).active())
-                       .Set("active_tab",
-                            active ? Value(OpenTabData::Id(active)) : Value())
-                       .Set("bounds", Bounds(frame->GetBounds())));
+    windows.Append(
+        Dict()
+            .Set("id", Id(window))
+            .Set("kind",
+                 window->GetType() == Window::TYPE_NORMAL ? "normal" : "popup")
+            .Set("synced", WindowSpaces::From(window).peer() != nullptr)
+            .Set("focused", window == focused)
+            .Set("active_space", WindowSpaces::From(window).active())
+            .Set("active_tab",
+                 active ? Value(OpenTabData::Id(active)) : Value())
+            .Set("bounds", Bounds(frame->GetBounds())));
   }
   return windows;
 }
@@ -714,16 +731,29 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Windows())));
   }
   if (cmd == "window.new") {
+    Window* source = nullptr;
     if (args.FindBool("synced").value_or(true)) {
-      return std::move(reply).Run(
-          Error("not_implemented", "Window sync",
-                Dict().Set("arg", "synced").Set("value", true)));
+      for (auto* candidate : GetAllBrowserWindowInterfaces()) {
+        if (candidate->GetType() == Window::TYPE_NORMAL &&
+            candidate->GetProfile() == ProfileManager::GetLastUsedProfile() &&
+            !WindowSpaces::From(candidate).peer()) {
+          source = candidate;
+          break;
+        }
+      }
+      if (!source) {
+        return std::move(reply).Run(
+            Error("not_implemented", "Additional synced windows"));
+      }
     }
     auto* created =
         chrome::OpenEmptyWindow(ProfileManager::GetLastUsedProfile(), false);
     if (!created) {
       return std::move(reply).Run(Error("rejected", "Cannot open window",
                                         Dict().Set("reason", "window")));
+    }
+    if (source) {
+      WindowSpaces::From(created).Link(created, source);
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("window", Id(created)))));
@@ -767,11 +797,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(Error("not_implemented", "Preference"));
     }
     const auto* value = args.FindString("value");
-    if (!value || (*value != "shift" && *value != "ctrl" &&
-                   *value != "alt" && *value != "meta")) {
+    if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
+                   *value != "meta")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
     }
-    ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier, *value);
+    ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,
+                                                                *value);
     return std::move(reply).Run(Success());
   }
   if (cmd == "command.run") {
@@ -780,9 +811,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(Error("not_implemented", action));
     }
     if (!RunGlance(window, action == "glance-split" ? GlanceCommand::kSplit
-                                                     : GlanceCommand::kExpand)) {
-      return std::move(reply).Run(Error("rejected", action,
-                                         Dict().Set("reason", "unavailable")));
+                                                    : GlanceCommand::kExpand)) {
+      return std::move(reply).Run(
+          Error("rejected", action, Dict().Set("reason", "unavailable")));
     }
     return std::move(reply).Run(Success());
   }
@@ -800,8 +831,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       auto* tab = FindTab(nullptr, id.GetString());
       if (!tab) {
-        return std::move(reply).Run(Error("no_such_tab", cmd,
-                                          Dict().Set("tab", id.GetString())));
+        return std::move(reply).Run(
+            Error("no_such_tab", cmd, Dict().Set("tab", id.GetString())));
       }
       if (std::ranges::contains(panes, tab)) {
         return std::move(reply).Run(Error("invalid_args", "Duplicate tab"));
@@ -810,8 +841,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     auto reason = CreateSplit(panes, layout);
     if (!reason.empty()) {
-      return std::move(reply).Run(Error("rejected", "Cannot split tabs",
-                                        Dict().Set("reason", reason)));
+      return std::move(reply).Run(
+          Error("rejected", "Cannot split tabs", Dict().Set("reason", reason)));
     }
     return std::move(reply).Run(Success(
         Value(Dict().Set("split", panes.front()->GetSplit()->ToString()))));
@@ -899,8 +930,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* service = SessionServiceFactory::GetForProfileIfExisting(
         tab->GetBrowserWindowInterface()->GetProfile());
     if (!service) {
-      return std::move(reply).Run(Error("rejected", "No session service",
-                                        Dict().Set("reason", "private-window")));
+      return std::move(reply).Run(
+          Error("rejected", "No session service",
+                Dict().Set("reason", "private-window")));
     }
     return service->command_storage_manager()->GetCurrentSessionCommands(
         base::BindOnce(&SavedHistory,

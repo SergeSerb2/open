@@ -5,22 +5,22 @@
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "open/sidebar_ui.h"
-#include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/views/controls/webview/webview.h"
-#include "ui/views/view_class_properties.h"
-#include "ui/views/view_observer.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "components/tabs/public/tab_interface.h"
 #include "open/tab_actions.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/views/animation/animation_builder.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
+#include "ui/views/view_class_properties.h"
+#include "ui/views/view_observer.h"
 
 namespace open_desktop {
 
@@ -68,7 +68,8 @@ class Overlay : public views::View, public views::ViewObserver {
 
     auto* preview = window->GetTabStripModel()->GetActiveTab();
     auto* owner = OpenTabData::From(preview).parent();
-    auto* page = AddChildView(std::make_unique<views::WebView>(window->GetProfile()));
+    auto* page =
+        AddChildView(std::make_unique<views::WebView>(window->GetProfile()));
     page->SetCanProcessEventsWithinSubtree(false);
     page->SetEnabled(false);
     page->SetWebContents(owner->GetContents());
@@ -79,10 +80,12 @@ class Overlay : public views::View, public views::ViewObserver {
     scale.Scale(.97f, .97f);
     page->SetTransform(scale);
 
-    auto* controls = AddChildView(std::make_unique<Surface>(window->GetProfile()));
+    auto* controls =
+        AddChildView(std::make_unique<Surface>(window->GetProfile()));
     const bool limit = owner->IsPinned() ||
-        (owner->IsSplit() && SplitPanes(owner).size() == 4);
-    const GURL url(limit ? "chrome://open-overlay/#limit" : "chrome://open-overlay/");
+                       (owner->IsSplit() && SplitPanes(owner).size() == 4);
+    const GURL url(limit ? "chrome://open-overlay/#limit"
+                         : "chrome://open-overlay/");
     auto* web = controls->GetWebContents(url);
     web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
     SidebarUI::Attach(web, window);
@@ -93,7 +96,8 @@ class Overlay : public views::View, public views::ViewObserver {
           if (!preview || !OpenTabData::From(preview.get()).parent()) {
             HideGlance(host);
           }
-        }, preview->GetWeakPtr(), contents));
+        },
+        preview->GetWeakPtr(), base::Unretained(contents)));
   }
 
  private:
@@ -154,7 +158,8 @@ void ShowGlance(BrowserWindowInterface* window,
     views::AnimationBuilder()
         .Once()
         .SetDuration(base::Milliseconds(400))
-        .SetTransform(foreground->layer(), gfx::Transform(), gfx::Tween::EASE_OUT)
+        .SetTransform(foreground->layer(), gfx::Transform(),
+                      gfx::Tween::EASE_OUT)
         .SetOpacity(foreground->layer(), 1.f, gfx::Tween::EASE_OUT);
   }
 }
