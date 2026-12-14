@@ -1,6 +1,7 @@
 #include "open/urlbar.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 
 #include "base/i18n/case_conversion.h"
@@ -56,11 +57,13 @@ struct Action {
   std::string_view id;
   std::string_view title;
   int command = 0;
-  std::string_view shortcut = {};
+  ui::KeyboardCode key = ui::VKEY_UNKNOWN;
+  int modifiers = 0;
 };
 constexpr int kUnavailable = -1;
 constexpr Action kActions[] = {
-    {"compact-mode-toggle", "Toggle Compact Mode", 0, "⌘S"},
+    {"compact-mode-toggle", "Toggle Compact Mode", 0, ui::VKEY_S,
+     ui::EF_PLATFORM_ACCELERATOR},
     {"theme-picker", "Open Theme Picker", IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL},
     {"library", "Open Library", kUnavailable},
     {"new-split-view", "New Split View", IDC_NEW_SPLIT_TAB},
@@ -69,14 +72,17 @@ constexpr Action kActions[] = {
     {"new-folder", "New Folder"},
     {"collapse-folders", "Collapse All Folders"},
     {"expand-folders", "Expand All Folders"},
-    {"copy-url", "Copy Current URL", 0, "⇧⌘C"},
+    {"copy-url", "Copy Current URL", 0, ui::VKEY_C,
+     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
     {"key_preferences", "Settings", IDC_OPTIONS},
     {"key_privatebrowsing", "Open Private Window", IDC_NEW_INCOGNITO_WINDOW},
     {"key_newNavigator", "Open New Window", IDC_NEW_WINDOW},
     {"blank-window", "New Blank Window"},
     {"little-window", "New Little Window", kUnavailable},
-    {"pin-tab", "Pin Tab", 0, "⇧⌘D"},
-    {"unpin-tab", "Unpin Tab", 0, "⇧⌘D"},
+    {"pin-tab", "Pin Tab", 0, ui::VKEY_D,
+     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
+    {"unpin-tab", "Unpin Tab", 0, ui::VKEY_D,
+     ui::EF_PLATFORM_ACCELERATOR | ui::EF_SHIFT_DOWN},
     {"space-routing", "Open Space Routing", kUnavailable},
     {"new-boost", "New Boost", kUnavailable},
     {"space-forward", "Next Space"},
@@ -233,8 +239,9 @@ std::vector<Row> Actions(Window* window,
         continue;
       std::optional<std::string> shortcut;
       ui::Accelerator key;
-      if (!action.shortcut.empty())
-        shortcut = std::string(action.shortcut);
+      if (action.key != ui::VKEY_UNKNOWN)
+        shortcut = base::UTF16ToUTF8(
+            ui::Accelerator(action.key, action.modifiers).GetShortcutText());
       else if (action.command &&
                GetAcceleratorForCommandId(action.command, &key))
         shortcut = base::UTF16ToUTF8(key.GetShortcutText());
@@ -259,11 +266,9 @@ std::vector<Row> Actions(Window* window,
         add(Kind::kSpace, space.id, "Focus on", space.name, space.icon);
   }
   std::ranges::stable_sort(choices, std::greater<>(), &Candidate::score);
-  if (global) {
-    if (choices.size() > 5)
-      choices.resize(5);
-    std::ranges::stable_sort(choices, std::greater<>(), &Candidate::priority);
-  }
+  if (global && choices.size() > 5)
+    choices.resize(5);
+  std::ranges::stable_sort(choices, std::greater<>(), &Candidate::priority);
   std::vector<Row> rows;
   for (auto& c : choices) {
     rows.push_back(std::move(c.row));
@@ -292,6 +297,12 @@ const char* Type(Kind kind) {
   }
 }
 }  // namespace
+
+bool Urlbar::Implements(std::string_view id) {
+  auto it = std::ranges::find(kActions, id, &Action::id);
+  return id == "copy-url-markdown" ||
+         (it != std::end(kActions) && it->command != kUnavailable);
+}
 
 bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   auto* window = owner->browser();
@@ -372,7 +383,7 @@ void Urlbar::Edit() {
     field()->SetUserText(value, false);
   }
   model_->value = base::UTF16ToUTF8(value);
-  selected_ = -1;
+  selected_.clear();
   if (model_->mode == Mode::kNone) {
     auto* client =
         owner()->GetLocationBarView()->GetOmniboxController()->client();
@@ -399,12 +410,17 @@ void Urlbar::Refresh() {
   auto rows = Actions(window(), model_->mode, base::UTF8ToUTF16(model_->value));
   if (model_->mode == Mode::kNone) {
     std::vector<Row> suggestions;
+    std::map<std::string, int> occurrences;
     for (const auto& match : autocomplete_->result()) {
       const auto& url = match.destination_url;
       if (!url.is_valid() || url.SchemeIs("javascript"))
         continue;
       auto row = mojom::UrlbarResult::New();
-      row->id = "url:" + url.spec();
+      // Different providers can emit the same URL. Keep distinct DOM keys
+      // even for repeated matches of the same type and destination.
+      auto key =
+          base::NumberToString(static_cast<int>(match.type)) + ":" + url.spec();
+      row->id = "url:" + base::NumberToString(occurrences[key]++) + ":" + key;
       bool search = AutocompleteMatch::IsSearchType(match.type);
       row->kind = search ? Kind::kSearch
                   : match.type == omnibox::AutocompleteMatchType::kBookmarkTitle
@@ -424,7 +440,8 @@ void Urlbar::Refresh() {
           if (!tab->IsActivated() && tab->GetURL() == url && !data.parent() &&
               data.Visible(WindowSpaces::From(window()).active())) {
             row->kind = Kind::kSwitchTab;
-            row->id = OpenTabData::Id(tab);
+            row->id = "tab:" + OpenTabData::Id(tab) + ":" + row->id;
+            row->tab_id = OpenTabData::Id(tab);
             break;
           }
         }
@@ -443,12 +460,12 @@ void Urlbar::Refresh() {
     rows = std::move(suggestions);
   }
   model_->results = std::move(rows);
-  if (selected_ >= static_cast<int>(model_->results.size()))
-    selected_ = -1;
-  if (selected_ < 0 && !model_->results.empty() &&
+  // A missing selection stays unselected until the next edit or explicit
+  // selection. Never submit a different destination at the old index.
+  if (selected_.empty() && !model_->results.empty() &&
       ((model_->mode == Mode::kCommands && field()->GetText().size() > 1) ||
        (model_->mode == Mode::kNone && !model_->value.empty())))
-    selected_ = 0;
+    selected_ = model_->results.front()->id;
   Update();
 }
 
@@ -458,8 +475,8 @@ void Urlbar::Update() {
   auto range = field()->GetSelectionBounds();
   model_->start = range.GetMin();
   model_->end = range.GetMax();
-  for (size_t i = 0; i < model_->results.size(); ++i)
-    model_->results[i]->selected = static_cast<int>(i) == selected_;
+  for (auto& row : model_->results)
+    row->selected = row->id == selected_;
   page_->Update(model_.Clone());
 }
 void Urlbar::FocusField(uint32_t start, uint32_t end) {
@@ -469,13 +486,14 @@ void Urlbar::FocusField(uint32_t start, uint32_t end) {
   field()->SetSelectionBounds(gfx::Range(start, end));
   Update();
 }
-void Urlbar::SelectResult(uint32_t index) {
-  if (index >= model_->results.size())
+void Urlbar::SelectResult(const std::string& id) {
+  if (!std::ranges::contains(model_->results, id, &mojom::UrlbarResult::id))
     return;
-  selected_ = index;
+  selected_ = id;
   Update();
 }
 void Urlbar::ClearSearchMode() {
+  field()->SetFocus(false);
   model_->mode = Mode::kNone;
   Edit();
 }
@@ -505,17 +523,25 @@ bool Urlbar::Key(int code, int mods) {
               (mods == Event::kControlKey && code == ui::VKEY_N);
   bool prev = (!mods && code == ui::VKEY_UP) ||
               (mods == Event::kControlKey && code == ui::VKEY_P);
-  if (next || prev) {
-    int count = model_->results.size();
-    if (count)
-      SelectResult(next             ? (selected_ + 1) % count
-                   : selected_ <= 0 ? count - 1
-                                    : selected_ - 1);
+  if (next || prev ||
+      (code == ui::VKEY_TAB && (!mods || mods == Event::kShiftKey))) {
+    auto& rows = model_->results;
+    if (!rows.empty()) {
+      auto it = std::ranges::find(rows, selected_, &mojom::UrlbarResult::id);
+      if (prev || mods == Event::kShiftKey) {
+        if (it == rows.begin())
+          it = rows.end();
+        --it;
+      } else if (it == rows.end() || ++it == rows.end()) {
+        it = rows.begin();
+      }
+      SelectResult((*it)->id);
+    }
     return true;
   }
   if (!mods && code == ui::VKEY_RETURN) {
-    if (selected_ >= 0)
-      PickResult(model_->results[selected_]->id);
+    if (!selected_.empty())
+      PickResult(selected_);
     return true;
   }
   return false;
@@ -529,6 +555,8 @@ void Urlbar::PickResult(const std::string& id) {
   auto picked = (*it).Clone();
   auto* browser = window();
   auto* view = owner();
+  if (!browser->GetTabStripModel()->GetActiveTab())
+    return;
   bool newtab = model_->newtab;
   auto* prefs = browser->GetProfile()->GetPrefs();
   if (model_->mode == Mode::kNone || field()->GetText().size() > 1) {
@@ -562,13 +590,15 @@ void Urlbar::PickResult(const std::string& id) {
       action->ExecuteUserAction(
           ToolbarActionViewModel::InvocationSource::kCommand);
   } else if (picked->kind == Kind::kSwitchTab) {
-    auto* tab = OpenTabData::Find(picked->id);
+    auto* tab = OpenTabData::Find(*picked->tab_id);
     if (tab && std::ranges::contains(SidebarTabs(browser), tab) &&
         OpenTabData::From(tab).Visible(spaces.active()))
       ActivateInWindow(browser, tab);
   } else {
     GURL url(*picked->url);
     auto* active = browser->GetTabStripModel()->GetActiveTab();
+    if (!active)
+      return;
     bool other_host = active->IsPinned() &&
                       active->GetURL().host() != url.host() &&
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");

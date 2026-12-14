@@ -211,12 +211,13 @@ export function mountUrlbar(host, actions) {
     if ("focusField" in actions) {
         input.readOnly = true;
         input.tabIndex = -1;
-        input.addEventListener("mouseup", () => actions.focusField(input.selectionStart, input.selectionEnd));
+        // Mouse capture can end outside the input, including over popup chrome.
+        document.addEventListener("mouseup", () => actions.focusField(input.selectionStart, input.selectionEnd));
         modePill.addEventListener("click", () => actions.clearSearchMode());
         resultsList.addEventListener("mousemove", event => {
             const row = event.target.closest('[data-open="urlbar-row"]');
-            if (row && !row.hasAttribute("selected")) {
-                actions.selectResult(Number(row.dataset["index"]));
+            if (row?.dataset["id"] && !row.hasAttribute("selected")) {
+                actions.selectResult(row.dataset["id"]);
             }
         });
     }

@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 
 #include "base/containers/adapters.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
@@ -23,6 +25,7 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
@@ -31,6 +34,7 @@
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/floating_view.h"
+#include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
@@ -68,8 +72,8 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
   for (const auto& r : rects) {
     if (!std::isfinite(r->x) || !std::isfinite(r->y) ||
         !std::isfinite(r->width) || !std::isfinite(r->height) ||
-        r->width <= 0 || r->height <= 0 || rects.size() > 8) {
-      return;
+        r->width <= 0 || r->height <= 0) {
+      continue;
     }
     gfx::RectF region(r->x, r->y, r->width, r->height);
     region.Intersect(gfx::RectF(GetLocalBounds()));
@@ -118,6 +122,8 @@ class Drawer : public DrawerBase {
     SidebarUI::Attach(GetWebContents(url), window());
     Load(url);
   }
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override;
   void SetHovered(bool hovered) override;
   void SetHold(Hold reason, bool enabled) override;
   void ToggleHeld() override;
@@ -150,10 +156,16 @@ class Toasts : public ToastBase {
   }
   void Hide(const std::string& id) {
     auto it = entries_.find(id);
-    if (it == entries_.end())
+    if (it == entries_.end() || it->second.item->phase == Phase::kExiting)
       return;
-    it->second.timer.Stop();
-    it->second.item->phase = Phase::kExiting;
+    auto& entry = it->second;
+    entry.hovered = false;
+    entry.item->phase = Phase::kExiting;
+    // The browser owns the exit lifetime even when Blink stops painting.
+    entry.timer.Start(
+        FROM_HERE, base::Milliseconds(200),
+        base::BindOnce(&Toasts::DismissComplete, base::Unretained(this), id,
+                       entry.item->revision));
     Update();
   }
   void Append(base::ListValue& list) const {
@@ -171,6 +183,21 @@ class Toasts : public ToastBase {
     for (auto& [id, entry] : entries_)
       items.push_back(entry.item.Clone());
     page_->Update(std::move(items));
+  }
+  void ReleaseHover() {
+    for (auto& [id, entry] : entries_) {
+      if (entry.hovered)
+        SetHovered(id, false);
+    }
+  }
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility != content::Visibility::VISIBLE)
+      ReleaseHover();
+  }
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override {
+    ReleaseHover();
+    FloatingView::PrimaryMainFrameRenderProcessGone(status);
   }
   void SetHovered(const std::string& id, bool hovered) override {
     auto it = entries_.find(id);
@@ -216,8 +243,11 @@ struct Binding {
   const char* action;
   const char* title;
   const char* keys;
+  std::string_view policy = "ask";
 };
 constexpr Binding kBindings[] = {
+    {ui::VKEY_S, kCmd | kAlt | kShift, "key_savePage", "Save Page",
+     "Cmd+Option+Shift+S", "website"},
     {ui::VKEY_S, kCmd, "compact-mode-toggle", "Toggle Compact Mode", "Cmd+S"},
     {ui::VKEY_S, kCmd | kAlt, "compact-mode-show-sidebar",
      "Toggle Floating Sidebar", "Cmd+Option+S"},
@@ -227,22 +257,46 @@ constexpr Binding kBindings[] = {
 // Retain only window state while hidden. Each child owns a single WebContents.
 class Host : public views::View,
              public views::ViewTargeterDelegate,
+             public views::FocusChangeListener,
+             public SidebarOverlayDelegate,
              public content::RenderWidgetHost::InputEventObserver,
              public content::RenderWidgetHostObserver,
              public content::WebContentsObserver {
   METADATA_HEADER(Host, views::View)
  public:
-  explicit Host(BrowserView* view) : view_(view) {
+  explicit Host(BrowserView* view)
+      : view_(view),
+        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetLayoutManager(std::make_unique<views::FillLayout>());
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+    focus_.Observe(view_->GetFocusManager());
+    changes.Init(prefs());
+    changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
+                                                    base::Unretained(this)));
+    changes.Add(
+        "open.shortcut_conflicts",
+        base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     compact = prefs()->GetBoolean("open.compact");
     width_saved = strip()->uncollapsed_width();
     if (compact)
       strip()->SetVisible(false);
   }
-  ~Host() override { FinishKey(false); }
+  ~Host() override { CancelKey(); }
+  void NewTab() override { RunAction(window(), "new-tab"); }
+  void DismissUrlbar() override {
+    if (bar())
+      CloseUrlbar(view_, true);
+  }
+  void OnFocusManagerDestroying(views::FocusManager*) override {
+    focus_.Reset();
+  }
+  void OnDidChangeFocus(views::View* before, views::View* now) override {
+    auto* field = view_->GetLocationBarView();
+    if (compact && field && field->Contains(before) != field->Contains(now))
+      view_->InvalidateLayout();
+  }
   bool DoesIntersectRect(const views::View*,
                          const gfx::Rect& rect) const override {
     return std::ranges::any_of(children(), [&](const auto& child) {
@@ -277,20 +331,47 @@ class Host : public views::View,
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
     toasts()->Show(id, text, keys);
   }
-  void SetCompact(bool value) {
+  void SetToolbarHover(bool show) {
+    if (toolbar_hover == show)
+      return;
+    toolbar_hover = show;
+    if (show)
+      toolbar_edge.Start(FROM_HERE, base::Milliseconds(75), this,
+                         &Host::TrackToolbar);
+    else
+      toolbar_edge.Stop();
+    view_->InvalidateLayout();
+  }
+  void TrackToolbar() {
+    auto point = display::Screen::Get()->GetCursorScreenPoint();
+    views::View::ConvertPointFromScreen(this, &point);
+    if (!GetWidget()->IsActive() || view_->IsFullscreen() || point.x() < -7 ||
+        point.x() > width() + 7 || point.y() < -100 ||
+        point.y() >= view_->top_container()->height())
+      SetToolbarHover(false);
+  }
+  void RemoveDrawer() {
+    auto* panel = drawer();
+    bool focused = panel->Contains(GetFocusManager()->GetFocusedView());
+    auto removed = RemoveChildViewT(panel);
+    if (focused && active())
+      active()->GetContents()->Focus();
+  }
+  void CompactChanged() {
+    bool value = prefs()->GetBoolean("open.compact");
+    if (compact == value)
+      return;
     if (value)
-      width_saved = strip()->width();
-    toolbar_hover = false;
+      width_saved = strip()->uncollapsed_width();
+    SetToolbarHover(false);
     compact = value;
-    prefs()->SetBoolean("open.compact", value);
     if (!value) {
       holds.clear();
       flash.Stop();
       outside.Stop();
       leave.Stop();
-      if (drawer()) {
-        auto removed = RemoveChildViewT(drawer());
-      }
+      if (drawer())
+        RemoveDrawer();
     }
     strip()->SetVisible(!value);
     if (value)
@@ -299,7 +380,8 @@ class Host : public views::View,
     view_->GetWidget()->LayoutRootViewIfNecessary();
   }
   void HoldDrawer(Hold reason, bool set) {
-    if (!compact || holds.contains(reason) == set)
+    if (!compact || (set && view_->IsFullscreen()) ||
+        holds.contains(reason) == set)
       return;
     if (set)
       holds.insert(reason);
@@ -377,11 +459,10 @@ class Host : public views::View,
     Observe(contents);
     UpdateEmptyTab();
     saved_query.clear();
-    if (bar()) {
-      auto removed = RemoveChildViewT(bar());
-    }
+    if (bar())
+      CloseUrlbar(view_, false);
     CancelOverride();
-    FinishKey(false);
+    CancelKey();
   }
   void CancelOverride() {
     blocked = nullptr;
@@ -389,6 +470,11 @@ class Host : public views::View,
       toasts()->Hide("shortcut-blocked");
   }
 
+  std::string_view Policy(const Binding& binding) const {
+    auto* value =
+        prefs()->GetDict("open.shortcut_conflicts").FindString(binding.action);
+    return value ? std::string_view(*value) : binding.policy;
+  }
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
@@ -403,43 +489,48 @@ class Host : public views::View,
       return true;
     if (code == ui::VKEY_C &&
         (mods == (kCmd | kShift) || mods == (kCmd | kShift | kAlt)))
-      return RunAction(window(),
-                       mods & kAlt ? "copy-url-markdown" : "copy-url");
-    if (code == ui::VKEY_S && mods == (kCmd | kAlt | kShift))
-      return chrome::ExecuteCommand(window(), IDC_SAVE_PAGE);
+      return bar() || RunAction(window(),
+                                mods & kAlt ? "copy-url-markdown" : "copy-url");
     for (const auto& binding : kBindings) {
       if (binding.code != code || binding.modifiers != mods)
         continue;
-      const auto* policy = prefs()
-                               ->GetDict("open.shortcut_conflicts")
-                               .FindString(binding.action);
-      if (event.GetModifiers() & Event::kIsAutoRepeat)
+      if (bar())
         return true;
-      if (blocked == &binding && base::TimeTicks::Now() < deadline) {
+      const auto policy = Policy(binding);
+      const bool repeat = event.GetModifiers() & Event::kIsAutoRepeat;
+      if (repeat && policy != "website")
+        return true;
+      if (pending) {
+        queued.push_back(event);
+        return true;
+      }
+      if (policy == "ask" && blocked == &binding &&
+          base::TimeTicks::Now() < deadline) {
         CancelOverride();
         RunAction(window(), binding.action);
         return true;
       }
       auto* web = active()->GetContents();
-      if ((policy && *policy == "browser") ||
+      if (policy == "browser" ||
           !view_->GetActiveContentsWebView()->Contains(
               view_->GetFocusManager()->GetFocusedView()) ||
           !web->GetFocusedFrame()) {
-        RunAction(window(), binding.action);
+        if (!repeat)
+          RunAction(window(), binding.action);
         return true;
       }
-      if (pending)
-        return true;
+      target = web->GetFocusedFrame()->GetRenderWidgetHost();
+      if (!target)
+        return false;
       pending = &binding;
       timestamp = event.TimeStamp();
-      target = web->GetFocusedFrame()->GetRenderWidgetHost();
       target->AddObserver(this);
       target->AddInputEventObserver(this);
       input::NativeWebKeyboardEvent page_key(event);
       page_key.skip_if_unhandled = true;
       timeout.Start(
           FROM_HERE, base::Seconds(5),
-          base::BindOnce(&Host::FinishKey, base::Unretained(this), false));
+          base::BindOnce(&Host::CancelKey, base::Unretained(this)));
       target->ForwardKeyboardEvent(page_key);
       return true;
     }
@@ -453,34 +544,57 @@ class Host : public views::View,
         event.TimeStamp() != timestamp)
       return;
     const auto& binding = *pending;
-    const auto* policy =
-        prefs()->GetDict("open.shortcut_conflicts").FindString(binding.action);
-    if (result != blink::mojom::InputEventResultState::kConsumed) {
-      RunAction(window(), binding.action);
-    } else if (!policy || *policy == "ask") {
-      blocked = &binding;
-      deadline = base::TimeTicks::Now() + base::Seconds(3);
-      Toast("shortcut-blocked", std::string(" again to ") + binding.title,
-            binding.keys);
+    // Detach the old widget before dispatch. An action can synchronously
+    // switch tabs and cancel any outstanding acknowledgement.
+    DetachKey();
+    if (!bar() && active() && !(event.GetModifiers() & Event::kIsAutoRepeat)) {
+      if (result != blink::mojom::InputEventResultState::kConsumed) {
+        RunAction(window(), binding.action);
+      } else if (Policy(binding) == "ask") {
+        blocked = &binding;
+        deadline = base::TimeTicks::Now() + base::Seconds(3);
+        Toast("shortcut-blocked", std::string(" again to ") + binding.title,
+              binding.keys);
+      }
     }
-    FinishKey(true);
+    while (!queued.empty() && !pending && active()) {
+      auto key = std::move(queued.front());
+      queued.pop_front();
+      Key(key);
+    }
+    if (!pending)
+      CompleteKeys(true);
   }
   void RenderWidgetHostDestroyed(content::RenderWidgetHost*) override {
-    FinishKey(false);
+    CancelKey();
   }
-  void FinishKey(bool ok) {
+  void CancelKey() {
     if (!pending)
       return;
+    DetachKey();
+    CompleteKeys(false);
+  }
+  void DetachKey() {
     pending = nullptr;
     timeout.Stop();
     target->RemoveInputEventObserver(this);
     target->RemoveObserver(this);
     target = nullptr;
-    if (done)
-      std::move(done).Run(ok);
+  }
+  void CompleteKeys(bool ok) {
+    queued.clear();
+    auto callbacks = std::move(done);
+    for (auto& callback : callbacks)
+      std::move(callback).Run(ok);
   }
 
   raw_ptr<BrowserView> view_;
+  ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
+  base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
+      focus_{this};
+  PrefChangeRegistrar changes;
+  base::flat_set<ToolbarHold> toolbar_holds;
+  base::RepeatingTimer toolbar_edge;
   int width_saved;
   bool compact;
   bool toolbar_hover = false;
@@ -496,7 +610,8 @@ class Host : public views::View,
   base::TimeTicks timestamp;
   raw_ptr<content::RenderWidgetHost> target = nullptr;
   base::OneShotTimer timeout;
-  base::OnceCallback<void(bool)> done;
+  std::deque<input::NativeWebKeyboardEvent> queued;
+  std::vector<base::OnceCallback<void(bool)>> done;
 };
 BEGIN_METADATA(Host)
 END_METADATA
@@ -515,6 +630,12 @@ void Drawer::Update() {
     page_->Update(mojom::CompactOverlayModel::New(
         host->width_saved, owner()->IsVerticalTabStripCollapsed(),
         std::vector<Hold>(host->holds.begin(), host->holds.end())));
+}
+void Drawer::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
+  auto* host = Get(owner());
+  for (auto reason : {Hold::kPopup, Hold::kRenaming, Hold::kDragging})
+    host->holds.erase(reason);
+  FloatingView::PrimaryMainFrameRenderProcessGone(status);
 }
 void Drawer::SetHovered(bool value) {
   auto* host = Get(owner());
@@ -536,8 +657,9 @@ void Drawer::Dismiss() {
   host->HoldDrawer(Hold::kHover, false);
 }
 void Drawer::Hidden() {
-  if (Get(owner())->holds.empty())
-    Remove();
+  auto* host = Get(owner());
+  if (host->holds.empty())
+    host->RemoveDrawer();
 }
 }  // namespace
 
@@ -546,19 +668,42 @@ void InstallOverlays(BrowserView* view) {
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
 }
 void LayoutOverlays(BrowserView* view) {
-  if (auto* host = Get(view))
+  if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
+    if (host->drawer())
+      host->drawer()->SetVisible(!view->IsFullscreen());
+  }
 }
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
   if (auto* host = Get(view))
     host->TabChanged(contents);
 }
 bool ShowCompactToolbar(views::View* view) {
-  return Get(view)->toolbar_hover;
+  auto* host = Get(view);
+  return host->toolbar_hover || !host->toolbar_holds.empty() ||
+         (!host->bar() && host->view_->GetLocationBarView()->IsFocusWithin());
 }
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact;
+  return host && host->compact && !host->view_->IsFullscreen();
+}
+void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* host = view ? Get(view) : nullptr;
+  if (!host)
+    return;
+  if (show)
+    host->toolbar_holds.insert(hold);
+  else
+    host->toolbar_holds.erase(hold);
+  if (host->compact)
+    view->InvalidateLayout();
+}
+views::WebView* VisibleSidebar(BrowserView* view) {
+  auto* host = Get(view);
+  if (host && host->compact)
+    return host->holds.empty() ? nullptr : host->drawer();
+  return static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
 }
 void ShowToast(BrowserView* view,
                std::string id,
@@ -595,7 +740,13 @@ void CloseUrlbar(BrowserView* view, bool save) {
     auto removed = host->RemoveChildViewT(host->bar());
   }
   field->RevertAll();
-  host->active()->GetContents()->Focus();
+  if (auto* tab = host->active())
+    tab->GetContents()->Focus();
+}
+bool ImplementsAction(std::string_view id) {
+  return id == "new-tab" || id == "focusURLBar" ||
+         id == "compact-mode-show-sidebar" || id == "toggle-pin-tab" ||
+         id == "key_savePage" || Urlbar::Implements(id);
 }
 bool RunAction(Window* window, std::string_view id) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -603,9 +754,11 @@ bool RunAction(Window* window, std::string_view id) {
   if (!host || !host->active())
     return false;
   if (id == "compact-mode-toggle")
-    host->SetCompact(!host->compact);
+    host->prefs()->SetBoolean("open.compact", !host->compact);
+  else if (id == "key_savePage")
+    return chrome::ExecuteCommand(window, IDC_SAVE_PAGE);
   else if (id == "compact-mode-show-sidebar") {
-    if (!host->compact)
+    if (!IsCompact(view))
       return false;
     host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
   } else if (id == "new-tab" || id == "focusURLBar") {
@@ -630,35 +783,40 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
-  if (pressed && host->bar() && !host->bar()->HitTestPoint(point))
-    CloseUrlbar(view, true);
-  if (host->compact) {
-    int edge = host->toolbar_hover ? view->top_container()->height() : 8;
-    bool show = point.y() >= 0 && point.y() < edge && point.x() >= 8;
-    if (show != host->toolbar_hover) {
-      host->toolbar_hover = show;
-      view->InvalidateLayout();
-    }
+  if (pressed && host->bar() && !host->bar()->HitTestPoint(point)) {
+    // Sidebar tabs, menus and New Tab handle the click before dismissal.
+    auto* sidebar = VisibleSidebar(view);
+    auto local = point;
+    if (sidebar)
+      views::View::ConvertPointToTarget(view, sidebar, &local);
+    if (!sidebar || !sidebar->IsDrawn() || !sidebar->HitTestPoint(local))
+      CloseUrlbar(view, true);
   }
-  if (host->compact && point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
+  if (!IsCompact(view))
+    return;
+  int edge = host->toolbar_hover ? view->top_container()->height() : 8;
+  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && point.x() >= 8);
+  if (point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
       point.y() < view->height())
     host->HoldDrawer(Hold::kHover, true);
 }
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done) {
   auto* host = Get(view);
   if (host && host->pending)
-    host->done = std::move(done);
+    host->done.push_back(std::move(done));
   else
     std::move(done).Run(true);
 }
 void ReadOverlays(BrowserView* view, base::DictValue& state) {
   auto* host = Get(view);
-  if (!host)
+  if (!host) {
+    state.Set("missing", base::ListValue().Append("compact"));
     return;
+  }
   auto* sidebar = state.FindDict("sidebar");
   if (host->compact) {
     sidebar->Set("width", host->width_saved);
-    sidebar->Set("visible", !host->holds.empty());
+    sidebar->Set("visible", !host->holds.empty() && !view->IsFullscreen());
   }
   state.Set("compact",
             base::DictValue()

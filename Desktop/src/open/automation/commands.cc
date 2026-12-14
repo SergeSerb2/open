@@ -256,6 +256,10 @@ List Shortcuts() {
         .Set("locked", locked);
   };
   List shortcuts;
+#if BUILDFLAG(IS_MAC)
+  auto& policies = ProfileManager::GetLastUsedProfile()->GetPrefs()->GetDict(
+      "open.shortcut_conflicts");
+#endif
   const auto mappings = GetAcceleratorList();
   for (const auto& [action, command] : actions) {
     List chords;
@@ -267,8 +271,9 @@ List Shortcuts() {
     };
 #if BUILDFLAG(IS_MAC)
     if (command == IDC_SAVE_PAGE) {
-      shortcuts.Append(
-          entry(action, List().Append("Accel+Alt+Shift+S"), "browser", false));
+      auto* policy = policies.FindString(action);
+      shortcuts.Append(entry(action, List().Append("Accel+Alt+Shift+S"),
+                             policy ? *policy : "website", false));
       continue;
     }
     ui::Accelerator accelerator;
@@ -287,8 +292,6 @@ List Shortcuts() {
               command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
   }
 #if BUILDFLAG(IS_MAC)
-  auto& policies = ProfileManager::GetLastUsedProfile()->GetPrefs()->GetDict(
-      "open.shortcut_conflicts");
   for (auto [id, chord] :
        {std::pair{"toggle-pin-tab", "Accel+Shift+D"},
         std::pair{"compact-mode-toggle", "Accel+S"},
@@ -594,7 +597,15 @@ void Layout(Window* window, Reply reply) {
                             "visible", child->IsDrawn() && !bounds.IsEmpty()));
     }
   };
+#if BUILDFLAG(IS_MAC)
+  auto* sidebar = VisibleSidebar(view);
+  if (!IsCompact(view))
+    add("sidebar", view->vertical_tab_strip_region_view_for_testing());
+#else
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
   add("sidebar", view->vertical_tab_strip_region_view_for_testing());
+#endif
   add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
   if (view->GetViewByID(kGlanceViewId)) {
@@ -613,8 +624,6 @@ void Layout(Window* window, Reply reply) {
                              .Set("width", client.width())
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
-  auto* sidebar =
-      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
   auto* ui =
       sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
   if (!ui) {
@@ -634,9 +643,10 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              if ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
-                  !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
-                       .is_valid() ||
+              if ((id != "sidebar" &&
+                   ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
+                    !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
+                         .is_valid())) ||
                   !std::isfinite(row->x) || !std::isfinite(row->y) ||
                   !std::isfinite(row->width) || !std::isfinite(row->height) ||
                   row->width < 0 || row->height < 0) {
@@ -871,8 +881,7 @@ void ClickAt(base::WeakPtr<Window> window,
   auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
   const bool sidebar =
       *args.FindDict("target")->FindString("surface") == "sidebar";
-  auto* target =
-      sidebar ? view->GetViewByID(kSidebarViewId) : PageTarget(view, tab.get());
+  auto* target = sidebar ? VisibleSidebar(view) : PageTarget(view, tab.get());
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
@@ -916,8 +925,7 @@ void Click(Window* window,
     if (!OpenTabData::From(tab).Visible(WindowSpaces::From(window).active())) {
       return std::move(reply).Run(Error("not_visible", "Tab in another Space"));
     }
-    auto* sidebar =
-        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* sidebar = VisibleSidebar(view);
     if (!sidebar || !sidebar->IsDrawn()) {
       return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
     }
@@ -1200,7 +1208,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           (*value != "ask" && *value != "browser" && *value != "website"))
         return std::move(reply).Run(
             Error("invalid_args", "Invalid shortcut policy"));
-      if (action != "toggle-pin-tab" && action != "compact-mode-toggle" &&
+      if (action == "close-tab" || action == "close-window")
+        return std::move(reply).Run(
+            Error("rejected", action, Dict().Set("reason", "locked")));
+      if (action != "key_savePage" && action != "toggle-pin-tab" &&
+          action != "compact-mode-toggle" &&
           action != "compact-mode-show-sidebar")
         return std::move(reply).Run(Error("not_implemented", action));
       ScopedDictPrefUpdate(prefs, "open.shortcut_conflicts")
@@ -1230,8 +1242,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const auto& action = *args.FindString("action");
     if (action != "glance-split" && action != "glance-expand") {
 #if BUILDFLAG(IS_MAC)
-      if (RunAction(window, action))
-        return std::move(reply).Run(Success());
+      if (ImplementsAction(action))
+        return std::move(reply).Run(
+            RunAction(window, action)
+                ? Success()
+                : Error("rejected", action,
+                        Dict().Set("reason", "unavailable")));
 #endif
       return std::move(reply).Run(Error("not_implemented", action));
     }
@@ -1354,8 +1370,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(Success());
     }
     auto* focused = view->GetFocusManager()->GetFocusedView();
-    auto* sidebar =
-        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* sidebar = VisibleSidebar(view);
     auto* page = view->GetActiveContentsWebView();
     auto* web = sidebar && sidebar->Contains(focused) ? sidebar
                 : page->Contains(focused)             ? page

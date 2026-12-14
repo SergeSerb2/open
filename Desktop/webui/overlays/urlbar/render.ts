@@ -185,7 +185,8 @@ function updateRow(refs: RowRefs, item: UrlbarResult, index: number): void {
   }
 }
 
-interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "selectResult" | "clearSearchMode" | "dismiss"> {
+interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "clearSearchMode" | "dismiss"> {
+  selectResult(id: string): void;
   focusField(start: number, end: number): void;
 }
 
@@ -247,13 +248,14 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
   if ("focusField" in actions) {
     input.readOnly = true;
     input.tabIndex = -1;
-    input.addEventListener("mouseup", () =>
+    // Mouse capture can end outside the input, including over popup chrome.
+    document.addEventListener("mouseup", () =>
       actions.focusField(input.selectionStart!, input.selectionEnd!));
     modePill.addEventListener("click", () => actions.clearSearchMode());
     resultsList.addEventListener("mousemove", event => {
       const row = (event.target as Element).closest<HTMLElement>('[data-open="urlbar-row"]');
-      if (row && !row.hasAttribute("selected")) {
-        actions.selectResult(Number(row.dataset["index"]));
+      if (row?.dataset["id"] && !row.hasAttribute("selected")) {
+        actions.selectResult(row.dataset["id"]);
       }
     });
   }

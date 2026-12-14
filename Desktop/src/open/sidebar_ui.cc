@@ -1,5 +1,4 @@
 #include "open/sidebar_ui.h"
-#include "open/overlays.h"
 
 #include <algorithm>
 #include <utility>
@@ -35,6 +34,7 @@
 #include "ui/webui/webui_util.h"
 
 namespace open_desktop {
+DEFINE_USER_DATA(SidebarOverlayDelegate);
 namespace {
 
 constexpr char kHostKey[] = "open.sidebar.window";
@@ -281,10 +281,20 @@ class SidebarUI::Handler
   void NewTab() override {
     if (window_) {
 #if BUILDFLAG(IS_MAC)
-      RunAction(window_.get(), "new-tab");
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+        delegate->NewTab();
 #else
       chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
 #endif
+    }
+  }
+
+  void DismissUrlbar() override {
+    if (window_) {
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+        delegate->DismissUrlbar();
     }
   }
 

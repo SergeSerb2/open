@@ -136,7 +136,8 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   if (count < 1) {
     return Error("invalid_args", "Expected positive click count");
   }
-  if (button && *button != "left") {
+  const bool right = button && *button == "right";
+  if (button && !right && *button != "left") {
     return Error("not_implemented", "Mouse button",
                  base::DictValue().Set("arg", "button").Set("value", *button));
   }
@@ -149,14 +150,12 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   // Headless NSWindows are never ordered onto the display. Resolve the
   // responder through AppKit's window-wide hit test and deliver both halves
   // to it, as NSWindow does for an ordinary mouse sequence.
-  NSView* hit = [content hitTest:[content.superview convertPoint:location
-                                                        fromView:nil]];
-  if (!hit) {
-    return Error("not_visible", "No view at target center");
-  }
   for (int i = 0; i < count; ++i) {
-    for (NSEventType type :
-         {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+    NSView* hit = nil;
+    const auto down =
+        right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown;
+    const auto up = right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp;
+    for (NSEventType type : {down, up}) {
       NSEvent* event =
           [NSEvent mouseEventWithType:type
                              location:location
@@ -166,10 +165,21 @@ base::DictValue SendClick(BrowserWindowInterface* window,
                               context:nil
                           eventNumber:0
                            clickCount:i + 1
-                             pressure:type == NSEventTypeLeftMouseDown ? 1 : 0];
-      if (type == NSEventTypeLeftMouseDown) {
-        HandleOverlayEvent(event);
-        [hit mouseDown:event];
+                             pressure:type == down ? 1 : 0];
+      if (type == down) {
+        if (HandleOverlayEvent(event))
+          break;
+        // Dismissal can destroy the old responder.
+        hit = [content hitTest:[content.superview convertPoint:location
+                                                      fromView:nil]];
+        if (!hit)
+          return Error("not_visible", "No view at target center");
+        if (right)
+          [hit rightMouseDown:event];
+        else
+          [hit mouseDown:event];
+      } else if (right) {
+        [hit rightMouseUp:event];
       } else {
         [hit mouseUp:event];
       }

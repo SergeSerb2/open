@@ -37,7 +37,7 @@
 
  #include "base/files/file_util.h"
  #include "base/files/scoped_temp_dir.h"
-@@ -138,6 +139,16 @@
+@@ -138,6 +139,24 @@
    BOOL _willSetWebContentsOccludedAfterDelay;
  }
 
@@ -45,8 +45,16 @@
 +// inside the solid surface shapes supplied by its browser-side owner.
 +- (NSView*)hitTest:(NSPoint)point {
 +  NSBezierPath* region = objc_getAssociatedObject(self, @selector(hitTest:));
-+  if (region && ![region containsPoint:[self convertPoint:point fromView:self.superview]]) {
-+    return nil;
++  if (region) {
++    // Regions use a top-left origin. Resolve the current height at hit time
++    // since AppKit can resize the view before the next renderer update.
++    NSPoint local = [self convertPoint:point fromView:self.superview];
++    if (!self.isFlipped) {
++      local.y = NSHeight(self.bounds) - local.y;
++    }
++    if (![region containsPoint:local]) {
++      return nil;
++    }
 +  }
 +  return [super hitTest:point];
 +}

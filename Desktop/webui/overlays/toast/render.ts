@@ -127,14 +127,14 @@ export function mountToasts(host: HTMLElement, actions: ToastActions): (model: T
 
   container.addEventListener("pointerenter", event => {
     const toast = (event.target as Element).closest<HTMLElement>('[data-open="toast"]');
-    if (toast?.dataset["id"]) {
+    if (event.target === toast && toast?.dataset["id"]) {
       actions.setHovered(toast.dataset["id"], true);
     }
   }, true);
 
   container.addEventListener("pointerleave", event => {
     const toast = (event.target as Element).closest<HTMLElement>('[data-open="toast"]');
-    if (toast?.dataset["id"]) {
+    if (event.target === toast && toast?.dataset["id"]) {
       actions.setHovered(toast.dataset["id"], false);
     }
   }, true);
@@ -151,7 +151,10 @@ export function mountToasts(host: HTMLElement, actions: ToastActions): (model: T
     if (event.animationName === "open-toast-exit") {
       const toast = (event.target as Element).closest<HTMLElement>('[data-open="toast"]');
       if (toast?.dataset["id"]) {
-        actions.dismissComplete(toast.dataset["id"]);
+        const refs = cache.get(toast.dataset["id"]);
+        if (refs?.root === toast) {
+          actions.dismissComplete(toast.dataset["id"], refs.revision);
+        }
       }
     }
   });

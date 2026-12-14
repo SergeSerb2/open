@@ -5,14 +5,13 @@ import type {ToastItem} from './model.js';
 
 const handler = ToastHandler.getRemote();
 const page = new ToastPageCallbackRouter();
-let items: ToastItem[] = [];
 const render = mountToasts(document.body, {
   setHovered: (id, value) => handler.setHovered(id, value),
-  dismissComplete: id => handler.dismissComplete(id, items.find(i => i.id === id)!.revision),
+  dismissComplete: (id, revision) => handler.dismissComplete(id, revision),
 });
 watchSurface('[data-open=toast]', handler);
 page.update.addListener(toasts => {
-  items = toasts.map(item => ({
+  const items: ToastItem[] = toasts.map(item => ({
     ...item, description: null, button: null,
     phase: item.phase === ToastPhase.kExiting ? 'exiting' :
         item.phase === ToastPhase.kReusing ? 'reusing' : 'entering',

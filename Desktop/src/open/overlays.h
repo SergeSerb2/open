@@ -16,7 +16,8 @@ class BrowserView;
 class BrowserWindowInterface;
 namespace views {
 class View;
-}
+class WebView;
+}  // namespace views
 namespace content {
 class WebContents;
 }
@@ -33,6 +34,10 @@ void FloatingSelection(BrowserWindowInterface* window);
 bool IsCompact(views::View* view);
 bool ShowCompactToolbar(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
+enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
+void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
+views::WebView* VisibleSidebar(BrowserView* view);
+bool ImplementsAction(std::string_view id);
 bool RunAction(BrowserWindowInterface* window, std::string_view id);
 void ReadOverlays(BrowserView* view, base::DictValue& state);
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done);
