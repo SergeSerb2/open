@@ -1,0 +1,47 @@
+#ifndef OPEN_OVERLAYS_H_
+#define OPEN_OVERLAYS_H_
+
+#include <string_view>
+#include <vector>
+
+#include "base/functional/callback_forward.h"
+#include "base/values.h"
+#include "build/build_config.h"
+#include "ui/gfx/geometry/rect_f.h"
+
+#if BUILDFLAG(IS_MAC) && defined(__OBJC__)
+@class NSEvent;
+#endif
+class BrowserView;
+class BrowserWindowInterface;
+namespace content {
+class WebContents;
+}
+namespace input {
+struct NativeWebKeyboardEvent;
+}
+
+namespace open_desktop {
+
+void InstallOverlays(BrowserView* view);
+void LayoutOverlays(BrowserView* view);
+void OverlayTabChanged(BrowserView* view, content::WebContents* contents);
+void FloatingSelection(BrowserWindowInterface* window);
+bool IsCompact(BrowserView* view);
+bool FloatingEdit(BrowserWindowInterface* window);
+bool RunAction(BrowserWindowInterface* window, std::string_view id);
+void ReadOverlays(BrowserView* view, base::DictValue& state);
+void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done);
+
+#if BUILDFLAG(IS_MAC)
+#ifdef __OBJC__
+bool HandleOverlayEvent(NSEvent* event);
+#endif
+void SetNativeRects(content::WebContents* contents,
+                    const std::vector<gfx::RectF>& rects);
+#endif
+bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key);
+void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed);
+
+}  // namespace open_desktop
+#endif
