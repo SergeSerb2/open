@@ -21,7 +21,7 @@ These rules apply to every child agent on Open Desktop. For Open Desktop work th
 
 ## Zen source reuse
 
-Zen is MPL-2.0. Until `DECISIONS.md` says otherwise: read Zen's source as a reference for values, behavior and structure; do not copy Zen files, CSS, JS, icons or images into this repo. Facts (sizes, colors, timings, pref names, shortcuts) are fine.
+Zen is MPL-2.0, and reuse is allowed (`DECISIONS.md` row 8). You may copy or adapt Zen's CSS, JS and other source files. Each copied or adapted file keeps its MPL-2.0 license header, stays under MPL-2.0, and names its Zen source path and Zen commit at the top. Never copy Zen's name, logos or brand assets; user-visible text never says "Zen" (except "Import from Zen"). Zen's source clone: `/home/serge/.cache/open-desktop/zen-src`.
 
 ## Machines and compute
 
