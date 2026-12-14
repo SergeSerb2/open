@@ -60,7 +60,7 @@
     "chrome_store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
     "name": "Dark Reader"
   },
-  "scenario_source_hash": "38e90504dfb9e217",
+  "scenario_source_hash": "1d18540035f9121f",
   "scenarios": {
     "P0-01": {
       "info": {},
@@ -607,6 +607,19 @@
         "after_T2: folder Box kept FolderId across restart"
       ],
       "title": "Whole sidebar tree survives quit and kill"
+    },
+    "P0-15": {
+      "info": {
+        "KNOWN-UPSTREAM": {
+          "after_2": "Alt+2: Firefox key_selectTab1..8 wins in Zen 1.26b (src/browser/base/content/browser-sets-inc-xhtml.patch:372-374)",
+          "after_4": "Alt+2: Firefox key_selectTab1..8 wins in Zen 1.26b (src/browser/base/content/browser-sets-inc-xhtml.patch:372-374)"
+        }
+      },
+      "refs": {
+        "active_tab_return_to_s2": "F/p/s2b"
+      },
+      "skipped_open_checks": [],
+      "title": "Space switching by shortcut"
     },
     "P0-16": {
       "info": {},
