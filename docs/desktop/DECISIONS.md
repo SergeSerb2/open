@@ -12,3 +12,4 @@ Newest last. Each row: date, decision, evidence, who decided, reversible?
 | 6 | 2026-12-14 | `TabStripModel` is the only tab owner; `OpenTabData` on each `TabModel` in session extra data; folders are Open data, not tab groups | `ARCHITECTURE.md` §2; both proposals agree on the owner | Lead | No |
 | 7 | 2026-12-14 (partial) | Sidebar = privileged WebUI; frame and page hosts = Views. Toolbar and overlay layer decided by prototype P1/P2 | `ARCHITECTURE.md` §3 | Lead | No |
 | 8 | pending | Zen MPL-2.0 code reuse | User question | User | Partly |
+| 9 | 2026-12-14 | Weekly quota floors: stop a provider at Claude 50 %, Antigravity 50 %, Codex 60 % remaining | User message 2026-12-14 00:23 | User | Yes |
