@@ -827,7 +827,11 @@ Dict State(Window* window) {
   } else {
     state.Set("split", Value());
   }
-  if (active) {
+  const auto& placeholder = spaces.placeholder_tab();
+  if (!placeholder.empty()) {
+    state.Set("content",
+              Dict().Set("tab", placeholder).Set("live", false));
+  } else if (active && !OpenTabData::From(active).sync_sentinel()) {
     state.Set("content", Dict()
                              .Set("tab", OpenTabData::Id(active))
                              .Set("live", Live(active->GetContents())));
@@ -1157,16 +1161,24 @@ List Windows() {
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     auto* active = window->GetTabStripModel()->GetActiveTab();
     auto* frame = window->GetWindow();
+    const auto& spaces = WindowSpaces::From(window);
+    const auto& placeholder = spaces.placeholder_tab();
+    const Value active_id =
+        !placeholder.empty() ? Value(placeholder)
+        : active && !OpenTabData::From(active).sync_sentinel()
+            ? Value(OpenTabData::Id(active))
+            : Value();
     windows.Append(
         Dict()
             .Set("id", Id(window))
             .Set("kind",
                  window->GetType() == Window::TYPE_NORMAL ? "normal" : "popup")
-            .Set("synced", WindowSpaces::From(window).peer() != nullptr)
+            .Set("synced",
+                 window->GetType() == Window::TYPE_NORMAL &&
+                     !window->GetProfile()->IsOffTheRecord() && spaces.synced())
             .Set("focused", window == focused)
-            .Set("active_space", WindowSpaces::From(window).active())
-            .Set("active_tab",
-                 active ? Value(OpenTabData::Id(active)) : Value())
+            .Set("active_space", spaces.active())
+            .Set("active_tab", active_id.Clone())
             .Set("bounds", Bounds(frame->GetBounds())));
   }
   return windows;
@@ -1223,19 +1235,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         Value(Dict().Set("container", CreateContainer(profile, name)))));
   }
   if (cmd == "window.new") {
+    const bool synced = args.FindBool("synced").value_or(true);
     Window* source = nullptr;
-    if (args.FindBool("synced").value_or(true)) {
+    if (synced) {
       for (auto* candidate : GetAllBrowserWindowInterfaces()) {
         if (candidate->GetType() == Window::TYPE_NORMAL &&
             candidate->GetProfile() == ProfileManager::GetLastUsedProfile() &&
-            !WindowSpaces::From(candidate).peer()) {
+            WindowSpaces::From(candidate).synced()) {
           source = candidate;
           break;
         }
-      }
-      if (!source) {
-        return std::move(reply).Run(
-            Error("not_implemented", "Additional synced windows"));
       }
     }
     auto* created =
@@ -1244,7 +1253,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(Error("rejected", "Cannot open window",
                                         Dict().Set("reason", "window")));
     }
-    if (source) {
+    if (!synced) {
+      WindowSpaces::From(created).SetUnsynced();
+    } else if (source) {
       WindowSpaces::From(created).Link(created, source);
     }
     return std::move(reply).Run(

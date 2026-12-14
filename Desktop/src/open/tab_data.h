@@ -82,9 +82,16 @@ class WindowSpaces {
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
+  bool synced() const { return synced_; }
+  void SetUnsynced() { synced_ = false; }
   void Link(BrowserWindowInterface* window, BrowserWindowInterface* source);
-  BrowserWindowInterface* peer() const { return peer_.get(); }
-  void Unlink() { peer_.reset(); }
+  std::vector<BrowserWindowInterface*> Peers(
+      BrowserWindowInterface* window) const;
+  void NotifyPeers(BrowserWindowInterface* window) const;
+  void NotifyChanged() { changed_.Notify(); }
+  const std::string& placeholder_tab() const { return placeholder_tab_; }
+  void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
+  void ClearPlaceholder(BrowserWindowInterface* window);
   Space* Find(const std::string& id);
   std::string Create(BrowserWindowInterface* window,
                      std::string name,
@@ -140,8 +147,10 @@ class WindowSpaces {
 
  private:
   bool closing_ = false;
+  bool synced_ = true;
   bool compact_sidebar_held_ = false;
-  base::WeakPtr<BrowserWindowInterface> peer_;
+  std::string placeholder_tab_;
+  void SyncFoldersToPeers(BrowserWindowInterface* window);
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;
   base::OneShotTimer sidebar_timeout_;
@@ -192,6 +201,8 @@ class OpenTabData {
   bool ConsumeGlanceClick();
   bool ConfirmEscape(tabs::TabInterface* preview);
   bool confirming() const { return confirmation_.IsRunning(); }
+  bool sync_sentinel() const { return sync_sentinel_; }
+  void SetSyncSentinel(bool sentinel) { sync_sentinel_ = sentinel; }
   bool grid() const { return grid_; }
   bool single_left() const { return single_left_; }
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
@@ -214,6 +225,7 @@ class OpenTabData {
   base::OneShotTimer confirmation_;
   bool single_left_ = false;
   bool grid_ = false;
+  bool sync_sentinel_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

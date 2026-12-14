@@ -19,6 +19,7 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -159,12 +160,64 @@ void WindowSpaces::Link(BrowserWindowInterface* window,
   spaces_ = original.spaces_;
   folders_ = original.folders_;
   active_ = original.active_;
-  peer_ = source->GetWeakPtr();
-  original.peer_ = window->GetWeakPtr();
+  synced_ = true;
   for (auto* tab : *window->GetTabStripModel()) {
+    OpenTabData::From(tab).SetSyncSentinel(true);
     OpenTabData::From(tab).Move(tab, active_);
   }
   Save(window);
+}
+
+std::vector<BrowserWindowInterface*> WindowSpaces::Peers(
+    BrowserWindowInterface* window) const {
+  std::vector<BrowserWindowInterface*> peers;
+  if (!synced_ || !window ||
+      window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      window->GetProfile()->IsOffTheRecord()) {
+    return peers;
+  }
+  for (auto* candidate : GetAllBrowserWindowInterfaces()) {
+    if (candidate == window ||
+        candidate->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        candidate->GetProfile() != window->GetProfile()) {
+      continue;
+    }
+    auto* other = MaybeFrom(candidate);
+    if (other && other->synced() && !other->closing()) {
+      peers.push_back(candidate);
+    }
+  }
+  return peers;
+}
+
+void WindowSpaces::NotifyPeers(BrowserWindowInterface* window) const {
+  for (auto* peer : Peers(window)) {
+    From(peer).changed_.Notify();
+  }
+}
+
+void WindowSpaces::SetPlaceholder(BrowserWindowInterface* window,
+                                  std::string tab_id) {
+  placeholder_tab_ = std::move(tab_id);
+  changed_.Notify();
+  NotifyPeers(window);
+}
+
+void WindowSpaces::ClearPlaceholder(BrowserWindowInterface* window) {
+  if (placeholder_tab_.empty()) {
+    return;
+  }
+  placeholder_tab_.clear();
+  changed_.Notify();
+  NotifyPeers(window);
+}
+
+void WindowSpaces::SyncFoldersToPeers(BrowserWindowInterface* window) {
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
+    other.folders_ = folders_;
+    other.changed_.Notify();
+  }
 }
 
 void WindowSpaces::RestoreFolders(BrowserWindowInterface* window) {
@@ -269,6 +322,7 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
     update->Set(space, std::move(items));
   }
   prefs->CommitPendingWrite();
+  SyncFoldersToPeers(window);
   Save(window);
 }
 
@@ -388,10 +442,10 @@ std::string WindowSpaces::Create(BrowserWindowInterface* window,
   spaces_.push_back({base::Uuid::GenerateRandomV4().AsLowercaseString(),
                      std::move(name), std::move(icon), "",
                      std::move(container)});
-  if (peer_) {
-    auto& other = From(peer_.get());
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
     other.spaces_.push_back(spaces_.back());
-    other.Save(peer_.get());
+    other.Save(peer);
   }
   Save(window);
   return spaces_.back().id;
@@ -401,10 +455,12 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
                           Space& space,
                           std::string name) {
   space.name = std::move(name);
-  if (peer_) {
-    auto& other = From(peer_.get());
-    other.Find(space.id)->name = space.name;
-    other.Save(peer_.get());
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
+    if (auto* match = other.Find(space.id)) {
+      match->name = space.name;
+      other.Save(peer);
+    }
   }
   Save(window);
 }
@@ -492,9 +548,10 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     tab = parent;
   }
   auto& data = OpenTabData::From(tab);
-  if (restoring_) {
+  if (restoring_ || data.sync_sentinel()) {
     return;
   }
+  placeholder_tab_.clear();
   if (data.kind() == TabKind::kEssential) {
     changed_.Notify();
     return;
@@ -570,9 +627,7 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
                                 Serialize());
   }
   changed_.Notify();
-  if (peer_) {
-    From(peer_.get()).changed_.Notify();
-  }
+  NotifyPeers(window);
 }
 
 // Keep the browser's trusted input separate from renderer navigation requests.
@@ -608,6 +663,24 @@ class OpenTabData::Interaction
   void OnFocusChangedInPage(
       const content::FocusedNodeDetails& details) override {
     focused_ = !details.node_bounds_in_screen.IsEmpty();
+  }
+
+  void TitleWasSet(content::NavigationEntry*) override {
+    NotifyTabPeers();
+  }
+
+  void DidFinishNavigation(content::NavigationHandle*) override {
+    NotifyTabPeers();
+  }
+
+  void NotifyTabPeers() {
+    if (auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents())) {
+      if (auto* window = tab->GetBrowserWindowInterface()) {
+        if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
+          spaces->NotifyPeers(window);
+        }
+      }
+    }
   }
 
   void RenderFrameDeleted(content::RenderFrameHost* frame) override {
@@ -774,10 +847,23 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       }));
   pinned_ = tab.RegisterPinnedStateChanged(
       base::BindRepeating(&OpenTabData::OnPinned, base::Unretained(this)));
+  if (auto* window = tab.GetBrowserWindowInterface()) {
+    WindowSpaces::From(window).NotifyPeers(window);
+  }
 }
 
 OpenTabData::~OpenTabData() {
+  const std::string id = id_.AsLowercaseString();
   Index().erase(id_);
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
+      if (spaces->placeholder_tab() == id) {
+        spaces->ClearPlaceholder(window);
+      } else if (spaces->synced()) {
+        spaces->NotifyChanged();
+      }
+    }
+  }
 }
 
 OpenTabData& OpenTabData::From(tabs::TabInterface* tab) {
@@ -819,7 +905,7 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   const auto& data = From(tabs::TabInterface::GetFromContents(contents));
   // Shutdown can snapshot the window before its tabs close. A preview
   // has no independent session identity until it is promoted.
-  if (data.parent_) {
+  if (data.parent_ || data.sync_sentinel_) {
     return kPreview;
   }
   auto row = base::DictValue()
