@@ -136,6 +136,38 @@ void RemovePane(tabs::TabInterface* tab) {
   }
 }
 
+bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
+  auto* strip = window->GetTabStripModel();
+  auto* preview = strip->GetActiveTab();
+  auto* parent = preview ? OpenTabData::From(preview).parent() : nullptr;
+  if (!parent) {
+    return false;
+  }
+  auto panes = parent->IsSplit() ? SplitPanes(parent) : Panes{parent};
+  if (command == GlanceCommand::kSplit &&
+      (panes.size() == 4 || parent->IsPinned())) {
+    return false;
+  }
+  OpenTabData::From(preview).Detach();
+  WindowSpaces::From(window).Save(window);
+  if (command == GlanceCommand::kClose) {
+    ActivateTab(parent);
+    strip->CloseTab(preview->GetHandle(), CLOSE_USER_GESTURE);
+  } else if (command == GlanceCommand::kSplit) {
+    panes.push_back(preview);
+    CreateSplit(std::move(panes), "vsep");
+  } else {
+    const int from = strip->GetIndexOfTab(preview);
+    const int last = strip->GetIndexOfTab(panes.back());
+    const int to = last + (from > last);
+    if (from != to && !parent->IsPinned()) {
+      strip->MoveWebContentsAt(from, to, true);
+    }
+    preview->GetContents()->Focus();
+  }
+  return true;
+}
+
 void ToggleSplit(tabs::TabInterface* tab) {
   if (tab->IsSplit()) {
     RemovePane(tab);
@@ -150,6 +182,9 @@ void ToggleSplit(tabs::TabInterface* tab) {
 }
 
 void ActivateTab(tabs::TabInterface* tab) {
+  if (auto* preview = OpenTabData::From(tab).glance()) {
+    tab = preview;
+  }
   tab->GetBrowserWindowInterface()->GetTabStripModel()->ActivateTab(
       tab->GetHandle());
   tab->GetContents()->Focus();
@@ -191,6 +226,10 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
   constexpr int number = ui::EF_ALT_DOWN;
   constexpr int cycle = ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN;
 #endif
+  if (key.key_code() == ui::VKEY_ESCAPE && !key.modifiers() &&
+      RunGlance(window, GlanceCommand::kClose)) {
+    return true;
+  }
   auto& spaces = WindowSpaces::From(window);
   const auto& list = spaces.all();
   size_t index;
@@ -282,6 +321,10 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 
 void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
+  if (auto* preview = OpenTabData::From(tab).glance()) {
+    OpenTabData::From(preview).Detach();
+    window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_USER_GESTURE);
+  }
   if (tab->IsSplit() && SplitPanes(tab).size() > 2) {
     RemovePane(tab);
   }

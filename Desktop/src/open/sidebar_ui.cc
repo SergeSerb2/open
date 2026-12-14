@@ -121,7 +121,7 @@ class SidebarUI::Handler
     }
     for (auto* tab : *window_->GetTabStripModel()) {
       auto& data = OpenTabData::From(tab);
-      if (!data.Visible(model->active_space_id)) {
+      if (data.parent() || !data.Visible(model->active_space_id)) {
         continue;
       }
       auto* contents = tab->GetContents();
@@ -133,7 +133,7 @@ class SidebarUI::Handler
       if (auto split = tab->GetSplit()) {
         row->split_id = split->ToString();
       }
-      row->active = tab->IsActivated();
+      row->active = tab->IsActivated() || (data.glance() && data.glance()->IsActivated());
       row->favicon_url = Favicon(tab->GetURL());
       row->unloaded = !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
       row->multiselected =
@@ -331,7 +331,26 @@ void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {
   }
 }
 
-OverlayUI::OverlayUI(content::WebUI* web_ui) : WebUIController(web_ui) {
+WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)
+
+void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
+  if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
+    receiver_.Bind(std::move(receiver));
+  }
+}
+
+void OverlayUI::Run(mojom::GlanceAction action) {
+  auto* host = static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    RunGlance(host->window.get(), action == mojom::GlanceAction::kClose
+                                      ? GlanceCommand::kClose
+                                      : action == mojom::GlanceAction::kSplit
+                                            ? GlanceCommand::kSplit
+                                            : GlanceCommand::kExpand);
+  }
+}
+
+OverlayUI::OverlayUI(content::WebUI* web_ui) : MojoWebUIController(web_ui) {
   Serve(web_ui, "open-overlay", IDR_OPEN_DESKTOP_OVERLAY_HTML);
 }
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Glance</title>
+<style>
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * Adapted from Zen src/zen/glance/zen-glance.css at a9b6d24f.
+ */
+:root {
+  color-scheme: light dark;
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  height: 100vh;
+}
+
+[data-open='glance-actions'] {
+  position: absolute;
+  inset-block-start: 15px;
+  inset-inline-start: 90%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: min(12px, 1vw);
+}
+
+button {
+  display: grid;
+  place-items: center;
+  width: min(32px, 8vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  padding: 0;
+  border: 0;
+  color: light-dark(white, #1c1c1c);
+  background: light-dark(#1c1c1c, #e2e2e2);
+  box-shadow: 0 0 12px 1px rgb(0 0 0 / 7%);
+  transition: background 50ms ease, scale 50ms ease;
+  &:enabled:hover {
+    background: light-dark(#292929, #ccc);
+    scale: 1.02;
+  }
+  &:enabled:active { scale: 0.98; }
+  &:disabled { opacity: 0.5; }
+}
+
+svg {
+  width: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (prefers-reduced-motion: no-preference) {
+  nav { animation: enter 200ms ease-out 200ms backwards; }
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: translateX(-12px);
+    }
+  }
+}
+</style>
+<body>
+  <nav data-open="glance-actions" aria-label="Glance">
+    <button id="close" title="Close Glance" aria-label="Close Glance">
+      <svg viewBox="0 0 16 16"><path d="M3 3l10 10M3 13L13 3"/></svg>
+    </button>
+    <button id="expand" title="Expand to tab" aria-label="Expand to tab">
+      <svg viewBox="0 0 16 16"><path d="M3 13L13 3M6 3h7v7M3 7v6h6"/></svg>
+    </button>
+    <button id="split" title="Open in Split View" aria-label="Open in Split View">
+      <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 3v10"/></svg>
+    </button>
+  </nav>
+  <script type="module" src="overlay.js"></script>
+</body>
+</html>

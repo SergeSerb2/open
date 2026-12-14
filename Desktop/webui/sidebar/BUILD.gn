@@ -4,7 +4,6 @@ build_webui("build") {
   grd_prefix = "open_desktop"
   webui_context_type = "trusted"
   static_files = [
-    "overlay.css",
     "overlay.html",
     "sidebar.css",
     "sidebar.html",
@@ -13,6 +12,7 @@ build_webui("build") {
   ts_files = [
     "folder-icon.ts",
     "model.ts",
+    "overlay.ts",
     "render.ts",
     "sidebar.ts",
   ]

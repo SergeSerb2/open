@@ -16,6 +16,10 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/prefs/pref_service.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "content/public/browser/web_contents.h"
 
 namespace open_desktop {
@@ -161,8 +165,66 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
   changed_.Notify();
 }
 
+// Keep the browser's trusted input separate from renderer navigation requests.
+// A script opening a new window cannot request a preview by disposition alone.
+class OpenTabData::Interaction : public content::WebContentsObserver {
+ public:
+  explicit Interaction(tabs::TabInterface& tab)
+      : content::WebContentsObserver(tab.GetContents()),
+        discarded_(tab.RegisterWillDiscardContents(base::BindRepeating(
+            &Interaction::Reattach, base::Unretained(this)))) {}
+
+  bool Consume() { return std::exchange(glance_click_, false); }
+
+ private:
+  void Reattach(tabs::TabInterface*, content::WebContents*,
+                content::WebContents* replacement) {
+    glance_click_ = false;
+    Observe(replacement);
+  }
+
+  void DidGetUserInteraction(const blink::WebInputEvent& event) override {
+    using Input = blink::WebInputEvent;
+    glance_click_ = false;
+    if (event.GetType() != Input::Type::kMouseDown ||
+        static_cast<const blink::WebMouseEvent&>(event).button !=
+            blink::WebMouseEvent::Button::kLeft) {
+      return;
+    }
+    auto* tab = tabs::TabInterface::GetFromContents(web_contents());
+    auto* window = tab->GetBrowserWindowInterface();
+    if (tab->IsSplit() && !tab->IsActivated()) {
+      window->GetTabStripModel()->ActivateTab(tab->GetHandle());
+    }
+    const auto& pref = window->GetProfile()->GetPrefs()->GetString(kGlanceModifier);
+    const int modifier = pref == "alt" ? Input::kAltKey :
+                         pref == "ctrl" ? Input::kControlKey :
+                         pref == "meta" ? Input::kMetaKey : Input::kShiftKey;
+    glance_click_ = (event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
+                       Input::kMetaKey | Input::kShiftKey)) == modifier;
+  }
+
+  bool glance_click_ = false;
+  base::CallbackListSubscription discarded_;
+};
+
+bool OpenTabData::ConsumeGlanceClick() {
+  return interaction_->Consume();
+}
+
+void OpenTabData::Attach(tabs::TabInterface* parent, tabs::TabInterface* preview) {
+  parent_ = parent->GetWeakPtr();
+  From(parent).glance_ = preview->GetWeakPtr();
+}
+
+void OpenTabData::Detach() {
+  From(parent_.get()).glance_.reset();
+  parent_.reset();
+}
+
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
-    : space_(WindowSpaces::From(tab.GetBrowserWindowInterface()).active()),
+    : interaction_(std::make_unique<Interaction>(tab)),
+      space_(WindowSpaces::From(tab.GetBrowserWindowInterface()).active()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
   if (!restored) {

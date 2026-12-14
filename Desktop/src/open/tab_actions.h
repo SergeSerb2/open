@@ -15,6 +15,8 @@ using Panes = std::vector<tabs::TabInterface*>;
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
 std::string CreateSplit(Panes panes, std::string_view layout);
+enum class GlanceCommand { kClose, kExpand, kSplit };
+bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);

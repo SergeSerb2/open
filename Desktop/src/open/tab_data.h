@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
@@ -23,6 +24,7 @@ class TabInterface;
 namespace open_desktop {
 
 using OpenTabId = base::Uuid;
+inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 enum class TabKind { kNormal, kPinned, kEssential };
@@ -90,6 +92,11 @@ class OpenTabData {
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const auto& pinned_entry() const { return pinned_entry_; }
+  tabs::TabInterface* parent() const { return parent_.get(); }
+  tabs::TabInterface* glance() const { return glance_.get(); }
+  void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
+  void Detach();
+  bool ConsumeGlanceClick();
   bool grid() const { return grid_; }
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
@@ -101,6 +108,10 @@ class OpenTabData {
   void Save(tabs::TabInterface* tab);
   void OnPinned(tabs::TabInterface* tab, bool pinned);
 
+  class Interaction;
+  std::unique_ptr<Interaction> interaction_;
+  base::WeakPtr<tabs::TabInterface> parent_;
+  base::WeakPtr<tabs::TabInterface> glance_;
   bool grid_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.

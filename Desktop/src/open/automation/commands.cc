@@ -35,6 +35,7 @@
 #include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -69,6 +70,8 @@ constexpr Command kCommands[] = {
     {"hello", ""},
     {"app.quit", ""},
     {"events.subscribe", "names:l"},
+    {"pref.set", "name:s value:v"},
+    {"command.run", "window:i action:s"},
     {"window.list", ""},
     {"window.new", "synced:b?"},
     {"window.focus", "window:i"},
@@ -98,14 +101,12 @@ constexpr Command kCommands[] = {
 };
 
 constexpr std::string_view kPending[] = {
-    "pref.set",
     "shortcuts.list",
     "extensions.list",
     "folder.create",
     "folder.set_collapsed",
     "container.create",
     "input.type",
-    "command.run",
     "extensions.load_unpacked",
     "extensions.install_from_store",
     "extensions.open_popup",
@@ -225,8 +226,8 @@ Dict Describe(ModelTab* tab, bool history) {
                     .Set("loading", contents->IsLoading())
                     .Set("chrome_tab_id",
                          sessions::SessionTabHelper::IdForTab(contents).id())
-                    .Set("glance_parent", Value())
-                    .Set("glance", Value());
+                    .Set("glance_parent", data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
+                    .Set("glance", data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab->GetURL()));
   if (auto split = tab->GetSplit()) {
@@ -259,6 +260,9 @@ Dict Tree(Window* window) {
     List pinned, normal;
     for (auto* tab : *window->GetTabStripModel()) {
       const auto& data = OpenTabData::From(tab);
+      if (data.parent()) {
+        continue;
+      }
       if (data.kind() == TabKind::kEssential) {
         if (space.id == model.active()) {
           essentials.Append(Describe(tab, false));
@@ -325,6 +329,9 @@ Dict Layout(Window* window) {
   add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
   view->GetWidget()->LayoutRootViewIfNecessary();
+  if (view->GetViewByID(kGlanceViewId)) {
+    add("glance", view->GetActiveContentsWebView());
+  }
   add("content", view->multi_contents_view());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
@@ -367,11 +374,18 @@ Dict State(Window* window) {
                               .Append("urlbar.search_mode")
                               .Append("urlbar.query")
                               .Append("urlbar.results"));
+  auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
+  if (parent) {
+    state.Set("glance", Dict().Set("tab", OpenTabData::Id(active))
+                               .Set("parent", OpenTabData::Id(parent))
+                               .Set("parent_interactive", false));
+  }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
       active && view->GetActiveContentsWebView()->Contains(focused);
   const char* area = bar && bar->IsFocusWithin()             ? "urlbar"
                      : sidebar && sidebar->Contains(focused) ? "sidebar"
+                     : page && parent                        ? "glance"
                      : page                                  ? "page"
                                                              : "none";
   state.Set("focus",
@@ -526,7 +540,17 @@ void ClickAt(base::WeakPtr<Window> window,
     return std::move(reply).Run(
         Error("not_visible", "Center outside viewport"));
   }
-  std::move(reply).Run(SendClick(window.get(), point, args));
+  auto result = SendClick(window.get(), point, args);
+  if (!sidebar) {
+    return std::move(reply).Run(std::move(result));
+  }
+  // The sidebar sends its command over Mojo from the renderer click handler.
+  // Wait for the input frame before accepting the next state query.
+  static_cast<views::WebView*>(target)->web_contents()->GetPrimaryMainFrame()
+      ->InsertVisualStateCallback(base::BindOnce(
+          [](Reply reply, Dict result, bool presented) {
+            std::move(reply).Run(std::move(result));
+          }, std::move(reply), std::move(result)));
 }
 
 void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
@@ -737,6 +761,30 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
     }
     return std::move(reply).Run(Success(Value(List())));
+  }
+  if (cmd == "pref.set") {
+    if (*args.FindString("name") != "glance.activation_modifiers") {
+      return std::move(reply).Run(Error("not_implemented", "Preference"));
+    }
+    const auto* value = args.FindString("value");
+    if (!value || (*value != "shift" && *value != "ctrl" &&
+                   *value != "alt" && *value != "meta")) {
+      return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
+    }
+    ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier, *value);
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "command.run") {
+    const auto& action = *args.FindString("action");
+    if (action != "glance-split" && action != "glance-expand") {
+      return std::move(reply).Run(Error("not_implemented", action));
+    }
+    if (!RunGlance(window, action == "glance-split" ? GlanceCommand::kSplit
+                                                     : GlanceCommand::kExpand)) {
+      return std::move(reply).Run(Error("rejected", action,
+                                         Dict().Set("reason", "unavailable")));
+    }
+    return std::move(reply).Run(Success());
   }
   if (cmd == "split.create") {
     auto& ids = *args.FindList("tabs");
