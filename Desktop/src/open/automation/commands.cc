@@ -47,6 +47,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "open/automation/extensions.h"
 #include "open/chromium_revision.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
@@ -93,6 +94,11 @@ constexpr Command kCommands[] = {
     {"ui.layout", "window:i"},
     {"ui.state", "window:i"},
     {"dialog.list", "window:i?"},
+    {"dialog.respond", "dialog:s button:s"},
+    {"extensions.list", ""},
+    {"extensions.load_unpacked", "path:s"},
+    {"extensions.install_from_store", "id:s"},
+    {"extensions.open_popup", "id:s window:i"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
     {"split.create", "tabs:l layout:s"},
@@ -118,12 +124,7 @@ constexpr Command kCommands[] = {
 };
 
 constexpr std::string_view kPending[] = {
-    "extensions.list",
     "container.create",
-    "extensions.load_unpacked",
-    "extensions.install_from_store",
-    "extensions.open_popup",
-    "dialog.respond",
     "capture.window",
 #if !BUILDFLAG(IS_MAC)
     "input.key",
@@ -163,6 +164,7 @@ Dict Hello() {
   }
   implemented.Append("app.ready");
   implemented.Append("tab.load_finished");
+  implemented.Append("dialog.opened");
   const auto version = version_info::GetVersionNumber();
   return Dict()
       .Set("protocol", 1)
@@ -1115,7 +1117,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("no_such_window", cmd, Dict().Set("window", *id)));
     }
   }
+  if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
+    return ExtensionCommand(cmd, window, args, std::move(reply));
+  }
   if (cmd == "dialog.list") {
+    if (auto dialog = InstallDialog(window)) {
+      return std::move(reply).Run(
+          Success(Value(List().Append(std::move(*dialog)))));
+    }
     // Identify the empty state from the owning window and its tab-modal UI.
     // Do not invent IDs for dialogs that lack automation adapters.
     for (auto* owner : GetAllBrowserWindowInterfaces()) {
@@ -1297,7 +1306,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   const auto* target = args.FindDict("target");
   if (target) {
     if (cmd == "page.eval" && target->FindString("popup")) {
-      return std::move(reply).Run(Error("not_implemented", "Extension popup"));
+      if (!Valid(*target, "popup:s")) {
+        return std::move(reply).Run(Error("invalid_args", "Popup target"));
+      }
+      return EvaluatePopup(*target->FindString("popup"), *args.FindString("js"),
+                           std::move(reply));
     }
     if (!Valid(*target,
                cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {
