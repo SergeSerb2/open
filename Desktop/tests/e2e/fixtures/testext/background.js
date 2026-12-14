@@ -25,12 +25,26 @@ api.tabs.onCreated.addListener((tab) => {
   events.push({ type: "onCreated", tabId: tab.id, windowId: tab.windowId, url: tab.url || "" });
 });
 
+api.tabs.onMoved.addListener((tabId, info) => {
+  events.push({ type: "onMoved", tabId, ...info });
+});
+
+api.tabs.onUpdated.addListener((tabId, changes) => {
+  if ("pinned" in changes) {
+    events.push({ type: "onUpdated", tabId, pinned: changes.pinned });
+  }
+});
+
 api.tabs.onRemoved.addListener((tabId, removeInfo) => {
   events.push({ type: "onRemoved", tabId, windowId: removeInfo.windowId });
 });
 
 async function handleQuery(msg) {
   const q = msg.q;
+  if (q === "windows") {
+    const windows = await api.windows.getAll({ populate: true });
+    return windows.map(w => ({ id: w.id, tabs: w.tabs.map(serializeTab) }));
+  }
   if (q === "tabs") {
     const tabs = await api.tabs.query({});
     let list = tabs.map(serializeTab);
