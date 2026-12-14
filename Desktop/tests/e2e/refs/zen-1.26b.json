@@ -60,7 +60,7 @@
     "chrome_store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
     "name": "Dark Reader"
   },
-  "scenario_source_hash": "1d18540035f9121f",
+  "scenario_source_hash": "419724f0f32a9d9c",
   "scenarios": {
     "P0-01": {
       "info": {},
@@ -636,68 +636,50 @@
     "P0-18": {
       "info": {},
       "refs": {
-        "after_close_E_rects": {
-          "C": {
-            "height": 437.5,
-            "visible": true,
-            "width": 842.03,
-            "x": 186,
-            "y": 8
-          },
-          "D": {
-            "height": 437.5,
-            "visible": true,
-            "width": 842.03,
-            "x": 186,
-            "y": 454.5
-          }
-        },
-        "after_close_F_rects": {
-          "C": {
-            "height": 437.5,
-            "visible": true,
-            "width": 619.5,
-            "x": 186,
-            "y": 8
-          },
-          "D": {
-            "height": 437.5,
-            "visible": true,
-            "width": 619.5,
-            "x": 186,
-            "y": 454.5
-          },
-          "E": {
-            "height": 594.22,
-            "visible": true,
-            "width": 619.5,
-            "x": 813.5,
-            "y": 8
-          }
-        },
-        "vsep_pane_rects": {
-          "A": {
-            "height": 884,
-            "visible": true,
-            "width": 619.5,
-            "x": 186,
-            "y": 8
-          },
-          "B": {
-            "height": 884,
-            "visible": true,
-            "width": 619.5,
-            "x": 813.5,
-            "y": 8
-          },
-          "content": {
-            "height": 893,
-            "visible": true,
-            "width": 1255,
-            "x": 186,
-            "y": -1
-          }
-        }
+        "after_close_E.C.height": 0.4899216125419933,
+        "after_close_E.C.width": 0.9944178628389154,
+        "after_close_E.C.x": 0.0,
+        "after_close_E.C.y": 0.010078387458006719,
+        "after_close_E.D.height": 0.4899216125419933,
+        "after_close_E.D.width": 0.9944178628389154,
+        "after_close_E.D.x": 0.0,
+        "after_close_E.D.y": 0.5100783874580067,
+        "after_close_F.C.height": 0.4899216125419933,
+        "after_close_F.C.width": 0.49401913875598086,
+        "after_close_F.C.x": 0.0,
+        "after_close_F.C.y": 0.010078387458006719,
+        "after_close_F.D.height": 0.4899216125419933,
+        "after_close_F.D.width": 0.49401913875598086,
+        "after_close_F.D.x": 0.0,
+        "after_close_F.D.y": 0.5100783874580067,
+        "after_close_F.E.height": 0.9899216125419933,
+        "after_close_F.E.width": 0.49401913875598086,
+        "after_close_F.E.x": 0.5003987240829346,
+        "after_close_F.E.y": 0.010078387458006719,
+        "grid.C.height": 0.4899216125419933,
+        "grid.C.width": 0.49401913875598086,
+        "grid.C.x": 0.0,
+        "grid.C.y": 0.010078387458006719,
+        "grid.D.height": 0.4899216125419933,
+        "grid.D.width": 0.49401913875598086,
+        "grid.D.x": 0.0,
+        "grid.D.y": 0.5100783874580067,
+        "grid.E.height": 0.4899216125419933,
+        "grid.E.width": 0.49401913875598086,
+        "grid.E.x": 0.5003987240829346,
+        "grid.E.y": 0.010078387458006719,
+        "grid.F.height": 0.4899216125419933,
+        "grid.F.width": 0.49401913875598086,
+        "grid.F.x": 0.5003987240829346,
+        "grid.F.y": 0.5100783874580067,
+        "vsep.A.height": 0.9899216125419933,
+        "vsep.A.width": 0.49401913875598086,
+        "vsep.A.x": 0.0,
+        "vsep.A.y": 0.010078387458006719,
+        "vsep.B.height": 0.9899216125419933,
+        "vsep.B.width": 0.49401913875598086,
+        "vsep.B.x": 0.5003987240829346,
+        "vsep.B.y": 0.010078387458006719
       },
       "skipped_open_checks": [],
       "title": "Split View creates, refuses 5th pane, dissolves"

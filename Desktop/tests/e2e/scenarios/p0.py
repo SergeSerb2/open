@@ -1615,28 +1615,57 @@ def p0_18_split_view_limit_and_dissolve(b: Any, fx: FixtureServer, ctx: Scenario
         tabs[nm] = tid
     a, tb, c, d, e, f, g = (tabs[nm] for nm in names)
 
+    def check_panes(stage: str, members: dict[str, str]) -> None:
+        # Zen transitions pane insets for 150 ms. Compare settled rectangles,
+        # including the gaps, in the content coordinate system of each window.
+        previous = None
+
+        def settled():
+            nonlocal previous
+            layout = b.call("ui.layout", window=w1)
+            regions = layout["regions"]
+            panes = [regions.get(f"pane:{tid}") for tid in members.values()]
+            stable = panes == previous and all(p and p["visible"] for p in panes)
+            previous = panes
+            return layout if stable else None
+
+        layout = wait_until(settled, timeout=5, interval=0.2, what=f"{stage} pane layout")
+        regions = layout["regions"]
+        content, sidebar = regions["content"], regions["sidebar"]
+        left = sidebar["x"] + sidebar["width"]
+        width = layout["client"]["width"] - left
+        height = content["height"]
+        for label, tid in members.items():
+            pane = regions[f"pane:{tid}"]
+            for field, origin, extent in (("x", left, width), ("width", 0, width),
+                                          ("y", content["y"], height), ("height", 0, height)):
+                ctx.ref(f"{stage}.{label}.{field}", (pane[field] - origin) / extent,
+                        compare_tol=1 / extent)
+            if stage == "vsep":
+                ctx.assert_near(pane["height"], height - 9, 1, f"{label} height minus 9 DIP")
+        if stage == "vsep":
+            pa, pb = regions[f"pane:{a}"], regions[f"pane:{tb}"]
+            ctx.assert_true(pa["x"] < pb["x"], "A is left of B")
+            ctx.assert_near(pa["width"], pb["width"], 1, "equal columns")
+            ctx.assert_near(pa["y"], pb["y"], 1, "aligned columns")
+        elif stage == "grid":
+            pc, pd, pe, pf = (regions[f"pane:{tid}"] for tid in members.values())
+            ctx.assert_true(pc["x"] < pe["x"] and pc["y"] < pd["y"], "2x2 grid")
+            for top, bottom in ((pc, pd), (pe, pf)):
+                ctx.assert_near(top["height"], bottom["height"], 1, "equal row heights")
+                ctx.assert_near(top["x"], bottom["x"], 1, "aligned column")
+            for first, second in ((pc, pe), (pd, pf)):
+                ctx.assert_near(first["width"], second["width"], 1, "equal column widths")
+                ctx.assert_near(first["y"], second["y"], 1, "aligned row")
+
     ctx.step("after_2")
     ab_layout = "hsep" if ctx.negative else "vsep"
     ab_split = b.call("split.create", tabs=[a, tb], layout=ab_layout)["split"]
-    lay2 = b.call("ui.layout", window=w1)["regions"]
-    cw = lay2["content"]["width"]
-    ch = lay2["content"]["height"]
-    pa, pb = lay2[f"pane:{a}"], lay2[f"pane:{tb}"]
-    ctx.assert_true(pa["x"] < pb["x"], "pane A is to the left of pane B")
-    ctx.assert_near(pa["y"], pb["y"], 1.0, "pane A and B aligned vertically")
-    ctx.assert_near(pa["height"], pb["height"], 1.0, "pane A and B equal height")
-    ctx.assert_near(pa["width"], pb["width"], 2.0, "pane A and B equal width (50/50)")
-    ctx.assert_eq(pa["height"], ch - 9, "pane A height equals content height minus 9 DIP")
-    ctx.assert_eq(pb["height"], ch - 9, "pane B height equals content height minus 9 DIP")
-    ctx.assert_true(pa["width"] + pb["width"] >= cw - 30.0, "pane A + B span content width (minus split gap)", actual=pa["width"] + pb["width"], expected=cw)
-    ctx.ref("vsep_pane_rects", {"A": pa, "B": pb, "content": lay2["content"]})
+    check_panes("vsep", {"A": a, "B": tb})
 
     ctx.step("after_3")
     b.call("split.create", tabs=[c, d, e, f], layout="grid")
-    lay3 = b.call("ui.layout", window=w1)["regions"]
-    pc, pd, pe, pf = lay3[f"pane:{c}"], lay3[f"pane:{d}"], lay3[f"pane:{e}"], lay3[f"pane:{f}"]
-    ctx.assert_near(pc["width"], pe["width"], 2.0, "2x2 grid equal column widths")
-    ctx.assert_near(pc["height"], pd["height"], 2.0, "2x2 grid equal row heights")
+    check_panes("grid", {"C": c, "D": d, "E": e, "F": f})
 
     ctx.step("after_4")
     rejected_limit = False
@@ -1660,21 +1689,13 @@ def p0_18_split_view_limit_and_dissolve(b: Any, fx: FixtureServer, ctx: Scenario
     b.call("tab.close", tab=f)
     ui5 = b.call("ui.state", window=w1)
     ctx.assert_eq([p["tab"] for p in ui5["split"]["panes"]], [c, d, e], "3 panes remain after closing F")
-    lay5 = b.call("ui.layout", window=w1)["regions"]
-    ctx.ref(
-        "after_close_F_rects",
-        {k: lay5[f"pane:{tid}"] for k, tid in [("C", c), ("D", d), ("E", e)]},
-    )
+    check_panes("after_close_F", {"C": c, "D": d, "E": e})
 
     ctx.step("after_6")
     b.call("tab.close", tab=e)
     ui6 = b.call("ui.state", window=w1)
     ctx.assert_eq([p["tab"] for p in ui6["split"]["panes"]], [c, d], "2 panes remain after closing E")
-    lay6 = b.call("ui.layout", window=w1)["regions"]
-    ctx.ref(
-        "after_close_E_rects",
-        {k: lay6[f"pane:{tid}"] for k, tid in [("C", c), ("D", d)]},
-    )
+    check_panes("after_close_E", {"C": c, "D": d})
 
     ctx.step("after_7")
     b.call("tab.close", tab=d)
