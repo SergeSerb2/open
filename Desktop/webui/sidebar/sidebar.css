@@ -12,6 +12,7 @@
  *                                              New Tab, close / reset /
  *                                              reset-pin buttons, footer)
  *   src/zen/spaces/zen-workspaces.css          (Space header, switcher)
+ *   src/zen/split-view/zen-split-group.inc.css (split groups)
  *   src/zen/folders/zen-folders.css            (folders)
  *   src/zen/folders/zen-folder-icon.inc.css    (folder icon motion)
  * plus Firefox rules Zen builds on, from the shipped Zen 1.26b omni.ja:
@@ -937,4 +938,54 @@ svg[filled] {
     display: block;
     width: 100%;
   }
+}
+
+[data-open='split'] {
+  display: flex;
+  align-items: center;
+  border-radius: var(--open-radius-item);
+  padding-inline: 2px;
+  margin: var(--open-tab-margin);
+  min-height: var(--open-tab-height);
+  background: var(--open-element-bg);
+  &:has([selected]) { background: var(--open-selected-bg); }
+
+  & > [data-open='tab'] {
+    --open-tab-height: 28px;
+    --open-tab-padding-inline: 4px;
+    --open-selected-bg: color-mix(in srgb, var(--open-element-bg), transparent 40%);
+    --open-selected-shadow: none;
+    --open-active-tab-scale: 1;
+    flex: 1;
+    min-width: 0;
+    overflow: clip;
+    container-type: inline-size;
+    &:not(:last-child)::after {
+      content: '';
+      position: absolute;
+      inset-inline-end: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 1px;
+      height: var(--open-size-item-small);
+      background: var(--open-element-bg);
+    }
+  }
+
+  @container (width < 76px) {
+    & [data-open='tab-content'] {
+      justify-content: center;
+      & :is([data-open='tab-close'], [data-open='tab-label-container']) { display: none; }
+    }
+  }
+}
+
+[data-open='split-limit'] {
+  position: fixed;
+  inset: auto 8px 50px;
+  padding: 10px 12px;
+  border-radius: var(--open-radius-item);
+  background: var(--open-text);
+  color: var(--open-branding-bg);
+  box-shadow: var(--open-selected-shadow);
 }

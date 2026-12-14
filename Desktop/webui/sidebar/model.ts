@@ -27,6 +27,7 @@ export interface Tab {
   readonly multiselected: boolean;
   // Playing sound (blocks "Clear" from closing every tab).
   readonly audible: boolean;
+  readonly splitId?: string | null;
 }
 
 export interface Folder {
@@ -63,7 +64,7 @@ export interface SidebarModel {
 // User actions the sidebar sends back to the browser. The browser validates
 // every id against the window (sidebar_ui.cc Find()).
 export interface SidebarActions {
-  activate(tabId: string): void; // mojom Sidebar.Activate
+  activate(tabId: string, toggleSplit?: boolean): void; // mojom Sidebar.Activate
   close(tabId: string): void; // mojom Sidebar.Close
   // mojom Sidebar.DropLink: a link dropped on a tab loads in it. Resolves to
   // false when the browser rejects the tab or the URL.

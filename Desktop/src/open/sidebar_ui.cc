@@ -1,5 +1,6 @@
 #include "open/sidebar_ui.h"
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -113,14 +114,15 @@ class SidebarUI::Handler
   void SendModel() {
     scheduled_ = false;
     auto model = mojom::SidebarModel::New();
+    model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
           mojom::Space::New(space.id, space.name, space.icon));
     }
-    for (auto* tab : *window_->GetTabStripModel()) {
+    for (auto* tab : SidebarTabs(window_.get())) {
       auto& data = OpenTabData::From(tab);
-      if (!data.Visible(model->active_space_id)) {
+      if (data.parent() || !data.Visible(model->active_space_id)) {
         continue;
       }
       auto* contents = tab->GetContents();
@@ -129,11 +131,17 @@ class SidebarUI::Handler
       auto title = tab->GetTitle();
       row->name = title.empty() ? contents->GetVisibleURL().spec()
                                 : base::UTF16ToUTF8(title);
-      row->active = tab->IsActivated();
+      if (auto split = tab->GetSplit()) {
+        row->split_id = split->ToString();
+      }
+      const bool local = tab->GetBrowserWindowInterface() == window_.get();
+      row->active = local && (tab->IsActivated() ||
+                              (data.glance() && data.glance()->IsActivated()));
       row->favicon_url = Favicon(tab->GetURL());
-      row->unloaded = !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
+      row->unloaded =
+          !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
       row->multiselected =
-          tab->IsSelected() &&
+          local && tab->IsSelected() &&
           window_->GetTabStripModel()->selection_model().size() > 1;
       row->audible = contents->IsCurrentlyAudible();
       if (data.Changed(tab->GetURL())) {
@@ -168,8 +176,17 @@ class SidebarUI::Handler
   }
 
   void Activate(const std::string& id) override {
+    auto* tab = OpenTabData::Find(id);
+    if (window_ && tab &&
+        std::ranges::contains(SidebarTabs(window_.get()), tab) &&
+        OpenTabData::From(tab).Visible(spaces().active())) {
+      ActivateInWindow(window_.get(), tab);
+    }
+  }
+
+  void ToggleSplit(const std::string& id) override {
     if (auto* tab = Find(id)) {
-      ActivateTab(tab);
+      open_desktop::ToggleSplit(tab);
     }
   }
 
@@ -321,7 +338,28 @@ void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {
   }
 }
 
-OverlayUI::OverlayUI(content::WebUI* web_ui) : WebUIController(web_ui) {
+WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)
+
+OverlayUI::~OverlayUI() = default;
+
+void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
+  if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
+    receiver_.Bind(std::move(receiver));
+  }
+}
+
+void OverlayUI::Run(mojom::GlanceAction action) {
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    RunGlance(host->window.get(),
+              action == mojom::GlanceAction::kClose   ? GlanceCommand::kClose
+              : action == mojom::GlanceAction::kSplit ? GlanceCommand::kSplit
+                                                      : GlanceCommand::kExpand);
+  }
+}
+
+OverlayUI::OverlayUI(content::WebUI* web_ui) : MojoWebUIController(web_ui) {
   Serve(web_ui, "open-overlay", IDR_OPEN_DESKTOP_OVERLAY_HTML);
 }
 

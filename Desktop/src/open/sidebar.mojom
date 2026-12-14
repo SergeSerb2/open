@@ -14,6 +14,7 @@ struct Row {
   bool unloaded;
   bool multiselected;
   bool audible;
+  string? split_id;
 };
 
 struct Folder {
@@ -35,6 +36,7 @@ struct Space {
 };
 
 struct SidebarModel {
+  bool split_limit;
   array<Row> essentials;
   array<Space> spaces;
   string active_space_id;
@@ -54,6 +56,7 @@ interface SidebarPage {
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
   Activate(string id);
+  ToggleSplit(string id);
   Close(string id);
   DropLink(string id, string url) => (bool accepted);
   SetKind(string id, Kind kind) => (bool accepted);
@@ -69,4 +72,10 @@ interface Sidebar {
   CreateNew();
   CreateSpace(string name, string? icon);
   RenameSpace(string id, string name);
+};
+
+// Bound only to the on-demand Glance controls in the owning window.
+enum GlanceAction { kClose, kExpand, kSplit };
+interface Glance {
+  Run(GlanceAction action);
 };

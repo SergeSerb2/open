@@ -37,11 +37,13 @@ source_set("surfaces") {
     "surfaces.cc",
     "surfaces.h",
   ]
-  if (is_mac) {
-    sources += [ "surfaces_mac.mm" ]
-  }
   deps = [
     ":ui",
+    ":tab_actions",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//components/tabs:public",
+    "//ui/compositor",
+    "//ui/gfx/animation",
     "//base",
     "//chrome/browser/profiles",
     "//chrome/browser/ui/browser_window",
@@ -64,6 +66,9 @@ source_set("tab_data") {
     "//ui/base/unowned_user_data",
   ]
   deps = [
+    "//chrome/browser/profiles:profile",
+    "//components/prefs",
+    "//third_party/blink/public/common",
     "//chrome/browser/sessions",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",

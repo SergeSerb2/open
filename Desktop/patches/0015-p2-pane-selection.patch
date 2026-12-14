@@ -1,0 +1,59 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1527,8 +1527,8 @@
+     return;
+   }
+ 
+-  if (active_tab->IsSplit() && open_desktop::SplitPanes(active_tab).size() > 2) {
+-    open_desktop::RemovePane(active_tab);
++  if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
++    return;
+   }
+   if (active_tab->IsPinned()) {
+     open_desktop::ResetPin(active_tab, true);
+@@ -1540,10 +1540,14 @@
+   // the split.
+   const bool only_active_split_tab_selected =
+       active_tab->IsSplit() &&
+-      browser->GetTabStripModel()->selection_model().size() == 2;
++      browser->GetTabStripModel()->selection_model().size() ==
++          open_desktop::SplitPanes(active_tab).size();
+ 
+   if (only_active_split_tab_selected) {
+     RecordTabCloseCount(1);
++    if (open_desktop::SplitPanes(active_tab).size() > 2) {
++      open_desktop::RemovePane(active_tab);
++    }
+     browser->GetTabStripModel()->CloseTab(
+         active_tab->GetHandle(), CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
+     return;
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -316,7 +316,13 @@
+   }
+ 
+   if (active_index_ != 0) {
+-    std::swap(contents_container_views_[0], contents_container_views_[active_index_]);
++    auto* first = contents_container_views_[0].get();
++    auto* active = GetActiveContentsContainerView();
++    const size_t first_index = GetIndexOf(first).value();
++    ReorderChildView(first, GetIndexOf(active).value());
++    ReorderChildView(active, first_index);
++    std::swap(contents_container_views_[0],
++              contents_container_views_[active_index_]);
+     active_index_ = 0;
+   }
+   for (size_t i = 1; i < contents_container_views_.size(); ++i) {
+@@ -355,8 +361,10 @@
+   // We will only activate a visible contents view.
+   CHECK(contents_container_views_[index]->GetVisible());
+   active_index_ = index;
+-  GetActiveContentsView()->set_is_primary_web_contents_for_window(true);
+-  GetInactiveContentsView()->set_is_primary_web_contents_for_window(false);
++  for (auto& pane : contents_container_views_) {
++    pane->contents_view()->set_is_primary_web_contents_for_window(
++        pane == GetActiveContentsContainerView());
++  }
+   UpdateContentsBorderAndOverlay();
+ }
+ 

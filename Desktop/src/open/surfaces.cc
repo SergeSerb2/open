@@ -3,27 +3,26 @@
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
 #include "base/task/single_thread_task_runner.h"
-#include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "open/sidebar_ui.h"
+#include "open/tab_actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/compositor/layer.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/views/animation/animation_builder.h"
 #include "ui/views/controls/webview/webview.h"
+#include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
-#include "ui/views/view_targeter.h"
-#include "ui/views/view_targeter_delegate.h"
 
 namespace open_desktop {
-
-#if BUILDFLAG(IS_MAC)
-void SetNativeHitRegion(content::WebContents* contents,
-                        const gfx::Rect& region);
-#endif
 
 namespace {
 
@@ -54,49 +53,63 @@ class Surface : public views::WebView {
 BEGIN_METADATA(Surface)
 END_METADATA
 
-// The P1 solid rectangle, relative to the page host. Keep in sync with
-// overlay.css.
-constexpr gfx::Rect kSolidRegion(300, 350, 200, 200);
-
-class Overlay : public Surface,
-                public views::ViewObserver,
-                public views::ViewTargeterDelegate {
-  METADATA_HEADER(Overlay, Surface)
+// This view sits between the page host background and the active container.
+// The parent stays live, but only the controls and the preview accept input.
+class Overlay : public views::View, public views::ViewObserver {
+  METADATA_HEADER(Overlay, views::View)
 
  public:
-  Overlay(Profile* profile, views::View* contents) : Surface(profile) {
+  Overlay(BrowserWindowInterface* window, views::View* contents) {
+    SetID(kGlanceViewId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
-    SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+    SetLayoutManager(std::make_unique<views::FillLayout>());
     observation_.Observe(contents);
-    SetBoundsRect(contents->bounds());
-    const GURL url("chrome://open-overlay/");
-    GetWebContents(url)->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
-#if BUILDFLAG(IS_MAC)
-    SetNativeHitRegion(web_contents(), kSolidRegion);
-#endif
-    LoadInitialURL(url);
+    SetBoundsRect(contents->GetLocalBounds());
+
+    auto* preview = window->GetTabStripModel()->GetActiveTab();
+    auto* owner = OpenTabData::From(preview).parent();
+    auto* page =
+        AddChildView(std::make_unique<views::WebView>(window->GetProfile()));
+    page->SetCanProcessEventsWithinSubtree(false);
+    page->SetEnabled(false);
+    page->SetWebContents(owner->GetContents());
+    page->SetPaintToLayer();
+    page->layer()->SetOpacity(.3f);
+    gfx::Transform scale;
+    scale.Translate(width() * .015f, height() * .015f);
+    scale.Scale(.97f, .97f);
+    page->SetTransform(scale);
+
+    auto* controls =
+        AddChildView(std::make_unique<Surface>(window->GetProfile()));
+    const bool limit = owner->IsPinned() ||
+                       (owner->IsSplit() && SplitPanes(owner).size() == 4);
+    const GURL url(limit ? "chrome://open-overlay/#limit"
+                         : "chrome://open-overlay/");
+    auto* web = controls->GetWebContents(url);
+    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SidebarUI::Attach(web, window);
+    controls->LoadInitialURL(url);
+
+    subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
+        [](base::WeakPtr<tabs::TabInterface> preview, views::View* host) {
+          if (!preview || !OpenTabData::From(preview.get()).parent()) {
+            HideGlance(host);
+          }
+        },
+        preview->GetWeakPtr(), base::Unretained(contents)));
   }
 
  private:
-  // WebView resets its stored focus behavior when attaching WebContents.
-  FocusBehavior GetFocusBehavior() const override {
-    return FocusBehavior::NEVER;
-  }
-
-  bool DoesIntersectRect(const views::View* target,
-                         const gfx::Rect& rect) const override {
-    return kSolidRegion.Intersects(rect) &&
-           target->GetLocalBounds().Intersects(rect);
-  }
-
   void OnViewBoundsChanged(views::View* contents) override {
-    SetBoundsRect(contents->bounds());
+    SetBoundsRect(contents->GetLocalBounds());
   }
 
   void OnViewIsDeleting(views::View* contents) override {
     observation_.Reset();
   }
 
+  base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
 };
 
@@ -124,9 +137,31 @@ void SetSidebarHovered(views::View* region, bool hovered) {
   }
 }
 
-std::unique_ptr<views::View> CreateOverlay(BrowserWindowInterface* window,
-                                           views::View* contents) {
-  return std::make_unique<Overlay>(window->GetProfile(), contents);
+void HideGlance(views::View* contents) {
+  if (auto* view = contents->GetViewByID(kGlanceViewId)) {
+    auto removed = contents->RemoveChildViewT(view);
+    contents->InvalidateLayout();
+  }
+}
+
+void ShowGlance(BrowserWindowInterface* window,
+                views::View* contents,
+                views::View* foreground) {
+  contents->AddChildViewAt(std::make_unique<Overlay>(window, contents), 1);
+  contents->InvalidateLayout();
+  if (gfx::Animation::ShouldRenderRichAnimation()) {
+    gfx::Transform start;
+    start.Translate(contents->width() * .04f, contents->height() * .05f);
+    start.Scale(.9f, .9f);
+    foreground->SetTransform(start);
+    foreground->layer()->SetOpacity(0.f);
+    views::AnimationBuilder()
+        .Once()
+        .SetDuration(base::Milliseconds(400))
+        .SetTransform(foreground->layer(), gfx::Transform(),
+                      gfx::Tween::EASE_OUT)
+        .SetOpacity(foreground->layer(), 1.f, gfx::Tween::EASE_OUT);
+  }
 }
 
 }  // namespace open_desktop

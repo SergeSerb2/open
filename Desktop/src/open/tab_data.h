@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
@@ -23,6 +24,7 @@ class TabInterface;
 namespace open_desktop {
 
 using OpenTabId = base::Uuid;
+inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 enum class TabKind { kNormal, kPinned, kEssential };
@@ -44,11 +46,16 @@ class WindowSpaces {
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
+  void Link(BrowserWindowInterface* window, BrowserWindowInterface* source);
+  BrowserWindowInterface* peer() const { return peer_.get(); }
+  void Unlink() { peer_.reset(); }
   Space* Find(const std::string& id);
   std::string Create(BrowserWindowInterface* window,
                      std::string name,
                      std::optional<std::string> icon);
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
+  void ShowSplitLimit();
+  bool split_limit() const { return base::TimeTicks::Now() < limit_until_; }
   void SelectEmpty(const Space& space) { active_ = space.id; }
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
@@ -61,6 +68,8 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  base::WeakPtr<BrowserWindowInterface> peer_;
+  base::TimeTicks limit_until_;
   std::vector<Space> spaces_;
   std::string active_;
   base::RepeatingClosureList changed_;
@@ -87,6 +96,13 @@ class OpenTabData {
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const auto& pinned_entry() const { return pinned_entry_; }
+  tabs::TabInterface* parent() const { return parent_.get(); }
+  tabs::TabInterface* glance() const { return glance_.get(); }
+  void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
+  void Detach();
+  bool ConsumeGlanceClick();
+  bool grid() const { return grid_; }
+  void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
   bool Changed(const GURL& url) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
@@ -96,6 +112,11 @@ class OpenTabData {
   void Save(tabs::TabInterface* tab);
   void OnPinned(tabs::TabInterface* tab, bool pinned);
 
+  class Interaction;
+  std::unique_ptr<Interaction> interaction_;
+  base::WeakPtr<tabs::TabInterface> parent_;
+  base::WeakPtr<tabs::TabInterface> glance_;
+  bool grid_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

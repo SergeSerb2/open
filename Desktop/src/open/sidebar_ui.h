@@ -6,6 +6,7 @@
 #include "content/public/browser/webui_config.h"
 #include "content/public/browser/webui_config_map.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "open/sidebar.mojom.h"
 #include "ui/webui/mojo_web_ui_controller.h"
 
@@ -29,9 +30,16 @@ class SidebarUI : public ui::MojoWebUIController {
   WEB_UI_CONTROLLER_TYPE_DECL();
 };
 
-class OverlayUI : public content::WebUIController {
+class OverlayUI : public ui::MojoWebUIController, public mojom::Glance {
  public:
   explicit OverlayUI(content::WebUI* web_ui);
+  ~OverlayUI() override;
+  void BindInterface(mojo::PendingReceiver<mojom::Glance> receiver);
+  void Run(mojom::GlanceAction action) override;
+
+ private:
+  mojo::Receiver<mojom::Glance> receiver_{this};
+  WEB_UI_CONTROLLER_TYPE_DECL();
 };
 
 void RegisterConfigs(content::WebUIConfigMap& map);
