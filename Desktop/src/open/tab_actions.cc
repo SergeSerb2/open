@@ -11,8 +11,11 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -62,9 +65,94 @@ bool ValidSpace(const std::string& name,
          name.size() <= 400 && (!icon || icon->size() <= 64);
 }
 
+Panes SplitPanes(tabs::TabInterface* tab) {
+  auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
+  return strip->GetSplitData(tab->GetSplit().value())->ListTabs();
+}
+
+std::string SplitLayout(tabs::TabInterface* tab) {
+  auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
+  auto* split = strip->GetSplitData(tab->GetSplit().value());
+  if (OpenTabData::From(tab).grid()) {
+    return "grid";
+  }
+  return split->visual_data()->split_layout() ==
+                 split_tabs::SplitTabLayout::kStacked
+             ? "hsep"
+             : "vsep";
+}
+
+std::string CreateSplit(Panes panes, std::string_view layout) {
+  auto* window = panes.front()->GetBrowserWindowInterface();
+  auto* strip = window->GetTabStripModel();
+  auto& spaces = WindowSpaces::From(window);
+  if (panes.size() > 4) {
+    spaces.ShowSplitLimit();
+    return "split-limit";
+  }
+  if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return "popup";
+  }
+  std::vector<tabs::TabHandle> handles;
+  for (auto* pane : panes) {
+    const auto& data = OpenTabData::From(pane);
+    if (pane->GetBrowserWindowInterface() != window ||
+        !data.Visible(spaces.active()) || pane->IsPinned() != panes.front()->IsPinned() ||
+        data.kind() == TabKind::kEssential) {
+      return "incompatible-tabs";
+    }
+    if (pane->IsSplit() && !std::ranges::all_of(SplitPanes(pane), [&](auto* member) {
+          return std::ranges::contains(panes, member);
+        })) {
+      return "partial-split";
+    }
+    handles.push_back(pane->GetHandle());
+  }
+  for (auto* pane : panes) {
+    if (auto id = pane->GetSplit()) {
+      strip->RemoveSplit(*id);
+    }
+    OpenTabData::From(pane).SetGrid(pane, layout == "grid");
+  }
+  const auto orientation = layout == "hsep" ? split_tabs::SplitTabLayout::kStacked
+                                            : split_tabs::SplitTabLayout::kSideBySide;
+  strip->AddToNewSplit(handles, split_tabs::SplitTabVisualData(orientation),
+                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
+  if (!std::ranges::contains(panes, strip->GetActiveTab())) {
+    ActivateTab(panes.front());
+  }
+  return {};
+}
+
+void RemovePane(tabs::TabInterface* tab) {
+  auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
+  auto panes = SplitPanes(tab);
+  auto layout = SplitLayout(tab);
+  strip->RemoveSplit(tab->GetSplit().value());
+  std::erase(panes, tab);
+  if (panes.size() > 1) {
+    // The first two leaves of a grid share the left column.
+    CreateSplit(panes, layout == "grid" && panes.size() == 2 ? "hsep" : layout);
+  }
+}
+
+void ToggleSplit(tabs::TabInterface* tab) {
+  if (tab->IsSplit()) {
+    RemovePane(tab);
+    return;
+  }
+  auto* active = tab->GetBrowserWindowInterface()->GetTabStripModel()->GetActiveTab();
+  if (active != tab) {
+    auto panes = active->IsSplit() ? SplitPanes(active) : Panes{active};
+    panes.push_back(tab);
+    CreateSplit(std::move(panes), "vsep");
+  }
+}
+
 void ActivateTab(tabs::TabInterface* tab) {
   tab->GetBrowserWindowInterface()->GetTabStripModel()->ActivateTab(
       tab->GetHandle());
+  tab->GetContents()->Focus();
 }
 
 void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
@@ -194,6 +282,9 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 
 void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
+  if (tab->IsSplit() && SplitPanes(tab).size() > 2) {
+    RemovePane(tab);
+  }
   if (tab->IsActivated()) {
     chrome::CloseTab(window);
   } else if (tab->IsPinned() &&

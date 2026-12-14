@@ -11,6 +11,12 @@ namespace open_desktop {
 
 bool ValidSpace(const std::string& name,
                 const std::optional<std::string>& icon);
+using Panes = std::vector<tabs::TabInterface*>;
+Panes SplitPanes(tabs::TabInterface* tab);
+std::string SplitLayout(tabs::TabInterface* tab);
+std::string CreateSplit(Panes panes, std::string_view layout);
+void ToggleSplit(tabs::TabInterface* tab);
+void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);
 void ActivateSpace(BrowserWindowInterface* window, const Space& space);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,

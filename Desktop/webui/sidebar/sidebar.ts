@@ -20,6 +20,7 @@ function row(data: Row): Tab {
     id: data.id,
     title: data.name,
     active: data.active,
+    splitId: data.splitId,
     favicon: data.faviconUrl,
     unloaded: data.unloaded,
     multiselected: data.multiselected,
@@ -40,7 +41,7 @@ function item(data: WireItem): Item {
 }
 
 const render = mountSidebar(root, {
-  activate: id => sidebar.activate(id),
+  activate: (id, split) => split ? sidebar.toggleSplit(id) : sidebar.activate(id),
   close: id => sidebar.close(id),
   dropLink: async (id, url) => (await sidebar.dropLink(id, url)).accepted,
   newTab: () => sidebar.newTab(),
@@ -145,3 +146,18 @@ function updateTheme() {
 theme.addEventListener('change', updateTheme);
 updateTheme();
 sidebar.observe(page.$.bindNewPipeAndPassRemote());
+
+const limit = document.createElement('div');
+limit.setAttribute('role', 'status');
+limit.dataset['open'] = 'split-limit';
+limit.hidden = true;
+root.append(limit);
+let hideLimit: number;
+page.showSidebar.addListener(model => {
+  if (model.splitLimit && limit.hidden) {
+    limit.hidden = false;
+    limit.textContent = 'Split View can show up to four tabs.';
+    clearTimeout(hideLimit);
+    hideLimit = window.setTimeout(() => limit.hidden = true, 3000);
+  }
+});

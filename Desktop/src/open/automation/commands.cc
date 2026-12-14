@@ -22,6 +22,9 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_container_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
+#include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -76,6 +79,7 @@ constexpr Command kCommands[] = {
     {"dialog.list", "window:i?"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
+    {"split.create", "tabs:l layout:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
     {"session.status", "tab:s"},
@@ -99,7 +103,6 @@ constexpr std::string_view kPending[] = {
     "extensions.list",
     "folder.create",
     "folder.set_collapsed",
-    "split.create",
     "container.create",
     "input.type",
     "command.run",
@@ -224,16 +227,14 @@ Dict Describe(ModelTab* tab, bool history) {
                          sessions::SessionTabHelper::IdForTab(contents).id())
                     .Set("glance_parent", Value())
                     .Set("glance", Value());
-  List missing;
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab->GetURL()));
-  if (tab->IsSplit()) {
-    missing.Append("split");
+  if (auto split = tab->GetSplit()) {
+    auto panes = SplitPanes(tab);
+    result.Set("split", Dict().Set("id", split->ToString()).Set(
+        "index", static_cast<int>(std::ranges::find(panes, tab) - panes.begin())));
   } else {
     result.Set("split", Value());
-  }
-  if (!missing.empty()) {
-    result.Set("missing", std::move(missing));
   }
   if (history) {
     List entries;
@@ -263,11 +264,26 @@ Dict Tree(Window* window) {
           essentials.Append(Describe(tab, false));
         }
       } else if (data.space() == space.id) {
-        (data.kind() == TabKind::kPinned ? pinned : normal)
-            .Append(Dict()
-                        .Set("type", "tab")
-                        .Set("visible", true)
-                        .Set("tab", Describe(tab, false)));
+        auto& section = data.kind() == TabKind::kPinned ? pinned : normal;
+        if (auto split = tab->GetSplit()) {
+          auto panes = SplitPanes(tab);
+          if (panes.front() == tab) {
+            List members;
+            for (auto* pane : panes) {
+              members.Append(Describe(pane, false));
+            }
+            section.Append(Dict()
+                               .Set("type", "split")
+                               .Set("id", split->ToString())
+                               .Set("layout", SplitLayout(tab))
+                               .Set("tabs", std::move(members)));
+          }
+        } else {
+          section.Append(Dict()
+                             .Set("type", "tab")
+                             .Set("visible", true)
+                             .Set("tab", Describe(tab, false)));
+        }
       }
     }
     spaces.Append(Dict()
@@ -308,9 +324,12 @@ Dict Layout(Window* window) {
   add("sidebar", view->vertical_tab_strip_region_view_for_testing());
   add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
-  add("content", view->GetActiveContentsWebView());
-  if (ModelTab* active = window->GetTabStripModel()->GetActiveTab()) {
-    add("pane:" + OpenTabData::Id(active), view->GetActiveContentsWebView());
+  view->GetWidget()->LayoutRootViewIfNecessary();
+  add("content", view->multi_contents_view());
+  for (auto* pane : view->GetAllVisibleContentsWebViews()) {
+    if (auto* contents = pane->web_contents()) {
+      add("pane:" + OpenTabData::Id(contents), pane);
+    }
   }
   return Dict()
       .Set("scale", widget->GetCompositor()->device_scale_factor())
@@ -345,7 +364,6 @@ Dict State(Window* window) {
           .Set("glance", Value())
           .Set("missing", List()
                               .Append("compact")
-                              .Append("toasts")
                               .Append("urlbar.search_mode")
                               .Append("urlbar.query")
                               .Append("urlbar.results"));
@@ -360,8 +378,19 @@ Dict State(Window* window) {
             Dict()
                 .Set("area", area)
                 .Set("tab", page ? Value(OpenTabData::Id(active)) : Value()));
+  List toasts;
+  if (WindowSpaces::From(window).split_limit()) {
+    toasts.Append(Dict().Set("kind", "split-limit"));
+  }
+  state.Set("toasts", std::move(toasts));
   if (active && active->IsSplit()) {
-    state.FindList("missing")->Append("split");
+    List panes;
+    for (auto* pane : SplitPanes(active)) {
+      panes.Append(Dict().Set("tab", OpenTabData::Id(pane)).Set("active", pane == active));
+    }
+    state.Set("split", Dict().Set("id", active->GetSplit()->ToString())
+                           .Set("layout", SplitLayout(active))
+                           .Set("panes", std::move(panes)));
   } else {
     state.Set("split", Value());
   }
@@ -462,6 +491,11 @@ Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
 // The renderer resolves geometry only. Dispatch goes through the owning
 // browser window, including its hit testing and accelerator policy.
 #if BUILDFLAG(IS_MAC)
+views::View* PageTarget(BrowserView* view, ModelTab* tab) {
+  auto* pane = view->GetContentsContainerViewFor(tab->GetContents());
+  return pane && pane->IsDrawn() ? pane->contents_view() : nullptr;
+}
+
 void ClickAt(base::WeakPtr<Window> window,
              base::WeakPtr<ModelTab> tab,
              Dict args,
@@ -479,8 +513,8 @@ void ClickAt(base::WeakPtr<Window> window,
   const bool sidebar =
       *args.FindDict("target")->FindString("surface") == "sidebar";
   auto* target = sidebar ? view->GetViewByID(kSidebarViewId)
-                         : view->GetActiveContentsWebView();
-  if (!target || !target->IsDrawn() || (!sidebar && !tab->IsActivated()) ||
+                         : PageTarget(view, tab.get());
+  if (!target || !target->IsDrawn() ||
       !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
@@ -512,13 +546,13 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
     }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
-  } else if (!tab->IsActivated()) {
+  } else if (!PageTarget(view, tab)) {
     return std::move(reply).Run(
         Error("not_visible", "Tab has no visible pane"));
   } else if (!Live(contents)) {
     return std::move(reply).Run(Error("not_loaded", "Page unloaded"));
   } else if (surface == "pane") {
-    auto bounds = ClientBounds(view, view->GetActiveContentsWebView());
+    auto bounds = ClientBounds(view, PageTarget(view, tab));
     return std::move(reply).Run(SendClick(window, bounds.CenterPoint(), args));
   } else if (surface == "page" && target.FindString("selector")) {
     selector = *target.FindString("selector");
@@ -703,6 +737,36 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
     }
     return std::move(reply).Run(Success(Value(List())));
+  }
+  if (cmd == "split.create") {
+    auto& ids = *args.FindList("tabs");
+    auto& layout = *args.FindString("layout");
+    if (ids.size() < 2 ||
+        (layout != "vsep" && layout != "hsep" && layout != "grid")) {
+      return std::move(reply).Run(Error("invalid_args", "Invalid split"));
+    }
+    Panes panes;
+    for (const auto& id : ids) {
+      if (!id.is_string()) {
+        return std::move(reply).Run(Error("invalid_args", "Expected tab ID"));
+      }
+      auto* tab = FindTab(nullptr, id.GetString());
+      if (!tab) {
+        return std::move(reply).Run(Error("no_such_tab", cmd,
+                                          Dict().Set("tab", id.GetString())));
+      }
+      if (std::ranges::contains(panes, tab)) {
+        return std::move(reply).Run(Error("invalid_args", "Duplicate tab"));
+      }
+      panes.push_back(tab);
+    }
+    auto reason = CreateSplit(panes, layout);
+    if (!reason.empty()) {
+      return std::move(reply).Run(Error("rejected", "Cannot split tabs",
+                                        Dict().Set("reason", reason)));
+    }
+    return std::move(reply).Run(Success(
+        Value(Dict().Set("split", panes.front()->GetSplit()->ToString()))));
   }
   if (cmd == "space.create") {
     const auto& name = *args.FindString("name");

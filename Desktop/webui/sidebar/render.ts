@@ -243,7 +243,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "create-new": return actions.createNew();
     }
     if (tabId) {
-      actions.activate(tabId);
+      actions.activate(tabId, event.altKey);
     }
   });
 
@@ -328,9 +328,29 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
     const pinnedItem = (item: Item): HTMLElement => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
 
+    function grouped<T extends Item>(items: readonly T[], renderItem: (item: T) => HTMLElement): HTMLElement[] {
+      const nodes: HTMLElement[] = [];
+      const groups = new Map<string, HTMLElement>();
+      for (const item of items) {
+        const row = renderItem(item);
+        if (item.kind !== "tab" || !item.splitId) {
+          nodes.push(row);
+          continue;
+        }
+        let group = groups.get(item.splitId);
+        if (!group) {
+          group = el("div", "split", {role: "group", "aria-label": "Split View"});
+          groups.set(item.splitId, group);
+          nodes.push(group);
+        }
+        group.append(row);
+      }
+      return nodes;
+    }
+
     place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
-    place(pinnedList, model.pinned.map(pinnedItem));
-    place(tabList, model.tabs.map(tab => tabRow(tab, "normal")));
+    place(pinnedList, grouped(model.pinned, pinnedItem));
+    place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
 
     // Zen hides the separator when the Space has no normal tab
     // (ZenSpaceManager updateShouldHideSeparator).

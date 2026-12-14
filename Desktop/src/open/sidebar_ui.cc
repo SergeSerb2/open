@@ -113,6 +113,7 @@ class SidebarUI::Handler
   void SendModel() {
     scheduled_ = false;
     auto model = mojom::SidebarModel::New();
+    model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
@@ -129,6 +130,9 @@ class SidebarUI::Handler
       auto title = tab->GetTitle();
       row->name = title.empty() ? contents->GetVisibleURL().spec()
                                 : base::UTF16ToUTF8(title);
+      if (auto split = tab->GetSplit()) {
+        row->split_id = split->ToString();
+      }
       row->active = tab->IsActivated();
       row->favicon_url = Favicon(tab->GetURL());
       row->unloaded = !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
@@ -170,6 +174,12 @@ class SidebarUI::Handler
   void Activate(const std::string& id) override {
     if (auto* tab = Find(id)) {
       ActivateTab(tab);
+    }
+  }
+
+  void ToggleSplit(const std::string& id) override {
+    if (auto* tab = Find(id)) {
+      open_desktop::ToggleSplit(tab);
     }
   }
 

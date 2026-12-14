@@ -101,6 +101,11 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
   return std::clamp(index, start, end);
 }
 
+void WindowSpaces::ShowSplitLimit() {
+  limit_until_ = base::TimeTicks::Now() + base::Seconds(3);
+  changed_.Notify();
+}
+
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
   auto& data = OpenTabData::From(tab);
   if (data.kind() == TabKind::kEssential) {
@@ -170,6 +175,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
           base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
       id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
       space_ = *data.FindString("space");
+      grid_ = data.FindBool("grid").value_or(false);
       if (const auto* url = data.FindString("pin")) {
         kind_ = space_.empty() ? TabKind::kEssential : TabKind::kPinned;
         pinned_entry_.emplace();
@@ -227,6 +233,9 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   auto row = base::DictValue()
                  .Set("id", data.id_.AsLowercaseString())
                  .Set("space", data.space_);
+  if (data.grid_) {
+    row.Set("grid", true);
+  }
   if (data.pinned_entry_) {
     row.Set("pin", data.pinned_entry_->virtual_url().spec());
     row.Set("title", data.pinned_entry_->title());
@@ -264,6 +273,13 @@ void OpenTabData::Save(tabs::TabInterface* tab) {
     spaces.Selected(tab);
   } else {
     spaces.Save(window);
+  }
+}
+
+void OpenTabData::SetGrid(tabs::TabInterface* tab, bool grid) {
+  if (grid_ != grid) {
+    grid_ = grid;
+    Save(tab);
   }
 }
 

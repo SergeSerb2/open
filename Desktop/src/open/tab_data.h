@@ -49,6 +49,8 @@ class WindowSpaces {
                      std::string name,
                      std::optional<std::string> icon);
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
+  void ShowSplitLimit();
+  bool split_limit() const { return base::TimeTicks::Now() < limit_until_; }
   void SelectEmpty(const Space& space) { active_ = space.id; }
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
@@ -61,6 +63,7 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  base::TimeTicks limit_until_;
   std::vector<Space> spaces_;
   std::string active_;
   base::RepeatingClosureList changed_;
@@ -87,6 +90,8 @@ class OpenTabData {
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const auto& pinned_entry() const { return pinned_entry_; }
+  bool grid() const { return grid_; }
+  void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
   bool Changed(const GURL& url) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
@@ -96,6 +101,7 @@ class OpenTabData {
   void Save(tabs::TabInterface* tab);
   void OnPinned(tabs::TabInterface* tab, bool pinned);
 
+  bool grid_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

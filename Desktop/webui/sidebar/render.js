@@ -210,7 +210,7 @@ export function mountSidebar(sidebar, actions) {
             case "create-new": return actions.createNew();
         }
         if (tabId) {
-            actions.activate(tabId);
+            actions.activate(tabId, event.altKey);
         }
     });
     // Enter or Space on a focused tab activates it.
@@ -286,9 +286,28 @@ export function mountSidebar(sidebar, actions) {
             return row;
         };
         const pinnedItem = (item) => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
+        function grouped(items, renderItem) {
+            const nodes = [];
+            const groups = new Map();
+            for (const item of items) {
+                const row = renderItem(item);
+                if (item.kind !== "tab" || !item.splitId) {
+                    nodes.push(row);
+                    continue;
+                }
+                let group = groups.get(item.splitId);
+                if (!group) {
+                    group = el("div", "split", { role: "group", "aria-label": "Split View" });
+                    groups.set(item.splitId, group);
+                    nodes.push(group);
+                }
+                group.append(row);
+            }
+            return nodes;
+        }
         place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
-        place(pinnedList, model.pinned.map(pinnedItem));
-        place(tabList, model.tabs.map(tab => tabRow(tab, "normal")));
+        place(pinnedList, grouped(model.pinned, pinnedItem));
+        place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
         // Zen hides the separator when the Space has no normal tab
         // (ZenSpaceManager updateShouldHideSeparator).
         toggle(pinned, "hide-separator", model.tabs.length === 0);
