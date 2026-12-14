@@ -24,9 +24,12 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -53,9 +56,52 @@ struct RestoredTab : base::SupportsUserData::Data {
 DEFINE_USER_DATA(WindowSpaces);
 DEFINE_USER_DATA(OpenTabData);
 
+bool HasContainer(Profile* profile, const std::string& id) {
+  return !id.empty() &&
+         profile->GetPrefs()->GetDict(kContainersPref).contains(id);
+}
+
+std::string CreateContainer(Profile* profile, std::string name) {
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kContainersPref);
+    update->Set(id, std::move(name));
+  }
+  prefs->CommitPendingWrite();
+  return id;
+}
+
+content::StoragePartitionConfig ContainerStoragePartitionConfig(
+    content::BrowserContext* context,
+    const std::string& container_id) {
+  if (container_id.empty()) {
+    return content::StoragePartitionConfig::CreateDefault(context);
+  }
+  return content::StoragePartitionConfig::Create(
+      context, kContainerPartitionDomain, container_id,
+      context->IsOffTheRecord());
+}
+
+scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
+    content::BrowserContext* context,
+    const GURL& url,
+    const std::string& container_id) {
+  if (container_id.empty()) {
+    return nullptr;
+  }
+  const GURL site_url = content::SiteInstance::ShouldAssignSiteForURL(url)
+                            ? url
+                            : GURL("https://container.invalid/");
+  return content::SiteInstance::CreateForFixedStoragePartition(
+      context, site_url,
+      ContainerStoragePartitionConfig(context, container_id));
+}
+
 WindowSpaces::WindowSpaces(ui::UnownedUserDataHost& host)
     : spaces_({{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Default",
-                std::nullopt, ""}}),
+                std::nullopt, "", ""}}),
       active_(spaces_.front().id),
       registration_(host, *this) {}
 
@@ -101,6 +147,10 @@ void WindowSpaces::SidebarActed(const std::string& id) {
 
 WindowSpaces& WindowSpaces::From(BrowserWindowInterface* window) {
   return *Get(window->GetUnownedUserDataHost());
+}
+
+WindowSpaces* WindowSpaces::MaybeFrom(BrowserWindowInterface* window) {
+  return window ? Get(window->GetUnownedUserDataHost()) : nullptr;
 }
 
 void WindowSpaces::Link(BrowserWindowInterface* window,
@@ -333,9 +383,11 @@ Space* WindowSpaces::Find(const std::string& id) {
 
 std::string WindowSpaces::Create(BrowserWindowInterface* window,
                                  std::string name,
-                                 std::optional<std::string> icon) {
+                                 std::optional<std::string> icon,
+                                 std::string container) {
   spaces_.push_back({base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                     std::move(name), std::move(icon), ""});
+                     std::move(name), std::move(icon), "",
+                     std::move(container)});
   if (peer_) {
     auto& other = From(peer_.get());
     other.spaces_.push_back(spaces_.back());
@@ -435,6 +487,9 @@ std::string WindowSpaces::Serialize() const {
     if (space.icon) {
       item.Set("icon", *space.icon);
     }
+    if (!space.container.empty()) {
+      item.Set("container", space.container);
+    }
     list.Append(std::move(item));
   }
   return base::WriteJson(base::DictValue()
@@ -450,9 +505,11 @@ void WindowSpaces::Restore(const std::string& data) {
   for (const auto& value : *state.FindList("spaces")) {
     const auto& item = value.GetDict();
     const auto* icon = item.FindString("icon");
+    const auto* container = item.FindString("container");
     spaces_.push_back({*item.FindString("id"), *item.FindString("name"),
                        icon ? std::make_optional(*icon) : std::nullopt,
-                       *item.FindString("last")});
+                       *item.FindString("last"),
+                       container ? *container : ""});
   }
 }
 
@@ -634,6 +691,14 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
   if (!restored) {
     id_ = base::Uuid::GenerateRandomV4();
+    const auto& partition = tab.GetContents()
+                                ->GetSiteInstance()
+                                ->GetSecurityPrincipal()
+                                .GetStoragePartitionConfig();
+    if (!partition.is_default() &&
+        partition.partition_domain() == kContainerPartitionDomain) {
+      container_ = partition.partition_name();
+    }
   } else {
     const auto& value = static_cast<RestoredTab*>(restored.get())->data;
     // P2 stored just the UUID. Preserve its identity when upgrading a session.
@@ -642,6 +707,9 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
           base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
       id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
       space_ = *data.FindString("space");
+      if (const auto* container = data.FindString("container")) {
+        container_ = *container;
+      }
       single_left_ = data.FindBool("single_left").value_or(false);
       grid_ = data.FindBool("grid").value_or(false);
       if (const auto* url = data.FindString("pin")) {
@@ -702,6 +770,15 @@ void OpenTabData::StageRestore(content::WebContents* contents,
   contents->SetUserData(kTabKey, std::make_unique<RestoredTab>(data));
 }
 
+std::string OpenTabData::RestoredContainer(const std::string& data) {
+  if (!data.starts_with('{')) {
+    return {};
+  }
+  auto parsed = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
+  const auto* container = parsed ? parsed->FindString("container") : nullptr;
+  return container ? *container : std::string();
+}
+
 std::string OpenTabData::Id(const tabs::TabInterface* tab) {
   return From(tab).id_.AsLowercaseString();
 }
@@ -720,6 +797,9 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   auto row = base::DictValue()
                  .Set("id", data.id_.AsLowercaseString())
                  .Set("space", data.space_);
+  if (!data.container_.empty()) {
+    row.Set("container", data.container_);
+  }
   if (data.grid_) {
     row.Set("grid", true);
     if (data.single_left_) {

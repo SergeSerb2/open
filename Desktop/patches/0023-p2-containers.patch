@@ -1,0 +1,95 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2317,6 +2317,9 @@
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+   RegisterSessionServiceLogProfilePrefs(registry);
+   registry->RegisterDictionaryPref("open.folders");
++  registry->RegisterDictionaryPref("open.containers");
++  registry->RegisterBooleanPref("open.compact_mode", false);
++  registry->RegisterDictionaryPref("open.shortcuts.conflict");
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+ 
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -416,6 +416,9 @@
+   // call.
+   std::unique_ptr<ChromeNavigationUIData> navigation_ui_data;
+ 
++  // Optional Open Desktop container ID ("" = default storage; unset = inherit Space).
++  std::optional<std::string> open_container;
++
+  private:
+   NavigateParams();
+ };
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -589,10 +589,26 @@
+   // subsequent navigation is cross-process (i.e. cross-SiteInstance), then it
+   // will stay in the same BrowsingInstance (creating frame proxies as needed)
+   // preserving the requested opener relationship along the way.
++  std::string open_container;
++  if (!params.opener) {
++    if (params.open_container.has_value()) {
++      open_container = *params.open_container;
++    } else if (params.browser) {
++      if (auto* spaces =
++              open_desktop::WindowSpaces::MaybeFrom(params.browser)) {
++        if (const auto* active = spaces->Find(spaces->active())) {
++          open_container = active->container;
++        }
++      }
++    }
++  }
+   scoped_refptr<content::SiteInstance> initial_site_instance_for_new_contents =
+       params.opener ? params.opener->GetSiteInstance()
+-                    : tab_util::GetSiteInstanceForNewTab(
+-                          params.browser->GetProfile(), url);
++      : !open_container.empty()
++          ? open_desktop::CreateContainerSiteInstance(
++                params.browser->GetProfile(), url, open_container)
++          : tab_util::GetSiteInstanceForNewTab(params.browser->GetProfile(),
++                                               url);
+ 
+   WebContents::CreateParams create_params(
+       params.browser->GetProfile(), initial_site_instance_for_new_contents);
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -36,6 +36,7 @@
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/restore_type.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
++#include "content/public/browser/site_instance.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "open/tab_data.h"
+@@ -69,10 +70,26 @@
+   // SessionStorageNamespaceHandle objects. Also remove the
+   // session_storage_namespace_handle.h include since we only need that to
+   // assign into the map.
+-  content::SessionStorageNamespaceHandleMap session_storage_namespace_map =
+-      content::CreateMapWithDefaultSessionStorageNamespace(
+-          browser->GetProfile(), session_storage_namespace);
++  std::string open_container;
++  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
++    open_container = open_desktop::OpenTabData::RestoredContainer(it->second);
++  }
++  content::SessionStorageNamespaceHandleMap session_storage_namespace_map;
++  if (open_container.empty()) {
++    session_storage_namespace_map =
++        content::CreateMapWithDefaultSessionStorageNamespace(
++            browser->GetProfile(), session_storage_namespace);
++  }
+   WebContents::CreateParams create_params(browser->GetProfile());
++  if (!open_container.empty()) {
++    const GURL selected_url =
++        (selected_navigation >= 0 &&
++         selected_navigation < static_cast<int>(navigations.size()))
++            ? navigations[selected_navigation].virtual_url()
++            : GURL();
++    create_params.site_instance = open_desktop::CreateContainerSiteInstance(
++        browser->GetProfile(), selected_url, open_container);
++  }
+   create_params.initially_hidden = initially_hidden;
+   create_params.desired_renderer_state =
+       WebContents::CreateParams::kNoRendererProcess;

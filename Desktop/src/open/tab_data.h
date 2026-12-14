@@ -7,16 +7,22 @@
 
 #include "base/callback_list.h"
 #include "base/containers/flat_set.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "url/gurl.h"
 
 class BrowserWindowInterface;
+class Profile;
 class TabStripModel;
 namespace content {
+class BrowserContext;
+class SiteInstance;
 class WebContents;
 }
 namespace tabs {
@@ -30,13 +36,26 @@ inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
+inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
+
+bool HasContainer(Profile* profile, const std::string& id);
+std::string CreateContainer(Profile* profile, std::string name);
+content::StoragePartitionConfig ContainerStoragePartitionConfig(
+    content::BrowserContext* context,
+    const std::string& container_id);
+scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
+    content::BrowserContext* context,
+    const GURL& url,
+    const std::string& container_id);
 
 struct Space {
   std::string id;
   std::string name;
   std::optional<std::string> icon;
   std::string last_tab;
+  std::string container;
 };
 
 inline constexpr size_t kMaxFolderDepth = 5;
@@ -58,6 +77,7 @@ class WindowSpaces {
   explicit WindowSpaces(ui::UnownedUserDataHost& host);
   ~WindowSpaces();
   static WindowSpaces& From(BrowserWindowInterface* window);
+  static WindowSpaces* MaybeFrom(BrowserWindowInterface* window);
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
@@ -67,7 +87,8 @@ class WindowSpaces {
   Space* Find(const std::string& id);
   std::string Create(BrowserWindowInterface* window,
                      std::string name,
-                     std::optional<std::string> icon);
+                     std::optional<std::string> icon,
+                     std::string container = {});
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
   bool closing() const { return closing_; }
@@ -146,6 +167,7 @@ class OpenTabData {
   static tabs::TabInterface* Find(const std::string& id);
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
+  static std::string RestoredContainer(const std::string& data);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
   static std::string Serialize(content::WebContents* contents);
@@ -153,6 +175,7 @@ class OpenTabData {
   void PrepareForInsertion(WindowSpaces& spaces);
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
+  const std::string& container() const { return container_; }
   const std::optional<std::string>& folder() const { return folder_; }
   const auto& pinned_entry() const { return pinned_entry_; }
   tabs::TabInterface* parent() const { return parent_.get(); }
@@ -189,6 +212,7 @@ class OpenTabData {
   base::TimeTicks last_selected_;
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
+  std::string container_;
   std::optional<std::string> folder_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;

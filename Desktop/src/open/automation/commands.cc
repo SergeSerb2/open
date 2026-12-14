@@ -106,6 +106,7 @@ constexpr Command kCommands[] = {
     {"space.activate", "window:i space:s"},
     {"folder.create", "tabs:l name:s parent:s?"},
     {"folder.set_collapsed", "folder:s collapsed:b"},
+    {"container.create", "name:s"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
@@ -124,7 +125,6 @@ constexpr Command kCommands[] = {
 };
 
 constexpr std::string_view kPending[] = {
-    "container.create",
     "capture.window",
 #if !BUILDFLAG(IS_MAC)
     "input.key",
@@ -399,7 +399,7 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
                                  : "normal")
           .Set("space", essential ? Value() : Value(data.space()))
           .Set("folder", data.folder() ? Value(*data.folder()) : Value())
-          .Set("container", "")
+          .Set("container", data.container())
           .Set("title", contents->GetTitle())
           .Set("url", contents->GetLastCommittedURL().spec())
           .Set("active", local && tab->IsActivated())
@@ -539,7 +539,7 @@ Dict Tree(Window* window) {
                       .Set("name", space.name)
                       .Set("active", space.id == model.active())
                       .Set("icon", space.icon ? Value(*space.icon) : Value())
-                      .Set("container", "")
+                      .Set("container", space.container)
                       .Set("pinned", std::move(pinned))
                       .Set("tabs", std::move(normal)));
   }
@@ -721,9 +721,9 @@ Dict OpenTab(Window* window, const Dict& args) {
     return Error("no_such_space", *space);
   }
   const auto* container = args.FindString("container");
-  if (container && !container->empty()) {
-    return Error("not_implemented", "Containers",
-                 Dict().Set("arg", "container").Set("value", *container));
+  if (container && !container->empty() &&
+      !HasContainer(window->GetProfile(), *container)) {
+    return Error("invalid_args", "Unknown container");
   }
   GURL url(*args.FindString("url"));
   if (!url.is_valid()) {
@@ -733,7 +733,11 @@ Dict OpenTab(Window* window, const Dict& args) {
   // activation would replace the source Space's last selected tab.
   const bool foreground = args.FindBool("foreground").value_or(true);
   const bool other_space = space && *space != spaces.active();
+  const Space* target_space =
+      space ? spaces.Find(*space) : spaces.Find(spaces.active());
   NavigateParams params(window, url, ui::PAGE_TRANSITION_TYPED);
+  params.open_container =
+      container ? *container : (target_space ? target_space->container : "");
   params.disposition =
       foreground && !other_space
           ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
@@ -1080,6 +1084,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "shortcuts.list") {
     return std::move(reply).Run(Success(Value(Shortcuts())));
   }
+  if (cmd == "container.create") {
+    std::string name = *args.FindString("name");
+    base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    if (name.empty() || name.size() > 400) {
+      return std::move(reply).Run(Error("invalid_args", "Invalid container"));
+    }
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    if (profile->IsOffTheRecord()) {
+      return std::move(reply).Run(
+          Error("rejected", "Private window",
+                Dict().Set("reason", "private-window")));
+    }
+    return std::move(reply).Run(Success(
+        Value(Dict().Set("container", CreateContainer(profile, name)))));
+  }
   if (cmd == "window.new") {
     Window* source = nullptr;
     if (args.FindBool("synced").value_or(true)) {
@@ -1221,18 +1240,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!ValidSpace(name, glyph)) {
       return std::move(reply).Run(Error("invalid_args", "Invalid Space"));
     }
+    std::string container_id;
     if (auto* container = args.FindString("container");
         container && !container->empty()) {
-      return std::move(reply).Run(
-          Error("not_implemented", "Containers",
-                Dict().Set("arg", "container").Set("value", *container)));
+      if (!HasContainer(window->GetProfile(), *container)) {
+        return std::move(reply).Run(Error("invalid_args", "Unknown container"));
+      }
+      container_id = *container;
     }
     if (window->GetProfile()->IsOffTheRecord()) {
       return std::move(reply).Run(
           Error("rejected", "Private window",
                 Dict().Set("reason", "private-window")));
     }
-    auto id = WindowSpaces::From(window).Create(window, name, glyph);
+    auto id =
+        WindowSpaces::From(window).Create(window, name, glyph, container_id);
     return std::move(reply).Run(Success(Value(Dict().Set("space", id))));
   }
   if (cmd == "space.activate") {

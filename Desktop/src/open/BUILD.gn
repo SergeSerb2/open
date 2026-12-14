@@ -63,7 +63,9 @@ source_set("tab_data") {
   public_deps = [
     "//base",
     "//components/sessions",
+    "//content/public/browser",
     "//ui/base/unowned_user_data",
+    "//url",
   ]
   deps = [
     "//chrome/browser/profiles:profile",
@@ -73,7 +75,6 @@ source_set("tab_data") {
     "//chrome/browser/ui/tabs:tab_strip",
     "//components/prefs",
     "//components/tabs:public",
-    "//content/public/browser",
   ]
 }
 

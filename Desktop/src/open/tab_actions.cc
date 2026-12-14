@@ -423,6 +423,11 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
     return "split";
   }
   if (kind == TabKind::kEssential) {
+    auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+    if (const auto* active_space = spaces.Find(spaces.active());
+        active_space && data.container() != active_space->container) {
+      return "container-mismatch";
+    }
     size_t count = 0;
     for (auto* other : *strip) {
       count += OpenTabData::From(other).kind() == TabKind::kEssential;
@@ -572,15 +577,18 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
   if (unload) {
     WindowSpaces::From(window).ForgetRevealedTab(tab);
   }
-  content::WebContents::CreateParams params(old->GetBrowserContext());
+  const auto& pin = *OpenTabData::From(tab).pinned_entry();
+  content::WebContents::CreateParams params(
+      old->GetBrowserContext(),
+      CreateContainerSiteInstance(old->GetBrowserContext(), pin.virtual_url(),
+                                  OpenTabData::From(tab).container()));
   params.initially_hidden = true;
   params.desired_renderer_state =
       content::WebContents::CreateParams::kNoRendererProcess;
   auto contents = content::WebContents::Create(params);
   auto entries =
       sessions::ContentSerializedNavigationBuilder::ToNavigationEntries(
-          base::span_from_ref(*OpenTabData::From(tab).pinned_entry()),
-          old->GetBrowserContext());
+          base::span_from_ref(pin), old->GetBrowserContext());
   contents->GetController().Restore(0, content::RestoreType::kRestored,
                                     &entries);
   window->GetTabStripModel()->DiscardWebContents(old, std::move(contents));
