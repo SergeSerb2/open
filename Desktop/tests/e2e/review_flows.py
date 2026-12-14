@@ -123,9 +123,13 @@ class Flows:
         parent = self.page("persist")
         child = self.preview(parent)
         wait_durable(self.browser, [parent], timeout=10)
+        # Typed tabs enter at the start of the normal section. Glance stays
+        # out of the sidebar, and quitting must preserve the visible order.
+        before = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+        assert [t["id"] for t in before] == [parent, self.root], before
         self.restart()
         restored = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
-        assert [t["id"] for t in restored] == [self.root, parent], restored
+        assert [t["id"] for t in restored] == [t["id"] for t in before], restored
         self.expect_error("no_such_tab", "tab.get", tab=child)
         assert not self.state()["glance"]
 
