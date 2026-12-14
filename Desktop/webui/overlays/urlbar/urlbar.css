@@ -190,6 +190,44 @@
   }
 }
 
+/* The active editor is the Views omnibox. Mirror its selection without
+   focusing the popup or sending keyboard events to the WebUI renderer. */
+[data-open='urlbar-field'] {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 6.9px;
+  font-weight: normal;
+
+  & > input {
+    width: 100%;
+    margin: 0;
+  }
+
+  & > span {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    white-space: pre;
+    line-height: 38px;
+    color: transparent;
+    pointer-events: none;
+  }
+
+  & > span > span {
+    background: rgb(53 132 228);
+    color: white;
+  }
+
+  & > span > span:empty {
+    border-inline-start: 1px solid light-dark(black, white);
+  }
+
+  &:has(input:active) > span {
+    visibility: hidden;
+  }
+}
+
 /* Input field (#urlbar-input, zen-omnibox.css:124-130, 248-254).
    capture:urlbar-newtab & urlbar-commands: input starts 6.9px after icon/pill. */
 [data-open='urlbar-input'] {

@@ -22,6 +22,18 @@ const render = mountUrlbar(document.body, {
   clearSearchMode: () => handler.clearSearchMode(),
   dismiss: () => handler.dismiss(),
 });
+// The read-only input receives pointer selections. The native editor keeps
+// keyboard focus, so Blink cannot paint its caret or active selection for us.
+const input = document.querySelector<HTMLInputElement>('[data-open=urlbar-input]')!;
+const field = document.createElement('div');
+field.dataset['open'] = 'urlbar-field';
+const overlay = document.createElement('span');
+overlay.setAttribute('aria-hidden', 'true');
+const prefix = document.createTextNode('');
+const selection = document.createElement('span');
+overlay.append(prefix, selection);
+input.replaceWith(field);
+field.append(input, overlay);
 watchSurface('[data-open=urlbar]', handler);
 page.update.addListener(model => {
   render({
@@ -31,6 +43,7 @@ page.update.addListener(model => {
         model.mode === SearchMode.kSpaces ? {kind: 'spaces', label: 'Spaces'} : null,
     results: model.results.map(row => ({
       ...row, kind: kinds[row.kind],
+      url: row.kind === ResultKind.kSearch || row.title === row.url ? null : row.url,
       actionLabel: row.kind === ResultKind.kSwitchTab ? 'Switch to Tab' : null,
       glyph: row.kind === ResultKind.kSpace ? 'forward' :
           row.kind === ResultKind.kAction ? (row.id === 'close-tab' ? 'close' : 'sparkle') : null,
@@ -38,5 +51,11 @@ page.update.addListener(model => {
     })),
     notification: null, acrylic: false,
   });
+  prefix.data = model.value.slice(0, model.start);
+  selection.textContent = model.value.slice(model.start, model.end);
+  // Keep the end of a long URL in view as the native selection moves.
+  const end = selection.offsetLeft + selection.offsetWidth;
+  input.scrollLeft = Math.max(0, end - input.clientWidth + 1);
+  overlay.scrollLeft = input.scrollLeft;
 });
 handler.observe(page.$.bindNewPipeAndPassRemote());

@@ -33,69 +33,60 @@ asset, or Nucleo icon is copied; all SVG glyphs are our own.
 | `toast/toast.css` | MPL-2.0 | Corner toast container, gradient pill, shortcut keycap badge, raised action button, enter/reuse/exit keyframes (`zen-popup.css`, `zen-buttons.css`, `zen-tokens.css`, `ZenToasts.mjs`). |
 | `toast/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Toast model, DOM renderer with in-place reuse pulse, standalone fixture demo. |
 
-## Mojom needs
+## Browser integration on macOS
 
-Each overlay binds one typed Mojo interface to its owning browser window
-(`ARCHITECTURE.md` §3). The browser owns shortcuts, tab mutations, providers,
-and timers, and validates every ID.
+Decision 7 keeps editing in the Views omnibox. We chose the WebUI result list
+because the same rows can show Chromium matches, shortcuts and Space badges.
+Views retains text input, selection, undo, IME composition and the native
+clipboard. The floating field is a read-only mirror. A click sends a selection
+range back to Views. The page cannot supply a navigation destination.
 
-### 1. URL / command bar (`urlbar/model.ts`)
+`Desktop/src/open/overlays.mojom` defines the three pairs of typed page and
+handler interfaces. BrowserView owns a host per normal window. Each surface
+gets a WebContents only when shown. Its receiver belongs to that WebContents.
+Opening the same URL in a tab does not grant access to the window. The page
+reports solid client rectangles after layout and during finite animations.
+Views and AppKit hit-test the same clipped regions. The browser passes other
+points through to the underlying view.
 
-- **Browser -> Page (`UrlbarPage`)**:
-  - `Update(UrlbarModel)`: `open`, `floating`, `newtab`, `value`, `placeholder`,
-    `selection { start, end }?`, `search_mode { kind: actions | spaces, label }?`,
-    `results[]`, `notification { title, description?, buttons[] }?`, `acrylic`.
-  - Each `UrlbarResult`: `id`, `kind` (`top-site | history | bookmark | search |
-    switch-tab | action | space | extension | folder`), `title`, `url?`,
-    `action_label?`, `favicon_url?` (`chrome://favicon2/…`), `glyph?`,
-    `badge { text, icon?, accent_color? }?`, `shortcut?`, `selected`.
-  - Theme inputs on `:root` (`scheme`, `--open-accent`, `--open-text`,
-    `--open-window-bg`).
-- **Page -> Browser (`UrlbarHandler`)**:
-  - `SetQuery(string)`
-  - `SelectResult(uint32 index)`
-  - `PickResult(string id)`
-  - `Submit(string value)` (browser honors `newtab` and `open-pinned-in-new-tab`)
-  - `ToggleCommandsMode()`, `EnterSpacesMode(string initial_query)`, `ClearSearchMode()`
-  - `Dismiss()`
-  - `ClickNotificationButton(string button_id)`
-  - Optional hit-rect sync for transparent pass-through: `SetSolidRects(gfx.mojom.RectF[])`.
+### Address bar
 
-### 2. Compact Mode sidebar reveal (`compact/model.ts`)
+Cmd+T toggles a new-tab session. Cmd+L selects the current URL. Tab on empty
+input toggles Commands and typing a backtick followed by a space selects
+Spaces. The native field feeds an on-demand Chromium `AutocompleteController`
+using the current profile’s providers. This lets the WebUI own popup geometry
+and selection without opening the stock suggestions widget. Command and Space
+queries stay local. `UrlbarPage.Update` carries the text, selection, mode and
+current rows. `PickResult` resolves a browser-supplied ID against that list.
+Arrow keys, Ctrl+N/P and Enter run through the same selection and pick paths.
 
-- **Browser -> Page (`CompactOverlayPage`)**:
-  - `Update(CompactOverlayModel)`: `enabled`, `side` (`left | right`), `width`
-    (preserved pre-compact `--zen-sidebar-width`), `collapsed` (62 px icon-only),
-    `revealed`, `held` (`zen-user-show` from `Ctrl+Alt+S` / `Cmd+Option+S`),
-    `hold_reasons[]` (`hover | user-show | popup | flash | renaming | dragging | empty-tab`),
-    `acrylic`, `no_padding`, `keep_hover_ms` (default 150), plus the embedded
-    `SidebarModel` snapshot (same schema as `../sidebar/README.md`).
-- **Page -> Browser (`CompactOverlayHandler`)**:
-  - `SetHovered(bool)` (plus platform outside-window mouse tracker on macOS/Windows)
-  - `ToggleHeld()`, `Dismiss()`
-  - All `SidebarActions` calls forwarded from the embedded sidebar renderer
-    (`Activate`, `Close`, `DropLink`, `NewTab`, `CloseUnpinned`, `ResetPinnedTab`,
-    `UnloadTab`, `ToggleFolder`, `SwitchSpace`, `OpenSpaceMenu`, `OpenLibrary`,
-    `CreateNew`).
-  - `SetSolidRects(gfx.mojom.RectF[])` so the page receives input outside the
-    floating drawer.
+The catalog in `urlbar.cc` follows `docs/desktop/spec/ub-actions.md`. It filters
+by command availability, tab state, profile and active Space. It includes
+enabled extension actions and other Spaces. Entries marked `kUnavailable`
+have no corresponding Open surface yet and are omitted from search results.
 
-### 3. Toasts (`toast/model.ts`)
+### Compact Mode
 
-- **Browser -> Page (`ToastPage`)**:
-  - `Update(ToastModel)`: `side` (`right | left`, opposite the sidebar) and
-    `toasts[]`.
-  - Each `ToastItem`: `id` (message key; re-showing reuses the node in place),
-    `segments[]` (ordered union of plain `text` and inline `shortcut` keycap
-    strings), `description?`, `button { id, label, icon }?`, `timeout_ms`,
-    `revision` (bumped on reuse to trigger pulse), `phase` (`entering | visible |
-    reusing | exiting`).
-- **Page -> Browser (`ToastHandler`)**:
-  - `ClickButton(string toast_id, string button_id)`
-  - `SetHovered(string toast_id, bool hovered)` (browser pauses/resumes auto-hide timer)
-  - `DismissComplete(string toast_id)` (browser tears down the overlay WebContents
-    once the last toast finishes exiting).
-  - `SetSolidRects(gfx.mojom.RectF[])`.
+Cmd+S switches between the docked strip and Compact Mode. The profile stores
+the mode. The window retains the strip width and independent reveal reasons.
+Cmd+Option+S toggles a persistent hold for that window. Native edge motion
+starts hover tracking. The drawer reuses the live Sidebar model, commands,
+menus and editors at `chrome://open-sidebar/#compact`. Its extra Mojo pipe
+carries width, collapsed state and holds. `Hidden` releases the WebContents
+after the exit transition if no reason has since reopened it.
+
+### Toasts
+
+Copy URL and blocked shortcuts use `ToastPage.Update` with typed text and
+keycap segments. The browser owns each timer, pauses it on hover and reuses
+a toast by ID. Only a matching exit revision can remove a toast. The last
+exit releases the WebContents. For shortcuts with an ask policy the browser
+waits for the focused renderer’s input acknowledgement. When the page consumes
+the chord, repeating it within three seconds runs the command and clears the
+toast. The website and browser policies skip that prompt.
+
+Standalone demos also exercise optional notifications, toast buttons and
+other visual states. The table below describes the reference animations.
 
 ## Animations (measured vs source)
 
