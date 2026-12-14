@@ -290,7 +290,8 @@ class SidebarUI::Handler
       }
       tabs.push_back(tab);
     }
-    open_desktop::CreateFolder(window_.get(), tabs, name, parent);
+    static_cast<void>(
+        open_desktop::CreateFolder(window_.get(), tabs, name, parent));
   }
 
   void RenameFolder(const std::string& id, const std::string& name) override {
