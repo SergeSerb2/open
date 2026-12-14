@@ -1,0 +1,68 @@
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -2120,6 +2120,13 @@
+     // is re-activated, not the next-adjacent.
+     inherit_opener = true;
+   }
++  // New typed tabs start the normal run, next to the sidebar New Tab
++  // button. Explicit indices, groups and opener-relative links keep their
++  // native positions. InsertTabAtImpl clamps to the destination Space.
++  if (!(add_types & (ADD_FORCE_INDEX | ADD_PINNED)) && !group &&
++      ui::PageTransitionCoreTypeIs(transition, ui::PAGE_TRANSITION_TYPED)) {
++    index = IndexOfFirstNonPinnedTab();
++  }
+   tabs::TabModel* tab_ptr = tab.get();
+   tab->OnAddedToModel(this);
+   InsertTabAtImpl(index, std::move(tab),
+@@ -4693,8 +4700,9 @@
+       delegate()->GetBrowserWindowInterface());
+   auto& data = open_desktop::OpenTabData::From(tab.get());
+   data.PrepareForInsertion(spaces);
+-  if (!group && (!pin || data.kind() != open_desktop::TabKind::kNormal)) {
+-    index = spaces.ConstrainIndex(*this, tab.get(), index);
++  // ADD_PINNED is known before the native collection notifies OnPinned.
++  if (!group) {
++    index = spaces.ConstrainIndex(*this, tab.get(), index, kNoTab, pin);
+   }
+   index = ConstrainInsertionIndex(index, pin);
+ 
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1585,6 +1585,15 @@
+ 
+       // Update the tab index because it may move when being pinned.
+       tab_index = tab_list->GetIndexOfTab(target_handle);
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++      auto* browser = window->GetBrowserWindowInterface();
++      int position = open_desktop::WindowSpaces::From(browser).ConstrainIndex(
++          *browser->GetTabStripModel(), target_tab, tab_index, tab_index);
++      if (position != tab_index) {
++        tab_list->MoveTab(target_handle, position);
++        tab_index = tab_list->GetIndexOfTab(target_handle);
++      }
++#endif
+     }
+   }
+ 
+@@ -2041,6 +2050,21 @@
+   CHECK(tab);
+ 
+   if (*new_index != tab_index) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    // tabs.move uses a flat final index. Join the destination run before
++    // Chromium notifies observers, keeping the native pin boundary intact.
++    auto& data = open_desktop::OpenTabData::From(tab);
++    auto& spaces = open_desktop::WindowSpaces::From(
++        source_window->GetBrowserWindowInterface());
++    auto* strip = source_window->GetBrowserWindowInterface()->GetTabStripModel();
++    const auto& target =
++        open_desktop::OpenTabData::From(source_tab_list->GetTab(*new_index));
++    if (data.kind() == target.kind() && data.space() != target.space() &&
++        !tab->IsSplit() && !data.parent() && !data.glance()) {
++      data.Move(tab, target.space());
++    }
++    *new_index = spaces.ConstrainIndex(*strip, tab, *new_index, tab_index);
++#endif
+     source_tab_list->MoveTab(tab->GetHandle(), *new_index);
+     // The actual new index may be different from requested one if the
+     // requested index was invalid.

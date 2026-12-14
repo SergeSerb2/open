@@ -85,7 +85,8 @@ class WindowSpaces {
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
                      int index,
-                     int moving = -1) const;
+                     int moving = -1,
+                     bool inserting_pinned = false) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
   std::string Serialize() const;

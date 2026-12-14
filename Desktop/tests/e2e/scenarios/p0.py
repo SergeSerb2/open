@@ -1144,7 +1144,17 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
         for cid in by_cid3
         if cid in tree_by_cid3
     }
-    ctx.ref("pinned_flags", pinned_map)
+    if ctx.is_open():
+        # The Zen capture omits the background Space. Open requires N3 too.
+        expected = {**ctx.existing_refs["pinned_flags"], ctx.normalize_url(fx.url("p/n3")): False}
+        ctx.assert_eq(pinned_map, expected, "pinned flags for all Spaces")
+        ctx.assert_eq([t["id"] for t in ext_tabs3], [t["chrome_tab_id"] for t in tree_tabs3],
+                      "extension order includes the Essential, unloaded pin and both Spaces")
+        ctx.assert_eq([t["index"] for t in ext_tabs3], list(range(len(tree_tabs3))), "strip indices")
+        ctx.assert_eq(fx.ext_query({"q": "windows"}), [{"id": w1, "tabs": ext_tabs3}],
+                      "chrome.windows and chrome.tabs agree on every tab")
+    else:
+        ctx.ref("pinned_flags", pinned_map)
 
     ctx.step("after_4")
     fx.ext_query({"q": "events"})  # flush prior events
@@ -1152,11 +1162,14 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
     n3_cid = b.call("tab.get", tab=n3, window=w1)["chrome_tab_id"]
     ext_ev4 = fx.ext_query({"q": "events"})
     ext_act4 = fx.ext_query({"q": "active"})
-    ctx.ref("active_after_space_switch_is_n3", any(x["id"] == n3_cid for x in ext_act4))
-    ctx.ref(
-        "got_onActivated_for_n3",
-        any(ev.get("type") == "onActivated" and ev.get("tabId") == n3_cid for ev in ext_ev4),
-    )
+    activated = any(ev.get("type") == "onActivated" and ev.get("tabId") == n3_cid for ev in ext_ev4)
+    if ctx.is_open():
+        # P0-11 requires a positive activation even though Zen missed N3.
+        ctx.assert_eq([t["id"] for t in ext_act4], [n3_cid], "only N3 is active")
+        ctx.assert_true(activated, "onActivated for N3", actual=ext_ev4)
+    else:
+        ctx.ref("active_after_space_switch_is_n3", any(x["id"] == n3_cid for x in ext_act4))
+        ctx.ref("got_onActivated_for_n3", activated)
 
     ctx.step("after_5")
     created = fx.ext_query({"q": "create", "url": fx.url("p/from-ext")})
@@ -1175,6 +1188,40 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
         all(t["id"] != n3 for t in flatten_tree_tabs(tree6)),
         "N3 removed from sidebar tree",
     )
+    if ctx.is_open():
+        _check_sidebar_events(b, fx, ctx, w1, s1, s2, n1, n2)
+
+
+def _check_sidebar_events(
+    b: Any, fx: FixtureServer, ctx: ScenarioContext, window: int, s1: str, s2: str, n1: str, n2: str
+) -> None:
+    def check_event(tab_id: int, event: str, **fields: Any) -> None:
+        events = fx.ext_query({"q": "events"})
+        ctx.assert_true(
+            any(e["type"] == event and e["tabId"] == tab_id
+                and all(e.get(k) == v for k, v in fields.items()) for e in events),
+            f"{event} for {tab_id} with {fields}", actual=events,
+        )
+
+    fx.ext_query({"q": "events"})
+    tab = b.call("tab.open", window=window, url=fx.url("p/events"), space=s1, foreground=False)["tab"]
+    b.wait_for_load(tab, expected_url=fx.url("p/events"))
+    cid = b.call("tab.get", tab=tab)["chrome_tab_id"]
+    check_event(cid, "onCreated", windowId=window)
+    b.call("tab.move", tab=tab, space=s2)
+    check_event(cid, "onMoved", windowId=window)
+    b.call("tab.close", tab=tab)
+    check_event(cid, "onRemoved", windowId=window)
+
+    first = b.call("tab.get", tab=n1)["chrome_tab_id"]
+    b.call("tab.set_kind", tab=n1, kind="pinned")
+    check_event(first, "onUpdated", pinned=True)
+    b.call("tab.set_kind", tab=n2, kind="pinned")
+    b.call("folder.create", tabs=[n1], name="Moved")
+    check_event(first, "onMoved", windowId=window)
+    tree = b.call("sidebar.tree", window=window)
+    ctx.assert_eq([t["id"] for t in fx.ext_query({"q": "tabs"})],
+                  [t["chrome_tab_id"] for t in flatten_tree_tabs(tree)], "folder and strip order")
 
 
 def p0_12_window_sync_one_live_page(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -1272,6 +1319,8 @@ def p0_13_spaces_separate_runs(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
 
     ctx.step("after_4")
     b.call("input.key", window=w1, chord="Accel+W")
+    # Key delivery can finish before Chromium detaches the closing tab.
+    wait_until(lambda: fx.url("p/a4") not in space_urls()[0], what="a4 closes")
     u1_4, u2_4 = space_urls()
     ctx.ref("step4_s1_urls", u1_4)
     ctx.ref("step4_s2_urls", u2_4)
@@ -1282,7 +1331,12 @@ def p0_13_spaces_separate_runs(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
     fx.ext_query({"q": "move", "id": b1_cid, "index": 0})
     u1_5, u2_5 = space_urls()
     b1_info = b.call("tab.get", tab=b1, window=w1)
-    ctx.ref("step5_b1_space", "S2" if b1_info["space"] == s2 else "S1")
+    if ctx.is_open():
+        # Zen retained S2 in its tab metadata after moving the row into S1.
+        # Open's tab and sidebar must have the same owner.
+        ctx.assert_eq(b1_info["space"], s1, "b1 belongs to its destination Space")
+    else:
+        ctx.ref("step5_b1_space", "S2" if b1_info["space"] == s2 else "S1")
     ctx.ref("step5_s1_urls", u1_5)
     ctx.ref("step5_s2_urls", u2_5)
 

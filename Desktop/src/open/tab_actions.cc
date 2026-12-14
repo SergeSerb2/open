@@ -218,6 +218,19 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
     }
     OpenTabData::From(pane).SetGrid(pane, layout == "grid");
   }
+  // Chromium builds a split in strip order. Put the requested panes in
+  // that order first, even when they were inserted newest first.
+  int start = strip->GetIndexOfTab(panes.front());
+  for (auto* pane : panes) {
+    start = std::min(start, strip->GetIndexOfTab(pane));
+  }
+  for (auto* pane : panes) {
+    int index = strip->GetIndexOfTab(pane);
+    if (index != start) {
+      strip->MoveWebContentsAt(index, start, false);
+    }
+    ++start;
+  }
   const auto orientation = layout == "hsep"
                                ? split_tabs::SplitTabLayout::kStacked
                                : split_tabs::SplitTabLayout::kSideBySide;
@@ -434,7 +447,7 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
       SwitchAway(tab);
     }
     data.Move(tab, space.id);
-    Place(tab, false);
+    Place(tab, data.kind() == TabKind::kNormal);
     if (preview) {
       OpenTabData::From(preview).Move(preview, space.id);
       Place(preview, false);

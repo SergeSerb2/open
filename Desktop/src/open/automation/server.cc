@@ -31,6 +31,7 @@
 #include "content/public/browser/web_contents.h"
 #include "net/socket/unix_domain_server_socket_posix.h"
 #include "open/automation/commands.h"
+#include "open/automation/extensions.h"
 #include "open/tab_data.h"
 
 namespace open_desktop::automation {
@@ -73,6 +74,7 @@ class Connection {
 
  private:
   void Close() {
+    prompts_ = {};
     weak_.InvalidateWeakPtrs();
     read_.reset();
     write_.reset();
@@ -133,15 +135,15 @@ class Connection {
         return Respond(*id, Error("invalid_args", "Expected names array"));
       }
       for (const auto& name : *names) {
-        if (name == "dialog.opened") {
-          return Respond(*id, Error("not_implemented", "Dialog events",
-                                    base::DictValue()
-                                        .Set("arg", "names")
-                                        .Set("value", "dialog.opened")));
-        }
-        if (name != "app.ready" && name != "tab.load_finished") {
+        if (name != "app.ready" && name != "tab.load_finished" &&
+            name != "dialog.opened") {
           return Respond(*id, Error("invalid_args", "Unknown event"));
         }
+      }
+      prompts_ = {};
+      if (names->contains("dialog.opened")) {
+        prompts_ = InstallPrompts().Add(base::BindRepeating(
+            &Connection::PromptOpened, base::Unretained(this)));
       }
       wants_ready_ = names->contains("app.ready");
       wants_load_ = names->contains("tab.load_finished");
@@ -157,6 +159,13 @@ class Connection {
     }
     Dispatch(*cmd, *args,
              base::BindOnce(&Connection::Respond, weak_.GetWeakPtr(), *id));
+  }
+
+  void PromptOpened(const std::string& dialog, int window) {
+    Event("dialog.opened", base::DictValue()
+                               .Set("dialog", dialog)
+                               .Set("kind", "extension-install")
+                               .Set("window", window));
   }
 
   void Respond(int id, base::DictValue response) {
@@ -210,6 +219,7 @@ class Connection {
   base::ScopedFD fd_;
   std::unique_ptr<Watcher::Controller> read_, write_;
   std::string input_, output_;
+  base::CallbackListSubscription prompts_;
   bool ready_;
   bool wants_ready_ = false;
   bool wants_load_ = false;

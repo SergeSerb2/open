@@ -1,0 +1,106 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1048,6 +1048,8 @@
+     sources += [
+       "//open/automation/commands.cc",
+       "//open/automation/commands.h",
++      "//open/automation/extensions.cc",
++      "//open/automation/extensions.h",
+       "//open/automation/server.cc",
+       "//open/automation/server.h",
+     ]
+@@ -1482,6 +1484,9 @@
+     deps += [
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
++      "//chrome/browser/ui/extensions",
++      "//chrome/browser/ui/views/extensions:extension_install_dialog_view",
++      "//components/devtools/simple_devtools_protocol_client",
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",
+--- a/chrome/browser/ui/extensions/extension_action_view_model.cc
++++ b/chrome/browser/ui/extensions/extension_action_view_model.cc
+@@ -468,6 +468,12 @@
+ }
+ 
+ void ExtensionActionViewModel::ExecuteUserAction(InvocationSource source) {
++  ExecuteUserActionWithPopupCallback(source, ShowPopupCallback());
++}
++
++void ExtensionActionViewModel::ExecuteUserActionWithPopupCallback(
++    InvocationSource source,
++    ShowPopupCallback callback) {
+   if (!ExtensionIsValid()) {
+     return;
+   }
+@@ -529,7 +535,7 @@
+ 
+   if (action == extensions::ExtensionAction::ShowAction::kShowPopup) {
+     constexpr bool kByUser = true;
+-    TriggerPopup(PopupShowAction::kShow, kByUser, ShowPopupCallback());
++    TriggerPopup(PopupShowAction::kShow, kByUser, std::move(callback));
+   } else if (action ==
+              extensions::ExtensionAction::ShowAction::kToggleSidePanel) {
+     extensions::side_panel_util::ToggleExtensionSidePanel(browser_,
+--- a/chrome/browser/ui/extensions/extension_action_view_model.h
++++ b/chrome/browser/ui/extensions/extension_action_view_model.h
+@@ -95,6 +95,8 @@
+       extensions::ExtensionContextMenuModel::ContextMenuSource
+           context_menu_source) override;
+   void ExecuteUserAction(InvocationSource source) override;
++  void ExecuteUserActionWithPopupCallback(InvocationSource source,
++                                          ShowPopupCallback callback);
+   void TriggerPopupForAPI(ShowPopupCallback callback) override;
+   void RegisterCommand() override;
+   void UnregisterCommand() override;
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
++
++#include "base/no_destructor.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1005,9 +1007,17 @@
+   }
+ }
+ 
++ExtensionInstallDialogView::InstallReady&
++ExtensionInstallDialogView::InstallReadyCallbacks() {
++  static base::NoDestructor<InstallReady> callbacks;
++  return *callbacks;
++}
++
+ void ExtensionInstallDialogView::EnableInstallButton() {
+   install_button_enabled_ = true;
+   DialogModelChanged();
++  InstallReadyCallbacks().Notify(prompt_->extension()->id(),
++                                 show_params_->GetParentWindow(), GetWidget());
+ }
+ 
+ BEGIN_METADATA(ExtensionInstallDialogView)
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.h
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.h
+@@ -8,6 +8,7 @@
+ #include <optional>
+ #include <vector>
+ 
++#include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/scoped_observation.h"
+@@ -62,6 +63,10 @@
+ 
+   static void SetInstallButtonDelayForTesting(int timeout_in_ms);
+ 
++  using InstallReady = base::RepeatingCallbackList<void(
++      const std::string&, gfx::NativeWindow, views::Widget*)>;
++  static InstallReady& InstallReadyCallbacks();
++
+   // views::BubbleDialogDelegateView:
+   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
+   void AddedToWidget() override;
