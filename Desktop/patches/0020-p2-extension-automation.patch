@@ -56,16 +56,16 @@
    void UnregisterCommand() override;
 --- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 +++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
-@@ -3,6 +3,8 @@
- // found in the LICENSE file.
+@@ -4,6 +4,8 @@
  
  #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
-+
-+#include "base/no_destructor.h"
  
++#include "base/no_destructor.h"
++
  #include <algorithm>
  #include <memory>
-@@ -1005,9 +1007,17 @@
+ #include <string>
+@@ -1005,9 +1007,19 @@
    }
  }
  
@@ -78,8 +78,10 @@
  void ExtensionInstallDialogView::EnableInstallButton() {
    install_button_enabled_ = true;
    DialogModelChanged();
-+  InstallReadyCallbacks().Notify(prompt_->extension()->id(),
-+                                 show_params_->GetParentWindow(), GetWidget());
++  if (prompt_->type() == InstallPromptData::INSTALL_PROMPT) {
++    InstallReadyCallbacks().Notify(prompt_->extension()->id(),
++                                   show_params_->GetParentWindow(), GetWidget());
++  }
  }
  
  BEGIN_METADATA(ExtensionInstallDialogView)

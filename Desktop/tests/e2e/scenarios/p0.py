@@ -52,9 +52,11 @@ def flatten_nodes_tabs(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def flatten_tree_tabs(tree: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = list(tree.get("essentials") or [])
-    for sp in tree.get("spaces") or []:
-        out.extend(flatten_nodes_tabs(sp.get("pinned") or []))
-        out.extend(flatten_nodes_tabs(sp.get("tabs") or []))
+    # ZenSpaceManager.mjs:3585-3622 groups all pins before normal tabs.
+    # Open exposes every Space, in stable sidebar order within each section.
+    for section in ("pinned", "tabs"):
+        for sp in tree.get("spaces") or []:
+            out.extend(flatten_nodes_tabs(sp.get(section) or []))
     return out
 
 
@@ -1111,6 +1113,12 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
     n3 = b.call("tab.open", window=w1, url=fx.url("p/n3"), space=s2, foreground=False)["tab"]
     b.wait_for_load(n3, expected_url=fx.url("p/n3"))
 
+    if ctx.is_open():
+        pin2 = b.call("tab.open", window=w1, url=fx.url("p/pin2"), space=s2, foreground=False)["tab"]
+        b.wait_for_load(pin2, expected_url=fx.url("p/pin2"))
+        b.call("tab.set_kind", tab=pin2, kind="pinned")
+        b.call("tab.activate", window=w1, tab=n3)
+
     p = b.call("tab.open", window=w1, url=fx.url("p/pin"), space=s1, foreground=True)["tab"]
     b.wait_for_load(p, expected_url=fx.url("p/pin"))
     b.call("tab.set_kind", tab=p, kind="pinned")
@@ -1146,7 +1154,14 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
     }
     if ctx.is_open():
         # The Zen capture omits the background Space. Open requires N3 too.
-        expected = {**ctx.existing_refs["pinned_flags"], ctx.normalize_url(fx.url("p/n3")): False}
+        if "pinned_flags" not in ctx.existing_refs:
+            raise ScenarioInconclusive(ctx.current_step, "Missing reference value for P0-11.pinned_flags")
+        expected = {
+            **ctx.existing_refs["pinned_flags"],
+            ctx.normalize_url(fx.url("p/n3")): False,
+            ctx.normalize_url(fx.url("p/pin2")): True,
+        }
+        ctx.assert_eq(b.call("tab.get", tab=pin2)["space"], s2, "second pin belongs to S2")
         ctx.assert_eq(pinned_map, expected, "pinned flags for all Spaces")
         ctx.assert_eq([t["id"] for t in ext_tabs3], [t["chrome_tab_id"] for t in tree_tabs3],
                       "extension order includes the Essential, unloaded pin and both Spaces")
@@ -1160,14 +1175,15 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
     fx.ext_query({"q": "events"})  # flush prior events
     b.call("space.activate", window=w1, space=s2)
     n3_cid = b.call("tab.get", tab=n3, window=w1)["chrome_tab_id"]
-    ext_ev4 = fx.ext_query({"q": "events"})
-    ext_act4 = fx.ext_query({"q": "active"})
-    activated = any(ev.get("type") == "onActivated" and ev.get("tabId") == n3_cid for ev in ext_ev4)
     if ctx.is_open():
+        _check_tab_events(fx, ctx, w1, n3_cid, "onActivated")
+        ext_act4 = fx.ext_query({"q": "active"})
         # P0-11 requires a positive activation even though Zen missed N3.
         ctx.assert_eq([t["id"] for t in ext_act4], [n3_cid], "only N3 is active")
-        ctx.assert_true(activated, "onActivated for N3", actual=ext_ev4)
     else:
+        ext_ev4 = fx.ext_query({"q": "events"})
+        ext_act4 = fx.ext_query({"q": "active"})
+        activated = any(ev.get("type") == "onActivated" and ev.get("tabId") == n3_cid for ev in ext_ev4)
         ctx.ref("active_after_space_switch_is_n3", any(x["id"] == n3_cid for x in ext_act4))
         ctx.ref("got_onActivated_for_n3", activated)
 
@@ -1192,33 +1208,44 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
         _check_sidebar_events(b, fx, ctx, w1, s1, s2, n1, n2)
 
 
+def _check_tab_events(
+    fx: FixtureServer, ctx: ScenarioContext, window: int, cid: int, *expected: str, pinned: bool | None = None
+) -> None:
+    events = fx.wait_for_ext_events(len(expected))
+    ctx.assert_eq(sorted(e["type"] for e in events), sorted(expected), f"exact event batch for {cid}")
+    for event in events:
+        ctx.assert_eq(event["tabId"], cid, "event tab")
+        if event["type"] == "onUpdated":
+            ctx.assert_eq(event["pinned"], pinned, "pin transition")
+        else:
+            ctx.assert_eq(event["windowId"], window, "event window")
+
+
 def _check_sidebar_events(
     b: Any, fx: FixtureServer, ctx: ScenarioContext, window: int, s1: str, s2: str, n1: str, n2: str
 ) -> None:
-    def check_event(tab_id: int, event: str, **fields: Any) -> None:
-        events = fx.ext_query({"q": "events"})
-        ctx.assert_true(
-            any(e["type"] == event and e["tabId"] == tab_id
-                and all(e.get(k) == v for k, v in fields.items()) for e in events),
-            f"{event} for {tab_id} with {fields}", actual=events,
-        )
+    def check_event(cid: int, *expected: str, pinned: bool | None = None) -> None:
+        _check_tab_events(fx, ctx, window, cid, *expected, pinned=pinned)
 
     fx.ext_query({"q": "events"})
     tab = b.call("tab.open", window=window, url=fx.url("p/events"), space=s1, foreground=False)["tab"]
     b.wait_for_load(tab, expected_url=fx.url("p/events"))
     cid = b.call("tab.get", tab=tab)["chrome_tab_id"]
-    check_event(cid, "onCreated", windowId=window)
+    check_event(cid, "onCreated")
     b.call("tab.move", tab=tab, space=s2)
-    check_event(cid, "onMoved", windowId=window)
+    check_event(cid, "onMoved")
     b.call("tab.close", tab=tab)
-    check_event(cid, "onRemoved", windowId=window)
+    check_event(cid, "onRemoved")
 
     first = b.call("tab.get", tab=n1)["chrome_tab_id"]
+    second = b.call("tab.get", tab=n2)["chrome_tab_id"]
     b.call("tab.set_kind", tab=n1, kind="pinned")
-    check_event(first, "onUpdated", pinned=True)
+    check_event(first, "onUpdated", "onMoved", pinned=True)
     b.call("tab.set_kind", tab=n2, kind="pinned")
+    check_event(second, "onUpdated", "onMoved", pinned=True)
+    fx.ext_query({"q": "events"})
     b.call("folder.create", tabs=[n1], name="Moved")
-    check_event(first, "onMoved", windowId=window)
+    check_event(first, "onMoved")
     tree = b.call("sidebar.tree", window=window)
     ctx.assert_eq([t["id"] for t in fx.ext_query({"q": "tabs"})],
                   [t["chrome_tab_id"] for t in flatten_tree_tabs(tree)], "folder and strip order")

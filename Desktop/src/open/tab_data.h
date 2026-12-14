@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/callback_list.h"
 #include "base/containers/flat_set.h"
 #include "base/memory/weak_ptr.h"
@@ -82,11 +83,16 @@ class WindowSpaces {
   void SidebarRendered(uint32_t revision);
   void SidebarActed(const std::string& id);
   void SelectEmpty(const Space& space) { active_ = space.id; }
+  base::AutoReset<std::string> SetInsertionSpace(const std::string& id) {
+    return base::AutoReset<std::string>(&insertion_space_, id);
+  }
+  std::string TakeInsertionSpace();
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
                      int index,
                      int moving = -1,
-                     bool inserting_pinned = false) const;
+                     std::optional<bool> pinned = std::nullopt,
+                     int moving_count = 1) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
   std::string Serialize() const;
@@ -129,6 +135,7 @@ class WindowSpaces {
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
+  std::string insertion_space_;
   bool restoring_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;

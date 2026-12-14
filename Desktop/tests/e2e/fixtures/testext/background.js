@@ -68,6 +68,9 @@ async function handleQuery(msg) {
   if (q === "activate") {
     return serializeTab(await api.tabs.update(msg.id, { active: true }));
   }
+  if (q === "pin") {
+    return serializeTab(await api.tabs.update(msg.id, { pinned: msg.pinned }));
+  }
   if (q === "remove") {
     await api.tabs.remove(msg.id);
     return { removed: msg.id };

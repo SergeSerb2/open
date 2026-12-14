@@ -1,7 +1,8 @@
-"""Headless macOS socket regressions for Glance, split view and folders.
+"""Headless macOS socket regressions for Glance, split view, folders and extensions.
 
 Run with review_flows.py --open-binary /path/to/Chromium [flow ...].
 Each flow owns a fresh temporary profile and loopback fixture server.
+Request store_cancel explicitly to include the networked store prompt.
 """
 
 import argparse
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import ProtocolError, wait_until
+from protocol import PINNED_EXTENSION, ProtocolError, wait_until
 from scenarios.p0 import bootstrap_start, find_folder_in_tree, flatten_tree_tabs, wait_durable
 
 
@@ -122,9 +123,13 @@ class Flows:
         parent = self.page("persist")
         child = self.preview(parent)
         wait_durable(self.browser, [parent], timeout=10)
+        # Typed tabs enter at the start of the normal section. Glance stays
+        # out of the sidebar, and quitting must preserve the visible order.
+        before = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+        assert [t["id"] for t in before] == [parent, self.root], before
         self.restart()
         restored = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
-        assert [t["id"] for t in restored] == [self.root, parent], restored
+        assert [t["id"] for t in restored] == [t["id"] for t in before], restored
         self.expect_error("no_such_tab", "tab.get", tab=child)
         assert not self.state()["glance"]
 
@@ -189,6 +194,21 @@ class Flows:
         wait_until(lambda: len(self.call("window.list")) == 1, timeout=5, what="peer closed")
         assert self.call("tab.get", tab=self.root, window=self.window)["live_in_window"] == self.window
         assert len(flatten_tree_tabs(self.call("sidebar.tree", window=self.window))) == 3
+
+    def check_folder_transfer(self):
+        a, b = self.page("one"), self.page("two")
+        peer = self.call("window.new", synced=True)["window"]
+        folder = self.call("folder.create", tabs=[a, b], name="Together")["folder"]
+        self.call("split.create", tabs=[a, b], layout="vsep")
+        for target in (peer, self.window):
+            self.call("tab.activate", tab=a, window=target)
+            tree = self.call("sidebar.tree", window=target)
+            group = find_folder_in_tree(tree, folder)
+            assert group["name"] == "Together"
+            assert [t["id"] for t in group["children"][0]["tabs"]] == [a, b]
+            for tab in (a, b):
+                info = self.call("tab.get", tab=tab, window=target)
+                assert info["live_in_window"] == target and info["folder"] == folder
 
     def check_type(self):
         self.activate(self.root)
@@ -278,12 +298,92 @@ class Flows:
         other = self.page("other")
         child = self.preview(self.root)
         self.activate(other)
+        preview_id = self.call("tab.get", tab=child)["chrome_tab_id"]
+        for request in ({"q": "pin", "pinned": True}, {"q": "move", "index": 0}):
+            try:
+                self.fixtures.ext_query({**request, "id": preview_id})
+            except RuntimeError as exc:
+                assert "attached Glance preview" in str(exc), exc
+            else:
+                raise AssertionError(f"extension modified a preview: {request}")
+        assert child not in [t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]
         chrome_id = self.call("tab.get", tab=self.root)["chrome_tab_id"]
         self.fixtures.ext_query({"q": "activate", "id": chrome_id})
         assert self.state()["content"]["tab"] == child
         self.fixtures.ext_query({"q": "remove", "id": chrome_id})
         self.expect_error("no_such_tab", "tab.get", tab=child)
         assert self.state()["content"]["tab"] == other
+
+    def check_extension_moves(self):
+        query = self.fixtures.ext_query
+        directory = self.fixtures.prepare_test_extension()
+        extension = self.call("extensions.load_unpacked", path=str(directory))["id"]
+        self.fixtures.wait_for_ext()
+        self.expect_error("rejected", "extensions.open_popup", window=self.window, id=extension)
+        self.call("tab.set_kind", tab=self.root, kind="essential")
+        a, pin = self.page("a"), self.page("pin")
+        self.call("tab.set_kind", tab=pin, kind="pinned")
+        other = self.call("space.create", window=self.window, name="Other")["space"]
+        self.call("space.activate", window=self.window, space=other)
+        b, pin2 = self.page("b"), self.page("pin2")
+        self.call("tab.set_kind", tab=pin2, kind="pinned")
+
+        def cid(tab):
+            return self.call("tab.get", tab=tab)["chrome_tab_id"]
+
+        def order():
+            tree = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+            tabs = query({"q": "tabs"})
+            assert [t["id"] for t in tabs] == [t["chrome_tab_id"] for t in tree], (tabs, tree)
+            assert [t["index"] for t in tabs] == list(range(len(tree)))
+            return [t["id"] for t in tree]
+
+        for tab, index, space in ((b, 0, self.space), (a, 2, other), (pin, -1, other)):
+            moved = query({"q": "move", "id": cid(tab), "index": index})
+            assert self.call("tab.get", tab=tab)["space"] == space
+            assert order()[moved["index"]] == tab
+        assert order()[:3] == [self.root, pin2, pin]
+        for tab, pinned in ((b, True), (pin2, False)):
+            query({"q": "events"})
+            changed = query({"q": "pin", "id": cid(tab), "pinned": pinned})
+            assert changed["pinned"] == pinned
+            assert order()[changed["index"]] == tab
+            events = self.fixtures.wait_for_ext_events(2)
+            assert sorted(e["type"] for e in events) == ["onMoved", "onUpdated"], events
+            assert all(e["tabId"] == changed["id"] for e in events), events
+
+    def check_popup(self):
+        directory = self.fixtures.prepare_test_extension()
+        manifest = directory / "manifest.json"
+        spec = json.loads(manifest.read_text())
+        spec["action"] = {"default_popup": "one.html"}
+        manifest.write_text(json.dumps(spec))
+        for name in ("one", "two"):
+            (directory / f"{name}.html").write_text(f"<!doctype html><title>{name}</title>{name}")
+        extension = self.call("extensions.load_unpacked", path=str(directory))["id"]
+        self.fixtures.wait_for_ext()
+        self.expect_error("no_such_extension", "extensions.open_popup", window=self.window, id="a" * 32)
+        popup = self.call("extensions.open_popup", window=self.window, id=extension)
+        for value in ("NaN", "Infinity", "-0", "42n"):
+            self.expect_error("rejected", "page.eval", target=popup, js=f"return {value}")
+        assert self.call("page.eval", target=popup, js="return null") is None
+        self.call("page.eval", target=popup, js="setTimeout(() => location.href = 'two.html', 50)")
+        wait_until(
+            lambda: self.call("page.eval", target=popup, js="return document.title") == "two",
+            timeout=5,
+            what="same popup after navigation",
+        )
+
+    def check_store_cancel(self):
+        extension = PINNED_EXTENSION["chrome_store_id"]
+        prompt = self.call("extensions.install_from_store", id=extension)["dialog"]
+        dialogs = self.call("dialog.list", window=self.window)
+        assert [(d["id"], d["kind"]) for d in dialogs] == [(prompt, "extension-install")], dialogs
+        self.expect_error("invalid_args", "dialog.respond", dialog=prompt, button="other")
+        self.call("dialog.respond", dialog=prompt, button="cancel")
+        self.expect_error("no_such_dialog", "dialog.respond", dialog=prompt, button="accept")
+        assert self.call("dialog.list") == []
+        assert extension not in [item["id"] for item in self.call("extensions.list")]
 
 
 def main():
@@ -294,7 +394,7 @@ def main():
     parser.add_argument("flows", nargs="*", help=", ".join(flows))
     args = parser.parse_args()
     failed = False
-    for name in args.flows or flows:
+    for name in args.flows or [key for key in flows if key != "store_cancel"]:
         flow = flows[name]
         fixtures = FixtureServer()
         flags = ["--headless"]

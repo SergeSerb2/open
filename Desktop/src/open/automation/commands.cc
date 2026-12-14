@@ -761,27 +761,19 @@ Dict OpenTab(Window* window, const Dict& args) {
   if (!url.is_valid()) {
     return Error("invalid_args", "Invalid URL");
   }
-  // Assign a tab to its destination before selecting it. An intermediate
-  // activation would replace the source Space's last selected tab.
-  const bool foreground = args.FindBool("foreground").value_or(true);
-  const bool other_space = space && *space != spaces.active();
+  // Navigate constructs the TabModel synchronously. Consume the requested
+  // Space there so creation and activation already use the final index.
   NavigateParams params(window, url, ui::PAGE_TRANSITION_TYPED);
-  params.disposition =
-      foreground && !other_space
-          ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
-          : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  params.disposition = args.FindBool("foreground").value_or(true)
+                           ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+                           : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  auto insertion = spaces.SetInsertionSpace(space ? *space : spaces.active());
   Navigate(&params);
   if (!params.navigated_or_inserted_contents) {
     return Error("rejected", "Tab was not opened",
                  Dict().Set("reason", "navigation"));
   }
   auto* tab = ModelTab::GetFromContents(params.navigated_or_inserted_contents);
-  if (other_space) {
-    MoveTab(tab, *spaces.Find(*space));
-    if (foreground) {
-      ActivateTab(tab);
-    }
-  }
   return Success(Value(Dict().Set("tab", OpenTabData::Id(tab))));
 }
 
@@ -1153,10 +1145,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
   if (cmd == "dialog.list") {
-    if (auto dialog = InstallDialog(window)) {
-      return std::move(reply).Run(
-          Success(Value(List().Append(std::move(*dialog)))));
-    }
+    List dialogs;
+    auto* install = AppendInstallDialog(window, dialogs);
     // Identify the empty state from the owning window and its tab-modal UI.
     // Do not invent IDs for dialogs that lack automation adapters.
     for (auto* owner : GetAllBrowserWindowInterfaces()) {
@@ -1166,8 +1156,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       auto* view = BrowserView::GetBrowserViewForBrowser(owner);
       for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(
                view->GetWidget()->GetNativeView())) {
-        if (widget->IsVisible() &&
-            widget->widget_delegate()->AsDialogDelegate()) {
+        if (widget != install && !widget->IsClosed() && widget->IsVisible() &&
+            widget->widget_delegate() && widget->widget_delegate()->AsDialogDelegate()) {
           return std::move(reply).Run(
               Error("not_implemented", "Dialog details"));
         }
@@ -1179,7 +1169,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         }
       }
     }
-    return std::move(reply).Run(Success(Value(List())));
+    return std::move(reply).Run(Success(Value(std::move(dialogs))));
   }
   if (cmd == "pref.set") {
     const auto& name = *args.FindString("name");
