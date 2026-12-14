@@ -947,7 +947,12 @@ bool OpenTabData::Visible(const std::string& active) const {
   return kind_ == TabKind::kEssential || space_ == active;
 }
 
-bool OpenTabData::Changed(const GURL& url) const {
+bool OpenTabData::Changed(const tabs::TabInterface* tab) const {
+  auto* contents = tab->GetContents();
+  if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    return false;
+  }
+  const GURL& url = tab->GetURL();
   return kind_ == TabKind::kPinned && !url.is_empty() && !url.IsAboutBlank() &&
          !pinned_entry_->virtual_url().EqualsIgnoringRef(url);
 }

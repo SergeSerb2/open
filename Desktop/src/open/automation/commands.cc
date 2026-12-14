@@ -421,7 +421,7 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
           .Set("glance",
                data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
-  result.Set("pinned_changed", data.Changed(tab->GetURL()));
+  result.Set("pinned_changed", data.Changed(tab));
   if (auto split = tab->GetSplit()) {
     auto panes = SplitPanes(tab);
     result.Set(

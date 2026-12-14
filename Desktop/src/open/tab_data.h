@@ -209,7 +209,7 @@ class OpenTabData {
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
-  bool Changed(const GURL& url) const;
+  bool Changed(const tabs::TabInterface* tab) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);

@@ -78,7 +78,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->audible = contents->IsCurrentlyAudible();
-  if (data.Changed(tab->GetURL())) {
+  if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
     row->changed_url = mojom::ChangedUrl::New(
         Favicon(pin.virtual_url()), pin.title().empty()
