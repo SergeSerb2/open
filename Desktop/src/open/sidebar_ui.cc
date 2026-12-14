@@ -289,7 +289,8 @@ class SidebarUI::Handler
 
   void CreateSpace(const std::string& name,
                    const std::optional<std::string>& icon) override {
-    if (window_ && ValidSpace(name, icon) && !window_->GetProfile()->IsOffTheRecord()) {
+    if (window_ && ValidSpace(name, icon) &&
+        !window_->GetProfile()->IsOffTheRecord()) {
       auto id = spaces().Create(window_.get(), name, icon);
       SwitchSpace(id);
     }
@@ -371,6 +372,28 @@ void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
   if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
     receiver_.reset();
     receiver_.Bind(std::move(receiver));
+  }
+}
+
+void OverlayUI::Observe(mojo::PendingRemote<mojom::GlancePage> page) {
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    page_.reset();
+    page_.Bind(std::move(page));
+    changes_ = WindowSpaces::From(host->window.get())
+                   .Observe(base::BindRepeating(&OverlayUI::UpdateConfirmation,
+                                                base::Unretained(this)));
+    UpdateConfirmation();
+  }
+}
+
+void OverlayUI::UpdateConfirmation() {
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    auto* active = host->window->GetTabStripModel()->GetActiveTab();
+    page_->ConfirmClose(active && OpenTabData::From(active).confirming());
   }
 }
 

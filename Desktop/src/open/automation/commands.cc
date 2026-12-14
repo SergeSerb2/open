@@ -387,10 +387,13 @@ Dict State(Window* window) {
                               .Append("urlbar.results"));
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
   if (parent) {
-    state.Set("glance", Dict()
-                            .Set("tab", OpenTabData::Id(active))
-                            .Set("parent", OpenTabData::Id(parent))
-                            .Set("parent_interactive", false));
+    state.Set("glance",
+              Dict()
+                  .Set("tab", OpenTabData::Id(active))
+                  .Set("parent", OpenTabData::Id(parent))
+                  .Set("parent_interactive",
+                       GlanceParentInteractive(view->multi_contents_view()))
+                  .Set("confirming", OpenTabData::From(active).confirming()));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -409,16 +412,17 @@ Dict State(Window* window) {
     toasts.Append(Dict().Set("kind", "split-limit"));
   }
   state.Set("toasts", std::move(toasts));
-  if (active && active->IsSplit()) {
+  auto* split_tab = parent ? parent : active;
+  if (split_tab && split_tab->IsSplit()) {
     List panes;
-    for (auto* pane : SplitPanes(active)) {
+    for (auto* pane : SplitPanes(split_tab)) {
       panes.Append(Dict()
                        .Set("tab", OpenTabData::Id(pane))
-                       .Set("active", pane == active));
+                       .Set("active", pane == split_tab));
     }
     state.Set("split", Dict()
-                           .Set("id", active->GetSplit()->ToString())
-                           .Set("layout", SplitLayout(active))
+                           .Set("id", split_tab->GetSplit()->ToString())
+                           .Set("layout", SplitLayout(split_tab))
                            .Set("panes", std::move(panes)));
   } else {
     state.Set("split", Value());
@@ -473,12 +477,15 @@ Dict OpenTab(Window* window, const Dict& args) {
 Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
   auto* window = tab->GetBrowserWindowInterface();
   if (cmd == "tab.get") {
-    return Success(
-        Value(Describe(tab, args.FindInt("window") ? FindWindow(*args.FindInt("window")) : window, args.FindBool("history").value_or(false))));
+    return Success(Value(Describe(
+        tab,
+        args.FindInt("window") ? FindWindow(*args.FindInt("window")) : window,
+        args.FindBool("history").value_or(false))));
   }
   if (OpenTabData::From(tab).parent() &&
       (cmd == "tab.move" || cmd == "tab.set_kind")) {
-    return Error("rejected", "Attached preview", Dict().Set("reason", "glance"));
+    return Error("rejected", "Attached preview",
+                 Dict().Set("reason", "glance"));
   }
   if (cmd == "tab.activate") {
     ActivateInWindow(FindWindow(*args.FindInt("window")), tab);
@@ -573,14 +580,21 @@ void ClickAt(base::WeakPtr<Window> window,
   if (!window || !tab) {
     return std::move(reply).Run(Error("no_such_tab", "Target closed"));
   }
-  WindowSpaces::From(window.get()).AwaitSidebar(
-      OpenTabData::Id(tab.get()),
-      base::BindOnce([](Reply reply, Dict result, bool acted) {
-        std::move(reply).Run(acted ? std::move(result) : SidebarTimeout("action"));
-      }, std::move(reply), std::move(result)));
+  WindowSpaces::From(window.get())
+      .AwaitSidebar(OpenTabData::Id(tab.get()),
+                    base::BindOnce(
+                        [](Reply reply, Dict result, bool acted) {
+                          std::move(reply).Run(acted
+                                                   ? std::move(result)
+                                                   : SidebarTimeout("action"));
+                        },
+                        std::move(reply), std::move(result)));
 }
 
-void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply,
+void Click(Window* window,
+           ModelTab* tab,
+           const Dict& args,
+           Reply reply,
            bool rendered = false) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   const auto& target = *args.FindDict("target");
@@ -602,14 +616,17 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply,
     if (!rendered) {
       // Force a fresh projection even if batched tab events are still queued.
       return WindowSpaces::From(window).AwaitSidebar(
-          {}, base::BindOnce([](base::WeakPtr<Window> window,
-                               base::WeakPtr<ModelTab> tab, Dict args,
-                               Reply reply, bool ready) {
-            if (!window || !tab || !ready) {
-              return std::move(reply).Run(SidebarTimeout("model"));
-            }
-            Click(window.get(), tab.get(), args, std::move(reply), true);
-          }, window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(), std::move(reply)));
+          {}, base::BindOnce(
+                  [](base::WeakPtr<Window> window, base::WeakPtr<ModelTab> tab,
+                     Dict args, Reply reply, bool ready) {
+                    if (!window || !tab || !ready) {
+                      return std::move(reply).Run(SidebarTimeout("model"));
+                    }
+                    Click(window.get(), tab.get(), args, std::move(reply),
+                          true);
+                  },
+                  window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(),
+                  std::move(reply)));
     }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
@@ -626,9 +643,11 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply,
       return std::move(reply).Run(std::move(result));
     }
     return weak->GetPrimaryMainFrame()->InsertVisualStateCallback(
-        base::BindOnce([](Reply reply, Dict result, bool presented) {
-          std::move(reply).Run(std::move(result));
-        }, std::move(reply), std::move(result)));
+        base::BindOnce(
+            [](Reply reply, Dict result, bool presented) {
+              std::move(reply).Run(std::move(result));
+            },
+            std::move(reply), std::move(result)));
   } else if (surface == "page" && target.FindString("selector")) {
     selector = *target.FindString("selector");
   } else {
@@ -831,10 +850,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const auto& name = *args.FindString("name");
     if (name != "glance.activation_modifiers") {
       const bool known = name == "pinned.close_behavior" ||
-          name == "tabs.select_recently_used_on_close" ||
-          name == "spaces.wrap_around" || name == "urlbar.replace_newtab" ||
-          name.starts_with("shortcuts.conflict.");
-      return std::move(reply).Run(Error(known ? "not_implemented" : "invalid_args", "Preference"));
+                         name == "tabs.select_recently_used_on_close" ||
+                         name == "spaces.wrap_around" ||
+                         name == "urlbar.replace_newtab" ||
+                         name.starts_with("shortcuts.conflict.");
+      return std::move(reply).Run(
+          Error(known ? "not_implemented" : "invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
     if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&

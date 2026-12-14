@@ -12,6 +12,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/split_tabs/split_tab_visual_data.h"
@@ -44,7 +45,8 @@ void SwitchAway(tabs::TabInterface* tab) {
   auto& spaces = WindowSpaces::From(window);
   tabs::TabInterface* recent = nullptr;
   for (auto* other : *window->GetTabStripModel()) {
-    if (other != tab && OpenTabData::From(other).Visible(spaces.active()) &&
+    if (other != tab && !OpenTabData::From(other).parent() &&
+        OpenTabData::From(other).Visible(spaces.active()) &&
         (!recent || OpenTabData::From(other).last_selected() >
                         OpenTabData::From(recent).last_selected())) {
       recent = other;
@@ -88,20 +90,54 @@ void ActivateInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   if (source != window) {
     auto* from = source->GetTabStripModel();
     auto* to = window->GetTabStripModel();
-    if (static_cast<size_t>(from->count()) == SplitPanes(tab).size()) {
+    auto panes = SplitPanes(tab);
+    Panes previews, owners;
+    for (auto* pane : panes) {
+      if (auto* preview = OpenTabData::From(pane).glance()) {
+        previews.push_back(preview);
+        owners.push_back(pane);
+      }
+    }
+    // Chromium closes an empty source strip. Keep a single landing page
+    // only when the transfer takes every tab in that window.
+    if (static_cast<size_t>(from->count()) == panes.size() + previews.size()) {
       chrome::NewTab(source, NewTabTypes::kNewTabCommand);
+    }
+    for (auto* preview : previews) {
+      OpenTabData::From(preview).Detach();
     }
     const int index =
         WindowSpaces::From(window).ConstrainIndex(*to, tab, to->count());
     const bool pinned = tab->IsPinned();
     auto collection = from->DetachSplitTabForInsertion(*tab->GetSplit());
     to->InsertDetachedSplitTabAt(std::move(collection), index, pinned);
+    size_t i = 0;
+    for (auto* pane : panes) {
+      if (i < previews.size() && owners[i] == pane) {
+        auto* preview = previews[i++];
+        auto detached = from->DetachTabForInsertion(preview->GetHandle());
+        to->InsertDetachedTabAt(to->count(), std::move(detached), 0);
+        OpenTabData::From(preview).Attach(pane, preview);
+      }
+    }
   }
   ActivateTab(tab);
 }
 
 void ReturnSplits(BrowserWindowInterface* window) {
   auto& spaces = WindowSpaces::From(window);
+  auto* strip = window->GetTabStripModel();
+  std::vector<tabs::TabHandle> previews;
+  for (auto* tab : *strip) {
+    if (OpenTabData::From(tab).parent()) {
+      previews.push_back(tab->GetHandle());
+    }
+  }
+  // Window close has passed its beforeunload checks. Remove transient
+  // previews before session and recently-closed window snapshots are made.
+  for (auto handle : previews) {
+    strip->CloseTab(handle, CLOSE_NONE);
+  }
   auto* peer = spaces.peer();
   if (!peer) {
     return;
@@ -158,7 +194,7 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
   std::vector<tabs::TabHandle> handles;
   for (auto* pane : panes) {
     const auto& data = OpenTabData::From(pane);
-    if (pane->GetBrowserWindowInterface() != window ||
+    if (pane->GetBrowserWindowInterface() != window || data.parent() ||
         !data.Visible(spaces.active()) ||
         pane->IsPinned() != panes.front()->IsPinned() ||
         data.kind() == TabKind::kEssential) {
@@ -192,12 +228,21 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
 void RemovePane(tabs::TabInterface* tab) {
   auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
   auto panes = SplitPanes(tab);
-  auto layout = SplitLayout(tab);
-  strip->RemoveSplit(tab->GetSplit().value());
+  const auto id = *tab->GetSplit();
+  auto visual = *strip->GetSplitData(id)->visual_data();
+  if (OpenTabData::RemoveGridLeaf(panes, tab)) {
+    visual.set_split_layout(split_tabs::SplitTabLayout::kStacked);
+  }
+  strip->RemoveSplit(id);
   std::erase(panes, tab);
   if (panes.size() > 1) {
-    // The first two leaves of a grid share the left column.
-    CreateSplit(panes, layout == "grid" && panes.size() == 2 ? "hsep" : layout);
+    // Rebuild existing membership without the visibility and activation
+    // policy for a user creating a new split.
+    std::vector<int> indices;
+    for (auto* pane : panes) {
+      indices.push_back(strip->GetIndexOfTab(pane));
+    }
+    strip->RestoreSplit(id, indices, visual);
   }
 }
 
@@ -213,12 +258,14 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
       (panes.size() == 4 || parent->IsPinned())) {
     return false;
   }
-  OpenTabData::From(preview).Detach();
-  WindowSpaces::From(window).Save(window);
   if (command == GlanceCommand::kClose) {
-    ActivateTab(parent);
     strip->CloseTab(preview->GetHandle(), CLOSE_USER_GESTURE);
-  } else if (command == GlanceCommand::kSplit) {
+    return true;
+  }
+  OpenTabData::From(preview).Detach();
+  auto& spaces = WindowSpaces::From(window);
+  OpenTabData::From(preview).Move(preview, spaces.active());
+  if (command == GlanceCommand::kSplit) {
     panes.push_back(preview);
     CreateSplit(std::move(panes), "vsep");
   } else {
@@ -234,12 +281,21 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
 }
 
 void ToggleSplit(tabs::TabInterface* tab) {
+  if (OpenTabData::From(tab).parent()) {
+    return;
+  }
   if (tab->IsSplit()) {
     RemovePane(tab);
     return;
   }
   auto* active =
       tab->GetBrowserWindowInterface()->GetTabStripModel()->GetActiveTab();
+  if (!active) {
+    return;
+  }
+  if (auto* parent = OpenTabData::From(active).parent()) {
+    active = parent;
+  }
   if (active != tab) {
     auto panes = active->IsSplit() ? SplitPanes(active) : Panes{active};
     panes.push_back(tab);
@@ -263,7 +319,8 @@ void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
   }
   tabs::TabInterface* recent = nullptr;
   for (auto* tab : *window->GetTabStripModel()) {
-    if (OpenTabData::From(tab).space() == space.id) {
+    if (!OpenTabData::From(tab).parent() &&
+        OpenTabData::From(tab).space() == space.id) {
       if (OpenTabData::Id(tab) == space.last_tab) {
         recent = tab;
         break;
@@ -276,7 +333,14 @@ void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
   }
   if (recent) {
     ActivateTab(recent);
-    recent->GetContents()->Focus();
+
+  } else if (auto* peer = spaces.peer();
+             peer && std::ranges::any_of(SidebarTabs(window), [&](auto* tab) {
+               return tab->GetBrowserWindowInterface() == peer &&
+                      OpenTabData::From(tab).space() == space.id;
+             })) {
+    spaces.SelectEmpty(space);
+    spaces.Save(window);
   } else {
     spaces.SelectEmpty(space);
     chrome::NewTab(window, NewTabTypes::kNewTabCommand);
@@ -292,9 +356,13 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
   constexpr int number = ui::EF_ALT_DOWN;
   constexpr int cycle = ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN;
 #endif
-  if (key.key_code() == ui::VKEY_ESCAPE && !key.modifiers() &&
-      RunGlance(window, GlanceCommand::kClose)) {
-    return true;
+  if (key.key_code() == ui::VKEY_ESCAPE && !key.modifiers()) {
+    auto* tab = window->GetTabStripModel()->GetActiveTab();
+    if (tab && OpenTabData::From(tab).parent()) {
+      return OpenTabData::From(tab).ConfirmEscape(tab) ||
+             RunGlance(window, GlanceCommand::kClose);
+    }
+    return false;
   }
   auto& spaces = WindowSpaces::From(window);
   const auto& list = spaces.all();
@@ -349,11 +417,16 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
   auto& data = OpenTabData::From(tab);
   if (space.id != data.space()) {
     // Moving a tab leaves the user in the source Space.
-    if (tab->IsActivated()) {
+    auto* preview = data.glance();
+    if (tab->IsActivated() || (preview && preview->IsActivated())) {
       SwitchAway(tab);
     }
     data.Move(tab, space.id);
     Place(tab, false);
+    if (preview) {
+      OpenTabData::From(preview).Move(preview, space.id);
+      Place(preview, false);
+    }
   }
 }
 
@@ -387,14 +460,6 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 
 void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
-  if (auto* preview = OpenTabData::From(tab).glance()) {
-    OpenTabData::From(preview).Detach();
-    window->GetTabStripModel()->CloseTab(preview->GetHandle(),
-                                         CLOSE_USER_GESTURE);
-  }
-  if (tab->IsSplit() && SplitPanes(tab).size() > 2) {
-    RemovePane(tab);
-  }
   if (tab->IsActivated()) {
     chrome::CloseTab(window);
   } else if (tab->IsPinned() &&
@@ -411,7 +476,9 @@ void CloseUnpinned(BrowserWindowInterface* window) {
   const auto& active = WindowSpaces::From(window).active();
   std::vector<tabs::TabHandle> closable;
   for (auto* tab : *window->GetTabStripModel()) {
-    if (!tab->IsPinned() && !tab->IsSelected() &&
+    auto& data = OpenTabData::From(tab);
+    if (!data.parent() && !(data.glance() && data.glance()->IsActivated()) &&
+        !tab->IsPinned() && !tab->IsSelected() &&
         !tab->GetContents()->IsCurrentlyAudible() &&
         OpenTabData::From(tab).space() == active) {
       closable.push_back(tab->GetHandle());

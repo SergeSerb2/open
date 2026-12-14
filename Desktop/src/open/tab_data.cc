@@ -8,6 +8,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/profiles/profile.h"
@@ -18,6 +19,9 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/focused_node_details.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -61,8 +65,8 @@ void WindowSpaces::AwaitSidebar(std::string action,
   sidebar_action_ = std::move(action);
   sidebar_wait_ = std::move(done);
   sidebar_timeout_.Start(FROM_HERE, base::Seconds(5),
-      base::BindOnce(&WindowSpaces::CompleteSidebarWait,
-                     base::Unretained(this), false));
+                         base::BindOnce(&WindowSpaces::CompleteSidebarWait,
+                                        base::Unretained(this), false));
   if (sidebar_action_.empty()) {
     ++revision_;
     changed_.Notify();
@@ -115,6 +119,11 @@ std::string WindowSpaces::Create(BrowserWindowInterface* window,
                                  std::optional<std::string> icon) {
   spaces_.push_back({base::Uuid::GenerateRandomV4().AsLowercaseString(),
                      std::move(name), std::move(icon), ""});
+  if (peer_) {
+    auto& other = From(peer_.get());
+    other.spaces_.push_back(spaces_.back());
+    other.Save(peer_.get());
+  }
   Save(window);
   return spaces_.back().id;
 }
@@ -123,6 +132,11 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
                           Space& space,
                           std::string name) {
   space.name = std::move(name);
+  if (peer_) {
+    auto& other = From(peer_.get());
+    other.Find(space.id)->name = space.name;
+    other.Save(peer_.get());
+  }
   Save(window);
 }
 
@@ -157,15 +171,20 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
 }
 
 void WindowSpaces::ShowSplitLimit() {
-  limit_timer_.Start(FROM_HERE, base::Seconds(3),
-                     base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
-                                    base::Unretained(this)));
+  limit_timer_.Start(
+      FROM_HERE, base::Seconds(3),
+      base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
+                     base::Unretained(this)));
   changed_.Notify();
 }
 
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
+  if (auto* parent = OpenTabData::From(tab).parent()) {
+    tab = parent;
+  }
   auto& data = OpenTabData::From(tab);
   if (data.kind() == TabKind::kEssential) {
+    changed_.Notify();
     return;
   }
   active_ = data.space();
@@ -223,7 +242,9 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
 
 // Keep the browser's trusted input separate from renderer navigation requests.
 // A script opening a new window cannot request a preview by disposition alone.
-class OpenTabData::Interaction : public content::WebContentsObserver {
+class OpenTabData::Interaction
+    : public content::WebContentsObserver,
+      public content::RenderWidgetHost::InputEventObserver {
  public:
   explicit Interaction(tabs::TabInterface& tab)
       : content::WebContentsObserver(tab.GetContents()),
@@ -233,19 +254,47 @@ class OpenTabData::Interaction : public content::WebContentsObserver {
 
   ~Interaction() override = default;
 
-  bool Consume() { return std::exchange(glance_click_, false); }
+  bool Consume() {
+    const bool clicked = mouse_.IsObserving();
+    mouse_.Reset();
+    return clicked;
+  }
+  bool focused() const { return focused_; }
 
  private:
   void Reattach(tabs::TabInterface*,
                 content::WebContents*,
                 content::WebContents* replacement) {
-    glance_click_ = false;
+    mouse_.Reset();
+    focused_ = false;
     Observe(replacement);
+  }
+
+  void OnFocusChangedInPage(
+      const content::FocusedNodeDetails& details) override {
+    focused_ = !details.node_bounds_in_screen.IsEmpty();
+  }
+
+  void RenderFrameDeleted(content::RenderFrameHost* frame) override {
+    if (mouse_.IsObservingSource(frame->GetRenderWidgetHost())) {
+      mouse_.Reset();
+    }
+  }
+
+  // A link opens during mouse-up dispatch. Its acknowledgement ends the
+  // gesture, including when the renderer cancelled the click.
+  void OnInputEventAck(const content::RenderWidgetHost&,
+                       blink::mojom::InputEventResultSource,
+                       blink::mojom::InputEventResultState,
+                       const blink::WebInputEvent& event) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
+      mouse_.Reset();
+    }
   }
 
   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
     using Input = blink::WebInputEvent;
-    glance_click_ = false;
+    mouse_.Reset();
     if (event.GetType() != Input::Type::kMouseDown ||
         static_cast<const blink::WebMouseEvent&>(event).button !=
             blink::WebMouseEvent::Button::kLeft) {
@@ -258,16 +307,30 @@ class OpenTabData::Interaction : public content::WebContentsObserver {
     }
     const auto& pref =
         window->GetProfile()->GetPrefs()->GetString(kGlanceModifier);
-    const int modifier = pref == "alt"    ? Input::kAltKey
-                         : pref == "ctrl" ? Input::kControlKey
-                         : pref == "meta" ? Input::kMetaKey
-                                          : Input::kShiftKey;
-    glance_click_ = (event.GetModifiers() &
-                     (Input::kAltKey | Input::kControlKey | Input::kMetaKey |
-                      Input::kShiftKey)) == modifier;
+    int modifier;
+    if (pref == "shift") {
+      modifier = Input::kShiftKey;
+    } else if (pref == "alt") {
+      modifier = Input::kAltKey;
+    } else if (pref == "ctrl") {
+      modifier = Input::kControlKey;
+    } else if (pref == "meta") {
+      modifier = Input::kMetaKey;
+    } else {
+      return;
+    }
+    if ((event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
+                                 Input::kMetaKey | Input::kShiftKey)) ==
+        modifier) {
+      mouse_.Observe(
+          web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
+    }
   }
 
-  bool glance_click_ = false;
+  bool focused_ = false;
+  base::ScopedObservation<content::RenderWidgetHost,
+                          content::RenderWidgetHost::InputEventObserver>
+      mouse_{this};
   base::CallbackListSubscription discarded_;
 };
 
@@ -282,8 +345,29 @@ void OpenTabData::Attach(tabs::TabInterface* parent,
 }
 
 void OpenTabData::Detach() {
-  From(parent_.get()).glance_.reset();
+  confirmation_.Stop();
+  if (parent_) {
+    From(parent_.get()).glance_.reset();
+  }
   parent_.reset();
+}
+
+bool OpenTabData::ConfirmEscape(tabs::TabInterface* preview) {
+  if (confirming() || !interaction_->focused()) {
+    return false;
+  }
+  auto* window = preview->GetBrowserWindowInterface();
+  confirmation_.Start(
+      FROM_HERE, base::Seconds(3),
+      base::BindOnce(
+          [](base::WeakPtr<BrowserWindowInterface> window) {
+            if (window) {
+              WindowSpaces::From(window.get()).Save(window.get());
+            }
+          },
+          window->GetWeakPtr()));
+  WindowSpaces::From(window).Save(window);
+  return true;
 }
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
@@ -301,6 +385,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
           base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
       id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
       space_ = *data.FindString("space");
+      single_left_ = data.FindBool("single_left").value_or(false);
       grid_ = data.FindBool("grid").value_or(false);
       if (const auto* url = data.FindString("pin")) {
         kind_ = space_.empty() ? TabKind::kEssential : TabKind::kPinned;
@@ -316,7 +401,11 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
   CHECK(Index().emplace(id_, tab.GetHandle()).second);
   activated_ = tab.RegisterDidActivate(
       base::BindRepeating([](tabs::TabInterface* active) {
-        From(active).last_selected_ = base::TimeTicks::Now();
+        auto now = base::TimeTicks::Now();
+        From(active).last_selected_ = now;
+        if (auto* parent = From(active).parent()) {
+          From(parent).last_selected_ = now;
+        }
         WindowSpaces::From(active->GetBrowserWindowInterface())
             .Selected(active);
       }));
@@ -361,6 +450,9 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
                  .Set("space", data.space_);
   if (data.grid_) {
     row.Set("grid", true);
+    if (data.single_left_) {
+      row.Set("single_left", true);
+    }
   }
   if (data.pinned_entry_) {
     row.Set("pin", data.pinned_entry_->virtual_url().spec());
@@ -403,10 +495,31 @@ void OpenTabData::Save(tabs::TabInterface* tab) {
 }
 
 void OpenTabData::SetGrid(tabs::TabInterface* tab, bool grid) {
-  if (grid_ != grid) {
+  if (grid_ != grid || single_left_) {
+    single_left_ = false;
     grid_ = grid;
     Save(tab);
   }
+}
+
+// Collapse the removed leaf's column only. Two survivors are stacked iff
+// they belonged to the same column before removal.
+bool OpenTabData::RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
+                                 tabs::TabInterface* removed) {
+  if (!From(removed).grid()) {
+    return false;
+  }
+  const size_t left = From(removed).single_left() ? 1 : 2;
+  const bool lost_left = static_cast<size_t>(std::ranges::find(panes, removed) -
+                                             panes.begin()) < left;
+  const size_t remaining_left = left - lost_left;
+  for (auto* pane : panes) {
+    auto& data = From(pane);
+    data.grid_ = pane != removed && panes.size() == 4;
+    data.single_left_ = data.grid_ && remaining_left == 1;
+    data.Save(pane);
+  }
+  return panes.size() == 3 && remaining_left != 1;
 }
 
 void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {

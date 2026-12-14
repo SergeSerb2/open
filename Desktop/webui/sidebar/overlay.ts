@@ -1,6 +1,11 @@
-import {Glance, GlanceAction} from './sidebar.mojom-webui.js';
+import {Glance, GlanceAction, GlancePageCallbackRouter} from './sidebar.mojom-webui.js';
 
 const glance = Glance.getRemote();
+const page = new GlancePageCallbackRouter();
+page.confirmClose.addListener(pending => {
+  document.querySelector('#close')!.toggleAttribute('waitconfirmation', pending);
+});
+glance.observe(page.$.bindNewPipeAndPassRemote());
 document.querySelector<HTMLButtonElement>('#split')!.disabled = location.hash === '#limit';
 document.addEventListener('click', event => {
   const button = (event.target as Element).closest('button');

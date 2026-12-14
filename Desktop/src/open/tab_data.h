@@ -56,6 +56,9 @@ class WindowSpaces {
                      std::optional<std::string> icon);
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
+  bool closing() const { return closing_; }
+  void BeginClose() { closing_ = true; }
+  void EndClose() { closing_ = false; }
   bool split_limit() const { return limit_timer_.IsRunning(); }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
@@ -76,6 +79,7 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  bool closing_ = false;
   base::WeakPtr<BrowserWindowInterface> peer_;
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;
@@ -114,7 +118,12 @@ class OpenTabData {
   void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
   void Detach();
   bool ConsumeGlanceClick();
+  bool ConfirmEscape(tabs::TabInterface* preview);
+  bool confirming() const { return confirmation_.IsRunning(); }
   bool grid() const { return grid_; }
+  bool single_left() const { return single_left_; }
+  static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
+                             tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
   bool Changed(const GURL& url) const;
@@ -129,6 +138,8 @@ class OpenTabData {
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
   base::WeakPtr<tabs::TabInterface> glance_;
+  base::OneShotTimer confirmation_;
+  bool single_left_ = false;
   bool grid_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.

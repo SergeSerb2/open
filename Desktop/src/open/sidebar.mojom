@@ -78,6 +78,10 @@ interface Sidebar {
 
 // Bound only to the on-demand Glance controls in the owning window.
 enum GlanceAction { kClose, kExpand, kSplit };
+interface GlancePage {
+  ConfirmClose(bool pending);
+};
 interface Glance {
+  Observe(pending_remote<GlancePage> page);
   Run(GlanceAction action);
 };
