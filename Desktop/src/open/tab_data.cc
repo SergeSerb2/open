@@ -1,7 +1,9 @@
 #include "open/tab_data.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <tuple>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -358,20 +360,32 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
 int WindowSpaces::ConstrainIndex(TabStripModel& strip,
                                  tabs::TabInterface* tab,
                                  int index,
-                                 int moving) const {
-  if (spaces_.size() == 1 && moving == -1 &&
+                                 int moving,
+                                 bool inserting_pinned) const {
+  if (!inserting_pinned && spaces_.size() == 1 && moving == -1 &&
       OpenTabData::From(tab).kind() == TabKind::kNormal) {
     return index;
   }
-  auto rank = [this](tabs::TabInterface* item) {
+  auto rank = [this, tab, inserting_pinned](tabs::TabInterface* item) {
     auto& data = OpenTabData::From(item);
-    return std::pair(
-        data.kind() == TabKind::kNormal,
+    // PinnedItems emits direct children first, then folders in creation
+    // order, recursively. Keep native indices in the same depth-first order.
+    std::array<size_t, kMaxFolderDepth> path{};
+    size_t depth = 0;
+    for (auto id = data.folder(); id;) {
+      const Folder* folder = FindFolder(*id);
+      path.at(depth++) = 1 + (folder - folders_.data());
+      id = folder->parent;
+    }
+    std::reverse(path.begin(), path.begin() + depth);
+    return std::tuple(
+        data.kind() == TabKind::kNormal && !(item == tab && inserting_pinned),
         data.kind() == TabKind::kEssential
             ? -1
             : static_cast<int>(
                   std::ranges::find(spaces_, data.space(), &Space::id) -
-                  spaces_.begin()));
+                  spaces_.begin()),
+        path);
   };
   auto target = rank(tab);
   int start = 0, end = 0;
