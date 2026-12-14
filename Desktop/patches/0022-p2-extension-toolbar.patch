@@ -9,10 +9,12 @@
  #include "ui/views/layout/flex_layout.h"
  #include "ui/views/layout/flex_layout_view.h"
  #include "ui/views/style/typography.h"
-@@ -58,6 +60,32 @@
+@@ -58,6 +60,37 @@
  ExtensionsMenuView* g_extensions_dialog = nullptr;
  
  constexpr int EXTENSIONS_SETTINGS_ID = 42;
++constexpr int kPanelWidth = 220;
++constexpr int kSectionInset = 9;
 +
 +// Keep the native action models, accessibility and site-access sections.
 +// Only the layout changes when the bubble width or extension set changes.
@@ -23,11 +25,14 @@
 +    constexpr int kWidth = 44;
 +    constexpr int kHeight = 34;
 +    constexpr int kGap = 8;
-+    const int width = bounds.width().value_or(6 * (kWidth + kGap) - kGap);
++    const int width = bounds.width().value_or(kPanelWidth - 2 * kSectionInset);
 +    const int columns = std::max(1, (width + kGap) / (kWidth + kGap));
 +    views::ProposedLayout layout;
 +    int i = 0;
 +    for (views::View* child : host_view()->children()) {
++      if (!IsChildIncludedInLayout(child)) {
++        continue;
++      }
 +      layout.child_layouts.push_back(
 +          {child, true,
 +           gfx::Rect((i % columns) * (kWidth + kGap),
@@ -35,14 +40,24 @@
 +      ++i;
 +    }
 +    const int rows = (i + columns - 1) / columns;
-+    layout.host_size = gfx::Size(width, rows * (kHeight + kGap));
++    layout.host_size = gfx::Size(width, rows * kHeight + std::max(0, rows - 1) * kGap);
 +    return layout;
 +  }
 +};
  
  bool CompareExtensionMenuItemViews(const ExtensionMenuItemView* a,
                                     const ExtensionMenuItemView* b) {
-@@ -165,14 +193,12 @@
+@@ -138,8 +171,7 @@
+     set_highlight_button_when_shown(false);
+   }
+ 
+-  set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
+-      views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
++  set_fixed_width(kPanelWidth);
+   SetLayoutManager(std::make_unique<views::BoxLayout>(
+       views::BoxLayout::Orientation::kVertical));
+   Populate();
+@@ -165,14 +197,12 @@
  
    auto extension_buttons = CreateExtensionButtonsContainer();
  
@@ -60,7 +75,7 @@
    scroll_view->SetHorizontalScrollBarMode(
        views::ScrollView::ScrollBarMode::kDisabled);
    scroll_view->SetContents(std::move(extension_buttons));
-@@ -185,7 +211,10 @@
+@@ -185,7 +215,10 @@
    // would do.
    auto footer = CreateBubbleMenuItem(
        EXTENSIONS_SETTINGS_ID, l10n_util::GetStringUTF16(IDS_MANAGE_EXTENSIONS),
@@ -72,7 +87,7 @@
  
    ChromeLayoutProvider* provider = ChromeLayoutProvider::Get();
    views::LayoutProvider* layout_provider = views::LayoutProvider::Get();
-@@ -211,7 +240,22 @@
+@@ -211,7 +244,22 @@
                                  DISTANCE_EXTENSIONS_MENU_BUTTON_ICON_SIZE)));
  
    manage_extensions_button_ = footer.get();
@@ -96,6 +111,25 @@
  
    // Add menu items for each extension.
    for (const auto& id : toolbar_model_->action_ids()) {
+@@ -226,17 +274,13 @@
+ 
+ std::unique_ptr<views::View>
+ ExtensionsMenuView::CreateExtensionButtonsContainer() {
+-  views::LayoutProvider* layout_provider = views::LayoutProvider::Get();
+-  const gfx::Insets dialog_insets =
+-      layout_provider->GetInsetsMetric(views::InsetsMetric::INSETS_DIALOG);
+-
+   auto extension_buttons = std::make_unique<views::View>();
+   extension_buttons->SetLayoutManager(std::make_unique<views::BoxLayout>(
+       views::BoxLayout::Orientation::kVertical));
+   // Horizontal dialog margins are added inside the scroll view contents to have
+   // the scroll bar by the dialog border.
+   extension_buttons->SetBorder(
+-      views::CreateEmptyBorder(gfx::Insets::VH(0, dialog_insets.left())));
++      views::CreateEmptyBorder(gfx::Insets::VH(0, kSectionInset)));
+ 
+   auto create_section = [&extension_buttons](Section* section) {
+     auto container = std::make_unique<views::View>();
 @@ -267,8 +311,7 @@
  
      // Add a (currently empty) section for the menu items of the section.
@@ -136,7 +170,7 @@
  #include "chrome/browser/ui/views/controls/hover_button.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/gfx/geometry/insets.h"
-+#include "ui/color/color_provider.h"
++#include "ui/color/color_id.h"
 +#include "ui/views/accessibility/view_accessibility.h"
 +#include "ui/views/background.h"
  #include "ui/views/border.h"
@@ -144,7 +178,7 @@
  #include "ui/views/controls/button/button.h"
  
  ExtensionsMenuButton::ExtensionsMenuButton(BrowserWindowInterface* browser,
-@@ -32,7 +36,10 @@
+@@ -32,7 +36,12 @@
  ExtensionsMenuButton::~ExtensionsMenuButton() = default;
  
  void ExtensionsMenuButton::AddedToWidget() {
@@ -153,17 +187,17 @@
 +  SetBorder(views::CreateEmptyBorder(gfx::Insets()));
 +  SetHorizontalAlignment(gfx::ALIGN_CENTER);
 +  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 6);
++  SetBackground(views::CreateRoundedRectBackground(
++      ui::kColorSysStateHoverOnSubtle, 6));
    UpdateState();
  }
  
-@@ -44,17 +51,11 @@
+@@ -44,17 +53,9 @@
                  model_->GetIcon(GetCurrentWebContents(),
                                  gfx::Size(icon_size, icon_size)));
  
 -  SetText(model_->GetActionName());
 +  GetViewAccessibility().SetName(model_->GetActionName());
-+  SetBackground(views::CreateRoundedRectBackground(
-+      SkColorSetA(GetColorProvider()->GetColor(ui::kColorSysOnSurface), 15), 6));
    SetTooltipText(model_->GetTooltip(GetCurrentWebContents()));
    SetEnabled(model_->IsEnabled(GetCurrentWebContents()));
 -
@@ -177,38 +211,6 @@
  }
  
  content::WebContents* ExtensionsMenuButton::GetCurrentWebContents() const {
---- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
-+++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
-@@ -726,12 +726,8 @@
- }
- 
- gfx::Size ExtensionsToolbarDesktop::GetToolbarActionSize() {
--  constexpr gfx::Size kDefaultSize(28, 28);
--  BrowserView* const browser_view =
--      BrowserView::GetBrowserViewForBrowser(browser_);
--  return browser_view
--             ? browser_view->toolbar_button_provider()->GetToolbarButtonSize()
--             : kDefaultSize;
-+  // 16 dip icon with six dip padding on each side.
-+  return gfx::Size(28, 28);
- }
- 
- void ExtensionsToolbarDesktop::MovePinnedActionBy(const std::string& action_id,
-@@ -1176,13 +1172,7 @@
- }
- 
- bool ExtensionsToolbarDesktop::ShouldContainerBeVisible() const {
--  // The container (and extensions-menu button) should not be visible if we have
--  // no extensions.
--  if (!toolbar_view_model_->HasAnyExtensions()) {
--    return false;
--  }
--
--  // All other display modes are constantly visible.
-+  // The menu also provides Manage and the store entry on fresh profiles.
-   if (display_mode_ != DisplayMode::kAutoHide) {
-     return true;
-   }
 --- a/chrome/browser/ui/views/extensions/extensions_toolbar_button.cc
 +++ b/chrome/browser/ui/views/extensions/extensions_toolbar_button.cc
 @@ -22,6 +22,9 @@
