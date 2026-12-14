@@ -205,7 +205,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Splitter | width = toolbox padding; inset by element separation top and bottom; radius 4px; color accent button background; hidden, shows at 80% after 0.2s hover | `zen-browser-ui.css:429-447` |
 | Top button row (single toolbar) | 36px; macOS 38px | `vertical-tabs.css:1125-1129` |
 | Space indicator row | 44px expanded; 38px collapsed; 42px in unsynced windows | `zen-theme.css:230-249` |
-| Pinned / normal separator | 22px tall row, 1px line black 10% / white 10%; macOS 5px side padding; collapses to 0 when the Space has no pinned tabs | `vertical-tabs.css:134-188` |
+| Pinned / normal separator | 22px tall row, 1px line black 10% / white 10%; macOS 5px side padding; collapses to 0 (`hide-separator`) when the Space's normal-tab list has at most one visible child that is not hidden, closing or the empty tab; pinned tabs do not matter. The default capture shows it with no pinned tabs | `vertical-tabs.css:134-188`, `src/zen/spaces/ZenSpaceManager.mjs:3127-3168` |
 | Footer button size | 16px icons; macOS 17px (toolbar), 18px (footer) | `zen-theme.css:169-172`, `vertical-tabs.css:478-483` |
 | Footer gap | 4px | `vertical-tabs.css:485-489` |
 | Scroll edge hairlines | 1px black 8% / white 8%, shown when not scrolled to start or end | `zen-workspaces.css:439-474` |

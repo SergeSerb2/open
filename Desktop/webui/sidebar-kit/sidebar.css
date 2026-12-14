@@ -1,0 +1,386 @@
+/*
+ * Open Desktop sidebar style kit: layout and component styles.
+ *
+ * Selectors follow the Open Mods proposal (design-system.md §6): elements
+ * carry data-open names, state is plain attributes, theme values are --open-*
+ * properties from tokens.css. Geometry comments give the capture position in
+ * CSS px (window coordinates) that the rule reproduces.
+ */
+
+:root {
+  color-scheme: light;
+  font-family: var(--open-font-ui);
+  font-size: var(--open-font-size-ui);
+}
+
+:root[scheme="dark"] {
+  color-scheme: dark;
+}
+
+/* Superellipse corners on every element, as the reference does
+   (design-system.md §1.3). The content card keeps a round corner. */
+* {
+  box-sizing: border-box;
+  corner-shape: superellipse(var(--open-squircle));
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--open-window-bg);
+  color: var(--open-text);
+}
+
+button {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Solid glyphs (menu dots, Library) are filled, not stroked. */
+[action="menu"] svg,
+[action="library"] svg {
+  stroke: none;
+  fill: currentColor;
+}
+
+/* ----------------------------------------------------------------------
+ * Sidebar column: x 0-186, padding 0 5 5.
+ * -------------------------------------------------------------------- */
+
+[data-open="sidebar"] {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--open-sidebar-width);
+  padding: 0 var(--open-sidebar-padding) var(--open-sidebar-padding);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ----------------------------------------------------------------------
+ * Top button row: y 2.5-38.5. Toolbar region: the toolbar technology is
+ * still open (ARCHITECTURE.md §3), so these buttons are drawn only to make
+ * the sidebar column comparable. Icon centers are capture positions.
+ * -------------------------------------------------------------------- */
+
+[data-open="sidebar-top"] {
+  position: relative;
+  flex: none;
+  height: var(--open-top-row-height);
+  margin: var(--open-top-row-margin) 0;
+}
+
+[data-open="sidebar-top"] > button {
+  position: absolute;
+  top: calc((var(--open-top-row-height) - var(--open-icon-size)) / 2);
+  left: calc(var(--center-x) - var(--open-sidebar-padding) - var(--open-icon-size) / 2);
+  width: var(--open-icon-size);
+  height: var(--open-icon-size);
+  color: var(--open-icon);
+}
+
+[data-open="sidebar-top"] > button:disabled {
+  color: var(--open-icon-disabled);
+}
+
+/* capture px ink boxes (x): menu 12.5-25.5, sidebar 40.5-55.5,
+   back 99.5-112.5, forward 129.5-142.5, reload 158.5-173.5 */
+[data-open="sidebar-top"] > [action="menu"] { --center-x: 19px; }
+[data-open="sidebar-top"] > [action="toggle-sidebar"] { --center-x: 48px; }
+[data-open="sidebar-top"] > [action="back"] { --center-x: 106px; }
+[data-open="sidebar-top"] > [action="forward"] { --center-x: 136px; }
+[data-open="sidebar-top"] > [action="reload"] { --center-x: 166px; }
+
+/* ----------------------------------------------------------------------
+ * URL bar row: nav row y 41-78; bar y 40.5-78.5 x 6-180; field inset 1px.
+ * Toolbar region as above.
+ * -------------------------------------------------------------------- */
+
+[data-open="urlbar-row"] {
+  flex: none;
+  height: 37px; /* capture:nav_bar height 37 (design-system.md §2.4) */
+  display: flex;
+  align-items: center;
+}
+
+[data-open="urlbar"] {
+  position: relative;
+  flex: 1;
+  height: var(--open-urlbar-height);
+  margin: 0 1px;
+  font-size: var(--open-font-size-urlbar);
+}
+
+[data-open="urlbar"]::before {
+  content: "";
+  position: absolute;
+  inset: var(--open-urlbar-field-inset);
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+}
+
+/* The input box is scrolled so the start of the host is hidden, as in the
+   capture. capture px: glyph "0" of ".0.0.1" at x 26.5; the left fade runs
+   from x 17.5 to about 41.5 and the right fade from about 145.5 to 167.5. */
+[data-open="urlbar-input"] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11.5px;
+  right: 12.5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 22px), transparent);
+}
+
+[data-open="urlbar-input"] > span {
+  margin-inline-start: -23px;
+  color: var(--open-urlbar-dim-text);
+}
+
+[data-open="urlbar-input"] [part="host"] {
+  margin: 0;
+  color: var(--open-text);
+}
+
+/* ----------------------------------------------------------------------
+ * Essentials grid. Hidden in the default state (the capture has none).
+ * ?state=essentials shows six tiles at the measure.json geometry: container
+ * x 2-186 from y 78, padding 6 5 2, gap 4, 3 columns; tiles 55.33 x 50 at
+ * x 7 / 66.33 / 125.67, y 84 / 138; tile background inset 2px (51.33 x 46).
+ * -------------------------------------------------------------------- */
+
+[data-open="essentials"] {
+  display: none;
+}
+
+:root[state="essentials"] [data-open="essentials"] {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(var(--open-essentials-columns), 1fr);
+  grid-auto-rows: var(--open-essential-height);
+  gap: var(--open-essentials-gap);
+  padding: var(--open-essentials-padding);
+  margin-inline: -3px calc(-1 * var(--open-sidebar-padding)); /* x 2-186, as the Space */
+}
+
+[data-open="tab"][essential] {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+/* Unselected tile: element fill, no border (design-system.md §1.5). */
+[data-open="tab"][essential]::before {
+  content: "";
+  position: absolute;
+  inset: var(--open-essential-inset);
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+}
+
+[data-open="tab"][essential] > [data-open="tab-icon"] {
+  position: relative;
+  width: var(--open-tab-icon-size);
+  height: var(--open-tab-icon-size);
+  border-radius: var(--open-radius-favicon);
+  background: var(--open-element-bg);
+}
+
+/* ----------------------------------------------------------------------
+ * Space page: x 2-186 from y 78. Header 80-124, separator 124-146,
+ * New Tab 146-186, tabs 186-226 and 226-266.
+ * -------------------------------------------------------------------- */
+
+[data-open="space"] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-inline: -3px calc(-1 * var(--open-sidebar-padding));
+}
+
+[data-open="space-header"] {
+  flex: none;
+  height: var(--open-space-header-height);
+  margin-top: var(--open-space-header-margin-top);
+  padding-inline: var(--open-space-header-padding-start) 12px;
+  display: flex;
+  align-items: center;
+  font-size: var(--open-font-size-space);
+  font-weight: var(--open-font-weight-space);
+  color: var(--open-text-dimmed);
+}
+
+[data-open="space-name"] {
+  position: relative;
+  top: 0.5px; /* capture px: cap top at y 96.5 */
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-open="pinned-tabs"],
+[data-open="tabs"] {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding-inline: var(--open-sidebar-padding);
+}
+
+[data-open="separator"] {
+  height: var(--open-separator-row-height);
+  display: flex;
+  align-items: center;
+}
+
+[data-open="separator"]::before {
+  content: "";
+  flex: 1;
+  height: 1px;
+  margin-inline: var(--open-separator-inset-start) var(--open-separator-inset-end);
+  background: var(--open-separator);
+}
+
+/* ----------------------------------------------------------------------
+ * Rows: New Tab and tabs. Row x 7-181, 40px pitch; background inset 2px
+ * (x 9-179, 36px tall); content padding 0 8px; favicon x 18.33-34.33;
+ * label x 44.33-173 with a 2em fade at the clipped end.
+ * -------------------------------------------------------------------- */
+
+[data-open="new-tab"],
+[data-open="tab"]:not([essential]) {
+  position: relative;
+  height: var(--open-tab-pitch);
+  padding-inline: var(--open-tab-padding-inline);
+  display: flex;
+  align-items: center;
+  font-size: var(--open-font-size-tab);
+}
+
+[data-open="tab"]:not([essential])::before {
+  content: "";
+  position: absolute;
+  inset: var(--open-tab-margin);
+  border-radius: var(--open-radius-item);
+}
+
+[data-open="tab"][selected]::before {
+  background: var(--open-selected-bg);
+  box-shadow: var(--open-selected-shadow);
+}
+
+[data-open="tab"]:not([essential]) > [data-open="tab-icon"],
+[data-open="new-tab"] > svg {
+  position: relative;
+  flex: none;
+  width: var(--open-tab-icon-size);
+  height: var(--open-tab-icon-size);
+  margin-inline: var(--open-tab-icon-margin-start) var(--open-tab-icon-margin-end);
+}
+
+/* Blank favicon tile (no page icon), design-system.md §1.4. */
+[data-open="tab-icon"] {
+  border-radius: var(--open-radius-favicon);
+  background: var(--open-element-bg);
+}
+
+/* The plus glyph sits 2/3 px further right than a favicon:
+   capture px ink x 21-33, y 160-172 (a 12px glyph in a 16px box at x 19). */
+[data-open="new-tab"] > svg {
+  margin-inline: 4px calc(var(--open-tab-icon-margin-end) - 4px + var(--open-tab-icon-margin-start));
+  color: var(--open-text-dimmed);
+}
+
+[data-open="tab-label"],
+[data-open="new-tab"] > span {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+[data-open="new-tab"] > span {
+  color: var(--open-text-dimmed);
+}
+
+[data-open="tab-label"][overflowing] {
+  mask-image: linear-gradient(to left, transparent, black var(--open-tab-label-fade));
+}
+
+/* ----------------------------------------------------------------------
+ * Footer: x 7-181, y 867-895. Library button left, create-new right.
+ * -------------------------------------------------------------------- */
+
+[data-open="sidebar-footer"] {
+  flex: none;
+  height: var(--open-footer-height);
+  margin-inline-start: 2px;
+  display: flex;
+  align-items: center;
+  gap: var(--open-footer-gap);
+  color: var(--open-icon);
+}
+
+[data-open="sidebar-footer"] > button {
+  width: var(--open-footer-button-size);
+  height: var(--open-footer-button-size);
+  border-radius: var(--open-radius-button);
+  display: grid;
+  place-items: center;
+}
+
+[data-open="sidebar-footer"] > [action="library"] > svg {
+  width: var(--open-library-icon-size);
+  height: var(--open-library-icon-size);
+}
+
+[data-open="sidebar-footer"] > [action="create-new"] {
+  margin-inline-start: auto;
+}
+
+[data-open="sidebar-footer"] > [action="create-new"] > svg {
+  width: var(--open-icon-size);
+  height: var(--open-icon-size);
+}
+
+/* With one Space the switcher is hidden (capture:workspaces_button display none). */
+[data-open="space-switcher"][space-count="1"] {
+  display: none;
+}
+
+/* ----------------------------------------------------------------------
+ * Content card stand-in: x 186-1432, y 8-892. Not part of the sidebar; it
+ * gives the crop the same card edge and shadow as the capture.
+ * -------------------------------------------------------------------- */
+
+[data-open="content"] {
+  position: fixed;
+  inset: var(--open-gap) var(--open-gap) var(--open-gap) var(--open-sidebar-width);
+  border-radius: var(--open-content-radius);
+  corner-shape: round;
+  background: var(--open-kit-page-fill);
+  box-shadow: var(--open-content-shadow);
+}

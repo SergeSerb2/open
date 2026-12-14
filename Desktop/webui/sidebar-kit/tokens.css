@@ -1,0 +1,342 @@
+/*
+ * Open Desktop sidebar style kit: design tokens.
+ *
+ * Every value is a fact from the reference (Zen 1.26b, a9b6d24f89) or from the
+ * reference capture. Citations:
+ *   DS §n        docs/desktop/spec/design-system.md, section n
+ *   zen:path:L   /home/serge/.cache/open-desktop/zen-src/path:line
+ *   omni:path:L  shipped Zen 1.26b Linux aarch64 omni.ja (see DS header)
+ *   capture:K    .re/zen-capture/default.json (light) or default-dark.json
+ *                (dark), element K; "px" means a pixel measurement of the PNG
+ *                at 2x, given here in CSS px.
+ *   measure:K    .re/zen-capture/measure.json, key path K (measurement lane,
+ *                cited by design-system.md since a0b4204f).
+ *
+ * Colors use light-dark(). The scheme comes from color-scheme on :root, which
+ * sidebar.css sets from the scheme attribute (DS §1.1, §1.8).
+ */
+
+:root {
+  /* ---------------------------------------------------------------------
+   * Colors
+   * ------------------------------------------------------------------- */
+
+  /* Window fill for the default theme (no Space colors), opaque platform.
+     DS §3.4 step 1; zen:src/zen/spaces/ZenGradientGenerator.mjs:1781-1797.
+     capture px: sidebar background (233,233,233) / (19,19,19). */
+  --open-window-bg: light-dark(#e9e9e9, #131313);
+
+  /* Space accent (--zen-primary-color). Accent-dependent: on Linux it is the
+     OS AccentColor (DS §1.3; zen:src/zen/common/styles/zen-theme.css:14).
+     These two values are solved from capture:active_tab_background with the
+     selected-tab mix below (light 98 %, dark 95 %). */
+  --open-accent: light-dark(rgb(27 127 255), rgb(19 44 75));
+
+  /* Toolbox text color. Title color of the default theme at alpha 0.9.
+     DS §3.6; zen:src/zen/spaces/ZenGradientGenerator.mjs:1966-1979.
+     capture:active_tab color rgba(18,22,28,0.9) / rgba(227,230,233,0.9). */
+  --open-text: light-dark(rgb(18 22 28 / 0.9), rgb(227 230 233 / 0.9));
+
+  /* Dimmed text: "New Tab" row and Space name. currentColor 70 %.
+     DS §1.3 (--zen-tabs-dimmed-text-color); zen:src/zen/common/styles/zen-tokens.css:440.
+     capture:current_workspace_name color alpha 0.63 = 0.9 x 0.7. */
+  --open-text-dimmed: color-mix(in srgb, var(--open-text) 70%, transparent);
+
+  /* Toolbar icon color: toolbar color black/white 80 % at icon opacity 0.7.
+     DS §1.3 (--toolbar-text-color, zen:src/zen/common/styles/zen-theme.css:211).
+     capture px: icon ink (102,102,102) on #e9e9e9 and (151,151,151) on #131313,
+     alpha 0.56 = 0.8 x 0.7. */
+  --open-icon: light-dark(rgb(0 0 0 / 0.56), rgb(255 255 255 / 0.56));
+
+  /* Disabled toolbar icon (Back / Forward with no history): half of --open-icon.
+     capture px: (167,167,167) / (85,85,85), alpha 0.28. */
+  --open-icon-disabled: light-dark(rgb(0 0 0 / 0.28), rgb(255 255 255 / 0.28));
+
+  /* Element fill: URL field, blank favicon tiles, Essentials tiles.
+     DS §1.3 (--zen-toolbar-element-bg); zen:src/zen/common/styles/zen-theme.css:142-145.
+     capture px: URL field (217,218,218) / (46,47,47). */
+  --open-element-bg: light-dark(
+    color-mix(in oklch, var(--open-text) 8%, transparent),
+    color-mix(in oklch, var(--open-text) 15%, transparent)
+  );
+
+  /* Element hover fill. DS §1.3; zen:src/zen/common/styles/zen-tokens.css:513. */
+  --open-element-bg-hover: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1));
+
+  /* Tab hover fill (branding bg reverse 7 %). DS §1.3, §1.4;
+     zen:src/zen/common/styles/zen-theme.css:164-168,262. Not in the default
+     capture (no hover). */
+  --open-hover-bg: light-dark(rgb(16 16 16 / 0.07), rgb(226 226 226 / 0.07));
+
+  /* Selected tab fill. DS §1.4; zen:src/zen/spaces/zen-workspaces.css:398-401.
+     capture:active_tab_background color(srgb 0.977758 0.987513 1 / 0.804) and
+     color(srgb 0.759613 0.785078 0.816654 / 0.193). */
+  --open-selected-bg: light-dark(
+    color-mix(in srgb, rgb(255 255 255 / 0.8) 98%, var(--open-accent)),
+    color-mix(in srgb, rgb(255 255 255 / 0.15) 95%, var(--open-accent))
+  );
+
+  /* Selected tab shadow. DS §1.4; zen:src/zen/spaces/zen-workspaces.css:402.
+     capture:active_tab_background boxShadow. */
+  --open-selected-shadow: 0 0.8px 1.5px 0 light-dark(rgb(0 0 0 / 0.15), rgb(0 0 0 / 0.05));
+
+  /* URL text after the host (de-emphasized). capture px: (102,105,108) on the
+     light field and (150,153,154) on the dark field, alpha 0.576 = 0.9 x 0.64.
+     Source of the 0.64 factor not located: capture fact only. */
+  --open-urlbar-dim-text: color-mix(in srgb, var(--open-text) 64%, transparent);
+
+  /* Pinned / normal separator line. DS §2.2;
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:155-158.
+     capture px: (209,209,209) / (43,43,43). */
+  --open-separator: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+
+  /* Content card: shadow. DS §1.3 (--zen-big-shadow), §2.1;
+     zen:src/zen/common/styles/zen-tokens.css:508; capture:selected_browser_container. */
+  --open-content-shadow: rgb(0 0 0 / 0.24) 0 3px 8px;
+
+  /* Stand-in fill for the web page inside the content card. Not a design
+     token of the sidebar: it is the capture fixture page's background, so the
+     compare crop has the same backdrop. capture px (244,246,251) / (20,20,23). */
+  --open-kit-page-fill: light-dark(rgb(244 246 251), rgb(20 20 23));
+
+  /* ---------------------------------------------------------------------
+   * Shape
+   * ------------------------------------------------------------------- */
+
+  /* Superellipse corner factor. DS §1.3 (--zen-squircle-value, 1.3; Windows
+     2.3); zen:src/zen/common/styles/zen-theme.css:218-222. Zen applies it
+     with corner-shape (zen-theme.css:350-358); the pref is on in 1.26b
+     (omni:browser defaults/preferences/firefox.js layout.css.corner-shape.enabled). */
+  --open-squircle: 1.3;
+
+  /* Tab, URL field and Space indicator radius (--border-radius-medium on the
+     toolbox). DS §1.4; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:259.
+     capture:active_tab_background borderRadius 14px. */
+  --open-radius-item: 14px;
+
+  /* Favicon radius. DS §1.4; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:383. */
+  --open-radius-favicon: 4px;
+
+  /* Toolbar and footer button radius. DS §1.3 (--toolbarbutton-border-radius);
+     zen:src/zen/common/styles/zen-theme.css:215. */
+  --open-radius-button: 6px;
+
+  /* Outer window radius on Linux without a GTK value. DS §1.3, §5;
+     zen:src/zen/common/zenThemeModifier.js:112-150. */
+  --open-radius-window: 8px;
+
+  /* Content card radius: max(5px, (radius - gap/2) x squircle) / squircle with
+     a round corner. DS §1.3, §2.1; zen:src/zen/common/styles/zen-theme.css:273-280.
+     capture:selected_browser_container borderRadius 3.84615px = 5 / 1.3. */
+  --open-content-radius: calc(5px / var(--open-squircle));
+
+  /* ---------------------------------------------------------------------
+   * Layout (CSS px)
+   * ------------------------------------------------------------------- */
+
+  /* Sidebar width, Linux and Windows default. DS §2.2;
+     zen:src/zen/common/sys/ZenCustomizableUI.sys.mjs:59-60.
+     capture:navigator_toolbox width 186; state_details.sidebar_width_css 186. */
+  --open-sidebar-width: 186px;
+
+  /* Sidebar inner padding (macOS 6px). DS §2.2;
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:84-92. capture:navigator_toolbox
+     padding 0px 5px 5px. */
+  --open-sidebar-padding: 5px;
+
+  /* Gap between sidebar, content card and window edge. DS §1.3, §2.1;
+     capture:selected_browser_container y 8, right 1432, bottom 892. */
+  --open-gap: 8px;
+
+  /* Top button row (single toolbar, macOS 38px), margin padding/2 above and
+     below. DS §2.2; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:113-115,1125-1129.
+     capture:sidebar_top_buttons y 2.5 height 36. */
+  --open-top-row-height: 36px;
+  --open-top-row-margin: calc(var(--open-sidebar-padding) / 2);
+
+  /* URL bar box in the sidebar and its field inset. capture:urlbar y 40.5
+     height 38 x 6 width 174; field margin 1px
+     (zen:src/zen/common/styles/zen-omnibox.css:73-75); capture px field
+     x 7-178.5, y 41.5-77.5. */
+  --open-urlbar-height: 38px;
+  --open-urlbar-field-inset: 1px;
+
+  /* Space indicator row. DS §2.2; zen:src/zen/common/styles/zen-theme.css:230-249.
+     capture:current_workspace_indicator y 80 height 44. Padding-start is
+     3px + tab padding 8px + sidebar padding 5px
+     (zen:src/zen/spaces/zen-workspaces.css:180); capture:current_workspace_name x 18. */
+  --open-space-header-height: 44px;
+  --open-space-header-padding-start: calc(3px + 8px + var(--open-sidebar-padding));
+  --open-space-header-margin-top: 2px; /* capture: workspace y 78, indicator y 80 */
+
+  /* Pinned / normal separator row and line. DS §2.2;
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:134-135,160-165. Line start inset 4px.
+     capture px: line x 11-176.5, y 134.5-135.5 (end inset 4.5px measured,
+     source of the end inset not located). */
+  --open-separator-row-height: 22px;
+  --open-separator-inset-start: 4px;
+  --open-separator-inset-end: 4.5px;
+
+  /* Tab row: .tab-background 36px with margin 2px 0 = 40px pitch, radius
+     14px, tab content padding 0 8px. DS §2.3;
+     measure:tab_row.dpr_2 (row_pitch_css_px 40, tab_background_height_css_px 36,
+     tabs[0].computed bg_margin_top/bottom 2px, bg_border_radius 14px,
+     content_padding "0px 8px"); zen:src/zen/tabs/zen-tabs/vertical-tabs.css:329.
+     The background is also inset 2px at the sides: capture:active_tab_background
+     x 9 width 170 inside the 174px tab. */
+  --open-tab-height: 36px;
+  --open-tab-margin: 2px;
+  --open-tab-pitch: calc(var(--open-tab-height) + 2 * var(--open-tab-margin));
+  --open-tab-padding-inline: 8px;
+
+  /* Favicon: 16px, start margin 10/3 px after the content padding, end margin
+     10px before the label. DS §2.3; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:568-571,737-738.
+     capture px: favicon x 18.5-34.5, label ink from x 45.5 (row starts at x 7). */
+  --open-tab-icon-size: 16px;
+  --open-tab-icon-margin-start: calc(10px / 3);
+  --open-tab-icon-margin-end: 10px;
+
+  /* Tab label fade at the clipped end (Firefox vertical tabs mask 2em).
+     omni:browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css:990,1055. */
+  --open-tab-label-fade: 2em;
+
+  /* Footer row. DS §2.2; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:485-489.
+     capture:sidebar_foot_buttons x 7 y 867 width 174 height 28, gap 4px. */
+  --open-footer-height: 28px;
+  --open-footer-gap: 4px;
+  --open-footer-button-size: 28px;
+
+  /* Icon sizes. Toolbar and footer icons 16px (DS §2.2;
+     zen:src/zen/common/styles/zen-theme.css:169-172); the Library button
+     sprite is 20px (zen:src/zen/common/styles/zen-library-widget.css:22). */
+  --open-icon-size: 16px;
+  --open-library-icon-size: 20px;
+
+  /* Essentials grid: 3 columns at 186px and at 230px, gap 4px, padding
+     6px 5px 2px; tile box 50px tall (55.33 x 50 at 186px, 70 x 50 at 230px),
+     tile background inset 2px (51.33 x 46 at 186px). DS §1.5;
+     measure:essentials_grid.w186_n6, w186_n9, w230_n6, w230_n9 (columns 3,
+     container_padding_css, container_gap_css, tile_*_css_px).
+     The default capture has no Essentials; the grid shows only in the
+     ?state=essentials view (NOT VERIFIED: no capture). */
+  --open-essentials-columns: 3;
+  --open-essentials-gap: 4px;
+  --open-essentials-padding: 6px 5px 2px;
+  --open-essential-height: 50px;
+  --open-essential-inset: 2px;
+
+  /* ---------------------------------------------------------------------
+   * Type
+   * ------------------------------------------------------------------- */
+
+  /* UI font. Linux: the system default, no override (DS §5;
+     zen:src/zen/common/styles/zen-theme.css:283-295). On this VM fontconfig
+     maps it to DejaVu Sans. capture:main_window font 13.3333px Sans (10pt).
+     Linux 1rem = 13.3333px (DS §1.2; measure:sidebar_rem_sizes.root_font_size_px).
+     macOS and Windows values are not measured yet. */
+  --open-font-ui: system-ui;
+  --open-rem: 13.3333px;
+  --open-font-size-ui: var(--open-rem);
+
+  /* Tab font size: Linux inherits the UI font (macOS 1.25rem, Windows 14px).
+     DS §1.4; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:316-322. */
+  --open-font-size-tab: var(--open-font-size-ui);
+
+  /* Space name: font-size small (13px), weight 600.
+     zen:src/zen/spaces/zen-workspaces.css:190,265; capture:current_workspace_name. */
+  --open-font-size-space: 13px;
+  --open-font-weight-space: 600;
+
+  /* URL bar text. capture:urlbar fontSize 14px. */
+  --open-font-size-urlbar: 14px;
+
+  /* ---------------------------------------------------------------------
+   * Motion (not exercised by this static kit)
+   * ------------------------------------------------------------------- */
+
+  /* Motion's default tween ease ("easeOut"). DS §4.1;
+     measure:animations.tab_open.curve_fit and tab_close.curve_fit
+     (best_match easeOut, rmse 0.008). */
+  --open-ease-out: cubic-bezier(0, 0, 0.58, 1);
+
+  /* Critically damped spring (bounce 0), normalized to its duration. The
+     shape does not depend on the duration: (1 + a) e^-a = 0.001 at the end
+     gives a = 9.2334, x(t) = 1 - e^(-a t)(1 + a t), sampled at 33 points.
+     Model: DS §4.1 form 1. Fit: measure:animations.space_switch.curve_fit
+     (spring(bounce=0), rmse 0.007) and compact_mode_toggle_on. */
+  --open-spring-bounce-0: linear(
+    0, 0.0344, 0.1144, 0.215, 0.3208, 0.4228, 0.5164, 0.5993, 0.6711, 0.732, 0.7831,
+    0.8254, 0.8601, 0.8884, 0.9113, 0.9297, 0.9445, 0.9563, 0.9656, 0.973, 0.9789,
+    0.9835, 0.9871, 0.99, 0.9922, 0.994, 0.9953, 0.9964, 0.9972, 0.9978, 0.9983,
+    0.9987, 1
+  );
+
+  /* Tab press scale and timing. DS §4.2 #1; zen:src/zen/common/styles/zen-theme.css:256-259,
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:346-379. Not in measure.json. */
+  --open-tab-press-scale: 0.98;
+  --open-tab-press-duration: 0.1s;
+  --open-tab-press-ease: ease;
+
+  /* Tab open and close: opacity, scale and bottom margin as a Motion tween.
+     measure:animations.tab_open (120ms easeOut), animations.tab_close
+     (100ms easeOut); DS §4.2 #2-3. */
+  --open-tab-open-duration: 120ms;
+  --open-tab-close-duration: 100ms;
+  --open-tab-open-ease: var(--open-ease-out);
+  --open-tab-close-ease: var(--open-ease-out);
+
+  /* Space switch slide and background crossfade: spring bounce 0, 250ms.
+     measure:animations.space_switch, animations.prefs.workspace_switch_duration_ms;
+     DS §4.2 #4-5. */
+  --open-space-switch-duration: 250ms;
+  --open-space-switch-ease: var(--open-spring-bounce-0);
+
+  /* Compact Mode toggle (sidebar margin): spring bounce 0, 100ms, both
+     directions (the ease option is ignored). measure:animations.compact_mode_toggle_on,
+     compact_mode_toggle_off; DS §4.2 #9. */
+  --open-compact-toggle-duration: 100ms;
+  --open-compact-toggle-ease: var(--open-spring-bounce-0);
+
+  /* Compact Mode reveal: translate 250ms on a 101-stop pre-sampled spring
+     (peak 1.0109). Hide: translate 150ms ease; keep-hover 150ms.
+     measure:animations.compact_mode_reveal.waapi_animations[0].easing (values,
+     even spacing), compact_mode_hide, prefs.compact_keep_hover_duration_ms;
+     DS §4.2 #7-8. */
+  --open-compact-reveal-duration: 250ms;
+  --open-compact-reveal-ease: linear(
+    0, 0.002748, 0.010544, 0.022757, 0.038804, 0.058151, 0.080308, 0.104828, 0.131301, 0.159358,
+    0.188662, 0.21891, 0.249828, 0.281172, 0.312724, 0.344288, 0.375693, 0.40679, 0.437447, 0.467549,
+    0.497, 0.525718, 0.553633, 0.580688, 0.60684, 0.632052, 0.656298, 0.679562, 0.701831, 0.723104,
+    0.743381, 0.76267, 0.780983, 0.798335, 0.814744, 0.830233, 0.844826, 0.858549, 0.87143, 0.883498,
+    0.894782, 0.905314, 0.915125, 0.924247, 0.93271, 0.940547, 0.947787, 0.954463, 0.960603, 0.966239,
+    0.971397, 0.976106, 0.980394, 0.984286, 0.987808, 0.990984, 0.993837, 0.99639, 0.998664, 1.00068,
+    1.00246, 1.00401, 1.00536, 1.00653, 1.00752, 1.00836, 1.00905, 1.00962, 1.01007, 1.01041,
+    1.01065, 1.01081, 1.01089, 1.0109, 1.01086, 1.01076, 1.01061, 1.01043, 1.01021, 1.00996,
+    1.00968, 1.00939, 1.00908, 1.00875, 1.00842, 1.00808, 1.00774, 1.0074, 1.00705, 1.00671,
+    1.00637, 1.00604, 1.00571, 1.00539, 1.00508, 1.00478, 1.00449, 1.00421, 1.00394, 1.00367,
+    1.00342
+  );
+  --open-compact-hide-duration: 150ms;
+  --open-compact-hide-ease: ease;
+  --open-compact-keep-hover: 150ms;
+
+  /* Glance card: open 400ms ease-in-out, close 400ms ease-out (each over
+     keyframes that carry the arc; see DS §4.1). measure:animations.glance_open,
+     glance_close; prefs.glance_animation_duration_ms. */
+  --open-glance-duration: 400ms;
+  --open-glance-open-ease: ease-in-out;
+  --open-glance-close-ease: ease-out;
+
+  /* Toast hide: tween 200ms easeOut. measure:animations.toast_hide; DS §4.2 #14. */
+  --open-toast-hide-duration: 200ms;
+  --open-toast-hide-ease: var(--open-ease-out);
+
+  /* Close-button morph. DS §4.2 #13; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:984-1035.
+     Not in measure.json. */
+  --open-close-morph-duration: 0.12s;
+
+  /* Pinned separator collapse. DS §4.2;
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:139-144. Not in measure.json. */
+  --open-separator-duration: 0.08s;
+  --open-separator-fade-duration: 0.06s;
+}
