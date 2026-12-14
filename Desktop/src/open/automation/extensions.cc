@@ -21,7 +21,6 @@
 #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
 #include "components/devtools/simple_devtools_protocol_client/simple_devtools_protocol_client.h"
 #include "components/sessions/content/session_tab_helper.h"
-#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
@@ -89,7 +88,7 @@ void LoadUnpacked(Profile* profile, const std::string& path, Reply reply) {
 }
 
 std::string PopupId(content::WebContents* contents) {
-  return contents->GetPrimaryMainFrame()->GetFrameToken().ToString();
+  return contents->GetUniqueToken().ToString();
 }
 
 // Evaluate in the loaded popup's main world so the extension bindings and
@@ -128,6 +127,10 @@ class PopupEvaluation final
       return Finish(Error("rejected", "Popup script failed",
                           Dict().Set("reason", "javascript")));
     }
+    if (response.FindByDottedPath("result.result.unserializableValue")) {
+      return Finish(Error("rejected", "Popup result is not JSON",
+                          Dict().Set("reason", "unserializable")));
+    }
     auto* value = response.FindByDottedPath("result.result.value");
     Finish(Success(value ? std::move(*value) : Value()));
   }
@@ -143,17 +146,24 @@ class PopupEvaluation final
 };
 
 void OpenPopup(Window* window, const std::string& id, Reply reply) {
-  auto* container = ExtensionsContainer::From(*window);
-  auto* model = container ? container->GetActionForId(id) : nullptr;
-  if (!model) {
+  auto* profile = window->GetProfile();
+  auto* extension =
+      extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(id);
+  if (!extension) {
     return std::move(reply).Run(Error("no_such_extension", id));
   }
-  auto* action = static_cast<ExtensionActionViewModel*>(model);
-  auto* contents = action->GetCurrentWebContents();
-  auto* extension = action->GetExtension();
-  auto* button = extensions::ExtensionActionManager::Get(window->GetProfile())
-                     ->GetExtensionAction(*extension);
-  if (!contents || !action->IsEnabled(contents) ||
+  auto* container = ExtensionsContainer::From(*window);
+  if (!container) {
+    return std::move(reply).Run(
+        Error("rejected", id, Dict().Set("reason", "no-extensions-container")));
+  }
+  auto* action =
+      static_cast<ExtensionActionViewModel*>(container->GetActionForId(id));
+  auto* button =
+      extensions::ExtensionActionManager::Get(profile)->GetExtensionAction(*extension);
+  auto* contents = action ? action->GetCurrentWebContents() : nullptr;
+  if (!contents || !button || action->GetExtension() != extension ||
+      !action->IsEnabled(contents) ||
       !button->HasPopup(sessions::SessionTabHelper::IdForTab(contents).id())) {
     return std::move(reply).Run(
         Error("rejected", id, Dict().Set("reason", "no-popup")));
@@ -312,14 +322,16 @@ base::RepeatingCallbackList<void(const std::string&, int)>& InstallPrompts() {
 void EvaluatePopup(const std::string& popup,
                    const std::string& script,
                    Reply reply) {
-  auto* registry = extensions::ExtensionHostRegistry::Get(
-      ProfileManager::GetLastUsedProfile());
-  for (const auto& host : registry->extension_hosts()) {
-    if (host->extension_host_type() ==
-            extensions::mojom::ViewType::kExtensionPopup &&
-        PopupId(host->host_contents()) == popup) {
-      return (new PopupEvaluation(std::move(reply)))
-          ->Run(host->host_contents(), script);
+  // A popup belongs to the window that opened it, even after a profile switch.
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    auto* registry = extensions::ExtensionHostRegistry::Get(window->GetProfile());
+    for (const auto& host : registry->extension_hosts()) {
+      if (host->extension_host_type() ==
+              extensions::mojom::ViewType::kExtensionPopup &&
+          PopupId(host->host_contents()) == popup) {
+        return (new PopupEvaluation(std::move(reply)))
+            ->Run(host->host_contents(), script);
+      }
     }
   }
   std::move(reply).Run(Error("no_such_element", "Popup closed"));
