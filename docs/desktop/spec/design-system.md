@@ -59,7 +59,7 @@ Firefox scales that Zen uses (upstream, from the shipped build):
 | `--font-weight-semibold` | 600 | same file:393 |
 | `--inactive-window-transition` | 0.2s ease (0s when reduced motion) | `omni:browser/chrome/browser/skin/classic/browser/browser-shared.css:170,184` |
 
-`rem` in chrome documents follows the root font size, which Firefox takes from the OS UI font. The px value of every rem token is therefore OS-dependent. **guess**: 13px on macOS. **capture** the root font size on each OS before converting rem values.
+`rem` in chrome documents follows the root font size, which Firefox takes from the OS UI font. The px value of every rem token is therefore OS-dependent. Linux measured (`measure.json` `sidebar_rem_sizes.root_font_size_px`, `sidebar_rem_sizes.rem_tokens_px`, `sidebar_rem_sizes.sidebar_elements`): root `1rem` = 13.3333px (`Sans`); `--space-xxsmall`…`xxlarge` = 1.67 / 3.33 / 6.67 / 10 / 13.33 / 20 / 26.67 px; `--zen-button-padding` = 8px 16px; `--font-size-small/large/xlarge` = 12 / 15.1 / 19.57 px; active tab text = 13.3333px, URL bar = 14px, Space indicator name = 13px, workspaces footer = 10px, toolbox padding = `0px 5px 5px`, tab content padding = `0px 8px`. **guess**: 13px on macOS. **capture** the root font size on macOS and Windows before converting rem values there.
 
 ### 1.3 Core theme variables
 
@@ -130,7 +130,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Item | Value | Source |
 |---|---|---|
 | Tile height (expanded sidebar) | 46px (`--tab-min-height` on `#zen-essentials`) | `vertical-tabs.css:611-613` |
-| Grid | auto-fit columns, min width max(23.7%, tile height + 4px), gap 4px. **capture** the column count at 186px and 230px (3 or 4) | `vertical-tabs.css:1243-1266` |
+| Grid | auto-fit columns, min width max(23.7%, tile height + 4px), gap 4px. Measured: 3 columns at both 186px and 230px sidebar widths with 6, 7 (no `data-hack-type`), and 9 Essentials — tile box 55.33 × 50 px (`.tab-background` 51.33 × 46 px) at 186px, and 70 × 50 px (`.tab-background` 66 × 46 px) at 230px | `vertical-tabs.css:1243-1266`, `measure.json` (`essentials_grid.w186_n6`, `w186_n7`, `w186_n9`, `w230_n6`, `w230_n7`, `w230_n9`) |
 | Grid variants | `data-hack-type` 1: min 30%, auto width; 2: two 23% tracks; 3: min max(25%, 48px) | `vertical-tabs.css:1253-1261` |
 | Padding (single toolbar) | 6px top, 2px bottom | `vertical-tabs.css:1270-1273` |
 | Unselected tile bg | `--zen-toolbar-element-bg`, no border | `vertical-tabs.css:1296-1299` |
@@ -217,7 +217,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Metric | Value | Source |
 |---|---|---|
 | Row content height | 36px (Firefox default density; Zen locks `browser.nova.enabled` and `sidebar.verticalTabs` off) | `omni:browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css:31-32`, `prefs/firefox/browser.yaml:36-38,117-119` |
-| Vertical margin | 2px above and below (derived row pitch 40px; **capture**) | `vertical-tabs.css:329` |
+| Vertical margin | 2px above and below on `.tab-background`; measured tab row height 40px CSS (`.tab-background` 36px CSS) and row pitch 40px CSS (40px physical at DPR 1, 80px physical at DPR 2) | `vertical-tabs.css:329`, `measure.json` (`tab_row.dpr_1`, `tab_row.dpr_2`) |
 | Horizontal padding | 8px; icon end margin 8.5px | `vertical-tabs.css:658-660` |
 | Icon side margins (expanded) | end = inner padding 10px; start = 10/3 px | `vertical-tabs.css:568-571,732-739` |
 | Folder indent | 14px per level (JS can override) | `src/zen/folders/zen-folders.css:55` |
@@ -369,7 +369,7 @@ Zen uses three spring forms. Open Desktop must reproduce each one.
 2. **Motion `visualDuration` + `bounce`**: ω = 2π / (1.2 × visualDuration); stiffness = ω²; damping = 2 × clamp(1 − bounce, 0.05, 1) × ω (same file).
 3. **Zen `springProgress`**: same ω and ζ as form 2; it samples the unit spring at 120 Hz until it is within 0.01 of rest and plays the samples as a `linear` keyframe list (`src/zen/common/modules/ZenUIManager.mjs:10,194-289`). `springVisualDuration(d, bounce)` picks a visual duration so the spring is still after d ms (`src/zen/common/modules/ZenUIManager.mjs:234-237`).
 
-Motion option keys. Motion builds its timing function from the `ease` option (`src/zen/vendor/motion.min.mjs`: the easing is computed from `ease` and duration). Several Zen calls pass `easing` instead (tab open and close, `ZenVerticalTabsManager.mjs:177-178,220-221`; split view `src/zen/split-view/ZenViewSplitter.mjs:535-540`). **guess**: Motion ignores `easing`, so those calls run with Motion's default tween ease. **guess**: a call with `bounce` but no `type` (toast hide and reuse, `ZenToasts.mjs:52,91`) is a tween, and `ease` next to `type: "spring"` (Compact Mode toggle) has no effect. Settle all three by a Zen capture of the frame timing before implementing.
+Motion option keys (verified by rAF capture in `measure.json` `animations.*`). Motion builds its timing function from the `ease` option (`src/zen/vendor/motion.min.mjs`, defaulting `e.ease ?? (e.ease = "easeOut")` = `cubic-bezier(0, 0, 0.58, 1)`). Several Zen calls pass `easing` instead (tab open and close, `ZenVerticalTabsManager.mjs:177-178,220-221`; split view `src/zen/split-view/ZenViewSplitter.mjs:535-540`). Verified: Motion ignores `easing`, so tab open (120ms) and tab close (100ms) run as Motion JS rAF tweens with Motion's default `easeOut` (`cubic-bezier(0, 0, 0.58, 1)`) (`animations.tab_open`, `animations.tab_close`). Verified: a call with `bounce` but no `type` (toast hide and reuse phase 1, `ZenToasts.mjs:52,91`) runs as a tween with default `easeOut` (not a spring), whereas toast reuse phase 2 (`type: "spring"`, `bounce: 0.2`, 500ms) runs as an underdamped spring peaking at scale 1.012 (`animations.toast_hide`, `animations.toast_reuse`). Verified: `ease` next to `type: "spring"` (Compact Mode toggle on/off) has no effect; both directions run the critically damped `spring(bounce=0, duration=0.1s)` (`animations.compact_mode_toggle_on`, `animations.compact_mode_toggle_off`). Also verified by `measure.json`: Space switch slides on `spring(bounce=0, 250ms)` with a 33-stop `linear(...)` WAAPI background crossfade (`animations.space_switch`); Compact Mode reveal runs CSS `transition: translate 250ms linear(101 stops)` with 1.08% overshoot and hide runs CSS `transition: translate 150ms ease` (`animations.compact_mode_reveal`, `animations.compact_mode_hide`); Glance open runs WAAPI 400ms `ease-in-out` over 91 softened-spring keyframes (parent: WAAPI 400ms `linear` over 50 spring keyframes) and Glance close runs WAAPI 400ms `ease-out` over 91 `1-(1-t)^6` keyframes (parent: WAAPI 338.09ms `linear` over 42 spring keyframes) (`animations.glance_open`, `animations.glance_close`).
 
 The Compact Mode reveal curve is a pre-sampled spring in CSS: 101 `linear()` stops over 0.25s, overshoot peak 1.0109 at 73%, ending at 1.0034 (`src/zen/compact-mode/sidebar.inc.css:167-269`).
 

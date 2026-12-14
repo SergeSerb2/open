@@ -19,10 +19,13 @@ from __future__ import annotations
 import argparse
 import base64
 import configparser
+from contextlib import contextmanager
 import http.server
 import io
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -30,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -301,7 +305,13 @@ def verify_zen_binary(zen_dir: Path) -> tuple[Path, str]:
     return zen_bin, version
 
 
-def write_profile_prefs(profile_dir: Path, marionette_port: int, scale: int) -> None:
+def write_profile_prefs(
+    profile_dir: Path,
+    marionette_port: int,
+    scale: int,
+    *,
+    reduced_motion: bool = True,
+) -> None:
     prefs = [
         f'user_pref("marionette.port", {marionette_port});',
         'user_pref("zen.welcome-screen.seen", true);',
@@ -321,7 +331,7 @@ def write_profile_prefs(profile_dir: Path, marionette_port: int, scale: int) -> 
         'user_pref("extensions.getAddons.cache.enabled", false);',
         'user_pref("browser.uitour.enabled", false);',
         'user_pref("browser.chrome.disableRemoteControlCueForTests", true);',
-        'user_pref("ui.prefersReducedMotion", 1);',
+        f'user_pref("ui.prefersReducedMotion", {1 if reduced_motion else 0});',
         'user_pref("ui.systemUsesDarkTheme", 0);',
         'user_pref("layout.css.prefers-color-scheme.content-override", 2);',
         f'user_pref("layout.css.devPixelsPerPx", "{float(scale):.1f}");',
@@ -378,11 +388,17 @@ def wait_for_zen_ready(client: Marionette) -> None:
     )
 
 
-def exec_async_checked(client: Marionette, script: str, args: list[Any] | None = None) -> Any:
+def exec_async_checked(
+    client: Marionette,
+    script: str,
+    args: list[Any] | None = None,
+    *,
+    timeout_ms: int = 30000,
+) -> Any:
     res = client.execute_async_script(
         script,
         script_args=args or [],
-        script_timeout=30000,
+        script_timeout=timeout_ms,
     )
     if not isinstance(res, dict) or not res.get("ok"):
         raise RuntimeError(f"Chrome script failed: {res!r}")
@@ -472,6 +488,7 @@ def disable_local_developer_mode(client: Marionette, base_url: str) -> None:
         })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
         """,
         [base_url],
+        timeout_ms=120000,
     )
 
 
@@ -1272,11 +1289,14 @@ def capture_space_switch(client: Marionette, base_url: str) -> dict[str, Any]:
     return switch_info
 
 
-def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
-    zen_bin, zen_version = verify_zen_binary(zen_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    server, base_url = start_local_server()
+@contextmanager
+def _zen_session(
+    zen_bin: Path,
+    base_url: str,
+    scale: int,
+    *,
+    reduced_motion: bool = True,
+) -> Iterator[Marionette]:
     display = find_free_display()
     marionette_port = find_free_port()
     profile_dir = Path(tempfile.mkdtemp(prefix="zen-capture-profile-"))
@@ -1286,7 +1306,12 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
     client: Marionette | None = None
 
     try:
-        write_profile_prefs(profile_dir, marionette_port, scale)
+        write_profile_prefs(
+            profile_dir,
+            marionette_port,
+            scale,
+            reduced_motion=reduced_motion,
+        )
         xvfb = start_xvfb(display, LOGICAL_WIDTH, LOGICAL_HEIGHT, scale)
 
         env = os.environ.copy()
@@ -1322,47 +1347,7 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
         disable_local_developer_mode(client, base_url)
         client.set_window_rect(x=0, y=0, width=LOGICAL_WIDTH, height=LOGICAL_HEIGHT)
         settle_ui(client, delay_ms=500)
-
-        results: list[tuple[str, Path, Path, tuple[int, int]]] = []
-
-        # 1. Default window with sidebar (light)
-        details = capture_default(client, base_url)
-        png, js, size = save_capture(client, out_dir, "default", zen_version, scale, details)
-        results.append(("default", png, js, size))
-
-        # 2. Default window with OS and content color scheme set to dark
-        details = capture_default_dark(client)
-        png, js, size = save_capture(client, out_dir, "default-dark", zen_version, scale, details)
-        results.append(("default-dark", png, js, size))
-        exit_default_dark(client)
-
-        # 3. Compact Mode
-        details = capture_compact_mode(client)
-        png, js, size = save_capture(client, out_dir, "compact-mode", zen_version, scale, details)
-        results.append(("compact-mode", png, js, size))
-        exit_compact_mode(client)
-
-        # 4. Split View with two local pages
-        details = capture_split_view(client, base_url)
-        png, js, size = save_capture(client, out_dir, "split-view", zen_version, scale, details)
-        results.append(("split-view", png, js, size))
-        exit_split_view(client, base_url)
-
-        # 5. Glance open on a local link
-        details = capture_glance(client, base_url)
-        png, js, size = save_capture(client, out_dir, "glance", zen_version, scale, details)
-        results.append(("glance", png, js, size))
-        exit_glance(client)
-
-        # 6. Space switch
-        details = capture_space_switch(client, base_url)
-        png, js, size = save_capture(client, out_dir, "space-switch", zen_version, scale, details)
-        results.append(("space-switch", png, js, size))
-
-        print(f"Captured {len(results)} states from Zen {zen_version} at {scale}x scale:")
-        for state, png_path, json_path, size in results:
-            print(f"  {state:14s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
-
+        yield client
     finally:
         if client is not None:
             try:
@@ -1383,13 +1368,1551 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
             except subprocess.TimeoutExpired:
                 xvfb.kill()
                 xvfb.wait(timeout=5)
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
+    zen_bin, zen_version = verify_zen_binary(zen_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    server, base_url = start_local_server()
+    try:
+        with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
+            results: list[tuple[str, Path, Path, tuple[int, int]]] = []
+
+            # 1. Default window with sidebar (light)
+            details = capture_default(client, base_url)
+            png, js, size = save_capture(client, out_dir, "default", zen_version, scale, details)
+            results.append(("default", png, js, size))
+
+            # 2. Default window with OS and content color scheme set to dark
+            details = capture_default_dark(client)
+            png, js, size = save_capture(
+                client, out_dir, "default-dark", zen_version, scale, details
+            )
+            results.append(("default-dark", png, js, size))
+            exit_default_dark(client)
+
+            # 3. Compact Mode
+            details = capture_compact_mode(client)
+            png, js, size = save_capture(
+                client, out_dir, "compact-mode", zen_version, scale, details
+            )
+            results.append(("compact-mode", png, js, size))
+            exit_compact_mode(client)
+
+            # 4. Split View with two local pages
+            details = capture_split_view(client, base_url)
+            png, js, size = save_capture(client, out_dir, "split-view", zen_version, scale, details)
+            results.append(("split-view", png, js, size))
+            exit_split_view(client, base_url)
+
+            # 5. Glance open on a local link
+            details = capture_glance(client, base_url)
+            png, js, size = save_capture(client, out_dir, "glance", zen_version, scale, details)
+            results.append(("glance", png, js, size))
+            exit_glance(client)
+
+            # 6. Space switch
+            details = capture_space_switch(client, base_url)
+            png, js, size = save_capture(
+                client, out_dir, "space-switch", zen_version, scale, details
+            )
+            results.append(("space-switch", png, js, size))
+
+            print(f"Captured {len(results)} states from Zen {zen_version} at {scale}x scale:")
+            for state, png_path, json_path, size in results:
+                print(f"  {state:14s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
+    finally:
         server.shutdown()
         server.server_close()
-        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def measure_tab_row(client: Marionette, base_url: str, expected_scale: int) -> dict[str, Any]:
+    """Measure tab row height and vertical row pitch at the active devicePixelRatio."""
+    open_and_load_tab(client, f"{base_url}/home.html", select=True)
+    open_and_load_tab(client, f"{base_url}/notes.html", select=False)
+    open_and_load_tab(client, f"{base_url}/split-left.html", select=False)
+    open_and_load_tab(client, f"{base_url}/split-right.html", select=False)
+    settle_ui(client, delay_ms=400)
+
+    data = exec_async_checked(
+        client,
+        """
+        const [expectedScale, done] = arguments;
+        (async () => {
+          const dpr = window.devicePixelRatio;
+          if (Math.abs(dpr - expectedScale) > 0.01) {
+            throw new Error(
+              "measure_tab_row: expected devicePixelRatio=" + expectedScale + ", got " + dpr
+            );
+          }
+
+          const tabs = Array.from(
+            document.querySelectorAll(
+              "zen-workspace[active='true'] .tabbrowser-tab:not([zen-empty-tab='true']):not([pinned])"
+            )
+          );
+          if (tabs.length < 4) {
+            throw new Error("measure_tab_row: expected at least 4 normal tabs, got " + tabs.length);
+          }
+
+          const round2 = v => Number(v.toFixed(2));
+          const serialized = tabs.map((tab, idx) => {
+            const rect = tab.getBoundingClientRect();
+            const bg = tab.querySelector(".tab-background");
+            const content = tab.querySelector(".tab-content");
+            const stack = tab.querySelector(".tab-stack");
+            if (!bg || !content || !stack) {
+              throw new Error("measure_tab_row: missing tab sub-elements on tab index " + idx);
+            }
+            const bgRect = bg.getBoundingClientRect();
+            const contentRect = content.getBoundingClientRect();
+            const stackRect = stack.getBoundingClientRect();
+            const cs = window.getComputedStyle(tab);
+            const bgCs = window.getComputedStyle(bg);
+            const contentCs = window.getComputedStyle(content);
+            if (rect.height <= 0 || bgRect.height <= 0) {
+              throw new Error(
+                "measure_tab_row: non-positive tab height at index " + idx +
+                ": tab=" + rect.height + ", bg=" + bgRect.height
+              );
+            }
+            return {
+              index: idx,
+              selected: tab.hasAttribute("selected"),
+              bbox_css: {
+                x: round2(rect.x),
+                y: round2(rect.y),
+                width: round2(rect.width),
+                height: round2(rect.height),
+                top: round2(rect.top),
+                bottom: round2(rect.bottom),
+              },
+              tab_background_css: {
+                y: round2(bgRect.y),
+                width: round2(bgRect.width),
+                height: round2(bgRect.height),
+                top: round2(bgRect.top),
+                bottom: round2(bgRect.bottom),
+              },
+              tab_content_css: {
+                height: round2(contentRect.height),
+              },
+              tab_stack_css: {
+                height: round2(stackRect.height),
+              },
+              computed: {
+                tab_margin_top: cs.marginTop,
+                tab_margin_bottom: cs.marginBottom,
+                tab_padding_top: cs.paddingTop,
+                tab_padding_bottom: cs.paddingBottom,
+                tab_min_height: cs.minHeight,
+                tab_height: cs.height,
+                tab_min_height_var: cs.getPropertyValue("--tab-min-height").trim(),
+                bg_margin_top: bgCs.marginTop,
+                bg_margin_bottom: bgCs.marginBottom,
+                bg_min_height: bgCs.minHeight,
+                bg_height: bgCs.height,
+                bg_border_radius: bgCs.borderRadius,
+                content_padding: contentCs.padding,
+              },
+            };
+          });
+
+          const pairPitches = [];
+          const bgPairPitches = [];
+          for (let i = 0; i + 1 < serialized.length; i++) {
+            const p = round2(serialized[i + 1].bbox_css.top - serialized[i].bbox_css.top);
+            const bgP = round2(
+              serialized[i + 1].tab_background_css.top - serialized[i].tab_background_css.top
+            );
+            if (p <= 0 || bgP <= 0) {
+              throw new Error("measure_tab_row: non-positive row pitch at pair " + i);
+            }
+            pairPitches.push(p);
+            bgPairPitches.push(bgP);
+          }
+
+          const pitchSpread = Math.max(...pairPitches) - Math.min(...pairPitches);
+          if (pitchSpread > 0.5) {
+            throw new Error(
+              "measure_tab_row: inconsistent row pitches across tabs: " +
+              JSON.stringify(pairPitches)
+            );
+          }
+
+          const tabHeights = serialized.map(t => t.bbox_css.height);
+          const bgHeights = serialized.map(t => t.tab_background_css.height);
+          const contentHeights = serialized.map(t => t.tab_content_css.height);
+          const mean = arr => round2(arr.reduce((a, b) => a + b, 0) / arr.length);
+
+          const tabHeightCss = mean(tabHeights);
+          const bgHeightCss = mean(bgHeights);
+          const contentHeightCss = mean(contentHeights);
+          const rowPitchCss = mean(pairPitches);
+          const newtabBtn =
+            document.getElementById("vertical-tabs-newtab-button") ||
+            document.getElementById("tabs-newtab-button");
+          const newtabRect = newtabBtn ? newtabBtn.getBoundingClientRect() : null;
+          const tabbrowserTabs = document.getElementById("tabbrowser-tabs");
+          const tabMinHeightVar = tabbrowserTabs
+            ? window.getComputedStyle(tabbrowserTabs).getPropertyValue("--tab-min-height").trim()
+            : null;
+
+          done({
+            ok: true,
+            value: {
+              device_pixel_ratio: dpr,
+              tab_count: serialized.length,
+              tab_min_height_var: tabMinHeightVar,
+              tab_element_height_css_px: tabHeightCss,
+              tab_element_height_phys_px: round2(tabHeightCss * dpr),
+              tab_background_height_css_px: bgHeightCss,
+              tab_background_height_phys_px: round2(bgHeightCss * dpr),
+              tab_content_height_css_px: contentHeightCss,
+              tab_content_height_phys_px: round2(contentHeightCss * dpr),
+              row_pitch_css_px: rowPitchCss,
+              row_pitch_phys_px: round2(rowPitchCss * dpr),
+              pair_pitches_css_px: pairPitches,
+              bg_pair_pitches_css_px: bgPairPitches,
+              newtab_button_id: newtabBtn ? newtabBtn.id : null,
+              newtab_button_height_css_px: newtabRect ? round2(newtabRect.height) : null,
+              computed_margins_css: {
+                tab_margin_top: serialized[0].computed.tab_margin_top,
+                tab_margin_bottom: serialized[0].computed.tab_margin_bottom,
+                tab_padding_top: serialized[0].computed.tab_padding_top,
+                tab_padding_bottom: serialized[0].computed.tab_padding_bottom,
+                bg_margin_top: serialized[0].computed.bg_margin_top,
+                bg_margin_bottom: serialized[0].computed.bg_margin_bottom,
+              },
+              tabs: serialized,
+            },
+          });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [expected_scale],
+    )
+    return data
+
+
+def measure_essentials_grid(client: Marionette, base_url: str) -> dict[str, Any]:
+    """Measure Essentials grid columns and tile sizes at 186px and 230px sidebar widths."""
+    # Pre-open 9 local pages that we will progressively add to Essentials (6, 7, 9).
+    essential_urls = [f"{base_url}/home.html?essential={i}" for i in range(1, 10)]
+    for url in essential_urls:
+        open_and_load_tab(client, url, select=False)
+    settle_ui(client, delay_ms=300)
+
+    return exec_async_checked(
+        client,
+        """
+        const [urls, done] = arguments;
+        (async () => {
+          const toolbox = document.getElementById("navigator-toolbox");
+          if (!toolbox) {
+            throw new Error("measure_essentials_grid: #navigator-toolbox not found");
+          }
+          const initialWidthStyle = toolbox.style.width;
+          const initialSidebarVar = toolbox.style.getPropertyValue("--zen-sidebar-width");
+          const initialWidthAttr = toolbox.getAttribute("width");
+
+          const waitSettled = async (ms = 420) => {
+            await new Promise(r => setTimeout(r, ms));
+            const container = document.querySelector(".zen-essentials-container:not([hidden='true'])");
+            if (container) {
+              const anims = container.getAnimations();
+              if (anims.length) {
+                await Promise.allSettled(anims.map(a => a.finished));
+              }
+            }
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          };
+
+          const setSidebarWidth = async widthPx => {
+            const val = `${widthPx}px`;
+            toolbox.style.width = val;
+            toolbox.style.setProperty("--zen-sidebar-width", val);
+            toolbox.setAttribute("width", val);
+            window.dispatchEvent(new Event("resize"));
+            await waitSettled(450);
+            const actual = toolbox.getBoundingClientRect().width;
+            if (Math.abs(actual - widthPx) > 0.5) {
+              throw new Error(
+                "measure_essentials_grid: failed to set sidebar width to " +
+                widthPx + "px, actual=" + actual
+              );
+            }
+            return Number(actual.toFixed(2));
+          };
+
+          const addEssentialsUpTo = async targetCount => {
+            const currentTabs = () =>
+              Array.from(document.querySelectorAll(".tabbrowser-tab[zen-essential='true']"));
+            while (currentTabs().length < targetCount) {
+              const idx = currentTabs().length;
+              const url = urls[idx];
+              const tab = Array.from(gBrowser.tabs).find(
+                t => !t.hasAttribute("zen-essential") && gBrowser.getBrowserForTab(t).currentURI.spec === url
+              );
+              if (!tab) {
+                throw new Error("measure_essentials_grid: could not find tab for " + url);
+              }
+              const added = gZenPinnedTabManager.addToEssentials(tab);
+              if (!added) {
+                throw new Error("measure_essentials_grid: addToEssentials returned false for " + url);
+              }
+            }
+            await waitSettled(450);
+            const count = currentTabs().length;
+            if (count !== targetCount) {
+              throw new Error(
+                "measure_essentials_grid: expected " + targetCount + " essentials, got " + count
+              );
+            }
+          };
+
+          const measureAt = async (widthPx, expectedCount) => {
+            const actualSidebarWidth = await setSidebarWidth(widthPx);
+            const container = document.querySelector(".zen-essentials-container:not([hidden='true'])");
+            if (!container) {
+              throw new Error("measure_essentials_grid: visible .zen-essentials-container not found");
+            }
+            const tiles = Array.from(
+              container.querySelectorAll(":scope > .tabbrowser-tab[zen-essential='true']")
+            );
+            if (tiles.length !== expectedCount) {
+              throw new Error(
+                "measure_essentials_grid: expected " + expectedCount +
+                " essential tiles in container, got " + tiles.length
+              );
+            }
+
+            const cs = window.getComputedStyle(container);
+            const cRect = container.getBoundingClientRect();
+            const gtc = cs.gridTemplateColumns.trim();
+            const gtcCols = gtc.split(/\\s+/).filter(Boolean);
+            const round2 = v => Number(v.toFixed(2));
+
+            const tileData = tiles.map((t, i) => {
+              const r = t.getBoundingClientRect();
+              const bg = t.querySelector(".tab-background");
+              const bgR = bg ? bg.getBoundingClientRect() : null;
+              if (r.width <= 0 || r.height <= 0) {
+                throw new Error(
+                  "measure_essentials_grid: non-positive tile rect at index " + i +
+                  ": " + JSON.stringify({ w: r.width, h: r.height })
+                );
+              }
+              return {
+                index: i,
+                x: round2(r.x),
+                y: round2(r.y),
+                width: round2(r.width),
+                height: round2(r.height),
+                bg_width: bgR ? round2(bgR.width) : null,
+                bg_height: bgR ? round2(bgR.height) : null,
+              };
+            });
+
+            const uniqueLefts = [...new Set(tileData.map(t => Math.round(t.x)))].sort((a, b) => a - b);
+            const uniqueTops = [...new Set(tileData.map(t => Math.round(t.y)))].sort((a, b) => a - b);
+            const firstRowCount = tileData.filter(t => Math.round(t.y) === uniqueTops[0]).length;
+
+            if (firstRowCount !== gtcCols.length) {
+              throw new Error(
+                "measure_essentials_grid: column count mismatch at w=" + widthPx +
+                ", n=" + expectedCount + ": firstRowCount=" + firstRowCount +
+                ", gridTemplateColumns=" + gtc
+              );
+            }
+
+            const uniqueWidths = [...new Set(tileData.map(t => t.width))].sort((a, b) => a - b);
+            const uniqueHeights = [...new Set(tileData.map(t => t.height))].sort((a, b) => a - b);
+            const uniqueBgWidths = [...new Set(tileData.map(t => t.bg_width).filter(v => v !== null))].sort((a, b) => a - b);
+            const uniqueBgHeights = [...new Set(tileData.map(t => t.bg_height).filter(v => v !== null))].sort((a, b) => a - b);
+
+            return {
+              sidebar_width_target_px: widthPx,
+              sidebar_width_actual_css_px: actualSidebarWidth,
+              essentials_count: expectedCount,
+              data_hack_type: container.getAttribute("data-hack-type"),
+              container_width_css_px: round2(cRect.width),
+              container_height_css_px: round2(cRect.height),
+              container_padding_css: cs.padding,
+              container_gap_css: cs.gap,
+              computed_grid_template_columns: gtc,
+              columns: firstRowCount,
+              rows: uniqueTops.length,
+              unique_left_positions_px: uniqueLefts,
+              tile_width_css_px: tileData[0].width,
+              tile_height_css_px: tileData[0].height,
+              unique_tile_widths_css_px: uniqueWidths,
+              unique_tile_heights_css_px: uniqueHeights,
+              tile_bg_width_css_px: tileData[0].bg_width,
+              tile_bg_height_css_px: tileData[0].bg_height,
+              unique_tile_bg_widths_css_px: uniqueBgWidths,
+              unique_tile_bg_heights_css_px: uniqueBgHeights,
+              tiles: tileData,
+            };
+          };
+
+          const results = {};
+          try {
+            await addEssentialsUpTo(6);
+            results.w186_n6 = await measureAt(186, 6);
+            results.w230_n6 = await measureAt(230, 6);
+
+            // 7 Essentials has no data-hack-type, exercising the default 23.7% grid rule.
+            await addEssentialsUpTo(7);
+            results.w186_n7 = await measureAt(186, 7);
+            results.w230_n7 = await measureAt(230, 7);
+
+            await addEssentialsUpTo(9);
+            results.w186_n9 = await measureAt(186, 9);
+            results.w230_n9 = await measureAt(230, 9);
+          } finally {
+            // Remove the temporary essential tabs and restore initial sidebar width.
+            const essentialTabs = Array.from(
+              document.querySelectorAll(".tabbrowser-tab[zen-essential='true']")
+            );
+            for (const tab of essentialTabs) {
+              gZenPinnedTabManager.removeEssentials(tab, true);
+              gBrowser.removeTab(tab, { animate: false });
+            }
+            if (initialWidthStyle) {
+              toolbox.style.width = initialWidthStyle;
+            }
+            if (initialSidebarVar) {
+              toolbox.style.setProperty("--zen-sidebar-width", initialSidebarVar);
+            }
+            if (initialWidthAttr !== null) {
+              toolbox.setAttribute("width", initialWidthAttr);
+            }
+            window.dispatchEvent(new Event("resize"));
+            await waitSettled(300);
+          }
+
+          done({ ok: true, value: results });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [essential_urls],
+        timeout_ms=60000,
+    )
+
+
+def measure_sidebar_rem_sizes(client: Marionette) -> dict[str, Any]:
+    """Measure root font size (1rem), rem-based token px values, and sidebar element typography/paddings."""
+    return exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          const root = document.documentElement;
+          const rootCs = window.getComputedStyle(root);
+          const rootFontSizePx = parseFloat(rootCs.fontSize);
+          if (!Number.isFinite(rootFontSizePx) || rootFontSizePx <= 0) {
+            throw new Error("measure_sidebar_rem_sizes: invalid root fontSize: " + rootCs.fontSize);
+          }
+
+          const probe = document.createElement("div");
+          probe.style.position = "fixed";
+          probe.style.visibility = "hidden";
+          probe.style.pointerEvents = "none";
+          probe.style.top = "-9999px";
+          probe.style.left = "-9999px";
+          root.appendChild(probe);
+
+          const resolveLengthPx = (expr) => {
+            probe.style.width = "";
+            probe.style.width = expr;
+            const px = parseFloat(window.getComputedStyle(probe).width);
+            if (!Number.isFinite(px)) {
+              throw new Error("measure_sidebar_rem_sizes: failed to resolve CSS length: " + expr);
+            }
+            return Number(px.toFixed(4));
+          };
+
+          const remTokens = {};
+          try {
+            remTokens["1rem"] = { raw: "1rem", px: resolveLengthPx("1rem") };
+
+            const lengthVars = [
+              "--space-xxsmall",
+              "--space-xsmall",
+              "--space-small",
+              "--space-medium",
+              "--space-large",
+              "--space-xlarge",
+              "--space-xxlarge",
+              "--font-size-small",
+              "--font-size-root",
+              "--font-size-large",
+              "--font-size-xlarge",
+              "--zen-tabs-macos-font-size",
+              "--zen-big-accent-button-font-size",
+              "--zen-loading-progress-bar-height",
+              "--zen-loading-progress-bar-width",
+              "--zen-spaces-texture-wrapper-size",
+            ];
+            for (const varName of lengthVars) {
+              const raw = rootCs.getPropertyValue(varName).trim();
+              if (!raw) {
+                continue;
+              }
+              remTokens[varName] = {
+                raw,
+                px: resolveLengthPx(`var(${varName})`),
+              };
+            }
+
+            // Shorthand padding token: --zen-button-padding (e.g. "0.6rem 1.2rem")
+            const btnPaddingRaw = rootCs.getPropertyValue("--zen-button-padding").trim();
+            if (btnPaddingRaw) {
+              probe.style.padding = "";
+              probe.style.padding = "var(--zen-button-padding)";
+              const pCs = window.getComputedStyle(probe);
+              remTokens["--zen-button-padding"] = {
+                raw: btnPaddingRaw,
+                padding_top_px: Number(parseFloat(pCs.paddingTop).toFixed(4)),
+                padding_right_px: Number(parseFloat(pCs.paddingRight).toFixed(4)),
+                padding_bottom_px: Number(parseFloat(pCs.paddingBottom).toFixed(4)),
+                padding_left_px: Number(parseFloat(pCs.paddingLeft).toFixed(4)),
+              };
+            }
+
+            // Explicit rem expressions from Zen sidebar/urlbar CSS
+            for (const [label, expr] of [
+              ["urlbar_single_toolbar_open_40rem", "40rem"],
+              ["urlbar_floating_min_62rem", "62rem"],
+            ]) {
+              remTokens[label] = { raw: expr, px: resolveLengthPx(expr) };
+            }
+          } finally {
+            probe.remove();
+          }
+
+          const elementSelectors = [
+            ["root", ":root"],
+            ["main_window", "#main-window"],
+            ["navigator_toolbox", "#navigator-toolbox"],
+            ["titlebar", "#titlebar"],
+            ["sidebar_top_buttons", "#zen-sidebar-top-buttons"],
+            ["nav_bar", "#nav-bar"],
+            ["urlbar", "#urlbar"],
+            ["urlbar_input", "#urlbar-input"],
+            ["active_tab", "zen-workspace[active='true'] .tabbrowser-tab[selected]"],
+            ["active_tab_content", "zen-workspace[active='true'] .tabbrowser-tab[selected] .tab-content"],
+            ["active_tab_label", "zen-workspace[active='true'] .tabbrowser-tab[selected] .tab-label"],
+            ["vertical_newtab_button", "#vertical-tabs-newtab-button"],
+            ["vertical_newtab_button_label", "#vertical-tabs-newtab-button .toolbarbutton-text"],
+            ["newtab_button", "#tabs-newtab-button"],
+            ["newtab_button_label", "#tabs-newtab-button .toolbarbutton-text"],
+            ["workspace_indicator", "zen-workspace[active='true'] .zen-current-workspace-indicator"],
+            ["workspace_indicator_name", "zen-workspace[active='true'] .zen-current-workspace-indicator-name"],
+            ["sidebar_foot_buttons", "#zen-sidebar-foot-buttons"],
+            ["workspaces_button", "#zen-workspaces-button"],
+            ["essentials_container", ".zen-essentials-container:not([hidden='true'])"],
+          ];
+
+          const sidebarElements = {};
+          const required = new Set([
+            "root",
+            "navigator_toolbox",
+            "active_tab",
+            "active_tab_label",
+            "newtab_button",
+            "workspace_indicator_name",
+          ]);
+          for (const [key, sel] of elementSelectors) {
+            const el = document.querySelector(sel);
+            if (!el) {
+              if (required.has(key)) {
+                throw new Error("measure_sidebar_rem_sizes: required element missing: " + sel);
+              }
+              sidebarElements[key] = null;
+              continue;
+            }
+            const cs = window.getComputedStyle(el);
+            sidebarElements[key] = {
+              selector: sel,
+              font_size_px: Number(parseFloat(cs.fontSize).toFixed(4)),
+              font_size: cs.fontSize,
+              font_family: cs.fontFamily,
+              font_weight: cs.fontWeight,
+              line_height: cs.lineHeight,
+              padding: cs.padding,
+              padding_top: cs.paddingTop,
+              padding_right: cs.paddingRight,
+              padding_bottom: cs.paddingBottom,
+              padding_left: cs.paddingLeft,
+              margin: cs.margin,
+              gap: cs.gap,
+            };
+          }
+
+          done({
+            ok: true,
+            value: {
+              root_font_size_px: Number(rootFontSizePx.toFixed(4)),
+              root_font_family: rootCs.fontFamily,
+              root_line_height: rootCs.lineHeight,
+              rem_tokens_px: remTokens,
+              sidebar_elements: sidebarElements,
+            },
+          });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+
+
+def measure_animations(client: Marionette, base_url: str) -> dict[str, Any]:
+    """Sample chrome animations every requestAnimationFrame with reduced motion disabled."""
+    return exec_async_checked(
+        client,
+        """
+        const [baseUrl, done] = arguments;
+        (async () => {
+          const reducedPref = Services.prefs.getIntPref("ui.prefersReducedMotion", -1);
+          const mqlReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (reducedPref !== 0 || mqlReduced || gReduceMotion) {
+            throw new Error(
+              "measure_animations: reduced motion is active! pref=" + reducedPref +
+              ", mql=" + mqlReduced + ", gReduceMotion=" + gReduceMotion
+            );
+          }
+          if (gZenUIManager.testingEnabled) {
+            throw new Error("measure_animations: gZenUIManager.testingEnabled is true");
+          }
+          if (!gZenStartup.isReady) {
+            throw new Error("measure_animations: gZenStartup.isReady is false");
+          }
+          if (document.hidden) {
+            throw new Error("measure_animations: document.hidden is true");
+          }
+
+          const round2 = v => Number(v.toFixed(2));
+          const round4 = v => Number(v.toFixed(4));
+
+          function serializeAnim(anim) {
+            const effect = anim.effect;
+            const timing = effect && typeof effect.getTiming === "function" ? effect.getTiming() : {};
+            const kfs = effect && typeof effect.getKeyframes === "function" ? effect.getKeyframes() : [];
+            const keyframeEasings = [...new Set(kfs.map(k => k.easing).filter(Boolean))];
+            const cleanKf = kf => {
+              if (!kf) return null;
+              const out = {};
+              for (const [k, v] of Object.entries(kf)) {
+                if (v !== undefined && v !== null && k !== "composite") {
+                  out[k] = v;
+                }
+              }
+              return out;
+            };
+            return {
+              kind: anim.constructor ? anim.constructor.name : "Animation",
+              transition_property: anim.transitionProperty || null,
+              pseudo_element: effect ? (effect.pseudoElement || null) : null,
+              duration_ms: typeof timing.duration === "number" ? round2(timing.duration) : timing.duration,
+              delay_ms: typeof timing.delay === "number" ? round2(timing.delay) : timing.delay,
+              easing: timing.easing || null,
+              fill: timing.fill || null,
+              keyframes_count: kfs.length,
+              keyframe_easings: keyframeEasings,
+              first_keyframe: cleanKf(kfs[0]),
+              last_keyframe: cleanKf(kfs[kfs.length - 1]),
+            };
+          }
+
+          function sampleTarget(el, pseudo = null) {
+            if (!el || !el.isConnected) {
+              return { connected: false };
+            }
+            const cs = window.getComputedStyle(el, pseudo);
+            const out = {
+              connected: true,
+              transform: cs.transform,
+              translate: cs.translate,
+              opacity: round4(parseFloat(cs.opacity)),
+              width: cs.width,
+              marginLeft: cs.marginLeft,
+              marginBottom: cs.marginBottom,
+              visibility: cs.visibility,
+            };
+            if (!pseudo) {
+              const r = el.getBoundingClientRect();
+              out.bbox = {
+                x: round2(r.x),
+                y: round2(r.y),
+                width: round2(r.width),
+                height: round2(r.height),
+              };
+            }
+            return out;
+          }
+
+          function frameSignature(f) {
+            if (!f.connected) return "DISCONNECTED";
+            const b = f.bbox ? `${f.bbox.x},${f.bbox.y},${f.bbox.width},${f.bbox.height}` : "";
+            return `${f.transform}|${f.translate}|${f.opacity}|${f.width}|${f.marginLeft}|${f.marginBottom}|${f.visibility}|${b}`;
+          }
+
+          function analyzeFrames(frames, observedAnims) {
+            const connected = frames.filter(f => f.connected);
+            const changedProps = [];
+            for (const prop of ["transform", "translate", "opacity", "width", "marginLeft", "marginBottom", "visibility"]) {
+              const vals = new Set(connected.map(f => f[prop]));
+              if (vals.size > 1) {
+                changedProps.push(prop);
+              }
+            }
+            const bboxX = new Set(connected.filter(f => f.bbox).map(f => f.bbox.x));
+            const bboxW = new Set(connected.filter(f => f.bbox).map(f => f.bbox.width));
+            if (bboxX.size > 1) changedProps.push("bbox.x");
+            if (bboxW.size > 1) changedProps.push("bbox.width");
+
+            let firstChangeIdx = -1;
+            let lastChangeIdx = -1;
+            for (let i = 1; i < frames.length; i++) {
+              if (frameSignature(frames[i]) !== frameSignature(frames[i - 1])) {
+                if (firstChangeIdx === -1) firstChangeIdx = i;
+                lastChangeIdx = i;
+              }
+            }
+            const firstChangeT = firstChangeIdx >= 0 ? frames[firstChangeIdx].t_ms : null;
+            const lastChangeT = lastChangeIdx >= 0 ? frames[lastChangeIdx].t_ms : null;
+            const activeSpanMs =
+              firstChangeT !== null && lastChangeT !== null
+                ? round2(lastChangeT - firstChangeT)
+                : 0;
+            const anims = Array.from(observedAnims.values());
+            const easingSummary = anims.length
+              ? anims.map(a => {
+                  const prop = a.transition_property || (a.pseudo_element ? `${a.pseudo_element}` : "waapi");
+                  const ke = a.keyframe_easings && a.keyframe_easings.length
+                    ? ` kf=[${a.keyframe_easings.join(",")}]`
+                    : "";
+                  return `${a.kind}(${prop}): ${a.duration_ms}ms timing=${a.easing}${ke}`;
+                }).join("; ")
+              : "no WAAPI/CSSTransition observed (inline JS rAF or instant)";
+
+            return {
+              frame_count: frames.length,
+              changed_properties: changedProps,
+              first_change_t_ms: firstChangeT,
+              last_change_t_ms: lastChangeT,
+              observed_active_span_ms: activeSpanMs,
+              observed_total_to_settle_ms: lastChangeT,
+              waapi_animations: anims,
+              easing_observed: easingSummary,
+              frames,
+            };
+          }
+
+          async function recordAnimation({
+            name,
+            targets,
+            trigger,
+            minMs = 300,
+            maxMs = 1500,
+            stopOnPrimaryDisconnect = false,
+            extraDone = null,
+          }) {
+            const perTargetFrames = {};
+            const perTargetAnims = {};
+            for (const t of targets) {
+              perTargetFrames[t.key] = [];
+              perTargetAnims[t.key] = new Map();
+              const el = t.getEl();
+              if (el && el.isConnected) {
+                perTargetFrames[t.key].push({ t_ms: 0, ...sampleTarget(el, t.pseudo || null) });
+              }
+            }
+
+            const t0 = performance.now();
+            const triggerResult = trigger();
+
+            return await new Promise((resolve, reject) => {
+              let stableCount = 0;
+              let prevPrimarySig = null;
+              let primaryWasConnected = false;
+
+              function step(now) {
+                try {
+                  const elapsed = now - t0;
+                  const tMs = round2(elapsed);
+                  let anyRunningAnim = false;
+
+                  for (const t of targets) {
+                    const el = t.getEl();
+                    const sample = { t_ms: tMs, ...sampleTarget(el, t.pseudo || null) };
+                    perTargetFrames[t.key].push(sample);
+                    if (el && el.isConnected) {
+                      const rawAnims = el.getAnimations ? el.getAnimations({ subtree: Boolean(t.pseudo) }) : [];
+                      for (const anim of rawAnims) {
+                        const targetEl = anim.effect ? anim.effect.target : null;
+                        if (targetEl && targetEl !== el) continue;
+                        const pe = anim.effect ? (anim.effect.pseudoElement || null) : null;
+                        if ((t.pseudo || null) !== pe) continue;
+                        if (!perTargetAnims[t.key].has(anim)) {
+                          perTargetAnims[t.key].set(anim, serializeAnim(anim));
+                        }
+                        if (anim.playState === "running" || anim.playState === "pending") {
+                          anyRunningAnim = true;
+                        }
+                      }
+                    }
+                  }
+
+                  const primaryKey = targets[0].key;
+                  const primaryFrames = perTargetFrames[primaryKey];
+                  const latestPrimary = primaryFrames[primaryFrames.length - 1];
+                  if (latestPrimary.connected) {
+                    primaryWasConnected = true;
+                  }
+                  const sig = frameSignature(latestPrimary);
+                  if (sig === prevPrimarySig) {
+                    stableCount += 1;
+                  } else {
+                    stableCount = 0;
+                    prevPrimarySig = sig;
+                  }
+
+                  const primaryDisconnectedDone =
+                    stopOnPrimaryDisconnect && primaryWasConnected && !latestPrimary.connected;
+                  const extraOk = extraDone ? extraDone(elapsed) : true;
+
+                  if (
+                    elapsed >= maxMs ||
+                    primaryDisconnectedDone ||
+                    (elapsed >= minMs && !anyRunningAnim && stableCount >= 3 && extraOk)
+                  ) {
+                    const primaryAnalysis = analyzeFrames(
+                      perTargetFrames[primaryKey],
+                      perTargetAnims[primaryKey]
+                    );
+                    if (primaryAnalysis.changed_properties.length === 0) {
+                      reject(
+                        new Error(
+                          `measure_animations[${name}]: primary target '${primaryKey}' showed no property change across ${primaryAnalysis.frame_count} frames`
+                        )
+                      );
+                      return;
+                    }
+                    const secondary = {};
+                    for (let i = 1; i < targets.length; i++) {
+                      const k = targets[i].key;
+                      secondary[k] = analyzeFrames(perTargetFrames[k], perTargetAnims[k]);
+                    }
+                    resolve({
+                      name,
+                      primary_target: primaryKey,
+                      ...primaryAnalysis,
+                      secondary_targets: secondary,
+                      trigger_result: triggerResult ?? null,
+                    });
+                    return;
+                  }
+                  requestAnimationFrame(step);
+                } catch (err) {
+                  reject(err);
+                }
+              }
+
+              requestAnimationFrame(step);
+            });
+          }
+
+          const waitMs = ms => new Promise(r => setTimeout(r, ms));
+          const waitRaf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+          const results = {
+            reduced_motion_pref: reducedPref,
+            gReduceMotion: Boolean(gReduceMotion),
+            prefs: {
+              workspace_switch_duration_ms: Services.prefs.getIntPref("zen.workspaces.switch-animation-duration"),
+              glance_animation_duration_ms: Services.prefs.getIntPref("zen.glance.animation-duration"),
+              compact_keep_hover_duration_ms: Services.prefs.getIntPref("zen.view.compact.sidebar-keep-hover.duration"),
+              compact_animate_sidebar: Services.prefs.getBoolPref("zen.view.compact.animate-sidebar"),
+            },
+          };
+
+          // ------------------------------------------------------------------
+          // 1. Tab open (non-last tab at index 0 so marginBottom also animates)
+          // ------------------------------------------------------------------
+          let openedTab = null;
+          results.tab_open = await recordAnimation({
+            name: "tab_open",
+            targets: [{ key: "opened_tab", getEl: () => openedTab }],
+            trigger: () => {
+              openedTab = gBrowser.addTrustedTab(`${baseUrl}/notes.html?anim=open`, {
+                skipAnimation: false,
+                index: 0,
+              });
+              return { tab_id: openedTab.id || null };
+            },
+            minMs: 320,
+            maxMs: 1200,
+          });
+          await waitMs(250);
+          await waitRaf2();
+
+          // ------------------------------------------------------------------
+          // 2. Tab close (close that non-last tab while another tab is selected)
+          // ------------------------------------------------------------------
+          const otherTab = Array.from(gBrowser.tabs).find(
+            t => t !== openedTab && !t.hasAttribute("zen-empty-tab")
+          );
+          if (!otherTab) {
+            throw new Error("measure_animations: no other tab to select before tab_close");
+          }
+          gBrowser.selectedTab = otherTab;
+          await waitRaf2();
+          const tabToClose = openedTab;
+          results.tab_close = await recordAnimation({
+            name: "tab_close",
+            targets: [{ key: "closed_tab", getEl: () => tabToClose }],
+            trigger: () => {
+              gBrowser.removeTab(tabToClose, { animate: true });
+              return { tab_id: tabToClose.id || null };
+            },
+            minMs: 250,
+            maxMs: 1200,
+            stopOnPrimaryDisconnect: true,
+          });
+          await waitMs(250);
+          await waitRaf2();
+
+          // ------------------------------------------------------------------
+          // 3. Space switch (arriving workspace, leaving workspace, bg crossfade)
+          // ------------------------------------------------------------------
+          const space1UUID = gZenWorkspaces.activeWorkspace;
+          const space1 = gZenWorkspaces.getWorkspaces().find(w => w.uuid === space1UUID);
+          const space2 = await gZenWorkspaces.createAndSaveWorkspace("MeasureSpace", "📐", false);
+          space2.theme = {
+            type: "gradient",
+            gradientColors: [
+              { c: [124, 58, 237], isCustom: false, algorithm: "analogous", isPrimary: true, lightness: 55, position: { x: 180, y: 120 }, type: "explicit-lightness" },
+              { c: [59, 130, 246], isCustom: false, algorithm: "analogous", isPrimary: false, lightness: 60, position: { x: 260, y: 220 }, type: "explicit-lightness" },
+            ],
+            opacity: 0.65,
+            rotation: 45,
+            texture: 0,
+            textureType: "grain",
+          };
+          gZenWorkspaces.saveWorkspace(space2);
+          // Warm up both workspaces once so initial layout/paint doesn't skew the measured switch.
+          await gZenWorkspaces.changeWorkspace(space2);
+          await waitMs(450);
+          await gZenWorkspaces.changeWorkspace(space1);
+          await waitMs(500);
+          await waitRaf2();
+
+          const space1El = document.getElementById(space1.uuid);
+          const space2El = document.getElementById(space2.uuid);
+          const bgEl = document.getElementById("zen-browser-background");
+          if (!space1El || !space2El || !bgEl) {
+            throw new Error("measure_animations: space elements or #zen-browser-background missing");
+          }
+
+          let spaceSwitchPromise = null;
+          results.space_switch = await recordAnimation({
+            name: "space_switch",
+            targets: [
+              { key: "arriving_workspace", getEl: () => space2El },
+              { key: "leaving_workspace", getEl: () => space1El },
+              { key: "browser_background_after", getEl: () => bgEl, pseudo: "::after" },
+            ],
+            trigger: () => {
+              spaceSwitchPromise = gZenWorkspaces.changeWorkspace(space2);
+              return { from: space1.uuid, to: space2.uuid };
+            },
+            minMs: 500,
+            maxMs: 1800,
+          });
+          if (spaceSwitchPromise) await spaceSwitchPromise;
+          // Switch back to space1 and settle before Compact Mode / Glance tests.
+          await gZenWorkspaces.changeWorkspace(space1);
+          await waitMs(500);
+          await waitRaf2();
+
+          // ------------------------------------------------------------------
+          // 4. Compact Mode: toggle ON, reveal, hide, toggle OFF
+          // ------------------------------------------------------------------
+          const realTabForCompact = Array.from(gBrowser.tabs).find(
+            t => !t.hasAttribute("zen-empty-tab") &&
+                 gBrowser.getBrowserForTab(t).currentURI.spec.startsWith(`${baseUrl}/home.html`)
+          );
+          if (!realTabForCompact) {
+            throw new Error("measure_animations: real home tab not found before Compact Mode");
+          }
+          gBrowser.selectedTab = realTabForCompact;
+          gBrowser.selectedBrowser.focus();
+          await waitMs(150);
+          await waitRaf2();
+
+          Services.prefs.setBoolPref("zen.view.compact.hide-tabbar", true);
+          Services.prefs.setBoolPref("zen.view.compact.hide-toolbar", true);
+          Services.prefs.setBoolPref("zen.view.compact.animate-sidebar", true);
+          const toolbox = document.getElementById("navigator-toolbox");
+          for (const attr of [
+            "zen-has-hover",
+            "zen-has-implicit-hover",
+            "zen-user-show",
+            "flash-popup",
+            "has-popup-menu",
+            "zen-compact-mode-active",
+          ]) {
+            toolbox.removeAttribute(attr);
+          }
+          gZenCompactModeManager._ignoreNextHover = true;
+          await waitRaf2();
+
+          results.compact_mode_toggle_on = await recordAnimation({
+            name: "compact_mode_toggle_on",
+            targets: [{ key: "navigator_toolbox", getEl: () => toolbox }],
+            trigger: () => {
+              gZenCompactModeManager.preference = true;
+              return { preference: true };
+            },
+            minMs: 320,
+            maxMs: 1500,
+            extraDone: () => !document.documentElement.hasAttribute("zen-compact-animating"),
+          });
+          for (const attr of [
+            "zen-has-hover",
+            "zen-has-implicit-hover",
+            "zen-user-show",
+            "flash-popup",
+            "has-popup-menu",
+            "zen-compact-mode-active",
+          ]) {
+            toolbox.removeAttribute(attr);
+          }
+          await waitMs(450);
+          await waitRaf2();
+
+          if (document.documentElement.getAttribute("zen-compact-mode") !== "true") {
+            throw new Error("measure_animations: Compact Mode did not activate");
+          }
+          gBrowser.selectedBrowser.focus();
+          await waitMs(100);
+          await waitRaf2();
+          const preRevealCs = window.getComputedStyle(toolbox);
+          const preRevealRect = toolbox.getBoundingClientRect();
+          if (preRevealRect.right > 20) {
+            const tbAttrs = Array.from(toolbox.attributes).map(a => `${a.name}=${a.value}`);
+            const rootAttrs = Array.from(document.documentElement.attributes)
+              .filter(a => a.name.startsWith("zen-") || a.name.includes("supress") || a.name.includes("compact"))
+              .map(a => `${a.name}=${a.value}`);
+            throw new Error(
+              "measure_animations: sidebar not hidden before compact_mode_reveal: " +
+              JSON.stringify({
+                rect: { x: preRevealRect.x, right: preRevealRect.right, width: preRevealRect.width },
+                translate: preRevealCs.translate,
+                transform: preRevealCs.transform,
+                transition: preRevealCs.transition,
+                tbAttrs,
+                rootAttrs,
+              })
+            );
+          }
+
+          // Compact Mode reveal (zen-user-show triggers 0.25s linear(...) spring transition)
+          results.compact_mode_reveal = await recordAnimation({
+            name: "compact_mode_reveal",
+            targets: [{ key: "navigator_toolbox", getEl: () => toolbox }],
+            trigger: () => {
+              gZenCompactModeManager.toggleSidebar();
+              return { zen_user_show: toolbox.hasAttribute("zen-user-show") };
+            },
+            minMs: 450,
+            maxMs: 1500,
+          });
+          await waitMs(250);
+          await waitRaf2();
+
+          // Compact Mode hide (removing zen-user-show triggers 0.15s ease transition)
+          results.compact_mode_hide = await recordAnimation({
+            name: "compact_mode_hide",
+            targets: [{ key: "navigator_toolbox", getEl: () => toolbox }],
+            trigger: () => {
+              gZenCompactModeManager.toggleSidebar();
+              return { zen_user_show: toolbox.hasAttribute("zen-user-show") };
+            },
+            minMs: 350,
+            maxMs: 1500,
+          });
+          await waitMs(300);
+          await waitRaf2();
+
+          // Compact Mode toggle OFF
+          results.compact_mode_toggle_off = await recordAnimation({
+            name: "compact_mode_toggle_off",
+            targets: [{ key: "navigator_toolbox", getEl: () => toolbox }],
+            trigger: () => {
+              gZenCompactModeManager.preference = false;
+              return { preference: false };
+            },
+            minMs: 320,
+            maxMs: 1500,
+            extraDone: () => !document.documentElement.hasAttribute("zen-compact-animating"),
+          });
+          await waitMs(400);
+          await waitRaf2();
+
+          // ------------------------------------------------------------------
+          // 5. Glance open and close
+          // ------------------------------------------------------------------
+          const homeTab = Array.from(gBrowser.tabs).find(
+            t => gBrowser.getBrowserForTab(t).currentURI.spec.startsWith(`${baseUrl}/home.html`)
+          );
+          if (!homeTab) {
+            throw new Error("measure_animations: home tab not found for Glance measurement");
+          }
+          gBrowser.selectedTab = homeTab;
+          await waitRaf2();
+          const parentContainer = homeTab.linkedBrowser.closest(".browserSidebarContainer");
+          const parentRect = homeTab.linkedBrowser.getBoundingClientRect();
+          const glanceUrl = `${baseUrl}/glance.html`;
+
+          let openGlancePromise = null;
+          results.glance_open = await recordAnimation({
+            name: "glance_open",
+            targets: [
+              {
+                key: "glance_container",
+                getEl: () =>
+                  document.querySelector(".browserSidebarContainer.zen-glance-overlay .browserContainer"),
+              },
+              { key: "parent_container", getEl: () => parentContainer },
+            ],
+            trigger: () => {
+              openGlancePromise = gZenGlanceManager.openGlance({
+                url: glanceUrl,
+                clientX: Math.round(parentRect.left + parentRect.width / 2),
+                clientY: Math.round(parentRect.top + parentRect.height / 2),
+                width: 180,
+                height: 40,
+                triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+              });
+              return { glance_url: glanceUrl };
+            },
+            minMs: 650,
+            maxMs: 2500,
+            extraDone: () => {
+              const c = document.querySelector(".browserSidebarContainer.zen-glance-overlay .browserContainer");
+              return Boolean(c && c.getAttribute("has-finished-animation") === "true");
+            },
+          });
+          if (openGlancePromise) await openGlancePromise;
+          await waitMs(350);
+          await waitRaf2();
+
+          const glanceContainerForClose = document.querySelector(
+            ".browserSidebarContainer.zen-glance-overlay .browserContainer"
+          );
+          if (!glanceContainerForClose) {
+            throw new Error("measure_animations: glance container missing before glance_close");
+          }
+
+          let closeGlancePromise = null;
+          results.glance_close = await recordAnimation({
+            name: "glance_close",
+            targets: [
+              { key: "glance_container", getEl: () => glanceContainerForClose },
+              { key: "parent_container", getEl: () => parentContainer },
+            ],
+            trigger: () => {
+              closeGlancePromise = gZenGlanceManager.closeGlance({ skipPermitUnload: true });
+              return {};
+            },
+            minMs: 650,
+            maxMs: 2500,
+            extraDone: () => !document.querySelector(".browserSidebarContainer.zen-glance-overlay"),
+          });
+          if (closeGlancePromise) await closeGlancePromise;
+          await waitMs(300);
+          await waitRaf2();
+
+          // ------------------------------------------------------------------
+          // 6. Toast reuse and hide (settles bounce-without-type in section 4.1)
+          // ------------------------------------------------------------------
+          const toastId = "zen-copy-current-url-confirmation";
+          await gZenUIManager.showToast(toastId, { timeout: 10000 });
+          await waitMs(600);
+          await waitRaf2();
+          const toastEl = document.querySelector("#zen-toast-container > .zen-toast");
+          if (!toastEl) {
+            throw new Error("measure_animations: toast element missing after showToast");
+          }
+
+          results.toast_reuse = await recordAnimation({
+            name: "toast_reuse",
+            targets: [{ key: "toast", getEl: () => toastEl }],
+            trigger: () => {
+              gZenUIManager.showToast(toastId, { timeout: 10000 });
+              return { message_id: toastId };
+            },
+            minMs: 750,
+            maxMs: 1800,
+          });
+          await waitMs(300);
+          await waitRaf2();
+
+          results.toast_hide = await recordAnimation({
+            name: "toast_hide",
+            targets: [{ key: "toast", getEl: () => toastEl }],
+            trigger: () => {
+              gZenUIManager.hideToast(toastId);
+              return { message_id: toastId };
+            },
+            minMs: 350,
+            maxMs: 1500,
+            stopOnPrimaryDisconnect: true,
+          });
+
+          done({ ok: true, value: results });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [base_url],
+        timeout_ms=120000,
+    )
+
+
+def _cubic_bezier(p1x: float, p1y: float, p2x: float, p2y: float):
+    def sample_x(u: float) -> float:
+        return 3 * (1 - u) ** 2 * u * p1x + 3 * (1 - u) * u**2 * p2x + u**3
+
+    def sample_y(u: float) -> float:
+        return 3 * (1 - u) ** 2 * u * p1y + 3 * (1 - u) * u**2 * p2y + u**3
+
+    def eval_t(t: float) -> float:
+        if t <= 0.0:
+            return 0.0
+        if t >= 1.0:
+            return 1.0
+        lo, hi = 0.0, 1.0
+        for _ in range(30):
+            mid = (lo + hi) / 2.0
+            if sample_x(mid) < t:
+                lo = mid
+            else:
+                hi = mid
+        return sample_y((lo + hi) / 2.0)
+
+    return eval_t
+
+
+def _motion_crit_spring_unit(t: float) -> float:
+    """Motion 13.2.0 critically damped spring (bounce=0) normalized to [0, 1] duration."""
+    if t <= 0.0:
+        return 0.0
+    if t >= 1.0:
+        return 1.0
+    # Decay envelope exp(-x)*(1+x) = 0.001 => x ≈ 9.233407
+    x = 9.233407 * t
+    return 1.0 - math.exp(-x) * (1.0 + x)
+
+
+_EASING_CANDIDATES: dict[str, Any] = {
+    "linear": lambda t: t,
+    "easeOut cubic-bezier(0, 0, 0.58, 1)": _cubic_bezier(0.0, 0.0, 0.58, 1.0),
+    "easeIn cubic-bezier(0.42, 0, 1, 1)": _cubic_bezier(0.42, 0.0, 1.0, 1.0),
+    "easeInOut cubic-bezier(0.42, 0, 0.58, 1)": _cubic_bezier(0.42, 0.0, 0.58, 1.0),
+    "ease cubic-bezier(0.25, 0.1, 0.25, 1)": _cubic_bezier(0.25, 0.1, 0.25, 1.0),
+    "spring(bounce=0)": _motion_crit_spring_unit,
+}
+
+
+def _fit_curve(points: list[tuple[float, float]], nominal_duration_ms: float) -> dict[str, Any]:
+    if len(points) < 2:
+        raise RuntimeError(f"Insufficient points ({len(points)}) for animation curve fit")
+    min_t = min(t for t, _ in points)
+    # Causal bound: animation cannot start before trigger (allow 2ms clock jitter).
+    off_start = max(-10, int(round((min_t - 60.0) * 5)))
+    off_end = int(round((min_t + 2.0) * 5))
+    ranked: list[tuple[float, float, str]] = []
+    for name, fn in _EASING_CANDIDATES.items():
+        best_rmse = float("inf")
+        best_offset = 0.0
+        for off_fifth in range(off_start, off_end + 1):
+            off = off_fifth / 5.0
+            sq = 0.0
+            for t_ms, y in points:
+                u = max(0.0, min(1.0, (t_ms - off) / nominal_duration_ms))
+                diff = fn(u) - y
+                sq += diff * diff
+            rmse = math.sqrt(sq / len(points))
+            if rmse < best_rmse:
+                best_rmse = rmse
+                best_offset = off
+        ranked.append((best_rmse, best_offset, name))
+    ranked.sort()
+    best_rmse, best_offset, best_name = ranked[0]
+    runner_up = ranked[1] if len(ranked) > 1 else None
+    return {
+        "nominal_duration_ms": nominal_duration_ms,
+        "sample_count": len(points),
+        "best_match": best_name,
+        "rmse": round(best_rmse, 5),
+        "fitted_start_offset_ms": round(best_offset, 2),
+        "runner_up": (
+            {"name": runner_up[2], "rmse": round(runner_up[0], 5)} if runner_up else None
+        ),
+    }
+
+
+def _parse_matrix(transform: str) -> tuple[float, float, float, float, float, float] | None:
+    m = re.match(
+        r"matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)",
+        transform or "",
+    )
+    if not m:
+        return None
+    return tuple(float(m.group(i)) for i in range(1, 7))  # type: ignore[return-value]
+
+
+def _annotate_animation_easings(animations: dict[str, Any]) -> None:
+    """Attach empirical curve-fit results for Motion JS-rAF animations."""
+    # 1. tab_open: opacity 0 -> 1 over 120ms (starts after 1 rAF frame)
+    open_frames = animations["tab_open"]["frames"]
+    open_start = next((f["t_ms"] for f in open_frames if f.get("connected") and f["opacity"] == 0), 0.0)
+    open_pts = [
+        (f["t_ms"] - open_start, float(f["opacity"]))
+        for f in open_frames
+        if f.get("connected") and 0.0 < float(f["opacity"]) < 0.9999
+    ]
+    if len(open_pts) >= 2:
+        fit = _fit_curve(open_pts, 120.0)
+        animations["tab_open"]["curve_fit"] = fit
+        animations["tab_open"]["easing_observed"] = (
+            f"Motion JS rAF tween (120ms): {fit['best_match']} (rmse={fit['rmse']})"
+        )
+
+    # 2. tab_close: opacity 1 -> 0 over 100ms
+    close_pts = [
+        (f["t_ms"], 1.0 - float(f["opacity"]))
+        for f in animations["tab_close"]["frames"]
+        if f.get("connected") and 0.0 < float(f["opacity"]) < 1.0
+    ]
+    if len(close_pts) >= 2:
+        fit = _fit_curve(close_pts, 100.0)
+        animations["tab_close"]["curve_fit"] = fit
+        animations["tab_close"]["easing_observed"] = (
+            f"Motion JS rAF tween (100ms): {fit['best_match']} (rmse={fit['rmse']})"
+        )
+
+    # 3. space_switch: arriving_workspace translateX from initial tx -> 0 over 250ms,
+    #    plus browser_background_after opacity 0 -> 1 over 250ms (33-point sampled spring).
+    sw_frames = animations["space_switch"]["frames"]
+    tx0 = None
+    for f in sw_frames:
+        mat = _parse_matrix(f.get("transform", ""))
+        if mat and abs(mat[4]) > 1.0:
+            tx0 = mat[4]
+            break
+    if tx0 is not None:
+        sw_pts = []
+        for f in sw_frames:
+            mat = _parse_matrix(f.get("transform", ""))
+            if mat:
+                progress = 1.0 - (mat[4] / tx0)
+                if 0.001 < progress < 0.999:
+                    sw_pts.append((f["t_ms"], progress))
+        if len(sw_pts) >= 2:
+            fit = _fit_curve(sw_pts, 250.0)
+            animations["space_switch"]["curve_fit"] = fit
+            animations["space_switch"]["easing_observed"] = (
+                f"Motion JS rAF spring (250ms, bounce=0): {fit['best_match']} (rmse={fit['rmse']})"
+            )
+    bg_sec = animations["space_switch"].get("secondary_targets", {}).get("browser_background_after")
+    if bg_sec:
+        bg_pts = [
+            (f["t_ms"], float(f["opacity"]))
+            for f in bg_sec["frames"]
+            if f.get("connected") and f["t_ms"] > 0 and 0.001 < float(f["opacity"]) < 0.999
+        ]
+        if len(bg_pts) >= 2:
+            bg_fit = _fit_curve(bg_pts, 250.0)
+            bg_sec["curve_fit"] = bg_fit
+
+    # 4. compact_mode_toggle_on: marginLeft 0 -> -target over 100ms
+    cm_on_frames = animations["compact_mode_toggle_on"]["frames"]
+    cm_on_min = min(
+        (float(f["marginLeft"].replace("px", "")) for f in cm_on_frames if f.get("connected")),
+        default=0.0,
+    )
+    if cm_on_min < -10.0:
+        # Target is sidebarWidth - elementSeparation = 186 - 8 = 178px (or observed min).
+        target = min(cm_on_min, -178.0)
+        cm_on_pts = [
+            (f["t_ms"], float(f["marginLeft"].replace("px", "")) / target)
+            for f in cm_on_frames
+            if f.get("connected")
+            and f["t_ms"] <= 115.0
+            and 0.001 < float(f["marginLeft"].replace("px", "")) / target < 0.999
+        ]
+        if len(cm_on_pts) >= 2:
+            fit = _fit_curve(cm_on_pts, 100.0)
+            animations["compact_mode_toggle_on"]["curve_fit"] = fit
+            animations["compact_mode_toggle_on"]["easing_observed"] = (
+                f"Motion JS rAF spring (100ms, bounce=0; ease:'easeIn' ignored): "
+                f"{fit['best_match']} (rmse={fit['rmse']})"
+            )
+
+    # 5. compact_mode_toggle_off: marginLeft -162 -> 0 over 100ms
+    cm_off_frames = animations["compact_mode_toggle_off"]["frames"]
+    cm_off_neg = [
+        (f["t_ms"], float(f["marginLeft"].replace("px", "")))
+        for f in cm_off_frames
+        if f.get("connected") and float(f["marginLeft"].replace("px", "")) < -0.1
+    ]
+    if len(cm_off_neg) >= 2:
+        # Target start in ZenCompactMode.mjs:468 is -(sidebarWidth - 3*elementSeparation) = -162px.
+        start_ml = min(-162.0, min(v for _, v in cm_off_neg))
+        cm_off_pts = [(t, 1.0 - (ml / start_ml)) for t, ml in cm_off_neg if 0.001 < 1.0 - (ml / start_ml) < 0.999]
+        if len(cm_off_pts) >= 2:
+            fit = _fit_curve(cm_off_pts, 100.0)
+            animations["compact_mode_toggle_off"]["curve_fit"] = fit
+            animations["compact_mode_toggle_off"]["easing_observed"] = (
+                f"Motion JS rAF spring (100ms, bounce=0; ease:'easeOut' ignored): "
+                f"{fit['best_match']} (rmse={fit['rmse']})"
+            )
+
+    # 6. toast_hide: opacity 1 -> 0 over 200ms (bounce: 0, no type)
+    th_pts = [
+        (f["t_ms"], 1.0 - float(f["opacity"]))
+        for f in animations["toast_hide"]["frames"]
+        if f.get("connected") and 0.0 < float(f["opacity"]) < 1.0
+    ]
+    if len(th_pts) >= 2:
+        fit = _fit_curve(th_pts, 200.0)
+        animations["toast_hide"]["curve_fit"] = fit
+        animations["toast_hide"]["easing_observed"] = (
+            f"Motion JS rAF tween (200ms, bounce:0 without type -> tween): "
+            f"{fit['best_match']} (rmse={fit['rmse']})"
+        )
+
+    # 7. toast_reuse: phase 1 scale 1 -> 0.2 over 100ms (bounce: 0, no type), then spring 500ms bounce=0.2
+    tr_pts = []
+    max_scale_phase2 = 0.0
+    for f in animations["toast_reuse"]["frames"]:
+        mat = _parse_matrix(f.get("transform", ""))
+        if not mat:
+            continue
+        s = mat[0]
+        if f["t_ms"] <= 105.0:
+            p = (1.0 - s) / 0.8
+            if 0.001 < p < 0.999:
+                tr_pts.append((f["t_ms"], p))
+        else:
+            max_scale_phase2 = max(max_scale_phase2, s)
+    if len(tr_pts) >= 2:
+        fit = _fit_curve(tr_pts, 100.0)
+        fit["phase2_peak_scale"] = round(max_scale_phase2, 5)
+        animations["toast_reuse"]["curve_fit"] = fit
+        animations["toast_reuse"]["easing_observed"] = (
+            f"Phase 1 (100ms, bounce:0 without type -> tween): {fit['best_match']} (rmse={fit['rmse']}); "
+            f"Phase 2 (500ms, type:'spring', bounce:0.2): peak scale={fit['phase2_peak_scale']}"
+        )
+
+
+def run_measure(zen_dir: Path, out_dir: Path) -> Path:
+    """Measure layout metrics, rem sizes, Essentials grid, and frame-by-frame animations."""
+    zen_bin, zen_version = verify_zen_binary(zen_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    server, base_url = start_local_server()
+    try:
+        # Pass 1: devicePixelRatio = 1 (for tab row height & pitch at 1x)
+        with _zen_session(zen_bin, base_url, scale=1, reduced_motion=False) as client_1x:
+            tab_row_dpr1 = measure_tab_row(client_1x, base_url, expected_scale=1)
+
+        # Pass 2: devicePixelRatio = 2 (tab row at 2x, rem sizes, Essentials grid, animations)
+        with _zen_session(zen_bin, base_url, scale=2, reduced_motion=False) as client_2x:
+            tab_row_dpr2 = measure_tab_row(client_2x, base_url, expected_scale=2)
+            sidebar_rem_sizes = measure_sidebar_rem_sizes(client_2x)
+            essentials_grid = measure_essentials_grid(client_2x, base_url)
+            animations = measure_animations(client_2x, base_url)
+
+        _annotate_animation_easings(animations)
+
+        report: dict[str, Any] = {
+            "zen_version": zen_version,
+            "platform": sys.platform,
+            "window_logical_size": {"width": LOGICAL_WIDTH, "height": LOGICAL_HEIGHT},
+            "tab_row": {
+                "dpr_1": tab_row_dpr1,
+                "dpr_2": tab_row_dpr2,
+            },
+            "essentials_grid": essentials_grid,
+            "sidebar_rem_sizes": sidebar_rem_sizes,
+            "animations": animations,
+        }
+
+        out_path = out_dir / "measure.json"
+        out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote Zen {zen_version} measurements to {out_path}")
+        print(
+            "  tab_row dpr=1: "
+            f"height={tab_row_dpr1['tab_element_height_css_px']}px "
+            f"(bg={tab_row_dpr1['tab_background_height_css_px']}px), "
+            f"pitch={tab_row_dpr1['row_pitch_css_px']}px"
+        )
+        print(
+            "  tab_row dpr=2: "
+            f"height={tab_row_dpr2['tab_element_height_css_px']}px CSS / "
+            f"{tab_row_dpr2['tab_element_height_phys_px']}px phys "
+            f"(bg={tab_row_dpr2['tab_background_height_css_px']}px CSS), "
+            f"pitch={tab_row_dpr2['row_pitch_css_px']}px CSS / "
+            f"{tab_row_dpr2['row_pitch_phys_px']}px phys"
+        )
+        for key in ("w186_n6", "w186_n7", "w186_n9", "w230_n6", "w230_n7", "w230_n9"):
+            entry = essentials_grid[key]
+            print(
+                f"  essentials {key}: cols={entry['columns']}, rows={entry['rows']}, "
+                f"tile={entry['tile_width_css_px']}x{entry['tile_height_css_px']}px, "
+                f"hack={entry['data_hack_type']}"
+            )
+        print(
+            f"  sidebar 1rem={sidebar_rem_sizes['root_font_size_px']}px "
+            f"({sidebar_rem_sizes['root_font_family']})"
+        )
+        for anim_key in (
+            "tab_open",
+            "tab_close",
+            "space_switch",
+            "compact_mode_toggle_on",
+            "compact_mode_reveal",
+            "compact_mode_hide",
+            "compact_mode_toggle_off",
+            "glance_open",
+            "glance_close",
+            "toast_reuse",
+            "toast_hide",
+        ):
+            a = animations[anim_key]
+            print(
+                f"  anim {anim_key:23s}: frames={a['frame_count']:2d}, "
+                f"span={a['observed_active_span_ms']}ms, "
+                f"easing={a['easing_observed']}"
+            )
+        return out_path
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        choices=("capture", "measure"),
+        default="capture",
+        help="Run mode: 'capture' (default, 6 reference states) or 'measure' (metrics + animations -> measure.json)",
+    )
     parser.add_argument(
         "--zen-dir",
         type=Path,
@@ -1400,17 +2923,20 @@ def main() -> int:
         "--out-dir",
         type=Path,
         default=DEFAULT_OUT_DIR,
-        help=f"Output directory for PNG and JSON captures (default: {DEFAULT_OUT_DIR})",
+        help=f"Output directory for PNG and JSON outputs (default: {DEFAULT_OUT_DIR})",
     )
     parser.add_argument(
         "--scale",
         type=int,
         choices=(1, 2),
         default=DEFAULT_SCALE,
-        help=f"HiDPI scale factor under Xvfb (default: {DEFAULT_SCALE})",
+        help=f"HiDPI scale factor under Xvfb for capture mode (default: {DEFAULT_SCALE})",
     )
     args = parser.parse_args()
-    run_capture(args.zen_dir, args.out_dir, args.scale)
+    if args.mode == "measure":
+        run_measure(args.zen_dir, args.out_dir)
+    else:
+        run_capture(args.zen_dir, args.out_dir, args.scale)
     return 0
 
 

@@ -34,9 +34,23 @@ From the repository root:
 
 Optional flags:
 
+- `mode` — optional positional mode: `capture` (default, 6 reference states) or `measure` (layout metrics, Essentials grid, rem sizes, and frame-by-frame animation timing -> `.re/zen-capture/measure.json`)
 - `--zen-dir PATH` — extracted Zen directory (default: `/home/serge/.cache/open-desktop/zen-bin/zen`)
 - `--out-dir PATH` — output directory (default: `.re/zen-capture`)
-- `--scale {1,2}` — Xvfb/Gecko HiDPI scale factor (default: `2`)
+- `--scale {1,2}` — Xvfb/Gecko HiDPI scale factor for `capture` mode (default: `2`)
+
+## Run measurements
+
+```bash
+/home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/zen-capture/capture.py measure
+```
+
+Runs Zen 1.26b with reduced motion disabled (`ui.prefersReducedMotion = 0`) at both 1x and 2x scale and writes `.re/zen-capture/measure.json` containing:
+
+1. `tab_row` (`dpr_1`, `dpr_2`) — tab element height, `.tab-background` height, and row pitch in CSS and physical px.
+2. `essentials_grid` (`w186_n6`, `w186_n7`, `w186_n9`, `w230_n6`, `w230_n7`, `w230_n9`) — column count, row count, `data-hack-type`, and tile dimensions at 186 px and 230 px sidebar widths.
+3. `sidebar_rem_sizes` — root font size (`1rem`), resolved px values for rem tokens, and computed font sizes/paddings of sidebar elements on Linux.
+4. `animations` — `requestAnimationFrame` time→value curves, observed durations, WAAPI/CSS transition metadata, and fitted easings for `tab_open`, `tab_close`, `space_switch`, `compact_mode_toggle_on`, `compact_mode_reveal`, `compact_mode_hide`, `compact_mode_toggle_off`, `glance_open`, `glance_close`, `toast_reuse`, and `toast_hide`.
 
 ## Outputs
 

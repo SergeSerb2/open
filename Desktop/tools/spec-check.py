@@ -6,7 +6,7 @@ Exit 1 if any citation names a missing file or a line past its end, or a file ci
 """
 import re, sys, pathlib
 ZEN = pathlib.Path('/home/serge/.cache/open-desktop/zen-src')
-CITE = re.compile(r'`?((?:src|prefs|configs|surfer|scripts|locales|build)/[\w./@+-]+?\.\w+):(\d+)(?:[-–](\d+))?`?')
+CITE = re.compile(r'`?(?<![\w/])((?:src|prefs|configs|surfer|scripts|locales|build|tools)/[\w./@+-]+?\.\w+):(\d+)(?:[-–](\d+))?`?')
 files = [pathlib.Path(a) for a in sys.argv[1:]] or sorted(pathlib.Path('docs/desktop/spec').glob('*.md'))
 bad = 0
 for f in files:
