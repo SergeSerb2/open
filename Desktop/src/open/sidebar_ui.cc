@@ -1,4 +1,5 @@
 #include "open/sidebar_ui.h"
+#include "open/overlays.h"
 
 #include <algorithm>
 #include <utility>
@@ -279,7 +280,11 @@ class SidebarUI::Handler
 
   void NewTab() override {
     if (window_) {
+#if BUILDFLAG(IS_MAC)
+      RunAction(window_.get(), "new-tab");
+#else
       chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+#endif
     }
   }
 
@@ -468,6 +473,24 @@ void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {
     handler_ =
         std::make_unique<Handler>(host->window.get(), std::move(receiver));
   }
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::UrlbarHandler> receiver) {
+  OverlayPipe<mojom::UrlbarHandler>::Bind(web_ui()->GetWebContents(),
+                                          std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver) {
+  OverlayPipe<mojom::CompactOverlayHandler>::Bind(web_ui()->GetWebContents(),
+                                                  std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::ToastHandler> receiver) {
+  OverlayPipe<mojom::ToastHandler>::Bind(web_ui()->GetWebContents(),
+                                         std::move(receiver));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)

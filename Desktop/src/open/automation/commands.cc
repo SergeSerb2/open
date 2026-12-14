@@ -35,6 +35,7 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/command_storage_manager.h"
 #include "components/sessions/core/command_storage_read_status.h"
@@ -49,12 +50,14 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/automation/extensions.h"
 #include "open/chromium_revision.h"
+#include "open/overlays.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
@@ -263,6 +266,11 @@ List Shortcuts() {
       }
     };
 #if BUILDFLAG(IS_MAC)
+    if (command == IDC_SAVE_PAGE) {
+      shortcuts.Append(
+          entry(action, List().Append("Accel+Alt+Shift+S"), "browser", false));
+      continue;
+    }
     ui::Accelerator accelerator;
     if (GetAcceleratorForCommandId(command, &accelerator)) {
       add(accelerator);
@@ -278,6 +286,22 @@ List Shortcuts() {
               IsReservedCommand(command) ? "browser" : "website",
               command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
   }
+#if BUILDFLAG(IS_MAC)
+  auto& policies = ProfileManager::GetLastUsedProfile()->GetPrefs()->GetDict(
+      "open.shortcut_conflicts");
+  for (auto [id, chord] :
+       {std::pair{"toggle-pin-tab", "Accel+Shift+D"},
+        std::pair{"compact-mode-toggle", "Accel+S"},
+        std::pair{"compact-mode-show-sidebar", "Accel+Alt+S"}}) {
+    auto* policy = policies.FindString(id);
+    shortcuts.Append(
+        entry(id, List().Append(chord), policy ? *policy : "ask", false));
+  }
+  shortcuts.Append(
+      entry("copy-url", List().Append("Accel+Shift+C"), "browser", false));
+  shortcuts.Append(entry("copy-url-markdown",
+                         List().Append("Accel+Alt+Shift+C"), "browser", false));
+#endif
   shortcuts.Append(entry("glance-split", List(), "browser", false));
   shortcuts.Append(entry("glance-expand", List(), "browser", false));
   const auto [select, cycle] = GetSpaceShortcutModifiers();
@@ -659,11 +683,16 @@ Dict State(Window* window) {
                    .Set("newtab", false)
                    .Set("query", bar ? bar->GetOmniboxView()->GetText()
                                      : std::u16string()))
-          .Set("glance", Value())
-          .Set("missing", List()
-                              .Append("compact")
-                              .Append("urlbar.search_mode")
-                              .Append("urlbar.results"));
+          .Set("glance", Value());
+#if BUILDFLAG(IS_MAC)
+  state.FindDict("urlbar")->Set("search_mode", Value());
+  state.FindDict("urlbar")->Set("results", List());
+#else
+  state.Set("missing", List()
+                           .Append("compact")
+                           .Append("urlbar.search_mode")
+                           .Append("urlbar.results"));
+#endif
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
   if (parent) {
     state.Set("glance",
@@ -691,6 +720,9 @@ Dict State(Window* window) {
     toasts.Append(Dict().Set("kind", "split-limit"));
   }
   state.Set("toasts", std::move(toasts));
+#if BUILDFLAG(IS_MAC)
+  ReadOverlays(view, state);
+#endif
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -1151,6 +1183,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "pref.set") {
     const auto& name = *args.FindString("name");
+#if BUILDFLAG(IS_MAC)
+    auto* prefs = ProfileManager::GetLastUsedProfile()->GetPrefs();
+    if (name == "urlbar.replace_newtab") {
+      auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      prefs->SetBoolean("open.urlbar.replace_newtab", *value);
+      return std::move(reply).Run(Success());
+    }
+    constexpr std::string_view prefix = "shortcuts.conflict.";
+    if (name.starts_with(prefix)) {
+      auto action = name.substr(prefix.size());
+      auto* value = args.FindString("value");
+      if (!value ||
+          (*value != "ask" && *value != "browser" && *value != "website"))
+        return std::move(reply).Run(
+            Error("invalid_args", "Invalid shortcut policy"));
+      if (action != "toggle-pin-tab" && action != "compact-mode-toggle" &&
+          action != "compact-mode-show-sidebar")
+        return std::move(reply).Run(Error("not_implemented", action));
+      ScopedDictPrefUpdate(prefs, "open.shortcut_conflicts")
+          ->Set(action, *value);
+      return std::move(reply).Run(Success());
+    }
+#endif
     if (name != "glance.activation_modifiers") {
       const bool known = name == "pinned.close_behavior" ||
                          name == "tabs.select_recently_used_on_close" ||
@@ -1172,6 +1229,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "command.run") {
     const auto& action = *args.FindString("action");
     if (action != "glance-split" && action != "glance-expand") {
+#if BUILDFLAG(IS_MAC)
+      if (RunAction(window, action))
+        return std::move(reply).Run(Success());
+#endif
       return std::move(reply).Run(Error("not_implemented", action));
     }
     if (!RunGlance(window, action == "glance-split" ? GlanceCommand::kSplit
@@ -1266,10 +1327,32 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
 #if BUILDFLAG(IS_MAC)
   if (cmd == "input.key") {
-    return std::move(reply).Run(SendKey(window, args));
+    auto weak = window->GetWeakPtr();
+    auto result = SendKey(window, args);
+    if (!weak || !result.FindBool("ok").value())
+      return std::move(reply).Run(std::move(result));
+    return AfterShortcut(
+        BrowserView::GetBrowserViewForBrowser(window),
+        base::BindOnce(
+            [](Reply reply, bool ok) {
+              std::move(reply).Run(
+                  ok ? Success()
+                     : Error("timeout", "No shortcut acknowledgement"));
+            },
+            std::move(reply)));
   }
   if (cmd == "input.type") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    if (view->GetLocationBarView()->IsFocusWithin()) {
+      auto* editor = view->GetWidget()->GetInputMethod()->GetTextInputClient();
+      if (!editor)
+        return std::move(reply).Run(
+            Error("not_visible", "No focused text input"));
+      editor->InsertText(
+          base::UTF8ToUTF16(*args.FindString("text")),
+          ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+      return std::move(reply).Run(Success());
+    }
     auto* focused = view->GetFocusManager()->GetFocusedView();
     auto* sidebar =
         static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));

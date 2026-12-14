@@ -38,7 +38,7 @@ export interface ToastModel {
 }
 
 export interface ToastActions {
-  clickButton(toastId: string, buttonId: string): void;
+  clickButton?(toastId: string, buttonId: string): void;
   setHovered(toastId: string, hovered: boolean): void;
   dismissComplete(toastId: string): void;
 }

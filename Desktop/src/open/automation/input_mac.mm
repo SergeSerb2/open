@@ -5,6 +5,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "open/overlays.h"
 #include "ui/base/base_window.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
@@ -102,7 +103,8 @@ base::DictValue SendKey(BrowserWindowInterface* window,
   return Success();
 }
 
-base::DictValue SendText(BrowserWindowInterface* window, std::string_view text) {
+base::DictValue SendText(BrowserWindowInterface* window,
+                         std::string_view text) {
   if (text.empty()) {
     return Success();
   }
@@ -113,9 +115,8 @@ base::DictValue SendText(BrowserWindowInterface* window, std::string_view text) 
   }
   // Commit through the same AppKit responder entry point used by input
   // methods. The whole string arrives before suggestions can move focus.
-  [(id<NSTextInputClient>)responder
-             insertText:base::SysUTF8ToNSString(text)
-       replacementRange:NSMakeRange(NSNotFound, 0)];
+  [(id<NSTextInputClient>)responder insertText:base::SysUTF8ToNSString(text)
+                              replacementRange:NSMakeRange(NSNotFound, 0)];
   return Success();
 }
 
@@ -167,6 +168,7 @@ base::DictValue SendClick(BrowserWindowInterface* window,
                            clickCount:i + 1
                              pressure:type == NSEventTypeLeftMouseDown ? 1 : 0];
       if (type == NSEventTypeLeftMouseDown) {
+        HandleOverlayEvent(event);
         [hit mouseDown:event];
       } else {
         [hit mouseUp:event];

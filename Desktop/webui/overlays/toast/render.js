@@ -117,7 +117,7 @@ export function mountToasts(host, actions) {
         const button = event.target.closest('[data-open="toast-button"]');
         const toast = button?.closest('[data-open="toast"]');
         if (button?.dataset["buttonId"] && toast?.dataset["id"]) {
-            actions.clickButton(toast.dataset["id"], button.dataset["buttonId"]);
+            actions.clickButton?.(toast.dataset["id"], button.dataset["buttonId"]);
         }
     });
     container.addEventListener("animationend", event => {

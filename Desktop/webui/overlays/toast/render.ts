@@ -143,7 +143,7 @@ export function mountToasts(host: HTMLElement, actions: ToastActions): (model: T
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-open="toast-button"]');
     const toast = button?.closest<HTMLElement>('[data-open="toast"]');
     if (button?.dataset["buttonId"] && toast?.dataset["id"]) {
-      actions.clickButton(toast.dataset["id"], button.dataset["buttonId"]);
+      actions.clickButton?.(toast.dataset["id"], button.dataset["buttonId"]);
     }
   });
 

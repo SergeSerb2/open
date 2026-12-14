@@ -8,15 +8,33 @@ build_webui("build") {
     "sidebar.css",
     "sidebar.html",
     "tokens.css",
+    "overlays/compact/compact.css",
+    "overlays/toast/toast.css",
+    "overlays/toast/toast.html",
+    "overlays/urlbar/urlbar.css",
+    "overlays/urlbar/urlbar.html",
   ]
   ts_files = [
-    "folder-icon.ts",
-    "model.ts",
+    "sidebar/folder-icon.ts",
+    "sidebar/model.ts",
     "overlay.ts",
-    "render.ts",
-    "sidebar.ts",
+    "overlays/surface.ts",
+    "overlays/compact/main.ts",
+    "overlays/compact/model.ts",
+    "overlays/compact/render.ts",
+    "overlays/toast/main.ts",
+    "overlays/toast/model.ts",
+    "overlays/toast/render.ts",
+    "overlays/urlbar/main.ts",
+    "overlays/urlbar/model.ts",
+    "overlays/urlbar/render.ts",
+    "sidebar/render.ts",
+    "sidebar/sidebar.ts",
   ]
-  mojo_files = [ "$root_gen_dir/open/sidebar.mojom-webui.ts" ]
+  mojo_files = [
+    "$root_gen_dir/open/sidebar.mojom-webui.ts",
+    "$root_gen_dir/open/overlays.mojom-webui.ts",
+  ]
   mojo_files_deps = [ "//open:mojom_ts__generator" ]
   ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]
 }

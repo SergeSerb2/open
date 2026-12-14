@@ -40,7 +40,7 @@
   --open-urlbar-floating-min-width: min(90%, 62rem);
   --open-urlbar-results-max-height: 244px;
   --open-urlbar-notification-height: 56px;
-  --open-urlbar-view-url-color: light-dark(#4a4a4a, #aaaaaa);
+  --open-urlbar-view-url-color: light-dark(#4a4a4a, #aaa);
   --open-urlbar-dialog-bg: light-dark(#fafafa, #1c1c1c);
   --open-urlbar-contrast-70: light-dark(oklch(0 0 0 / 70%), oklch(1 0 0 / 70%));
   --open-urlbar-results-padding: 12px;
@@ -187,6 +187,44 @@
 
   &[hidden] {
     display: none;
+  }
+}
+
+/* The active editor is the Views omnibox. Mirror its selection without
+   focusing the popup or sending keyboard events to the WebUI renderer. */
+[data-open='urlbar-field'] {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 6.9px;
+  font-weight: normal;
+
+  & > input {
+    width: 100%;
+    margin: 0;
+  }
+
+  & > span {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    white-space: pre;
+    line-height: 38px;
+    color: transparent;
+    pointer-events: none;
+  }
+
+  & > span > span {
+    background: rgb(53 132 228);
+    color: white;
+  }
+
+  & > span > span:empty {
+    border-inline-start: 1px solid light-dark(black, white);
+  }
+
+  &:has(input:active) > span {
+    visibility: hidden;
   }
 }
 

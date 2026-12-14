@@ -1,0 +1,67 @@
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -602,7 +602,10 @@
+   registry.ForWebUI<open_desktop::OverlayUI>()
+       .Add<open_desktop::mojom::Glance>();
+   registry.ForWebUI<open_desktop::SidebarUI>()
+-      .Add<open_desktop::mojom::Sidebar>();
++      .Add<open_desktop::mojom::Sidebar>()
++      .Add<open_desktop::mojom::UrlbarHandler>()
++      .Add<open_desktop::mojom::CompactOverlayHandler>()
++      .Add<open_desktop::mojom::ToastHandler>();
+
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+     registry.ForWebUI<WebUIBrowserUI>()
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2317,6 +2317,12 @@
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+   RegisterSessionServiceLogProfilePrefs(registry);
+   registry->RegisterDictionaryPref("open.folders");
++  registry->RegisterBooleanPref("open.compact", false);
++  registry->RegisterBooleanPref("open.compact.flash", false);
++  registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);
++  registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
++  registry->RegisterDictionaryPref("open.shortcut_conflicts");
++  registry->RegisterDictionaryPref("open.action_scores");
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+@@ -5,6 +5,7 @@
+ #import "content/app_shim_remote_cocoa/web_contents_view_cocoa.h"
+
+ #include <AppKit/AppKit.h>
++#import <objc/runtime.h>
+
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+@@ -138,6 +139,16 @@
+   BOOL _willSetWebContentsOccludedAfterDelay;
+ }
+
++// A transparent Open WebView participates in AppKit hit testing only
++// inside the solid surface shapes supplied by its browser-side owner.
++- (NSView*)hitTest:(NSPoint)point {
++  NSBezierPath* region = objc_getAssociatedObject(self, @selector(hitTest:));
++  if (region && ![region containsPoint:[self convertPoint:point fromView:self.superview]]) {
++    return nil;
++  }
++  return [super hitTest:point];
++}
++
+ + (void)initialize {
+   if (self != [WebContentsViewCocoa class]) {
+     return;
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -913,7 +913,7 @@
+     "includes": [5230],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/open/webui/resources.grd": {
+-    "META": {"sizes": {"includes": [10]}},
++    "META": {"sizes": {"includes": [30]}},
+     "includes": [5240],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/webui_browser/resources.grd": {

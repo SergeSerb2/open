@@ -208,7 +208,21 @@ export function mountUrlbar(host, actions) {
     };
     window.addEventListener("resize", positionBar);
     new ResizeObserver(positionBar).observe(bar);
+    if ("focusField" in actions) {
+        input.readOnly = true;
+        input.tabIndex = -1;
+        input.addEventListener("mouseup", () => actions.focusField(input.selectionStart, input.selectionEnd));
+        modePill.addEventListener("click", () => actions.clearSearchMode());
+        resultsList.addEventListener("mousemove", event => {
+            const row = event.target.closest('[data-open="urlbar-row"]');
+            if (row && !row.hasAttribute("selected")) {
+                actions.selectResult(Number(row.dataset["index"]));
+            }
+        });
+    }
     input.addEventListener("input", () => {
+        if (!("setQuery" in actions))
+            return;
         const val = input.value;
         // Backtick + space enters Spaces search mode (urlbar.md B17, P0-23).
         if (current !== null && current.searchMode === null && val.startsWith("` ")) {
@@ -218,7 +232,7 @@ export function mountUrlbar(host, actions) {
         actions.setQuery(val);
     });
     input.addEventListener("keydown", event => {
-        if (current === null) {
+        if (!("submit" in actions) || current === null) {
             return;
         }
         const count = current.results.length;
@@ -272,7 +286,7 @@ export function mountUrlbar(host, actions) {
     });
     notifButtons.addEventListener("click", event => {
         const btn = event.target.closest("button[data-id]");
-        if (btn && btn.dataset["id"]) {
+        if ("clickNotificationButton" in actions && btn && btn.dataset["id"]) {
             actions.clickNotificationButton(btn.dataset["id"]);
         }
     });
@@ -316,7 +330,7 @@ export function mountUrlbar(host, actions) {
         if (input.value !== model.value) {
             input.value = model.value;
         }
-        if (model.open && document.activeElement !== input) {
+        if (!input.readOnly && model.open && document.activeElement !== input) {
             input.focus({ preventScroll: true });
         }
         if (model.open && model.selection !== null) {

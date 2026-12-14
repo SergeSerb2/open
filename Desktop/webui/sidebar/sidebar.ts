@@ -1,8 +1,9 @@
 // Window-scoped Mojo adapter for the production sidebar.
-import type {Folder, Item, Tab} from './model.js';
+import {mountDrawer} from '../overlays/compact/main.js';
+import type {Folder, Item, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
-import type {Item as WireItem, Row, Space} from './sidebar.mojom-webui.js';
-import {Kind, Sidebar, SidebarPageCallbackRouter} from './sidebar.mojom-webui.js';
+import type {Item as WireItem, Row, Space} from '../sidebar.mojom-webui.js';
+import {Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 
 const sidebar = Sidebar.getRemote();
 const page = new SidebarPageCallbackRouter();
@@ -61,7 +62,7 @@ function item(data: WireItem): Item {
   return {...folder, kind: 'folder', items: folder.items.map(item)};
 }
 
-const render = mountSidebar(root, {
+const actions: SidebarActions = {
   activate: (id, split) => split ? sidebar.toggleSplit(id) : sidebar.activate(id),
   close: id => sidebar.close(id),
   dropLink: async (id, url) => (await sidebar.dropLink(id, url)).accepted,
@@ -75,7 +76,9 @@ const render = mountSidebar(root, {
   openSpaceMenu: id => sidebar.openSpaceMenu(id),
   openLibrary: () => sidebar.openLibrary(),
   createNew: () => sidebar.createNew(),
-});
+};
+const render = location.hash === '#compact' ?
+    mountDrawer(root, actions) : mountSidebar(root, actions);
 
 // The Library drawer is a separate browser feature.
 root.querySelector<HTMLButtonElement>('[data-open=library]')!.disabled = true;

@@ -113,6 +113,7 @@ const actions = {
         resetPinnedTab() { },
         unloadTab() { },
         toggleFolder() { },
+        unloadFolder() { },
         switchSpace() { },
         openSpaceMenu() { },
         openLibrary() { },
