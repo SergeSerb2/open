@@ -106,6 +106,7 @@
     "forward": "Browser:Forward",
     "compact-mode-toggle": "cmd_toggleCompactMode",
     "compact-mode-show-sidebar": "cmd_toggleCompactModeShowSidebar",
+    "space-switch-2": "cmd_zenWorkspaceSwitch2",
     "glance-expand": "cmd_zenExpand",
     "glance-split": "cmd_zenGlanceSplit",
     "toggle-pin-tab": "cmd_zenTogglePinTab",

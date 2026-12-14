@@ -212,6 +212,10 @@ def render_markdown_table(
             z_col = f"{nr['status']} @ `{nr['step']}`: {nr['message'][:80]}"
             ref_col = ", ".join(sorted(nr["refs"].keys())) or "(none)"
 
+        if nr and (upstream_steps := nr["info"].get("KNOWN-UPSTREAM")):
+            steps = ", ".join(f"`{step}`" for step in upstream_steps)
+            z_col += f", KNOWN-UPSTREAM shortcut at {steps}"
+
         if ng is None:
             n_col = "-"
         elif ng["status"].startswith("SKIP"):
