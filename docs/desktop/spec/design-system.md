@@ -116,11 +116,12 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Tab corner radius (expanded sidebar) | `--border-radius-medium` = 14px on the toolbox; `--tab-border-radius` 8px for buttons inside tabs | `src/zen/tabs/zen-tabs/vertical-tabs.css:259-260,399` |
 | Favicon | `fill-opacity` 0.5; radius 4px; missing icon shows a blank icon on `--zen-toolbar-element-bg` | `vertical-tabs.css:381-391` |
 | Close / reset button | 24px box (`--size-item-medium`), padding 4px, drawn as two 15px × 1.5px bars rotated ±45°; hover bg currentColor 10%, press 20% | `vertical-tabs.css:965-1008,1083-1094` |
-| Reset button (every loaded pinned tab, not Essentials) | bars at 0° and 12px long (a minus sign); 45°/15px if pref `zen.pinned-tab-manager.close-shortcut-behavior` is `close` | `vertical-tabs.css:942-944,1010-1018` |
-| Reset-pin button (pinned tab moved off its pinned URL, attribute `zen-pinned-changed`) | shows the original favicon at the row start; on hover the label moves up 6px and the sublabel shows | `vertical-tabs.css:676-714,946-948,1038-1076` |
+| Reset button (pinned tabs, not Essentials) | collapsed (`visibility: collapse`) until the row is hovered; bars at 0° and 12px long (a minus sign), or 45°/15px if pref `zen.pinned-tab-manager.close-shortcut-behavior` is `close` | `src/zen/tabs/zen-tabs/vertical-tabs.css:716-730,942-944,1010-1018` |
+| Reset-pin button (pinned tab moved off its pinned URL, attribute `zen-pinned-changed`) | the current favicon stays in place; the original icon sits at opacity 0 in the 33.33px box and shows only when that box is hovered (hiding the current favicon, moving the label up 6px, and showing the sublabel) | `src/zen/tabs/zen-tabs/vertical-tabs.css:676-714,946-948,1038-1076`, `.re/zen-capture/pinned-changed.json` |
 | Reset-pin divider | 2.5px × 16px bar, rotated 15°, color `--zen-tabs-reset-pin-separator-background` (black-ish 30% / white 30%) | `vertical-tabs.css:1060-1071`, `zen-tokens.css:434` |
 | Sublabel (e.g. "Back to pinned URL") | x-small, opacity 0.6 when shown; label moves up 6px | `vertical-tabs.css:534-556` |
 | Tab font size | macOS 1.25rem; Windows 14px; Linux inherits the system font | `vertical-tabs.css:316-322`, `zen-tokens.css:437` |
+| Tab label fade | 1em (`--tab-label-mask-size`) on overflowing labels; 2em only for hovered horizontal tabs | `omni:browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css:266,986-997,1045,1053-1056` |
 | Context (container) line | 3px wide | `vertical-tabs.css:401-404` |
 | Unloaded tab | opacity 0.5, no grayscale filter | `src/browser/themes/shared/tabbrowser/tabs-css.patch` (removed filter lines) |
 | Throbber | hidden by default (`zen.theme.hide-tab-throbber` true); the favicon stays visible | `vertical-tabs.css:1488-1495`, `prefs/zen/theme.yaml:41` |
@@ -140,6 +141,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Unread dot | 2px dot, 5px from the bottom; pref `zen.theme.essentials-unread-dot` (off in release) | `vertical-tabs.css:1306-1317` |
 | Collapsed sidebar | one column, centered | `vertical-tabs.css:778-785` |
 | Glance child on an Essential | 34px wide, 16px high pill at the top right with a 2px contrast-40 border | `vertical-tabs.css:459-474` |
+| Empty container | 2px tall (y 78–80); Space header sits at y 80 with pinned rows directly under it at y 124 | `.re/zen-capture/pinned.json` |
 
 ### 1.6 URL bar
 
@@ -154,6 +156,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Floating outline | 0.5px, black 20% (light) / #4a4a4a (dark); offset 0 light, −1px dark | `zen-omnibox.css:277-278`, `zen-tokens.css:451`, `src/zen/common/styles/schemes/*.inc.css` |
 | Floating shadow | 0 30px 140px −15px, black 80% (light) / 60% (dark) | `zen-tokens.css:447` |
 | Floating font size | 1.15em; macOS 1.5em | `zen-omnibox.css:476-481` |
+| Copy-link and site-settings buttons (single toolbar) | hidden (`opacity: 0; visibility: collapse`) until the pointer is in the sidebar (or a popup is open / empty tab); 26px boxes; icons use `currentColor` (`fill-opacity: 0.8` on copy-link, `--urlbar-icon-fill-opacity` 0.72 on site-settings) | `src/zen/common/styles/zen-omnibox.css:132,149-169,406-411`, `src/zen/urlbar/ZenSiteDataPanel.sys.mjs:59,166-167`, `src/browser/themes/shared/zen-icons/icons.css:1124-1127`, `omni:browser/chrome/browser/skin/classic/browser/urlbar/urlbar.tokens.css:72`, `.re/zen-capture/hover.json` |
 
 ### 1.7 Compact Mode surfaces
 
@@ -205,7 +208,7 @@ Corner shape: when `layout.css.corner-shape.enabled` is on, every element (excep
 | Splitter | width = toolbox padding; inset by element separation top and bottom; radius 4px; color accent button background; hidden, shows at 80% after 0.2s hover | `zen-browser-ui.css:429-447` |
 | Top button row (single toolbar) | 36px; macOS 38px | `vertical-tabs.css:1125-1129` |
 | Space indicator row | 44px expanded; 38px collapsed; 42px in unsynced windows | `zen-theme.css:230-249` |
-| Pinned / normal separator | 22px tall row, 1px line black 10% / white 10%; macOS 5px side padding; collapses to 0 (`hide-separator`) when the Space's normal-tab list has at most one visible child that is not hidden, closing or the empty tab; pinned tabs do not matter. The default capture shows it with no pinned tabs | `vertical-tabs.css:134-188`, `src/zen/spaces/ZenSpaceManager.mjs:3127-3168` |
+| Pinned / normal separator | 22px tall row with a 1px line (black 10% / white 10%) plus a "Clear" button; macOS 5px side padding. At rest the button label and icon are hidden (opacity 0) and the line runs under the button to x 177 (`calc(100% - 4px)`). With the pointer in the sidebar, the button's line hides and the label shows at 50% opacity (100% on button hover), 10px, weight 500, padding 3 3 3 8 px. Collapses to 0 (`hide-separator`) when the Space's normal-tab list has at most one visible child that is not hidden, closing or the empty tab; pinned tabs do not matter. The default capture shows it with no pinned tabs | `src/zen/tabs/zen-tabs/vertical-tabs.css:134-243`, `src/zen/spaces/ZenSpace.mjs:76-86`, `src/zen/spaces/ZenSpaceManager.mjs:3127-3168`, `locales/en-US/browser/browser/zen-workspaces.ftl:94-95`, `.re/zen-capture/pinned.json`, `.re/zen-capture/hover.json` |
 | Footer button size | 16px icons; macOS 17px (toolbar), 18px (footer) | `zen-theme.css:169-172`, `vertical-tabs.css:478-483` |
 | Footer gap | 4px | `vertical-tabs.css:485-489` |
 | Scroll edge hairlines | 1px black 8% / white 8%, shown when not scrolled to start or end | `zen-workspaces.css:439-474` |
