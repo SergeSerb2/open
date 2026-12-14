@@ -13,3 +13,4 @@ Newest last. Each row: date, decision, evidence, who decided, reversible?
 | 7 | 2026-12-14 (partial) | Sidebar = privileged WebUI; frame and page hosts = Views. Toolbar and overlay layer decided by prototype P1/P2 | `ARCHITECTURE.md` §3 | Lead | No |
 | 8 | pending | Zen MPL-2.0 code reuse | User question | User | Partly |
 | 9 | 2026-12-14 | Weekly quota floors: stop a provider at Claude 50 %, Antigravity Gemini 50 %, Codex 60 % remaining. Antigravity's separate Claude/GPT pool has no floor (use to 0 %). Read with OpenBarCLI `usage --format json` on the Mac | User messages 2026-12-14 00:23, 00:26 | User | Yes |
+| 10 | 2026-12-14 | Antigravity Gemini children use `gemini-4-neon` only. Never Carbon, Argon, Hydrogen or the Orchestrator models. Antigravity Claude models (Opus, Sonnet) stay allowed | User message 2026-12-14 00:28 | User | Yes |
