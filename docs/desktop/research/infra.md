@@ -160,8 +160,31 @@ At the lead's request, I stopped the third run after 5 min 33 s to stage commit 
 
 **INTERRUPTED — WSL restarted.** The fourth log ended at action `94/37257` after 146.962 s and the wrapper recorded no exit status. `journalctl -b -1` showed system power-off at 12:57:38 Vancouver time. `uptime -s` showed the next boot at 12:58:17. The previous boot's kernel journal listed no out-of-memory kill. The source manifest passed `sha256sum -c` after the restart. I resumed at 12:58:58 with PID and SID `4559`, the same `out/Open`, and seven Ninja jobs. WSL reported 16 logical CPUs after the restart.
 
+**INTERRUPTED — second host restart.** The fifth log ended at action `12626/37163` after 5409.419 s and the wrapper recorded no exit status. The Windows System log recorded User32 event 1074 at 14:33:40 (`Other (Unplanned)`, `0x0`, `restart`) and Kernel-General event 12 at 14:34:35. The same log confirmed a Windows restart before the first WSL interruption. The WSL kernel journal listed no out-of-memory kill for the fifth run. The staged source manifest passed again. I resumed at 14:36:51 with PID and SID `25447`, the same output directory and seven Ninja jobs.
+
+**FAILED — corrupt build outputs after the restarts.** The sixth run exited 1 in 20.34 s. Ninja reported `premature end of file; recovering`. The `mksnapshot` link stopped with `mold: fatal: obj/v8/v8_base_without_compiler/builtins-trace.o: unknown file type`. That object was 0 bytes. I found 124 empty object files and archives by checking their headers. I moved them and other Ninja outputs written near either restart to `chromium/open-linux-reboot-outputs/` (314 files total, listed in `manifest.txt`). I restarted the same build at 14:42:01 with PID and SID `98060` so Ninja would regenerate those outputs.
+
+**VERIFIED — `mksnapshot` link recovered.** `build-open-linux-7.log` recorded `LINK ./mksnapshot` at action `6437/24805` after 2971.054 s. `file out/Open/mksnapshot` reported an x86-64 ELF executable, and Ninja completed `generate_v8_context_snapshot`.
+
+**VERIFIED — P2 WebUI build.** At `13131/24805`, `//open/webui:build_ts` completed using the P2 `compile.py` wrapper, which runs the `tsrs --noEmit` check and then emits JavaScript. Ninja emitted `gen/open/webui/tsc/sidebar.js` and `gen/open/webui/minified/sidebar.js` and completed `lint_css` and `lint_ts`.
+
 ```bash
 /usr/bin/time -v nice -n 10 third_party/ninja/ninja -C out/Open -j 7 chrome
 ```
 
-**NOT VERIFIED — build and launch.** Check the final `chrome` target, `chrome --version`, a headless exit, the sidebar CDP target, the automation socket and the real-window sidebar.
+**VERIFIED — Linux x64 `chrome` build.** The seventh run completed `[24805/24805 6831.771s] LINK ./chrome` and exited 0 at 16:43:51 Vancouver time on 2026-12-14. `/usr/bin/time -v` recorded 2 h 1 min 49 s for this run. The first start at 12:13:04 and the finish span 4 h 30 min 47 s, including restarts and recovery. Ninja compiled `tab_data.o`, `sidebar_ui.o`, `surfaces.o`, `server.o` and `commands.o`. The final `Desktop/` input manifest still matched the copy from `8d4586a4`. No Linux source change was needed for this build.
+
+**Final disk use.** `du -sh` measured 123 GiB for `src` including Git history, 8.7 GiB for `out/Open`, and 706 MiB for `out/Open/chrome` (739,441,264 bytes). `df -h` reported 452 GiB used and 505 GiB available. `file out/Open/chrome` identified an x86-64 ELF executable. SHA-256 of `out/Open/chrome` is `2fcf0bd5f553a0a2b9e93f8994e411d8e57f776a795ea780d88e30c51d2b7dce`.
+
+**VERIFIED — launch and sidebar.** From the Chromium `src` directory on serge-pc WSL:
+
+| Check | Command and result |
+| --- | --- |
+| Version | `out/Open/chrome --version` printed `Chromium 160.0.8195.19`. |
+| Headless | `out/Open/chrome --headless=new --user-data-dir="$profile" --no-first-run --no-default-browser-check --disable-background-networking --disable-search-engine-choice-screen --dump-dom about:blank` returned `<html><head></head><body></body></html>` and exited 0 in 0.548 s. The profile was temporary. |
+| Sidebar over CDP | `bash ../verify-open-linux.sh` ran the P2 startup probe with the Linux binary, `--headless=new` and `--remote-debugging-port=0`. CDP `Target.getTargets` returned `page Tabs chrome://open-sidebar/`. The probe attached to that target and required a selected `Alpha` tab row with positive width and height. The browser exited 0 after `Browser.close`. The full CDP run took 0.539 s. |
+| Automation socket and real window | `xvfb-run -a -s '-screen 0 1600x1000x24'` ran `verify-open-linux-socket.py` with the repository's `OpenBackend` and an isolated X11 display. Protocol v1 `hello` reported `Linux`, `x64`, the pinned engine version and SHA. The backend received `app.ready`. `window.list` returned one normal window, `ui.layout` reported a visible 230 × 900 sidebar, and `sidebar.tree` returned the active, loaded local fixture tab. The probe quit via `app.quit` and exited 0 in 1.013 s. |
+
+The build log and exit file are `build-open-linux-7.log` and `build-open-linux-7.exit` in `/home/serge/open-desktop/chromium/` on serge-pc. Launch receipts are under `verify-open-linux.m9NlWB/` in that directory, including `cdp/last-targets.json`, `cdp/exit.json` and `socket/receipt.json`.
+
+**NOT VERIFIED.** A physical display run, overlay input pass-through and Linux keyboard or click automation were outside this build check. This receipt covers the `8d4586a4` M1 sources. Later changes on `desktop/m0-foundation` have no Linux verdict here.
