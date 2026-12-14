@@ -16,3 +16,4 @@ Newest last. Each row: date, decision, evidence, who decided, reversible?
 | 10 | 2026-12-14 | Antigravity Gemini children use `gemini-4-neon` only. Never Carbon, Argon, Hydrogen or the Orchestrator models. Antigravity Claude models (Opus, Sonnet) stay allowed | User message 2026-12-14 00:28 | User | Yes |
 | 11 | 2026-12-14 | Automation input (`input.key`, `input.click`) is synthesized at the browser's own event entry point inside the browser process. Allowed: it never touches the OS pointer or keyboard. OS-level injection stays banned | `scenarios/PROTOCOL.md`; scenarios lane question 1 | Lead | Yes |
 | 12 | 2026-12-14 | Claude Max weekly floor lowered to 40 % remaining (was 50 %). Others unchanged | User message 2026-12-14 01:21 | User | Yes |
+| 13 | 2026-12-14 | All weekly quota floors removed (rows 9 and 12 void). Use every pool; on a real usage-limit error, move work to another pool. Row 10 (Neon only) stands | User message 2026-12-14 10:58 | User | Yes |
