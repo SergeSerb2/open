@@ -1,0 +1,153 @@
+/*
+ * Compact Mode demo backdrop and Views toolbar stand-in.
+ * In Compact Mode the content card expands across the full window with 8px
+ * margins on all sides (sidebar.inc.css:14-18), and the floating sidebar card
+ * slides over its left (or right) edge.
+ */
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--open-window-bg);
+  color: var(--open-text);
+}
+
+/* Full-bleed compact content card (x 8..1432, y 8..892). */
+[data-demo='content'] {
+  position: fixed;
+  inset: 8px;
+  border-radius: calc(5px / var(--open-squircle));
+  background: light-dark(#f4f6fb, #141417);
+  box-shadow: rgba(0, 0, 0, 0.24) 0 3px 8px;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: light-dark(#18181b, #f4f4f5);
+  overflow: hidden;
+}
+
+[data-demo='card'] {
+  max-width: 720px;
+  margin: 64px auto;
+  padding: 36px 40px;
+  background: light-dark(#ffffff, #1e1e23);
+  border-radius: 16px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  box-shadow: 0 8px 30px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.35));
+
+  & > .badge {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #ffffff;
+    background: #2563eb;
+    margin-bottom: 16px;
+  }
+
+  & > h1 {
+    margin: 0 0 12px;
+    font-size: 28px;
+    line-height: 1.25;
+  }
+
+  & > p {
+    margin: 0 0 16px;
+    font-size: 16px;
+    line-height: 1.55;
+    color: light-dark(#3f3f46, #d4d4d8);
+  }
+
+  & > .glance-link {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+  }
+}
+
+/* Views toolbar + URL bar stand-in inside the floating compact card.
+   capture:compact-reveal: titlebar starts at (4, 4), top-buttons at (9, 9) h=36,
+   urlbar at (10, 47) h=38, workspace header at y=86.5 (82.5px below card top). */
+[data-demo='toolbar'] {
+  width: 100%;
+  height: 80.5px;
+  padding: 5px var(--open-sidebar-padding) 0;
+}
+
+[data-demo='top-buttons'] {
+  position: relative;
+  height: 36px;
+  margin: 0 0 2px;
+  color: var(--open-icon);
+
+  & > button {
+    position: absolute;
+    top: 10px;
+    left: calc(var(--center-x) - var(--open-sidebar-padding) - 8px);
+    width: 16px;
+    height: 16px;
+  }
+
+  & > button:disabled {
+    color: light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.28));
+  }
+
+  & > [action='menu'] { --center-x: 19px; }
+  & > [action='toggle-sidebar'] { --center-x: 48px; }
+  & > [action='back'] { --center-x: 106px; }
+  & > [action='forward'] { --center-x: 136px; }
+  & > [action='reload'] { --center-x: 166px; }
+}
+
+[data-demo='urlbar-row'] {
+  display: flex;
+  align-items: center;
+  height: 38px;
+}
+
+[data-demo='urlbar'] {
+  position: relative;
+  flex: 1;
+  height: 38px;
+  margin: 0 1px;
+  font-size: 14px;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 1px;
+    border-radius: var(--open-radius-item);
+    background: var(--open-element-bg);
+  }
+}
+
+[data-demo='urlbar-input'] {
+  position: absolute;
+  inset: 0 12.5px 0 11.5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 22px), transparent);
+
+  & > span {
+    margin-inline-start: -23px;
+    color: color-mix(in srgb, var(--open-text) 64%, transparent);
+  }
+
+  & [part='host'] {
+    color: var(--open-text);
+  }
+}
+
+[data-demo='menu-dots'] {
+  stroke: none;
+  fill: currentColor;
+}
