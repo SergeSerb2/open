@@ -48,7 +48,45 @@ WindowSpaces::WindowSpaces(ui::UnownedUserDataHost& host)
       active_(spaces_.front().id),
       registration_(host, *this) {}
 
-WindowSpaces::~WindowSpaces() = default;
+WindowSpaces::~WindowSpaces() {
+  CompleteSidebarWait(false);
+}
+
+void WindowSpaces::AwaitSidebar(std::string action,
+                                base::OnceCallback<void(bool)> done) {
+  if (sidebar_wait_) {
+    std::move(done).Run(false);
+    return;
+  }
+  sidebar_action_ = std::move(action);
+  sidebar_wait_ = std::move(done);
+  sidebar_timeout_.Start(FROM_HERE, base::Seconds(5),
+      base::BindOnce(&WindowSpaces::CompleteSidebarWait,
+                     base::Unretained(this), false));
+  if (sidebar_action_.empty()) {
+    ++revision_;
+    changed_.Notify();
+  }
+}
+
+void WindowSpaces::CompleteSidebarWait(bool completed) {
+  if (sidebar_wait_) {
+    sidebar_timeout_.Stop();
+    std::move(sidebar_wait_).Run(completed);
+  }
+}
+
+void WindowSpaces::SidebarRendered(uint32_t revision) {
+  if (revision && revision == requested_revision()) {
+    CompleteSidebarWait(true);
+  }
+}
+
+void WindowSpaces::SidebarActed(const std::string& id) {
+  if (id == sidebar_action_) {
+    CompleteSidebarWait(true);
+  }
+}
 
 WindowSpaces& WindowSpaces::From(BrowserWindowInterface* window) {
   return *Get(window->GetUnownedUserDataHost());
@@ -119,7 +157,9 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
 }
 
 void WindowSpaces::ShowSplitLimit() {
-  limit_until_ = base::TimeTicks::Now() + base::Seconds(3);
+  limit_timer_.Start(FROM_HERE, base::Seconds(3),
+                     base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
+                                    base::Unretained(this)));
   changed_.Notify();
 }
 

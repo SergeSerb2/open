@@ -76,6 +76,9 @@ class SidebarUI::Handler
 
  private:
   void Observe(mojo::PendingRemote<mojom::SidebarPage> page) override {
+    if (!window_) {
+      return;
+    }
     if (page_.is_bound()) {
       receiver_.ReportBadMessage("Sidebar already observing");
       return;
@@ -113,7 +116,11 @@ class SidebarUI::Handler
 
   void SendModel() {
     scheduled_ = false;
+    if (!window_) {
+      return;
+    }
     auto model = mojom::SidebarModel::New();
+    model->revision = spaces().requested_revision();
     model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
     for (const auto& space : spaces().all()) {
@@ -168,25 +175,37 @@ class SidebarUI::Handler
 
   tabs::TabInterface* Find(const std::string& id) {
     auto* tab = OpenTabData::Find(id);
-    return tab && window_ &&
+    return tab && window_ && !OpenTabData::From(tab).parent() &&
                    window_->GetTabStripModel()->ContainsTab(tab->GetHandle()) &&
                    OpenTabData::From(tab).Visible(spaces().active())
                ? tab
                : nullptr;
   }
 
+  void Rendered(uint32_t revision) override {
+    if (window_) {
+      spaces().SidebarRendered(revision);
+    }
+  }
+
   void Activate(const std::string& id) override {
     auto* tab = OpenTabData::Find(id);
-    if (window_ && tab &&
+    if (window_ && tab && !OpenTabData::From(tab).parent() &&
         std::ranges::contains(SidebarTabs(window_.get()), tab) &&
         OpenTabData::From(tab).Visible(spaces().active())) {
       ActivateInWindow(window_.get(), tab);
+      if (window_) {
+        spaces().SidebarActed(id);
+      }
     }
   }
 
   void ToggleSplit(const std::string& id) override {
     if (auto* tab = Find(id)) {
       open_desktop::ToggleSplit(tab);
+      if (window_) {
+        spaces().SidebarActed(id);
+      }
     }
   }
 
@@ -208,7 +227,7 @@ class SidebarUI::Handler
 
   void Move(const std::string& id, const std::string& space_id) override {
     auto* tab = Find(id);
-    auto* space = spaces().Find(space_id);
+    auto* space = window_ ? spaces().Find(space_id) : nullptr;
     if (tab && space && !tab->IsSplit() &&
         OpenTabData::From(tab).kind() != TabKind::kEssential) {
       MoveTab(tab, *space);
@@ -216,10 +235,16 @@ class SidebarUI::Handler
   }
 
   void NewTab() override {
-    chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+    if (window_) {
+      chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+    }
   }
 
-  void CloseUnpinned() override { open_desktop::CloseUnpinned(window_.get()); }
+  void CloseUnpinned() override {
+    if (window_) {
+      open_desktop::CloseUnpinned(window_.get());
+    }
+  }
 
   void ResetPinnedTab(const std::string& id) override {
     if (auto* tab = Find(id); tab && tab->IsPinned()) {
@@ -239,13 +264,13 @@ class SidebarUI::Handler
   }
 
   void SwitchSpace(const std::string& id) override {
-    if (auto* space = spaces().Find(id)) {
+    if (auto* space = window_ ? spaces().Find(id) : nullptr) {
       ActivateSpace(window_.get(), *space);
     }
   }
 
   void OpenSpaceMenu(const std::string& id) override {
-    if (auto* space = spaces().Find(id);
+    if (auto* space = window_ ? spaces().Find(id) : nullptr;
         page_.is_bound() && space && id == spaces().active()) {
       page_->EditSpace(mojom::Space::New(id, space->name, space->icon));
     }
@@ -264,14 +289,14 @@ class SidebarUI::Handler
 
   void CreateSpace(const std::string& name,
                    const std::optional<std::string>& icon) override {
-    if (ValidSpace(name, icon) && !window_->GetProfile()->IsOffTheRecord()) {
+    if (window_ && ValidSpace(name, icon) && !window_->GetProfile()->IsOffTheRecord()) {
       auto id = spaces().Create(window_.get(), name, icon);
       SwitchSpace(id);
     }
   }
 
   void RenameSpace(const std::string& id, const std::string& name) override {
-    if (auto* space = spaces().Find(id);
+    if (auto* space = window_ ? spaces().Find(id) : nullptr;
         space && ValidSpace(name, std::nullopt)) {
       spaces().Rename(window_.get(), *space, name);
     }
@@ -344,6 +369,7 @@ OverlayUI::~OverlayUI() = default;
 
 void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
   if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
+    receiver_.reset();
     receiver_.Bind(std::move(receiver));
   }
 }

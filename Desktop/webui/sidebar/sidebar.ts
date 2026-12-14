@@ -68,6 +68,9 @@ page.showSidebar.addListener(model => {
     pinned: model.pinned.map(item),
     tabs: model.tabs.map(row),
   });
+  if (model.revision) {
+    sidebar.rendered(model.revision);
+  }
   if (focused) {
     root.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
   }
@@ -152,12 +155,5 @@ limit.setAttribute('role', 'status');
 limit.dataset['open'] = 'split-limit';
 limit.hidden = true;
 root.append(limit);
-let hideLimit: number;
-page.showSidebar.addListener(model => {
-  if (model.splitLimit && limit.hidden) {
-    limit.hidden = false;
-    limit.textContent = 'Split View can show up to four tabs.';
-    clearTimeout(hideLimit);
-    hideLimit = window.setTimeout(() => limit.hidden = true, 3000);
-  }
-});
+limit.textContent = 'Split View can show up to four tabs.';
+page.showSidebar.addListener(model => limit.hidden = !model.splitLimit);

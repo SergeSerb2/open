@@ -8,6 +8,7 @@
 #include "base/callback_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
@@ -55,7 +56,14 @@ class WindowSpaces {
                      std::optional<std::string> icon);
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
-  bool split_limit() const { return base::TimeTicks::Now() < limit_until_; }
+  bool split_limit() const { return limit_timer_.IsRunning(); }
+  // Input and the page's model updates travel on different pipes.
+  void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
+  uint32_t requested_revision() const {
+    return sidebar_wait_ && sidebar_action_.empty() ? revision_ : 0;
+  }
+  void SidebarRendered(uint32_t revision);
+  void SidebarActed(const std::string& id);
   void SelectEmpty(const Space& space) { active_ = space.id; }
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
@@ -69,7 +77,12 @@ class WindowSpaces {
 
  private:
   base::WeakPtr<BrowserWindowInterface> peer_;
-  base::TimeTicks limit_until_;
+  void CompleteSidebarWait(bool completed);
+  base::OneShotTimer limit_timer_;
+  base::OneShotTimer sidebar_timeout_;
+  base::OnceCallback<void(bool)> sidebar_wait_;
+  std::string sidebar_action_;
+  uint32_t revision_ = 0;
   std::vector<Space> spaces_;
   std::string active_;
   base::RepeatingClosureList changed_;

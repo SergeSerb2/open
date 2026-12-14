@@ -36,6 +36,7 @@ struct Space {
 };
 
 struct SidebarModel {
+  uint32 revision;
   bool split_limit;
   array<Row> essentials;
   array<Space> spaces;
@@ -55,6 +56,7 @@ interface SidebarPage {
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
+  Rendered(uint32 revision);
   Activate(string id);
   ToggleSplit(string id);
   Close(string id);

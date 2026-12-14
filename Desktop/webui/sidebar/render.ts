@@ -214,6 +214,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   sidebar.append(essentials, space, footer);
 
+  const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
   const folderRows = new Map<string, HTMLElement>();
   const spaceButtons = new Map<string, HTMLElement>();
@@ -290,6 +291,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   return function render(model: SidebarModel): void {
     current = model;
+    const liveSplits = new Set<string>();
     const liveTabs = new Set<string>();
     const liveFolders = new Set<string>();
 
@@ -330,20 +332,27 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
     function grouped<T extends Item>(items: readonly T[], renderItem: (item: T) => HTMLElement): HTMLElement[] {
       const nodes: HTMLElement[] = [];
-      const groups = new Map<string, HTMLElement>();
+      const groups = new Map<HTMLElement, HTMLElement[]>();
       for (const item of items) {
         const row = renderItem(item);
         if (item.kind !== "tab" || !item.splitId) {
           nodes.push(row);
           continue;
         }
-        let group = groups.get(item.splitId);
+        let group = splitRows.get(item.splitId);
         if (!group) {
           group = el("div", "split", {role: "group", "aria-label": "Split View"});
-          groups.set(item.splitId, group);
-          nodes.push(group);
+          splitRows.set(item.splitId, group);
         }
-        group.append(row);
+        liveSplits.add(item.splitId);
+        if (!groups.has(group)) {
+          nodes.push(group);
+          groups.set(group, []);
+        }
+        groups.get(group)!.push(row);
+      }
+      for (const [group, rows] of groups) {
+        place(group, rows);
       }
       return nodes;
     }
@@ -378,7 +387,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     }));
     switcher.setAttribute("space-count", String(model.spaces.length));
 
-    for (const [cache, live] of [[tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
+    for (const [cache, live] of [[splitRows, liveSplits], [tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
       for (const id of cache.keys()) {
         if (!live.has(id)) {
           cache.delete(id);
