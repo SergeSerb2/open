@@ -21,6 +21,7 @@ class SidebarUI : public ui::MojoWebUIController {
   explicit SidebarUI(content::WebUI* web_ui);
   ~SidebarUI() override;
 
+  static SidebarUI* ForContents(content::WebContents* contents);
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
   void SetImplicitHover(bool hovered);

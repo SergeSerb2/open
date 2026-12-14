@@ -113,7 +113,11 @@ class SidebarUI::Handler
  public:
   Handler(BrowserWindowInterface* window,
           mojo::PendingReceiver<mojom::Sidebar> receiver)
-      : window_(window->GetWeakPtr()), receiver_(this, std::move(receiver)) {}
+      : window_(window->GetWeakPtr()), receiver_(this) {
+    observation_.Observe(
+        TabStripServiceFeature::From(window)->GetTabStripService());
+    receiver_.Bind(std::move(receiver));
+  }
 
   void SetImplicitHover(bool hovered) {
     if (page_.is_bound()) {
@@ -122,8 +126,8 @@ class SidebarUI::Handler
   }
 
   void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback) {
-    if (!page_.is_bound()) {
-      std::move(callback).Run({});
+    if (!page_.is_bound() || !window_) {
+      std::move(callback).Run(std::nullopt);
       return;
     }
     // Model and geometry requests use the same pipe. The page measures the
@@ -145,8 +149,6 @@ class SidebarUI::Handler
       return;
     }
     page_.Bind(std::move(page));
-    observation_.Observe(
-        TabStripServiceFeature::From(window_.get())->GetTabStripService());
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
     SendModel();
@@ -163,12 +165,14 @@ class SidebarUI::Handler
     changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
+    scheduled_ = false;
+    page_.reset();
   }
 
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
   void ScheduleUpdate() {
-    if (!scheduled_) {
+    if (page_.is_bound() && !scheduled_) {
       scheduled_ = true;
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
@@ -430,6 +434,12 @@ SidebarUI::SidebarUI(content::WebUI* web_ui) : ui::MojoWebUIController(web_ui) {
 
 SidebarUI::~SidebarUI() = default;
 
+SidebarUI* SidebarUI::ForContents(content::WebContents* contents) {
+  auto* ui = contents ? contents->GetWebUI() : nullptr;
+  auto* controller = ui ? ui->GetController() : nullptr;
+  return controller ? controller->GetAs<SidebarUI>() : nullptr;
+}
+
 void SidebarUI::Attach(content::WebContents* contents,
                        BrowserWindowInterface* window) {
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
@@ -446,7 +456,7 @@ void SidebarUI::GetRowBounds(
   if (handler_) {
     handler_->GetRowBounds(std::move(callback));
   } else {
-    std::move(callback).Run({});
+    std::move(callback).Run(std::nullopt);
   }
 }
 

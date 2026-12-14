@@ -111,7 +111,7 @@ class Overlay : public views::View, public views::ViewObserver {
 
     auto* controls =
         AddChildView(std::make_unique<Surface>(window->GetProfile()));
-    const bool limit = owner->IsPinned() ||
+    const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
                        (owner->IsSplit() && SplitPanes(owner).size() == 4);
     const GURL url(limit ? "chrome://open-overlay/#limit"
                          : "chrome://open-overlay/");
@@ -121,12 +121,13 @@ class Overlay : public views::View, public views::ViewObserver {
     controls->LoadInitialURL(url);
 
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
-        [](base::WeakPtr<tabs::TabInterface> preview, views::View* host) {
-          if (!preview || !OpenTabData::From(preview.get()).parent()) {
+        [](const std::string& id, views::View* host) {
+          auto* preview = OpenTabData::Find(id);
+          if (!preview || !OpenTabData::From(preview).parent()) {
             HideGlance(host);
           }
         },
-        preview->GetWeakPtr(), base::Unretained(contents)));
+        OpenTabData::Id(preview), base::Unretained(contents)));
   }
 
   bool interactive() const { return backdrop_->GetEnabled(); }
@@ -144,7 +145,7 @@ class Overlay : public views::View, public views::ViewObserver {
   void LayoutBackdrop() {
     const int count = backdrop_->children().size();
     int i = 0;
-    for (auto* page : backdrop_->children()) {
+    for (const auto& page : backdrop_->children()) {
       page->SetBoundsRect(
           count > 1 && owner_ && owner_->IsSplit()
               ? PaneBounds(owner_.get(), i++, count, width(), height())
@@ -191,8 +192,8 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
 
 void SetSidebarHovered(views::View* region, bool hovered) {
   auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
-  if (auto* ui = sidebar->web_contents()->GetWebUI()) {
-    ui->GetController()->GetAs<SidebarUI>()->SetImplicitHover(hovered);
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetImplicitHover(hovered);
   }
 }
 

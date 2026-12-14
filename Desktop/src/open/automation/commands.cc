@@ -1,9 +1,12 @@
 #include "open/automation/commands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 #include <utility>
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_type.h"
 
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
@@ -212,7 +215,7 @@ std::string Chord(const ui::Accelerator& accelerator) {
 
 List Shortcuts() {
   // Map registered browser commands to the protocol's action names.
-  // Unsupported commands have no binding to report.
+  // Registered commands with no accelerator still have a protocol entry.
   constexpr struct {
     std::string_view action;
     int command;
@@ -268,12 +271,10 @@ List Shortcuts() {
         add(ui::Accelerator(mapping.keycode, mapping.modifiers));
       }
     }
-    if (!chords.empty()) {
-      shortcuts.Append(
-          entry(action, std::move(chords),
-                IsReservedCommand(command) ? "browser" : "website",
-                command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
-    }
+    shortcuts.Append(
+        entry(action, std::move(chords),
+              IsReservedCommand(command) ? "browser" : "website",
+              command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
   }
   const auto [select, cycle] = GetSpaceShortcutModifiers();
   for (int i = 1; i <= 10; ++i) {
@@ -586,33 +587,47 @@ void Layout(Window* window, Reply reply) {
           .Set("regions", std::move(regions));
   auto* sidebar =
       static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-  auto* web_ui = sidebar ? sidebar->web_contents()->GetWebUI() : nullptr;
-  if (!web_ui) {
+  auto* ui =
+      sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+  if (!ui) {
     reply_layout.Set("missing", List().Append("regions.tab:*"));
     std::move(reply).Run(Success(Value(std::move(reply_layout))));
     return;
   }
   const auto sidebar_bounds = ClientBounds(view, sidebar);
-  web_ui->GetController()->GetAs<SidebarUI>()->GetRowBounds(
-      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-          base::BindOnce(
-              [](Reply done, Dict layout, gfx::Rect bounds, bool drawn,
-                 std::vector<mojom::SidebarRegionPtr> rows) {
-                auto& row_regions = *layout.FindDict("regions");
-                for (const auto& row : rows) {
-                  row_regions.Set(row->id,
-                                  Dict()
-                                      .Set("x", bounds.x() + row->x)
-                                      .Set("y", bounds.y() + row->y)
-                                      .Set("width", row->width)
-                                      .Set("height", row->height)
-                                      .Set("visible", drawn && row->visible));
-                }
-                std::move(done).Run(Success(Value(std::move(layout))));
-              },
-              std::move(reply), std::move(reply_layout), sidebar_bounds,
-              sidebar->IsDrawn()),
-          std::vector<mojom::SidebarRegionPtr>()));
+  using Rows = std::optional<std::vector<mojom::SidebarRegionPtr>>;
+  ui->GetRowBounds(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      base::BindOnce(
+          [](Reply done, Dict layout, gfx::Rect bounds, bool drawn, Rows rows) {
+            auto& row_regions = *layout.FindDict("regions");
+            if (!rows) {
+              layout.Set("missing", List().Append("regions.tab:*"));
+              return std::move(done).Run(Success(Value(std::move(layout))));
+            }
+            for (const auto& row : *rows) {
+              std::string_view id(row->id);
+              if ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
+                  !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
+                       .is_valid() ||
+                  !std::isfinite(row->x) || !std::isfinite(row->y) ||
+                  !std::isfinite(row->width) || !std::isfinite(row->height) ||
+                  row->width < 0 || row->height < 0) {
+                return std::move(done).Run(
+                    Error("internal", "Invalid sidebar bounds"));
+              }
+              row_regions.Set(row->id,
+                              Dict()
+                                  .Set("x", bounds.x() + row->x)
+                                  .Set("y", bounds.y() + row->y)
+                                  .Set("width", row->width)
+                                  .Set("height", row->height)
+                                  .Set("visible", drawn && row->visible));
+            }
+            std::move(done).Run(Success(Value(std::move(layout))));
+          },
+          std::move(reply), std::move(reply_layout), sidebar_bounds,
+          sidebar->IsDrawn()),
+      Rows()));
 }
 
 Dict State(Window* window) {
@@ -1243,7 +1258,38 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(SendKey(window, args));
   }
   if (cmd == "input.type") {
-    return std::move(reply).Run(SendText(window, *args.FindString("text")));
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    auto* focused = view->GetFocusManager()->GetFocusedView();
+    auto* sidebar =
+        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* page = view->GetActiveContentsWebView();
+    auto* web = sidebar && sidebar->Contains(focused) ? sidebar
+                : page->Contains(focused)             ? page
+                                                      : nullptr;
+    if (web ? !web->web_contents() ||
+                  !web->web_contents()->IsFocusedElementEditable()
+            : view->GetWidget()->GetInputMethod()->GetTextInputType() ==
+                  ui::TEXT_INPUT_TYPE_NONE) {
+      return std::move(reply).Run(
+          Error("not_visible", "No focused text input"));
+    }
+    auto contents = web ? web->web_contents()->GetWeakPtr() : nullptr;
+    auto result = SendText(window, *args.FindString("text"));
+    if (!web || !result.FindBool("ok").value()) {
+      return std::move(reply).Run(std::move(result));
+    }
+    if (!contents || !contents->GetFocusedFrame()) {
+      return std::move(reply).Run(Error("not_visible", "Text target closed"));
+    }
+    // Wait for the renderer to process the IME commit before replying.
+    return contents->GetFocusedFrame()->InsertVisualStateCallback(
+        base::BindOnce(
+            [](Reply done, bool presented) {
+              std::move(done).Run(
+                  presented ? Success()
+                            : Error("not_visible", "Text target closed"));
+            },
+            std::move(reply)));
   }
 #endif
   const auto* target = args.FindDict("target");
@@ -1275,6 +1321,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "No session service",
                 Dict().Set("reason", "private-window")));
     }
+    // Folders live in profile preferences. A durability read must also
+    // wait for any pending preference writes before acknowledging a save.
+    auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+    reply = base::BindOnce(
+        [](base::WeakPtr<Profile> profile, Reply done, Dict response) {
+          if (!profile) {
+            return std::move(done).Run(Error("internal", "Profile closed"));
+          }
+          profile->GetPrefs()->CommitPendingWrite(
+              base::BindOnce(std::move(done), std::move(response)));
+        },
+        profile->GetWeakPtr(), std::move(reply));
     return service->command_storage_manager()->GetCurrentSessionCommands(
         base::BindOnce(&SavedHistory,
                        sessions::SessionTabHelper::IdForTab(tab->GetContents()),
