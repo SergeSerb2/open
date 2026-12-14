@@ -6,11 +6,15 @@
 #include <string>
 #include <utility>
 
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/version_info/version_info.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -41,6 +45,8 @@
 #include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -52,14 +58,17 @@
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
+#include "ui/compositor/layer.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -107,6 +116,7 @@ constexpr Command kCommands[] = {
     {"folder.create", "tabs:l name:s parent:s?"},
     {"folder.set_collapsed", "folder:s collapsed:b"},
     {"container.create", "name:s"},
+    {"capture.window", "window:i path:s"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
@@ -124,14 +134,13 @@ constexpr Command kCommands[] = {
 #endif
 };
 
-constexpr std::string_view kPending[] = {
-    "capture.window",
 #if !BUILDFLAG(IS_MAC)
+constexpr std::string_view kPending[] = {
     "input.key",
     "input.type",
     "input.click",
-#endif
 };
+#endif
 
 bool Valid(const Dict& args, std::string_view schema) {
   size_t found = 0;
@@ -575,6 +584,14 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
   if (view->GetViewByID(kGlanceViewId)) {
     add("glance", view->GetActiveContentsWebView());
+  } else if (std::ranges::any_of(*window->GetTabStripModel(), [](auto* tab) {
+               return OpenTabData::From(tab).parent() != nullptr;
+             })) {
+    auto content = ClientBounds(view, view->multi_contents_view());
+    const int width = static_cast<int>(std::lround(content.width() * 0.8));
+    gfx::Rect hidden(content.x() + (content.width() - width) / 2, content.y(),
+                     width, content.height());
+    regions.Set("glance", Bounds(hidden).Set("visible", false));
   }
   add("content", view->multi_contents_view());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
@@ -610,12 +627,15 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              if ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
-                  !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
-                       .is_valid() ||
-                  !std::isfinite(row->x) || !std::isfinite(row->y) ||
-                  !std::isfinite(row->width) || !std::isfinite(row->height) ||
-                  row->width < 0 || row->height < 0) {
+              const bool named = id == "space_switcher";
+              const bool uuid_row =
+                  (id.starts_with("tab:") || id.starts_with("folder:")) &&
+                  base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
+                      .is_valid();
+              if ((!named && !uuid_row) || !std::isfinite(row->x) ||
+                  !std::isfinite(row->y) || !std::isfinite(row->width) ||
+                  !std::isfinite(row->height) || row->width < 0 ||
+                  row->height < 0) {
                 return std::move(done).Run(
                     Error("internal", "Invalid sidebar bounds"));
               }
@@ -634,24 +654,126 @@ void Layout(Window* window, Reply reply) {
       Rows()));
 }
 
+bool WriteSnapshotPng(base::FilePath path, SkBitmap bitmap) {
+  auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+  if (!png) {
+    return false;
+  }
+  if (!path.DirName().empty() && !base::CreateDirectory(path.DirName())) {
+    return false;
+  }
+  return base::WriteFile(path, *png);
+}
+
+void CaptureWindow(Window* window, const std::string& path, Reply reply) {
+  if (path.empty()) {
+    return std::move(reply).Run(Error("invalid_args", "Empty capture path"));
+  }
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view->GetWidget();
+  widget->LayoutRootViewIfNecessary();
+  auto* layer = widget->GetLayer();
+  auto* compositor = widget->GetCompositor();
+  if (!layer || !compositor) {
+    return std::move(reply).Run(Error("internal", "No compositor layer"));
+  }
+  const double scale = compositor->device_scale_factor();
+  auto request = std::make_unique<viz::CopyOutputRequest>(
+      viz::CopyOutputRequest::ResultFormat::RGBA,
+      viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+      base::BindOnce(
+          [](base::WeakPtr<Window> window, std::string path, double scale,
+             Reply reply, std::unique_ptr<viz::CopyOutputResult> result) {
+            if (!window) {
+              return std::move(reply).Run(
+                  Error("no_such_window", "Window closed"));
+            }
+            if (!result || result->IsEmpty()) {
+              return std::move(reply).Run(
+                  Error("internal", "Empty compositor snapshot"));
+            }
+            auto scoped = result->ScopedAccessSkBitmap();
+            SkBitmap source = scoped.GetOutScopedBitmap();
+            if (!source.readyToDraw()) {
+              return std::move(reply).Run(
+                  Error("internal", "Invalid snapshot bitmap"));
+            }
+            SkBitmap copy;
+            if (!copy.tryAllocPixels(source.info()) ||
+                !source.readPixels(copy.info(), copy.getPixels(),
+                                   copy.rowBytes(), 0, 0)) {
+              return std::move(reply).Run(
+                  Error("internal", "Failed to copy snapshot bitmap"));
+            }
+            base::ThreadPool::PostTaskAndReplyWithResult(
+                FROM_HERE, {base::MayBlock()},
+                base::BindOnce(&WriteSnapshotPng,
+                               base::FilePath::FromUTF8Unsafe(path),
+                               std::move(copy)),
+                base::BindOnce(
+                    [](base::WeakPtr<Window> window, std::string path,
+                       double scale, Reply reply, bool wrote) {
+                      if (!wrote) {
+                        return std::move(reply).Run(
+                            Error("internal", "Failed to write PNG"));
+                      }
+                      if (!window) {
+                        return std::move(reply).Run(
+                            Error("no_such_window", "Window closed"));
+                      }
+                      Layout(window.get(),
+                             base::BindOnce(
+                                 [](std::string path, double scale, Reply reply,
+                                    Dict layout_reply) {
+                                   if (!layout_reply.FindBool("ok").value()) {
+                                     return std::move(reply).Run(
+                                         std::move(layout_reply));
+                                   }
+                                   std::move(reply).Run(Success(Value(
+                                       Dict()
+                                           .Set("path", std::move(path))
+                                           .Set("scale", scale)
+                                           .Set("layout",
+                                                std::move(
+                                                    *layout_reply.Find(
+                                                        "result"))))));
+                                 },
+                                 std::move(path), scale, std::move(reply)));
+                    },
+                    window, std::move(path), scale, std::move(reply)));
+          },
+          window->GetWeakPtr(), path, scale, std::move(reply)));
+  request->set_result_task_runner(
+      base::SequencedTaskRunner::GetCurrentDefault());
+  layer->RequestCopyOfOutput(std::move(request));
+  compositor->ScheduleFullRedraw();
+}
+
 Dict State(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* sidebar = view->vertical_tab_strip_region_view_for_testing();
   auto* bar = view->GetLocationBarView();
   ModelTab* active = window->GetTabStripModel()->GetActiveTab();
+  auto& spaces = WindowSpaces::From(window);
+  auto* vertical = tabs::VerticalTabStripStateController::From(window);
+  const bool sidebar_visible = sidebar && sidebar->IsDrawn();
+  const int sidebar_width = sidebar_visible ? sidebar->width()
+                            : vertical      ? vertical->GetUncollapsedWidth()
+                                            : 0;
   auto state =
       Dict()
           .Set("window", Id(window))
-          .Set("active_space", WindowSpaces::From(window).active())
+          .Set("active_space", spaces.active())
           .Set("sidebar",
                Dict()
-                   .Set("visible", sidebar && sidebar->IsDrawn())
-                   .Set("width", sidebar ? sidebar->width() : 0)
-                   .Set("expanded",
-                        sidebar &&
-                            !tabs::VerticalTabStripStateController::From(window)
-                                 ->IsCollapsed())
+                   .Set("visible", sidebar_visible)
+                   .Set("width", sidebar_width)
+                   .Set("expanded", vertical && !vertical->IsCollapsed())
                    .Set("side", "left"))
+          .Set("compact",
+               Dict()
+                   .Set("enabled", spaces.compact_mode(window))
+                   .Set("sidebar_held", spaces.compact_sidebar_held()))
           .Set("urlbar",
                Dict()
                    .Set("open", bar && bar->IsFocusWithin())
@@ -661,7 +783,6 @@ Dict State(Window* window) {
                                      : std::u16string()))
           .Set("glance", Value())
           .Set("missing", List()
-                              .Append("compact")
                               .Append("urlbar.search_mode")
                               .Append("urlbar.results"));
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
@@ -1054,10 +1175,12 @@ List Windows() {
 void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   auto it = std::ranges::find(kCommands, cmd, &Command::name);
   if (it == std::end(kCommands)) {
-    return std::move(reply).Run(Error(std::ranges::contains(kPending, cmd)
-                                          ? "not_implemented"
-                                          : "unknown_command",
-                                      cmd));
+#if !BUILDFLAG(IS_MAC)
+    if (std::ranges::contains(kPending, cmd)) {
+      return std::move(reply).Run(Error("not_implemented", cmd));
+    }
+#endif
+    return std::move(reply).Run(Error("unknown_command", cmd));
   }
   if (!Valid(args, it->arguments)) {
     return std::move(reply).Run(Error("invalid_args", cmd));
@@ -1279,6 +1402,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.layout") {
     return Layout(window, std::move(reply));
+  }
+  if (cmd == "capture.window") {
+    return CaptureWindow(window, *args.FindString("path"), std::move(reply));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));

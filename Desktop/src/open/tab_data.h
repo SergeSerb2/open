@@ -37,6 +37,7 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kCompactModePref[] = "open.compact_mode";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
@@ -94,6 +95,11 @@ class WindowSpaces {
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
   void EndClose() { closing_ = false; }
+  bool compact_mode(BrowserWindowInterface* window) const;
+  bool compact_sidebar_held() const { return compact_sidebar_held_; }
+  bool CompactSidebarHidden(BrowserWindowInterface* window) const;
+  void ToggleCompactMode(BrowserWindowInterface* window);
+  void ToggleCompactSidebar(BrowserWindowInterface* window);
   bool split_limit() const { return limit_timer_.IsRunning(); }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
@@ -134,6 +140,7 @@ class WindowSpaces {
 
  private:
   bool closing_ = false;
+  bool compact_sidebar_held_ = false;
   base::WeakPtr<BrowserWindowInterface> peer_;
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;

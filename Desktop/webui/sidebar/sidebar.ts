@@ -111,11 +111,13 @@ page.showSidebar.addListener(model => {
 });
 page.getRowBounds.addListener(() => {
   const rows = Array.from(root.querySelectorAll<HTMLElement>(
-      '[data-open=tab], [data-open=folder-label]'), element => {
+      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher]'), element => {
     const folder = element.closest<HTMLElement>('[data-open=folder]');
     const id = element.matches('[data-open=tab]')
       ? 'tab:' + element.dataset['id']
-      : 'folder:' + folder!.dataset['id'];
+      : element.matches('[data-open=space-switcher]')
+        ? 'space_switcher'
+        : 'folder:' + folder!.dataset['id'];
     const {x, y, width, height} = element.getBoundingClientRect();
     return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
   });

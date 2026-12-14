@@ -459,6 +459,34 @@ void WindowSpaces::ShowSplitLimit() {
   changed_.Notify();
 }
 
+bool WindowSpaces::compact_mode(BrowserWindowInterface* window) const {
+  return window && window->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+         window->GetProfile()->GetPrefs()->GetBoolean(kCompactModePref);
+}
+
+bool WindowSpaces::CompactSidebarHidden(BrowserWindowInterface* window) const {
+  return compact_mode(window) && !compact_sidebar_held_;
+}
+
+void WindowSpaces::ToggleCompactMode(BrowserWindowInterface* window) {
+  if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return;
+  }
+  auto* prefs = window->GetProfile()->GetPrefs();
+  prefs->SetBoolean(kCompactModePref, !prefs->GetBoolean(kCompactModePref));
+  prefs->CommitPendingWrite();
+  compact_sidebar_held_ = false;
+  changed_.Notify();
+}
+
+void WindowSpaces::ToggleCompactSidebar(BrowserWindowInterface* window) {
+  if (!compact_mode(window)) {
+    return;
+  }
+  compact_sidebar_held_ = !compact_sidebar_held_;
+  changed_.Notify();
+}
+
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
   if (auto* parent = OpenTabData::From(tab).parent()) {
     tab = parent;
