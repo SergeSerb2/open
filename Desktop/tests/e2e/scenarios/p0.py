@@ -1211,16 +1211,7 @@ def p0_11_chrome_tabs_single_owner(b: Any, fx: FixtureServer, ctx: ScenarioConte
 def _check_tab_events(
     fx: FixtureServer, ctx: ScenarioContext, window: int, cid: int, *expected: str, pinned: bool | None = None
 ) -> None:
-    events = []
-
-    def received() -> bool:
-        events.extend(fx.ext_query({"q": "events"}))
-        return len(events) >= len(expected)
-
-    wait_until(received, timeout=5, what=f"{expected} for tab {cid}")
-    # Round-trip through the browser before draining the tail of the batch.
-    fx.ext_query({"q": "tabs"})
-    events.extend(fx.ext_query({"q": "events"}))
+    events = fx.wait_for_ext_events(len(expected))
     ctx.assert_eq(sorted(e["type"] for e in events), sorted(expected), f"exact event batch for {cid}")
     for event in events:
         ctx.assert_eq(event["tabId"], cid, "event tab")

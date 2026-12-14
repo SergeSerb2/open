@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from protocol import wait_until
+
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _TESTEXT_SRC = Path(__file__).resolve().parent / "fixtures" / "testext"
 
@@ -355,6 +357,19 @@ class FixtureServer:
         if not reply.get("ok"):
             raise RuntimeError(f"Test extension error on {payload!r}: {reply.get('error')}")
         return reply.get("result")
+
+    def wait_for_ext_events(self, count: int) -> list[dict[str, Any]]:
+        events = []
+
+        def received() -> bool:
+            events.extend(self.ext_query({"q": "events"}))
+            return len(events) >= count
+
+        wait_until(received, timeout=5, what=f"{count} extension events")
+        # Round-trip through the browser before draining the tail of the batch.
+        self.ext_query({"q": "tabs"})
+        events.extend(self.ext_query({"q": "events"}))
+        return events
 
     def prepare_test_extension(self, *, drop: str | None = None) -> Path:
         """Create a temp copy of fixtures/testext/ configured with this server's port."""
