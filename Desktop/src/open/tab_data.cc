@@ -373,40 +373,50 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
   Save(window);
 }
 
+std::string WindowSpaces::TakeInsertionSpace() {
+  return insertion_space_.empty() ? active_ : std::exchange(insertion_space_, {});
+}
+
 int WindowSpaces::ConstrainIndex(TabStripModel& strip,
                                  tabs::TabInterface* tab,
                                  int index,
                                  int moving,
-                                 bool inserting_pinned) const {
-  if (!inserting_pinned && spaces_.size() == 1 && moving == -1 &&
+                                 std::optional<bool> pinned,
+                                 int moving_count) const {
+  if (!pinned.value_or(false) && spaces_.size() == 1 && moving == -1 &&
       OpenTabData::From(tab).kind() == TabKind::kNormal) {
     return index;
   }
-  auto rank = [this, tab, inserting_pinned](tabs::TabInterface* item) {
-    auto& data = OpenTabData::From(item);
+  auto rank = [this, tab, pinned](tabs::TabInterface* item) {
+    const auto& data = OpenTabData::From(item);
+    // OnPinned runs inside the native move. Rank the final kind now, while
+    // the tab still belongs to its old collection.
+    bool pin = data.kind() != TabKind::kNormal;
+    if (item == tab && pinned) {
+      pin = *pinned;
+    }
+    const bool essential = pin && data.kind() == TabKind::kEssential;
+    const auto& space = !pin && data.kind() == TabKind::kEssential
+                            ? active_
+                            : data.space();
     // PinnedItems emits direct children first, then folders in creation
     // order, recursively. Keep native indices in the same depth-first order.
     std::array<size_t, kMaxFolderDepth> path{};
     size_t depth = 0;
-    for (auto id = data.folder(); id;) {
+    for (auto id = data.folder(); pin && id;) {
       const Folder* folder = FindFolder(*id);
       path.at(depth++) = 1 + (folder - folders_.data());
       id = folder->parent;
     }
     std::reverse(path.begin(), path.begin() + depth);
-    return std::tuple(
-        data.kind() == TabKind::kNormal && !(item == tab && inserting_pinned),
-        data.kind() == TabKind::kEssential
-            ? -1
-            : static_cast<int>(
-                  std::ranges::find(spaces_, data.space(), &Space::id) -
-                  spaces_.begin()),
-        path);
+    const int position =
+        std::ranges::find(spaces_, space, &Space::id) - spaces_.begin();
+    return std::tuple(!pin, essential ? -1 : position, path);
   };
   auto target = rank(tab);
   int start = 0, end = 0;
   for (int i = 0; i < strip.count(); ++i) {
-    if (i != moving) {
+    if (i < moving || i >= moving + moving_count) {
       auto other = rank(strip.GetTabAtIndex(i));
       start += other < target;
       end += other <= target;
@@ -645,7 +655,7 @@ bool OpenTabData::ConfirmEscape(tabs::TabInterface* preview) {
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
     : interaction_(std::make_unique<Interaction>(tab)),
-      space_(WindowSpaces::From(tab.GetBrowserWindowInterface()).active()),
+      space_(WindowSpaces::From(tab.GetBrowserWindowInterface()).TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
   if (!restored) {

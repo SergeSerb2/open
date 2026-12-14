@@ -26,42 +26,88 @@
    }
    index = ConstrainInsertionIndex(index, pin);
  
---- a/chrome/browser/extensions/api/tabs/tabs_api.cc
-+++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -1585,6 +1585,15 @@
- 
-       // Update the tab index because it may move when being pinned.
-       tab_index = tab_list->GetIndexOfTab(target_handle);
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-+      auto* browser = window->GetBrowserWindowInterface();
-+      int position = open_desktop::WindowSpaces::From(browser).ConstrainIndex(
-+          *browser->GetTabStripModel(), target_tab, tab_index, tab_index);
-+      if (position != tab_index) {
-+        tab_list->MoveTab(target_handle, position);
-+        tab_index = tab_list->GetIndexOfTab(target_handle);
-+      }
-+#endif
-     }
+@@ -6373,8 +6381,14 @@
+     had_pinned_tabs_in_focus_session_ = true;
    }
  
-@@ -2041,6 +2050,21 @@
++  auto* tab = GetTabAtIndex(index);
++  if (open_desktop::OpenTabData::From(tab).parent()) {
++    return index;
++  }
++  const int boundary = IndexOfFirstNonPinnedTab() - (pinned ? 0 : 1);
+   const int final_index =
+-      pinned ? IndexOfFirstNonPinnedTab() : IndexOfFirstNonPinnedTab() - 1;
++      open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface())
++          .ConstrainIndex(*this, tab, boundary, index, pinned);
+ 
+   MoveTabToIndexImpl(index, final_index, std::nullopt, pinned, false);
+   return final_index;
+@@ -6392,9 +6406,12 @@
+   for (size_t index = GetIndexOfTab(tabs[0]); tabs::TabInterface* _ : tabs) {
+     tab_indices.push_back(index++);
+   }
+-  const int destination_index = pinned
+-                                    ? IndexOfFirstNonPinnedTab()
+-                                    : IndexOfFirstNonPinnedTab() - tabs.size();
++  const int size = static_cast<int>(tabs.size());
++  const int boundary = IndexOfFirstNonPinnedTab() - (pinned ? 0 : size);
++  const int destination_index =
++      open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface())
++          .ConstrainIndex(*this, tabs.front(), boundary, tab_indices.front(),
++                          pinned, size);
+ 
+   MoveTabsWithNotifications(
+       tab_indices, destination_index,
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1511,6 +1511,11 @@
+   TabListInterface* tab_list =
+       TabListInterface::From(window->GetBrowserWindowInterface());
+   CHECK(tab_list);
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (open_desktop::OpenTabData::From(tab_list->GetTab(tab_index)).parent()) {
++    return RespondNow(Error("Cannot update an attached Glance preview."));
++  }
++#endif
+   if (!UpdateActiveTab(*params, *window->profile(),
+                        *window->GetBrowserWindowInterface(), *tab_list,
+                        tab_index, error)) {
+@@ -1938,6 +1943,14 @@
+     return false;
+   }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (auto* model = ::tabs::TabInterface::MaybeGetFromContents(contents);
++      model && open_desktop::OpenTabData::From(model).parent()) {
++    *error = "Cannot move an attached Glance preview.";
++    return false;
++  }
++#endif
++
+   // Don't let the extension move the tab if the user is dragging tabs.
+   if (!ExtensionTabUtil::IsTabStripEditable(*source_window->profile())) {
+     *error = ExtensionTabUtil::kTabStripNotEditableError;
+@@ -2041,6 +2054,24 @@
    CHECK(tab);
  
    if (*new_index != tab_index) {
 +#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-+    // tabs.move uses a flat final index. Join the destination run before
-+    // Chromium notifies observers, keeping the native pin boundary intact.
 +    auto& data = open_desktop::OpenTabData::From(tab);
-+    auto& spaces = open_desktop::WindowSpaces::From(
-+        source_window->GetBrowserWindowInterface());
-+    auto* strip = source_window->GetBrowserWindowInterface()->GetTabStripModel();
++    auto* browser = source_window->GetBrowserWindowInterface();
++    auto& spaces = open_desktop::WindowSpaces::From(browser);
 +    const auto& target =
 +        open_desktop::OpenTabData::From(source_tab_list->GetTab(*new_index));
-+    if (data.kind() == target.kind() && data.space() != target.space() &&
-+        !tab->IsSplit() && !data.parent() && !data.glance()) {
-+      data.Move(tab, target.space());
++    // Resolve the requested Space before clamping to the source kind's
++    // section. Essentials have no Space and precede the first run.
++    const auto& space = target.kind() == open_desktop::TabKind::kEssential
++                            ? spaces.all().front().id
++                            : target.space();
++    if (data.kind() != open_desktop::TabKind::kEssential &&
++        data.space() != space && !tab->IsSplit() && !data.glance()) {
++      data.Move(tab, space);
 +    }
-+    *new_index = spaces.ConstrainIndex(*strip, tab, *new_index, tab_index);
++    *new_index = spaces.ConstrainIndex(*browser->GetTabStripModel(), tab,
++                                       *new_index, tab_index);
 +#endif
      source_tab_list->MoveTab(tab->GetHandle(), *new_index);
      // The actual new index may be different from requested one if the

@@ -433,8 +433,12 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
   }
   const bool demoting = data.kind() == TabKind::kEssential;
   data.SetKind(tab, kind);
-  strip->SetTabPinned(tab->GetHandle(), kind != TabKind::kNormal);
-  Place(tab, demoting);
+  if (tab->IsPinned() == (kind != TabKind::kNormal)) {
+    // Switching between Essential and pinned stays in the pinned collection.
+    Place(tab, demoting);
+  } else {
+    strip->SetTabPinned(tab->GetHandle(), kind != TabKind::kNormal);
+  }
   return {};
 }
 
@@ -506,11 +510,18 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
       (folder ? std::make_optional(folder->id) : std::nullopt)) {
     return true;
   }
-  if (folder && !SetTabKind(tab, TabKind::kPinned).empty()) {
-    return false;
+  if (folder && !tab->IsPinned()) {
+    if (tab->GetBrowserWindowInterface()->GetProfile()->IsOffTheRecord()) {
+      return false;
+    }
+    data.SetKind(tab, TabKind::kPinned);
+    data.SetFolder(tab, folder);
+    tab->GetBrowserWindowInterface()->GetTabStripModel()->SetTabPinned(
+        tab->GetHandle(), true);
+  } else {
+    data.SetFolder(tab, folder);
+    Place(tab, false);
   }
-  data.SetFolder(tab, folder);
-  Place(tab, false);
   return true;
 }
 
