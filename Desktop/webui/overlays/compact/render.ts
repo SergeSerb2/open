@@ -26,6 +26,7 @@ export interface CompactOverlayHandle {
 export function mountCompactOverlay(
   host: HTMLElement,
   actions: CompactOverlayActions,
+  sidebarEl: HTMLElement = document.createElement("aside"),
 ): CompactOverlayHandle {
   host.dataset["open"] = "compact-overlay";
 
@@ -34,7 +35,6 @@ export function mountCompactOverlay(
   const backdrop = el("div", "compact-backdrop", { "aria-hidden": "true" });
   const toolbarSlot = el("div", "compact-toolbar-slot");
   const sidebarSlot = el("div", "compact-sidebar-slot");
-  const sidebarEl = document.createElement("aside");
   sidebarSlot.append(sidebarEl);
 
   card.append(backdrop, toolbarSlot, sidebarSlot);

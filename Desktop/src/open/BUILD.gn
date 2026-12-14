@@ -1,7 +1,7 @@
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojom") {
-  sources = [ "sidebar.mojom" ]
+  sources = [ "sidebar.mojom", "overlays.mojom" ]
   webui_module_path = "/"
 }
 

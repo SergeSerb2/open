@@ -40,7 +40,7 @@
   --open-urlbar-floating-min-width: min(90%, 62rem);
   --open-urlbar-results-max-height: 244px;
   --open-urlbar-notification-height: 56px;
-  --open-urlbar-view-url-color: light-dark(#4a4a4a, #aaaaaa);
+  --open-urlbar-view-url-color: light-dark(#4a4a4a, #aaa);
   --open-urlbar-dialog-bg: light-dark(#fafafa, #1c1c1c);
   --open-urlbar-contrast-70: light-dark(oklch(0 0 0 / 70%), oklch(1 0 0 / 70%));
   --open-urlbar-results-padding: 12px;

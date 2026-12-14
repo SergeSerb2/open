@@ -185,7 +185,11 @@ function updateRow(refs: RowRefs, item: UrlbarResult, index: number): void {
   }
 }
 
-export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: UrlbarModel) => void {
+interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "selectResult" | "clearSearchMode" | "dismiss"> {
+  focusField(start: number, end: number): void;
+}
+
+export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsActions): (model: UrlbarModel) => void {
   host.dataset["open"] = "urlbar-overlay";
 
   const bar = el("section", "urlbar", {
@@ -240,7 +244,22 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: 
   window.addEventListener("resize", positionBar);
   new ResizeObserver(positionBar).observe(bar);
 
+  if ("focusField" in actions) {
+    input.readOnly = true;
+    input.tabIndex = -1;
+    input.addEventListener("mouseup", () =>
+      actions.focusField(input.selectionStart!, input.selectionEnd!));
+    modePill.addEventListener("click", () => actions.clearSearchMode());
+    resultsList.addEventListener("mousemove", event => {
+      const row = (event.target as Element).closest<HTMLElement>('[data-open="urlbar-row"]');
+      if (row && !row.hasAttribute("selected")) {
+        actions.selectResult(Number(row.dataset["index"]));
+      }
+    });
+  }
+
   input.addEventListener("input", () => {
+    if (!("setQuery" in actions)) return;
     const val = input.value;
     // Backtick + space enters Spaces search mode (urlbar.md B17, P0-23).
     if (current !== null && current.searchMode === null && val.startsWith("` ")) {
@@ -251,7 +270,7 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: 
   });
 
   input.addEventListener("keydown", event => {
-    if (current === null) {
+    if (!("submit" in actions) || current === null) {
       return;
     }
     const count = current.results.length;
@@ -307,7 +326,7 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: 
 
   notifButtons.addEventListener("click", event => {
     const btn = (event.target as Element).closest<HTMLButtonElement>("button[data-id]");
-    if (btn && btn.dataset["id"]) {
+    if ("clickNotificationButton" in actions && btn && btn.dataset["id"]) {
       actions.clickNotificationButton(btn.dataset["id"]);
     }
   });
@@ -355,7 +374,7 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: 
     if (input.value !== model.value) {
       input.value = model.value;
     }
-    if (model.open && document.activeElement !== input) {
+    if (!input.readOnly && model.open && document.activeElement !== input) {
       input.focus({ preventScroll: true });
     }
     if (model.open && model.selection !== null) {

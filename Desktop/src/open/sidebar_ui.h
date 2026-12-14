@@ -4,17 +4,42 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "base/supports_user_data.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config.h"
 #include "content/public/browser/webui_config_map.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "open/overlays.mojom.h"
 #include "open/sidebar.mojom.h"
 #include "ui/webui/mojo_web_ui_controller.h"
 
 class BrowserWindowInterface;
 
 namespace open_desktop {
+
+// Only the embedded WebContents is given a pipe, and only for its own
+// surface. A regular tab loading a chrome:// URL cannot bind a handler.
+template <typename Interface>
+class OverlayPipe : public base::SupportsUserData::Data {
+ public:
+  explicit OverlayPipe(Interface* handler) : receiver_(handler) {}
+  static void Attach(content::WebContents* contents, Interface* handler) {
+    contents->SetUserData(&key_, std::make_unique<OverlayPipe>(handler));
+  }
+  static void Bind(content::WebContents* contents,
+                   mojo::PendingReceiver<Interface> receiver) {
+    if (auto* pipe = static_cast<OverlayPipe*>(contents->GetUserData(&key_))) {
+      pipe->receiver_.reset();
+      pipe->receiver_.Bind(std::move(receiver));
+    }
+  }
+
+ private:
+  inline static int key_;
+  mojo::Receiver<Interface> receiver_;
+};
 
 class SidebarUI : public ui::MojoWebUIController {
  public:
@@ -27,6 +52,10 @@ class SidebarUI : public ui::MojoWebUIController {
   void SetImplicitHover(bool hovered);
   void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback);
   void BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver);
+  void BindInterface(mojo::PendingReceiver<mojom::UrlbarHandler> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver);
+  void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
 
  private:
   class Handler;

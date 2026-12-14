@@ -129,6 +129,7 @@ const actions: CompactOverlayActions = {
     resetPinnedTab() {},
     unloadTab() {},
     toggleFolder() {},
+    unloadFolder() {},
     switchSpace() {},
     openSpaceMenu() {},
     openLibrary() {},

@@ -13,14 +13,13 @@ function el(tag, name, attrs = {}) {
     }
     return node;
 }
-export function mountCompactOverlay(host, actions) {
+export function mountCompactOverlay(host, actions, sidebarEl = document.createElement("aside")) {
     host.dataset["open"] = "compact-overlay";
     const drawer = el("div", "compact-drawer");
     const card = el("div", "compact-card", { role: "complementary", "aria-label": "Compact sidebar" });
     const backdrop = el("div", "compact-backdrop", { "aria-hidden": "true" });
     const toolbarSlot = el("div", "compact-toolbar-slot");
     const sidebarSlot = el("div", "compact-sidebar-slot");
-    const sidebarEl = document.createElement("aside");
     sidebarSlot.append(sidebarEl);
     card.append(backdrop, toolbarSlot, sidebarSlot);
     drawer.append(card);

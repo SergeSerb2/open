@@ -470,6 +470,24 @@ void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {
   }
 }
 
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::UrlbarHandler> receiver) {
+  OverlayPipe<mojom::UrlbarHandler>::Bind(web_ui()->GetWebContents(),
+                                          std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver) {
+  OverlayPipe<mojom::CompactOverlayHandler>::Bind(web_ui()->GetWebContents(),
+                                                  std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::ToastHandler> receiver) {
+  OverlayPipe<mojom::ToastHandler>::Bind(web_ui()->GetWebContents(),
+                                         std::move(receiver));
+}
+
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)
 
 OverlayUI::~OverlayUI() = default;

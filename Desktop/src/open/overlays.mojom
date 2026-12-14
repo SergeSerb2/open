@@ -1,0 +1,90 @@
+module open_desktop.mojom;
+
+// CSS pixels in the client area of the transparent WebContents.
+struct SolidRect {
+  float x;
+  float y;
+  float width;
+  float height;
+};
+
+enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kTopSite, kExtension };
+enum SearchMode { kNone, kCommands, kSpaces };
+struct UrlbarResult {
+  string id;
+  ResultKind kind;
+  string title;
+  string? url;
+  string? shortcut;
+  string? badge;
+  string? icon;
+  string? favicon;
+  bool selected;
+};
+struct UrlbarModel {
+  bool newtab;
+  string value;
+  uint32 start;
+  uint32 end;
+  SearchMode mode;
+  array<UrlbarResult> results;
+};
+
+interface UrlbarPage {
+  Update(UrlbarModel model);
+};
+
+// The Views omnibox owns editing, mode keys, selection and submission.
+// A page can pick only a current browser-supplied match.
+interface UrlbarHandler {
+  Observe(pending_remote<UrlbarPage> page);
+  PickResult(string id);
+  SelectResult(uint32 index);
+  FocusField(uint32 start, uint32 end);
+  ClearSearchMode();
+  Dismiss();
+  SetSolidRects(array<SolidRect> rects);
+};
+
+enum Hold { kHover, kUserShow, kPopup, kFlash, kRenaming, kDragging, kEmptyTab };
+struct CompactOverlayModel {
+  uint32 width;
+  bool collapsed;
+  array<Hold> holds;
+};
+
+// Compact uses the same window-bound Sidebar pipe as the docked strip.
+interface CompactOverlayPage {
+  Update(CompactOverlayModel model);
+};
+interface CompactOverlayHandler {
+  Observe(pending_remote<CompactOverlayPage> page);
+  SetHovered(bool hovered);
+  SetHold(Hold reason, bool enabled);
+  ToggleHeld();
+  Dismiss();
+  Hidden();
+  SetSolidRects(array<SolidRect> rects);
+};
+
+union ToastSegment {
+  string text;
+  string shortcut;
+};
+enum ToastPhase { kEntering, kReusing, kExiting };
+struct ToastItem {
+  string id;
+  array<ToastSegment> segments;
+  uint32 timeout_ms;
+  uint32 revision;
+  ToastPhase phase;
+};
+interface ToastPage {
+  Update(array<ToastItem> toasts);
+};
+interface ToastHandler {
+  Observe(pending_remote<ToastPage> page);
+  SetHovered(string id, bool hovered);
+  DismissComplete(string id, uint32 revision);
+  SetSolidRects(array<SolidRect> rects);
+};
