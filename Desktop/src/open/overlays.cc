@@ -18,6 +18,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
+#include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/common/webui_url_constants.h"
@@ -279,6 +280,7 @@ class Host : public views::View,
   void SetCompact(bool value) {
     if (value)
       width_saved = strip()->width();
+    toolbar_hover = false;
     compact = value;
     prefs()->SetBoolean("open.compact", value);
     if (!value) {
@@ -481,6 +483,7 @@ class Host : public views::View,
   raw_ptr<BrowserView> view_;
   int width_saved;
   bool compact;
+  bool toolbar_hover = false;
   base::flat_set<Hold> holds;
   base::RepeatingTimer outside;
   base::OneShotTimer leave;
@@ -498,7 +501,7 @@ class Host : public views::View,
 BEGIN_METADATA(Host)
 END_METADATA
 
-Host* Get(BrowserView* view) {
+Host* Get(views::View* view) {
   // Pointer motion must not walk the whole BrowserView tree.
   for (const auto& child : base::Reversed(view->children())) {
     if (child->GetID() == kHost)
@@ -550,7 +553,10 @@ void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
   if (auto* host = Get(view))
     host->TabChanged(contents);
 }
-bool IsCompact(BrowserView* view) {
+bool ShowCompactToolbar(views::View* view) {
+  return Get(view)->toolbar_hover;
+}
+bool IsCompact(views::View* view) {
   auto* host = Get(view);
   return host && host->compact;
 }
@@ -626,6 +632,14 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
     return;
   if (pressed && host->bar() && !host->bar()->HitTestPoint(point))
     CloseUrlbar(view, true);
+  if (host->compact) {
+    int edge = host->toolbar_hover ? view->top_container()->height() : 8;
+    bool show = point.y() >= 0 && point.y() < edge && point.x() >= 8;
+    if (show != host->toolbar_hover) {
+      host->toolbar_hover = show;
+      view->InvalidateLayout();
+    }
+  }
   if (host->compact && point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
       point.y() < view->height())
     host->HoldDrawer(Hold::kHover, true);

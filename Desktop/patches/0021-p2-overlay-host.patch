@@ -13,7 +13,7 @@
 +      ]
      }
    }
- 
+
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
 @@ -7,6 +7,7 @@
@@ -27,7 +27,7 @@
 @@ -297,6 +298,10 @@
    content::ScopedNotifyNativeEventProcessorObserver scopedObserverNotifier(
        &_observers, event);
- 
+
 +  if (open_desktop::HandleOverlayEvent(event)) {
 +    return;
 +  }
@@ -44,9 +44,9 @@
 +#if BUILDFLAG(IS_MAC)
 +#include "open/overlays.h"
 +#endif
- 
+
  #include <stdint.h>
- 
+
 @@ -1807,6 +1810,9 @@
                                       int reason) {
    CHECK(new_contents, base::NotFatalUntil::M162);
@@ -59,18 +59,18 @@
    bool tab_change_in_split_view =
 @@ -4830,6 +4836,9 @@
    }
- 
+
    LayoutSuperclass<views::View>(this);
 +#if BUILDFLAG(IS_MAC)
 +  open_desktop::LayoutOverlays(this);
 +#endif
- 
+
    // TODO(jamescook): Why was this in the middle of layout code?
    toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
 @@ -5103,6 +5112,11 @@
    fallback_popup_anchor_ = std::make_unique<views::ViewSubregionAnchor>(
        kFallbackPopupAnchorElementId, *this);
- 
+
 +#if BUILDFLAG(IS_MAC)
 +  if (GetIsNormalType()) {
 +    open_desktop::InstallOverlays(this);
@@ -101,21 +101,55 @@
        // Do not lay out the vertical tabstrip in content-fullscreen on Mac. This
        // check cannot be done in BrowserView because the immersive mode
        // controller itself relies on BrowserView reporting which tab strip it
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.cc
+@@ -18,6 +18,7 @@
+
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/ui/views/frame/glass_frame_service.h"
++#include "open/overlays.h"
+ #endif
+
+ // Proposed layout implementation.
+@@ -275,6 +276,23 @@
+
+   // Lay out the browser view itself.
+   auto layout = CalculateProposedLayout(params);
++#if BUILDFLAG(IS_MAC)
++  if (open_desktop::IsCompact(host)) {
++    // Reserve the window margin once. Revealing either edge floats chrome
++    // over the page without resizing it or giving up native omnibox focus.
++    for (auto& [child, proposed] : layout.children) {
++      if (child == views().multi_contents_view) {
++        proposed.bounds = host->GetLocalBounds();
++        proposed.bounds.Inset(8);
++      } else if (child == views().top_container &&
++                 !open_desktop::ShowCompactToolbar(host)) {
++        proposed.bounds.set_y(-proposed.bounds.height());
++      } else if (child == views().top_container_separator) {
++        proposed.visibility = false;
++      }
++    }
++  }
++#endif
+   dialog_top_ = GetDialogTop(layout);
+   dialog_bottom_ = GetDialogBottom(layout);
+   std::move(layout).ApplyLayout(host, [this](views::View* view, bool visible) {
 --- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 @@ -3,6 +3,9 @@
  // found in the LICENSE file.
- 
+
  #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 +#if BUILDFLAG(IS_MAC)
 +#include "open/overlays.h"
 +#endif
- 
+
  #include <algorithm>
  #include <memory>
 @@ -1132,6 +1135,12 @@
  }
- 
+
  void OmniboxViewViews::UpdatePopup() {
 +#if BUILDFLAG(IS_MAC)
 +  if (location_bar_view_ && location_bar_view_->browser() &&
@@ -126,7 +160,7 @@
    // Prevent inline autocomplete when the caret isn't at the end of the text.
    controller()->edit_model()->UpdateInput(!GetSelectionAtEnd());
  }
-@@ -1376,6 +1385,11 @@
+@@ -1376,7 +1385,12 @@
        (state_changes.text_differs || state_changes.keyword_differs)) {
      TextChanged();
    } else if (state_changes.selection_differs) {
@@ -137,4 +171,5 @@
 +#endif
      EmphasizeURLComponents();
    }
- 
+
+   return something_changed;

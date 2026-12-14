@@ -14,6 +14,9 @@
 #endif
 class BrowserView;
 class BrowserWindowInterface;
+namespace views {
+class View;
+}
 namespace content {
 class WebContents;
 }
@@ -27,7 +30,8 @@ void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);
 void FloatingSelection(BrowserWindowInterface* window);
-bool IsCompact(BrowserView* view);
+bool IsCompact(views::View* view);
+bool ShowCompactToolbar(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
 bool RunAction(BrowserWindowInterface* window, std::string_view id);
 void ReadOverlays(BrowserView* view, base::DictValue& state);
