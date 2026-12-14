@@ -1,13 +1,15 @@
 #!/home/serge/.cache/open-desktop/venv/bin/python
-"""Compare the Open Desktop sidebar style kit with the reference captures.
+"""Compare an Open Desktop sidebar page with the reference captures.
 
-Renders Desktop/webui/sidebar-kit/index.html in headless Chrome for Testing at
-the capture's viewport and device scale, crops the sidebar column from the
-render and from the capture, writes side-by-side and diff PNGs to
-.re/sidebar-kit/, and prints the mean pixel delta per region.
+Renders a page in headless Chrome for Testing at the capture's viewport and
+device scale, crops the sidebar column from the render and from the capture,
+writes side-by-side and diff PNGs, and prints the mean pixel delta per region.
+--page kit (default) renders Desktop/webui/sidebar-kit/index.html into
+.re/sidebar-kit/; --page sidebar renders the sidebar front end's demo,
+Desktop/webui/sidebar/demo.html, into .re/sidebar/.
 
 Usage:
-  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/sidebar-kit-compare.py [--state NAME|all]
+  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/sidebar-kit-compare.py [--page kit|sidebar] [--state NAME|all]
 
 NAME is light, dark (the default state) or essentials, pinned,
 pinned-changed, hover, each with a -dark variant. Each maps to a capture in
@@ -31,9 +33,12 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 REPO = Path(__file__).resolve().parents[2]
-KIT = REPO / "Desktop/webui/sidebar-kit/index.html"
+PAGES = {
+    "kit": (REPO / "Desktop/webui/sidebar-kit/index.html", REPO / ".re/sidebar-kit"),
+    "sidebar": (REPO / "Desktop/webui/sidebar/demo.html", REPO / ".re/sidebar"),
+}
+KIT, OUT_DIR = PAGES["kit"]
 CAPTURE_DIR = REPO / ".re/zen-capture"
-OUT_DIR = REPO / ".re/sidebar-kit"
 CHROME = Path.home() / ".cache/open-desktop/cft/160.0.8195.19/chrome-linux-arm64/chrome"
 
 # Compare name -> (capture stem, kit query, expected Essentials, pinned rows,
@@ -63,6 +68,11 @@ def render(query: str, width: int, height: int, scale: int, out: Path) -> None:
             "--disable-gpu",
             "--hide-scrollbars",
             "--no-first-run",
+            # The sidebar demo loads ES modules, which file:// blocks otherwise.
+            "--allow-file-access-from-files",
+            # The captures show settled states: let transitions finish.
+            "--virtual-time-budget=2000",
+            "--run-all-compositor-stages-before-draw",
             f"--user-data-dir={profile}",
             f"--force-device-scale-factor={scale}",
             f"--window-size={width},{height}",
@@ -118,6 +128,8 @@ def regions(capture: dict, n_ess: int, n_pin: int, n_norm: int, extras: tuple[st
     hovered_y = bbox(el, "hovered_tab")["y"] if "hover" in extras else None
     out = [
         ("sidebar (whole column)", (sx0, 0, sx1, side["bottom"])),
+        # The part the sidebar WebUI draws: under the URL field (Views).
+        ("webui (under url bar)", (sx0, url["bottom"], sx1, side["bottom"])),
         ("top buttons", (sx0, top["y"], sx1, top["bottom"])),
         ("url bar", (sx0, url["y"], sx1, url["bottom"])),
     ]
@@ -169,6 +181,9 @@ def delta(a: Image.Image, b: Image.Image) -> tuple[float, float]:
     return total / (len(pixels) * 3), 100.0 * over / len(pixels)
 
 
+DIGITS = 2
+
+
 def compare(state: str) -> None:
     stem, query, n_ess, n_pin, n_norm, extras = STATES[state]
     capture = json.loads((CAPTURE_DIR / f"{stem}.json").read_text())
@@ -201,7 +216,7 @@ def compare(state: str) -> None:
     sheet.paste(diff, (2 * (w + gap), 0))
     draw = ImageDraw.Draw(sheet)
     for name, (x0, y0, x1, y1) in regs[1:]:
-        if name.startswith("  "):
+        if name.startswith(("  ", "webui")):
             continue
         y = int(round(y0 * scale))
         draw.line([(2 * (w + gap), y), (3 * w + 2 * gap, y)], fill=(255, 0, 0), width=1)
@@ -217,15 +232,20 @@ def compare(state: str) -> None:
         b = tuple(int(round(v * scale)) for v in (x0, y0, x1, y1))
         mean, over = delta(ref.crop(b), out.crop(b))
         coords = f"({x0:g},{y0:g},{x1:g},{y1:g})"
-        print(f"  {name:24} {coords:28} {mean:6.2f} {over:6.2f}%")
+        print(f"  {name:24} {coords:28} {mean:6.{DIGITS}f} {over:6.2f}%")
     for line in fill_samples(capture, ref, out, scale):
         print(line)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--page", choices=list(PAGES), default="kit")
     parser.add_argument("--state", choices=[*STATES, "all"], default="all")
+    parser.add_argument("--digits", type=int, default=2, help="decimals of the mean delta")
     args = parser.parse_args()
+    global KIT, OUT_DIR, DIGITS
+    KIT, OUT_DIR = PAGES[args.page]
+    DIGITS = args.digits
     if not CHROME.is_file():
         raise SystemExit(f"Chrome for Testing not found at {CHROME}")
     for state in (list(STATES) if args.state == "all" else [args.state]):

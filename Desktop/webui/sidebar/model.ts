@@ -1,0 +1,81 @@
+// Open Desktop sidebar: the data the browser sends to the sidebar WebUI.
+//
+// One snapshot describes the whole sidebar of one window. The browser sends
+// a new snapshot after every change, and render.ts projects it onto the DOM
+// (ARCHITECTURE.md §3: privileged WebUI on the tab strip model).
+//
+// Fields marked "mojom" exist in Desktop/src/open/sidebar.mojom today:
+// Row { id, name, active }. Every other field must be added to the mojom
+// (see README.md, "Mojom fields to add").
+
+export interface Tab {
+  readonly kind: "tab";
+  // mojom Row.id: stable tab id (OpenTabData::Id).
+  readonly id: string;
+  // mojom Row.name: title, or the URL when the title is empty.
+  readonly title: string;
+  // mojom Row.active: the window's active tab.
+  readonly active: boolean;
+  // Favicon as a URL the WebUI can load (chrome://favicon2/…); null shows
+  // the blank icon tile.
+  readonly favicon: string | null;
+  // Discarded or not yet loaded: drawn at half opacity.
+  readonly unloaded: boolean;
+  // Pinned tab that navigated away from its pinned URL. Shows the reset-pin
+  // box, whose hover shows the pinned page's icon and title.
+  readonly changedUrl: { readonly favicon: string | null; readonly title: string } | null;
+  // Part of the multi-selection.
+  readonly multiselected: boolean;
+  // Playing sound (blocks "Clear" from closing every tab).
+  readonly audible: boolean;
+}
+
+export interface Folder {
+  readonly kind: "folder";
+  readonly id: string;
+  readonly name: string;
+  readonly collapsed: boolean;
+  // Tabs and nested folders, in order.
+  readonly items: readonly Item[];
+}
+
+export type Item = Tab | Folder;
+
+export interface Space {
+  readonly id: string;
+  readonly name: string;
+  // An emoji or a single character; null draws the dot in the switcher and
+  // no icon in the header.
+  readonly icon: string | null;
+}
+
+export interface SidebarModel {
+  // Essentials of the active Space's profile container, in grid order.
+  readonly essentials: readonly Tab[];
+  // Every Space of the window, in switcher order.
+  readonly spaces: readonly Space[];
+  readonly activeSpaceId: string;
+  // The active Space's pinned items (tabs and folders) and normal tabs, in
+  // order. Folders hold pinned tabs only.
+  readonly pinned: readonly Item[];
+  readonly tabs: readonly Tab[];
+}
+
+// User actions the sidebar sends back to the browser. The browser validates
+// every id against the window (sidebar_ui.cc Find()).
+export interface SidebarActions {
+  activate(tabId: string): void; // mojom Sidebar.Activate
+  close(tabId: string): void; // mojom Sidebar.Close
+  // mojom Sidebar.DropLink: a link dropped on a tab loads in it. Resolves to
+  // false when the browser rejects the tab or the URL.
+  dropLink(tabId: string, url: string): Promise<boolean>;
+  newTab(): void;
+  closeUnpinned(): void;
+  resetPinnedTab(tabId: string): void; // back to the pinned URL
+  unloadTab(tabId: string): void; // pinned tab reset button
+  toggleFolder(folderId: string): void;
+  switchSpace(spaceId: string): void;
+  openSpaceMenu(spaceId: string): void;
+  openLibrary(): void;
+  createNew(): void;
+}

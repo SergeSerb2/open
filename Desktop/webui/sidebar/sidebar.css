@@ -1,0 +1,894 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Open Desktop sidebar: layout and component styles for the DOM that
+ * render.ts builds.
+ *
+ * Adapted from Zen, commit a9b6d24f890de22ec0ea6b547d278431a2c02ed1
+ * (/home/serge/.cache/open-desktop/zen-src):
+ *   src/zen/tabs/zen-tabs/vertical-tabs.css   (tabs, Essentials, separator,
+ *                                              New Tab, close / reset /
+ *                                              reset-pin buttons, footer)
+ *   src/zen/spaces/zen-workspaces.css          (Space header, switcher)
+ *   src/zen/folders/zen-folders.css            (folders)
+ *   src/zen/folders/zen-folder-icon.inc.css    (folder icon motion)
+ * plus Firefox rules Zen builds on, from the shipped Zen 1.26b omni.ja:
+ *   browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css
+ *
+ * Changes from the source: XUL ids and classes become data-open names and
+ * plain state attributes (design-system.md §6); --zen-* properties become
+ * --open-* (tokens.css); the collapsed-sidebar, Compact Mode, drag and
+ * customization rules are not ported yet. Each block names its source rule.
+ * Lines marked "capture" set a position that the Gecko layout gives and the
+ * ported rule alone does not; they cite the reference capture
+ * (.re/zen-capture/<state>.json, CSS px).
+ */
+
+:root {
+  color-scheme: light;
+  font-family: var(--open-font-ui);
+  font-size: var(--open-font-size-ui);
+}
+
+:root[scheme="dark"] {
+  color-scheme: dark;
+}
+
+/* Corners stay round: Zen's superellipse (zen-theme.css:350-358) does not
+   render the same in Blink (tokens.css, --open-squircle). */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+button {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+svg[filled] {
+  stroke: none;
+  fill: currentColor;
+}
+
+/* ==========================================================================
+   Sidebar column (#navigator-toolbox, vertical-tabs.css:558-562)
+   ========================================================================== */
+
+[data-open="sidebar"] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--open-sidebar-padding) var(--open-sidebar-padding);
+  color: var(--open-text);
+  user-select: none;
+}
+
+/* Essentials and the Space page span the column to its end edge
+   (#zen-essentials, #zen-tabs-wrapper: vertical-tabs.css:515-523,1233-1237).
+   capture:default tabs_wrapper and essentials_container x 2-186. */
+[data-open="essentials"],
+[data-open="space"] {
+  margin-inline: calc(var(--open-tab-margin) - var(--open-sidebar-padding)) calc(-1 * var(--open-sidebar-padding));
+}
+
+/* ==========================================================================
+   Essentials (.zen-essentials-container, vertical-tabs.css:1243-1283)
+   ========================================================================== */
+
+[data-open="essentials"] {
+  --open-essential-min-width: calc(var(--open-essential-height) + 4px);
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(max(23.7%, var(--open-essential-min-width)), 1fr));
+  gap: 4px;
+  min-height: 2px;
+  padding: 0 var(--open-sidebar-padding);
+  overflow: hidden;
+
+  &:not(:empty) {
+    padding-top: 6px;
+    padding-bottom: 2px;
+  }
+}
+
+/* ==========================================================================
+   Space page (zen-workspace, zen-workspaces.css:371-401)
+   ========================================================================== */
+
+[data-open="space"] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Space header (.zen-current-workspace-indicator, zen-workspaces.css:166-310) */
+[data-open="space-header"] {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--open-tab-padding-inner) - 1px);
+  height: var(--open-space-header-height);
+  padding-inline: calc(3px + var(--open-tab-padding-inline) + var(--open-sidebar-padding)) 12px;
+  font-size: small;
+  font-weight: 500;
+
+  &::before {
+    content: "";
+    position: absolute;
+    top: 4px;
+    left: calc(var(--open-sidebar-padding) + 2px);
+    width: calc(100% - var(--open-sidebar-padding) * 2.5);
+    height: calc(100% - 8px);
+    border-radius: var(--open-radius-item);
+    pointer-events: none;
+  }
+
+  &:hover::before {
+    background: var(--open-hover-bg);
+  }
+}
+
+[data-open="space-icon"] {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: var(--open-size-item-small);
+  height: var(--open-size-item-small);
+  padding-top: 2px;
+  font-size: 16px;
+  color: var(--open-contrast-80);
+
+  &[no-icon] {
+    display: none;
+  }
+}
+
+[data-open="space-name"] {
+  position: relative;
+  top: 0.5px; /* capture:default current_workspace_name: cap top at y 96.5 */
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: color-mix(in srgb, currentColor 70%, transparent);
+}
+
+/* .zen-workspaces-actions: shown while the header is hovered. */
+[data-open="space-actions"] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-inline-end: -1px;
+  border-radius: max(calc(var(--open-radius-item) - 4px), 4px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.1s;
+
+  [data-open="space-header"]:hover > & {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  & > svg {
+    width: var(--open-icon-size);
+    height: var(--open-icon-size);
+    stroke-width: 2.5;
+  }
+}
+
+/* zen-workspace > arrowscrollbox (zen-workspaces.css:415-432): scrolls when
+   the list overflows, with room for three more rows at the end. */
+[data-open="space-scroll"] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  &[overflowing] {
+    overflow-y: auto;
+    scrollbar-width: auto;
+    scrollbar-color: color-mix(in srgb, currentColor 35%, transparent 65%) transparent;
+    padding-block-end: calc(var(--open-tab-height) * 3 + var(--open-tab-margin) * 4);
+  }
+}
+
+[data-open="pinned-tabs"],
+[data-open="tabs"] {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding-inline: var(--open-sidebar-padding);
+}
+
+[data-open="pinned-list"],
+[data-open="tab-list"],
+[data-open="folder-items"] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ==========================================================================
+   Pinned / normal separator (.pinned-tabs-container-separator,
+   vertical-tabs.css:134-252)
+   ========================================================================== */
+
+[data-open="separator"] {
+  --open-separator-color: var(--open-separator);
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 22px;
+  overflow: hidden;
+  opacity: 1;
+
+  @media not (prefers-reduced-motion: reduce) {
+    transition:
+      height 0.08s ease-in-out,
+      padding 0.08s ease-in-out,
+      opacity 0.06s ease-in-out;
+  }
+
+  [hide-separator] > & {
+    height: 0;
+    opacity: 0;
+    padding-bottom: 0;
+  }
+}
+
+/* toolbarseparator */
+[data-open="separator-line"] {
+  flex: 1;
+  height: 1px;
+  margin-block: auto;
+  margin-inline: 4px 0;
+  background: var(--open-separator-color);
+}
+
+/* The "Clear" button. At rest its background carries the line on to 4px
+   before the row end and its label is hidden; with the pointer in the
+   sidebar the line stops at the button and the label shows at 50 %. */
+[data-open="clear-tabs"] {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 3px 3px 8px; /* capture:default clear_tabs_button padding 3 3 3 8 */
+  font-size: 10px;
+  font-weight: 500;
+  pointer-events: none;
+  background: linear-gradient(var(--open-separator-color), var(--open-separator-color)) 0 50% / calc(100% - 4px) 1px no-repeat;
+
+  & > svg,
+  & > [data-open="clear-tabs-label"] {
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  & > svg {
+    width: 10px;
+    height: 10px;
+    stroke-width: 2;
+    transition:
+      transform 0.15s ease-in-out,
+      opacity 0.15s;
+  }
+
+  &:not([can-close]) > svg {
+    display: none;
+  }
+
+  [data-open="sidebar"]:is([implicit-hover]) & {
+    pointer-events: auto;
+    background-image: none;
+
+    & > svg,
+    & > [data-open="clear-tabs-label"] {
+      opacity: 0.5;
+    }
+  }
+
+  &:hover > svg,
+  &:hover > [data-open="clear-tabs-label"] {
+    opacity: 1;
+  }
+
+  &:active:hover > svg {
+    transform: translateY(2px);
+  }
+}
+
+/* ==========================================================================
+   Rows: tabs (.tabbrowser-tab) and New Tab (#tabs-newtab-button)
+   vertical-tabs.css:338-405, 530-556, 658-742, 1157-1216;
+   Firefox tabs.css (.tab-background hover / selected)
+   ========================================================================== */
+
+[data-open="tab"] {
+  position: relative;
+  display: flex;
+  flex: none;
+  min-height: calc(var(--open-tab-height) + 2 * var(--open-tab-margin));
+  font-size: var(--open-font-size-ui);
+
+  @media not (prefers-reduced-motion: reduce) {
+    transition: scale 0.1s ease;
+  }
+
+  /* Press: the row shrinks unless a button inside it is pressed. */
+  &:active:not(:has([data-open="tab-content"] > button:active)) {
+    scale: var(--open-active-tab-scale);
+    rotate: 0.01deg;
+  }
+}
+
+[data-open="tab-background"] {
+  position: absolute;
+  inset: var(--open-tab-margin);
+  border-radius: var(--open-radius-item);
+  overflow: hidden;
+
+  [data-open="tab"]:is(:hover, [hover]):not([selected], [multiselected]) > & {
+    background: var(--open-hover-bg);
+  }
+
+  [data-open="tab"]:is([selected], [multiselected]) > & {
+    background: var(--open-selected-bg);
+    box-shadow: var(--open-selected-shadow);
+  }
+}
+
+[data-open="tab-content"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 0 var(--open-tab-padding-inline);
+}
+
+/* Favicon (.tab-icon-image): blank tile when the page has no icon. */
+[data-open="tab-icon"],
+[data-open="tab-original-icon"] {
+  flex: none;
+  width: var(--open-size-item-small);
+  height: var(--open-size-item-small);
+  border-radius: 4px;
+  background: center / contain no-repeat;
+
+  &[blank] {
+    background-color: var(--open-element-bg);
+  }
+}
+
+[data-open="tab-icon"] {
+  margin-inline: calc(var(--open-tab-padding-inner) / 3) var(--open-tab-padding-inner);
+
+  [unloaded] > [data-open="tab-content"] > & {
+    opacity: 0.5;
+  }
+}
+
+[data-open="tab-label-container"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+
+  &[overflowing] {
+    mask-image: linear-gradient(to left, transparent, black var(--open-tab-label-fade));
+  }
+}
+
+[data-open="tab-label"] {
+  white-space: nowrap;
+  transition: transform 0.1s ease-in-out;
+}
+
+/* .zen-tab-sublabel: the pinned page's title, shown on reset-pin hover. */
+[data-open="tab-sublabel"] {
+  position: absolute;
+  bottom: 0;
+  margin: 0;
+  font-size: x-small;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease-in-out, transform 0.1s ease-in-out;
+}
+
+/* --- Close and reset buttons (vertical-tabs.css:716-730, 936-1036, 1083-1095) */
+
+[data-open="tab-close"],
+[data-open="tab-reset"],
+[data-open="tab-reset-pin"] {
+  display: none;
+  flex: none;
+  border-radius: var(--open-radius-tab-button);
+  outline: none;
+}
+
+[data-open="tab-close"],
+[data-open="tab-reset"] {
+  --open-tab-button-line-rotation: 45deg;
+  --open-tab-button-line-length: 15px;
+  position: relative;
+  width: var(--open-size-item-medium);
+  height: var(--open-size-item-medium);
+  padding: var(--open-tab-button-padding);
+
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: var(--open-tab-button-line-length);
+    height: 1.5px;
+    border-radius: 1px;
+    background: currentColor;
+    translate: -50% -50%;
+    rotate: var(--open-tab-button-line-rotation);
+    /* No will-change: transform here. That Gecko layer hint makes Blink
+       raster the bars on their own layer, which scored 3.88 against the
+       hover capture; without it 3.05 (the kit's SVG cross: 3.11). */
+
+    @media not (prefers-reduced-motion: reduce) {
+      transition:
+        rotate 0.12s ease,
+        width 0.12s ease;
+    }
+  }
+
+  &::after {
+    rotate: calc(-1 * var(--open-tab-button-line-rotation));
+  }
+
+  &:active {
+    scale: 0.97;
+  }
+}
+
+/* Pinned tabs show a minus that unloads the tab. */
+[data-open="tab-reset"] {
+  --open-tab-button-line-rotation: 0deg;
+  --open-tab-button-line-length: 12px;
+}
+
+/* On hover (and on the selected tab of a multi-selection): normal tabs and
+   unloaded pinned tabs show the close button, loaded pinned tabs the reset
+   (unload) button, Essentials neither (vertical-tabs.css:727-730, 936-957).
+   Hidden buttons take no space, so the label runs to the row padding. */
+[data-open="tab"]:not([essential]):is(:not([pinned]), [unloaded]):is(:hover, [hover], [multiselected][selected]) [data-open="tab-close"],
+[data-open="tab"][pinned]:not([essential], [unloaded]):is(:hover, [hover]) [data-open="tab-reset"] {
+  display: block;
+}
+
+@starting-style {
+  [data-open="tab-close"]::before,
+  [data-open="tab-close"]::after {
+    rotate: 0deg;
+    width: var(--open-size-item-xsmall);
+  }
+
+  [data-open="tab-reset"]::before {
+    rotate: 45deg;
+    width: 15px;
+  }
+
+  [data-open="tab-reset"]::after {
+    rotate: -45deg;
+    width: 15px;
+  }
+}
+
+/* --- Reset-pin box (pinned tab moved off its pinned URL) ------------------ */
+
+[data-open="tab"][changed-url]:not([essential]) {
+  & [data-open="tab-reset-pin"] {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    align-self: stretch;
+    margin-block: var(--open-tab-margin);
+    margin-inline: calc(-1 * var(--open-tab-padding-inline) + var(--open-tab-margin)) 8px;
+    padding: 0 calc(var(--open-tab-padding-inner) - 2px) 0 calc(var(--open-tab-padding-inner) / 3 + var(--open-tab-padding-inline) - 2px);
+    border-radius: var(--open-radius-item) 0 0 var(--open-radius-item);
+
+    /* Divider: a 2.5 x 16px bar tilted 15° at the box end. */
+    &::after {
+      content: "";
+      display: block;
+      position: absolute;
+      right: 0;
+      top: 50%;
+      width: 2.5px;
+      height: var(--open-size-item-small);
+      border-radius: 2px;
+      background: var(--open-reset-pin-divider);
+      transform: rotate(15deg) translateY(-50%);
+    }
+
+    &:hover::after {
+      opacity: 0;
+    }
+  }
+
+  /* The current favicon keeps its place over the box's icon slot. */
+  & [data-open="tab-icon"] {
+    position: absolute;
+    top: 50%;
+    left: var(--open-tab-padding-inline);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  & [data-open="tab-original-icon"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Hovering the box shows the pinned page: its icon and its title. */
+  & [data-open="tab-reset-pin"]:hover {
+    & ~ [data-open="tab-icon"] {
+      opacity: 0;
+    }
+
+    & > [data-open="tab-original-icon"] {
+      opacity: 1;
+    }
+
+    & ~ [data-open="tab-label-container"] {
+      & > [data-open="tab-label"] {
+        transform: translateY(-6px);
+      }
+
+      & > [data-open="tab-sublabel"] {
+        opacity: 0.6;
+        transform: translateY(-6px);
+      }
+    }
+  }
+}
+
+@media not (forced-colors) {
+  :is([data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]):hover {
+    background-color: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  :is([data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]):hover:active {
+    background-color: color-mix(in srgb, currentColor 20%, transparent);
+  }
+}
+
+/* --- New Tab row (#tabs-newtab-button inside the periphery) ---------------
+   The periphery is inset by --tab-margin-block, the button is 36px tall with
+   the tab radius and padding, and the icon has 2px side margins
+   (vertical-tabs.css:579-581, 621-655, 1162-1181). */
+
+[data-open="new-tab"] {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--open-tab-height);
+  margin: var(--open-tab-margin);
+  padding-inline: var(--open-tab-padding-inline);
+  border-radius: var(--open-radius-item);
+  color: color-mix(in srgb, var(--open-text) 70%, transparent);
+  transition: scale 0.1s ease;
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  &:active {
+    scale: 0.985;
+  }
+
+  & > svg {
+    flex: none;
+    width: var(--open-size-item-small);
+    height: var(--open-size-item-small);
+    margin-inline: 2px;
+  }
+
+  & > span {
+    margin-inline-start: calc(var(--open-tab-padding-inner) / 3 + 4px); /* capture:default label ink from x 45.5 */
+    white-space: nowrap;
+    overflow: hidden;
+  }
+}
+
+/* ==========================================================================
+   Essentials tiles (.tabbrowser-tab[zen-essential], vertical-tabs.css:1285-1386)
+   ========================================================================== */
+
+[data-open="tab"][essential] {
+  min-height: calc(var(--open-essential-height) + 2 * var(--open-tab-margin));
+
+  & [data-open="tab-content"] {
+    justify-content: center;
+    padding: 0;
+  }
+
+  & [data-open="tab-icon"] {
+    margin-inline: 0;
+  }
+
+  & :is([data-open="tab-label-container"], [data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]) {
+    display: none;
+  }
+
+  &:not([selected], [multiselected]) > [data-open="tab-background"] {
+    background: var(--open-element-bg);
+    box-shadow: none;
+  }
+
+  &:is(:hover, [hover]) > [data-open="tab-background"] {
+    background: var(--open-essential-hover-bg);
+  }
+
+  /* Selected: an inner plate over a blurred, doubled copy of the favicon. */
+  &[selected] > [data-open="tab-background"] {
+    background: transparent;
+    box-shadow: none;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: -50%;
+      z-index: -1;
+      filter: blur(20px);
+      background-image: var(--open-essential-icon, none);
+      background-size: contain;
+      background-position: center;
+      background-clip: padding-box;
+    }
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      margin: 2px;
+      border-radius: calc(var(--open-radius-item) - 2px);
+      background: var(--open-essential-selected-bg);
+      transition: background 0.1s ease-in-out;
+    }
+  }
+
+  &[selected]:hover > [data-open="tab-background"]::before {
+    background: var(--open-essential-selected-bg-hover);
+  }
+}
+
+/* ==========================================================================
+   Folders (zen-folder, zen-folders.css:20-200; Firefox tabs.css
+   --tab-group-label-padding 4px)
+   ========================================================================== */
+
+[data-open="folder"] {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 0 var(--open-tab-margin);
+  transition: var(--open-indent-transition);
+
+  & > [data-open="folder-items"] > * {
+    margin-inline-start: var(--open-folder-indent);
+  }
+
+  &[collapsed] > [data-open="folder-items"] {
+    overflow-y: clip;
+  }
+}
+
+[data-open="folder-label"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: calc(var(--open-tab-margin) * 2 + var(--open-tab-height));
+  padding-inline: 4px 8px;
+  font-weight: 600;
+
+  &::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: calc(100% - 4px);
+    height: calc(100% - 4px);
+    border-radius: var(--open-radius-item);
+    z-index: -1;
+  }
+
+  &:hover::before {
+    background-color: var(--open-hover-bg);
+  }
+
+  [data-open="folder"][selected] > &::before {
+    background-color: var(--open-element-bg-hover);
+  }
+}
+
+[data-open="folder-icon"] {
+  position: absolute;
+  left: 5px;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+
+  & > svg {
+    stroke: none;
+    filter: contrast(125%);
+    transform: translate(-1px, -1px);
+
+    /* zen-folder-icon.inc.css */
+    & :is(g, rect, path) {
+      transition:
+        transform 0.3s cubic-bezier(0.42, 0, 0, 1),
+        opacity 0.3s cubic-bezier(0.42, 0, 0, 1);
+    }
+
+    &[state="open"] .back {
+      transform: skewX(16deg) translate(-4px, 2px) scale(0.85);
+    }
+
+    &[state="open"] :is(.front, .dots) {
+      transform: skewX(-16deg) translate(8px, 2px) scale(0.85);
+    }
+
+    & .dots {
+      opacity: 0;
+    }
+
+    &[active="true"] .dots {
+      opacity: 1;
+    }
+  }
+}
+
+[data-open="folder-name"] {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 32px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   Footer (#zen-sidebar-foot-buttons, vertical-tabs.css:478-502, 604-609)
+   and Space switcher (#zen-workspaces-button, zen-workspaces.css:9-159)
+   ========================================================================== */
+
+[data-open="sidebar-footer"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 4px;
+  min-height: 28px; /* capture:default sidebar_foot_buttons height 28 */
+  margin-inline-start: 2px; /* capture:default sidebar_foot_buttons x 7 */
+  color: var(--open-icon);
+
+  & > button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--open-radius-button);
+
+    &:hover {
+      background: var(--open-hover-bg);
+    }
+
+    &:hover:active {
+      background: var(--open-active-bg);
+    }
+
+    & > svg {
+      width: var(--open-icon-size);
+      height: var(--open-icon-size);
+    }
+  }
+
+  /* The Library sprite is 20px (zen-library-widget.css:22). */
+  & > [data-open="library"] > svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+[data-open="space-switcher"] {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  gap: 0.5ch;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: x-small;
+
+  /* One Space: no switcher (capture:default workspaces_button display none). */
+  &[space-count="1"] {
+    display: none;
+  }
+}
+
+[data-open="space-button"] {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--open-radius-button);
+  font-size: 12px;
+  line-height: 0;
+  filter: grayscale(1);
+  opacity: 0.7;
+  transition:
+    filter 0.2s,
+    opacity 0.2s,
+    width 0.1s,
+    transform 0.2s;
+
+  &[active],
+  &:hover {
+    filter: grayscale(0);
+    opacity: 1;
+  }
+
+  &:hover {
+    background-color: var(--open-element-bg);
+  }
+
+  &[no-icon]::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--open-contrast-40);
+  }
+}

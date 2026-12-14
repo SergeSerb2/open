@@ -1,0 +1,153 @@
+/*
+ * Open Desktop sidebar demo: everything on the demo page that is not the
+ * sidebar WebUI. In the browser the toolbar row and the URL field are
+ * Chromium Views (ARCHITECTURE.md §3, decision 7) and the content card is
+ * the page host; the demo draws stand-ins so the whole sidebar column can be
+ * compared with the reference captures. Positions are capture facts in CSS
+ * px (.re/zen-capture/default.json); icons are our own (hard rule 1).
+ */
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--open-window-bg);
+  color: var(--open-text);
+}
+
+/* Sidebar column, x 0-186. The WebUI view starts under the URL field. */
+[data-demo="toolbar"] {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 186px;
+  height: 78px;
+  padding: 0 var(--open-sidebar-padding);
+}
+
+[data-demo="sidebar-view"] {
+  position: fixed;
+  inset: 78px auto 0 0;
+  width: 186px;
+  height: auto;
+}
+
+/* Toolbar button row: y 2.5-38.5, icon centers from capture ink boxes
+   (menu 12.5-25.5, sidebar 40.5-55.5, back 99.5-112.5, forward 129.5-142.5,
+   reload 158.5-173.5). */
+[data-demo="top-buttons"] {
+  position: relative;
+  height: 36px;
+  margin: 2.5px 0;
+  color: var(--open-icon);
+
+  & > button {
+    position: absolute;
+    top: 10px;
+    left: calc(var(--center-x) - var(--open-sidebar-padding) - 8px);
+    width: 16px;
+    height: 16px;
+  }
+
+  & > button:disabled {
+    color: light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.28));
+  }
+
+  & > [action="menu"] { --center-x: 19px; }
+  & > [action="toggle-sidebar"] { --center-x: 48px; }
+  & > [action="back"] { --center-x: 106px; }
+  & > [action="forward"] { --center-x: 136px; }
+  & > [action="reload"] { --center-x: 166px; }
+}
+
+/* URL field: bar y 40.5-78.5, field inset 1px, x 7-179. */
+[data-demo="urlbar-row"] {
+  display: flex;
+  align-items: center;
+  height: 37px;
+}
+
+[data-demo="urlbar"] {
+  position: relative;
+  flex: 1;
+  height: 38px;
+  margin: 0 1px;
+  font-size: 14px;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border-radius: var(--open-radius-item);
+    background: var(--open-element-bg);
+  }
+
+  & > button {
+    display: none;
+    position: absolute;
+    top: 6px;
+    width: 26px;
+    height: 26px;
+    place-items: center;
+    color: color-mix(in srgb, var(--open-text) 70%, transparent);
+
+    & > svg {
+      width: 16px;
+      height: 16px;
+      stroke-width: 1.4;
+    }
+  }
+
+  & > [action="copy-url"] { right: 31px; }
+  & > [action="site-settings"] { right: 5px; }
+  & > [action="site-settings"] > svg { stroke-width: 1.2; }
+}
+
+/* The URL is scrolled so the start of the host is hidden, as captured. */
+[data-demo="urlbar-input"] {
+  position: absolute;
+  inset: 0 12.5px 0 11.5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 22px), transparent);
+
+  & > span {
+    margin-inline-start: -23px;
+    color: color-mix(in srgb, var(--open-text) 64%, transparent);
+  }
+
+  & [part="host"] {
+    color: var(--open-text);
+  }
+}
+
+/* Pointer in the sidebar: the field shows its buttons. */
+[implicit-hover] [data-demo="urlbar"] > button {
+  display: grid;
+}
+
+[implicit-hover] [data-demo="urlbar-input"] {
+  right: calc(12.5px + 52px);
+}
+
+[data-demo="menu-dots"] {
+  stroke: none;
+  fill: currentColor;
+}
+
+/* Content card: x 186-1432, y 8-892, radius 5 / squircle, big shadow. The
+   fill is the capture fixture page's background. */
+[data-demo="content"] {
+  position: fixed;
+  inset: 8px 8px 8px 186px;
+  border-radius: calc(5px / var(--open-squircle));
+  corner-shape: round;
+  background: light-dark(rgb(244 246 251), rgb(20 20 23));
+  box-shadow: rgba(0, 0, 0, 0.24) 0 3px 8px;
+}

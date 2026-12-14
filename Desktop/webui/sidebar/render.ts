@@ -1,0 +1,370 @@
+// Open Desktop sidebar: projects a SidebarModel snapshot onto the DOM.
+//
+// mountSidebar() builds the fixed parts once (Essentials grid, Space header,
+// pinned and normal sections, footer) and returns a render function. Each
+// render reuses the row element of every tab and folder by id, so the nodes
+// under the pointer and the keyboard focus survive title and order changes.
+// Elements carry data-open names and state attributes (design-system.md §6);
+// sidebar.css styles them.
+
+import { folderIcon } from "./folder-icon.js";
+import type { Folder, Item, SidebarActions, SidebarModel, Space, Tab } from "./model.js";
+
+const kSvgNs = "http://www.w3.org/2000/svg";
+
+// Own glyphs (hard rule 1: no reference icons). 16px boxes.
+const kPlusPath = "M8 2.75v10.5M2.75 8h10.5";
+const kDotsPath = "M3 8h.01M8 8h.01M13 8h.01";
+const kDartPath = "M8 2.5v8M4.5 7.5 8 11l3.5-3.5M4 13.5h8";
+const kLibraryPaths = [
+  "M4.5 9.5h10.5a1.5 1.5 0 0 1 1.5 1.5v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a1.5 1.5 0 0 1 1.5-1.5Zm2.5 2.75a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5Z",
+  "M6 2.5l.9 2.6 2.6.9-2.6.9L6 9.5l-.9-2.6-2.6-.9 2.6-.9Z",
+  "M10.25 2.75a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0Z",
+  "M13 5.25v3.5l3-1.75Z",
+];
+
+function el(tag: string, name: string, attrs: Record<string, string> = {}): HTMLElement {
+  const element = document.createElement(tag);
+  element.dataset["open"] = name;
+  for (const [key, value] of Object.entries(attrs)) {
+    element.setAttribute(key, value);
+  }
+  return element;
+}
+
+function glyph(paths: readonly string[], viewBox = "0 0 16 16", filled = false): SVGSVGElement {
+  const svg = document.createElementNS(kSvgNs, "svg");
+  svg.setAttribute("viewBox", viewBox);
+  svg.setAttribute("aria-hidden", "true");
+  if (filled) {
+    svg.setAttribute("filled", "");
+  }
+  for (const d of paths) {
+    const path = document.createElementNS(kSvgNs, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill-rule", "evenodd");
+    svg.append(path);
+  }
+  return svg;
+}
+
+function toggle(element: Element, name: string, on: boolean): void {
+  element.toggleAttribute(name, on);
+}
+
+function find(root: Element, name: string): HTMLElement {
+  return root.querySelector<HTMLElement>(`:scope [data-open="${name}"]`)!;
+}
+
+// Puts `nodes` as the children of `parent`, in order, moving existing nodes
+// and dropping the rest.
+function place(parent: Element, nodes: readonly Element[]): void {
+  let next = parent.firstElementChild;
+  for (const node of nodes) {
+    if (node === next) {
+      next = next.nextElementSibling;
+    } else {
+      parent.insertBefore(node, next);
+    }
+  }
+  while (next) {
+    const stale = next;
+    next = next.nextElementSibling;
+    stale.remove();
+  }
+}
+
+// Favicons are backgrounds, so a tab without one draws the blank tile and
+// no broken-image frame.
+function setIcon(icon: HTMLElement, url: string | null): void {
+  toggle(icon, "blank", url === null);
+  icon.style.backgroundImage = url === null ? "" : `url(${JSON.stringify(url)})`;
+}
+
+// One structure for every tab kind; sidebar.css shows the parts each kind
+// uses (Essentials: icon only; pinned: reset button; normal: close button).
+function createTab(id: string): HTMLElement {
+  const tab = el("div", "tab", { role: "tab", "data-id": id });
+  const content = el("div", "tab-content");
+  const resetPin = el("button", "tab-reset-pin", { "aria-label": "Back to pinned page", tabindex: "-1" });
+  resetPin.append(el("span", "tab-original-icon"));
+  const label = el("span", "tab-label-container");
+  label.append(el("span", "tab-label"), el("span", "tab-sublabel"));
+  content.append(
+    resetPin,
+    el("span", "tab-icon"),
+    label,
+    el("button", "tab-close", { "aria-label": "Close tab", tabindex: "-1" }),
+    el("button", "tab-reset", { "aria-label": "Unload tab", tabindex: "-1" }),
+  );
+  tab.append(el("div", "tab-background"), content);
+  return tab;
+}
+
+function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "normal"): void {
+  toggle(tab, "essential", kind === "essential");
+  toggle(tab, "pinned", kind !== "normal");
+  toggle(tab, "selected", data.active);
+  toggle(tab, "multiselected", data.multiselected);
+  toggle(tab, "unloaded", data.unloaded);
+  toggle(tab, "audible", data.audible);
+  toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
+  tab.setAttribute("aria-selected", String(data.active));
+  tab.setAttribute("aria-label", data.title);
+  tab.tabIndex = data.active ? 0 : -1;
+  setIcon(find(tab, "tab-icon"), data.favicon);
+  setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
+  find(tab, "tab-label").textContent = data.title;
+  find(tab, "tab-sublabel").textContent = data.changedUrl?.title ?? "";
+  // The selected Essential glows with its own favicon (sidebar.css).
+  if (kind === "essential" && data.favicon !== null) {
+    tab.style.setProperty("--open-essential-icon", `url(${JSON.stringify(data.favicon)})`);
+  } else {
+    tab.style.removeProperty("--open-essential-icon");
+  }
+}
+
+function createFolder(id: string): HTMLElement {
+  const folder = el("div", "folder", { "data-id": id, role: "group" });
+  const label = el("div", "folder-label", { role: "button", tabindex: "-1" });
+  const icon = el("span", "folder-icon");
+  icon.append(folderIcon());
+  label.append(icon, el("span", "folder-name"));
+  folder.append(label, el("div", "folder-items"));
+  return folder;
+}
+
+function holdsActive(items: readonly Item[]): boolean {
+  return items.some(item => (item.kind === "tab" ? item.active : holdsActive(item.items)));
+}
+
+function createSpaceButton(id: string): HTMLElement {
+  return el("button", "space-button", { "data-id": id });
+}
+
+function updateSpaceButton(button: HTMLElement, space: Space, active: boolean): void {
+  toggle(button, "active", active);
+  toggle(button, "no-icon", space.icon === null);
+  button.setAttribute("aria-label", space.name);
+  button.setAttribute("aria-pressed", String(active));
+  button.textContent = space.icon ?? "";
+}
+
+// Firefox fades a tab label only when it overflows (textoverflow); the
+// Space list gets its scrollbar and end space only when it overflows.
+function markOverflow(root: Element): void {
+  for (const label of root.querySelectorAll<HTMLElement>('[data-open="tab-label-container"]')) {
+    toggle(label, "overflowing", label.scrollWidth > label.clientWidth);
+  }
+  for (const list of root.querySelectorAll<HTMLElement>('[data-open="space-scroll"]')) {
+    toggle(list, "overflowing", list.scrollHeight > list.clientHeight);
+  }
+}
+
+// Every unpinned tab can close unless it is selected, multiselected or
+// playing sound (ZenSpaceManager #getClosableTabs).
+function canCloseAll(tabs: readonly Tab[]): boolean {
+  return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
+}
+
+export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (model: SidebarModel) => void {
+  sidebar.dataset["open"] = "sidebar";
+
+  const essentials = el("section", "essentials", { role: "tablist", "aria-label": "Essentials" });
+
+  const header = el("div", "space-header");
+  const spaceIcon = el("span", "space-icon", { "aria-hidden": "true" });
+  const spaceName = el("span", "space-name");
+  const spaceActions = el("button", "space-actions", { "aria-label": "Space options", tabindex: "-1" });
+  spaceActions.append(glyph([kDotsPath]));
+  header.append(spaceIcon, spaceName, spaceActions);
+
+  const pinnedList = el("div", "pinned-list", { role: "tablist", "aria-label": "Pinned tabs" });
+  const clear = el("button", "clear-tabs", { "aria-label": "Close all unpinned tabs" });
+  const clearLabel = el("span", "clear-tabs-label");
+  clearLabel.textContent = "Clear";
+  clear.append(glyph([kDartPath]), clearLabel);
+  const separator = el("div", "separator");
+  separator.append(el("div", "separator-line"), clear);
+  const pinned = el("div", "pinned-tabs");
+  pinned.append(pinnedList, separator);
+
+  const newTab = el("button", "new-tab");
+  const newTabLabel = document.createElement("span");
+  newTabLabel.textContent = "New Tab";
+  newTab.append(glyph([kPlusPath]), newTabLabel);
+  const tabList = el("div", "tab-list", { role: "tablist", "aria-label": "Tabs" });
+  const tabs = el("div", "tabs");
+  tabs.append(newTab, tabList);
+
+  // Pinned and normal sections scroll together under the header
+  // (zen-workspace > arrowscrollbox).
+  const scroll = el("div", "space-scroll");
+  scroll.append(pinned, tabs);
+  const space = el("div", "space", { active: "" });
+  space.append(header, scroll);
+
+  const library = el("button", "library", { "aria-label": "Library" });
+  library.append(glyph(kLibraryPaths, "0 0 20 20", true));
+  const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
+  const createNew = el("button", "create-new", { "aria-label": "Create new" });
+  createNew.append(glyph([kPlusPath]));
+  const footer = el("div", "sidebar-footer");
+  footer.append(library, switcher, createNew);
+
+  sidebar.append(essentials, space, footer);
+
+  const tabRows = new Map<string, HTMLElement>();
+  const folderRows = new Map<string, HTMLElement>();
+  const spaceButtons = new Map<string, HTMLElement>();
+  let current: SidebarModel | null = null;
+
+  // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
+  // the pointer is anywhere in the sidebar.
+  sidebar.addEventListener("pointerenter", () => sidebar.setAttribute("implicit-hover", ""));
+  sidebar.addEventListener("pointerleave", () => sidebar.removeAttribute("implicit-hover"));
+
+  // Every action is a button (the folder label is role="button"); a click
+  // elsewhere on a tab row activates the tab.
+  sidebar.addEventListener("click", event => {
+    const target = event.target as Element;
+    const button = target.closest<HTMLElement>('button, [data-open="folder-label"]');
+    const tabId = target.closest<HTMLElement>('[data-open="tab"]')?.dataset["id"] ?? "";
+    switch (button?.dataset["open"]) {
+      case "tab-close": return actions.close(tabId);
+      case "tab-reset": return actions.unloadTab(tabId);
+      case "tab-reset-pin": return actions.resetPinnedTab(tabId);
+      case "folder-label": return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
+      case "new-tab": return actions.newTab();
+      case "clear-tabs": return actions.closeUnpinned();
+      case "space-actions": return actions.openSpaceMenu(current!.activeSpaceId);
+      case "space-button": return actions.switchSpace(button.dataset["id"]!);
+      case "library": return actions.openLibrary();
+      case "create-new": return actions.createNew();
+    }
+    if (tabId) {
+      actions.activate(tabId);
+    }
+  });
+
+  // Enter or Space on a focused tab activates it.
+  sidebar.addEventListener("keydown", event => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-open="tab"]');
+    if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      actions.activate(row.dataset["id"]!);
+    }
+  });
+
+  // A link dropped on a tab row loads in that tab (prototype sidebar.ts).
+  sidebar.addEventListener("dragover", event => {
+    const types = event.dataTransfer!.types;
+    if ((event.target as Element).closest('[data-open="tab"]') && (types.includes("text/uri-list") || types.includes("text/plain"))) {
+      event.preventDefault();
+      event.dataTransfer!.dropEffect = "copy";
+    }
+  });
+  sidebar.addEventListener("drop", async event => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-open="tab"]');
+    if (!row) {
+      return;
+    }
+    event.preventDefault();
+    const data = event.dataTransfer!;
+    const link = data.types.includes("text/uri-list") ? data.getData("URL") : data.getData("text/plain").trim();
+    if (!(await actions.dropLink(row.dataset["id"]!, link))) {
+      console.error("Dropped URL or tab is invalid");
+    }
+  });
+
+  // Middle click closes a tab.
+  sidebar.addEventListener("auxclick", event => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-open="tab"]');
+    if (event.button === 1 && row) {
+      event.preventDefault();
+      actions.close(row.dataset["id"]!);
+    }
+  });
+
+  new ResizeObserver(() => markOverflow(sidebar)).observe(sidebar);
+
+  return function render(model: SidebarModel): void {
+    current = model;
+    const liveTabs = new Set<string>();
+    const liveFolders = new Set<string>();
+
+    const tabRow = (data: Tab, kind: "essential" | "pinned" | "normal"): HTMLElement => {
+      let row = tabRows.get(data.id);
+      if (!row) {
+        row = createTab(data.id);
+        tabRows.set(data.id, row);
+      }
+      liveTabs.add(data.id);
+      updateTab(row, data, kind);
+      return row;
+    };
+
+    const folderRow = (data: Folder): HTMLElement => {
+      let row = folderRows.get(data.id);
+      if (!row) {
+        row = createFolder(data.id);
+        folderRows.set(data.id, row);
+      }
+      liveFolders.add(data.id);
+      const active = holdsActive(data.items);
+      toggle(row, "collapsed", data.collapsed);
+      toggle(row, "has-active", active);
+      const label = find(row, "folder-label");
+      label.setAttribute("aria-expanded", String(!data.collapsed));
+      const svg = find(row, "folder-icon").firstElementChild!;
+      svg.setAttribute("state", data.collapsed ? "close" : "open");
+      svg.setAttribute("active", String(data.collapsed && active));
+      find(row, "folder-name").textContent = data.name;
+      // A collapsed folder keeps only its active tab in view.
+      const items = data.collapsed ? data.items.filter(item => item.kind === "tab" && item.active) : data.items;
+      place(row.querySelector(':scope > [data-open="folder-items"]')!, items.map(pinnedItem));
+      return row;
+    };
+
+    const pinnedItem = (item: Item): HTMLElement => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
+
+    place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
+    place(pinnedList, model.pinned.map(pinnedItem));
+    place(tabList, model.tabs.map(tab => tabRow(tab, "normal")));
+
+    // Zen hides the separator when the Space has no normal tab
+    // (ZenSpaceManager updateShouldHideSeparator).
+    toggle(pinned, "hide-separator", model.tabs.length === 0);
+    separator.inert = model.tabs.length === 0;
+    toggle(pinned, "empty", model.pinned.length === 0);
+    toggle(clear, "can-close", canCloseAll(model.tabs));
+
+    const active = model.spaces.find(item => item.id === model.activeSpaceId)!;
+    space.dataset["id"] = active.id;
+    spaceName.textContent = active.name;
+    spaceIcon.textContent = active.icon ?? "";
+    toggle(spaceIcon, "no-icon", active.icon === null);
+
+    const liveSpaces = new Set<string>();
+    place(switcher, model.spaces.map(item => {
+      let button = spaceButtons.get(item.id);
+      if (!button) {
+        button = createSpaceButton(item.id);
+        spaceButtons.set(item.id, button);
+      }
+      liveSpaces.add(item.id);
+      updateSpaceButton(button, item, item.id === model.activeSpaceId);
+      return button;
+    }));
+    switcher.setAttribute("space-count", String(model.spaces.length));
+
+    for (const [cache, live] of [[tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
+      for (const id of cache.keys()) {
+        if (!live.has(id)) {
+          cache.delete(id);
+        }
+      }
+    }
+    markOverflow(sidebar);
+  };
+}
