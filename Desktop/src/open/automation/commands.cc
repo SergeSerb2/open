@@ -5,8 +5,6 @@
 #include <set>
 #include <string>
 #include <utility>
-#include "ui/base/ime/input_method.h"
-#include "ui/base/ime/text_input_type.h"
 
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
@@ -55,6 +53,8 @@
 #include "open/tab_actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
@@ -276,6 +276,8 @@ List Shortcuts() {
               IsReservedCommand(command) ? "browser" : "website",
               command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
   }
+  shortcuts.Append(entry("glance-split", List(), "browser", false));
+  shortcuts.Append(entry("glance-expand", List(), "browser", false));
   const auto [select, cycle] = GetSpaceShortcutModifiers();
   for (int i = 1; i <= 10; ++i) {
     auto key = static_cast<ui::KeyboardCode>(ui::VKEY_0 + i % 10);
