@@ -18,3 +18,10 @@ The job checks the source commit before and after `gclient sync --no-history --n
 ```sh
 ssh m5 'cd ~/Developer/open-desktop && tail -c 2000 sync.log | tr "\r" "\n" | tail -12'
 ```
+
+## Checkout result and first build (lead, 00:40–00:45)
+
+- **VERIFIED:** `sync.log` ends with `exit=0 Mon Dec 14 07:30:04 UTC 2026` (00:30 Vancouver time). `git -C src rev-parse HEAD` = `5a8465c2f0d8a642643ed08b19b7070c354b5cad`; `chrome/VERSION` = 160.0.8195.19. `src` is 34 GB, and 94 GiB is free.
+- **Build queue reinstalled.** `~/Library/Caches/OpenRE/scripts/` was missing on the M5. The lead installed `tools/machine/heavy.sh` and `queue.sh` from `main` and set `heavy-slots` to 3. `queue.sh` answers.
+- **Toolchain:** Xcode 27.2 (27B52), macOS SDK 27.2.
+- **Stock build:** `out/Stock` with `is_debug=false is_component_build=false symbol_level=0 blink_symbol_level=0 v8_symbol_level=0 target_cpu="arm64" use_remoteexec=false use_siso=true chrome_pgo_phase=0`. The script is `build-stock.sh` and runs `nice -n 10 siso ninja -offline -C out/Stock -local_jobs 12 chrome`. A watchdog pauses compilers when free memory falls under 6 GB and resumes them at 10 GB. It is launched detached as `OPEN_HEAVY_EXCLUSIVE=1 heavy.sh ./build-stock.sh`, with its log in `build-stock.log`. Siso needs `-offline`, or it stops with `need to run siso login`. 82,768 steps.
