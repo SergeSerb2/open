@@ -1,9 +1,9 @@
-#include "open/automation/commands.h"
-
 #import <Cocoa/Cocoa.h>
 
 #include "base/strings/string_split.h"
+#include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "open/automation/commands.h"
 #include "ui/base/base_window.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
@@ -49,6 +49,32 @@ ui::KeyboardCode Key(std::string_view name) {
   return ui::VKEY_UNKNOWN;
 }
 
+void DispatchKey(NSWindow* window,
+                 uint16_t code,
+                 NSEventModifierFlags flags,
+                 NSString* characters,
+                 NSString* unmodified) {
+  for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+    NSEvent* event =
+        [NSEvent keyEventWithType:type
+                               location:NSZeroPoint
+                          modifierFlags:flags
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:characters
+            charactersIgnoringModifiers:unmodified
+                              isARepeat:NO
+                                keyCode:code];
+    if (type == NSEventTypeKeyDown) {
+      [NSApp sendEvent:event];
+    } else {
+      // AppKit drops key-up when there is no system key window.
+      [window sendEvent:event];
+    }
+  }
+}
+
 }  // namespace
 
 base::DictValue SendKey(BrowserWindowInterface* window,
@@ -76,28 +102,34 @@ base::DictValue SendKey(BrowserWindowInterface* window,
   }
   NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   for (int i = 0; i < repeat; ++i) {
-    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-      NSEvent* event = [NSEvent
-                     keyEventWithType:type
-                             location:NSZeroPoint
-                        modifierFlags:flags
-                            timestamp:NSProcessInfo.processInfo.systemUptime
-                         windowNumber:native.windowNumber
-                              context:nil
-                           characters:[NSString stringWithCharacters:&character
-                                                              length:1]
-          charactersIgnoringModifiers:[NSString stringWithCharacters:&plain
-                                                              length:1]
-                            isARepeat:NO
-                              keyCode:code];
-      if (type == NSEventTypeKeyDown) {
-        [NSApp sendEvent:event];
-      } else {
-        // AppKit drops key-up when there is no system key window.
-        [native sendEvent:event];
-      }
-    }
+    DispatchKey(native, code, flags,
+                [NSString stringWithCharacters:&character length:1],
+                [NSString stringWithCharacters:&plain length:1]);
   }
+  return Success();
+}
+
+base::DictValue SendText(BrowserWindowInterface* window,
+                         std::string_view text) {
+  NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+  NSString* string = base::SysUTF8ToNSString(text);
+  // Feed text through the same in-process event path as a physical key.
+  // A composed character travels whole, including surrogate pairs.
+  [string
+      enumerateSubstringsInRange:NSMakeRange(0, string.length)
+                         options:NSStringEnumerationByComposedCharacterSequences
+                      usingBlock:^(NSString* character, NSRange, NSRange,
+                                   BOOL*) {
+                        auto key = [character characterAtIndex:0] == ' '
+                                       ? ui::VKEY_SPACE
+                                       : ui::KeyboardCodeFromCharCode(
+                                             [character characterAtIndex:0]);
+                        unichar plain, modified;
+                        const int code = ui::MacKeyCodeForWindowsKeyCode(
+                            key, 0, &plain, &modified);
+                        DispatchKey(native, code < 0 ? UINT16_MAX : code, 0,
+                                    character, character);
+                      }];
   return Success();
 }
 

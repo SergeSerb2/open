@@ -1,0 +1,163 @@
+--- a/components/sessions/core/command_storage_backend.h
++++ b/components/sessions/core/command_storage_backend.h
+@@ -127,6 +127,9 @@
+   // Returns the commands from the last session file.
+   ReadCommandsResult ReadLastSessionCommands();
+ 
++  // Reads the current file on the same sequence that appends to it.
++  std::pair<int, ReadCommandsResult> ReadCurrentSessionCommands();
++
+   // Deletes the file containing the commands for the last session.
+   void DeleteLastSession();
+ 
+@@ -145,6 +148,8 @@
+   friend class base::DeleteHelper<CommandStorageBackend>;
+   friend class CommandStorageBackendTest;
+   friend class SessionFileReader;
++
++  int completed_writes_ = 0;
+ 
+   struct SessionInfo {
+     base::FilePath path;
+--- a/components/sessions/core/command_storage_backend.cc
++++ b/components/sessions/core/command_storage_backend.cc
+@@ -555,6 +555,10 @@
+     }
+   }
+ 
++  if (!IsError(status)) {
++    ++completed_writes_;
++  }
++
+   if (IsError(status) && error_callback) {
+     callback_task_runner_->PostTask(FROM_HERE, std::move(error_callback));
+   }
+@@ -606,6 +610,17 @@
+   result.commands = std::move(read_result.commands);
+   result.status = read_result.status;
+   return result;
++}
++
++std::pair<int, CommandStorageBackend::ReadCommandsResult>
++CommandStorageBackend::ReadCurrentSessionCommands() {
++  ReadCommandsResult result;
++  if (open_file_) {
++    auto read = SessionFileReader::Read(open_file_->path, encryptor_);
++    result.status = read.status;
++    result.commands = std::move(read.commands);
++  }
++  return {completed_writes_, std::move(result)};
+ }
+ 
+ void CommandStorageBackend::DeleteLastSession() {
+--- a/components/sessions/core/command_storage_manager.h
++++ b/components/sessions/core/command_storage_manager.h
+@@ -134,6 +134,10 @@
+   // deleted.
+   void GetLastSessionCommands(GetCommandsCallback callback);
+ 
++  using CurrentCommandsCallback = base::OnceCallback<void(
++      int save_seq, std::vector<std::unique_ptr<SessionCommand>>)>;
++  void GetCurrentSessionCommands(CurrentCommandsCallback callback);
++
+ #if DCHECK_IS_ON()
+   // Returns the state of this class and logs for the
+   // chrome://internals/session-service debug page. The logs are in reverse
+--- a/components/sessions/core/command_storage_manager.cc
++++ b/components/sessions/core/command_storage_manager.cc
+@@ -578,6 +578,33 @@
+   }
+ }
+ 
++void CommandStorageManager::GetCurrentSessionCommands(
++    CurrentCommandsCallback callback) {
++  const auto stage = GetEncryptSessionStorageStage();
++  const auto& backend =
++      stage == EncryptSessionStorageStage::kClearOnly ||
++              stage == EncryptSessionStorageStage::kWriteBothReadOnlyClear
++          ? backend_
++          : encrypted_backend_;
++  if (!backend) {
++    std::move(callback).Run(0, {});
++    return;
++  }
++  backend_task_runner_->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&CommandStorageBackend::ReadCurrentSessionCommands,
++                     backend),
++      base::BindOnce(
++          [](CurrentCommandsCallback done,
++             std::pair<int, CommandStorageBackend::ReadCommandsResult> read) {
++            if (IsCommandStorageReadError(read.second.status)) {
++              read.second.commands.clear();
++            }
++            std::move(done).Run(read.first, std::move(read.second.commands));
++          },
++          std::move(callback)));
++}
++
+ #if DCHECK_IS_ON()
+ base::Value CommandStorageManager::ToDebugValue() const {
+   base::DictValue debug_value;
+--- a/chrome/browser/sessions/session_service_base.h
++++ b/chrome/browser/sessions/session_service_base.h
+@@ -46,6 +46,7 @@
+ namespace sessions {
+ class CommandStorageManager;
+ class SessionCommand;
++struct SessionTab;
+ struct SessionWindow;
+ }  // namespace sessions
+ 
+@@ -170,6 +171,12 @@
+   // done. If the callback is supplied an empty vector of SessionWindows
+   // it means the session could not be restored.
+   void GetLastSession(LastSessionCallback callback);
++
++  // Reports the tab from the completed on-disk session, without scheduling
++  // a save. The SessionTab is valid for the duration of the callback.
++  void ReadSavedTab(
++      SessionID tab_id,
++      base::OnceCallback<void(int, const sessions::SessionTab*)> callback);
+ 
+   // Sets the application name of the specified window.
+   void SetWindowAppName(SessionID window_id, const std::string& app_name);
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -644,6 +644,36 @@
+   }
+ }
+ 
++void SessionServiceBase::ReadSavedTab(
++    SessionID tab_id,
++    base::OnceCallback<void(int, const sessions::SessionTab*)> callback) {
++  command_storage_manager_->GetCurrentSessionCommands(base::BindOnce(
++      [](SessionID id,
++         base::OnceCallback<void(int, const sessions::SessionTab*)> done,
++         int save_seq,
++         std::vector<std::unique_ptr<sessions::SessionCommand>> commands) {
++        std::vector<std::unique_ptr<sessions::SessionWindow>> windows;
++        SessionID active_window_id = SessionID::InvalidValue();
++        std::string platform_session_id;
++        std::set<SessionID> discarded_window_ids;
++        if (sessions::RestoreSessionFromCommands(
++                commands, &windows, &active_window_id, &platform_session_id,
++                &discarded_window_ids) ==
++            sessions::SessionReplayResult::kSuccess) {
++          for (const auto& window : windows) {
++            for (const auto& tab : window->tabs) {
++              if (tab->tab_id == id) {
++                std::move(done).Run(save_seq, tab.get());
++                return;
++              }
++            }
++          }
++        }
++        std::move(done).Run(save_seq, nullptr);
++      },
++      tab_id, std::move(callback)));
++}
++
+ void SessionServiceBase::OnGotSessionCommands(
+     LastSessionCallback callback,
+     std::vector<std::unique_ptr<sessions::SessionCommand>> commands,

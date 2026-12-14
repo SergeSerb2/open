@@ -7,10 +7,15 @@
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/version_info/version_info.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/ui/accelerator_table.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -24,17 +29,24 @@
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/session_types.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/chromium_revision.h"
+#include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
+#include "ui/events/keycodes/dom/keycode_converter.h"
+#include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -71,6 +83,10 @@ constexpr Command kCommands[] = {
     {"tab.move", "tab:s space:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
+    {"folder.create", "tabs:l name:s parent:s?"},
+    {"folder.set_collapsed", "folder:s collapsed:b"},
+    {"session.status", "tab:s"},
+    {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
     {"tab.open", "window:i url:s space:s? container:s? foreground:b?"},
     {"tab.activate", "window:i tab:s"},
@@ -81,20 +97,16 @@ constexpr Command kCommands[] = {
     {"page.eval", "target:d js:s"},
 #if BUILDFLAG(IS_MAC)
     {"input.key", "window:i chord:s repeat:i?"},
+    {"input.type", "window:i text:s"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
 #endif
 };
 
 constexpr std::string_view kPending[] = {
     "pref.set",
-    "session.status",
-    "shortcuts.list",
     "extensions.list",
-    "folder.create",
-    "folder.set_collapsed",
     "split.create",
     "container.create",
-    "input.type",
     "command.run",
     "extensions.load_unpacked",
     "extensions.install_from_store",
@@ -103,6 +115,7 @@ constexpr std::string_view kPending[] = {
     "capture.window",
 #if !BUILDFLAG(IS_MAC)
     "input.key",
+    "input.type",
     "input.click",
 #endif
 };
@@ -154,6 +167,123 @@ Dict Hello() {
       .Set("implemented", std::move(implemented));
 }
 
+std::string Chord(const ui::Accelerator& accelerator) {
+  std::string result;
+  int modifiers = accelerator.modifiers();
+  if (modifiers & ui::EF_PLATFORM_ACCELERATOR) {
+    result += "Accel+";
+    modifiers &= ~ui::EF_PLATFORM_ACCELERATOR;
+  }
+  if (modifiers & ui::EF_CONTROL_DOWN) {
+    result += "Ctrl+";
+  }
+  if (modifiers & ui::EF_ALT_DOWN) {
+    result += "Alt+";
+  }
+  if (modifiers & ui::EF_SHIFT_DOWN) {
+    result += "Shift+";
+  }
+  if (modifiers & ui::EF_COMMAND_DOWN) {
+    result += "Meta+";
+  }
+  if (accelerator.key_code() >= ui::VKEY_A &&
+      accelerator.key_code() <= ui::VKEY_Z) {
+    result += static_cast<char>('A' + accelerator.key_code() - ui::VKEY_A);
+    return result;
+  }
+  ui::DomKey key;
+  ui::KeyboardCode code;
+  if (!ui::DomCodeToUsLayoutDomKey(
+          ui::UsLayoutKeyboardCodeToDomCode(accelerator.key_code()), 0, &key,
+          &code)) {
+    return {};
+  }
+  return result + ui::KeycodeConverter::DomKeyToKeyString(key);
+}
+
+List Shortcuts() {
+  // Map registered browser commands to the protocol's action names.
+  // Unsupported commands have no binding to report.
+  constexpr struct {
+    std::string_view action;
+    int command;
+  } actions[] = {
+      {"close-tab", IDC_CLOSE_TAB},
+      {"close-window", IDC_CLOSE_WINDOW},
+      {"new-tab", IDC_NEW_TAB},
+      {"back", IDC_BACK},
+      {"forward", IDC_FORWARD},
+      {"next-tab", IDC_SELECT_NEXT_TAB},
+      {"previous-tab", IDC_SELECT_PREVIOUS_TAB},
+      {"duplicate-tab", IDC_DUPLICATE_TAB},
+      {"key_savePage", IDC_SAVE_PAGE},
+      {"openFileKb", IDC_OPEN_FILE},
+      {"key_newNavigator", IDC_NEW_WINDOW},
+      {"key_privatebrowsing", IDC_NEW_INCOGNITO_WINDOW},
+      {"key_restoreLastClosedTabOrWindowOrSession", IDC_RESTORE_TAB},
+      {"focusURLBar", IDC_FOCUS_LOCATION},
+      {"key_quitApplication", IDC_EXIT},
+      {"key_find", IDC_FIND},
+      {"key_reload", IDC_RELOAD},
+      {"key_preferences", IDC_OPTIONS},
+      {"addBookmarkAsKb", IDC_BOOKMARK_THIS_TAB},
+      {"key_openAddons", IDC_MANAGE_EXTENSIONS},
+      {"printKb", IDC_PRINT},
+  };
+  auto entry = [](std::string_view action, List chords,
+                  std::string_view conflict, bool locked) {
+    return Dict()
+        .Set("action", action)
+        .Set("chords", std::move(chords))
+        .Set("conflict", conflict)
+        .Set("locked", locked);
+  };
+  List shortcuts;
+  const auto mappings = GetAcceleratorList();
+  for (const auto& [action, command] : actions) {
+    List chords;
+    auto add = [&](const ui::Accelerator& accelerator) {
+      auto chord = Chord(accelerator);
+      if (!chord.empty() && !std::ranges::contains(chords, Value(chord))) {
+        chords.Append(std::move(chord));
+      }
+    };
+#if BUILDFLAG(IS_MAC)
+    ui::Accelerator accelerator;
+    if (GetAcceleratorForCommandId(command, &accelerator)) {
+      add(accelerator);
+    }
+#endif
+    for (const auto& mapping : mappings) {
+      if (mapping.command_id == command) {
+        add(ui::Accelerator(mapping.keycode, mapping.modifiers));
+      }
+    }
+    if (!chords.empty()) {
+      shortcuts.Append(
+          entry(action, std::move(chords),
+                IsReservedCommand(command) ? "browser" : "website",
+                command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
+    }
+  }
+  const auto [select, cycle] = GetSpaceShortcutModifiers();
+  for (int i = 1; i <= 10; ++i) {
+    auto key = static_cast<ui::KeyboardCode>(ui::VKEY_0 + i % 10);
+    shortcuts.Append(entry("space-switch-" + base::NumberToString(i),
+                           List().Append(Chord(ui::Accelerator(key, select))),
+                           "browser", false));
+  }
+  shortcuts.Append(
+      entry("space-forward",
+            List().Append(Chord(ui::Accelerator(ui::VKEY_RIGHT, cycle))),
+            "browser", false));
+  shortcuts.Append(
+      entry("space-backward",
+            List().Append(Chord(ui::Accelerator(ui::VKEY_LEFT, cycle))),
+            "browser", false));
+  return shortcuts;
+}
+
 int Id(Window* window) {
   return window->GetSessionID().id();
 }
@@ -179,6 +309,81 @@ ModelTab* FindTab(Window* scope, const std::string& id) {
              : nullptr;
 }
 
+Window* FindFolderWindow(const std::string& id) {
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (WindowSpaces::From(window).FindFolder(id)) {
+      return window;
+    }
+  }
+  return nullptr;
+}
+
+Dict CreateFolderCommand(const Dict& args) {
+  const auto& name = *args.FindString("name");
+  const auto* parent_id = args.FindString("parent");
+  Window* window = parent_id ? FindFolderWindow(*parent_id) : nullptr;
+  if (parent_id && !window) {
+    return Error("no_such_folder", *parent_id);
+  }
+  std::vector<ModelTab*> tabs;
+  base::flat_set<std::string> seen;
+  for (const auto& id : *args.FindList("tabs")) {
+    if (!id.is_string() || !seen.insert(id.GetString()).second) {
+      return Error("invalid_args", "Expected unique tab IDs");
+    }
+    auto* tab = FindTab(nullptr, id.GetString());
+    if (!tab) {
+      return Error("no_such_tab", id.GetString());
+    }
+    tabs.push_back(tab);
+    if (!window) {
+      window = tab->GetBrowserWindowInterface();
+    }
+  }
+  if (!window || name.size() > 400) {
+    return Error("invalid_args", "Expected a name and a tab or parent");
+  }
+  const auto* parent =
+      parent_id ? WindowSpaces::From(window).FindFolder(*parent_id) : nullptr;
+  auto result = CreateFolder(window, tabs, name, parent);
+  if (!result.has_value()) {
+    return Error("rejected", "Cannot create folder",
+                 Dict().Set("reason", result.error()));
+  }
+  return Success(Value(Dict().Set("folder", *result)));
+}
+
+void SessionStatus(ModelTab* tab, Reply reply) {
+  auto* service = SessionServiceFactory::GetForProfileIfExisting(
+      tab->GetBrowserWindowInterface()->GetProfile());
+  if (!service) {
+    std::move(reply).Run(
+        Success(Value(Dict().Set("save_seq", 0).Set("saved", Value()))));
+    return;
+  }
+  service->ReadSavedTab(
+      sessions::SessionTabHelper::IdForTab(tab->GetContents()),
+      base::BindOnce(
+          [](Reply done, int save_seq, const sessions::SessionTab* restored) {
+            Value saved;
+            if (restored) {
+              List entries;
+              for (const auto& nav : restored->navigations) {
+                entries.Append(Dict().Set("url", nav.virtual_url().spec()));
+              }
+              saved = Value(
+                  Dict()
+                      .Set("entries", std::move(entries))
+                      .Set("index", restored->normalized_navigation_index()));
+            }
+            std::move(done).Run(
+                Success(Value(Dict()
+                                  .Set("save_seq", save_seq)
+                                  .Set("saved", std::move(saved)))));
+          },
+          std::move(reply)));
+}
+
 Dict Bounds(const gfx::Rect& rect) {
   return Dict()
       .Set("x", rect.x())
@@ -198,25 +403,26 @@ Dict Describe(ModelTab* tab, bool history) {
   const auto& data = OpenTabData::From(tab);
   const bool essential = data.kind() == TabKind::kEssential;
   const auto& pin = data.pinned_entry();
-  auto result = Dict()
-                    .Set("id", OpenTabData::Id(tab))
-                    .Set("window", window)
-                    .Set("live_in_window", window)
-                    .Set("kind", essential ? "essential"
-                                 : pin     ? "pinned"
-                                           : "normal")
-                    .Set("space", essential ? Value() : Value(data.space()))
-                    .Set("folder", Value())
-                    .Set("container", "")
-                    .Set("title", contents->GetTitle())
-                    .Set("url", contents->GetLastCommittedURL().spec())
-                    .Set("active", tab->IsActivated())
-                    .Set("loaded", Live(contents))
-                    .Set("loading", contents->IsLoading())
-                    .Set("chrome_tab_id",
-                         sessions::SessionTabHelper::IdForTab(contents).id())
-                    .Set("glance_parent", Value())
-                    .Set("glance", Value());
+  auto result =
+      Dict()
+          .Set("id", OpenTabData::Id(tab))
+          .Set("window", window)
+          .Set("live_in_window", window)
+          .Set("kind", essential ? "essential"
+                       : pin     ? "pinned"
+                                 : "normal")
+          .Set("space", essential ? Value() : Value(data.space()))
+          .Set("folder", data.folder() ? Value(*data.folder()) : Value())
+          .Set("container", "")
+          .Set("title", contents->GetTitle())
+          .Set("url", contents->GetLastCommittedURL().spec())
+          .Set("active", tab->IsActivated())
+          .Set("loaded", Live(contents))
+          .Set("loading", contents->IsLoading())
+          .Set("chrome_tab_id",
+               sessions::SessionTabHelper::IdForTab(contents).id())
+          .Set("glance_parent", Value())
+          .Set("glance", Value());
   List missing;
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab->GetURL()));
@@ -244,6 +450,39 @@ Dict Describe(ModelTab* tab, bool history) {
   return result;
 }
 
+bool HasRevealedTab(const PinnedItem& item, const Folder& folder) {
+  return item.tab ? folder.revealed.contains(OpenTabData::Id(item.tab))
+                  : std::ranges::any_of(item.children, [&](const auto& child) {
+                      return HasRevealedTab(child, folder);
+                    });
+}
+
+Dict PinnedNode(const PinnedItem& item, int level, const Folder* hidden_by) {
+  if (item.tab) {
+    return Dict()
+        .Set("type", "tab")
+        .Set("visible", !hidden_by || hidden_by->revealed.contains(
+                                          OpenTabData::Id(item.tab)))
+        .Set("tab", Describe(item.tab, false));
+  }
+  const auto& folder = *item.folder;
+  const auto* ancestor = hidden_by          ? hidden_by
+                         : folder.collapsed ? &folder
+                                            : nullptr;
+  List children;
+  for (const auto& child : item.children) {
+    children.Append(PinnedNode(child, level + 1, ancestor));
+  }
+  return Dict()
+      .Set("type", "folder")
+      .Set("id", folder.id)
+      .Set("name", folder.name)
+      .Set("collapsed", folder.collapsed)
+      .Set("level", level)
+      .Set("has_active", folder.collapsed && HasRevealedTab(item, folder))
+      .Set("children", std::move(children));
+}
+
 Dict Tree(Window* window) {
   const auto& model = WindowSpaces::From(window);
   List spaces, essentials;
@@ -255,13 +494,15 @@ Dict Tree(Window* window) {
         if (space.id == model.active()) {
           essentials.Append(Describe(tab, false));
         }
-      } else if (data.space() == space.id) {
-        (data.kind() == TabKind::kPinned ? pinned : normal)
-            .Append(Dict()
-                        .Set("type", "tab")
-                        .Set("visible", true)
-                        .Set("tab", Describe(tab, false)));
+      } else if (data.kind() == TabKind::kNormal && data.space() == space.id) {
+        normal.Append(Dict()
+                          .Set("type", "tab")
+                          .Set("visible", true)
+                          .Set("tab", Describe(tab, false)));
       }
+    }
+    for (const auto& item : PinnedItems(window, space.id)) {
+      pinned.Append(PinnedNode(item, 0, nullptr));
     }
     spaces.Append(Dict()
                       .Set("id", space.id)
@@ -286,7 +527,7 @@ gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
   return bounds;
 }
 
-Dict Layout(Window* window) {
+void Layout(Window* window, Reply reply) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* widget = view->GetWidget();
   const auto client = widget->GetClientAreaBoundsInScreen();
@@ -305,12 +546,42 @@ Dict Layout(Window* window) {
   if (ModelTab* active = window->GetTabStripModel()->GetActiveTab()) {
     add("pane:" + OpenTabData::Id(active), view->GetActiveContentsWebView());
   }
-  return Dict()
-      .Set("scale", widget->GetCompositor()->device_scale_factor())
-      .Set("client",
-           Dict().Set("width", client.width()).Set("height", client.height()))
-      .Set("regions", std::move(regions))
-      .Set("missing", List().Append("regions.tab:*"));
+  auto reply_layout =
+      Dict()
+          .Set("scale", widget->GetCompositor()->device_scale_factor())
+          .Set("client", Dict()
+                             .Set("width", client.width())
+                             .Set("height", client.height()))
+          .Set("regions", std::move(regions));
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  auto* web_ui = sidebar ? sidebar->web_contents()->GetWebUI() : nullptr;
+  if (!web_ui) {
+    reply_layout.Set("missing", List().Append("regions.tab:*"));
+    std::move(reply).Run(Success(Value(std::move(reply_layout))));
+    return;
+  }
+  const auto sidebar_bounds = ClientBounds(view, sidebar);
+  web_ui->GetController()->GetAs<SidebarUI>()->GetRowBounds(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              [](Reply done, Dict layout, gfx::Rect bounds, bool drawn,
+                 std::vector<mojom::SidebarRegionPtr> rows) {
+                auto& row_regions = *layout.FindDict("regions");
+                for (const auto& row : rows) {
+                  row_regions.Set(row->id,
+                                  Dict()
+                                      .Set("x", bounds.x() + row->x)
+                                      .Set("y", bounds.y() + row->y)
+                                      .Set("width", row->width)
+                                      .Set("height", row->height)
+                                      .Set("visible", drawn && row->visible));
+                }
+                std::move(done).Run(Success(Value(std::move(layout))));
+              },
+              std::move(reply), std::move(reply_layout), sidebar_bounds,
+              sidebar->IsDrawn()),
+          std::vector<mojom::SidebarRegionPtr>()));
 }
 
 Dict State(Window* window) {
@@ -614,6 +885,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
   }
+  if (cmd == "folder.create") {
+    return std::move(reply).Run(CreateFolderCommand(args));
+  }
+  if (cmd == "folder.set_collapsed") {
+    const auto& id = *args.FindString("folder");
+    auto* owner = FindFolderWindow(id);
+    if (!owner) {
+      return std::move(reply).Run(Error("no_such_folder", id));
+    }
+    WindowSpaces::From(owner).SetFolderCollapsed(owner, id,
+                                                 *args.FindBool("collapsed"));
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "shortcuts.list") {
+    return std::move(reply).Run(Success(Value(Shortcuts())));
+  }
   if (cmd == "window.new") {
     if (args.FindBool("synced").value_or(true)) {
       return std::move(reply).Run(
@@ -708,7 +995,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
   if (cmd == "ui.layout") {
-    return std::move(reply).Run(Success(Value(Layout(window))));
+    return Layout(window, std::move(reply));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
@@ -719,6 +1006,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
 #if BUILDFLAG(IS_MAC)
   if (cmd == "input.key") {
     return std::move(reply).Run(SendKey(window, args));
+  }
+  if (cmd == "input.type") {
+    return std::move(reply).Run(SendText(window, *args.FindString("text")));
   }
 #endif
   const auto* target = args.FindDict("target");
@@ -736,6 +1026,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (!tab) {
     return std::move(reply).Run(
         Error("no_such_tab", cmd, Dict().Set("tab", id)));
+  }
+  if (cmd == "session.status") {
+    return SessionStatus(tab, std::move(reply));
   }
 #if BUILDFLAG(IS_MAC)
   if (cmd == "input.click") {
