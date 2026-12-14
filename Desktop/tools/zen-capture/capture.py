@@ -5,13 +5,21 @@ Runs Zen 1.26b under Xvfb with a fresh temporary profile and drives it over
 Marionette in the chrome context. Serves deterministic local HTML pages from
 an in-process loopback HTTP server (no external network requests during capture).
 
-Outputs .re/zen-capture/<state>.{png,json} for 6 states:
-  1. default       - Default window with sidebar and local tabs (light)
-  2. default-dark  - Default window with OS and content color scheme set to dark
-  3. compact-mode  - Compact Mode enabled (sidebar hidden)
-  4. split-view    - Split View with two local pages side by side
-  5. glance        - Glance overlay open on a local link
-  6. space-switch  - Switched to a second Space with its own local tab
+Outputs .re/zen-capture/<state>.{png,json} for 14 states:
+  1. default         - Default window with sidebar and local tabs (light)
+  2. default-dark    - Default window with OS and content color scheme set to dark
+  3. compact-mode    - Compact Mode enabled (sidebar hidden)
+  4. split-view      - Split View with two local pages side by side
+  5. glance          - Glance overlay open on a local link
+  6. space-switch    - Switched to a second Space with its own local tab
+  7. essentials      - Default tabs plus six Essentials (and -dark)
+  8. pinned          - Three pinned tabs (the middle one selected), separator,
+                       two normal tabs (and -dark)
+  9. pinned-changed  - As pinned, with the first pinned tab navigated away
+                       from its pinned URL (reset-pin box shown) (and -dark)
+ 10. hover           - Default tabs with the pointer on the inactive tab
+                       (synthesized inside Zen) (and -dark)
+States 1-6 share one Zen session; 7-10 each start a fresh session.
 """
 
 from __future__ import annotations
@@ -44,6 +52,8 @@ EXPECTED_ZEN_VERSION = "1.26b"
 DEFAULT_ZEN_DIR = Path("/home/serge/.cache/open-desktop/zen-bin/zen")
 DEFAULT_OUT_DIR = Path(".re/zen-capture")
 
+FIXTURE_PORT = 45199
+
 LOGICAL_WIDTH = 1440
 LOGICAL_HEIGHT = 900
 DEFAULT_SCALE = 2
@@ -55,6 +65,14 @@ STATES = (
     "split-view",
     "glance",
     "space-switch",
+    "essentials",
+    "essentials-dark",
+    "pinned",
+    "pinned-dark",
+    "pinned-changed",
+    "pinned-changed-dark",
+    "hover",
+    "hover-dark",
 )
 
 CHROME_SELECTORS: list[tuple[str, str]] = [
@@ -96,12 +114,33 @@ CHROME_SELECTORS: list[tuple[str, str]] = [
     ("glance_close_button", ".zen-glance-sidebar-close"),
     ("glance_expand_button", ".zen-glance-sidebar-expand"),
     ("glance_split_button", ".zen-glance-sidebar-split"),
+    ("essentials_container", ".zen-essentials-container:not([hidden='true'])"),
+    ("pinned_section", "zen-workspace[active='true'] .zen-workspace-pinned-tabs-section"),
+    ("pinned_separator", "zen-workspace[active='true'] .pinned-tabs-container-separator"),
+    ("hovered_tab", ".tabbrowser-tab:hover"),
+    ("hovered_tab_background", ".tabbrowser-tab:hover .tab-background"),
+    ("hovered_close_button", ".tabbrowser-tab:hover .tab-close-button"),
+    ("reset_pin_button", ".tabbrowser-tab[zen-pinned-changed='true'] .tab-reset-pin-button"),
+    ("selected_reset_button", ".tabbrowser-tab[selected][pinned] .tab-reset-button"),
+    ("urlbar_input", "#urlbar-input"),
+    ("copy_url_button", "#zen-copy-url-button"),
+    ("identity_box", "#identity-box"),
+    ("identity_icon_box", "#identity-icon-box"),
+    ("identity_permission_box", "#identity-permission-box"),
+    ("page_action_buttons", "#page-action-buttons"),
+    ("pinned_separator_line", "zen-workspace[active='true'] .pinned-tabs-container-separator toolbarseparator"),
+    ("clear_tabs_button", "zen-workspace[active='true'] .zen-workspace-close-unpinned-tabs-button"),
+    ("clear_tabs_button_text", "zen-workspace[active='true'] .zen-workspace-close-unpinned-tabs-button .toolbarbutton-text"),
 ]
 
 MULTI_SELECTORS: list[tuple[str, str]] = [
     ("split_panes", ".browserSidebarContainer[zen-split='true']"),
     ("workspace_buttons", "#zen-workspaces-button > toolbarbutton"),
     ("visible_tabs", "zen-workspace[active='true'] .tabbrowser-tab:not([zen-empty-tab='true'])"),
+    ("essential_tiles", ".zen-essentials-container:not([hidden='true']) .tabbrowser-tab[zen-essential='true']"),
+    ("essential_tile_backgrounds", ".zen-essentials-container:not([hidden='true']) .tabbrowser-tab[zen-essential='true'] .tab-background"),
+    ("pinned_tabs", "zen-workspace[active='true'] .zen-workspace-pinned-tabs-section .tabbrowser-tab"),
+    ("normal_tabs", "zen-workspace[active='true'] .zen-workspace-normal-tabs-section .tabbrowser-tab:not([zen-empty-tab='true'])"),
 ]
 
 
@@ -265,7 +304,10 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
 
 
 def start_local_server() -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
+    # Fixed port: the URL field shows "127.0.0.1:<port>/…", and the sidebar kit
+    # draws that text, so the port must be the same in every run. Binding fails
+    # loudly (OSError) when the port is busy.
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", FIXTURE_PORT), _FixtureHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -603,6 +645,11 @@ def collect_chrome_metadata(
             tag: el.tagName,
             id: el.id || null,
             classes: Array.from(el.classList || []),
+            attributes: Object.fromEntries(
+              ["selected", "pinned", "zen-essential", "zen-pinned-changed", "label", "visuallyselected"]
+                .filter(a => el.hasAttribute(a))
+                .map(a => [a, el.getAttribute(a)])
+            ),
             visible,
             bbox_css: {
               x: Number(rect.x.toFixed(2)),
@@ -1289,6 +1336,324 @@ def capture_space_switch(client: Marionette, base_url: str) -> dict[str, Any]:
     return switch_info
 
 
+# Synthesized pointer move inside Zen (Window.synthesizeMouseEvent, the call
+# Marionette's own EventUtils makes). Nothing reaches the X server.
+_JS_MOVE_POINTER = """
+const movePointer = (x, y) => window.synthesizeMouseEvent(
+  "mousemove", x, y,
+  {
+    identifier: window.windowUtils.DEFAULT_MOUSE_POINTER_ID,
+    button: 0,
+    buttons: 0,
+    clickCount: 0,
+    modifiers: 0,
+    inputSource: MouseEvent.MOZ_SOURCE_MOUSE,
+  },
+  { isDOMEventSynthesized: true, isWidgetEventSynthesized: false, isAsyncEnabled: false }
+);
+"""
+
+_JS_FAIL = (
+    '})().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + '
+    '(err.stack || "")) : String(err) }));'
+)
+
+
+def sidebar_rows(client: Marionette) -> dict[str, Any]:
+    """Labels and flags of the Essentials, pinned and normal rows, top to bottom."""
+    return client.execute_script(
+        """
+        const row = t => ({
+          label: t.label,
+          url: gBrowser.getBrowserForTab(t).currentURI.spec,
+          selected: t.selected,
+          pinned: t.pinned,
+          essential: t.hasAttribute("zen-essential"),
+          pinned_changed: t.getAttribute("zen-pinned-changed"),
+          y_css: Number(t.getBoundingClientRect().y.toFixed(2)),
+        });
+        const ws = document.querySelector("zen-workspace[active='true']");
+        const byY = list => list.map(row).sort((a, b) => a.y_css - b.y_css);
+        return {
+          essentials: byY(Array.from(document.querySelectorAll(
+            ".zen-essentials-container:not([hidden='true']) .tabbrowser-tab[zen-essential='true']"))),
+          pinned: byY(Array.from(ws.querySelectorAll(
+            ".zen-workspace-pinned-tabs-section .tabbrowser-tab"))),
+          normal: byY(Array.from(ws.querySelectorAll(
+            ".zen-workspace-normal-tabs-section .tabbrowser-tab:not([zen-empty-tab='true'])"))),
+          active_url: gBrowser.selectedBrowser.currentURI.spec,
+        };
+        """
+    )
+
+
+def capture_essentials(client: Marionette, base_url: str) -> dict[str, Any]:
+    """Default tabs (Notes, Home selected) plus six Essentials from local fixture pages."""
+    capture_default(client, base_url)
+    urls = [f"{base_url}/home.html?essential={i}" for i in range(1, 7)]
+    for url in urls:
+        open_and_load_tab(client, url, select=False)
+    exec_async_checked(
+        client,
+        """
+        const [urls, done] = arguments;
+        (async () => {
+          for (const url of urls) {
+            const tab = Array.from(gBrowser.tabs).find(
+              t => !t.hasAttribute("zen-essential") && gBrowser.getBrowserForTab(t).currentURI.spec === url
+            );
+            if (!tab) {
+              throw new Error("essentials: no tab for " + url);
+            }
+            if (!gZenPinnedTabManager.addToEssentials(tab)) {
+              throw new Error("essentials: addToEssentials returned false for " + url);
+            }
+          }
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          done({ ok: true, value: null });
+        """ + _JS_FAIL,
+        [urls],
+    )
+    client.execute_script("gBrowser.selectedBrowser.focus();")
+    settle_ui(client)
+    rows = sidebar_rows(client)
+    if len(rows["essentials"]) != 6:
+        raise RuntimeError(f"essentials: expected 6 Essentials, got {rows['essentials']!r}")
+    if len(rows["normal"]) != 2 or rows["pinned"]:
+        raise RuntimeError(f"essentials: expected 2 normal tabs and no pinned tabs: {rows!r}")
+    if rows["active_url"] != f"{base_url}/home.html" or any(e["selected"] for e in rows["essentials"]):
+        raise RuntimeError(f"essentials: expected /home.html selected and no selected Essential: {rows!r}")
+    return {"active_url": rows["active_url"]}
+
+
+def _setup_pinned(client: Marionette, base_url: str) -> None:
+    """Three pinned tabs (Work, Home selected, Glance) and two normal tabs (Notes, Split Left)."""
+    open_and_load_tab(client, f"{base_url}/home.html", select=True)
+    for page in ("notes", "split-left", "work", "glance"):
+        open_and_load_tab(client, f"{base_url}/{page}.html", select=False)
+    exec_async_checked(
+        client,
+        """
+        const [baseUrl, done] = arguments;
+        (async () => {
+          const find = path => {
+            const tab = Array.from(gBrowser.tabs).find(
+              t => gBrowser.getBrowserForTab(t).currentURI.spec === baseUrl + path
+            );
+            if (!tab) {
+              throw new Error("pinned: no tab for " + path);
+            }
+            return tab;
+          };
+          const pinned = ["/work.html", "/home.html", "/glance.html"].map(find);
+          for (const tab of pinned) {
+            gBrowser.pinTab(tab);
+          }
+          const deadline = Date.now() + 5000;
+          while (pinned.some(t => !t._zenPinnedInitialState?.entry?.url)) {
+            if (Date.now() > deadline) {
+              throw new Error("pinned: _zenPinnedInitialState.entry was not recorded for every pinned tab");
+            }
+            await new Promise(r => setTimeout(r, 50));
+          }
+          gBrowser.selectedTab = find("/home.html");
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          done({ ok: true, value: null });
+        """ + _JS_FAIL,
+        [base_url],
+    )
+    client.execute_script("gBrowser.selectedBrowser.focus();")
+    settle_ui(client)
+
+
+def _check_pinned_rows(rows: dict[str, Any], base_url: str, state: str) -> None:
+    if len(rows["pinned"]) != 3 or len(rows["normal"]) != 2 or rows["essentials"]:
+        raise RuntimeError(f"{state}: expected 3 pinned and 2 normal tabs, no Essentials: {rows!r}")
+    selected = [r for r in rows["pinned"] if r["selected"]]
+    if len(selected) != 1 or selected[0]["url"] != f"{base_url}/home.html":
+        raise RuntimeError(f"{state}: expected the pinned /home.html tab selected: {rows!r}")
+
+
+def capture_pinned(client: Marionette, base_url: str) -> dict[str, Any]:
+    _setup_pinned(client, base_url)
+    rows = sidebar_rows(client)
+    _check_pinned_rows(rows, base_url, "pinned")
+    if any(r["pinned_changed"] for r in rows["pinned"]):
+        raise RuntimeError(f"pinned: a pinned tab already has zen-pinned-changed: {rows!r}")
+    return {"active_url": rows["active_url"]}
+
+
+def capture_pinned_changed(client: Marionette, base_url: str) -> dict[str, Any]:
+    """As `pinned`, then the unselected pinned Work tab navigates to /split-right.html."""
+    _setup_pinned(client, base_url)
+    exec_async_checked(
+        client,
+        """
+        const [fromUrl, toUrl, done] = arguments;
+        (async () => {
+          const tab = Array.from(gBrowser.tabs).find(
+            t => t.pinned && gBrowser.getBrowserForTab(t).currentURI.spec === fromUrl
+          );
+          if (!tab) {
+            throw new Error("pinned-changed: no pinned tab at " + fromUrl);
+          }
+          const browser = gBrowser.getBrowserForTab(tab);
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("pinned-changed: load timed out")), 15000);
+            const listener = {
+              QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+              onStateChange(webProgress, request, stateFlags) {
+                if (
+                  webProgress.isTopLevel &&
+                  (stateFlags & Ci.nsIWebProgressListener.STATE_STOP) &&
+                  (stateFlags & Ci.nsIWebProgressListener.STATE_IS_NETWORK) &&
+                  browser.currentURI.spec === toUrl
+                ) {
+                  clearTimeout(timer);
+                  browser.webProgress.removeProgressListener(listener);
+                  resolve();
+                }
+              },
+            };
+            browser.webProgress.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_STATE_NETWORK);
+            browser.loadURI(Services.io.newURI(toUrl), {
+              triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+            });
+          });
+          const deadline = Date.now() + 5000;
+          while (tab.getAttribute("zen-pinned-changed") !== "true") {
+            if (Date.now() > deadline) {
+              throw new Error("pinned-changed: zen-pinned-changed did not become true");
+            }
+            await new Promise(r => setTimeout(r, 50));
+          }
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const button = tab.querySelector(".tab-reset-pin-button");
+          const rect = button ? button.getBoundingClientRect() : null;
+          if (!rect || rect.width <= 0 || rect.height <= 0) {
+            throw new Error("pinned-changed: .tab-reset-pin-button has no visible box");
+          }
+          done({ ok: true, value: null });
+        """ + _JS_FAIL,
+        [f"{base_url}/work.html", f"{base_url}/split-right.html"],
+    )
+    client.execute_script("gBrowser.selectedBrowser.focus();")
+    settle_ui(client)
+    rows = sidebar_rows(client)
+    _check_pinned_rows(rows, base_url, "pinned-changed")
+    changed = [r for r in rows["pinned"] if r["pinned_changed"] == "true"]
+    if len(changed) != 1 or changed[0]["url"] != f"{base_url}/split-right.html" or changed[0]["selected"]:
+        raise RuntimeError(f"pinned-changed: expected one unselected changed tab at /split-right.html: {rows!r}")
+    return {"active_url": rows["active_url"]}
+
+
+def hover_inactive_tab(client: Marionette) -> dict[str, Any]:
+    """Move a synthesized pointer (inside Zen) onto the inactive tab row."""
+    return exec_async_checked(
+        client,
+        _JS_MOVE_POINTER + """
+        const [done] = arguments;
+        (async () => {
+          const tabs = Array.from(document.querySelectorAll(
+            "zen-workspace[active='true'] .zen-workspace-normal-tabs-section .tabbrowser-tab:not([zen-empty-tab='true'])"
+          ));
+          const target = tabs.find(t => !t.selected);
+          if (!target) {
+            throw new Error("hover: no inactive tab");
+          }
+          // The row tooltip is a separate popup that opens after
+          // ui.tooltip.delay_ms (500ms). Push it out of the capture window so
+          // the screenshot shows only the row's hover style.
+          Services.prefs.setIntPref("ui.tooltip.delay_ms", 600000);
+          const r = target.getBoundingClientRect();
+          const x = r.x + r.width / 2;
+          const y = r.y + r.height / 2;
+          movePointer(x, y);
+          await new Promise(res => setTimeout(res, 350));
+          await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+          if (!target.matches(":hover")) {
+            throw new Error("hover: inactive tab does not match :hover after the synthesized mousemove");
+          }
+          const hovered = Array.from(document.querySelectorAll(".tabbrowser-tab:hover"));
+          if (hovered.length !== 1) {
+            throw new Error("hover: expected one hovered tab, got " + hovered.length);
+          }
+          const popups = Array.from(document.querySelectorAll("tooltip, panel, menupopup"))
+            .filter(p => p.state === "open" || p.state === "showing")
+            .map(p => p.localName + (p.id ? "#" + p.id : ""));
+          if (popups.length) {
+            throw new Error("hover: popups open during hover: " + popups.join(", "));
+          }
+          done({ ok: true, value: { hovered_label: target.label, pointer_css: [x, y] } });
+        """ + _JS_FAIL,
+    )
+
+
+def check_hover_kept(client: Marionette, label: str) -> None:
+    still = client.execute_script(
+        """
+        const h = Array.from(document.querySelectorAll(".tabbrowser-tab:hover"));
+        const popups = Array.from(document.querySelectorAll("tooltip, panel, menupopup"))
+          .filter(p => p.state === "open" || p.state === "showing");
+        if (popups.length) {
+          throw new Error("hover: popups open after the screenshot: " + popups.map(p => p.id).join(", "));
+        }
+        return h.map(t => t.label);
+        """
+    )
+    if still != [label]:
+        raise RuntimeError(f"hover: hovered tabs after the screenshot are {still!r}, expected [{label!r}]")
+
+
+def clear_hover(client: Marionette) -> None:
+    exec_async_checked(
+        client,
+        _JS_MOVE_POINTER + """
+        const [done] = arguments;
+        (async () => {
+          const r = gBrowser.selectedBrowser.getBoundingClientRect();
+          movePointer(r.x + r.width / 2, r.y + r.height / 2);
+          await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+          if (document.querySelectorAll(".tabbrowser-tab:hover").length) {
+            throw new Error("hover: a tab is still hovered after moving the pointer to the content");
+          }
+          done({ ok: true, value: null });
+        """ + _JS_FAIL,
+    )
+
+
+def _capture_light_dark(
+    client: Marionette,
+    out_dir: Path,
+    state: str,
+    zen_version: str,
+    scale: int,
+    details: dict[str, Any],
+    results: list[tuple[str, Path, Path, tuple[int, int]]],
+    *,
+    rehover: bool = False,
+) -> None:
+    """Save `state` (light), switch the OS and content scheme to dark, save `state-dark`."""
+    hover = hover_inactive_tab(client) if rehover else None
+    light = dict(details, hover=hover) if hover else details
+    png, js, size = save_capture(client, out_dir, state, zen_version, scale, light)
+    results.append((state, png, js, size))
+    if hover:
+        check_hover_kept(client, hover["hovered_label"])
+    dark = capture_default_dark(client)
+    dark["rows"] = sidebar_rows(client)
+    if hover:
+        dark["hover"] = hover_inactive_tab(client)
+    png, js, size = save_capture(client, out_dir, f"{state}-dark", zen_version, scale, dark)
+    results.append((f"{state}-dark", png, js, size))
+    if hover:
+        check_hover_kept(client, hover["hovered_label"])
+        clear_hover(client)
+
+
 @contextmanager
 def _zen_session(
     zen_bin: Path,
@@ -1376,9 +1741,9 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     server, base_url = start_local_server()
+    results: list[tuple[str, Path, Path, tuple[int, int]]] = []
     try:
         with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
-            results: list[tuple[str, Path, Path, tuple[int, int]]] = []
 
             # 1. Default window with sidebar (light)
             details = capture_default(client, base_url)
@@ -1420,9 +1785,26 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
             )
             results.append(("space-switch", png, js, size))
 
-            print(f"Captured {len(results)} states from Zen {zen_version} at {scale}x scale:")
-            for state, png_path, json_path, size in results:
-                print(f"  {state:14s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
+        # 7-10. Sidebar states. Each runs in its own fresh session so the
+        # earlier states (extra tabs, the themed Work Space) cannot leak in.
+        # One Zen runs at a time: each session exits before the next starts.
+        new_states = (
+            ("essentials", capture_essentials, False),
+            ("pinned", capture_pinned, False),
+            ("pinned-changed", capture_pinned_changed, False),
+            ("hover", capture_default, True),
+        )
+        for state, setup, rehover in new_states:
+            with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
+                details = setup(client, base_url)
+                details["rows"] = sidebar_rows(client)
+                _capture_light_dark(
+                    client, out_dir, state, zen_version, scale, details, results, rehover=rehover
+                )
+
+        print(f"Captured {len(results)} states from Zen {zen_version} at {scale}x scale:")
+        for state, png_path, json_path, size in results:
+            print(f"  {state:19s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
     finally:
         server.shutdown()
         server.server_close()
@@ -2911,7 +3293,7 @@ def main() -> int:
         nargs="?",
         choices=("capture", "measure"),
         default="capture",
-        help="Run mode: 'capture' (default, 6 reference states) or 'measure' (metrics + animations -> measure.json)",
+        help="Run mode: 'capture' (default, 14 reference states) or 'measure' (metrics + animations -> measure.json)",
     )
     parser.add_argument(
         "--zen-dir",

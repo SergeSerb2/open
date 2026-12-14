@@ -154,6 +154,44 @@ svg {
   mask-image: linear-gradient(to right, transparent, black 24px, black calc(100% - 22px), transparent);
 }
 
+/* Field buttons: hidden until the pointer is in the sidebar; then the input
+   ends before them (x 116.7). */
+[data-open="urlbar"] > button {
+  display: none;
+  position: absolute;
+  top: calc((var(--open-urlbar-height) - var(--open-urlbar-button-size)) / 2);
+  width: var(--open-urlbar-button-size);
+  height: var(--open-urlbar-button-size);
+  place-items: center;
+  color: var(--open-urlbar-icon);
+}
+
+[data-open="urlbar"] > [action="copy-url"] {
+  right: calc(var(--open-urlbar-button-end) + var(--open-urlbar-button-size));
+}
+
+[data-open="urlbar"] > [action="site-settings"] {
+  right: var(--open-urlbar-button-end);
+}
+
+[data-open="urlbar"] > button > svg {
+  width: var(--open-icon-size);
+  height: var(--open-icon-size);
+  stroke-width: 1.4;
+}
+
+[data-open="urlbar"] > [action="site-settings"] > svg {
+  stroke-width: 1.2;
+}
+
+[data-open="sidebar"]:is(:hover, [hover]) [data-open="urlbar"] > button {
+  display: grid;
+}
+
+[data-open="sidebar"]:is(:hover, [hover]) [data-open="urlbar-input"] {
+  right: calc(12.5px + 2 * var(--open-urlbar-button-size));
+}
+
 [data-open="urlbar-input"] > span {
   margin-inline-start: -23px;
   color: var(--open-urlbar-dim-text);
@@ -165,17 +203,15 @@ svg {
 }
 
 /* ----------------------------------------------------------------------
- * Essentials grid. Hidden in the default state (the capture has none).
- * ?state=essentials shows six tiles at the measure.json geometry: container
- * x 2-186 from y 78, padding 6 5 2, gap 4, 3 columns; tiles 55.33 x 50 at
- * x 7 / 66.33 / 125.67, y 84 / 138; tile background inset 2px (51.33 x 46).
+ * Essentials grid: container x 2-186 from y 78, padding 6 5 2, gap 4,
+ * 3 columns; tiles 55.33 x 50 at x 7 / 66.33 / 125.67, y 84 / 138; tile
+ * background inset 2px (51.33 x 46). capture:essentials essentials_container
+ * y 78-190. With no Essentials the container keeps only its 2px bottom
+ * padding (capture:default essentials_container y 78 height 2), which puts
+ * the Space header at y 80.
  * -------------------------------------------------------------------- */
 
 [data-open="essentials"] {
-  display: none;
-}
-
-:root[state="essentials"] [data-open="essentials"] {
   flex: none;
   display: grid;
   grid-template-columns: repeat(var(--open-essentials-columns), 1fr);
@@ -183,6 +219,10 @@ svg {
   gap: var(--open-essentials-gap);
   padding: var(--open-essentials-padding);
   margin-inline: -3px calc(-1 * var(--open-sidebar-padding)); /* x 2-186, as the Space */
+}
+
+[data-open="essentials"]:empty {
+  padding-top: 0;
 }
 
 [data-open="tab"][essential] {
@@ -224,7 +264,6 @@ svg {
 [data-open="space-header"] {
   flex: none;
   height: var(--open-space-header-height);
-  margin-top: var(--open-space-header-margin-top);
   padding-inline: var(--open-space-header-padding-start) 12px;
   display: flex;
   align-items: center;
@@ -249,24 +288,48 @@ svg {
   padding-inline: var(--open-sidebar-padding);
 }
 
+/* Separator row, x 7-181: a two-column grid, line under both columns and
+   "Clear" (x 143.83-181) in the second. At rest the label is transparent and
+   the line runs on under it to 4px before the row end (x 11-177). With the
+   pointer in the sidebar the line stops at the button and the label shows. */
 [data-open="separator"] {
   height: var(--open-separator-row-height);
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
   align-items: center;
 }
 
 [data-open="separator"]::before {
   content: "";
-  flex: 1;
+  grid-row: 1;
+  grid-column: 1 / -1;
   height: 1px;
-  margin-inline: var(--open-separator-inset-start) var(--open-separator-inset-end);
+  margin-inline: var(--open-separator-inset-start) var(--open-clear-button-line-end);
   background: var(--open-separator);
+}
+
+[data-open="separator"] > [action="clear-tabs"] {
+  grid-row: 1;
+  grid-column: 2;
+  padding: var(--open-clear-button-padding);
+  font-size: var(--open-font-size-clear);
+  font-weight: var(--open-font-weight-clear);
+  color: transparent;
+}
+
+[data-open="sidebar"]:is(:hover, [hover]) [data-open="separator"]::before {
+  grid-column: 1;
+  margin-inline-end: 0;
+}
+
+[data-open="sidebar"]:is(:hover, [hover]) [data-open="separator"] > [action="clear-tabs"] {
+  color: color-mix(in srgb, var(--open-text) calc(100% * var(--open-clear-label-opacity)), transparent);
 }
 
 /* ----------------------------------------------------------------------
  * Rows: New Tab and tabs. Row x 7-181, 40px pitch; background inset 2px
  * (x 9-179, 36px tall); content padding 0 8px; favicon x 18.33-34.33;
- * label x 44.33-173 with a 2em fade at the clipped end.
+ * label x 44.33-173 with a 1em fade at the clipped end.
  * -------------------------------------------------------------------- */
 
 [data-open="new-tab"],
@@ -284,6 +347,10 @@ svg {
   position: absolute;
   inset: var(--open-tab-margin);
   border-radius: var(--open-radius-item);
+}
+
+[data-open="tab"]:not([essential]):is(:hover, [hover])::before {
+  background: var(--open-hover-bg);
 }
 
 [data-open="tab"][selected]::before {
@@ -328,6 +395,65 @@ svg {
 
 [data-open="tab-label"][overflowing] {
   mask-image: linear-gradient(to left, transparent, black var(--open-tab-label-fade));
+}
+
+/* Close button: shown on hover at the row end, 24px box (x 149-173 in a
+   row at x 7-181) around a 16px cross whose arms are 15px long and 1.5px
+   wide (kit.ts draws it). capture:hover hovered_close_button. Hidden rows
+   take no space, so the label runs to the row padding. */
+[data-open="tab-close"] {
+  display: none;
+  flex: none;
+  width: var(--open-tab-button-size);
+  height: var(--open-tab-button-size);
+  border-radius: var(--open-radius-tab-button);
+  place-items: center;
+}
+
+[data-open="tab"]:is(:hover, [hover]) > [data-open="tab-close"] {
+  display: grid;
+}
+
+[data-open="tab-close"] > svg {
+  width: var(--open-icon-size);
+  height: var(--open-icon-size);
+  stroke-width: var(--open-tab-button-bar-width);
+}
+
+/* Pinned tab moved off its pinned URL. The reset-pin box sits in the row
+   flow before the label (x 9-42.33, y inset 2px; capture:pinned-changed
+   reset_pin_button) and ends in a tilted divider; the favicon keeps its
+   usual place on top of the box's empty icon slot. Label from x 50.33. */
+[data-open="tab"][pinned-changed] > [data-open="tab-icon"] {
+  position: absolute;
+  left: var(--open-tab-padding-inline); /* plus its start margin: x 18.33 */
+}
+
+[data-open="reset-pin"] {
+  position: relative;
+  flex: none;
+  align-self: stretch;
+  margin-block: var(--open-tab-margin);
+  margin-inline: calc(var(--open-tab-margin) - var(--open-tab-padding-inline)) var(--open-reset-pin-gap);
+  padding-inline: var(--open-reset-pin-padding-start) var(--open-reset-pin-padding-end);
+  width: calc(var(--open-reset-pin-padding-start) + var(--open-tab-icon-size) + var(--open-reset-pin-padding-end));
+  border-radius: var(--open-radius-item) 0 0 var(--open-radius-item);
+}
+
+/* Divider: a 2.5 x 16px bar with 2px corners, turned 15° about its own
+   center. That center sits sin(15°) x 8 - 1.25 px right of the box end and
+   8 - cos(15°) x 8 px below the box middle (capture px: ink x 40.5-46,
+   y 136.5-152). */
+[data-open="reset-pin"]::after {
+  content: "";
+  position: absolute;
+  left: calc(100% + 8px * sin(var(--open-reset-pin-divider-tilt)) - var(--open-reset-pin-divider-width));
+  top: calc(50% - 8px * cos(var(--open-reset-pin-divider-tilt)));
+  width: var(--open-reset-pin-divider-width);
+  height: var(--open-tab-icon-size);
+  border-radius: 2px;
+  background: var(--open-reset-pin-divider);
+  rotate: var(--open-reset-pin-divider-tilt);
 }
 
 /* ----------------------------------------------------------------------

@@ -1,5 +1,5 @@
 #!/home/serge/.cache/open-desktop/venv/bin/python
-"""Compare the Open Desktop sidebar style kit with the reference capture.
+"""Compare the Open Desktop sidebar style kit with the reference captures.
 
 Renders Desktop/webui/sidebar-kit/index.html in headless Chrome for Testing at
 the capture's viewport and device scale, crops the sidebar column from the
@@ -7,16 +7,19 @@ render and from the capture, writes side-by-side and diff PNGs to
 .re/sidebar-kit/, and prints the mean pixel delta per region.
 
 Usage:
-  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/sidebar-kit-compare.py [--state light|dark|all|essentials]
+  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/sidebar-kit-compare.py [--state NAME|all]
+
+NAME is light, dark (the default state) or essentials, pinned,
+pinned-changed, hover, each with a -dark variant. Each maps to a capture in
+.re/zen-capture/ and a kit query (?state=…&theme=…).
 
 Mean delta = mean absolute difference per RGB channel (0-255) over the region.
 ">32" = share of pixels whose largest channel difference is above 32.
-Regions come from the capture JSON (element bounding boxes, CSS px).
-
---state essentials renders index.html?state=essentials in light and dark.
-No capture exists for it, so there is no pixel diff: the script finds each
-Essentials tile background in the render and prints its box next to the
-box from .re/zen-capture/measure.json (essentials_grid.w186_n6).
+Regions come from the capture JSON (element bounding boxes, CSS px): one per
+Essentials tile, pinned row, tab row, and the reset-pin and close buttons when
+present. The script fails when a capture has a different row count than the
+state expects. "fill" lines print the row background pixel at x 40 CSS px
+(between favicon and label) in the capture and the kit.
 """
 
 import argparse
@@ -33,9 +36,21 @@ CAPTURE_DIR = REPO / ".re/zen-capture"
 OUT_DIR = REPO / ".re/sidebar-kit"
 CHROME = Path.home() / ".cache/open-desktop/cft/160.0.8195.19/chrome-linux-arm64/chrome"
 
+# Compare name -> (capture stem, kit query, expected Essentials, pinned rows,
+# tab rows, extras). Extras: "reset-pin" (one changed pinned row) and "hover"
+# (one hovered tab row with its close button). A capture that has an extra the
+# view does not expect, or lacks one it does, fails the run.
 STATES = {
-    "light": ("default", ""),
-    "dark": ("default-dark", "?theme=dark"),
+    "light": ("default", "", 0, 0, 2, ()),
+    "dark": ("default-dark", "?theme=dark", 0, 0, 2, ()),
+    "essentials": ("essentials", "?state=essentials", 6, 0, 2, ()),
+    "essentials-dark": ("essentials-dark", "?state=essentials&theme=dark", 6, 0, 2, ()),
+    "pinned": ("pinned", "?state=pinned", 0, 3, 2, ()),
+    "pinned-dark": ("pinned-dark", "?state=pinned&theme=dark", 0, 3, 2, ()),
+    "pinned-changed": ("pinned-changed", "?state=pinned-changed", 0, 3, 2, ("reset-pin",)),
+    "pinned-changed-dark": ("pinned-changed-dark", "?state=pinned-changed&theme=dark", 0, 3, 2, ("reset-pin",)),
+    "hover": ("hover", "?state=hover", 0, 0, 2, ("hover",)),
+    "hover-dark": ("hover-dark", "?state=hover&theme=dark", 0, 0, 2, ("hover",)),
 }
 
 
@@ -66,7 +81,28 @@ def bbox(elements: dict, key: str) -> dict:
     return element["bbox_css"]
 
 
-def regions(capture: dict) -> list[tuple[str, tuple[float, float, float, float]]]:
+def rows(capture: dict, key: str, expected: int) -> list[dict]:
+    items = sorted(capture["element_lists"][key], key=lambda t: t["bbox_css"]["y"])
+    if len(items) != expected:
+        raise SystemExit(f"expected {expected} {key} in the capture, found {len(items)}")
+    if any(not t["visible"] for t in items):
+        raise SystemExit(f"a {key} entry is hidden in the capture")
+    return items
+
+
+def row_name(kind: str, i: int, row: dict, hovered_y: float | None) -> str:
+    flags = []
+    attrs = row["attributes"]
+    if "selected" in attrs:
+        flags.append("selected")
+    if attrs.get("zen-pinned-changed") == "true":
+        flags.append("changed")
+    if hovered_y is not None and row["bbox_css"]["y"] == hovered_y:
+        flags.append("hover")
+    return f"{kind} {i + 1}" + (f" ({', '.join(flags)})" if flags else "")
+
+
+def regions(capture: dict, n_ess: int, n_pin: int, n_norm: int, extras: tuple[str, ...]) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Named regions in CSS px as (x0, y0, x1, y1), from the capture JSON."""
     el = capture["elements"]
     side = bbox(el, "navigator_toolbox")
@@ -74,29 +110,55 @@ def regions(capture: dict) -> list[tuple[str, tuple[float, float, float, float]]
     top = bbox(el, "sidebar_top_buttons")
     url = bbox(el, "urlbar")
     header = bbox(el, "current_workspace_indicator")
-    tabs = sorted(capture["element_lists"]["visible_tabs"], key=lambda t: t["bbox_css"]["y"])
-    if len(tabs) != 2:
-        raise SystemExit(f"expected 2 visible tabs in the capture, found {len(tabs)}")
-    t0, t1 = tabs[0]["bbox_css"], tabs[1]["bbox_css"]
-    active = bbox(el, "active_tab")
-    if active["y"] != t1["y"]:
-        raise SystemExit("expected the second tab to be the selected one")
+    sep = bbox(el, "pinned_separator")
     foot = bbox(el, "sidebar_foot_buttons")
-    separator_bottom = header["bottom"] + 22  # design-system.md §2.2: 22px row
-    if t0["y"] - separator_bottom != t0["height"]:
-        raise SystemExit("New Tab row does not fill the gap between separator and first tab")
-    return [
+    for extra, key in (("reset-pin", "reset_pin_button"), ("hover", "hovered_tab")):
+        if (extra in extras) != (el.get(key) is not None):
+            raise SystemExit(f"capture {key} is {'missing' if extra in extras else 'present'}; the view expects {extras}")
+    hovered_y = bbox(el, "hovered_tab")["y"] if "hover" in extras else None
+    out = [
         ("sidebar (whole column)", (sx0, 0, sx1, side["bottom"])),
         ("top buttons", (sx0, top["y"], sx1, top["bottom"])),
         ("url bar", (sx0, url["y"], sx1, url["bottom"])),
-        ("space header", (sx0, header["y"], sx1, header["bottom"])),
-        ("separator", (sx0, header["bottom"], sx1, separator_bottom)),
-        ("new tab row", (sx0, separator_bottom, sx1, t0["y"])),
-        ("tab (inactive)", (sx0, t0["y"], sx1, t0["bottom"])),
-        ("tab (selected)", (sx0, t1["y"], sx1, t1["bottom"])),
-        ("empty list", (sx0, t1["bottom"], sx1, foot["y"])),
-        ("footer", (sx0, foot["y"], sx1, side["bottom"])),
     ]
+    if n_ess:
+        grid = bbox(el, "essentials_container")
+        out.append(("essentials grid", (sx0, grid["y"], sx1, grid["bottom"])))
+        for i, t in enumerate(rows(capture, "essential_tiles", n_ess)):
+            b = t["bbox_css"]
+            out.append((f"  essential {i + 1}", (b["x"], b["y"], b["right"], b["bottom"])))
+    elif capture["element_lists"]["essential_tiles"]:
+        raise SystemExit("capture has Essentials, the state expects none")
+    out.append(("space header", (sx0, header["y"], sx1, header["bottom"])))
+    for i, t in enumerate(rows(capture, "pinned_tabs", n_pin)):
+        b = t["bbox_css"]
+        out.append((row_name("pinned", i, t, hovered_y), (sx0, b["y"], sx1, b["bottom"])))
+    if "reset-pin" in extras:
+        b = bbox(el, "reset_pin_button")
+        out.append(("  reset-pin button", (b["x"], b["y"], b["right"], b["bottom"])))
+    out.append(("separator", (sx0, sep["y"], sx1, sep["bottom"])))
+    normal = rows(capture, "normal_tabs", n_norm)
+    out.append(("new tab row", (sx0, sep["bottom"], sx1, normal[0]["bbox_css"]["y"])))
+    for i, t in enumerate(normal):
+        b = t["bbox_css"]
+        out.append((row_name("tab", i, t, hovered_y), (sx0, b["y"], sx1, b["bottom"])))
+    if "hover" in extras:
+        b = bbox(el, "hovered_close_button")
+        out.append(("  hover close button", (b["x"], b["y"], b["right"], b["bottom"])))
+    out.append(("empty list", (sx0, normal[-1]["bbox_css"]["bottom"], sx1, foot["y"])))
+    out.append(("footer", (sx0, foot["y"], sx1, side["bottom"])))
+    return out
+
+
+def fill_samples(capture: dict, ref: Image.Image, out: Image.Image, scale: float) -> list[str]:
+    """Row background pixel at x 40 (between favicon and label), row center."""
+    lines = []
+    for key in ("pinned_tabs", "normal_tabs"):
+        for t in sorted(capture["element_lists"][key], key=lambda t: t["bbox_css"]["y"]):
+            b = t["bbox_css"]
+            p = (int(40 * scale), int((b["y"] + b["height"] / 2) * scale))
+            lines.append(f"  fill {key[:-5]:7} y {b['y']:<6g} capture {ref.getpixel(p)} kit {out.getpixel(p)}")
+    return lines
 
 
 def delta(a: Image.Image, b: Image.Image) -> tuple[float, float]:
@@ -108,7 +170,7 @@ def delta(a: Image.Image, b: Image.Image) -> tuple[float, float]:
 
 
 def compare(state: str) -> None:
-    stem, query = STATES[state]
+    stem, query, n_ess, n_pin, n_norm, extras = STATES[state]
     capture = json.loads((CAPTURE_DIR / f"{stem}.json").read_text())
     window = capture["window"]
     scale = capture["scale"]
@@ -124,7 +186,7 @@ def compare(state: str) -> None:
     if out.size != ref.size:
         raise SystemExit(f"render is {out.size}, capture is {ref.size}")
 
-    regs = regions(capture)
+    regs = regions(capture, n_ess, n_pin, n_norm, extras)
     sx0, sy0, sx1, sy1 = regs[0][1]
     box = tuple(int(round(v * scale)) for v in (sx0, sy0, sx1, sy1))
     ref_crop, out_crop = ref.crop(box), out.crop(box)
@@ -139,6 +201,8 @@ def compare(state: str) -> None:
     sheet.paste(diff, (2 * (w + gap), 0))
     draw = ImageDraw.Draw(sheet)
     for name, (x0, y0, x1, y1) in regs[1:]:
+        if name.startswith("  "):
+            continue
         y = int(round(y0 * scale))
         draw.line([(2 * (w + gap), y), (3 * w + 2 * gap, y)], fill=(255, 0, 0), width=1)
     sheet.save(OUT_DIR / f"{state}-side-by-side.png")
@@ -154,71 +218,18 @@ def compare(state: str) -> None:
         mean, over = delta(ref.crop(b), out.crop(b))
         coords = f"({x0:g},{y0:g},{x1:g},{y1:g})"
         print(f"  {name:24} {coords:28} {mean:6.2f} {over:6.2f}%")
-
-
-def runs(pixels: list[tuple[int, int, int]], fill: tuple[int, int, int]) -> list[tuple[int, int]]:
-    """Half-open index runs where a pixel is within 3 of the tile fill."""
-    out, start = [], None
-    for i, p in enumerate(pixels):
-        on = max(abs(a - b) for a, b in zip(p, fill)) <= 3
-        if on and start is None:
-            start = i
-        if not on and start is not None:
-            out.append((start, i))
-            start = None
-    if start is not None:
-        out.append((start, len(pixels)))
-    return out
-
-
-def essentials() -> None:
-    measure = json.loads((CAPTURE_DIR / "measure.json").read_text())
-    grid = measure["essentials_grid"]["w186_n6"]
-    window = measure["window_logical_size"]
-    scale = 2
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for theme in ("light", "dark"):
-        path = OUT_DIR / f"essentials-{theme}-render.png"
-        render(f"?state=essentials&theme={theme}", window["width"], window["height"], scale, path)
-        im = Image.open(path).convert("RGB")
-        im.crop((0, 0, grid["sidebar_width_actual_css_px"] * scale, im.height)).save(
-            OUT_DIR / f"essentials-{theme}-sidebar.png")
-        print(f"\nessentials, {theme}: {path.relative_to(REPO)} (no capture; geometry vs measure.json)")
-        print(f"  {'tile':5} {'measure.json bg box (x,y,w,h)':34} {'render bg box':34} result")
-        worst = 0.0
-        for tile in grid["tiles"]:
-            inset = (tile["width"] - tile["bg_width"]) / 2
-            want = (tile["x"] + inset, tile["y"] + inset, tile["bg_width"], tile["bg_height"])
-            # Scan through the straight part of each edge, away from corners and the favicon.
-            row_y = int((want[1] + want[3] - 15) * scale)
-            col_x = int((want[0] + 15) * scale)
-            x0, x1 = int((tile["x"] - 0.5) * scale), int((tile["x"] + tile["width"] + 0.5) * scale)
-            y0, y1 = int((tile["y"] - 0.5) * scale), int((tile["y"] + tile["height"] + 0.5) * scale)
-            fill = im.getpixel((col_x, row_y))
-            xr = runs([im.getpixel((x, row_y)) for x in range(x0, x1)], fill)
-            yr = runs([im.getpixel((col_x, y)) for y in range(y0, y1)], fill)
-            if len(xr) != 1 or len(yr) != 1:
-                raise SystemExit(f"tile {tile['index']}: expected one background run, got x {xr} y {yr}")
-            got = ((x0 + xr[0][0]) / scale, (y0 + yr[0][0]) / scale,
-                   (xr[0][1] - xr[0][0]) / scale, (yr[0][1] - yr[0][0]) / scale)
-            err = max(abs(a - b) for a, b in zip(want, got))
-            worst = max(worst, err)
-            fmt = lambda b: "(" + ",".join(f"{v:g}" for v in (round(b[0], 2), round(b[1], 2), round(b[2], 2), round(b[3], 2))) + ")"
-            print(f"  {tile['index']:<5} {fmt(want):34} {fmt(got):34} {'ok' if err <= 0.5 else 'OFF'} ({err:.2f}px)")
-        print(f"  largest box error {worst:.2f}px (0.5px = one device pixel at 2x). Visuals: NOT VERIFIED, no capture.")
+    for line in fill_samples(capture, ref, out, scale):
+        print(line)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--state", choices=["light", "dark", "all", "essentials"], default="all")
+    parser.add_argument("--state", choices=[*STATES, "all"], default="all")
     args = parser.parse_args()
     if not CHROME.is_file():
         raise SystemExit(f"Chrome for Testing not found at {CHROME}")
-    if args.state == "essentials":
-        essentials()
-    else:
-        for state in (["light", "dark"] if args.state == "all" else [args.state]):
-            compare(state)
+    for state in (list(STATES) if args.state == "all" else [args.state]):
+        compare(state)
     print(f"\nPNGs in {OUT_DIR.relative_to(REPO)}/")
 
 

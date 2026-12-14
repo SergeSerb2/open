@@ -9,6 +9,8 @@
  *   capture:K    .re/zen-capture/default.json (light) or default-dark.json
  *                (dark), element K; "px" means a pixel measurement of the PNG
  *                at 2x, given here in CSS px.
+ *   capture:S K  the same for another capture state S (essentials, pinned,
+ *                pinned-changed, hover; each with a -dark twin).
  *   measure:K    .re/zen-capture/measure.json, key path K (measurement lane,
  *                cited by design-system.md since a0b4204f).
  *
@@ -64,8 +66,8 @@
   --open-element-bg-hover: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1));
 
   /* Tab hover fill (branding bg reverse 7 %). DS §1.3, §1.4;
-     zen:src/zen/common/styles/zen-theme.css:164-168,262. Not in the default
-     capture (no hover). */
+     zen:src/zen/common/styles/zen-theme.css:164-168,262.
+     capture:hover hovered_tab_background color(srgb 0.0627 0.0627 0.0627 / 0.07). */
   --open-hover-bg: light-dark(rgb(16 16 16 / 0.07), rgb(226 226 226 / 0.07));
 
   /* Selected tab fill. DS §1.4; zen:src/zen/spaces/zen-workspaces.css:398-401.
@@ -79,6 +81,19 @@
   /* Selected tab shadow. DS §1.4; zen:src/zen/spaces/zen-workspaces.css:402.
      capture:active_tab_background boxShadow. */
   --open-selected-shadow: 0 0.8px 1.5px 0 light-dark(rgb(0 0 0 / 0.15), rgb(0 0 0 / 0.05));
+
+  /* URL field buttons shown while the pointer is in the sidebar (copy link,
+     site settings): --toolbarbutton-icon-fill, current color at 70 %.
+     DS §7 (--toolbarbutton-icon-fill); zen:src/zen/common/styles/zen-single-components.css:191;
+     shown by zen:src/zen/common/styles/zen-omnibox.css:149-169.
+     capture:hover px: site-settings icon peak ink (91,94,98) on (217,218,218)
+     = alpha 0.63 = 0.9 x 0.7. */
+  --open-urlbar-icon: color-mix(in srgb, var(--open-text) 70%, transparent);
+
+  /* Reset-pin divider (pinned tab moved off its pinned URL). DS §1.4
+     (reset-pin divider); zen:src/zen/common/styles/zen-tokens.css:434
+     (black-ish rgb(66 61 61) 30 % / white 30 %). */
+  --open-reset-pin-divider: light-dark(rgb(66 61 61 / 0.3), rgb(255 255 255 / 0.3));
 
   /* URL text after the host (de-emphasized). capture px: (102,105,108) on the
      light field and (150,153,154) on the dark field, alpha 0.576 = 0.9 x 0.64.
@@ -159,6 +174,11 @@
      (zen:src/zen/common/styles/zen-omnibox.css:73-75); capture px field
      x 7-178.5, y 41.5-77.5. */
   --open-urlbar-height: 38px;
+  /* Field buttons: 26px boxes ending 5px before the bar end, 6px from its top.
+     capture:hover copy_url_button x 123 y 46.5, identity_box x 149-175. The
+     input then ends 6.3px before the first button (urlbar_input right 116.7). */
+  --open-urlbar-button-size: 26px;
+  --open-urlbar-button-end: 5px;
   --open-urlbar-field-inset: 1px;
 
   /* Space indicator row. DS §2.2; zen:src/zen/common/styles/zen-theme.css:230-249.
@@ -167,15 +187,23 @@
      (zen:src/zen/spaces/zen-workspaces.css:180); capture:current_workspace_name x 18. */
   --open-space-header-height: 44px;
   --open-space-header-padding-start: calc(3px + 8px + var(--open-sidebar-padding));
-  --open-space-header-margin-top: 2px; /* capture: workspace y 78, indicator y 80 */
 
-  /* Pinned / normal separator row and line. DS §2.2;
-     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:134-135,160-165. Line start inset 4px.
-     capture px: line x 11-176.5, y 134.5-135.5 (end inset 4.5px measured,
-     source of the end inset not located). */
+  /* Pinned / normal separator row: a 1px line from 4px after the row start,
+     then the "Clear" button (close all unpinned tabs) at the row end, whose
+     own background carries the line on (to 4px before its end) until the
+     pointer is in the sidebar. With the pointer in the sidebar the button
+     drops that line and shows its label at 50 %. DS §2.2;
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:134-223, zen:src/zen/spaces/ZenSpace.mjs:76-86.
+     capture:default pinned_separator_line x 11-143.83 y 134.5,
+     clear_tabs_button x 143.83-181 y 126-144 padding 3 3 3 8, 10px weight 500;
+     capture:hover clear_tabs_button_text x 151.83 opacity 0.5. */
   --open-separator-row-height: 22px;
   --open-separator-inset-start: 4px;
-  --open-separator-inset-end: 4.5px;
+  --open-clear-button-padding: 3px 3px 3px 8px;
+  --open-clear-button-line-end: 4px;
+  --open-font-size-clear: 10px;
+  --open-font-weight-clear: 500;
+  --open-clear-label-opacity: 0.5;
 
   /* Tab row: .tab-background 36px with margin 2px 0 = 40px pitch, radius
      14px, tab content padding 0 8px. DS §2.3;
@@ -196,9 +224,33 @@
   --open-tab-icon-margin-start: calc(10px / 3);
   --open-tab-icon-margin-end: 10px;
 
-  /* Tab label fade at the clipped end (Firefox vertical tabs mask 2em).
-     omni:browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css:990,1055. */
-  --open-tab-label-fade: 2em;
+  /* Close button inside a tab row: 24px box (--size-item-medium), a cross
+     of two 15 x 1.5px arms at ±45°, current text color; shown on hover.
+     DS §1.4 (close / reset button); zen:src/zen/tabs/zen-tabs/vertical-tabs.css:965-996;
+     capture:hover hovered_close_button x 149 y 194 24 x 24. Button radius
+     --tab-border-radius 8px (DS §1.4). */
+  --open-tab-button-size: 24px;
+  --open-tab-button-bar-length: 15px;
+  --open-tab-button-bar-width: 1.5px;
+  --open-radius-tab-button: 8px;
+
+  /* Reset-pin box: start padding 10/3 + 8 - 2 px, end padding 10 - 2 px
+     around a 16px icon slot, then 8px before the label; divider 2.5px wide,
+     16px tall, tilted 15°. DS §1.4 (reset-pin button, divider);
+     zen:src/zen/tabs/zen-tabs/vertical-tabs.css:1038-1071;
+     capture:pinned-changed reset_pin_button x 9 width 33.33, label ink from x 50.5. */
+  --open-reset-pin-padding-start: calc(var(--open-tab-icon-margin-start) + var(--open-tab-padding-inline) - 2px);
+  --open-reset-pin-padding-end: calc(var(--open-tab-icon-margin-end) - 2px);
+  --open-reset-pin-gap: 8px;
+  --open-reset-pin-divider-width: 2.5px;
+  --open-reset-pin-divider-tilt: 15deg;
+
+  /* Tab label fade at the clipped end: Firefox's --tab-label-mask-size, 1em.
+     The 2em override applies only to hovered horizontal tabs.
+     omni:browser/chrome/browser/skin/classic/browser/tabbrowser/tabs.css:266,986-991,1053-1056.
+     capture:default and capture:hover tab rows (2em gave tab-row deltas
+     1.66 / 1.75, 1em gives 1.24 / 1.28 light). */
+  --open-tab-label-fade: 1em;
 
   /* Footer row. DS §2.2; zen:src/zen/tabs/zen-tabs/vertical-tabs.css:485-489.
      capture:sidebar_foot_buttons x 7 y 867 width 174 height 28, gap 4px. */
@@ -217,8 +269,7 @@
      tile background inset 2px (51.33 x 46 at 186px). DS §1.5;
      measure:essentials_grid.w186_n6, w186_n9, w230_n6, w230_n9 (columns 3,
      container_padding_css, container_gap_css, tile_*_css_px).
-     The default capture has no Essentials; the grid shows only in the
-     ?state=essentials view (NOT VERIFIED: no capture). */
+     capture:essentials essential_tiles, essential_tile_backgrounds (same boxes). */
   --open-essentials-columns: 3;
   --open-essentials-gap: 4px;
   --open-essentials-padding: 6px 5px 2px;
