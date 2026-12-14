@@ -520,6 +520,9 @@ Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
 // browser window, including its hit testing and accelerator policy.
 #if BUILDFLAG(IS_MAC)
 views::View* PageTarget(BrowserView* view, ModelTab* tab) {
+  // Split promotion reuses both hosts. Resolve their new frames before
+  // hit-testing a click that follows the model change in the same turn.
+  view->GetWidget()->LayoutRootViewIfNecessary();
   auto* pane = view->GetContentsContainerViewFor(tab->GetContents());
   return pane && pane->IsDrawn() ? pane->contents_view() : nullptr;
 }
@@ -530,7 +533,7 @@ void ClickAt(base::WeakPtr<Window> window,
              Reply reply,
              Value geometry) {
   if (!window || !tab ||
-      !std::ranges::contains(SidebarTabs(window.get()), tab.get())) {
+      FindTab(window.get(), OpenTabData::Id(tab.get())) != tab.get()) {
     return std::move(reply).Run(Error("no_such_tab", "Tab left window"));
   }
   if (geometry.is_none()) {
