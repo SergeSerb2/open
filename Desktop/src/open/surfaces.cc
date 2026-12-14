@@ -9,6 +9,7 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
 #include "open/sidebar_ui.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/controls/webview/webview.h"
@@ -114,6 +115,13 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   SidebarUI::Attach(sidebar->GetWebContents(url), window);
   sidebar->LoadInitialURL(url);
   return sidebar;
+}
+
+void SetSidebarHovered(views::View* region, bool hovered) {
+  auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
+  if (auto* ui = sidebar->web_contents()->GetWebUI()) {
+    ui->GetController()->GetAs<SidebarUI>()->SetImplicitHover(hovered);
+  }
 }
 
 std::unique_ptr<views::View> CreateOverlay(BrowserWindowInterface* window,

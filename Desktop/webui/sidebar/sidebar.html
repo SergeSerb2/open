@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en" data-open="window" default-theme>
+<meta charset="utf-8">
+<title>Sidebar</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="sidebar.css">
+<aside aria-label="Sidebar"></aside>
+<dialog id="space-editor">
+  <form method="dialog">
+    <label>Name<input name="name" required maxlength="100" autocomplete="off"></label>
+    <label>Icon<input name="icon" maxlength="16" autocomplete="off"></label>
+    <button value="save">Save</button>
+    <button value="cancel" formnovalidate>Cancel</button>
+  </form>
+</dialog>
+<div id="tab-menu" popover></div>
+<script type="module" src="sidebar.js"></script>
+</html>

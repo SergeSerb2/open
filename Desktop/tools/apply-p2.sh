@@ -15,4 +15,5 @@ done
 mkdir -p open/webui
 cp -R "$desktop/src/open/." open/
 printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HEAD)" > open/chromium_revision.h
-cp -R "$desktop/webui/prototype/." open/webui/
+cp "$desktop/webui/prototype/"{compile.py,overlay.css,overlay.html} open/webui/
+cp "$desktop/webui/sidebar/"{BUILD.gn,sidebar.html,sidebar.css,tokens.css,sidebar.ts,model.ts,render.ts,folder-icon.ts} open/webui/

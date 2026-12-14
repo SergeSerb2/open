@@ -1,0 +1,363 @@
+--- a/chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h
++++ b/chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h
+@@ -19,6 +19,9 @@
+ #endif
+ 
+ class BrowserWindowInterface;
++namespace open_desktop {
++class WindowSpaces;
++}
+ 
+ namespace tabs_api {
+ class PlatformAdaptersProvider;
+@@ -52,6 +55,7 @@
+   tabs_api::TabStripServiceView* GetTabStripServiceView();
+ 
+  private:
++  std::unique_ptr<open_desktop::WindowSpaces> spaces_;
+   std::unique_ptr<tabs_api::TabStripService> tab_strip_service_;
+   std::unique_ptr<tabs_api::TabStripServiceView> tab_strip_service_view_;
+ 
+--- a/chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.cc
++++ b/chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
++#include "open/tab_data.h"
+ 
+ #include "base/check.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -31,7 +32,8 @@
+ TabStripServiceFeature::TabStripServiceFeature(
+     std::unique_ptr<tabs_api::PlatformAdaptersProvider> provider,
+     ui::UnownedUserDataHost& host)
+-    : tab_strip_service_(
++    : spaces_(std::make_unique<open_desktop::WindowSpaces>(host)),
++      tab_strip_service_(
+           std::make_unique<tabs_api::TabStripServiceImpl>(std::move(provider))),
+       scoped_unowned_user_data_(host, *this) {}
+ TabStripServiceFeature::~TabStripServiceFeature() = default;
+--- a/chrome/browser/ui/tabs/tab_strip_api/BUILD.gn
++++ b/chrome/browser/ui/tabs/tab_strip_api/BUILD.gn
+@@ -19,6 +19,7 @@
+ 
+   deps = [
+     ":tab_strip_api",
++    "//open:tab_data",
+     "//chrome/browser/ui/browser_window",
+     "//components/browser_apis/tab_strip:service",
+     "//components/browser_apis/tab_strip/adapters",
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -203,7 +203,7 @@
+   std::map<std::string, std::string> extra_data;
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
+ 
+-  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Id(tab));
++  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Serialize(tab->GetContents()));
+   glic::PopulateGlicExtraData(tab, &extra_data);
+   if (auto* contextual_tasks_controller =
+           contextual_tasks::ContextualTasksPanelController::From(
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -322,7 +322,7 @@
+                session_tab_helper->session_id());
+   ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
+       session_tab_helper->session_id(), open_desktop::kTabKey,
+-      open_desktop::OpenTabData::Id(contents)));
++      open_desktop::OpenTabData::Serialize(contents)));
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+   if (!app_id.empty()) {
+     SetTabExtensionAppID(session_tab_helper->window_id(),
+@@ -683,7 +683,7 @@
+       sessions::CreateSetTabWindowCommand(window_id, session_id));
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateAddTabExtraDataCommand(session_id, open_desktop::kTabKey,
+-                                             open_desktop::OpenTabData::Id(tab)));
++                                             open_desktop::OpenTabData::Serialize(tab)));
+ 
+   const int current_index = tab->GetController().GetCurrentEntryIndex();
+   const int min_index =
+@@ -794,6 +794,11 @@
+       sessions::CreateSetSelectedTabInWindowCommand(
+           browser->GetSessionID(),
+           browser->GetTabStripModel()->active_index()));
++
++  command_storage_manager()->AppendRebuildCommand(
++      sessions::CreateAddWindowExtraDataCommand(
++          browser->GetSessionID(), open_desktop::kWindowKey,
++          open_desktop::WindowSpaces::From(browser).Serialize()));
+ 
+   // Set the visual data for each tab group.
+   TabStripModel* tab_strip = browser->GetTabStripModel();
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/sessions/session_restore.h"
++#include "open/tab_data.h"
+ 
+ #include <stddef.h>
+ 
+@@ -957,10 +958,20 @@
+       base::flat_map<tab_groups::TabGroupId, tab_groups::TabGroupId>
+           new_group_ids;
+ 
++      auto& spaces = open_desktop::WindowSpaces::From(browser);
++      auto saved = window->extra_data.find(open_desktop::kWindowKey);
++      if (saved != window->extra_data.end()) {
++        spaces.Restore(saved->second);
++      }
+       bool did_show_browser = false;
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+                            browser == browser_to_activate, restored_tabs,
+                            &new_group_ids, did_show_browser);
++      // The first tab can be temporarily active while the strip is built.
++      if (saved != window->extra_data.end()) {
++        spaces.Restore(saved->second);
++        spaces.Save(browser);
++      }
+       // Newly created browsers should be shown by RestoreTabsToBrowser. If they
+       // aren't shown, they are likely to be never shown.
+       if (browser != browser_) {
+--- a/chrome/browser/sessions/session_restore_delegate.cc
++++ b/chrome/browser/sessions/session_restore_delegate.cc
+@@ -97,7 +97,9 @@
+   web_contents_vector.reserve(tabs.size());
+   for (const auto& tab : tabs) {
+     CHECK(tab.contents());
+-    web_contents_vector.push_back(tab.contents());
++    if (tab.is_active() || !tab.is_pinned()) {
++      web_contents_vector.push_back(tab.contents());
++    }
+   }
+   performance_manager::policies::ScheduleLoadForRestoredTabs(
+       std::move(web_contents_vector));
+--- a/chrome/browser/prefs/session_startup_pref.cc
++++ b/chrome/browser/prefs/session_startup_pref.cc
+@@ -66,14 +66,10 @@
+ 
+ // static
+ SessionStartupPref::Type SessionStartupPref::GetDefaultStartupType() {
+-#if BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   return SessionStartupPref::LAST;
+ #else
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+-  if (features::kSetDefaultToContinueSession.Get()) {
+-    return SessionStartupPref::LAST;
+-  }
+-#elif BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID)
+   // On Android desktop, restoring the last session is the default startup
+   // behavior when the restore-on-startup pref is synced.
+   if (base::android::device_info::is_desktop() &&
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -500,7 +500,12 @@
+     chrome::startup::IsProcessStartup process_startup,
+     bool restore_tabbed_browser) {
+   const bool is_incognito_or_guest = profile_->IsOffTheRecord();
+-  bool is_post_crash_launch = HasPendingUncleanExit(profile_);
++  const auto startup_pref =
++      StartupBrowserCreator::GetSessionStartupPref(*command_line_, profile_);
++  // Restore the saved window directly. The crash prompt path also inserts
++  // a new tab, which would replace the restored selection.
++  const bool is_post_crash_launch =
++      HasPendingUncleanExit(profile_) && !startup_pref.ShouldRestoreLastSession();
+ 
+   // Defer adding info bars until the browser window is ready. The observer
+   // will delete itself once the infobars are added.
+@@ -572,9 +577,8 @@
+     behavior_options |= HAS_CMD_LINE_TABS;
+   }
+ 
+-  BrowserOpenBehavior behavior = DetermineBrowserOpenBehavior(
+-      StartupBrowserCreator::GetSessionStartupPref(*command_line_, profile_),
+-      behavior_options);
++  BrowserOpenBehavior behavior =
++      DetermineBrowserOpenBehavior(startup_pref, behavior_options);
+ 
+   SessionRestore::BehaviorBitmask restore_options =
+       restore_tabbed_browser ? SessionRestore::RESTORE_BROWSER : 0;
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_commands.h"
++#include "open/tab_actions.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -636,6 +637,11 @@
+     TabStripModel* model,
+     tabs::TabInterface* tab,
+     const std::optional<tab_groups::TabGroupId>& focused_group) {
++  const auto& spaces = open_desktop::WindowSpaces::From(
++      tab->GetBrowserWindowInterface());
++  if (!open_desktop::OpenTabData::From(tab).Visible(spaces.active())) {
++    return false;
++  }
+   // Do not select the tab if it is in a collapsed group.
+   if (tab->GetGroup().has_value() &&
+       model->IsGroupCollapsed(tab->GetGroup().value())) {
+@@ -1521,6 +1527,11 @@
+     return;
+   }
+ 
++  if (active_tab->IsPinned()) {
++    open_desktop::ResetPin(active_tab, true);
++    return;
++  }
++
+   // If the selection model consists of only the indices of a single split tab,
+   // decide if just the active tab in the split is closed instead of all tabs in
+   // the split.
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -778,6 +778,7 @@
+     sources = [ "browser_commands.cc" ]
+     public_deps = [ ":browser_commands" ]
+     deps = [
++      "//open:tab_actions",
+       ":accelerator_utils_headers",
+       ":browser_command_controller",
+       ":browser_element_identifiers",
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "open/tab_data.h"
+ 
+ #include <algorithm>
+ #include <cstddef>
+@@ -4688,6 +4689,13 @@
+   if (pin && selection_model_.focused_group().has_value()) {
+     had_pinned_tabs_in_focus_session_ = true;
+   }
++  auto& spaces = open_desktop::WindowSpaces::From(
++      delegate()->GetBrowserWindowInterface());
++  auto& data = open_desktop::OpenTabData::From(tab.get());
++  data.PrepareForInsertion(spaces);
++  if (!group && (!pin || data.kind() != open_desktop::TabKind::kNormal)) {
++    index = spaces.ConstrainIndex(*this, tab.get(), index);
++  }
+   index = ConstrainInsertionIndex(index, pin);
+ 
+   tabs::TabModel* const active_tab_model = GetActiveTabModel();
+@@ -5118,7 +5126,12 @@
+   const int delta = direction == TabRelativeDirection::kNext ? 1 : -1;
+   int index = (start_index + count() + delta) % count();
+ 
+-  auto is_tab_invalid = [this, &focused_group](int i) {
++  const auto& spaces = open_desktop::WindowSpaces::From(
++      delegate()->GetBrowserWindowInterface());
++  auto is_tab_invalid = [this, &focused_group, &spaces](int i) {
++    if (!open_desktop::OpenTabData::From(GetTabAtIndex(i)).Visible(spaces.active())) {
++      return true;
++    }
+     // Do not select the tab if it is in a collapsed group.
+     if (IsTabCollapsed(i)) {
+       return true;
+@@ -6680,6 +6693,24 @@
+       return !IsTabCollapsed(index) && is_valid_for_focus(index);
+     };
+ 
++    // Prefer the most recently used visible tab in this Space.
++    const auto& spaces = open_desktop::WindowSpaces::From(
++        delegate()->GetBrowserWindowInterface());
++    int recent = kNoTab;
++    for (int i = 0; i < count(); ++i) {
++      auto* tab = GetTabAtIndex(i);
++      if ((i < start_index || i >= start_index + block_size) &&
++          is_eligible(i) &&
++          open_desktop::OpenTabData::From(tab).Visible(spaces.active()) &&
++          (recent == kNoTab || open_desktop::OpenTabData::From(tab).last_selected() >
++              open_desktop::OpenTabData::From(GetTabAtIndex(recent)).last_selected())) {
++        recent = i;
++      }
++    }
++    if (recent != kNoTab) {
++      return GetTabIndexAfterClosing(recent, block_tabs);
++    }
++
+     // First preference is a tab the block opened.
+     int new_selected_index =
+         GetIndexOfNextWebContentsOpenedBy(block_tabs, is_eligible);
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -387,6 +387,7 @@
+     ]
+ 
+     deps = [
++      "//open:tab_data",
+       ":tab_group",
+       ":tab_model",
+       ":tab_strip",
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "open/tab_actions.h"
+ #include "open/surfaces.h"
+ 
+ #include <stdint.h>
+@@ -3117,6 +3118,12 @@
+   ui::Accelerator accelerator =
+       ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
+ 
++  if (GetIsNormalType() &&
++      event.GetType() == blink::WebInputEvent::Type::kRawKeyDown &&
++      open_desktop::HandleSpaceShortcut(browser_, accelerator)) {
++    return content::KeyboardEventProcessingResult::HANDLED;
++  }
++
+   // What we have to do here is as follows:
+   // - If the |browser_| is for an app, do nothing.
+   // - On CrOS if |accelerator| is deprecated, we allow web contents to consume
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -762,6 +762,7 @@
+   deps = [
+     ":app_menu_button",
+     "//open:surfaces",
++    "//open:tab_actions",
+     ":browser_frame_view",
+     ":browser_native_widget",
+     ":browser_view_layout",
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1481,7 +1481,7 @@
+   if (is_mac || is_linux) {
+     deps += [
+       "//open:surfaces",
+-      "//open:tab_data",
++      "//open:tab_actions",
+     ]
+   }
+ 
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -665,6 +665,7 @@
+ }
+ 
+ void VerticalTabStripRegionView::OnMouseEntered(const ui::MouseEvent& event) {
++  open_desktop::SetSidebarHovered(this, true);
+   if (mouse_exit_timer_.IsRunning()) {
+     mouse_exit_timer_.Stop();
+     return;
+@@ -680,6 +681,7 @@
+ }
+ 
+ void VerticalTabStripRegionView::OnMouseExited(const ui::MouseEvent& event) {
++  open_desktop::SetSidebarHovered(this, false);
+   HandleMouseExited();
+ }
+ 

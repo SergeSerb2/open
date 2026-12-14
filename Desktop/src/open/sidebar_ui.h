@@ -20,6 +20,7 @@ class SidebarUI : public ui::MojoWebUIController {
 
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
+  void SetImplicitHover(bool hovered);
   void BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver);
 
  private:

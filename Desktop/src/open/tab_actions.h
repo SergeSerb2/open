@@ -1,0 +1,26 @@
+#ifndef OPEN_TAB_ACTIONS_H_
+#define OPEN_TAB_ACTIONS_H_
+
+#include "open/tab_data.h"
+
+namespace ui {
+class Accelerator;
+}
+
+namespace open_desktop {
+
+bool ValidSpace(const std::string& name,
+                const std::optional<std::string>& icon);
+void ActivateTab(tabs::TabInterface* tab);
+void ActivateSpace(BrowserWindowInterface* window, const Space& space);
+bool HandleSpaceShortcut(BrowserWindowInterface* window,
+                         const ui::Accelerator& key);
+std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
+void MoveTab(tabs::TabInterface* tab, const Space& space);
+void ResetPin(tabs::TabInterface* tab, bool unload);
+void CloseTab(tabs::TabInterface* tab);
+void CloseUnpinned(BrowserWindowInterface* window);
+
+}  // namespace open_desktop
+
+#endif

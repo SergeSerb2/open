@@ -21,7 +21,7 @@
  * plain state attributes (design-system.md §6); --zen-* properties become
  * --open-* (tokens.css); the collapsed-sidebar, Compact Mode, drag and
  * customization rules are not ported yet. Each block names its source rule.
- * Lines marked "capture" set a position that the Gecko layout gives and the
+ * Lines marked 'capture' set a position that the Gecko layout gives and the
  * ported rule alone does not; they cite the reference capture
  * (.re/zen-capture/<state>.json, CSS px).
  */
@@ -32,7 +32,7 @@
   font-size: var(--open-font-size-ui);
 }
 
-:root[scheme="dark"] {
+:root[scheme='dark'] {
   color-scheme: dark;
 }
 
@@ -73,7 +73,7 @@ svg[filled] {
    Sidebar column (#navigator-toolbox, vertical-tabs.css:558-562)
    ========================================================================== */
 
-[data-open="sidebar"] {
+[data-open='sidebar'] {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -86,8 +86,8 @@ svg[filled] {
 /* Essentials and the Space page span the column to its end edge
    (#zen-essentials, #zen-tabs-wrapper: vertical-tabs.css:515-523,1233-1237).
    capture:default tabs_wrapper and essentials_container x 2-186. */
-[data-open="essentials"],
-[data-open="space"] {
+[data-open='essentials'],
+[data-open='space'] {
   margin-inline: calc(var(--open-tab-margin) - var(--open-sidebar-padding)) calc(-1 * var(--open-sidebar-padding));
 }
 
@@ -95,7 +95,7 @@ svg[filled] {
    Essentials (.zen-essentials-container, vertical-tabs.css:1243-1283)
    ========================================================================== */
 
-[data-open="essentials"] {
+[data-open='essentials'] {
   --open-essential-min-width: calc(var(--open-essential-height) + 4px);
   flex: none;
   display: grid;
@@ -115,7 +115,7 @@ svg[filled] {
    Space page (zen-workspace, zen-workspaces.css:371-401)
    ========================================================================== */
 
-[data-open="space"] {
+[data-open='space'] {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -124,7 +124,7 @@ svg[filled] {
 }
 
 /* Space header (.zen-current-workspace-indicator, zen-workspaces.css:166-310) */
-[data-open="space-header"] {
+[data-open='space-header'] {
   position: relative;
   flex: none;
   display: flex;
@@ -136,7 +136,7 @@ svg[filled] {
   font-weight: 500;
 
   &::before {
-    content: "";
+    content: '';
     position: absolute;
     top: 4px;
     left: calc(var(--open-sidebar-padding) + 2px);
@@ -151,7 +151,7 @@ svg[filled] {
   }
 }
 
-[data-open="space-icon"] {
+[data-open='space-icon'] {
   position: relative;
   display: flex;
   justify-content: center;
@@ -167,7 +167,7 @@ svg[filled] {
   }
 }
 
-[data-open="space-name"] {
+[data-open='space-name'] {
   position: relative;
   top: 0.5px; /* capture:default current_workspace_name: cap top at y 96.5 */
   flex: 1;
@@ -179,7 +179,7 @@ svg[filled] {
 }
 
 /* .zen-workspaces-actions: shown while the header is hovered. */
-[data-open="space-actions"] {
+[data-open='space-actions'] {
   position: relative;
   display: grid;
   place-items: center;
@@ -191,7 +191,7 @@ svg[filled] {
   visibility: hidden;
   transition: opacity 0.1s;
 
-  [data-open="space-header"]:hover > & {
+  [data-open='space-header']:hover > & {
     opacity: 1;
     visibility: visible;
   }
@@ -209,7 +209,7 @@ svg[filled] {
 
 /* zen-workspace > arrowscrollbox (zen-workspaces.css:415-432): scrolls when
    the list overflows, with room for three more rows at the end. */
-[data-open="space-scroll"] {
+[data-open='space-scroll'] {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -224,17 +224,17 @@ svg[filled] {
   }
 }
 
-[data-open="pinned-tabs"],
-[data-open="tabs"] {
+[data-open='pinned-tabs'],
+[data-open='tabs'] {
   flex: none;
   display: flex;
   flex-direction: column;
   padding-inline: var(--open-sidebar-padding);
 }
 
-[data-open="pinned-list"],
-[data-open="tab-list"],
-[data-open="folder-items"] {
+[data-open='pinned-list'],
+[data-open='tab-list'],
+[data-open='folder-items'] {
   display: flex;
   flex-direction: column;
 }
@@ -244,7 +244,7 @@ svg[filled] {
    vertical-tabs.css:134-252)
    ========================================================================== */
 
-[data-open="separator"] {
+[data-open='separator'] {
   --open-separator-color: var(--open-separator);
   position: relative;
   display: flex;
@@ -269,7 +269,7 @@ svg[filled] {
 }
 
 /* toolbarseparator */
-[data-open="separator-line"] {
+[data-open='separator-line'] {
   flex: 1;
   height: 1px;
   margin-block: auto;
@@ -277,10 +277,10 @@ svg[filled] {
   background: var(--open-separator-color);
 }
 
-/* The "Clear" button. At rest its background carries the line on to 4px
+/* The 'Clear' button. At rest its background carries the line on to 4px
    before the row end and its label is hidden; with the pointer in the
    sidebar the line stops at the button and the label shows at 50 %. */
-[data-open="clear-tabs"] {
+[data-open='clear-tabs'] {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -291,7 +291,7 @@ svg[filled] {
   background: linear-gradient(var(--open-separator-color), var(--open-separator-color)) 0 50% / calc(100% - 4px) 1px no-repeat;
 
   & > svg,
-  & > [data-open="clear-tabs-label"] {
+  & > [data-open='clear-tabs-label'] {
     opacity: 0;
     transition: opacity 0.15s;
   }
@@ -309,18 +309,18 @@ svg[filled] {
     display: none;
   }
 
-  [data-open="sidebar"]:is([implicit-hover]) & {
+  [data-open='sidebar']:is([implicit-hover]) & {
     pointer-events: auto;
     background-image: none;
 
     & > svg,
-    & > [data-open="clear-tabs-label"] {
+    & > [data-open='clear-tabs-label'] {
       opacity: 0.5;
     }
   }
 
   &:hover > svg,
-  &:hover > [data-open="clear-tabs-label"] {
+  &:hover > [data-open='clear-tabs-label'] {
     opacity: 1;
   }
 
@@ -335,7 +335,7 @@ svg[filled] {
    Firefox tabs.css (.tab-background hover / selected)
    ========================================================================== */
 
-[data-open="tab"] {
+[data-open='tab'] {
   position: relative;
   display: flex;
   flex: none;
@@ -347,29 +347,29 @@ svg[filled] {
   }
 
   /* Press: the row shrinks unless a button inside it is pressed. */
-  &:active:not(:has([data-open="tab-content"] > button:active)) {
+  &:active:not(:has([data-open='tab-content'] > button:active)) {
     scale: var(--open-active-tab-scale);
     rotate: 0.01deg;
   }
 }
 
-[data-open="tab-background"] {
+[data-open='tab-background'] {
   position: absolute;
   inset: var(--open-tab-margin);
   border-radius: var(--open-radius-item);
   overflow: hidden;
 
-  [data-open="tab"]:is(:hover, [hover]):not([selected], [multiselected]) > & {
+  [data-open='tab']:is(:hover, [hover]):not([selected], [multiselected]) > & {
     background: var(--open-hover-bg);
   }
 
-  [data-open="tab"]:is([selected], [multiselected]) > & {
+  [data-open='tab']:is([selected], [multiselected]) > & {
     background: var(--open-selected-bg);
     box-shadow: var(--open-selected-shadow);
   }
 }
 
-[data-open="tab-content"] {
+[data-open='tab-content'] {
   position: relative;
   display: flex;
   align-items: center;
@@ -379,8 +379,8 @@ svg[filled] {
 }
 
 /* Favicon (.tab-icon-image): blank tile when the page has no icon. */
-[data-open="tab-icon"],
-[data-open="tab-original-icon"] {
+[data-open='tab-icon'],
+[data-open='tab-original-icon'] {
   flex: none;
   width: var(--open-size-item-small);
   height: var(--open-size-item-small);
@@ -392,15 +392,15 @@ svg[filled] {
   }
 }
 
-[data-open="tab-icon"] {
+[data-open='tab-icon'] {
   margin-inline: calc(var(--open-tab-padding-inner) / 3) var(--open-tab-padding-inner);
 
-  [unloaded] > [data-open="tab-content"] > & {
+  [unloaded] > [data-open='tab-content'] > & {
     opacity: 0.5;
   }
 }
 
-[data-open="tab-label-container"] {
+[data-open='tab-label-container'] {
   position: relative;
   display: flex;
   align-items: center;
@@ -414,13 +414,13 @@ svg[filled] {
   }
 }
 
-[data-open="tab-label"] {
+[data-open='tab-label'] {
   white-space: nowrap;
   transition: transform 0.1s ease-in-out;
 }
 
 /* .zen-tab-sublabel: the pinned page's title, shown on reset-pin hover. */
-[data-open="tab-sublabel"] {
+[data-open='tab-sublabel'] {
   position: absolute;
   bottom: 0;
   margin: 0;
@@ -435,17 +435,17 @@ svg[filled] {
 
 /* --- Close and reset buttons (vertical-tabs.css:716-730, 936-1036, 1083-1095) */
 
-[data-open="tab-close"],
-[data-open="tab-reset"],
-[data-open="tab-reset-pin"] {
+[data-open='tab-close'],
+[data-open='tab-reset'],
+[data-open='tab-reset-pin'] {
   display: none;
   flex: none;
   border-radius: var(--open-radius-tab-button);
   outline: none;
 }
 
-[data-open="tab-close"],
-[data-open="tab-reset"] {
+[data-open='tab-close'],
+[data-open='tab-reset'] {
   --open-tab-button-line-rotation: 45deg;
   --open-tab-button-line-length: 15px;
   position: relative;
@@ -455,7 +455,7 @@ svg[filled] {
 
   &::before,
   &::after {
-    content: "";
+    content: '';
     position: absolute;
     top: 50%;
     left: 50%;
@@ -486,7 +486,7 @@ svg[filled] {
 }
 
 /* Pinned tabs show a minus that unloads the tab. */
-[data-open="tab-reset"] {
+[data-open='tab-reset'] {
   --open-tab-button-line-rotation: 0deg;
   --open-tab-button-line-length: 12px;
 }
@@ -495,24 +495,24 @@ svg[filled] {
    unloaded pinned tabs show the close button, loaded pinned tabs the reset
    (unload) button, Essentials neither (vertical-tabs.css:727-730, 936-957).
    Hidden buttons take no space, so the label runs to the row padding. */
-[data-open="tab"]:not([essential]):is(:not([pinned]), [unloaded]):is(:hover, [hover], [multiselected][selected]) [data-open="tab-close"],
-[data-open="tab"][pinned]:not([essential], [unloaded]):is(:hover, [hover]) [data-open="tab-reset"] {
+[data-open='tab']:not([essential]):is(:not([pinned]), [unloaded]):is(:hover, [hover], [multiselected][selected]) [data-open='tab-close'],
+[data-open='tab'][pinned]:not([essential], [unloaded]):is(:hover, [hover]) [data-open='tab-reset'] {
   display: block;
 }
 
 @starting-style {
-  [data-open="tab-close"]::before,
-  [data-open="tab-close"]::after {
+  [data-open='tab-close']::before,
+  [data-open='tab-close']::after {
     rotate: 0deg;
     width: var(--open-size-item-xsmall);
   }
 
-  [data-open="tab-reset"]::before {
+  [data-open='tab-reset']::before {
     rotate: 45deg;
     width: 15px;
   }
 
-  [data-open="tab-reset"]::after {
+  [data-open='tab-reset']::after {
     rotate: -45deg;
     width: 15px;
   }
@@ -520,8 +520,8 @@ svg[filled] {
 
 /* --- Reset-pin box (pinned tab moved off its pinned URL) ------------------ */
 
-[data-open="tab"][changed-url]:not([essential]) {
-  & [data-open="tab-reset-pin"] {
+[data-open='tab'][changed-url]:not([essential]) {
+  & [data-open='tab-reset-pin'] {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -534,7 +534,7 @@ svg[filled] {
 
     /* Divider: a 2.5 x 16px bar tilted 15° at the box end. */
     &::after {
-      content: "";
+      content: '';
       display: block;
       position: absolute;
       right: 0;
@@ -552,7 +552,7 @@ svg[filled] {
   }
 
   /* The current favicon keeps its place over the box's icon slot. */
-  & [data-open="tab-icon"] {
+  & [data-open='tab-icon'] {
     position: absolute;
     top: 50%;
     left: var(--open-tab-padding-inline);
@@ -560,27 +560,27 @@ svg[filled] {
     pointer-events: none;
   }
 
-  & [data-open="tab-original-icon"] {
+  & [data-open='tab-original-icon'] {
     opacity: 0;
     pointer-events: none;
   }
 
   /* Hovering the box shows the pinned page: its icon and its title. */
-  & [data-open="tab-reset-pin"]:hover {
-    & ~ [data-open="tab-icon"] {
+  & [data-open='tab-reset-pin']:hover {
+    & ~ [data-open='tab-icon'] {
       opacity: 0;
     }
 
-    & > [data-open="tab-original-icon"] {
+    & > [data-open='tab-original-icon'] {
       opacity: 1;
     }
 
-    & ~ [data-open="tab-label-container"] {
-      & > [data-open="tab-label"] {
+    & ~ [data-open='tab-label-container'] {
+      & > [data-open='tab-label'] {
         transform: translateY(-6px);
       }
 
-      & > [data-open="tab-sublabel"] {
+      & > [data-open='tab-sublabel'] {
         opacity: 0.6;
         transform: translateY(-6px);
       }
@@ -589,11 +589,11 @@ svg[filled] {
 }
 
 @media not (forced-colors) {
-  :is([data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]):hover {
+  :is([data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover {
     background-color: color-mix(in srgb, currentColor 10%, transparent);
   }
 
-  :is([data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]):hover:active {
+  :is([data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover:active {
     background-color: color-mix(in srgb, currentColor 20%, transparent);
   }
 }
@@ -603,7 +603,7 @@ svg[filled] {
    the tab radius and padding, and the icon has 2px side margins
    (vertical-tabs.css:579-581, 621-655, 1162-1181). */
 
-[data-open="new-tab"] {
+[data-open='new-tab'] {
   display: flex;
   align-items: center;
   flex: none;
@@ -640,38 +640,38 @@ svg[filled] {
    Essentials tiles (.tabbrowser-tab[zen-essential], vertical-tabs.css:1285-1386)
    ========================================================================== */
 
-[data-open="tab"][essential] {
+[data-open='tab'][essential] {
   min-height: calc(var(--open-essential-height) + 2 * var(--open-tab-margin));
 
-  & [data-open="tab-content"] {
+  & [data-open='tab-content'] {
     justify-content: center;
     padding: 0;
   }
 
-  & [data-open="tab-icon"] {
+  & [data-open='tab-icon'] {
     margin-inline: 0;
   }
 
-  & :is([data-open="tab-label-container"], [data-open="tab-close"], [data-open="tab-reset"], [data-open="tab-reset-pin"]) {
+  & :is([data-open='tab-label-container'], [data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']) {
     display: none;
   }
 
-  &:not([selected], [multiselected]) > [data-open="tab-background"] {
+  &:not([selected], [multiselected]) > [data-open='tab-background'] {
     background: var(--open-element-bg);
     box-shadow: none;
   }
 
-  &:is(:hover, [hover]) > [data-open="tab-background"] {
+  &:is(:hover, [hover]) > [data-open='tab-background'] {
     background: var(--open-essential-hover-bg);
   }
 
   /* Selected: an inner plate over a blurred, doubled copy of the favicon. */
-  &[selected] > [data-open="tab-background"] {
+  &[selected] > [data-open='tab-background'] {
     background: transparent;
     box-shadow: none;
 
     &::after {
-      content: "";
+      content: '';
       position: absolute;
       inset: -50%;
       z-index: -1;
@@ -683,7 +683,7 @@ svg[filled] {
     }
 
     &::before {
-      content: "";
+      content: '';
       position: absolute;
       inset: 0;
       z-index: 0;
@@ -694,7 +694,7 @@ svg[filled] {
     }
   }
 
-  &[selected]:hover > [data-open="tab-background"]::before {
+  &[selected]:hover > [data-open='tab-background']::before {
     background: var(--open-essential-selected-bg-hover);
   }
 }
@@ -704,22 +704,22 @@ svg[filled] {
    --tab-group-label-padding 4px)
    ========================================================================== */
 
-[data-open="folder"] {
+[data-open='folder'] {
   display: flex;
   flex-direction: column;
   margin: 0 0 0 var(--open-tab-margin);
   transition: var(--open-indent-transition);
 
-  & > [data-open="folder-items"] > * {
+  & > [data-open='folder-items'] > * {
     margin-inline-start: var(--open-folder-indent);
   }
 
-  &[collapsed] > [data-open="folder-items"] {
+  &[collapsed] > [data-open='folder-items'] {
     overflow-y: clip;
   }
 }
 
-[data-open="folder-label"] {
+[data-open='folder-label'] {
   position: relative;
   display: flex;
   align-items: center;
@@ -729,7 +729,7 @@ svg[filled] {
   font-weight: 600;
 
   &::before {
-    content: "";
+    content: '';
     position: absolute;
     top: 2px;
     left: 2px;
@@ -743,12 +743,12 @@ svg[filled] {
     background-color: var(--open-hover-bg);
   }
 
-  [data-open="folder"][selected] > &::before {
+  [data-open='folder'][selected] > &::before {
     background-color: var(--open-element-bg-hover);
   }
 }
 
-[data-open="folder-icon"] {
+[data-open='folder-icon'] {
   position: absolute;
   left: 5px;
   width: 28px;
@@ -767,11 +767,11 @@ svg[filled] {
         opacity 0.3s cubic-bezier(0.42, 0, 0, 1);
     }
 
-    &[state="open"] .back {
+    &[state='open'] .back {
       transform: skewX(16deg) translate(-4px, 2px) scale(0.85);
     }
 
-    &[state="open"] :is(.front, .dots) {
+    &[state='open'] :is(.front, .dots) {
       transform: skewX(-16deg) translate(8px, 2px) scale(0.85);
     }
 
@@ -779,13 +779,13 @@ svg[filled] {
       opacity: 0;
     }
 
-    &[active="true"] .dots {
+    &[active='true'] .dots {
       opacity: 1;
     }
   }
 }
 
-[data-open="folder-name"] {
+[data-open='folder-name'] {
   flex: 1;
   min-width: 0;
   padding-inline-start: 32px;
@@ -799,7 +799,7 @@ svg[filled] {
    and Space switcher (#zen-workspaces-button, zen-workspaces.css:9-159)
    ========================================================================== */
 
-[data-open="sidebar-footer"] {
+[data-open='sidebar-footer'] {
   position: relative;
   display: flex;
   align-items: center;
@@ -832,13 +832,13 @@ svg[filled] {
   }
 
   /* The Library sprite is 20px (zen-library-widget.css:22). */
-  & > [data-open="library"] > svg {
+  & > [data-open='library'] > svg {
     width: 20px;
     height: 20px;
   }
 }
 
-[data-open="space-switcher"] {
+[data-open='space-switcher'] {
   display: flex;
   justify-content: center;
   align-items: center;
@@ -850,12 +850,12 @@ svg[filled] {
   font-size: x-small;
 
   /* One Space: no switcher (capture:default workspaces_button display none). */
-  &[space-count="1"] {
+  &[space-count='1'] {
     display: none;
   }
 }
 
-[data-open="space-button"] {
+[data-open='space-button'] {
   position: relative;
   display: flex;
   justify-content: center;
@@ -885,10 +885,56 @@ svg[filled] {
   }
 
   &[no-icon]::before {
-    content: "";
+    content: '';
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: var(--open-contrast-40);
+  }
+}
+
+/* The standalone WebUI occupies the whole Views host. */
+:root:has(> body > aside[aria-label='Sidebar']) {
+  height: 100%;
+  background: var(--open-window-bg);
+
+  body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+}
+
+#space-editor,
+#tab-menu {
+  width: min(200px, 95vw);
+  border: 1px solid var(--open-element-bg);
+  color: var(--open-text);
+  background: var(--open-window-bg);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px #0002;
+  padding: 6px;
+
+  button,
+  input {
+    font: inherit;
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  button:hover { background: var(--open-hover-bg); }
+  input {
+    width: 100%;
+    margin-block: 4px 8px;
+  }
+  label { display: block; }
+  label[hidden] { display: none; }
+}
+
+#tab-menu {
+  margin: 0;
+  max-height: 95vh;
+  button {
+    display: block;
+    width: 100%;
   }
 }

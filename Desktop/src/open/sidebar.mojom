@@ -1,13 +1,53 @@
 module open_desktop.mojom;
 
+struct ChangedUrl {
+  string? favicon_url;
+  string title;
+};
+
 struct Row {
   string id;
   string name;
   bool active;
+  string? favicon_url;
+  ChangedUrl? changed_url;
+  bool unloaded;
+  bool multiselected;
+  bool audible;
 };
 
+struct Folder {
+  string id;
+  string name;
+  bool collapsed;
+  array<Item> items;
+};
+
+union Item {
+  Row row;
+  Folder folder;
+};
+
+struct Space {
+  string id;
+  string name;
+  string? icon;
+};
+
+struct SidebarModel {
+  array<Row> essentials;
+  array<Space> spaces;
+  string active_space_id;
+  array<Item> pinned;
+  array<Row> tabs;
+};
+
+enum Kind { kNormal, kPinned, kEssential };
+
 interface SidebarPage {
-  ShowTabs(array<Row> rows);
+  ShowSidebar(SidebarModel model);
+  SetImplicitHover(bool hovered);
+  EditSpace(Space? space);
 };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
@@ -16,4 +56,17 @@ interface Sidebar {
   Activate(string id);
   Close(string id);
   DropLink(string id, string url) => (bool accepted);
+  SetKind(string id, Kind kind) => (bool accepted);
+  Move(string id, string space_id);
+  NewTab();
+  CloseUnpinned();
+  ResetPinnedTab(string id);
+  UnloadTab(string id);
+  ToggleFolder(string id) => (bool accepted);
+  SwitchSpace(string id);
+  OpenSpaceMenu(string id);
+  OpenLibrary() => (bool accepted);
+  CreateNew();
+  CreateSpace(string name, string? icon);
+  RenameSpace(string id, string name);
 };

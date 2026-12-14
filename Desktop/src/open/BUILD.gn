@@ -16,12 +16,16 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
-    ":tab_data",
+    ":tab_actions",
     "//base",
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
-    "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/tabs/tab_strip_api",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/webui:favicon_source",
+    "//chrome/browser/ui:browser_commands",
     "//components/browser_apis/tab_strip:service",
+    "//components/favicon_base",
     "//components/tabs:public",
     "//content/public/common",
     "//open/webui:resources",
@@ -56,10 +60,31 @@ source_set("tab_data") {
   ]
   public_deps = [
     "//base",
+    "//components/sessions",
     "//ui/base/unowned_user_data",
   ]
   deps = [
+    "//chrome/browser/sessions",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
     "//components/tabs:public",
     "//content/public/browser",
+  ]
+}
+
+source_set("tab_actions") {
+  sources = [
+    "tab_actions.cc",
+    "tab_actions.h",
+  ]
+  public_deps = [ ":tab_data" ]
+  deps = [
+    "//chrome/browser/sessions",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui:browser_commands",
+    "//components/tabs:public",
+    "//content/public/browser",
+    "//ui/base",
   ]
 }

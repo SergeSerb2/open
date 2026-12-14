@@ -4,9 +4,8 @@
 // a new snapshot after every change, and render.ts projects it onto the DOM
 // (ARCHITECTURE.md §3: privileged WebUI on the tab strip model).
 //
-// Fields marked "mojom" exist in Desktop/src/open/sidebar.mojom today:
-// Row { id, name, active }. Every other field must be added to the mojom
-// (see README.md, "Mojom fields to add").
+// sidebar.ts converts the generated sidebar.mojom types to this renderer
+// model. The standalone demo uses the same model without a Mojo runtime.
 
 export interface Tab {
   readonly kind: "tab";

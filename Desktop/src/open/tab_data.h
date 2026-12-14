@@ -1,11 +1,18 @@
 #ifndef OPEN_TAB_DATA_H_
 #define OPEN_TAB_DATA_H_
 
+#include <optional>
 #include <string>
+#include <vector>
 
+#include "base/callback_list.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
+class BrowserWindowInterface;
+class TabStripModel;
 namespace content {
 class WebContents;
 }
@@ -17,6 +24,48 @@ namespace open_desktop {
 
 using OpenTabId = base::Uuid;
 inline constexpr char kTabKey[] = "open.tab";
+inline constexpr char kWindowKey[] = "open.window";
+enum class TabKind { kNormal, kPinned, kEssential };
+
+struct Space {
+  std::string id;
+  std::string name;
+  std::optional<std::string> icon;
+  std::string last_tab;
+};
+
+// Owned by the window's TabStripServiceFeature, independent of WebUI lifetime.
+class WindowSpaces {
+ public:
+  DECLARE_USER_DATA(WindowSpaces);
+  explicit WindowSpaces(ui::UnownedUserDataHost& host);
+  ~WindowSpaces();
+  static WindowSpaces& From(BrowserWindowInterface* window);
+
+  const std::vector<Space>& all() const { return spaces_; }
+  const std::string& active() const { return active_; }
+  Space* Find(const std::string& id);
+  std::string Create(BrowserWindowInterface* window,
+                     std::string name,
+                     std::optional<std::string> icon);
+  void Rename(BrowserWindowInterface* window, Space& space, std::string name);
+  void SelectEmpty(const Space& space) { active_ = space.id; }
+  int ConstrainIndex(TabStripModel& strip,
+                     tabs::TabInterface* tab,
+                     int index,
+                     int moving = -1) const;
+  void Selected(tabs::TabInterface* tab);
+  void Save(BrowserWindowInterface* window);
+  std::string Serialize() const;
+  void Restore(const std::string& data);
+  base::CallbackListSubscription Observe(base::RepeatingClosure callback);
+
+ private:
+  std::vector<Space> spaces_;
+  std::string active_;
+  base::RepeatingClosureList changed_;
+  ui::ScopedUnownedUserData<WindowSpaces> registration_;
+};
 
 // Owned by TabModel's TabFeatures, independent of the current WebContents.
 class OpenTabData {
@@ -25,14 +74,36 @@ class OpenTabData {
 
   explicit OpenTabData(tabs::TabInterface& tab);
   ~OpenTabData();
+  static OpenTabData& From(tabs::TabInterface* tab);
+  static const OpenTabData& From(const tabs::TabInterface* tab);
   static tabs::TabInterface* Find(const std::string& id);
   static void StageRestore(content::WebContents* contents,
-                           const std::string& id);
+                           const std::string& data);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
+  static std::string Serialize(content::WebContents* contents);
+  base::TimeTicks last_selected() const { return last_selected_; }
+  void PrepareForInsertion(WindowSpaces& spaces);
+  TabKind kind() const { return kind_; }
+  const std::string& space() const { return space_; }
+  const auto& pinned_entry() const { return pinned_entry_; }
+  bool Visible(const std::string& active) const;
+  bool Changed(const GURL& url) const;
+  void SetKind(tabs::TabInterface* tab, TabKind kind);
+  void Move(tabs::TabInterface* tab, const std::string& space);
 
  private:
-  const OpenTabId id_;
+  void Save(tabs::TabInterface* tab);
+  void OnPinned(tabs::TabInterface* tab, bool pinned);
+
+  OpenTabId id_;
+  // Background tabs have a WebContents creation time but no selection time.
+  base::TimeTicks last_selected_;
+  TabKind kind_ = TabKind::kNormal;
+  std::string space_;
+  std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
+  base::CallbackListSubscription activated_;
+  base::CallbackListSubscription pinned_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;
 };
 

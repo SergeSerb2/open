@@ -3,25 +3,33 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/strings/escape.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/grit/open_desktop_resources.h"
 #include "chrome/grit/open_desktop_resources_map.h"
 #include "components/browser_apis/tab_strip/observation/tab_strip_api_batched_observer.h"
-#include "components/browser_apis/tab_strip/tab_strip_service_view.h"
+#include "components/favicon_base/favicon_url_parser.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
-#include "open/tab_data.h"
+#include "open/tab_actions.h"
 #include "ui/webui/webui_util.h"
 
 namespace open_desktop {
@@ -34,6 +42,14 @@ struct Host : base::SupportsUserData::Data {
       : window(browser->GetWeakPtr()) {}
   base::WeakPtr<BrowserWindowInterface> window;
 };
+
+std::optional<std::string> Favicon(const GURL& url) {
+  if (!url.SchemeIsHTTPOrHTTPS()) {
+    return std::nullopt;
+  }
+  return "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
+         base::EscapeQueryParamValue(url.spec(), false);
+}
 
 void Serve(content::WebUI* ui, const char* host, int html) {
   auto* source = content::WebUIDataSource::CreateAndAdd(
@@ -51,6 +67,12 @@ class SidebarUI::Handler
           mojo::PendingReceiver<mojom::Sidebar> receiver)
       : window_(window->GetWeakPtr()), receiver_(this, std::move(receiver)) {}
 
+  void SetImplicitHover(bool hovered) {
+    if (page_.is_bound()) {
+      page_->SetImplicitHover(hovered);
+    }
+  }
+
  private:
   void Observe(mojo::PendingRemote<mojom::SidebarPage> page) override {
     if (page_.is_bound()) {
@@ -58,56 +80,183 @@ class SidebarUI::Handler
       return;
     }
     page_.Bind(std::move(page));
-    view_ = TabStripServiceFeature::GetTabStripServiceView(window_.get());
     observation_.Observe(
         TabStripServiceFeature::From(window_.get())->GetTabStripService());
-    SendRows();
+    changes_ = spaces().Observe(
+        base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
+    SendModel();
   }
 
+  WindowSpaces& spaces() { return WindowSpaces::From(window_.get()); }
+
   void OnTabEvents(const std::vector<tabs_api::mojom::TabsEventPtr>&) override {
-    SendRows();
+    ScheduleUpdate();
   }
 
   void OnTabStripServiceDestroyed() override {
     observation_.Reset();
-    view_ = nullptr;
+    changes_ = {};
+    weak_.InvalidateWeakPtrs();
     receiver_.reset();
   }
 
-  void SendRows() {
-    std::vector<mojom::RowPtr> rows;
-    // A removal batch may still refer to a tab whose TabFeatures are gone.
-    // Project the owning strip at commit, never a stale service snapshot.
-    for (tabs::TabInterface* tab : *window_->GetTabStripModel()) {
-      const auto title = tab->GetTitle();
-      rows.push_back(mojom::Row::New(
-          OpenTabData::Id(tab),
-          title.empty() ? tab->GetURL().spec() : base::UTF16ToUTF8(title),
-          tab->IsActivated()));
+  // Pinning can move a tab and change selection within a single mutation.
+  // Project the owning strip only after it has finished notifying observers.
+  void ScheduleUpdate() {
+    if (!scheduled_) {
+      scheduled_ = true;
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
     }
-    page_->ShowTabs(std::move(rows));
   }
 
-  // A tab may have closed or moved to another window since ShowTabs.
-  const tabs_api::Tab* Find(const std::string& id) {
-    if (!view_ || !window_) {
-      return nullptr;
+  void SendModel() {
+    scheduled_ = false;
+    auto model = mojom::SidebarModel::New();
+    model->active_space_id = spaces().active();
+    for (const auto& space : spaces().all()) {
+      model->spaces.push_back(
+          mojom::Space::New(space.id, space.name, space.icon));
     }
+    for (auto* tab : *window_->GetTabStripModel()) {
+      auto& data = OpenTabData::From(tab);
+      if (!data.Visible(model->active_space_id)) {
+        continue;
+      }
+      auto* contents = tab->GetContents();
+      auto row = mojom::Row::New();
+      row->id = OpenTabData::Id(tab);
+      auto title = tab->GetTitle();
+      row->name = title.empty() ? contents->GetVisibleURL().spec()
+                                : base::UTF16ToUTF8(title);
+      row->active = tab->IsActivated();
+      row->favicon_url = Favicon(tab->GetURL());
+      row->unloaded = !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
+      row->multiselected =
+          tab->IsSelected() &&
+          window_->GetTabStripModel()->selection_model().size() > 1;
+      row->audible = contents->IsCurrentlyAudible();
+      if (data.Changed(tab->GetURL())) {
+        const auto& pin = *data.pinned_entry();
+        row->changed_url = mojom::ChangedUrl::New(
+            Favicon(pin.virtual_url()), pin.title().empty()
+                                            ? pin.virtual_url().spec()
+                                            : base::UTF16ToUTF8(pin.title()));
+      }
+      switch (data.kind()) {
+        case TabKind::kEssential:
+          model->essentials.push_back(std::move(row));
+          break;
+        case TabKind::kPinned:
+          model->pinned.push_back(mojom::Item::NewRow(std::move(row)));
+          break;
+        case TabKind::kNormal:
+          model->tabs.push_back(std::move(row));
+          break;
+      }
+    }
+    page_->ShowSidebar(std::move(model));
+  }
+
+  tabs::TabInterface* Find(const std::string& id) {
     auto* tab = OpenTabData::Find(id);
-    return tab && window_->GetTabStripModel()->ContainsTab(tab->GetHandle())
-               ? view_->GetTab(tab->GetHandle())
+    return tab && window_ &&
+                   window_->GetTabStripModel()->ContainsTab(tab->GetHandle()) &&
+                   OpenTabData::From(tab).Visible(spaces().active())
+               ? tab
                : nullptr;
   }
 
   void Activate(const std::string& id) override {
     if (auto* tab = Find(id)) {
-      window_->GetTabStripModel()->ActivateTab(tab->ToTabHandle());
+      ActivateTab(tab);
     }
   }
 
   void Close(const std::string& id) override {
     if (auto* tab = Find(id)) {
-      CHECK(observation_.GetSource()->CloseNodes({tab->id}).has_value());
+      CloseTab(tab);
+    }
+  }
+
+  void SetKind(const std::string& id,
+               mojom::Kind kind,
+               SetKindCallback done) override {
+    auto* tab = Find(id);
+    const TabKind target = kind == mojom::Kind::kEssential ? TabKind::kEssential
+                           : kind == mojom::Kind::kPinned  ? TabKind::kPinned
+                                                           : TabKind::kNormal;
+    std::move(done).Run(tab && SetTabKind(tab, target).empty());
+  }
+
+  void Move(const std::string& id, const std::string& space_id) override {
+    auto* tab = Find(id);
+    auto* space = spaces().Find(space_id);
+    if (tab && space && !tab->IsSplit() &&
+        OpenTabData::From(tab).kind() != TabKind::kEssential) {
+      MoveTab(tab, *space);
+    }
+  }
+
+  void NewTab() override {
+    chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+  }
+
+  void CloseUnpinned() override { open_desktop::CloseUnpinned(window_.get()); }
+
+  void ResetPinnedTab(const std::string& id) override {
+    if (auto* tab = Find(id); tab && tab->IsPinned()) {
+      ResetPin(tab, false);
+    }
+  }
+
+  void UnloadTab(const std::string& id) override {
+    if (auto* tab = Find(id); tab && tab->IsPinned()) {
+      ResetPin(tab, true);
+    }
+  }
+
+  void ToggleFolder(const std::string& id, ToggleFolderCallback done) override {
+    // This window has no folder IDs until the folder store lands.
+    std::move(done).Run(false);
+  }
+
+  void SwitchSpace(const std::string& id) override {
+    if (auto* space = spaces().Find(id)) {
+      ActivateSpace(window_.get(), *space);
+    }
+  }
+
+  void OpenSpaceMenu(const std::string& id) override {
+    if (auto* space = spaces().Find(id);
+        page_.is_bound() && space && id == spaces().active()) {
+      page_->EditSpace(mojom::Space::New(id, space->name, space->icon));
+    }
+  }
+
+  void OpenLibrary(OpenLibraryCallback done) override {
+    // The Library drawer is not available in this build.
+    std::move(done).Run(false);
+  }
+
+  void CreateNew() override {
+    if (page_.is_bound()) {
+      page_->EditSpace(nullptr);
+    }
+  }
+
+  void CreateSpace(const std::string& name,
+                   const std::optional<std::string>& icon) override {
+    if (ValidSpace(name, icon) && !window_->GetProfile()->IsOffTheRecord()) {
+      auto id = spaces().Create(window_.get(), name, icon);
+      SwitchSpace(id);
+    }
+  }
+
+  void RenameSpace(const std::string& id, const std::string& name) override {
+    if (auto* space = spaces().Find(id);
+        space && ValidSpace(name, std::nullopt)) {
+      spaces().Rename(window_.get(), *space, name);
     }
   }
 
@@ -120,7 +269,7 @@ class SidebarUI::Handler
       std::move(callback).Run(false);
       return;
     }
-    auto* contents = tab->ToTabHandle().Get()->GetContents();
+    auto* contents = tab->GetContents();
     content::NavigationController::LoadURLParams params(link);
     params.transition_type = ui::PAGE_TRANSITION_LINK;
     contents->GetController().LoadURLWithParams(params);
@@ -128,17 +277,24 @@ class SidebarUI::Handler
   }
 
   const base::WeakPtr<BrowserWindowInterface> window_;
-  raw_ptr<tabs_api::TabStripServiceView> view_ = nullptr;
+  bool scheduled_ = false;
+  base::CallbackListSubscription changes_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>
       observation_{this};
   mojo::Remote<mojom::SidebarPage> page_;
   mojo::Receiver<mojom::Sidebar> receiver_;
+  base::WeakPtrFactory<Handler> weak_{this};
 };
 
 WEB_UI_CONTROLLER_TYPE_IMPL(SidebarUI)
 
 SidebarUI::SidebarUI(content::WebUI* web_ui) : ui::MojoWebUIController(web_ui) {
+  auto* context = web_ui->GetWebContents()->GetBrowserContext();
+  content::URLDataSource::Add(
+      context,
+      std::make_unique<FaviconSource>(Profile::FromBrowserContext(context),
+                                      chrome::FaviconUrlFormat::kFavicon2));
   Serve(web_ui, "open-sidebar", IDR_OPEN_DESKTOP_SIDEBAR_HTML);
 }
 
@@ -147,6 +303,12 @@ SidebarUI::~SidebarUI() = default;
 void SidebarUI::Attach(content::WebContents* contents,
                        BrowserWindowInterface* window) {
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
+}
+
+void SidebarUI::SetImplicitHover(bool hovered) {
+  if (handler_) {
+    handler_->SetImplicitHover(hovered);
+  }
 }
 
 void SidebarUI::BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver) {

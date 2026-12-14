@@ -22,12 +22,23 @@ column can be compared with the reference captures.
 | `model.ts` | Open | The snapshot the browser sends (`SidebarModel`) and the actions the sidebar sends back (`SidebarActions`). |
 | `render.ts` | Open | `mountSidebar(element, actions)` builds the fixed parts and returns `render(model)`. Rows are reused by id, so focus and hover survive updates. |
 | `demo.html`, `demo.ts`, `demo.css` | Open | A static demo driven by fixtures; it runs in a plain browser. `demo.css` holds the Views stand-ins. |
-| `tsconfig.json` | | Builds the four `.ts` files to `.js` next to them. |
+| `tsconfig.json` | | Builds the standalone demo and its three dependencies. |
+| `sidebar.html`, `sidebar.ts` | Open | Browser entry point, Mojo bindings, tab actions and Space editor. |
+| `BUILD.gn` | Open | Packages the production WebUI with generated Mojo types and the overlay resources. |
 
-The production Mojo entry (the page that binds `sidebar.mojom` and calls
-`render()` on each snapshot) comes when the mojom carries the fields below.
-`model.ts` and `render.ts` do not import Mojo, so they typecheck without a
-Chromium build.
+The embedded `chrome://open-sidebar/` page calls `Sidebar.Observe`. Only the
+WebContents attached to the browser window can bind the interface. The C++
+handler sends one snapshot after each batch of changes. Its rows come from
+the owning TabStripModel. Essentials appear in every Space.
+
+Right-click a tab to change its kind or move it to another Space. Use the
+footer plus button to create a Space and the header menu to rename it.
+The switcher selects the last active tab in the chosen Space. Selecting
+an empty Space opens a new tab there.
+
+The Chromium build stages this directory via `Desktop/tools/apply-p2.sh`.
+It runs the shared `tsrs` wrapper with the generated Mojo types. The demo
+uses only the renderer and its plain data model.
 
 ### Zen sources
 
@@ -183,17 +194,15 @@ defines each rule is named for reference.
 - `implicit-hover` on the sidebar while the pointer is in it
   (`zen-has-implicit-hover`, ZenCompactMode.mjs).
 
-## Mojom fields to add
+## Browser interface
 
-`sidebar.mojom` today: `Row { id, name, active }`, `SidebarPage.ShowTabs(array<Row>)`
-and `Sidebar.Observe`, `Activate`, `Close`, `DropLink(id, url) => (accepted)`.
-`model.ts` maps `Row.id`, `Row.name` and `Row.active` to `Tab.id`, `Tab.title`
-and `Tab.active`, and `SidebarActions.activate`, `close` and `dropLink` to the
-three calls. It needs the following (the mojom and C++ are unchanged here).
+`sidebar.ts` maps the generated bindings to `model.ts`. The page sends tab
+IDs to the browser for activation, close, link drops, kind changes and moves.
+The browser checks each ID against the owning window and active Space.
 
-| Mojom change | `model.ts` | Used for |
+| Mojo field or call | `model.ts` | Used for |
 | --- | --- | --- |
-| `ShowTabs(array<Row>)` becomes `ShowSidebar(SidebarModel)` with `essentials`, `spaces`, `active_space_id`, `pinned`, `tabs` (the active Space only) | `SidebarModel` | Sections in order; the list a tab is in gives its kind |
+| `ShowSidebar(SidebarModel)` with `essentials`, `spaces`, `active_space_id`, `pinned`, `tabs` (the active Space only) | `SidebarModel` | Sections in order; the list a tab is in gives its kind |
 | `Row.favicon_url` (a `chrome://favicon2/` URL, or none) | `Tab.favicon` | Favicons, the selected Essential's glow |
 | `Row.changed_url { favicon_url, title }` (or none) | `Tab.changedUrl` | Reset-pin box, sublabel |
 | `Row.unloaded` (discarded or pending) | `Tab.unloaded` | Half-opacity icon; close instead of reset on pinned tabs |
@@ -205,6 +214,9 @@ three calls. It needs the following (the mojom and C++ are unchanged here).
 | `SidebarPage.SetImplicitHover(bool)` | (sets `implicit-hover`) | Zen shows "Clear" and the URL field buttons while the pointer is anywhere in the column, including the Views toolbar above the WebUI; the page sees only its own pointer |
 
 ## Not built yet
+
+- The Mojo schema and renderer support nested folders. Browser storage and
+  folder actions are pending. The Library button is disabled until the drawer is available.
 
 - Collapsed sidebar, Compact Mode, tab drag and reorder with its indicator
   (link drop onto a tab works), tab rename, Glance child on a tab or
