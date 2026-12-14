@@ -200,6 +200,7 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
     if (pane->GetBrowserWindowInterface() != window || data.parent() ||
         !data.Visible(spaces.active()) ||
         pane->IsPinned() != panes.front()->IsPinned() ||
+        data.folder() != OpenTabData::From(panes.front()).folder() ||
         data.kind() == TabKind::kEssential) {
       return "incompatible-tabs";
     }
@@ -258,7 +259,8 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   }
   auto panes = parent->IsSplit() ? SplitPanes(parent) : Panes{parent};
   if (command == GlanceCommand::kSplit &&
-      (panes.size() == 4 || parent->IsPinned())) {
+      (panes.size() == 4 ||
+       OpenTabData::From(parent).kind() == TabKind::kEssential)) {
     return false;
   }
   if (command == GlanceCommand::kClose) {
@@ -268,6 +270,12 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   OpenTabData::From(preview).Detach();
   auto& spaces = WindowSpaces::From(window);
   OpenTabData::From(preview).Move(preview, spaces.active());
+  const auto& owner = OpenTabData::From(parent);
+  if (owner.folder()) {
+    MoveTabToFolder(preview, spaces.FindFolder(*owner.folder()));
+  } else if (parent->IsPinned() && command == GlanceCommand::kSplit) {
+    SetTabKind(preview, TabKind::kPinned);
+  }
   if (command == GlanceCommand::kSplit) {
     panes.push_back(preview);
     CreateSplit(std::move(panes), "vsep");
@@ -275,7 +283,7 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
     const int from = strip->GetIndexOfTab(preview);
     const int last = strip->GetIndexOfTab(panes.back());
     const int to = last + (from > last);
-    if (from != to && !parent->IsPinned()) {
+    if (from != to && parent->IsPinned() == preview->IsPinned()) {
       strip->MoveWebContentsAt(from, to, true);
     }
     preview->GetContents()->Focus();
@@ -336,7 +344,6 @@ void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
   }
   if (recent) {
     ActivateTab(recent);
-
   } else if (auto* peer = spaces.peer();
              peer && std::ranges::any_of(SidebarTabs(window), [&](auto* tab) {
                return tab->GetBrowserWindowInterface() == peer &&
@@ -465,6 +472,7 @@ base::expected<std::string, std::string_view> CreateFolder(
       return base::unexpected("different-space");
     }
   }
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
   if (name.empty()) {
     name = parent ? "Subfolder" : "New Folder";
   }
@@ -481,6 +489,10 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
       (folder && folder->space != data.space())) {
     return false;
   }
+  if (data.folder() ==
+      (folder ? std::make_optional(folder->id) : std::nullopt)) {
+    return true;
+  }
   if (folder && !SetTabKind(tab, TabKind::kPinned).empty()) {
     return false;
   }
@@ -493,6 +505,9 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
   auto& spaces = WindowSpaces::From(window);
   auto* strip = window->GetTabStripModel();
   auto* active = strip->GetActiveTab();
+  if (active && OpenTabData::From(active).parent()) {
+    active = OpenTabData::From(active).parent();
+  }
   if (active && spaces.Contains(folder, active)) {
     SwitchAway(active, &folder);
   }
@@ -501,8 +516,7 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
       ResetPin(tab, true);
     }
   }
-  spaces.SetFolderCollapsed(window, folder.id, true);
-  spaces.Save(window);
+  spaces.CollapseUnloadedFolder(window, folder);
 }
 
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
@@ -535,6 +549,9 @@ std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
 
 void ResetPin(tabs::TabInterface* tab, bool unload) {
   auto* window = tab->GetBrowserWindowInterface();
+  if (auto* preview = OpenTabData::From(tab).glance()) {
+    window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
+  }
   auto* old = tab->GetContents();
   if (unload && tab->IsActivated()) {
     SwitchAway(tab);

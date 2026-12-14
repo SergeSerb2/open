@@ -37,7 +37,6 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
 void MoveTab(tabs::TabInterface* tab, const Space& space);
-inline constexpr size_t kMaxFolderDepth = 5;
 base::expected<std::string, std::string_view> CreateFolder(
     BrowserWindowInterface* window,
     const std::vector<tabs::TabInterface*>& tabs,

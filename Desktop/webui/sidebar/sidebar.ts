@@ -185,9 +185,10 @@ root.addEventListener('contextmenu', e => {
       }
       if (foldersAvailable) {
         const selected = tab.hasAttribute('multiselected') ?
-          Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]'),
-              row => row.dataset['id']!) : [id];
-        action('New Folder from Tabs', () => create(selected, null));
+          Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]')) : [tab];
+        if (selected.every(row => !row.hasAttribute('essential') && !row.closest('[data-open=split]'))) {
+          action('New Folder from Tabs', () => create(selected.map(row => row.dataset['id']!), null));
+        }
         const currentFolder = folders.find(({folder}) =>
           folder.items.some(child => child.kind === 'tab' && child.id === id))?.folder;
         for (const {folder} of folders) {

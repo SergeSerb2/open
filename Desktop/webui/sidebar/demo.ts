@@ -247,12 +247,10 @@ const actions: SidebarActions = {
         if (item.id !== id) {
           return {...item, items: children};
         }
-        const revealed = item.collapsed ? [] : children.flatMap(child => {
-          if (child.kind === "folder") {
-            return child.revealed;
-          }
-          return child.active ? [child.id] : [];
-        });
+        const active = (child: Item): readonly string[] => child.kind === "folder"
+          ? child.collapsed ? child.revealed : child.items.flatMap(active)
+          : child.active || child.multiselected ? [child.id] : [];
+        const revealed = item.collapsed ? [] : children.flatMap(active);
         return {...item, collapsed: !item.collapsed, revealed, items: children};
       });
     for (const data of fixture.spaces) {

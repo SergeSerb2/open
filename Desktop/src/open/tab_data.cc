@@ -7,8 +7,10 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "chrome/browser/profiles/profile.h"
@@ -121,15 +123,43 @@ void WindowSpaces::RestoreFolders(BrowserWindowInterface* window) {
     if (!items) {
       continue;
     }
+    // Validate ancestry before publishing any links. Limit traversal even
+    // when the saved graph is cyclic. Preserve the stored sibling order.
+    std::vector<Folder> pending;
+    std::map<std::string, size_t> records_by_id;
     for (const auto& value : *items) {
-      const auto& item = value.GetDict();
-      const auto* parent = item.FindString("parent");
-      folders_.push_back({*item.FindString("id"),
-                          space.id,
-                          *item.FindString("name"),
-                          parent ? std::make_optional(*parent) : std::nullopt,
-                          *item.FindBool("collapsed"),
-                          {}});
+      const auto* item = value.GetIfDict();
+      const auto* id = item ? item->FindString("id") : nullptr;
+      const auto* name = item ? item->FindString("name") : nullptr;
+      const auto* parent = item ? item->FindString("parent") : nullptr;
+      if (!id || !base::Uuid::ParseLowercase(*id).is_valid() || !name ||
+          !item->FindBool("collapsed").has_value() ||
+          (item->contains("parent") && !parent) || FindFolder(*id) ||
+          !records_by_id.emplace(*id, pending.size()).second) {
+        LOG(ERROR) << "Ignoring invalid or duplicate folder record";
+        continue;
+      }
+      pending.push_back({*id,
+                         space.id,
+                         *name,
+                         parent ? std::make_optional(*parent) : std::nullopt,
+                         *item->FindBool("collapsed"),
+                         {}});
+    }
+    for (const auto& folder : pending) {
+      auto parent = folder.parent;
+      for (size_t depth = 1; parent && depth < kMaxFolderDepth; ++depth) {
+        auto it = records_by_id.find(*parent);
+        if (it == records_by_id.end()) {
+          break;
+        }
+        parent = pending[it->second].parent;
+      }
+      if (parent) {
+        LOG(ERROR) << "Ignoring folder with invalid ancestry";
+        continue;
+      }
+      folders_.push_back(folder);
     }
   }
 }
@@ -215,7 +245,8 @@ void WindowSpaces::RenameFolder(BrowserWindowInterface* window,
                                 const std::string& id,
                                 std::string name) {
   auto* folder = FindMutableFolder(id);
-  folder->name = std::move(name);
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  folder->name = name.empty() ? "Folder" : std::move(name);
   SaveFolders(window, folder->space);
 }
 
@@ -236,6 +267,21 @@ void WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
     }
   }
   SaveFolders(window, folder->space);
+}
+
+void WindowSpaces::CollapseUnloadedFolder(BrowserWindowInterface* window,
+                                          const Folder& root) {
+  for (auto& folder : folders_) {
+    const Folder* ancestor = &folder;
+    while (ancestor && ancestor != &root) {
+      ancestor = ancestor->parent ? FindFolder(*ancestor->parent) : nullptr;
+    }
+    if (ancestor == &root) {
+      folder.collapsed = true;
+      folder.revealed.clear();
+    }
+  }
+  SaveFolders(window, root.space);
 }
 
 void WindowSpaces::ForgetRevealedTab(const tabs::TabInterface* tab) {
@@ -352,7 +398,10 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     tab = parent;
   }
   auto& data = OpenTabData::From(tab);
-  if (restoring_ || data.kind() == TabKind::kEssential) {
+  if (restoring_) {
+    return;
+  }
+  if (data.kind() == TabKind::kEssential) {
     changed_.Notify();
     return;
   }
@@ -529,6 +578,7 @@ void OpenTabData::Attach(tabs::TabInterface* parent,
                          tabs::TabInterface* preview) {
   parent_ = parent->GetWeakPtr();
   From(parent).glance_ = preview->GetWeakPtr();
+  Save(preview);
 }
 
 void OpenTabData::Detach() {
@@ -599,6 +649,13 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
         WindowSpaces::From(active->GetBrowserWindowInterface())
             .Selected(active);
       }));
+  detaching_ = tab.RegisterWillDetach(base::BindRepeating(
+      [](tabs::TabInterface* tab, tabs::TabInterface::DetachReason) {
+        if (From(tab).folder()) {
+          WindowSpaces::From(tab->GetBrowserWindowInterface())
+              .ForgetRevealedTab(tab);
+        }
+      }));
   pinned_ = tab.RegisterPinnedStateChanged(
       base::BindRepeating(&OpenTabData::OnPinned, base::Unretained(this)));
 }
@@ -635,6 +692,11 @@ std::string OpenTabData::Id(content::WebContents* contents) {
 
 std::string OpenTabData::Serialize(content::WebContents* contents) {
   const auto& data = From(tabs::TabInterface::GetFromContents(contents));
+  // Shutdown can snapshot the window before its tabs close. A preview
+  // has no independent session identity until it is promoted.
+  if (data.parent_) {
+    return kPreview;
+  }
   auto row = base::DictValue()
                  .Set("id", data.id_.AsLowercaseString())
                  .Set("space", data.space_);
@@ -659,8 +721,11 @@ void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
   if (kind_ != TabKind::kEssential && !spaces.Find(space_)) {
     space_ = spaces.active();
   }
-  if (folder_ && !spaces.FindFolder(*folder_)) {
-    folder_.reset();
+  if (folder_) {
+    const auto* folder = spaces.FindFolder(*folder_);
+    if (kind_ != TabKind::kPinned || !folder || folder->space != space_) {
+      folder_.reset();
+    }
   }
 }
 

@@ -27,6 +27,7 @@ namespace open_desktop {
 
 using OpenTabId = base::Uuid;
 inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
+inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 enum class TabKind { kNormal, kPinned, kEssential };
@@ -38,6 +39,7 @@ struct Space {
   std::string last_tab;
 };
 
+inline constexpr size_t kMaxFolderDepth = 5;
 struct Folder {
   std::string id;
   std::string space;
@@ -103,6 +105,8 @@ class WindowSpaces {
   void SetFolderCollapsed(BrowserWindowInterface* window,
                           const std::string& id,
                           bool collapsed);
+  void CollapseUnloadedFolder(BrowserWindowInterface* window,
+                              const Folder& root);
   void ForgetRevealedTab(const tabs::TabInterface* tab);
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
@@ -188,6 +192,7 @@ class OpenTabData {
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
   base::CallbackListSubscription pinned_;
+  base::CallbackListSubscription detaching_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;
 };
 

@@ -20,28 +20,71 @@
        }
        // Newly created browsers should be shown by RestoreTabsToBrowser. If they
        // aren't shown, they are likely to be never shown.
-@@ -1119,7 +1116,19 @@
+@@ -1096,8 +1093,32 @@
+     // possible yet due the ordering of TabStripModelObserver notifications in
+     // an edge case.
+ 
+-    const int selected_tab_index = std::clamp(
+-        window.selected_tab_index, 0, static_cast<int>(window.tabs.size() - 1));
++    // Calculate positions in the actual restore set. A skipped tab must
++    // neither leave a hole nor cause a background pin to load first.
++    std::vector<const sessions::SessionTab*> restorable;
++    int selection = -1;
++    for (size_t index = 0; index < window.tabs.size(); ++index) {
++      const auto& tab = window.tabs[index];
++      auto it = tab->extra_data.find(open_desktop::kTabKey);
++      if (tab->navigations.empty() || (it != tab->extra_data.end() &&
++                                       it->second == open_desktop::kPreview)) {
++        continue;
++      }
++      if (static_cast<int>(index) == window.selected_tab_index) {
++        selection = static_cast<int>(restorable.size());
++      }
++      restorable.push_back(tab.get());
++    }
++    if (restorable.empty()) {
++      return;
++    }
++    if (selection < 0) {
++      auto next = std::ranges::find_if(
++          restorable, [](const auto* tab) { return !tab->pinned; });
++      selection = next == restorable.end()
++                      ? 0
++                      : static_cast<int>(next - restorable.begin());
++    }
+ 
+ #if defined(USE_AURA)
+     // Each restored tab's WebContents window is parented to the browser's
+@@ -1119,13 +1140,24 @@
      // base::Time) can be mapped onto the TimeTicks timeline WebContents wants.
      const base::Time now = base::Time::Now();
      const base::TimeTicks now_ticks = base::TimeTicks::Now();
 -    for (int i = 0; i < static_cast<int>(window.tabs.size()); ++i) {
+-      const sessions::SessionTab& tab = *(window.tabs[i]);
 +    const bool restore_selection_first = browser->GetTabStripModel()->empty();
 +    WebContents* selected_contents = nullptr;
-+    for (int step = 0; step < static_cast<int>(window.tabs.size()); ++step) {
++    for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
 +      // The strip activates its first tab even if ADD_ACTIVE was omitted.
 +      // Insert the saved selection first so a background pin stays unloaded.
 +      int i = step;
 +      if (restore_selection_first) {
 +        if (step == 0) {
-+          i = selected_tab_index;
-+        } else if (step <= selected_tab_index) {
++          i = selection;
++        } else if (step <= selection) {
 +          i = step - 1;
 +        }
 +      }
-       const sessions::SessionTab& tab = *(window.tabs[i]);
++      const sessions::SessionTab& tab = *restorable[i];
  
        // Loads are scheduled for each restored tab unless the tab is going to
-@@ -1134,11 +1143,24 @@
+       // be selected as ShowBrowser() will load the selected tab.
+-      bool is_selected_tab =
+-          (initial_tab_count == 0) && (i == selected_tab_index);
++      bool is_selected_tab = (initial_tab_count == 0) && (i == selection);
+ 
+       // Convert the last active time because WebContents needs a TimeTicks.
+       const base::TimeTicks last_active_time_ticks =
+@@ -1134,11 +1166,24 @@
        // If the browser already has tabs, we want to restore the new ones after
        // the existing ones. E.g. this happens in Win8 Metro where we merge
        // windows or when launching a hosted app from the app launcher.
@@ -71,7 +114,7 @@
      }
  
      for (const auto& pair : tabs_by_split_id) {
-@@ -1153,6 +1175,7 @@
+@@ -1151,6 +1196,7 @@
        }
  
        if (tab_contents_list.size() >= 2 && tab_contents_list.size() <= 4) {
@@ -79,7 +122,7 @@
          browser->GetTabStripModel()->RestoreSplit(
              split_id, tab_index_list, split_tabs::SplitTabVisualData());
        }
-@@ -1163,24 +1186,24 @@
+@@ -1161,24 +1207,24 @@
    // the last existing pinned tab. If |is_selected_tab| is true the tab will be
    // shown after loading, otherwise it's loaded hidden. |last_active_time| is
    // the value to use to set the last time the WebContents was made active.
@@ -118,7 +161,7 @@
      }
  
      SessionRestore::NotifySessionRestoreStartedLoadingTabs();
-@@ -1252,16 +1275,7 @@
+@@ -1250,16 +1296,7 @@
        (*tabs_by_split_id)[*tab.split_id].push_back(tab_interface);
      }
  
