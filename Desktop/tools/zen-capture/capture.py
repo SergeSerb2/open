@@ -131,6 +131,19 @@ CHROME_SELECTORS: list[tuple[str, str]] = [
     ("pinned_separator_line", "zen-workspace[active='true'] .pinned-tabs-container-separator toolbarseparator"),
     ("clear_tabs_button", "zen-workspace[active='true'] .zen-workspace-close-unpinned-tabs-button"),
     ("clear_tabs_button_text", "zen-workspace[active='true'] .zen-workspace-close-unpinned-tabs-button .toolbarbutton-text"),
+    ("urlbar_search_mode_indicator", "#urlbar-search-mode-indicator"),
+    ("urlbar_search_mode_indicator_title", "#urlbar-search-mode-indicator-title"),
+    ("urlbar_view", "#urlbar > .urlbarView"),
+    ("urlbar_results", "#urlbar-results"),
+    ("urlbar_notification", "#zen-urlbar-notification"),
+    ("urlbar_underlay", "#zen-urlbar-underlay"),
+    ("compact_toolbar_background", "#titlebar > .zen-toolbar-background"),
+    ("toast_container", "#zen-toast-container"),
+    ("toast", "#zen-toast-container > .zen-toast"),
+    ("toast_label", "#zen-toast-container > .zen-toast label:not(.description)"),
+    ("toast_shortcut", "#zen-toast-container > .zen-toast label span"),
+    ("toast_description", "#zen-toast-container > .zen-toast .description"),
+    ("toast_button", "#zen-toast-container > .zen-toast button"),
 ]
 
 MULTI_SELECTORS: list[tuple[str, str]] = [
@@ -141,6 +154,8 @@ MULTI_SELECTORS: list[tuple[str, str]] = [
     ("essential_tile_backgrounds", ".zen-essentials-container:not([hidden='true']) .tabbrowser-tab[zen-essential='true'] .tab-background"),
     ("pinned_tabs", "zen-workspace[active='true'] .zen-workspace-pinned-tabs-section .tabbrowser-tab"),
     ("normal_tabs", "zen-workspace[active='true'] .zen-workspace-normal-tabs-section .tabbrowser-tab:not([zen-empty-tab='true'])"),
+    ("urlbar_rows", "#urlbar-results > .urlbarView-row"),
+    ("toasts", "#zen-toast-container > .zen-toast"),
 ]
 
 
@@ -646,10 +661,11 @@ def collect_chrome_metadata(
             id: el.id || null,
             classes: Array.from(el.classList || []),
             attributes: Object.fromEntries(
-              ["selected", "pinned", "zen-essential", "zen-pinned-changed", "label", "visuallyselected"]
+              ["selected", "pinned", "zen-essential", "zen-pinned-changed", "label", "visuallyselected", "open", "breakout-extend", "zen-floating-urlbar", "zen-newtab", "type", "has-action", "zen-user-show"]
                 .filter(a => el.hasAttribute(a))
                 .map(a => [a, el.getAttribute(a)])
             ),
+            text: el.textContent ? el.textContent.trim().slice(0, 160) : "",
             visible,
             bbox_css: {
               x: Number(rect.x.toFixed(2)),
@@ -689,10 +705,14 @@ def collect_chrome_metadata(
               color: cs.color,
               border: cs.border,
               boxShadow: cs.boxShadow,
+              outline: cs.outline,
+              outlineOffset: cs.outlineOffset,
+              backdropFilter: cs.backdropFilter,
               opacity: cs.opacity,
               display: cs.display,
               visibility: cs.visibility,
               transform: cs.transform,
+              translate: cs.translate,
               gap: cs.gap,
             },
           };
@@ -1805,6 +1825,406 @@ def run_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
         print(f"Captured {len(results)} states from Zen {zen_version} at {scale}x scale:")
         for state, png_path, json_path, size in results:
             print(f"  {state:19s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _urlbar_details(client: Marionette) -> dict[str, Any]:
+    return client.execute_script(
+        """
+        const rows = Array.from(document.querySelectorAll("#urlbar-results > .urlbarView-row")).map(r => {
+          const cs = window.getComputedStyle(r);
+          const rect = r.getBoundingClientRect();
+          const title = r.querySelector(".urlbarView-title")?.textContent?.trim() ?? "";
+          const url = r.querySelector(".urlbarView-url")?.textContent?.trim() ?? "";
+          const action = r.querySelector(".urlbarView-action")?.textContent?.trim() ?? "";
+          const pretty = r.querySelector(".urlbarView-prettyName")?.textContent?.trim() ?? "";
+          const shortcut = r.querySelector(".urlbarView-shortcutContent")?.textContent?.trim() ?? "";
+          const faviconEl = r.querySelector(".urlbarView-favicon");
+          const faviconRect = faviconEl ? faviconEl.getBoundingClientRect() : null;
+          return {
+            type: r.getAttribute("type"),
+            dynamicType: r.getAttribute("dynamicType"),
+            selected: r.hasAttribute("selected"),
+            hasAction: r.hasAttribute("has-action"),
+            title,
+            url,
+            action,
+            pretty,
+            shortcut,
+            bg: cs.backgroundColor,
+            color: cs.color,
+            rect: { x: Number(rect.x.toFixed(2)), y: Number(rect.y.toFixed(2)), width: Number(rect.width.toFixed(2)), height: Number(rect.height.toFixed(2)) },
+            faviconSrc: faviconEl?.getAttribute("src") ?? null,
+            faviconRect: faviconRect ? { x: Number(faviconRect.x.toFixed(2)), y: Number(faviconRect.y.toFixed(2)), width: Number(faviconRect.width.toFixed(2)), height: Number(faviconRect.height.toFixed(2)) } : null,
+          };
+        });
+        const input = document.getElementById("urlbar-input");
+        const modeTitle = document.getElementById("urlbar-search-mode-indicator-title");
+        return {
+          open: gURLBar.hasAttribute("open"),
+          breakoutExtend: gURLBar.hasAttribute("breakout-extend"),
+          floating: gURLBar.hasAttribute("zen-floating-urlbar"),
+          newtab: gURLBar.hasAttribute("zen-newtab"),
+          noresults: gURLBar.hasAttribute("noresults"),
+          value: input ? input.value : "",
+          placeholder: input ? input.placeholder : "",
+          selectionStart: input ? input.selectionStart : null,
+          selectionEnd: input ? input.selectionEnd : null,
+          searchMode: gURLBar.searchMode ?? null,
+          searchModeLabel: modeTitle ? modeTitle.textContent : "",
+          topVar: gURLBar.style.getPropertyValue("--zen-urlbar-top"),
+          widthVar: gURLBar.style.getPropertyValue("--zen-urlbar-width"),
+          rowCount: rows.length,
+          rows,
+        };
+        """
+    )
+
+
+def _open_urlbar_newtab(client: Marionette) -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          gZenUIManager.handleNewTab(false, false, "tab", true);
+          await new Promise(r => setTimeout(r, 400));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          if (!gURLBar.hasAttribute("open") || !gURLBar.hasAttribute("zen-floating-urlbar") || !gURLBar.hasAttribute("zen-newtab")) {
+            throw new Error("urlbar-newtab failed to open floating: attrs=" + JSON.stringify(Array.from(gURLBar.attributes).map(a => a.name + "=" + a.value)));
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+    settle_ui(client, delay_ms=350)
+    return _urlbar_details(client)
+
+
+def _open_urlbar_focus(client: Marionette) -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          document.getElementById("Browser:OpenLocation").doCommand();
+          await new Promise(r => setTimeout(r, 400));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          if (!gURLBar.hasAttribute("open") || !gURLBar.hasAttribute("zen-floating-urlbar")) {
+            throw new Error("urlbar-focus failed to open floating: attrs=" + JSON.stringify(Array.from(gURLBar.attributes).map(a => a.name + "=" + a.value)));
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+    settle_ui(client, delay_ms=350)
+    return _urlbar_details(client)
+
+
+def _open_urlbar_commands(client: Marionette, query: str = "Close Tab") -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [query, done] = arguments;
+        (async () => {
+          gZenUIManager.handleNewTab(false, false, "tab", true);
+          await new Promise(r => setTimeout(r, 250));
+          const { UrlbarShared } = ChromeUtils.importESModule("chrome://browser/content/urlbar/UrlbarShared.mjs");
+          gURLBar.searchMode = { source: UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS, isPreview: true };
+          gURLBar.value = query;
+          gURLBar.startQuery({ allowAutofill: false });
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          gURLBar.removeAttribute("animate-searchmode");
+          if (!gURLBar.hasAttribute("open") || !gURLBar.searchMode) {
+            throw new Error("urlbar-commands failed to enter commands mode");
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [query],
+    )
+    settle_ui(client, delay_ms=350)
+    return _urlbar_details(client)
+
+
+def _park_pointer_corner(client: Marionette) -> None:
+    """Move synthesized pointer to the bottom-right corner of content (away from sidebar, urlbar, toasts)."""
+    exec_async_checked(
+        client,
+        _JS_MOVE_POINTER + """
+        const [done] = arguments;
+        (async () => {
+          const r = gBrowser.selectedBrowser.getBoundingClientRect();
+          movePointer(r.right - 16, r.bottom - 16);
+          await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+          done({ ok: true, value: null });
+        """ + _JS_FAIL,
+    )
+
+
+def _open_urlbar_spaces(client: Marionette, space_name: str = "Work") -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [spaceName, done] = arguments;
+        (async () => {
+          const origWs = gZenWorkspaces.activeWorkspace;
+          const homeTab = gBrowser.tabs.find(t => gBrowser.getBrowserForTab(t).currentURI.spec.endsWith("/home.html"));
+          const existing = gZenWorkspaces.getWorkspaces().find(w => w.name === spaceName);
+          if (!existing) {
+            await gZenWorkspaces.createAndSaveWorkspace(spaceName, "💼", false, 0);
+            await new Promise(r => setTimeout(r, 250));
+          }
+          if (gZenWorkspaces.activeWorkspace !== origWs) {
+            const firstSpace = gZenWorkspaces.getWorkspaces().find(w => w.uuid === origWs);
+            await gZenWorkspaces.changeWorkspace(firstSpace);
+            await new Promise(r => setTimeout(r, 250));
+          }
+          if (homeTab) {
+            gBrowser.selectedTab = homeTab;
+            await new Promise(r => setTimeout(r, 150));
+          }
+          gZenUIManager.handleNewTab(false, false, "tab", true);
+          await new Promise(r => setTimeout(r, 250));
+          const { UrlbarShared } = ChromeUtils.importESModule("chrome://browser/content/urlbar/UrlbarShared.mjs");
+          gURLBar.searchMode = { source: UrlbarShared.RESULT_SOURCE.WORKSPACES, entry: "typed" };
+          gURLBar.value = spaceName;
+          gURLBar.startQuery({ allowAutofill: false });
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          gURLBar.removeAttribute("animate-searchmode");
+          if (!gURLBar.hasAttribute("open") || !gURLBar.searchMode) {
+            throw new Error("urlbar-spaces failed to enter spaces mode");
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [space_name],
+    )
+    settle_ui(client, delay_ms=350)
+    return _urlbar_details(client)
+
+
+def _capture_compact_reveal(client: Marionette) -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          Services.prefs.setBoolPref("zen.view.compact.hide-tabbar", true);
+          Services.prefs.setBoolPref("zen.view.compact.hide-toolbar", true);
+          gZenCompactModeManager.preference = true;
+          await new Promise(r => setTimeout(r, 350));
+          const toolbox = document.getElementById("navigator-toolbox");
+          toolbox.setAttribute("zen-user-show", "true");
+          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const tbRect = toolbox.getBoundingClientRect();
+          const titlebar = document.getElementById("titlebar");
+          const titlebarRect = titlebar.getBoundingClientRect();
+          if (document.documentElement.getAttribute("zen-compact-mode") !== "true") {
+            throw new Error("compact-reveal: compact mode not enabled");
+          }
+          if (titlebarRect.width < 100 || window.getComputedStyle(titlebar).visibility !== "visible") {
+            throw new Error("compact-reveal: sidebar not visible: rect=" + JSON.stringify(titlebarRect));
+          }
+          done({
+            ok: true,
+            value: {
+              compact_mode: true,
+              zen_user_show: toolbox.hasAttribute("zen-user-show"),
+              toolbox_rect: { x: Number(tbRect.x.toFixed(2)), y: Number(tbRect.y.toFixed(2)), width: Number(tbRect.width.toFixed(2)), height: Number(tbRect.height.toFixed(2)) },
+              titlebar_rect: { x: Number(titlebarRect.x.toFixed(2)), y: Number(titlebarRect.y.toFixed(2)), width: Number(titlebarRect.width.toFixed(2)), height: Number(titlebarRect.height.toFixed(2)) },
+            },
+          });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+    settle_ui(client, delay_ms=350)
+    return client.execute_script(
+        """
+        const toolbox = document.getElementById("navigator-toolbox");
+        const titlebar = document.getElementById("titlebar");
+        const bg = titlebar.querySelector(".zen-toolbar-background");
+        const tbRect = toolbox.getBoundingClientRect();
+        const titleRect = titlebar.getBoundingClientRect();
+        const bgRect = bg ? bg.getBoundingClientRect() : null;
+        const bgCs = bg ? window.getComputedStyle(bg) : null;
+        return {
+          compact_mode: gZenCompactModeManager.preference,
+          zen_user_show: toolbox.hasAttribute("zen-user-show"),
+          toolbox_rect: { x: Number(tbRect.x.toFixed(2)), y: Number(tbRect.y.toFixed(2)), width: Number(tbRect.width.toFixed(2)), height: Number(tbRect.height.toFixed(2)) },
+          titlebar_rect: { x: Number(titleRect.x.toFixed(2)), y: Number(titleRect.y.toFixed(2)), width: Number(titleRect.width.toFixed(2)), height: Number(titleRect.height.toFixed(2)) },
+          bg_rect: bgRect ? { x: Number(bgRect.x.toFixed(2)), y: Number(bgRect.y.toFixed(2)), width: Number(bgRect.width.toFixed(2)), height: Number(bgRect.height.toFixed(2)) } : null,
+          bg_style: bgCs ? {
+            backgroundColor: bgCs.backgroundColor,
+            backgroundImage: bgCs.backgroundImage,
+            borderRadius: bgCs.borderRadius,
+            boxShadow: bgCs.boxShadow,
+            backdropFilter: bgCs.backdropFilter,
+          } : null,
+        };
+        """
+    )
+
+
+def _show_toast_and_wait(client: Marionette, message_id: str, options: dict[str, Any]) -> dict[str, Any]:
+    exec_async_checked(
+        client,
+        """
+        const [messageId, options, done] = arguments;
+        (async () => {
+          const container = document.getElementById("zen-toast-container");
+          if (container) {
+            while (container.firstChild) container.firstChild.remove();
+          }
+          const opts = { timeout: 60000 };
+          if (options.l10nArgs) opts.l10nArgs = options.l10nArgs;
+          if (options.descriptionId) opts.descriptionId = options.descriptionId;
+          if (options.buttonId) {
+            opts.button = { id: options.buttonId, command: () => {} };
+          }
+          await gZenUIManager.showToast(messageId, opts);
+          await new Promise(r => setTimeout(r, 600));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const toast = document.querySelector("#zen-toast-container > .zen-toast");
+          if (!toast) {
+            throw new Error("toast not found after showToast(" + messageId + ")");
+          }
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+        [message_id, options],
+    )
+    settle_ui(client, delay_ms=250)
+    return client.execute_script(
+        """
+        const toast = document.querySelector("#zen-toast-container > .zen-toast");
+        const container = document.getElementById("zen-toast-container");
+        const label = toast?.querySelector("label:not(.description)");
+        const span = label?.querySelector("span");
+        const button = toast?.querySelector("button");
+        const cs = toast ? window.getComputedStyle(toast) : null;
+        return {
+          container_rect: container ? container.getBoundingClientRect().toJSON() : null,
+          toast_rect: toast ? toast.getBoundingClientRect().toJSON() : null,
+          label_html: label ? label.innerHTML : "",
+          label_text: label ? label.textContent : "",
+          shortcut_text: span ? span.textContent : null,
+          button_id: button ? button.id : null,
+          button_text: button ? button.textContent : null,
+          toast_bg: cs ? cs.backgroundImage : null,
+          toast_color: cs ? cs.color : null,
+          toast_shadow: cs ? cs.boxShadow : null,
+          toast_radius: cs ? cs.borderRadius : null,
+        };
+        """
+    )
+
+
+def _close_urlbar(client: Marionette) -> None:
+    exec_async_checked(
+        client,
+        """
+        const [done] = arguments;
+        (async () => {
+          if (gURLBar._zenHandleUrlbarClose) {
+            gURLBar._zenHandleUrlbarClose(false, false);
+          } else {
+            gURLBar.handleRevert();
+            gURLBar.view.close();
+          }
+          gURLBar.searchMode = null;
+          gURLBar.blur();
+          gBrowser.selectedBrowser.focus();
+          await new Promise(r => setTimeout(r, 250));
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          done({ ok: true, value: null });
+        })().catch(err => done({ ok: false, error: err ? ((err.message || String(err)) + "\\n" + (err.stack || "")) : String(err) }));
+        """,
+    )
+
+
+def run_overlays_capture(zen_dir: Path, out_dir: Path, scale: int) -> None:
+    """Capture Zen 1.26b reference states for the three overlay surfaces (light + dark)."""
+    zen_bin, zen_version = verify_zen_binary(zen_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    server, base_url = start_local_server()
+    results: list[tuple[str, Path, Path, tuple[int, int]]] = []
+    try:
+        # 1. URL bar states (each in a fresh session so search state never leaks)
+        urlbar_specs: list[tuple[str, Any]] = [
+            ("urlbar-newtab", lambda c: _open_urlbar_newtab(c)),
+            ("urlbar-focus", lambda c: _open_urlbar_focus(c)),
+            ("urlbar-commands", lambda c: _open_urlbar_commands(c, "Close")),
+            ("urlbar-spaces", lambda c: _open_urlbar_spaces(c, "Work")),
+        ]
+        for state, opener in urlbar_specs:
+            with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
+                capture_default(client, base_url)
+                _park_pointer_corner(client)
+                details = opener(client)
+                png, js, size = save_capture(client, out_dir, state, zen_version, scale, details, allow_focus=True)
+                results.append((state, png, js, size))
+                _close_urlbar(client)
+                capture_default_dark(client)
+                _park_pointer_corner(client)
+                details_dark = opener(client)
+                png, js, size = save_capture(
+                    client, out_dir, f"{state}-dark", zen_version, scale, details_dark, allow_focus=True
+                )
+                results.append((f"{state}-dark", png, js, size))
+
+        # 2. Compact Mode sidebar reveal (light + dark)
+        with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
+            capture_default(client, base_url)
+            _park_pointer_corner(client)
+            details = _capture_compact_reveal(client)
+            details["rows"] = sidebar_rows(client)
+            png, js, size = save_capture(client, out_dir, "compact-reveal", zen_version, scale, details)
+            results.append(("compact-reveal", png, js, size))
+            exit_compact_mode(client)
+            capture_default_dark(client)
+            _park_pointer_corner(client)
+            details_dark = _capture_compact_reveal(client)
+            details_dark["rows"] = sidebar_rows(client)
+            png, js, size = save_capture(client, out_dir, "compact-reveal-dark", zen_version, scale, details_dark)
+            results.append(("compact-reveal-dark", png, js, size))
+
+        # 3. Toast states (light + dark)
+        toast_specs: list[tuple[str, str, dict[str, Any]]] = [
+            ("toast-copy", "zen-copy-urls-confirmation", {"l10nArgs": {"count": 1}}),
+            (
+                "toast-shortcut",
+                "zen-shortcut-blocked-toast",
+                {"l10nArgs": {"shortcut": "Ctrl+Shift+D", "action": "Pin Tab"}},
+            ),
+            (
+                "toast-button",
+                "zen-background-tab-opened-toast",
+                {"buttonId": "zen-open-background-tab-button"},
+            ),
+        ]
+        for state, msg_id, opts in toast_specs:
+            with _zen_session(zen_bin, base_url, scale, reduced_motion=True) as client:
+                capture_default(client, base_url)
+                _park_pointer_corner(client)
+                details = _show_toast_and_wait(client, msg_id, opts)
+                png, js, size = save_capture(client, out_dir, state, zen_version, scale, details)
+                results.append((state, png, js, size))
+                capture_default_dark(client)
+                _park_pointer_corner(client)
+                details_dark = _show_toast_and_wait(client, msg_id, opts)
+                png, js, size = save_capture(client, out_dir, f"{state}-dark", zen_version, scale, details_dark)
+                results.append((f"{state}-dark", png, js, size))
+
+        print(f"Captured {len(results)} overlay states from Zen {zen_version} at {scale}x scale:")
+        for state, png_path, json_path, size in results:
+            print(f"  {state:22s} -> {png_path} ({size[0]}x{size[1]}), {json_path}")
     finally:
         server.shutdown()
         server.server_close()
@@ -3291,9 +3711,9 @@ def main() -> int:
     parser.add_argument(
         "mode",
         nargs="?",
-        choices=("capture", "measure"),
+        choices=("capture", "measure", "overlays"),
         default="capture",
-        help="Run mode: 'capture' (default, 14 reference states) or 'measure' (metrics + animations -> measure.json)",
+        help="Run mode: 'capture' (default, 14 reference states), 'measure' (metrics + animations -> measure.json), or 'overlays' (16 overlay states)",
     )
     parser.add_argument(
         "--zen-dir",
@@ -3317,6 +3737,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.mode == "measure":
         run_measure(args.zen_dir, args.out_dir)
+    elif args.mode == "overlays":
+        run_overlays_capture(args.zen_dir, args.out_dir, args.scale)
     else:
         run_capture(args.zen_dir, args.out_dir, args.scale)
     return 0
