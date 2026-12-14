@@ -28,39 +28,3 @@
  
    // InfoBarContainer needs to be added as a child here for drop-shadow, but
    // needs to come after toolbar in focus order (see EnsureFocusOrder()).
---- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
-+++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
-@@ -35,6 +35,9 @@
- - (void)setHost:(remote_cocoa::mojom::WebContentsNSViewHost*)host;
- 
- - (void)setMouseDownCanMoveWindow:(BOOL)canMove;
-+
-+// Optional hit region in top-left view coordinates. Empty means full bounds.
-+@property(nonatomic, assign) NSRect inputRegion;
- 
- // Enable the workaround for https://crbug.com/1148078. This is called by
- // in-PWA-process instances, to limit the workaround's effect to just PWAs.
---- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-+++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-@@ -138,6 +138,21 @@
-   BOOL _willSetWebContentsOccludedAfterDelay;
- }
- 
-+@synthesize inputRegion = _inputRegion;
-+
-+- (NSView*)hitTest:(NSPoint)point {
-+  if (!NSIsEmptyRect(_inputRegion)) {
-+    NSPoint local = [self convertPoint:point fromView:self.superview];
-+    if (!self.isFlipped) {
-+      local.y = NSHeight(self.bounds) - local.y;
-+    }
-+    if (!NSPointInRect(local, _inputRegion)) {
-+      return nil;
-+    }
-+  }
-+  return [super hitTest:point];
-+}
-+
- + (void)initialize {
-   if (self != [WebContentsViewCocoa class]) {
-     return;

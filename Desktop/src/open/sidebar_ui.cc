@@ -58,6 +58,53 @@ void Serve(content::WebUI* ui, const char* host, int html) {
   webui::SetupWebUIDataSource(source, kOpenDesktopResources, html);
 }
 
+mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  auto* contents = tab->GetContents();
+  auto row = mojom::Row::New();
+  row->id = OpenTabData::Id(tab);
+  auto title = tab->GetTitle();
+  row->name = title.empty() ? contents->GetVisibleURL().spec()
+                            : base::UTF16ToUTF8(title);
+  if (auto split = tab->GetSplit()) {
+    row->split_id = split->ToString();
+  }
+  const bool local = tab->GetBrowserWindowInterface() == window;
+  row->active = local && (tab->IsActivated() ||
+                          (data.glance() && data.glance()->IsActivated()));
+  row->favicon_url = Favicon(tab->GetURL());
+  row->unloaded =
+      !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
+  row->multiselected = local && tab->IsSelected() &&
+                       window->GetTabStripModel()->selection_model().size() > 1;
+  row->audible = contents->IsCurrentlyAudible();
+  if (data.Changed(tab->GetURL())) {
+    const auto& pin = *data.pinned_entry();
+    row->changed_url = mojom::ChangedUrl::New(
+        Favicon(pin.virtual_url()), pin.title().empty()
+                                        ? pin.virtual_url().spec()
+                                        : base::UTF16ToUTF8(pin.title()));
+  }
+  return row;
+}
+
+mojom::ItemPtr MakeItem(BrowserWindowInterface* window,
+                        const PinnedItem& item) {
+  if (item.tab) {
+    return mojom::Item::NewRow(MakeRow(window, item.tab));
+  }
+  const auto& folder = *item.folder;
+  auto node = mojom::Folder::New();
+  node->id = folder.id;
+  node->name = folder.name;
+  node->collapsed = folder.collapsed;
+  node->revealed.assign(folder.revealed.begin(), folder.revealed.end());
+  for (const auto& child : item.children) {
+    node->items.push_back(MakeItem(window, child));
+  }
+  return mojom::Item::NewFolder(std::move(node));
+}
+
 }  // namespace
 
 class SidebarUI::Handler
@@ -66,7 +113,11 @@ class SidebarUI::Handler
  public:
   Handler(BrowserWindowInterface* window,
           mojo::PendingReceiver<mojom::Sidebar> receiver)
-      : window_(window->GetWeakPtr()), receiver_(this, std::move(receiver)) {}
+      : window_(window->GetWeakPtr()), receiver_(this) {
+    observation_.Observe(
+        TabStripServiceFeature::From(window)->GetTabStripService());
+    receiver_.Bind(std::move(receiver));
+  }
 
   void SetImplicitHover(bool hovered) {
     if (page_.is_bound()) {
@@ -74,15 +125,30 @@ class SidebarUI::Handler
     }
   }
 
+  void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback) {
+    if (!page_.is_bound() || !window_) {
+      std::move(callback).Run(std::nullopt);
+      return;
+    }
+    // Model and geometry requests use the same pipe. The page measures the
+    // current snapshot even when a command follows a mutation immediately.
+    if (scheduled_) {
+      weak_.InvalidateWeakPtrs();
+      SendModel();
+    }
+    page_->GetRowBounds(std::move(callback));
+  }
+
  private:
   void Observe(mojo::PendingRemote<mojom::SidebarPage> page) override {
+    if (!window_) {
+      return;
+    }
     if (page_.is_bound()) {
       receiver_.ReportBadMessage("Sidebar already observing");
       return;
     }
     page_.Bind(std::move(page));
-    observation_.Observe(
-        TabStripServiceFeature::From(window_.get())->GetTabStripService());
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
     SendModel();
@@ -99,12 +165,14 @@ class SidebarUI::Handler
     changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
+    scheduled_ = false;
+    page_.reset();
   }
 
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
   void ScheduleUpdate() {
-    if (!scheduled_) {
+    if (page_.is_bound() && !scheduled_) {
       scheduled_ = true;
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
@@ -113,9 +181,14 @@ class SidebarUI::Handler
 
   void SendModel() {
     scheduled_ = false;
+    if (!window_) {
+      return;
+    }
     auto model = mojom::SidebarModel::New();
+    model->revision = spaces().requested_revision();
     model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
+    model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
           mojom::Space::New(space.id, space.name, space.icon));
@@ -125,68 +198,57 @@ class SidebarUI::Handler
       if (data.parent() || !data.Visible(model->active_space_id)) {
         continue;
       }
-      auto* contents = tab->GetContents();
-      auto row = mojom::Row::New();
-      row->id = OpenTabData::Id(tab);
-      auto title = tab->GetTitle();
-      row->name = title.empty() ? contents->GetVisibleURL().spec()
-                                : base::UTF16ToUTF8(title);
-      if (auto split = tab->GetSplit()) {
-        row->split_id = split->ToString();
-      }
-      const bool local = tab->GetBrowserWindowInterface() == window_.get();
-      row->active = local && (tab->IsActivated() ||
-                              (data.glance() && data.glance()->IsActivated()));
-      row->favicon_url = Favicon(tab->GetURL());
-      row->unloaded =
-          !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
-      row->multiselected =
-          local && tab->IsSelected() &&
-          window_->GetTabStripModel()->selection_model().size() > 1;
-      row->audible = contents->IsCurrentlyAudible();
-      if (data.Changed(tab->GetURL())) {
-        const auto& pin = *data.pinned_entry();
-        row->changed_url = mojom::ChangedUrl::New(
-            Favicon(pin.virtual_url()), pin.title().empty()
-                                            ? pin.virtual_url().spec()
-                                            : base::UTF16ToUTF8(pin.title()));
-      }
       switch (data.kind()) {
         case TabKind::kEssential:
-          model->essentials.push_back(std::move(row));
+          model->essentials.push_back(MakeRow(window_.get(), tab));
           break;
         case TabKind::kPinned:
-          model->pinned.push_back(mojom::Item::NewRow(std::move(row)));
           break;
         case TabKind::kNormal:
-          model->tabs.push_back(std::move(row));
+          model->tabs.push_back(MakeRow(window_.get(), tab));
           break;
       }
+    }
+    for (const auto& item :
+         PinnedItems(window_.get(), model->active_space_id)) {
+      model->pinned.push_back(MakeItem(window_.get(), item));
     }
     page_->ShowSidebar(std::move(model));
   }
 
   tabs::TabInterface* Find(const std::string& id) {
     auto* tab = OpenTabData::Find(id);
-    return tab && window_ &&
+    return tab && window_ && !OpenTabData::From(tab).parent() &&
                    window_->GetTabStripModel()->ContainsTab(tab->GetHandle()) &&
                    OpenTabData::From(tab).Visible(spaces().active())
                ? tab
                : nullptr;
   }
 
+  void Rendered(uint32_t revision) override {
+    if (window_) {
+      spaces().SidebarRendered(revision);
+    }
+  }
+
   void Activate(const std::string& id) override {
     auto* tab = OpenTabData::Find(id);
-    if (window_ && tab &&
+    if (window_ && tab && !OpenTabData::From(tab).parent() &&
         std::ranges::contains(SidebarTabs(window_.get()), tab) &&
         OpenTabData::From(tab).Visible(spaces().active())) {
       ActivateInWindow(window_.get(), tab);
+      if (window_) {
+        spaces().SidebarActed(id);
+      }
     }
   }
 
   void ToggleSplit(const std::string& id) override {
     if (auto* tab = Find(id)) {
       open_desktop::ToggleSplit(tab);
+      if (window_) {
+        spaces().SidebarActed(id);
+      }
     }
   }
 
@@ -208,7 +270,7 @@ class SidebarUI::Handler
 
   void Move(const std::string& id, const std::string& space_id) override {
     auto* tab = Find(id);
-    auto* space = spaces().Find(space_id);
+    auto* space = window_ ? spaces().Find(space_id) : nullptr;
     if (tab && space && !tab->IsSplit() &&
         OpenTabData::From(tab).kind() != TabKind::kEssential) {
       MoveTab(tab, *space);
@@ -216,10 +278,16 @@ class SidebarUI::Handler
   }
 
   void NewTab() override {
-    chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+    if (window_) {
+      chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+    }
   }
 
-  void CloseUnpinned() override { open_desktop::CloseUnpinned(window_.get()); }
+  void CloseUnpinned() override {
+    if (window_) {
+      open_desktop::CloseUnpinned(window_.get());
+    }
+  }
 
   void ResetPinnedTab(const std::string& id) override {
     if (auto* tab = Find(id); tab && tab->IsPinned()) {
@@ -234,18 +302,66 @@ class SidebarUI::Handler
   }
 
   void ToggleFolder(const std::string& id, ToggleFolderCallback done) override {
-    // This window has no folder IDs until the folder store lands.
-    std::move(done).Run(false);
+    const auto* folder = FindFolder(id);
+    if (folder) {
+      spaces().SetFolderCollapsed(window_.get(), id, !folder->collapsed);
+    }
+    std::move(done).Run(!!folder);
+  }
+
+  void UnloadFolder(const std::string& id) override {
+    if (const auto* folder = FindFolder(id)) {
+      open_desktop::UnloadFolder(window_.get(), *folder);
+    }
+  }
+
+  const Folder* FindFolder(const std::string& id) {
+    const auto* folder = window_ ? spaces().FindFolder(id) : nullptr;
+    return folder && folder->space == spaces().active() ? folder : nullptr;
+  }
+
+  void CreateFolder(const std::vector<std::string>& ids,
+                    const std::string& name,
+                    const std::optional<std::string>& parent_id) override {
+    const auto* parent = parent_id ? FindFolder(*parent_id) : nullptr;
+    if (!window_ || (parent_id && !parent) || name.size() > 400) {
+      return;
+    }
+    std::vector<tabs::TabInterface*> tabs;
+    base::flat_set<std::string> seen;
+    for (const auto& id : ids) {
+      auto* tab = Find(id);
+      if (!tab || !seen.insert(id).second) {
+        return;
+      }
+      tabs.push_back(tab);
+    }
+    static_cast<void>(
+        open_desktop::CreateFolder(window_.get(), tabs, name, parent));
+  }
+
+  void RenameFolder(const std::string& id, const std::string& name) override {
+    if (FindFolder(id) && name.size() <= 400) {
+      spaces().RenameFolder(window_.get(), id, name.empty() ? "Folder" : name);
+    }
+  }
+
+  void MoveToFolder(const std::string& id,
+                    const std::optional<std::string>& folder_id) override {
+    const auto* folder = folder_id ? FindFolder(*folder_id) : nullptr;
+    if (auto* tab = Find(id); tab && (!folder_id || folder)) {
+      MoveTabToFolder(tab, folder);
+    }
   }
 
   void SwitchSpace(const std::string& id) override {
-    if (auto* space = spaces().Find(id)) {
+    if (auto* space = window_ ? spaces().Find(id) : nullptr) {
       ActivateSpace(window_.get(), *space);
     }
   }
 
   void OpenSpaceMenu(const std::string& id) override {
-    if (auto* space = spaces().Find(id);
+    if (auto* space = window_ ? spaces().Find(id) : nullptr;
         page_.is_bound() && space && id == spaces().active()) {
       page_->EditSpace(mojom::Space::New(id, space->name, space->icon));
     }
@@ -264,14 +380,15 @@ class SidebarUI::Handler
 
   void CreateSpace(const std::string& name,
                    const std::optional<std::string>& icon) override {
-    if (ValidSpace(name, icon) && !window_->GetProfile()->IsOffTheRecord()) {
+    if (window_ && ValidSpace(name, icon) &&
+        !window_->GetProfile()->IsOffTheRecord()) {
       auto id = spaces().Create(window_.get(), name, icon);
       SwitchSpace(id);
     }
   }
 
   void RenameSpace(const std::string& id, const std::string& name) override {
-    if (auto* space = spaces().Find(id);
+    if (auto* space = window_ ? spaces().Find(id) : nullptr;
         space && ValidSpace(name, std::nullopt)) {
       spaces().Rename(window_.get(), *space, name);
     }
@@ -317,6 +434,12 @@ SidebarUI::SidebarUI(content::WebUI* web_ui) : ui::MojoWebUIController(web_ui) {
 
 SidebarUI::~SidebarUI() = default;
 
+SidebarUI* SidebarUI::ForContents(content::WebContents* contents) {
+  auto* ui = contents ? contents->GetWebUI() : nullptr;
+  auto* controller = ui ? ui->GetController() : nullptr;
+  return controller ? controller->GetAs<SidebarUI>() : nullptr;
+}
+
 void SidebarUI::Attach(content::WebContents* contents,
                        BrowserWindowInterface* window) {
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
@@ -325,6 +448,15 @@ void SidebarUI::Attach(content::WebContents* contents,
 void SidebarUI::SetImplicitHover(bool hovered) {
   if (handler_) {
     handler_->SetImplicitHover(hovered);
+  }
+}
+
+void SidebarUI::GetRowBounds(
+    mojom::SidebarPage::GetRowBoundsCallback callback) {
+  if (handler_) {
+    handler_->GetRowBounds(std::move(callback));
+  } else {
+    std::move(callback).Run(std::nullopt);
   }
 }
 
@@ -344,7 +476,30 @@ OverlayUI::~OverlayUI() = default;
 
 void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
   if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
+    receiver_.reset();
     receiver_.Bind(std::move(receiver));
+  }
+}
+
+void OverlayUI::Observe(mojo::PendingRemote<mojom::GlancePage> page) {
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    page_.reset();
+    page_.Bind(std::move(page));
+    changes_ = WindowSpaces::From(host->window.get())
+                   .Observe(base::BindRepeating(&OverlayUI::UpdateConfirmation,
+                                                base::Unretained(this)));
+    UpdateConfirmation();
+  }
+}
+
+void OverlayUI::UpdateConfirmation() {
+  auto* host =
+      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
+  if (host->window) {
+    auto* active = host->window->GetTabStripModel()->GetActiveTab();
+    page_->ConfirmClose(active && OpenTabData::From(active).confirming());
   }
 }
 

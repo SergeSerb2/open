@@ -1,0 +1,11 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1480,6 +1480,8 @@
+ 
+   if (is_mac || is_linux) {
+     deps += [
++      "//chrome/app:command_ids",
++      "//chrome/browser/ui:accelerator_table",
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",

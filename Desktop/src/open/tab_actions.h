@@ -1,6 +1,10 @@
 #ifndef OPEN_TAB_ACTIONS_H_
 #define OPEN_TAB_ACTIONS_H_
 
+#include <string_view>
+
+#include "base/memory/raw_ptr.h"
+#include "base/types/expected.h"
 #include "open/tab_data.h"
 
 namespace ui {
@@ -24,10 +28,30 @@ void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);
 void ActivateSpace(BrowserWindowInterface* window, const Space& space);
+struct SpaceShortcutModifiers {
+  int select;
+  int cycle;
+};
+SpaceShortcutModifiers GetSpaceShortcutModifiers();
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
 void MoveTab(tabs::TabInterface* tab, const Space& space);
+base::expected<std::string, std::string_view> CreateFolder(
+    BrowserWindowInterface* window,
+    const std::vector<tabs::TabInterface*>& tabs,
+    std::string name,
+    const Folder* parent);
+bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder);
+void UnloadFolder(BrowserWindowInterface* window, const Folder& folder);
+
+struct PinnedItem {
+  raw_ptr<tabs::TabInterface> tab;
+  raw_ptr<const Folder> folder;
+  std::vector<PinnedItem> children;
+};
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space);
 void ResetPin(tabs::TabInterface* tab, bool unload);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);

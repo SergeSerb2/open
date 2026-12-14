@@ -26,6 +26,7 @@ void Dispatch(std::string_view command,
 #if BUILDFLAG(IS_MAC)
 base::DictValue SendKey(BrowserWindowInterface* window,
                         const base::DictValue& args);
+base::DictValue SendText(BrowserWindowInterface* window, std::string_view text);
 base::DictValue SendClick(BrowserWindowInterface* window,
                           gfx::Point point,
                           const base::DictValue& args);

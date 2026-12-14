@@ -50,6 +50,17 @@ button {
   &:disabled { opacity: 0.5; }
 }
 
+#close[waitconfirmation] {
+  background: rgb(220, 53, 69);
+  color: white;
+  display: flex;
+  justify-content: space-evenly;
+  width: min(80px, 9vw);
+  height: 32px;
+  border-radius: 16px;
+}
+#close[waitconfirmation]::after { content: 'Esc'; }
+
 svg {
   width: 16px;
   fill: none;

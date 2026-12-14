@@ -107,9 +107,10 @@ const kFixtures: Record<State, () => Fixture> = {
           id: "folder-work",
           name: "Work",
           collapsed: false,
+          revealed: [],
           items: [tab("Board", { favicon: kIconBlue }), tab("Roadmap", { active: true })],
         },
-        { kind: "folder", id: "folder-reading", name: "Reading", collapsed: true, items: [tab("Article"), tab("Paper", { unloaded: true })] },
+        { kind: "folder", id: "folder-reading", name: "Reading", collapsed: true, revealed: [], items: [tab("Article"), tab("Paper", { unloaded: true })] },
         tab(kGlance),
       ],
       [tab(kSplitLeft), tab(kNotes, { audible: true })],
@@ -238,7 +239,37 @@ const actions: SidebarActions = {
   },
   toggleFolder(id) {
     const visit = (items: Item[]): Item[] =>
-      items.map(item => (item.kind === "folder" ? { ...item, collapsed: item.id === id ? !item.collapsed : item.collapsed, items: visit([...item.items]) } : item));
+      items.map(item => {
+        if (item.kind !== "folder") {
+          return item;
+        }
+        const children = visit([...item.items]);
+        if (item.id !== id) {
+          return {...item, items: children};
+        }
+        const active = (child: Item): readonly string[] => child.kind === "folder"
+          ? child.collapsed ? child.revealed : child.items.flatMap(active)
+          : child.active || child.multiselected ? [child.id] : [];
+        const revealed = item.collapsed ? [] : children.flatMap(active);
+        return {...item, collapsed: !item.collapsed, revealed, items: children};
+      });
+    for (const data of fixture.spaces) {
+      data.pinned = visit(data.pinned);
+    }
+    update();
+  },
+  unloadFolder(id) {
+    const unload = (items: readonly Item[]): Item[] => items.map(item => (
+      item.kind === "tab" ? {...item, active: false, unloaded: true}
+        : {...item, revealed: [], items: unload(item.items)}));
+    const visit = (items: readonly Item[]): Item[] => items.map(item => {
+      if (item.kind === "tab") {
+        return item;
+      }
+      return item.id === id ?
+        {...item, collapsed: true, revealed: [], items: unload(item.items)} :
+        {...item, items: visit(item.items)};
+    });
     for (const data of fixture.spaces) {
       data.pinned = visit(data.pinned);
     }

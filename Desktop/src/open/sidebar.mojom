@@ -21,6 +21,7 @@ struct Folder {
   string id;
   string name;
   bool collapsed;
+  array<string> revealed;
   array<Item> items;
 };
 
@@ -36,12 +37,23 @@ struct Space {
 };
 
 struct SidebarModel {
+  uint32 revision;
   bool split_limit;
   array<Row> essentials;
   array<Space> spaces;
   string active_space_id;
   array<Item> pinned;
   array<Row> tabs;
+  bool folders_available;
+};
+
+struct SidebarRegion {
+  string id;
+  double x;
+  double y;
+  double width;
+  double height;
+  bool visible;
 };
 
 enum Kind { kNormal, kPinned, kEssential };
@@ -50,11 +62,13 @@ interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
   EditSpace(Space? space);
+  GetRowBounds() => (array<SidebarRegion>? rows);
 };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
+  Rendered(uint32 revision);
   Activate(string id);
   ToggleSplit(string id);
   Close(string id);
@@ -66,6 +80,10 @@ interface Sidebar {
   ResetPinnedTab(string id);
   UnloadTab(string id);
   ToggleFolder(string id) => (bool accepted);
+  UnloadFolder(string id);
+  CreateFolder(array<string> tabs, string name, string? parent);
+  RenameFolder(string id, string name);
+  MoveToFolder(string tab, string? folder);
   SwitchSpace(string id);
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);
@@ -76,6 +94,10 @@ interface Sidebar {
 
 // Bound only to the on-demand Glance controls in the owning window.
 enum GlanceAction { kClose, kExpand, kSplit };
+interface GlancePage {
+  ConfirmClose(bool pending);
+};
 interface Glance {
+  Observe(pending_remote<GlancePage> page);
   Run(GlanceAction action);
 };

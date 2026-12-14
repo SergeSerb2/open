@@ -1,0 +1,181 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -961,17 +961,14 @@
+       auto& spaces = open_desktop::WindowSpaces::From(browser);
+       auto saved = window->extra_data.find(open_desktop::kWindowKey);
+       if (saved != window->extra_data.end()) {
+-        spaces.Restore(saved->second);
+-        spaces.RestoreFolders(browser);
++        spaces.BeginRestore(browser, saved->second);
+       }
+       bool did_show_browser = false;
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+                            browser == browser_to_activate, restored_tabs,
+                            &new_group_ids, did_show_browser);
+-      // The first tab can be temporarily active while the strip is built.
+       if (saved != window->extra_data.end()) {
+-        spaces.Restore(saved->second);
+-        spaces.Save(browser);
++        spaces.FinishRestore(browser);
+       }
+       // Newly created browsers should be shown by RestoreTabsToBrowser. If they
+       // aren't shown, they are likely to be never shown.
+@@ -1096,8 +1093,32 @@
+     // possible yet due the ordering of TabStripModelObserver notifications in
+     // an edge case.
+ 
+-    const int selected_tab_index = std::clamp(
+-        window.selected_tab_index, 0, static_cast<int>(window.tabs.size() - 1));
++    // Calculate positions in the actual restore set. A skipped tab must
++    // neither leave a hole nor cause a background pin to load first.
++    std::vector<const sessions::SessionTab*> restorable;
++    int selection = -1;
++    for (size_t index = 0; index < window.tabs.size(); ++index) {
++      const auto& tab = window.tabs[index];
++      auto it = tab->extra_data.find(open_desktop::kTabKey);
++      if (tab->navigations.empty() || (it != tab->extra_data.end() &&
++                                       it->second == open_desktop::kPreview)) {
++        continue;
++      }
++      if (static_cast<int>(index) == window.selected_tab_index) {
++        selection = static_cast<int>(restorable.size());
++      }
++      restorable.push_back(tab.get());
++    }
++    if (restorable.empty()) {
++      return;
++    }
++    if (selection < 0) {
++      auto next = std::ranges::find_if(
++          restorable, [](const auto* tab) { return !tab->pinned; });
++      selection = next == restorable.end()
++                      ? 0
++                      : static_cast<int>(next - restorable.begin());
++    }
+ 
+ #if defined(USE_AURA)
+     // Each restored tab's WebContents window is parented to the browser's
+@@ -1119,13 +1140,24 @@
+     // base::Time) can be mapped onto the TimeTicks timeline WebContents wants.
+     const base::Time now = base::Time::Now();
+     const base::TimeTicks now_ticks = base::TimeTicks::Now();
+-    for (int i = 0; i < static_cast<int>(window.tabs.size()); ++i) {
+-      const sessions::SessionTab& tab = *(window.tabs[i]);
++    const bool restore_selection_first = browser->GetTabStripModel()->empty();
++    WebContents* selected_contents = nullptr;
++    for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
++      // The strip activates its first tab even if ADD_ACTIVE was omitted.
++      // Insert the saved selection first so a background pin stays unloaded.
++      int i = step;
++      if (restore_selection_first) {
++        if (step == 0) {
++          i = selection;
++        } else if (step <= selection) {
++          i = step - 1;
++        }
++      }
++      const sessions::SessionTab& tab = *restorable[i];
+ 
+       // Loads are scheduled for each restored tab unless the tab is going to
+       // be selected as ShowBrowser() will load the selected tab.
+-      bool is_selected_tab =
+-          (initial_tab_count == 0) && (i == selected_tab_index);
++      bool is_selected_tab = (initial_tab_count == 0) && (i == selection);
+ 
+       // Convert the last active time because WebContents needs a TimeTicks.
+       const base::TimeTicks last_active_time_ticks =
+@@ -1134,11 +1166,24 @@
+       // If the browser already has tabs, we want to restore the new ones after
+       // the existing ones. E.g. this happens in Win8 Metro where we merge
+       // windows or when launching a hosted app from the app launcher.
+-      int tab_index = i + initial_tab_count;
+-      RestoreTab(tab, browser, is_active_browser, restored_tabs, new_group_ids,
+-                 &tabs_by_split_id, tab_index, is_selected_tab,
+-                 last_active_time_ticks, tab.last_active_time,
+-                 did_show_browser);
++      int tab_index = restore_selection_first && is_selected_tab
++                          ? 0
++                          : i + initial_tab_count;
++      WebContents* contents = RestoreTab(
++          tab, browser, is_active_browser, restored_tabs, new_group_ids,
++          &tabs_by_split_id, tab_index, is_selected_tab, last_active_time_ticks,
++          tab.last_active_time);
++      if (is_selected_tab) {
++        selected_contents = contents;
++      }
++    }
++
++    if (selected_contents) {
++      if (browser != browser_) {
++        did_show_browser = true;
++      }
++      ShowBrowser(browser, browser->GetTabStripModel()->GetIndexOfWebContents(
++                               selected_contents));
+     }
+ 
+     for (const auto& pair : tabs_by_split_id) {
+@@ -1151,6 +1196,7 @@
+       }
+ 
+       if (tab_contents_list.size() >= 2 && tab_contents_list.size() <= 4) {
++        std::ranges::sort(tab_index_list);
+         browser->GetTabStripModel()->RestoreSplit(
+             split_id, tab_index_list, split_tabs::SplitTabVisualData());
+       }
+@@ -1161,24 +1207,24 @@
+   // the last existing pinned tab. If |is_selected_tab| is true the tab will be
+   // shown after loading, otherwise it's loaded hidden. |last_active_time| is
+   // the value to use to set the last time the WebContents was made active.
+-  void RestoreTab(const sessions::SessionTab& tab,
+-                  BrowserWindowInterface* browser,
+-                  bool is_active_browser,
+-                  std::vector<RestoredTab>& restored_tabs,
+-                  base::flat_map<tab_groups::TabGroupId,
+-                                 tab_groups::TabGroupId>* new_group_ids,
+-                  std::map<split_tabs::SplitTabId,
+-                           std::vector<tabs::TabInterface*>>* tabs_by_split_id,
+-                  const int tab_index,
+-                  bool is_selected_tab,
+-                  base::TimeTicks last_active_time_ticks,
+-                  base::Time last_active_time,
+-                  bool& did_show_browser) {
++  WebContents* RestoreTab(
++      const sessions::SessionTab& tab,
++      BrowserWindowInterface* browser,
++      bool is_active_browser,
++      std::vector<RestoredTab>& restored_tabs,
++      base::flat_map<tab_groups::TabGroupId, tab_groups::TabGroupId>*
++          new_group_ids,
++      std::map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>*
++          tabs_by_split_id,
++      const int tab_index,
++      bool is_selected_tab,
++      base::TimeTicks last_active_time_ticks,
++      base::Time last_active_time) {
+     // It's possible (particularly for foreign sessions) to receive a tab
+     // without valid navigations. In that case, just skip it.
+     // See crbug.com/40290475.
+     if (tab.navigations.empty()) {
+-      return;
++      return nullptr;
+     }
+ 
+     SessionRestore::NotifySessionRestoreStartedLoadingTabs();
+@@ -1250,16 +1296,7 @@
+       (*tabs_by_split_id)[*tab.split_id].push_back(tab_interface);
+     }
+ 
+-    // If this isn't the selected tab, there's nothing else to do.
+-    if (!is_selected_tab) {
+-      return;
+-    }
+-
+-    if (browser != browser_) {
+-      did_show_browser = true;
+-    }
+-    ShowBrowser(browser, browser->GetTabStripModel()->GetIndexOfWebContents(
+-                             web_contents));
++    return web_contents;
+   }
+ 
+   void RestoreSplitTabVisualData(

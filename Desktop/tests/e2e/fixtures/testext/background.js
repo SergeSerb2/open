@@ -51,6 +51,9 @@ async function handleQuery(msg) {
     const tab = await api.tabs.create({ url: msg.url });
     return serializeTab(tab);
   }
+  if (q === "activate") {
+    return serializeTab(await api.tabs.update(msg.id, { active: true }));
+  }
   if (q === "remove") {
     await api.tabs.remove(msg.id);
     return { removed: msg.id };

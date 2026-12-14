@@ -6,8 +6,10 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/flat_set.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
@@ -25,6 +27,7 @@ namespace open_desktop {
 
 using OpenTabId = base::Uuid;
 inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
+inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 enum class TabKind { kNormal, kPinned, kEssential };
@@ -34,6 +37,18 @@ struct Space {
   std::string name;
   std::optional<std::string> icon;
   std::string last_tab;
+};
+
+inline constexpr size_t kMaxFolderDepth = 5;
+struct Folder {
+  std::string id;
+  std::string space;
+  std::string name;
+  std::optional<std::string> parent;
+  bool collapsed = false;
+  // Tabs revealed by selection stay under the collapsed header when focus
+  // moves away. This is window presentation state.
+  base::flat_set<std::string> revealed;
 };
 
 // Owned by the window's TabStripServiceFeature, independent of WebUI lifetime.
@@ -55,7 +70,17 @@ class WindowSpaces {
                      std::optional<std::string> icon);
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
-  bool split_limit() const { return base::TimeTicks::Now() < limit_until_; }
+  bool closing() const { return closing_; }
+  void BeginClose() { closing_ = true; }
+  void EndClose() { closing_ = false; }
+  bool split_limit() const { return limit_timer_.IsRunning(); }
+  // Input and the page's model updates travel on different pipes.
+  void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
+  uint32_t requested_revision() const {
+    return sidebar_wait_ && sidebar_action_.empty() ? revision_ : 0;
+  }
+  void SidebarRendered(uint32_t revision);
+  void SidebarActed(const std::string& id);
   void SelectEmpty(const Space& space) { active_ = space.id; }
   int ConstrainIndex(TabStripModel& strip,
                      tabs::TabInterface* tab,
@@ -64,14 +89,46 @@ class WindowSpaces {
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
   std::string Serialize() const;
-  void Restore(const std::string& data);
+  void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  void FinishRestore(BrowserWindowInterface* window);
+  const std::vector<Folder>& folders() const { return folders_; }
+  const Folder* FindFolder(const std::string& id) const;
+  bool Contains(const Folder& folder, const tabs::TabInterface* tab) const;
+  size_t FolderLevel(const Folder& folder) const;
+  std::string CreateFolder(BrowserWindowInterface* window,
+                           const std::string& space,
+                           std::string name,
+                           const Folder* parent);
+  void RenameFolder(BrowserWindowInterface* window,
+                    const std::string& id,
+                    std::string name);
+  void SetFolderCollapsed(BrowserWindowInterface* window,
+                          const std::string& id,
+                          bool collapsed);
+  void CollapseUnloadedFolder(BrowserWindowInterface* window,
+                              const Folder& root);
+  void ForgetRevealedTab(const tabs::TabInterface* tab);
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  bool closing_ = false;
   base::WeakPtr<BrowserWindowInterface> peer_;
-  base::TimeTicks limit_until_;
+  void CompleteSidebarWait(bool completed);
+  base::OneShotTimer limit_timer_;
+  base::OneShotTimer sidebar_timeout_;
+  base::OnceCallback<void(bool)> sidebar_wait_;
+  std::string sidebar_action_;
+  uint32_t revision_ = 0;
+  Folder* FindMutableFolder(const std::string& id);
+  void Restore(const std::string& data);
+  void RestoreFolders(BrowserWindowInterface* window);
+  void SaveFolders(BrowserWindowInterface* window, const std::string& space);
+  void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
+
   std::vector<Space> spaces_;
+  std::vector<Folder> folders_;
   std::string active_;
+  bool restoring_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
@@ -95,18 +152,25 @@ class OpenTabData {
   void PrepareForInsertion(WindowSpaces& spaces);
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
+  const std::optional<std::string>& folder() const { return folder_; }
   const auto& pinned_entry() const { return pinned_entry_; }
   tabs::TabInterface* parent() const { return parent_.get(); }
   tabs::TabInterface* glance() const { return glance_.get(); }
   void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
   void Detach();
   bool ConsumeGlanceClick();
+  bool ConfirmEscape(tabs::TabInterface* preview);
+  bool confirming() const { return confirmation_.IsRunning(); }
   bool grid() const { return grid_; }
+  bool single_left() const { return single_left_; }
+  static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
+                             tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const std::string& active) const;
   bool Changed(const GURL& url) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
+  void SetFolder(tabs::TabInterface* tab, const Folder* folder);
 
  private:
   void Save(tabs::TabInterface* tab);
@@ -116,15 +180,19 @@ class OpenTabData {
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
   base::WeakPtr<tabs::TabInterface> glance_;
+  base::OneShotTimer confirmation_;
+  bool single_left_ = false;
   bool grid_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
+  std::optional<std::string> folder_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
   base::CallbackListSubscription pinned_;
+  base::CallbackListSubscription detaching_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;
 };
 

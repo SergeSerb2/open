@@ -129,13 +129,14 @@ function createFolder(id: string): HTMLElement {
   const label = el("div", "folder-label", { role: "button", tabindex: "-1" });
   const icon = el("span", "folder-icon");
   icon.append(folderIcon());
+  const reset = el("button", "folder-reset", { "aria-label": "Unload Folder Tabs" });
   label.append(icon, el("span", "folder-name"));
-  folder.append(label, el("div", "folder-items"));
+  folder.append(label, reset, el("div", "folder-items"));
   return folder;
 }
 
-function holdsActive(items: readonly Item[]): boolean {
-  return items.some(item => (item.kind === "tab" ? item.active : holdsActive(item.items)));
+function descendantTabs(items: readonly Item[]): Tab[] {
+  return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
 }
 
 function createSpaceButton(id: string): HTMLElement {
@@ -214,6 +215,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   sidebar.append(essentials, space, footer);
 
+  const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
   const folderRows = new Map<string, HTMLElement>();
   const spaceButtons = new Map<string, HTMLElement>();
@@ -234,6 +236,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "tab-close": return actions.close(tabId);
       case "tab-reset": return actions.unloadTab(tabId);
       case "tab-reset-pin": return actions.resetPinnedTab(tabId);
+      case "folder-reset": return actions.unloadFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
       case "folder-label": return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
       case "new-tab": return actions.newTab();
       case "clear-tabs": return actions.closeUnpinned();
@@ -247,12 +250,18 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     }
   });
 
-  // Enter or Space on a focused tab activates it.
+  // Enter or Space activates a focused tab or toggles a folder.
   sidebar.addEventListener("keydown", event => {
-    const row = (event.target as Element).closest<HTMLElement>('[data-open="tab"]');
-    if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
+    if (event.key !== "Enter" && event.key !== " ") {
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (target.matches('[data-open="tab"]')) {
       event.preventDefault();
-      actions.activate(row.dataset["id"]!);
+      actions.activate(target.dataset["id"]!);
+    } else if (target.matches('[data-open="folder-label"]')) {
+      event.preventDefault();
+      actions.toggleFolder(target.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
     }
   });
 
@@ -290,6 +299,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   return function render(model: SidebarModel): void {
     current = model;
+    const liveSplits = new Set<string>();
     const liveTabs = new Set<string>();
     const liveFolders = new Set<string>();
 
@@ -311,7 +321,10 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
         folderRows.set(data.id, row);
       }
       liveFolders.add(data.id);
-      const active = holdsActive(data.items);
+      const revealed = data.collapsed
+        ? descendantTabs(data.items).filter(tab => data.revealed.includes(tab.id))
+        : [];
+      const active = revealed.length > 0;
       toggle(row, "collapsed", data.collapsed);
       toggle(row, "has-active", active);
       const label = find(row, "folder-label");
@@ -320,9 +333,8 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       svg.setAttribute("state", data.collapsed ? "close" : "open");
       svg.setAttribute("active", String(data.collapsed && active));
       find(row, "folder-name").textContent = data.name;
-      // A collapsed folder keeps only its active tab in view.
-      const items = data.collapsed ? data.items.filter(item => item.kind === "tab" && item.active) : data.items;
-      place(row.querySelector(':scope > [data-open="folder-items"]')!, items.map(pinnedItem));
+      const items = data.collapsed ? revealed : data.items;
+      place(row.querySelector(':scope > [data-open="folder-items"]')!, grouped(items, pinnedItem));
       return row;
     };
 
@@ -330,20 +342,27 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
     function grouped<T extends Item>(items: readonly T[], renderItem: (item: T) => HTMLElement): HTMLElement[] {
       const nodes: HTMLElement[] = [];
-      const groups = new Map<string, HTMLElement>();
+      const groups = new Map<HTMLElement, HTMLElement[]>();
       for (const item of items) {
         const row = renderItem(item);
         if (item.kind !== "tab" || !item.splitId) {
           nodes.push(row);
           continue;
         }
-        let group = groups.get(item.splitId);
+        let group = splitRows.get(item.splitId);
         if (!group) {
           group = el("div", "split", {role: "group", "aria-label": "Split View"});
-          groups.set(item.splitId, group);
-          nodes.push(group);
+          splitRows.set(item.splitId, group);
         }
-        group.append(row);
+        liveSplits.add(item.splitId);
+        if (!groups.has(group)) {
+          nodes.push(group);
+          groups.set(group, []);
+        }
+        groups.get(group)!.push(row);
+      }
+      for (const [group, rows] of groups) {
+        place(group, rows);
       }
       return nodes;
     }
@@ -378,7 +397,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     }));
     switcher.setAttribute("space-count", String(model.spaces.length));
 
-    for (const [cache, live] of [[tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
+    for (const [cache, live] of [[splitRows, liveSplits], [tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
       for (const id of cache.keys()) {
         if (!live.has(id)) {
           cache.delete(id);

@@ -3,6 +3,12 @@
 
 #include <memory>
 
+namespace gfx {
+class Rect;
+}
+namespace tabs {
+class TabInterface;
+}
 class BrowserWindowInterface;
 namespace views {
 class View;
@@ -18,6 +24,12 @@ inline constexpr int kGlanceViewId = 819502;
 void ShowGlance(BrowserWindowInterface* window,
                 views::View* contents,
                 views::View* foreground);
+gfx::Rect PaneBounds(tabs::TabInterface* tab,
+                     int index,
+                     int count,
+                     int width,
+                     int height);
+bool GlanceParentInteractive(views::View* contents);
 void HideGlance(views::View* contents);
 
 }  // namespace open_desktop

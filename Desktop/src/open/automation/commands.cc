@@ -1,6 +1,7 @@
 #include "open/automation/commands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 #include <utility>
@@ -8,18 +9,22 @@
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/version_info/version_info.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/ui/accelerator_table.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
@@ -40,12 +45,20 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/chromium_revision.h"
+#include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
+#include "ui/events/keycodes/dom/keycode_converter.h"
+#include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -85,7 +98,10 @@ constexpr Command kCommands[] = {
     {"split.create", "tabs:l layout:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
+    {"folder.create", "tabs:l name:s parent:s?"},
+    {"folder.set_collapsed", "folder:s collapsed:b"},
     {"session.status", "tab:s"},
+    {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
     {"tab.open", "window:i url:s space:s? container:s? foreground:b?"},
     {"tab.activate", "window:i tab:s"},
@@ -96,17 +112,14 @@ constexpr Command kCommands[] = {
     {"page.eval", "target:d js:s"},
 #if BUILDFLAG(IS_MAC)
     {"input.key", "window:i chord:s repeat:i?"},
+    {"input.type", "window:i text:s"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
 #endif
 };
 
 constexpr std::string_view kPending[] = {
-    "shortcuts.list",
     "extensions.list",
-    "folder.create",
-    "folder.set_collapsed",
     "container.create",
-    "input.type",
     "extensions.load_unpacked",
     "extensions.install_from_store",
     "extensions.open_popup",
@@ -114,6 +127,7 @@ constexpr std::string_view kPending[] = {
     "capture.window",
 #if !BUILDFLAG(IS_MAC)
     "input.key",
+    "input.type",
     "input.click",
 #endif
 };
@@ -165,6 +179,123 @@ Dict Hello() {
       .Set("implemented", std::move(implemented));
 }
 
+std::string Chord(const ui::Accelerator& accelerator) {
+  std::string result;
+  int modifiers = accelerator.modifiers();
+  if (modifiers & ui::EF_PLATFORM_ACCELERATOR) {
+    result += "Accel+";
+    modifiers &= ~ui::EF_PLATFORM_ACCELERATOR;
+  }
+  if (modifiers & ui::EF_CONTROL_DOWN) {
+    result += "Ctrl+";
+  }
+  if (modifiers & ui::EF_ALT_DOWN) {
+    result += "Alt+";
+  }
+  if (modifiers & ui::EF_SHIFT_DOWN) {
+    result += "Shift+";
+  }
+  if (modifiers & ui::EF_COMMAND_DOWN) {
+    result += "Meta+";
+  }
+  if (accelerator.key_code() >= ui::VKEY_A &&
+      accelerator.key_code() <= ui::VKEY_Z) {
+    result += static_cast<char>('A' + accelerator.key_code() - ui::VKEY_A);
+    return result;
+  }
+  ui::DomKey key;
+  ui::KeyboardCode code;
+  if (!ui::DomCodeToUsLayoutDomKey(
+          ui::UsLayoutKeyboardCodeToDomCode(accelerator.key_code()), 0, &key,
+          &code)) {
+    return {};
+  }
+  return result + ui::KeycodeConverter::DomKeyToKeyString(key);
+}
+
+List Shortcuts() {
+  // Map registered browser commands to the protocol's action names.
+  // Registered commands with no accelerator still have a protocol entry.
+  constexpr struct {
+    std::string_view action;
+    int command;
+  } actions[] = {
+      {"close-tab", IDC_CLOSE_TAB},
+      {"close-window", IDC_CLOSE_WINDOW},
+      {"new-tab", IDC_NEW_TAB},
+      {"back", IDC_BACK},
+      {"forward", IDC_FORWARD},
+      {"next-tab", IDC_SELECT_NEXT_TAB},
+      {"previous-tab", IDC_SELECT_PREVIOUS_TAB},
+      {"duplicate-tab", IDC_DUPLICATE_TAB},
+      {"key_savePage", IDC_SAVE_PAGE},
+      {"openFileKb", IDC_OPEN_FILE},
+      {"key_newNavigator", IDC_NEW_WINDOW},
+      {"key_privatebrowsing", IDC_NEW_INCOGNITO_WINDOW},
+      {"key_restoreLastClosedTabOrWindowOrSession", IDC_RESTORE_TAB},
+      {"focusURLBar", IDC_FOCUS_LOCATION},
+      {"key_quitApplication", IDC_EXIT},
+      {"key_find", IDC_FIND},
+      {"key_reload", IDC_RELOAD},
+      {"key_preferences", IDC_OPTIONS},
+      {"addBookmarkAsKb", IDC_BOOKMARK_THIS_TAB},
+      {"key_openAddons", IDC_MANAGE_EXTENSIONS},
+      {"printKb", IDC_PRINT},
+  };
+  auto entry = [](std::string_view action, List chords,
+                  std::string_view conflict, bool locked) {
+    return Dict()
+        .Set("action", action)
+        .Set("chords", std::move(chords))
+        .Set("conflict", conflict)
+        .Set("locked", locked);
+  };
+  List shortcuts;
+  const auto mappings = GetAcceleratorList();
+  for (const auto& [action, command] : actions) {
+    List chords;
+    auto add = [&](const ui::Accelerator& accelerator) {
+      auto chord = Chord(accelerator);
+      if (!chord.empty() && !std::ranges::contains(chords, Value(chord))) {
+        chords.Append(std::move(chord));
+      }
+    };
+#if BUILDFLAG(IS_MAC)
+    ui::Accelerator accelerator;
+    if (GetAcceleratorForCommandId(command, &accelerator)) {
+      add(accelerator);
+    }
+#endif
+    for (const auto& mapping : mappings) {
+      if (mapping.command_id == command) {
+        add(ui::Accelerator(mapping.keycode, mapping.modifiers));
+      }
+    }
+    shortcuts.Append(
+        entry(action, std::move(chords),
+              IsReservedCommand(command) ? "browser" : "website",
+              command == IDC_CLOSE_TAB || command == IDC_CLOSE_WINDOW));
+  }
+  shortcuts.Append(entry("glance-split", List(), "browser", false));
+  shortcuts.Append(entry("glance-expand", List(), "browser", false));
+  const auto [select, cycle] = GetSpaceShortcutModifiers();
+  for (int i = 1; i <= 10; ++i) {
+    auto key = static_cast<ui::KeyboardCode>(ui::VKEY_0 + i % 10);
+    shortcuts.Append(entry("space-switch-" + base::NumberToString(i),
+                           List().Append(Chord(ui::Accelerator(key, select))),
+                           "browser", false));
+  }
+  shortcuts.Append(
+      entry("space-forward",
+            List().Append(Chord(ui::Accelerator(ui::VKEY_RIGHT, cycle))),
+            "browser", false));
+  shortcuts.Append(
+      entry("space-backward",
+            List().Append(Chord(ui::Accelerator(ui::VKEY_LEFT, cycle))),
+            "browser", false));
+  return shortcuts;
+}
+
 int Id(Window* window) {
   return window->GetSessionID().id();
 }
@@ -192,6 +323,50 @@ ModelTab* FindTab(Window* scope, const std::string& id) {
              : nullptr;
 }
 
+Window* FindFolderWindow(const std::string& id) {
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (WindowSpaces::From(window).FindFolder(id)) {
+      return window;
+    }
+  }
+  return nullptr;
+}
+
+Dict CreateFolderCommand(const Dict& args) {
+  const auto& name = *args.FindString("name");
+  const auto* parent_id = args.FindString("parent");
+  Window* window = parent_id ? FindFolderWindow(*parent_id) : nullptr;
+  if (parent_id && !window) {
+    return Error("no_such_folder", *parent_id);
+  }
+  std::vector<ModelTab*> tabs;
+  base::flat_set<std::string> seen;
+  for (const auto& id : *args.FindList("tabs")) {
+    if (!id.is_string() || !seen.insert(id.GetString()).second) {
+      return Error("invalid_args", "Expected unique tab IDs");
+    }
+    auto* tab = FindTab(nullptr, id.GetString());
+    if (!tab) {
+      return Error("no_such_tab", id.GetString());
+    }
+    tabs.push_back(tab);
+    if (!window) {
+      window = tab->GetBrowserWindowInterface();
+    }
+  }
+  if (!window || name.size() > 400) {
+    return Error("invalid_args", "Expected a name and a tab or parent");
+  }
+  const auto* parent =
+      parent_id ? WindowSpaces::From(window).FindFolder(*parent_id) : nullptr;
+  auto result = CreateFolder(window, tabs, name, parent);
+  if (!result.has_value()) {
+    return Error("rejected", "Cannot create folder",
+                 Dict().Set("reason", result.error()));
+  }
+  return Success(Value(Dict().Set("folder", *result)));
+}
+
 Dict Bounds(const gfx::Rect& rect) {
   return Dict()
       .Set("x", rect.x())
@@ -204,29 +379,30 @@ bool Live(content::WebContents* contents) {
   return contents->GetPrimaryMainFrame()->IsRenderFrameLive();
 }
 
-Dict Describe(ModelTab* tab, bool history) {
+Dict Describe(ModelTab* tab, Window* scope, bool history) {
   auto* contents = tab->GetContents();
   auto& controller = contents->GetController();
-  const int window = Id(tab->GetBrowserWindowInterface());
+  auto* owner = tab->GetBrowserWindowInterface();
+  const bool local = !scope || scope == owner;
   const auto& data = OpenTabData::From(tab);
   const bool essential = data.kind() == TabKind::kEssential;
   const auto& pin = data.pinned_entry();
   auto result =
       Dict()
           .Set("id", OpenTabData::Id(tab))
-          .Set("window", window)
-          .Set("live_in_window", window)
+          .Set("window", Id(scope ? scope : owner))
+          .Set("live_in_window", Id(owner))
           .Set("kind", essential ? "essential"
                        : pin     ? "pinned"
                                  : "normal")
           .Set("space", essential ? Value() : Value(data.space()))
-          .Set("folder", Value())
+          .Set("folder", data.folder() ? Value(*data.folder()) : Value())
           .Set("container", "")
           .Set("title", contents->GetTitle())
           .Set("url", contents->GetLastCommittedURL().spec())
-          .Set("active", tab->IsActivated())
-          .Set("loaded", Live(contents))
-          .Set("loading", contents->IsLoading())
+          .Set("active", local && tab->IsActivated())
+          .Set("loaded", local && Live(contents))
+          .Set("loading", local && contents->IsLoading())
           .Set("chrome_tab_id",
                sessions::SessionTabHelper::IdForTab(contents).id())
           .Set("glance_parent",
@@ -262,6 +438,56 @@ Dict Describe(ModelTab* tab, bool history) {
   return result;
 }
 
+bool HasRevealedTab(const PinnedItem& item, const Folder& folder) {
+  return item.tab ? folder.revealed.contains(OpenTabData::Id(item.tab))
+                  : std::ranges::any_of(item.children, [&](const auto& child) {
+                      return HasRevealedTab(child, folder);
+                    });
+}
+
+Dict PinnedNode(Window* window,
+                const PinnedItem& item,
+                int level,
+                const Folder* hidden_by) {
+  if (item.tab && item.tab->IsSplit()) {
+    List members;
+    for (auto* pane : SplitPanes(item.tab)) {
+      members.Append(Describe(pane, window, false));
+    }
+    return Dict()
+        .Set("type", "split")
+        .Set("id", item.tab->GetSplit()->ToString())
+        .Set("layout", SplitLayout(item.tab))
+        .Set("tabs", std::move(members));
+  }
+  if (item.tab) {
+    return Dict()
+        .Set("type", "tab")
+        .Set("visible", !hidden_by || hidden_by->revealed.contains(
+                                          OpenTabData::Id(item.tab)))
+        .Set("tab", Describe(item.tab, window, false));
+  }
+  const auto& folder = *item.folder;
+  const auto* ancestor = hidden_by          ? hidden_by
+                         : folder.collapsed ? &folder
+                                            : nullptr;
+  List children;
+  for (const auto& child : item.children) {
+    if (!child.tab || !child.tab->IsSplit() ||
+        SplitPanes(child.tab).front() == child.tab) {
+      children.Append(PinnedNode(window, child, level + 1, ancestor));
+    }
+  }
+  return Dict()
+      .Set("type", "folder")
+      .Set("id", folder.id)
+      .Set("name", folder.name)
+      .Set("collapsed", folder.collapsed)
+      .Set("level", level)
+      .Set("has_active", folder.collapsed && HasRevealedTab(item, folder))
+      .Set("children", std::move(children));
+}
+
 Dict Tree(Window* window) {
   const auto& model = WindowSpaces::From(window);
   List spaces, essentials;
@@ -275,16 +501,16 @@ Dict Tree(Window* window) {
       }
       if (data.kind() == TabKind::kEssential) {
         if (space.id == model.active()) {
-          essentials.Append(Describe(tab, false));
+          essentials.Append(Describe(tab, window, false));
         }
-      } else if (data.space() == space.id) {
-        auto& section = data.kind() == TabKind::kPinned ? pinned : normal;
+      } else if (data.kind() == TabKind::kNormal && data.space() == space.id) {
+        auto& section = normal;
         if (auto split = tab->GetSplit()) {
           auto panes = SplitPanes(tab);
           if (panes.front() == tab) {
             List members;
             for (auto* pane : panes) {
-              members.Append(Describe(pane, false));
+              members.Append(Describe(pane, window, false));
             }
             section.Append(Dict()
                                .Set("type", "split")
@@ -296,8 +522,14 @@ Dict Tree(Window* window) {
           section.Append(Dict()
                              .Set("type", "tab")
                              .Set("visible", true)
-                             .Set("tab", Describe(tab, false)));
+                             .Set("tab", Describe(tab, window, false)));
         }
+      }
+    }
+    for (const auto& item : PinnedItems(window, space.id)) {
+      if (!item.tab || !item.tab->IsSplit() ||
+          SplitPanes(item.tab).front() == item.tab) {
+        pinned.Append(PinnedNode(window, item, 0, nullptr));
       }
     }
     spaces.Append(Dict()
@@ -323,9 +555,10 @@ gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
   return bounds;
 }
 
-Dict Layout(Window* window) {
+void Layout(Window* window, Reply reply) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* widget = view->GetWidget();
+  widget->LayoutRootViewIfNecessary();
   const auto client = widget->GetClientAreaBoundsInScreen();
   Dict regions;
   auto add = [&](std::string_view name, views::View* child) {
@@ -338,7 +571,6 @@ Dict Layout(Window* window) {
   add("sidebar", view->vertical_tab_strip_region_view_for_testing());
   add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
-  view->GetWidget()->LayoutRootViewIfNecessary();
   if (view->GetViewByID(kGlanceViewId)) {
     add("glance", view->GetActiveContentsWebView());
   }
@@ -348,12 +580,56 @@ Dict Layout(Window* window) {
       add("pane:" + OpenTabData::Id(contents), pane);
     }
   }
-  return Dict()
-      .Set("scale", widget->GetCompositor()->device_scale_factor())
-      .Set("client",
-           Dict().Set("width", client.width()).Set("height", client.height()))
-      .Set("regions", std::move(regions))
-      .Set("missing", List().Append("regions.tab:*"));
+  auto reply_layout =
+      Dict()
+          .Set("scale", widget->GetCompositor()->device_scale_factor())
+          .Set("client", Dict()
+                             .Set("width", client.width())
+                             .Set("height", client.height()))
+          .Set("regions", std::move(regions));
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  auto* ui =
+      sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+  if (!ui) {
+    reply_layout.Set("missing", List().Append("regions.tab:*"));
+    std::move(reply).Run(Success(Value(std::move(reply_layout))));
+    return;
+  }
+  const auto sidebar_bounds = ClientBounds(view, sidebar);
+  using Rows = std::optional<std::vector<mojom::SidebarRegionPtr>>;
+  ui->GetRowBounds(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      base::BindOnce(
+          [](Reply done, Dict layout, gfx::Rect bounds, bool drawn, Rows rows) {
+            auto& row_regions = *layout.FindDict("regions");
+            if (!rows) {
+              layout.Set("missing", List().Append("regions.tab:*"));
+              return std::move(done).Run(Success(Value(std::move(layout))));
+            }
+            for (const auto& row : *rows) {
+              std::string_view id(row->id);
+              if ((!id.starts_with("tab:") && !id.starts_with("folder:")) ||
+                  !base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
+                       .is_valid() ||
+                  !std::isfinite(row->x) || !std::isfinite(row->y) ||
+                  !std::isfinite(row->width) || !std::isfinite(row->height) ||
+                  row->width < 0 || row->height < 0) {
+                return std::move(done).Run(
+                    Error("internal", "Invalid sidebar bounds"));
+              }
+              row_regions.Set(row->id,
+                              Dict()
+                                  .Set("x", bounds.x() + row->x)
+                                  .Set("y", bounds.y() + row->y)
+                                  .Set("width", row->width)
+                                  .Set("height", row->height)
+                                  .Set("visible", drawn && row->visible));
+            }
+            std::move(done).Run(Success(Value(std::move(layout))));
+          },
+          std::move(reply), std::move(reply_layout), sidebar_bounds,
+          sidebar->IsDrawn()),
+      Rows()));
 }
 
 Dict State(Window* window) {
@@ -374,22 +650,27 @@ Dict State(Window* window) {
                             !tabs::VerticalTabStripStateController::From(window)
                                  ->IsCollapsed())
                    .Set("side", "left"))
-          .Set("urlbar", Dict()
-                             .Set("open", bar && bar->IsFocusWithin())
-                             .Set("floating", false)
-                             .Set("newtab", false))
+          .Set("urlbar",
+               Dict()
+                   .Set("open", bar && bar->IsFocusWithin())
+                   .Set("floating", false)
+                   .Set("newtab", false)
+                   .Set("query", bar ? bar->GetOmniboxView()->GetText()
+                                     : std::u16string()))
           .Set("glance", Value())
           .Set("missing", List()
                               .Append("compact")
                               .Append("urlbar.search_mode")
-                              .Append("urlbar.query")
                               .Append("urlbar.results"));
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
   if (parent) {
-    state.Set("glance", Dict()
-                            .Set("tab", OpenTabData::Id(active))
-                            .Set("parent", OpenTabData::Id(parent))
-                            .Set("parent_interactive", false));
+    state.Set("glance",
+              Dict()
+                  .Set("tab", OpenTabData::Id(active))
+                  .Set("parent", OpenTabData::Id(parent))
+                  .Set("parent_interactive",
+                       GlanceParentInteractive(view->multi_contents_view()))
+                  .Set("confirming", OpenTabData::From(active).confirming()));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -408,16 +689,17 @@ Dict State(Window* window) {
     toasts.Append(Dict().Set("kind", "split-limit"));
   }
   state.Set("toasts", std::move(toasts));
-  if (active && active->IsSplit()) {
+  auto* split_tab = parent ? parent : active;
+  if (split_tab && split_tab->IsSplit()) {
     List panes;
-    for (auto* pane : SplitPanes(active)) {
+    for (auto* pane : SplitPanes(split_tab)) {
       panes.Append(Dict()
                        .Set("tab", OpenTabData::Id(pane))
-                       .Set("active", pane == active));
+                       .Set("active", pane == split_tab));
     }
     state.Set("split", Dict()
-                           .Set("id", active->GetSplit()->ToString())
-                           .Set("layout", SplitLayout(active))
+                           .Set("id", split_tab->GetSplit()->ToString())
+                           .Set("layout", SplitLayout(split_tab))
                            .Set("panes", std::move(panes)));
   } else {
     state.Set("split", Value());
@@ -472,8 +754,15 @@ Dict OpenTab(Window* window, const Dict& args) {
 Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
   auto* window = tab->GetBrowserWindowInterface();
   if (cmd == "tab.get") {
-    return Success(
-        Value(Describe(tab, args.FindBool("history").value_or(false))));
+    return Success(Value(Describe(
+        tab,
+        args.FindInt("window") ? FindWindow(*args.FindInt("window")) : window,
+        args.FindBool("history").value_or(false))));
+  }
+  if (OpenTabData::From(tab).parent() &&
+      (cmd == "tab.move" || cmd == "tab.set_kind")) {
+    return Error("rejected", "Attached preview",
+                 Dict().Set("reason", "glance"));
   }
   if (cmd == "tab.activate") {
     ActivateInWindow(FindWindow(*args.FindInt("window")), tab);
@@ -527,15 +816,9 @@ views::View* PageTarget(BrowserView* view, ModelTab* tab) {
   return pane && pane->IsDrawn() ? pane->contents_view() : nullptr;
 }
 
-// Native hit testing, the renderer input queue and the sidebar Mojo handler
-// can finish on different turns. Return after the frame following the click,
-// without changing selection or focus from the automation handler.
-void ReplyAfterInput(content::WebContents* contents, Dict result, Reply reply) {
-  contents->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
-      [](Reply reply, Dict result, bool presented) {
-        std::move(reply).Run(std::move(result));
-      },
-      std::move(reply), std::move(result)));
+Dict SidebarTimeout(std::string_view what) {
+  return Error("timeout", "Sidebar did not acknowledge input",
+               Dict().Set("what", what));
 }
 
 void ClickAt(base::WeakPtr<Window> window,
@@ -568,14 +851,28 @@ void ClickAt(base::WeakPtr<Window> window,
         Error("not_visible", "Center outside viewport"));
   }
   auto result = SendClick(window.get(), point, args);
-  if (!sidebar) {
+  if (!sidebar || !result.FindBool("ok").value()) {
     return std::move(reply).Run(std::move(result));
   }
-  ReplyAfterInput(static_cast<views::WebView*>(target)->web_contents(),
-                  std::move(result), std::move(reply));
+  if (!window || !tab) {
+    return std::move(reply).Run(Error("no_such_tab", "Target closed"));
+  }
+  WindowSpaces::From(window.get())
+      .AwaitSidebar(OpenTabData::Id(tab.get()),
+                    base::BindOnce(
+                        [](Reply reply, Dict result, bool acted) {
+                          std::move(reply).Run(acted
+                                                   ? std::move(result)
+                                                   : SidebarTimeout("action"));
+                        },
+                        std::move(reply), std::move(result)));
 }
 
-void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
+void Click(Window* window,
+           ModelTab* tab,
+           const Dict& args,
+           Reply reply,
+           bool rendered = false) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   const auto& target = *args.FindDict("target");
   const auto& surface = *target.FindString("surface");
@@ -590,6 +887,24 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
     if (!sidebar || !sidebar->IsDrawn()) {
       return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
     }
+    if (OpenTabData::From(tab).parent()) {
+      return std::move(reply).Run(Error("not_visible", "No preview row"));
+    }
+    if (!rendered) {
+      // Force a fresh projection even if batched tab events are still queued.
+      return WindowSpaces::From(window).AwaitSidebar(
+          {}, base::BindOnce(
+                  [](base::WeakPtr<Window> window, base::WeakPtr<ModelTab> tab,
+                     Dict args, Reply reply, bool ready) {
+                    if (!window || !tab || !ready) {
+                      return std::move(reply).Run(SidebarTimeout("model"));
+                    }
+                    Click(window.get(), tab.get(), args, std::move(reply),
+                          true);
+                  },
+                  window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(),
+                  std::move(reply)));
+    }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
   } else if (!PageTarget(view, tab)) {
@@ -599,8 +914,17 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
     return std::move(reply).Run(Error("not_loaded", "Page unloaded"));
   } else if (surface == "pane") {
     auto bounds = ClientBounds(view, PageTarget(view, tab));
+    auto weak = contents->GetWeakPtr();
     auto result = SendClick(window, bounds.CenterPoint(), args);
-    return ReplyAfterInput(contents, std::move(result), std::move(reply));
+    if (!result.FindBool("ok").value() || !weak) {
+      return std::move(reply).Run(std::move(result));
+    }
+    return weak->GetPrimaryMainFrame()->InsertVisualStateCallback(
+        base::BindOnce(
+            [](Reply reply, Dict result, bool presented) {
+              std::move(reply).Run(std::move(result));
+            },
+            std::move(reply), std::move(result)));
   } else if (surface == "page" && target.FindString("selector")) {
     selector = *target.FindString("selector");
   } else {
@@ -647,9 +971,10 @@ void SavedHistory(
         for (const auto& entry : tab->navigations) {
           entries.Append(Dict().Set("url", entry.virtual_url().spec()));
         }
-        result.Set("saved", Dict()
-                                .Set("entries", std::move(entries))
-                                .Set("index", tab->current_navigation_index));
+        result.Set("saved",
+                   Dict()
+                       .Set("entries", std::move(entries))
+                       .Set("index", tab->normalized_navigation_index()));
       }
     }
   }
@@ -737,6 +1062,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
   }
+  if (cmd == "folder.create") {
+    return std::move(reply).Run(CreateFolderCommand(args));
+  }
+  if (cmd == "folder.set_collapsed") {
+    const auto& id = *args.FindString("folder");
+    auto* owner = FindFolderWindow(id);
+    if (!owner) {
+      return std::move(reply).Run(Error("no_such_folder", id));
+    }
+    WindowSpaces::From(owner).SetFolderCollapsed(owner, id,
+                                                 *args.FindBool("collapsed"));
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "shortcuts.list") {
+    return std::move(reply).Run(Success(Value(Shortcuts())));
+  }
   if (cmd == "window.new") {
     Window* source = nullptr;
     if (args.FindBool("synced").value_or(true)) {
@@ -800,8 +1141,15 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(List())));
   }
   if (cmd == "pref.set") {
-    if (*args.FindString("name") != "glance.activation_modifiers") {
-      return std::move(reply).Run(Error("not_implemented", "Preference"));
+    const auto& name = *args.FindString("name");
+    if (name != "glance.activation_modifiers") {
+      const bool known = name == "pinned.close_behavior" ||
+                         name == "tabs.select_recently_used_on_close" ||
+                         name == "spaces.wrap_around" ||
+                         name == "urlbar.replace_newtab" ||
+                         name.starts_with("shortcuts.conflict.");
+      return std::move(reply).Run(
+          Error(known ? "not_implemented" : "invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
     if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
@@ -899,7 +1247,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
   if (cmd == "ui.layout") {
-    return std::move(reply).Run(Success(Value(Layout(window))));
+    return Layout(window, std::move(reply));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
@@ -910,6 +1258,40 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
 #if BUILDFLAG(IS_MAC)
   if (cmd == "input.key") {
     return std::move(reply).Run(SendKey(window, args));
+  }
+  if (cmd == "input.type") {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    auto* focused = view->GetFocusManager()->GetFocusedView();
+    auto* sidebar =
+        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* page = view->GetActiveContentsWebView();
+    auto* web = sidebar && sidebar->Contains(focused) ? sidebar
+                : page->Contains(focused)             ? page
+                                                      : nullptr;
+    if (web ? !web->web_contents() ||
+                  !web->web_contents()->IsFocusedElementEditable()
+            : view->GetWidget()->GetInputMethod()->GetTextInputType() ==
+                  ui::TEXT_INPUT_TYPE_NONE) {
+      return std::move(reply).Run(
+          Error("not_visible", "No focused text input"));
+    }
+    auto contents = web ? web->web_contents()->GetWeakPtr() : nullptr;
+    auto result = SendText(window, *args.FindString("text"));
+    if (!web || !result.FindBool("ok").value()) {
+      return std::move(reply).Run(std::move(result));
+    }
+    if (!contents || !contents->GetFocusedFrame()) {
+      return std::move(reply).Run(Error("not_visible", "Text target closed"));
+    }
+    // Wait for the renderer to process the IME commit before replying.
+    return contents->GetFocusedFrame()->InsertVisualStateCallback(
+        base::BindOnce(
+            [](Reply done, bool presented) {
+              std::move(done).Run(
+                  presented ? Success()
+                            : Error("not_visible", "Text target closed"));
+            },
+            std::move(reply)));
   }
 #endif
   const auto* target = args.FindDict("target");
@@ -941,6 +1323,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "No session service",
                 Dict().Set("reason", "private-window")));
     }
+    // Folders live in profile preferences. A durability read must also
+    // wait for any pending preference writes before acknowledging a save.
+    auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+    reply = base::BindOnce(
+        [](base::WeakPtr<Profile> profile, Reply done, Dict response) {
+          if (!profile) {
+            return std::move(done).Run(Error("internal", "Profile closed"));
+          }
+          profile->GetPrefs()->CommitPendingWrite(
+              base::BindOnce(std::move(done), std::move(response)));
+        },
+        profile->GetWeakPtr(), std::move(reply));
     return service->command_storage_manager()->GetCurrentSessionCommands(
         base::BindOnce(&SavedHistory,
                        sessions::SessionTabHelper::IdForTab(tab->GetContents()),

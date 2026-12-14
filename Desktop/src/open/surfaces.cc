@@ -15,14 +15,38 @@
 #include "open/tab_actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
+#include "ui/views/view_tracker.h"
 
 namespace open_desktop {
+
+gfx::Rect PaneBounds(tabs::TabInterface* tab,
+                     int index,
+                     int count,
+                     int width,
+                     int height) {
+  const auto& data = OpenTabData::From(tab);
+  const bool grid = data.grid() && count > 2;
+  const bool vertical = SplitLayout(tab) == "hsep";
+  const int columns = grid ? 2 : vertical ? 1 : count;
+  const int left_count = data.single_left() ? 1 : 2;
+  const int column = grid ? (index >= left_count) : vertical ? 0 : index;
+  const int row = grid ? index - column * left_count : vertical ? index : 0;
+  const int rows = grid       ? (column ? count - left_count : left_count)
+                   : vertical ? count
+                              : 1;
+  const int left = column * (width + 1) / columns;
+  const int right = (column + 1) * (width + 1) / columns - 8;
+  const int top = 9 + row * height / rows;
+  const int bottom = (row + 1) * height / rows;
+  return gfx::Rect(left, top, right - left, bottom - top);
+}
 
 namespace {
 
@@ -59,7 +83,10 @@ class Overlay : public views::View, public views::ViewObserver {
   METADATA_HEADER(Overlay, views::View)
 
  public:
-  Overlay(BrowserWindowInterface* window, views::View* contents) {
+  Overlay(BrowserWindowInterface* window,
+          views::View* contents,
+          views::View* foreground) {
+    foreground_.SetView(foreground);
     SetID(kGlanceViewId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetLayoutManager(std::make_unique<views::FillLayout>());
@@ -68,21 +95,23 @@ class Overlay : public views::View, public views::ViewObserver {
 
     auto* preview = window->GetTabStripModel()->GetActiveTab();
     auto* owner = OpenTabData::From(preview).parent();
-    auto* page =
-        AddChildView(std::make_unique<views::WebView>(window->GetProfile()));
-    page->SetCanProcessEventsWithinSubtree(false);
-    page->SetEnabled(false);
-    page->SetWebContents(owner->GetContents());
-    page->SetPaintToLayer();
-    page->layer()->SetOpacity(.3f);
-    gfx::Transform scale;
-    scale.Translate(width() * .015f, height() * .015f);
-    scale.Scale(.97f, .97f);
-    page->SetTransform(scale);
+    owner_ = owner->GetWeakPtr();
+    backdrop_ = AddChildView(std::make_unique<views::View>());
+    backdrop_->SetCanProcessEventsWithinSubtree(false);
+    backdrop_->SetEnabled(false);
+    backdrop_->SetPaintToLayer();
+    backdrop_->layer()->SetOpacity(.3f);
+    auto panes = owner->IsSplit() ? SplitPanes(owner) : Panes{owner};
+    for (auto* pane : panes) {
+      auto* page = backdrop_->AddChildView(
+          std::make_unique<views::WebView>(window->GetProfile()));
+      page->SetWebContents(pane->GetContents());
+    }
+    LayoutBackdrop();
 
     auto* controls =
         AddChildView(std::make_unique<Surface>(window->GetProfile()));
-    const bool limit = owner->IsPinned() ||
+    const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
                        (owner->IsSplit() && SplitPanes(owner).size() == 4);
     const GURL url(limit ? "chrome://open-overlay/#limit"
                          : "chrome://open-overlay/");
@@ -92,23 +121,54 @@ class Overlay : public views::View, public views::ViewObserver {
     controls->LoadInitialURL(url);
 
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
-        [](base::WeakPtr<tabs::TabInterface> preview, views::View* host) {
-          if (!preview || !OpenTabData::From(preview.get()).parent()) {
+        [](const std::string& id, views::View* host) {
+          auto* preview = OpenTabData::Find(id);
+          if (!preview || !OpenTabData::From(preview).parent()) {
             HideGlance(host);
           }
         },
-        preview->GetWeakPtr(), base::Unretained(contents)));
+        OpenTabData::Id(preview), base::Unretained(contents)));
+  }
+
+  bool interactive() const { return backdrop_->GetEnabled(); }
+
+  void ResetAnimation() {
+    auto* foreground = foreground_.view();
+    if (foreground && foreground->layer()) {
+      foreground->layer()->GetAnimator()->StopAnimating();
+      foreground->SetTransform(gfx::Transform());
+      foreground->layer()->SetOpacity(1.f);
+    }
   }
 
  private:
+  void LayoutBackdrop() {
+    const int count = backdrop_->children().size();
+    int i = 0;
+    for (const auto& page : backdrop_->children()) {
+      page->SetBoundsRect(
+          count > 1 && owner_ && owner_->IsSplit()
+              ? PaneBounds(owner_.get(), i++, count, width(), height())
+              : GetLocalBounds());
+    }
+    gfx::Transform scale;
+    scale.Translate(width() * .015f, height() * .015f);
+    scale.Scale(.97f, .97f);
+    backdrop_->SetTransform(scale);
+  }
+
   void OnViewBoundsChanged(views::View* contents) override {
     SetBoundsRect(contents->GetLocalBounds());
+    LayoutBackdrop();
   }
 
   void OnViewIsDeleting(views::View* contents) override {
     observation_.Reset();
   }
 
+  base::WeakPtr<tabs::TabInterface> owner_;
+  raw_ptr<views::View> backdrop_;
+  views::ViewTracker foreground_;
   base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
 };
@@ -132,13 +192,19 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
 
 void SetSidebarHovered(views::View* region, bool hovered) {
   auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
-  if (auto* ui = sidebar->web_contents()->GetWebUI()) {
-    ui->GetController()->GetAs<SidebarUI>()->SetImplicitHover(hovered);
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetImplicitHover(hovered);
   }
+}
+
+bool GlanceParentInteractive(views::View* contents) {
+  auto* overlay = static_cast<Overlay*>(contents->GetViewByID(kGlanceViewId));
+  return !overlay || overlay->interactive();
 }
 
 void HideGlance(views::View* contents) {
   if (auto* view = contents->GetViewByID(kGlanceViewId)) {
+    static_cast<Overlay*>(view)->ResetAnimation();
     auto removed = contents->RemoveChildViewT(view);
     contents->InvalidateLayout();
   }
@@ -147,9 +213,14 @@ void HideGlance(views::View* contents) {
 void ShowGlance(BrowserWindowInterface* window,
                 views::View* contents,
                 views::View* foreground) {
-  contents->AddChildViewAt(std::make_unique<Overlay>(window, contents), 1);
+  contents->AddChildViewAt(
+      std::make_unique<Overlay>(window, contents, foreground),
+      contents->GetIndexOf(foreground).value());
   contents->InvalidateLayout();
   if (gfx::Animation::ShouldRenderRichAnimation()) {
+    if (!foreground->layer()) {
+      foreground->SetPaintToLayer();
+    }
     gfx::Transform start;
     start.Translate(contents->width() * .04f, contents->height() * .05f);
     start.Scale(.9f, .9f);
