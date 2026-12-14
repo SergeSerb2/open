@@ -1,0 +1,286 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Open Desktop toast notification overlay styles.
+ *
+ * Adapted from Zen, commit a9b6d24f890de22ec0ea6b547d278431a2c02ed1
+ * (/home/serge/.cache/open-desktop/zen-src):
+ *   src/zen/common/styles/zen-popup.css            (#zen-toast-container, .zen-toast)
+ *   src/zen/common/styles/zen-buttons.css          (.zen-raised-button)
+ *   src/zen/common/styles/zen-tokens.css           (components/popup tokens)
+ *   src/zen/common/modules/ZenToasts.mjs           (enter/reuse/exit motion)
+ *
+ * Reuses --open-* tokens from ../../sidebar/tokens.css.
+ */
+
+:root {
+  color-scheme: light;
+  font-family: var(--open-font-ui);
+  font-size: var(--open-font-size-ui);
+
+  --open-element-separation: 8px;
+  --open-toast-padding: 6px;
+  --open-toast-max-height: 42px;
+  --open-toast-shadow: light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.4)) 0 0 22px 2px;
+  --open-toast-shortcut-bg: light-dark(oklch(1 0 0 / 40%), oklch(1 0 0 / 10%));
+  --open-toast-text: light-dark(rgba(0, 0, 0, 0.8), rgba(255, 255, 255, 0.8));
+  --open-toast-button-bg: light-dark(rgb(241 240 238), rgb(56 56 60));
+  --open-toast-button-fg: light-dark(rgb(46 52 54), rgb(255 255 255));
+
+  /* Motion spring(bounce=0.2, duration=0.5s) normalized from Zen 1.26b rAF
+     capture (.re/zen-capture/measure.json animations.toast_reuse phase 2:
+     peaks at normalized 1.0151 at 57.6%, scale 1.0121 from 0.2 -> 1). */
+  --open-toast-spring: linear(
+    0 0%,
+    0.0315 3.4%,
+    0.1279 6.8%,
+    0.2561 10.2%,
+    0.3853 13.6%,
+    0.5025 16.9%,
+    0.6217 20.3%,
+    0.7131 23.7%,
+    0.7896 27.1%,
+    0.8586 30.5%,
+    0.9086 33.9%,
+    0.9478 37.3%,
+    0.9742 40.7%,
+    0.9895 44%,
+    1.0027 47.5%,
+    1.0104 50.8%,
+    1.0137 54.2%,
+    1.0151 57.6%,
+    1.0148 61%,
+    1.0133 64.4%,
+    1.0117 67.8%,
+    1.0098 71.2%,
+    1.0078 74.6%,
+    1.006 78%,
+    1.0045 81.4%,
+    1.0033 84.7%,
+    1.0023 88.1%,
+    1.0016 91.4%,
+    1.0009 94.9%,
+    1.0005 98.3%,
+    1 100%
+  );
+  /* Motion default easeOut (design-system.md §4.1, measure.json toast_hide). */
+  --open-motion-ease-out: cubic-bezier(0, 0, 0.58, 1);
+}
+
+:root[scheme='dark'] {
+  color-scheme: dark;
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+/* Transparent overlay host: input outside toasts passes through to the page
+   (ARCHITECTURE.md §3). */
+[data-open='toast-overlay'] {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1000;
+}
+
+/* ==========================================================================
+   Toast container (#zen-toast-container, zen-popup.css:298-317)
+   ========================================================================== */
+
+[data-open='toast-container'] {
+  --open-toast-spacing: max(4px, calc(var(--open-element-separation) * 2));
+  position: fixed;
+  top: var(--open-element-separation);
+  right: var(--open-toast-spacing);
+  transform: translateY(var(--open-element-separation));
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+
+  &:empty {
+    display: none;
+  }
+
+  &[side='left'] {
+    right: auto;
+    left: var(--open-toast-spacing);
+    align-items: flex-start;
+  }
+}
+
+/* ==========================================================================
+   Toast pill (.zen-toast, zen-popup.css:318-391)
+   ========================================================================== */
+
+[data-open='toast'] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  min-height: var(--open-toast-max-height);
+  max-height: var(--open-toast-max-height);
+  padding: var(--open-toast-padding);
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(
+    to bottom,
+    var(--open-accent) -40%,
+    color-mix(in srgb, var(--open-accent), #0f0f0f 20%)
+  );
+  box-shadow: var(--open-toast-shadow);
+  color: var(--open-toast-text);
+  font-size: 14px;
+  font-weight: 600;
+  transform-origin: top center;
+  pointer-events: auto;
+  user-select: none;
+
+  &[phase='entering'] {
+    animation: open-toast-enter 0.5s var(--open-toast-spring) both;
+  }
+
+  &[phase='reusing'] {
+    animation: open-toast-reuse 0.6s linear both;
+  }
+
+  &[phase='exiting'] {
+    animation: open-toast-exit 0.2s var(--open-motion-ease-out) forwards;
+    pointer-events: none;
+  }
+}
+
+[data-open='toast-body'] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-open='toast-label'] {
+  margin: 0 4px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+/* Inline shortcut keycap badge (.zen-toast label span, zen-popup.css:355-363) */
+[data-open='toast-shortcut'] {
+  display: inline;
+  background: var(--open-toast-shortcut-bg);
+  border-radius: 4px;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 2px;
+  word-spacing: 2px;
+}
+
+[data-open='toast-description'] {
+  margin: 0 4px;
+  opacity: 0.6;
+  font-size: smaller;
+  font-weight: 500;
+
+  &:empty {
+    display: none;
+  }
+}
+
+/* Action button (.zen-toast button.zen-raised-button, zen-popup.css:366-390,
+   zen-buttons.css:106-145) */
+[data-open='toast-button'] {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 8px;
+  margin: 0;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.25));
+  border-radius: 0;
+  background: var(--open-toast-button-bg);
+  color: var(--open-toast-button-fg);
+  font: inherit;
+  cursor: pointer;
+
+  [data-open='toast-container'][side='left'] & {
+    order: -1;
+  }
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 4px;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+    transition: transform 0.12s ease-in-out;
+  }
+
+  &:hover::before {
+    transform: scale(1.03);
+  }
+
+  &:active:hover::before {
+    transform: scale(0.97);
+  }
+
+  & > svg {
+    position: relative;
+    z-index: 1;
+    width: 14px;
+    height: 14px;
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.6;
+  }
+}
+
+/* ==========================================================================
+   Motion keyframes (ZenToasts.mjs:48-98, design-system.md §4.1)
+   ========================================================================== */
+
+@keyframes open-toast-enter {
+  from {
+    transform: scale(0);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+/* Reuse pulse: 0.1s easeOut shrink to 0.2, then 0.5s spring back to 1. */
+@keyframes open-toast-reuse {
+  0% {
+    transform: scale(1);
+    animation-timing-function: var(--open-motion-ease-out);
+  }
+  16.67% {
+    transform: scale(0.2);
+    animation-timing-function: var(--open-toast-spring);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes open-toast-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
