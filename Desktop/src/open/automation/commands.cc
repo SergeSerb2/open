@@ -527,6 +527,17 @@ views::View* PageTarget(BrowserView* view, ModelTab* tab) {
   return pane && pane->IsDrawn() ? pane->contents_view() : nullptr;
 }
 
+// Native hit testing, the renderer input queue and the sidebar Mojo handler
+// can finish on different turns. Return after the frame following the click,
+// without changing selection or focus from the automation handler.
+void ReplyAfterInput(content::WebContents* contents, Dict result, Reply reply) {
+  contents->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
+      [](Reply reply, Dict result, bool presented) {
+        std::move(reply).Run(std::move(result));
+      },
+      std::move(reply), std::move(result)));
+}
+
 void ClickAt(base::WeakPtr<Window> window,
              base::WeakPtr<ModelTab> tab,
              Dict args,
@@ -560,16 +571,8 @@ void ClickAt(base::WeakPtr<Window> window,
   if (!sidebar) {
     return std::move(reply).Run(std::move(result));
   }
-  // The sidebar sends its command over Mojo from the renderer click handler.
-  // Wait for the input frame before accepting the next state query.
-  static_cast<views::WebView*>(target)
-      ->web_contents()
-      ->GetPrimaryMainFrame()
-      ->InsertVisualStateCallback(base::BindOnce(
-          [](Reply reply, Dict result, bool presented) {
-            std::move(reply).Run(std::move(result));
-          },
-          std::move(reply), std::move(result)));
+  ReplyAfterInput(static_cast<views::WebView*>(target)->web_contents(),
+                  std::move(result), std::move(reply));
 }
 
 void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
@@ -596,7 +599,8 @@ void Click(Window* window, ModelTab* tab, const Dict& args, Reply reply) {
     return std::move(reply).Run(Error("not_loaded", "Page unloaded"));
   } else if (surface == "pane") {
     auto bounds = ClientBounds(view, PageTarget(view, tab));
-    return std::move(reply).Run(SendClick(window, bounds.CenterPoint(), args));
+    auto result = SendClick(window, bounds.CenterPoint(), args);
+    return ReplyAfterInput(contents, std::move(result), std::move(reply));
   } else if (surface == "page" && target.FindString("selector")) {
     selector = *target.FindString("selector");
   } else {
