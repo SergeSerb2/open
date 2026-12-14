@@ -16,6 +16,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":tab_data",
     "//base",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
@@ -40,9 +41,25 @@ source_set("surfaces") {
     "//base",
     "//chrome/browser/profiles",
     "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs",
     "//content/public/browser",
     "//ui/base/metadata",
     "//ui/views",
     "//ui/views/controls/webview",
+  ]
+}
+
+source_set("tab_data") {
+  sources = [
+    "tab_data.cc",
+    "tab_data.h",
+  ]
+  public_deps = [
+    "//base",
+    "//ui/base/unowned_user_data",
+  ]
+  deps = [
+    "//components/tabs:public",
+    "//content/public/browser",
   ]
 }

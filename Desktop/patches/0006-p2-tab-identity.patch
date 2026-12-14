@@ -1,0 +1,147 @@
+--- a/chrome/browser/ui/tabs/public/tab_features.h
++++ b/chrome/browser/ui/tabs/public/tab_features.h
+@@ -399,6 +399,10 @@
+ class FilterUiController;
+ }  // namespace multistep_filter
+ 
++namespace open_desktop {
++class OpenTabData;
++}
++
+ namespace tabs {
+ 
+ class ChildTabAlertHelper;
+@@ -516,6 +520,8 @@
+ 
+   std::unique_ptr<enterprise_net::EnterpriseProxyTabHelper>
+       enterprise_proxy_tab_helper_;
++
++  std::unique_ptr<open_desktop::OpenTabData> open_tab_data_;
+ 
+   // Holds subscriptions for TabInterface callbacks.
+   std::vector<base::CallbackListSubscription> tab_subscriptions_;
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -300,6 +300,7 @@
+ #include "components/webapps/browser/installable/installable_manager.h"
+ #include "components/webapps/browser/installable/ml_installability_promoter.h"
+ #include "net/base/features.h"
++#include "open/tab_data.h"
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/unowned_user_data/user_data_factory.h"
+ 
+@@ -430,6 +431,7 @@
+   // In tests you may want to disable TabFeatures initialization.
+   // See tabs::TabModel::PreventFeatureInitializationForTesting
+   CHECK(tab.GetBrowserWindowInterface());
++  open_tab_data_ = std::make_unique<open_desktop::OpenTabData>(tab);
+ 
+   tab_subscriptions_.push_back(
+       tab.RegisterWillDiscardContents(base::BindRepeating(
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -38,6 +38,7 @@
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
++#include "open/tab_data.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/range/range.h"
+ 
+@@ -83,6 +84,10 @@
+   apps::SetAppIdForWebContents(browser->GetProfile(), web_contents.get(),
+                                extension_app_id);
+ 
++  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
++    open_desktop::OpenTabData::StageRestore(web_contents.get(), it->second);
++  }
++
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+   contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
+       web_contents.get(), extra_data);
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -63,6 +63,7 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/tab_data.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ 
+ using content::NavigationController;
+@@ -202,6 +203,7 @@
+   std::map<std::string, std::string> extra_data;
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
+ 
++  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Id(tab));
+   glic::PopulateGlicExtraData(tab, &extra_data);
+   if (auto* contextual_tasks_controller =
+           contextual_tasks::ContextualTasksPanelController::From(
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -65,6 +65,7 @@
+ #include "content/public/browser/navigation_details.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
++#include "open/tab_data.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -319,6 +320,9 @@
+   }
+   SetTabWindow(session_tab_helper->window_id(),
+                session_tab_helper->session_id());
++  ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++      session_tab_helper->session_id(), open_desktop::kTabKey,
++      open_desktop::OpenTabData::Id(contents)));
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+   if (!app_id.empty()) {
+     SetTabExtensionAppID(session_tab_helper->window_id(),
+@@ -677,6 +681,9 @@
+   const SessionID session_id(session_tab_helper->session_id());
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateSetTabWindowCommand(window_id, session_id));
++  command_storage_manager()->AppendRebuildCommand(
++      sessions::CreateAddTabExtraDataCommand(session_id, open_desktop::kTabKey,
++                                             open_desktop::OpenTabData::Id(tab)));
+ 
+   const int current_index = tab->GetController().GetCurrentEntryIndex();
+   const int min_index =
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -549,6 +549,7 @@
+     }
+ 
+     deps = [
++      "//open:tab_data",
+       ":tab_group",
+       ":tab_model",
+       ":tab_strip",
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -476,6 +476,7 @@
+     sources = [ "browser_tabrestore.cc" ]
+     public_deps = [ ":browser_tabrestore" ]
+     deps = [
++      "//open:tab_data",
+       ":browser_window_header",
+       ":tab_ui_helper",
+       "//base",
+@@ -536,6 +537,7 @@
+     sources = [ "browser_live_tab_context.cc" ]
+     public_deps = [ ":browser_live_tab_context" ]
+     deps = [
++      "//open:tab_data",
+       ":browser_commands",
+       ":browser_init_state",
+       ":browser_tab_strip",
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -139,6 +139,7 @@
+     ]
+ 
+     deps += [
++      "//open:tab_data",
+       "//chrome/browser:after_startup_task_utils",
+       "//chrome/browser/content_settings:content_settings_factory",
+       "//chrome/browser/devtools",

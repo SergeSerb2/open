@@ -1,0 +1,35 @@
+#ifndef OPEN_AUTOMATION_COMMANDS_H_
+#define OPEN_AUTOMATION_COMMANDS_H_
+
+#include <string_view>
+
+#include "base/functional/callback.h"
+#include "base/values.h"
+#include "build/build_config.h"
+#include "ui/gfx/geometry/point.h"
+
+class BrowserWindowInterface;
+
+namespace open_desktop::automation {
+
+using Reply = base::OnceCallback<void(base::DictValue)>;
+
+base::DictValue Success(base::Value result = {});
+base::DictValue Error(std::string_view code,
+                      std::string_view message,
+                      base::DictValue data = {});
+base::ListValue Windows();
+void Dispatch(std::string_view command,
+              const base::DictValue& args,
+              Reply reply);
+
+#if BUILDFLAG(IS_MAC)
+base::DictValue SendKey(BrowserWindowInterface* window,
+                        const base::DictValue& args);
+base::DictValue SendClick(BrowserWindowInterface* window,
+                          gfx::Point point,
+                          const base::DictValue& args);
+#endif
+
+}  // namespace open_desktop::automation
+#endif  // OPEN_AUTOMATION_COMMANDS_H_

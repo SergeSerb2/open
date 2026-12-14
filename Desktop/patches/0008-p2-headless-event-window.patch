@@ -1,0 +1,76 @@
+--- a/chrome/browser/chrome_browser_application_mac.mm
++++ b/chrome/browser/chrome_browser_application_mac.mm
+@@ -58,6 +58,7 @@
+ @end
+ 
+ @implementation BrowserCrApplication {
++  NSWindow* __weak _openEventWindow;
+   base::ObserverList<content::NativeEventProcessorObserver>::Unchecked
+       _observers;
+   std::unique_ptr<content::ScopedAccessibilityMode>
+@@ -262,6 +263,16 @@
+   [super updateWindows];
+ }
+ 
++// Headless windows never become AppKit's key window. Give menu validation
++// the same responder chain as the in-process key event, including redispatch.
++- (NSWindow*)keyWindow {
++  return _openEventWindow ?: [super keyWindow];
++}
++
++- (NSWindow*)mainWindow {
++  return _openEventWindow ?: [super mainWindow];
++}
++
+ - (void)sendEvent:(NSEvent*)event {
+   TRACE_EVENT0("toplevel", "BrowserCrApplication::sendEvent");
+ 
+@@ -286,7 +297,17 @@
+   content::ScopedNotifyNativeEventProcessorObserver scopedObserverNotifier(
+       &_observers, event);
+ 
++  static const bool kOpenHeadless =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("headless") &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("automation-socket");
++  if (!kOpenHeadless || event.type != NSEventTypeKeyDown) {
++    [super sendEvent:event];
++    return;
++  }
++  NSWindow* previous = _openEventWindow;
++  _openEventWindow = event.window;
+   [super sendEvent:event];
++  _openEventWindow = previous;
+ }
+ 
+ // Accessibility Support
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
+@@ -8,6 +8,7 @@
+ 
+ #import "base/apple/scoped_objc_class_swizzler.h"
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/no_destructor.h"
+ #import "components/remote_cocoa/app_shim/native_widget_mac_nswindow.h"
+ #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+@@ -313,6 +314,20 @@
+ 
+   [self orderFront:nil];
+ 
++  // Stock headless windows keep independent key states. For Open automation,
++  // transfer focus between windows through the normal Views notifications.
++  static const bool kOpenAutomation =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("automation-socket");
++  if (kOpenAutomation) {
++    static NativeWidgetMacNSWindow* __weak keyWindow;
++    NativeWidgetMacNSWindow* previous = keyWindow;
++    keyWindow = self;
++    if (previous != self && previous.headlessInfo && previous.isKeyWindow) {
++      previous.headlessInfo->is_key = false;
++      [previous.delegate windowDidResignKey:nil];
++    }
++  }
++
+   if ([self isKeyWindow]) {
+     return;
+   }

@@ -2,7 +2,6 @@
 
 Framing is derived from Unified/tests/e2e/open_client.py, rewritten for
 Automation Socket Protocol v1 (docs/desktop/scenarios/PROTOCOL.md).
-No Open Desktop build exists yet, so this backend is ready for M2 runs.
 """
 
 from __future__ import annotations
@@ -176,6 +175,25 @@ class OpenSocketClient:
             self._sock.settimeout(prev_timeout)
 
 
+class PartialRead(dict[str, Any]):
+    """Turn access to a declared missing field into the v1 red verdict."""
+
+    def __init__(self, cmd: str, result: dict[str, Any], missing: list[str]) -> None:
+        super().__init__(result)
+        self.cmd = cmd
+        self.missing = missing
+        for key, value in result.items():
+            prefix = key + "."
+            paths = [path[len(prefix):] for path in missing if path.startswith(prefix)]
+            if paths and isinstance(value, dict):
+                self[key] = PartialRead(cmd, value, paths)
+
+    def __missing__(self, key: str) -> Any:
+        if key in self.missing:
+            raise ProtocolError(self.cmd, "not_implemented", f"Missing field {key}")
+        raise KeyError(key)
+
+
 class OpenBackend:
     """Lifecycle + Protocol v1 backend for Open Desktop."""
 
@@ -219,6 +237,10 @@ class OpenBackend:
             f"--user-data-dir={self.profile_dir}",
             f"--automation-socket={self.socket_path}",
             "--host-resolver-rules=MAP fixture.test 127.0.0.1, MAP alt.test 127.0.0.1",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-search-engine-choice-screen",
+            "--use-mock-keychain",
             "--force-prefers-reduced-motion",
             f"--force-device-scale-factor={self.scale}",
             "--window-size=1440,900",
@@ -234,19 +256,22 @@ class OpenBackend:
 
         self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target)
         self._client = OpenSocketClient.wait_for(self.socket_path, deadline_s=60.0)
-        self._event_client = OpenSocketClient.connect(self.socket_path, timeout=60.0)
-        self._event_client.call(
-            "events.subscribe",
-            names=["app.ready", "tab.load_finished", "dialog.opened"],
-        )
         self._hello_cache = self._client.call("hello")
+        self._event_client = OpenSocketClient.connect(self.socket_path, timeout=60.0)
+        names = ["app.ready", "tab.load_finished"]
+        if "dialog.opened" in self._hello_cache["implemented"]:
+            names.append("dialog.opened")
+        self._event_client.call("events.subscribe", names=names)
         self._event_client.wait_for_event("app.ready", timeout=30.0)
         return self._hello_cache
 
     def call(self, cmd: str, _timeout: float | None = None, **args: Any) -> Any:
         if self._client is None:
             raise RuntimeError("OpenBackend is not launched")
-        return self._client.call(cmd, _timeout=_timeout, **args)
+        result = self._client.call(cmd, _timeout=_timeout, **args)
+        if cmd in ("tab.get", "sidebar.tree", "ui.state", "ui.layout") and result.get("missing"):
+            return PartialRead(cmd, result, result["missing"])
+        return result
 
     def quit(self) -> None:
         if self._client is not None:

@@ -6,6 +6,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "open/sidebar_ui.h"
@@ -107,7 +108,8 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   auto sidebar = std::make_unique<Surface>(window->GetProfile());
   sidebar->SetID(kSidebarViewId);
   // Give FlexLayout a nonzero preferred height of one tab row.
-  sidebar->SetPreferredSize(gfx::Size(230, 40));
+  sidebar->SetPreferredSize(
+      gfx::Size(tabs::kVerticalTabStripDefaultUncollapsedWidth, 40));
   const GURL url("chrome://open-sidebar/");
   SidebarUI::Attach(sidebar->GetWebContents(url), window);
   sidebar->LoadInitialURL(url);

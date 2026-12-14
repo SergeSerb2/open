@@ -14,4 +14,5 @@ for diff in "$desktop"/patches/00*-p2-*.patch; do
 done
 mkdir -p open/webui
 cp -R "$desktop/src/open/." open/
+printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HEAD)" > open/chromium_revision.h
 cp -R "$desktop/webui/prototype/." open/webui/

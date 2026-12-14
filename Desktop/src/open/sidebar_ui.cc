@@ -21,6 +21,7 @@
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "open/tab_data.h"
 #include "ui/webui/webui_util.h"
 
 namespace open_desktop {
@@ -57,7 +58,6 @@ class SidebarUI::Handler
       return;
     }
     page_.Bind(std::move(page));
-    // Chromium's view consumes each batch before this observer renders it.
     view_ = TabStripServiceFeature::GetTabStripServiceView(window_.get());
     observation_.Observe(
         TabStripServiceFeature::From(window_.get())->GetTabStripService());
@@ -76,11 +76,14 @@ class SidebarUI::Handler
 
   void SendRows() {
     std::vector<mojom::RowPtr> rows;
-    for (const auto& tab : view_->GetTabs()) {
+    // A removal batch may still refer to a tab whose TabFeatures are gone.
+    // Project the owning strip at commit, never a stale service snapshot.
+    for (tabs::TabInterface* tab : *window_->GetTabStripModel()) {
+      const auto title = tab->GetTitle();
       rows.push_back(mojom::Row::New(
-          std::string(tab->id.Id()),
-          tab->title.empty() ? tab->url.spec() : base::UTF16ToUTF8(tab->title),
-          tab->is_active));
+          OpenTabData::Id(tab),
+          title.empty() ? tab->GetURL().spec() : base::UTF16ToUTF8(title),
+          tab->IsActivated()));
     }
     page_->ShowTabs(std::move(rows));
   }
@@ -90,15 +93,15 @@ class SidebarUI::Handler
     if (!view_ || !window_) {
       return nullptr;
     }
-    auto* tab = view_->GetTab({tabs_api::NodeId::Type::kContent, id});
-    return tab && window_->GetTabStripModel()->ContainsTab(tab->ToTabHandle())
-               ? tab
+    auto* tab = OpenTabData::Find(id);
+    return tab && window_->GetTabStripModel()->ContainsTab(tab->GetHandle())
+               ? view_->GetTab(tab->GetHandle())
                : nullptr;
   }
 
   void Activate(const std::string& id) override {
     if (auto* tab = Find(id)) {
-      CHECK(observation_.GetSource()->ActivateTab(tab->id).has_value());
+      window_->GetTabStripModel()->ActivateTab(tab->ToTabHandle());
     }
   }
 

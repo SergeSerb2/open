@@ -22,7 +22,6 @@ if str(_E2E_DIR) not in sys.path:
     sys.path.insert(0, str(_E2E_DIR))
 
 from backend_open import OpenBackend
-from backend_zen import ZenBackend
 from fixtures_server import FixtureServer
 from protocol import (
     PINNED_EXTENSION,
@@ -63,6 +62,7 @@ def run_one(
     existing_refs: dict[str, Any],
     open_binary: Path | None,
     log_root: Path,
+    open_headless: bool,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     tag = f"{spec.id}{'_neg' if negative else ''}"
@@ -99,6 +99,8 @@ def run_one(
     hello: dict[str, Any] | None = None
     try:
         if backend_name == "zen":
+            from backend_zen import ZenBackend
+
             startup_prefs = dict(spec.neg_startup_zen_prefs) if negative else {}
             backend = ZenBackend(
                 fixture_origin=fx.origin,
@@ -111,6 +113,7 @@ def run_one(
                 raise ValueError("--open-binary is required for --backend open")
             backend = OpenBackend(
                 open_binary,
+                extra_args=["--headless"] if open_headless else [],
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
@@ -187,9 +190,10 @@ def run_one(
 def render_markdown_table(
     normal_results: dict[str, dict[str, Any]],
     neg_results: dict[str, dict[str, Any]],
+    backend_name: str,
 ) -> str:
     lines = [
-        "| Scenario | Title | Zen Result | Neg Control (declared step) | Recorded [ref] keys |",
+        f"| Scenario | Title | {backend_name.title()} Result | Neg Control (declared step) | Recorded [ref] keys |",
         "| --- | --- | --- | --- | --- |",
     ]
     for spec in P0_SCENARIOS:
@@ -244,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run normal scenario first, then its negative control",
     )
+    parser.add_argument("--open-headless", action="store_true", help="Run Open without a display")
     parser.add_argument("--open-binary", type=Path, default=None)
     parser.add_argument("--refs-file", type=Path, default=DEFAULT_REFS_FILE)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_LOG_ROOT)
@@ -281,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             "negative": neg_results,
         }
         results_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        md_table = render_markdown_table(normal_results, neg_results)
+        md_table = render_markdown_table(normal_results, neg_results, args.backend)
         results_md.write_text(md_table, encoding="utf-8")
         return md_table
 
@@ -295,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
                 negative=False,
                 existing_refs=existing,
                 open_binary=args.open_binary,
+                open_headless=args.open_headless,
                 log_root=args.out_dir,
             )
             normal_results[spec.id] = res
@@ -324,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
                 negative=True,
                 existing_refs=existing,
                 open_binary=args.open_binary,
+                open_headless=args.open_headless,
                 log_root=args.out_dir,
             )
             neg_results[spec.id] = nres

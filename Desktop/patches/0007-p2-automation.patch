@@ -1,0 +1,71 @@
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_browser_main.h"
++
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#include "open/automation/server.h"
++#endif
+ 
+ #include <memory>
+ #include <string>
+@@ -883,6 +887,9 @@
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsPerformanceMonitor>());
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  open_desktop::automation::Register(*main_parts);
++#endif
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
+ 
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1043,6 +1043,18 @@
+     "//build/config/compiler:wglobal_constructors",
+   ]
+   defines = [ "ZLIB_CONST" ]
++
++  if (is_mac || is_linux) {
++    sources += [
++      "//open/automation/commands.cc",
++      "//open/automation/commands.h",
++      "//open/automation/server.cc",
++      "//open/automation/server.h",
++    ]
++    if (is_mac) {
++      sources += [ "//open/automation/input_mac.mm" ]
++    }
++  }
+ 
+   if (is_chrome_branded || use_official_enterprise_connectors_api_keys) {
+     defines += [ "USE_OFFICIAL_ENTERPRISE_CONNECTORS_API_KEYS=1" ]
+@@ -1465,6 +1477,13 @@
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
+     "//ui/webui/tracked_element",
+   ]
++
++  if (is_mac || is_linux) {
++    deps += [
++      "//open:surfaces",
++      "//open:tab_data",
++    ]
++  }
+ 
+   if (enable_webui_ntp) {
+     deps += [
+--- a/chrome/common/chrome_isolated_world_ids.h
++++ b/chrome/common/chrome_isolated_world_ids.h
+@@ -27,6 +27,10 @@
+   ISOLATED_WORLD_ID_APPLESCRIPT,
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  ISOLATED_WORLD_ID_OPEN_AUTOMATION,
++#endif
++
+   // Numbers for isolated worlds for extensions are set in
+   // extensions/renderer/script_injection.cc, and are are greater than or equal
+   // to this number.
