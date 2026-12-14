@@ -8,7 +8,7 @@ Newest last. Each row: date, decision, evidence, who decided, reversible?
 | 2 | 2026-12-13 | Do not merge Unified. Salvage build scripts, hook checker, automation client and WebUI packaging after review. | Reproduced defects in `feasibility-2026-12-13.md` (pinned-tab close, lost Back history, Favorite/pane selection rejected, empty extension check) | Lead | Yes |
 | 3 | 2026-12-13 | Children use only GPT-6.3 Astra (low–xhigh), Gemini 4 Neon (high–xhigh) and Claude Opus 5.5 (medium–high, Fable advisor). Reviews come from a different family than the author. | User message 2026-12-13 23:55 | User | Yes |
 | 4 | 2026-12-13 | boat.dev is allowed again, inside the plan's included hours. Colab is not used for builds. | User message 2026-12-13 23:55; `boat billing` (491 included VM-hours left until 2027-01-04) | User / Lead | Yes |
-| 5 | pending | Chromium pin | Architecture bakeoff, `research/` | Lead | No |
-| 6 | pending | Tab ownership model | Architecture bakeoff | Lead | No |
-| 7 | pending | Sidebar/chrome UI technology (Chromium Views vs privileged WebUI) | Architecture bakeoff, then a prototype | Lead | No |
+| 5 | 2026-12-14 | Chromium 160 branch (newest 160.0.8195.x tag on all OSes); fallback 159.0.8154.58; 156 rejected | `ARCHITECTURE.md` §1; both proposals in `research/` | Lead | No |
+| 6 | 2026-12-14 | `TabStripModel` is the only tab owner; `OpenTabData` on each `TabModel` in session extra data; folders are Open data, not tab groups | `ARCHITECTURE.md` §2; both proposals agree on the owner | Lead | No |
+| 7 | 2026-12-14 (partial) | Sidebar = privileged WebUI; frame and page hosts = Views. Toolbar and overlay layer decided by prototype P1/P2 | `ARCHITECTURE.md` §3 | Lead | No |
 | 8 | pending | Zen MPL-2.0 code reuse | User question | User | Partly |

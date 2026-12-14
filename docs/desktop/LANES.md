@@ -4,7 +4,7 @@ These rules apply to every child agent on Open Desktop. For Open Desktop work th
 
 ## Read first
 
-`docs/desktop/GOAL.md`, `docs/desktop/GLOSSARY.md`, `docs/desktop/DECISIONS.md`, then your brief.
+`docs/desktop/GOAL.md`, `docs/desktop/GLOSSARY.md`, `docs/desktop/ARCHITECTURE.md`, `docs/desktop/DECISIONS.md`, then your brief.
 
 ## Scope
 
