@@ -1,7 +1,6 @@
 #include "open/automation/extensions.h"
 
 #include <memory>
-#include <optional>
 #include <utility>
 
 #include "base/files/file_path.h"
@@ -16,6 +15,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/extensions/extension_action_view_model.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
 #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
@@ -196,7 +196,13 @@ class StoreInstall {
                                 base::Unretained(this)))) {
     current_ = this;
   }
-  ~StoreInstall() { current_ = nullptr; }
+  ~StoreInstall() {
+    current_ = nullptr;
+    if (reply_) {
+      std::move(reply_).Run(Error("rejected", "Store installation interrupted",
+                                  Dict().Set("reason", "interrupted")));
+    }
+  }
 
   static StoreInstall* current() { return current_; }
 
@@ -204,14 +210,16 @@ class StoreInstall {
     if (current_) {
       return std::move(reply).Run(Error("busy", "Install in progress"));
     }
-    auto* window = GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    auto* window = ProfileBrowserCollection::GetForProfile(profile)
+                       ->FindTabbedBrowser();
     if (!window) {
       return std::move(reply).Run(Error("no_such_window", "Install parent"));
     }
     auto install = std::make_unique<StoreInstall>(id, window, std::move(reply));
     auto installer =
         base::MakeRefCounted<extensions::WebstoreInstallWithPrompt>(
-            id, window->GetProfile(), window->GetWindow()->GetNativeWindow(),
+            id, profile, window->GetWindow()->GetNativeWindow(),
             base::BindOnce(&StoreInstall::Complete, std::move(install)));
     installer->BeginInstall();
   }
@@ -230,14 +238,24 @@ class StoreInstall {
     std::move(reply_).Run(Success(Value(Dict().Set("dialog", dialog_))));
   }
 
-  std::optional<Dict> Describe(Window* window) const {
-    if (!widget_ || (window && window_.get() != window)) {
-      return std::nullopt;
+  views::DialogDelegate* Dialog() const {
+    if (!window_ || !widget_ || widget_->IsClosed() || !widget_->IsVisible() ||
+        !widget_->widget_delegate()) {
+      return nullptr;
     }
-    return Dict()
+    return widget_->widget_delegate()->AsDialogDelegate();
+  }
+
+  views::Widget* AppendDialog(Window* window, base::ListValue& list) const {
+    auto* dialog = Dialog();
+    if (!dialog || (window && window_.get() != window)) {
+      return nullptr;
+    }
+    list.Append(Dict()
         .Set("id", dialog_)
         .Set("kind", "extension-install")
-        .Set("title", widget_->widget_delegate()->GetAccessibleWindowTitle());
+        .Set("title", dialog->GetAccessibleWindowTitle()));
+    return widget_.get();
   }
 
   static void Respond(const Dict& args, Reply reply) {
@@ -246,17 +264,28 @@ class StoreInstall {
     if (button != "accept" && button != "cancel") {
       return std::move(reply).Run(Error("invalid_args", "Unknown button"));
     }
-    if (!current_ || !current_->widget_ || current_->dialog_ != id) {
+    auto* dialog = current_ ? current_->Dialog() : nullptr;
+    if (!dialog || current_->dialog_ != id || current_->reply_) {
       return std::move(reply).Run(Error("no_such_dialog", id));
     }
-    auto* dialog = current_->widget_->widget_delegate()->AsDialogDelegate();
-    current_->widget_.reset();
+    const bool cancel = button == "cancel";
+    if (!dialog->IsDialogButtonEnabled(cancel ? ui::mojom::DialogButton::kCancel
+                                               : ui::mojom::DialogButton::kOk)) {
+      return std::move(reply).Run(Error("rejected", "Button disabled",
+                                        Dict().Set("reason", "disabled")));
+    }
+    // Cancel can complete the installer and destroy the transaction inline.
+    auto install = current_->weak_.GetWeakPtr();
     current_->reply_ = std::move(reply);
-    current_->cancel_ = button == "cancel";
-    if (current_->cancel_) {
+    current_->cancel_ = cancel;
+    if (cancel) {
       dialog->CancelDialog();
     } else {
       dialog->AcceptDialog();
+    }
+    if (install && install->Dialog()) {
+      std::move(install->reply_).Run(Error("rejected", "Dialog stayed open",
+                                           Dict().Set("reason", "dialog")));
     }
   }
 
@@ -265,6 +294,10 @@ class StoreInstall {
                 extensions::webstore_install::Result result) {
     if (!reply_) {
       return;
+    }
+    if (success && dialog_.empty()) {
+      return std::move(reply_).Run(Error("rejected", "No install prompt",
+                                        Dict().Set("reason", "no-prompt")));
     }
     if (success ||
         (cancel_ && result == extensions::webstore_install::USER_CANCELLED)) {
@@ -283,13 +316,14 @@ class StoreInstall {
   base::WeakPtr<views::Widget> widget_;
   std::string dialog_;
   bool cancel_ = false;
+  base::WeakPtrFactory<StoreInstall> weak_{this};
 };
 
 }  // namespace
 
-std::optional<Dict> InstallDialog(Window* window) {
+views::Widget* AppendInstallDialog(Window* window, base::ListValue& list) {
   auto* install = StoreInstall::current();
-  return install ? install->Describe(window) : std::nullopt;
+  return install ? install->AppendDialog(window, list) : nullptr;
 }
 
 void ExtensionCommand(std::string_view command,

@@ -1,16 +1,20 @@
 #ifndef OPEN_AUTOMATION_EXTENSIONS_H_
 #define OPEN_AUTOMATION_EXTENSIONS_H_
 
-#include <optional>
 #include <string>
 
 #include "base/callback_list.h"
 #include "open/automation/commands.h"
 
+namespace views {
+class Widget;
+}
+
 namespace open_desktop::automation {
 
 base::RepeatingCallbackList<void(const std::string&, int)>& InstallPrompts();
-std::optional<base::DictValue> InstallDialog(BrowserWindowInterface* window);
+views::Widget* AppendInstallDialog(BrowserWindowInterface* window,
+                                   base::ListValue& list);
 void ExtensionCommand(std::string_view command,
                       BrowserWindowInterface* window,
                       const base::DictValue& args,

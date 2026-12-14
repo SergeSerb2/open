@@ -1121,10 +1121,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
   if (cmd == "dialog.list") {
-    if (auto dialog = InstallDialog(window)) {
-      return std::move(reply).Run(
-          Success(Value(List().Append(std::move(*dialog)))));
-    }
+    List dialogs;
+    auto* install = AppendInstallDialog(window, dialogs);
     // Identify the empty state from the owning window and its tab-modal UI.
     // Do not invent IDs for dialogs that lack automation adapters.
     for (auto* owner : GetAllBrowserWindowInterfaces()) {
@@ -1134,8 +1132,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       auto* view = BrowserView::GetBrowserViewForBrowser(owner);
       for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(
                view->GetWidget()->GetNativeView())) {
-        if (widget->IsVisible() &&
-            widget->widget_delegate()->AsDialogDelegate()) {
+        if (widget != install && !widget->IsClosed() && widget->IsVisible() &&
+            widget->widget_delegate() && widget->widget_delegate()->AsDialogDelegate()) {
           return std::move(reply).Run(
               Error("not_implemented", "Dialog details"));
         }
@@ -1147,7 +1145,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         }
       }
     }
-    return std::move(reply).Run(Success(Value(List())));
+    return std::move(reply).Run(Success(Value(std::move(dialogs))));
   }
   if (cmd == "pref.set") {
     const auto& name = *args.FindString("name");
