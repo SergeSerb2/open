@@ -517,18 +517,23 @@ class OpenTabData::Interaction
     }
   }
 
-  // A link opens during mouse-up dispatch. Its acknowledgement ends the
-  // gesture, including when the renderer cancelled the click.
+  // Mouse acknowledgements and OpenURL travel on separate pipes. Let the
+  // renderer finish the click before expiring a gesture that didn't navigate.
+  // A later input invalidates this callback, so it cannot clear a new click.
   void OnInputEventAck(const content::RenderWidgetHost&,
                        blink::mojom::InputEventResultSource,
                        blink::mojom::InputEventResultState,
                        const blink::WebInputEvent& event) override {
     if (event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
-      mouse_.Reset();
+      web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
+          base::BindOnce(&Interaction::EndClick, weak_.GetWeakPtr()));
     }
   }
 
+  void EndClick(bool presented) { mouse_.Reset(); }
+
   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
+    weak_.InvalidateWeakPtrs();
     using Input = blink::WebInputEvent;
     mouse_.Reset();
     if (event.GetType() != Input::Type::kMouseDown ||
@@ -568,6 +573,7 @@ class OpenTabData::Interaction
                           content::RenderWidgetHost::InputEventObserver>
       mouse_{this};
   base::CallbackListSubscription discarded_;
+  base::WeakPtrFactory<Interaction> weak_{this};
 };
 
 bool OpenTabData::ConsumeGlanceClick() {
