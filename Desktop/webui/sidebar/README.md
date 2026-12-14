@@ -33,6 +33,9 @@ the owning TabStripModel. Essentials appear in every Space.
 
 Right-click a tab to change its kind or move it to another Space. Use the
 footer plus button to create a Space and the header menu to rename it.
+Use the sidebar context menu to create a Folder, or a tab's menu to create
+a Folder from tabs and move a tab in or out. A Folder's menu supports rename,
+subfolder creation and unloading its tabs. Click the header to toggle it.
 The switcher selects the last active tab in the chosen Space. Selecting
 an empty Space opens a new tab there.
 
@@ -208,15 +211,15 @@ The browser checks each ID against the owning window and active Space.
 | `Row.unloaded` (discarded or pending) | `Tab.unloaded` | Half-opacity icon; close instead of reset on pinned tabs |
 | `Row.multiselected` | `Tab.multiselected` | Selected fill, close button, "Clear" rule |
 | `Row.audible` | `Tab.audible` | "Clear" rule |
-| `Folder { id, name, collapsed, items }`, items a union of row and folder | `Folder`, `Item` | Folders in the pinned list |
+| `Folder { id, name, collapsed, revealed, items }`, items a union of row and folder | `Folder`, `Item` | Pinned folders and the tabs that stay visible after collapse |
 | `Space { id, name, icon }` | `Space` | Header, switcher |
 | `NewTab()`, `CloseUnpinned()`, `ResetPinnedTab(id)`, `UnloadTab(id)`, `ToggleFolder(id)`, `SwitchSpace(id)`, `OpenSpaceMenu(id)`, `OpenLibrary()`, `CreateNew()` | `SidebarActions` | Buttons |
 | `SidebarPage.SetImplicitHover(bool)` | (sets `implicit-hover`) | Zen shows "Clear" and the URL field buttons while the pointer is anywhere in the column, including the Views toolbar above the WebUI; the page sees only its own pointer |
+| `CreateFolder`, `RenameFolder`, `MoveToFolder`, `UnloadFolder` | Folder actions | Context menus and the Folder reset button |
 
 ## Not built yet
 
-- The Mojo schema and renderer support nested folders. Browser storage and
-  folder actions are pending. The Library button is disabled until the drawer is available.
+- The Library button is disabled until the drawer is available.
 
 - Collapsed sidebar, Compact Mode, tab drag and reorder with its indicator
   (link drop onto a tab works), tab rename, Glance child on a tab or

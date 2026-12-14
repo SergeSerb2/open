@@ -1,5 +1,5 @@
 // Window-scoped Mojo adapter for the production sidebar.
-import type {Item, Tab} from './model.js';
+import type {Folder, Item, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import type {Item as WireItem, Row, Space} from './sidebar.mojom-webui.js';
 import {Kind, Sidebar, SidebarPageCallbackRouter} from './sidebar.mojom-webui.js';
@@ -13,6 +13,27 @@ const name = editor.querySelector<HTMLInputElement>('[name=name]')!;
 const icon = editor.querySelector<HTMLInputElement>('[name=icon]')!;
 let editing: Space|null = null;
 let spaces: Space[] = [];
+let foldersAvailable = false;
+let folders: Array<{folder: Folder, level: number}> = [];
+
+const folderEditor = document.querySelector<HTMLDialogElement>('#folder-editor')!;
+const folderName = folderEditor.querySelector<HTMLInputElement>('[name=name]')!;
+let saveFolder: (value: string) => void;
+
+function editFolder(title: string, value: string, save: (value: string) => void) {
+  folderEditor.setAttribute('aria-label', title);
+  folderEditor.returnValue = '';
+  folderName.value = value;
+  saveFolder = save;
+  folderEditor.showModal();
+  folderName.select();
+}
+
+folderEditor.addEventListener('close', () => {
+  if (folderEditor.returnValue === 'save') {
+    saveFolder(folderName.value.trim());
+  }
+});
 
 function row(data: Row): Tab {
   return {
@@ -49,6 +70,7 @@ const render = mountSidebar(root, {
   resetPinnedTab: id => sidebar.resetPinnedTab(id),
   unloadTab: id => sidebar.unloadTab(id),
   toggleFolder: id => sidebar.toggleFolder(id),
+  unloadFolder: id => sidebar.unloadFolder(id),
   switchSpace: id => sidebar.switchSpace(id),
   openSpaceMenu: id => sidebar.openSpaceMenu(id),
   openLibrary: () => sidebar.openLibrary(),
@@ -60,12 +82,24 @@ root.querySelector<HTMLButtonElement>('[data-open=library]')!.disabled = true;
 
 page.showSidebar.addListener(model => {
   spaces = model.spaces;
+  foldersAvailable = model.foldersAvailable;
+  const pinned = model.pinned.map(item);
+  folders = [];
+  function collect(items: readonly Item[], level: number) {
+    for (const child of items) {
+      if (child.kind === 'folder') {
+        folders.push({folder: child, level});
+        collect(child.items, level + 1);
+      }
+    }
+  }
+  collect(pinned, 0);
   const focused = document.activeElement?.matches('[role=tab]');
   render({
     spaces,
     activeSpaceId: model.activeSpaceId,
     essentials: model.essentials.map(row),
-    pinned: model.pinned.map(item),
+    pinned,
     tabs: model.tabs.map(row),
   });
   if (model.revision) {
@@ -74,6 +108,18 @@ page.showSidebar.addListener(model => {
   if (focused) {
     root.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
   }
+});
+page.getRowBounds.addListener(() => {
+  const rows = Array.from(root.querySelectorAll<HTMLElement>(
+      '[data-open=tab], [data-open=folder-label]'), element => {
+    const folder = element.closest<HTMLElement>('[data-open=folder]');
+    const id = element.matches('[data-open=tab]')
+      ? 'tab:' + element.dataset['id']
+      : 'folder:' + folder!.dataset['id'];
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
+  });
+  return {rows};
 });
 page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover', hover));
 page.editSpace.addListener(space => {
@@ -103,14 +149,10 @@ root.addEventListener('dblclick', e => {
 });
 
 root.addEventListener('contextmenu', e => {
-  const tab = (e.target as Element).closest<HTMLElement>('[role=tab]');
-  if (!tab) {
-    return;
-  }
-  e.preventDefault();
-  const id = tab.dataset['id']!;
-  const pinned = tab.hasAttribute('pinned');
-  const essential = tab.hasAttribute('essential');
+  const target = e.target as Element;
+  const tab = target.closest<HTMLElement>('[role=tab]');
+  const folderId = target.closest('[data-open=folder-label]')
+    ?.closest<HTMLElement>('[data-open=folder]')?.dataset['id'];
   menu.replaceChildren();
   function action(label: string, run: () => void) {
     const button = document.createElement('button');
@@ -121,22 +163,61 @@ root.addEventListener('contextmenu', e => {
     };
     menu.append(button);
   }
-  if (!essential) {
-    action(pinned ? 'Unpin Tab' : 'Pin Tab',
-           () => sidebar.setKind(id, pinned ? Kind.kNormal : Kind.kPinned));
-    action('Add to Essentials', () => sidebar.setKind(id, Kind.kEssential));
-    for (const space of spaces) {
-      if (space.id !== root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']) {
-        action('Move to ' + space.name, () => sidebar.move(id, space.id));
+  function create(tabs: string[], parent: string|null) {
+    const label = parent ? 'New Subfolder' : 'New Folder';
+    editFolder(label, parent ? 'Subfolder' : label,
+        value => sidebar.createFolder(tabs, value, parent));
+  }
+  if (tab) {
+    const id = tab.dataset['id']!;
+    const pinned = tab.hasAttribute('pinned');
+    if (tab.hasAttribute('essential')) {
+      action('Remove from Essentials', () => sidebar.setKind(id, Kind.kNormal));
+      action('Move to Pinned Tabs', () => sidebar.setKind(id, Kind.kPinned));
+    } else {
+      action(pinned ? 'Unpin Tab' : 'Pin Tab',
+             () => sidebar.setKind(id, pinned ? Kind.kNormal : Kind.kPinned));
+      action('Add to Essentials', () => sidebar.setKind(id, Kind.kEssential));
+      for (const space of spaces) {
+        if (space.id !== root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']) {
+          action('Move to ' + space.name, () => sidebar.move(id, space.id));
+        }
+      }
+      if (foldersAvailable) {
+        const selected = tab.hasAttribute('multiselected') ?
+          Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]'),
+              row => row.dataset['id']!) : [id];
+        action('New Folder from Tabs', () => create(selected, null));
+        const currentFolder = folders.find(({folder}) =>
+          folder.items.some(child => child.kind === 'tab' && child.id === id))?.folder;
+        for (const {folder} of folders) {
+          if (folder !== currentFolder) {
+            action('Move to Folder: ' + folder.name,
+                () => sidebar.moveToFolder(id, folder.id));
+          }
+        }
+        if (currentFolder) {
+          action('Remove from Folder', () => sidebar.moveToFolder(id, null));
+        }
       }
     }
+    if (pinned) {
+      action('Reset Pinned Tab', () => sidebar.resetPinnedTab(id));
+    }
+  } else if (folderId) {
+    const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
+    action('Rename Folder', () => editFolder('Rename Folder', folder.name,
+        value => sidebar.renameFolder(folder.id, value)));
+    action('Unload All Tabs', () => sidebar.unloadFolder(folder.id));
+    if (level < 4) {
+      action('New Subfolder', () => create([], folder.id));
+    }
+  } else if (foldersAvailable) {
+    action('New Folder', () => create([], null));
   } else {
-    action('Remove from Essentials', () => sidebar.setKind(id, Kind.kNormal));
-    action('Move to Pinned Tabs', () => sidebar.setKind(id, Kind.kPinned));
+    return;
   }
-  if (pinned) {
-    action('Reset Pinned Tab', () => sidebar.resetPinnedTab(id));
-  }
+  e.preventDefault();
   menu.showPopover();
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth) + 'px';
   menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight) + 'px';
