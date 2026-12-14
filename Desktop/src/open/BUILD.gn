@@ -1,0 +1,48 @@
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("mojom") {
+  sources = [ "sidebar.mojom" ]
+  webui_module_path = "/"
+}
+
+source_set("ui") {
+  sources = [
+    "sidebar_ui.cc",
+    "sidebar_ui.h",
+  ]
+  public_deps = [
+    ":mojom",
+    "//content/public/browser",
+    "//ui/webui",
+  ]
+  deps = [
+    "//base",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs/tab_strip_api",
+    "//components/browser_apis/tab_strip:service",
+    "//components/tabs:public",
+    "//content/public/common",
+    "//open/webui:resources",
+  ]
+}
+
+source_set("surfaces") {
+  sources = [
+    "surfaces.cc",
+    "surfaces.h",
+  ]
+  if (is_mac) {
+    sources += [ "surfaces_mac.mm" ]
+  }
+  deps = [
+    ":ui",
+    "//base",
+    "//chrome/browser/profiles",
+    "//chrome/browser/ui/browser_window",
+    "//content/public/browser",
+    "//ui/base/metadata",
+    "//ui/views",
+    "//ui/views/controls/webview",
+  ]
+}

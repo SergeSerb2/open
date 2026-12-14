@@ -1,0 +1,20 @@
+html, body {
+  background: transparent;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* P1 geometry in page coordinates. See kSolidRegion in surfaces.cc. */
+button {
+  position: fixed;
+  left: 300px;
+  top: 350px;
+  width: 200px;
+  height: 200px;
+  pointer-events: auto;
+  border: 0;
+  background: #be3264;
+  color: white;
+  font: 600 14px system-ui;
+}

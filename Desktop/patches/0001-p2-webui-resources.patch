@@ -1,0 +1,43 @@
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -912,6 +912,10 @@
+     "META": {"sizes": {"includes": [10]}},
+     "includes": [5230],
+   },
++  "<(SHARED_INTERMEDIATE_DIR)/open/webui/resources.grd": {
++    "META": {"sizes": {"includes": [10]}},
++    "includes": [5240],
++  },
+   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/webui_browser/resources.grd": {
+     "META": {"sizes": {"includes": [80]}},
+     "includes": [5250],
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -288,6 +288,7 @@
+         "$root_gen_dir/chrome/tab_search_resources.pak",
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+         "$root_gen_dir/chrome/webnn_internals_resources.pak",
++        "$root_gen_dir/chrome/open_desktop_resources.pak",
+         "$root_gen_dir/chrome/webui_browser_resources.pak",
+         "$root_gen_dir/chrome/webui_gallery_resources.pak",
+         "$root_gen_dir/chrome/webui_toolbar_resources.pak",
+@@ -303,6 +304,7 @@
+         "//chrome/browser/indigo/resources:browser_resources",
+         "//chrome/browser/resources/contextual_cueing/internals:resources",
+         "//components/headless/command_handler",
++        "//open/webui:resources",
+         "//content/browser/tracing:resources",
+       ]
+       if (is_chrome_branded) {
+--- a/tools/typescript/ts_library.gni
++++ b/tools/typescript/ts_library.gni
+@@ -8,6 +8,9 @@
+ template("ts_library") {
+   node(target_name) {
+     script = "//tools/typescript/ts_library.py"
++    if (get_label_info(":$target_name", "dir") == "//open/webui") {
++      script = "//open/webui/compile.py"
++    }
+ 
+     forward_variables_from(invoker,
+                            [

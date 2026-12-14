@@ -1,0 +1,58 @@
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -92,6 +92,7 @@
+ #include "chrome/browser/ui/tabs/tab_group_home/tab_group_home_ui.h"
+ #include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_ui.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
++#include "open/sidebar_ui.h"
+ #if !BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ui/webui/app_home/app_home_ui.h"
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+@@ -417,6 +418,7 @@
+   map.AddWebUIConfig(std::make_unique<WebNNInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<IndigoInternalsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<WebUIBrowserUIConfig>());
++  open_desktop::RegisterConfigs(map);
+   map.AddWebUIConfig(std::make_unique<WebuiGalleryUIConfig>());
+   map.AddWebUIConfig(std::make_unique<WebUIJsErrorUIConfig>());
+   map.AddWebUIConfig(std::make_unique<WebUIToolbarConfig>());
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -159,6 +159,7 @@
+       "//chrome/browser/ui/webui/webui_js_error",
+       "//chrome/browser/ui/webui/webui_toolbar",
+       "//chrome/browser/ui/webui_browser",
++      "//open:ui",
+     ]
+ 
+     if (!is_chromeos) {
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -98,6 +98,7 @@
+ #include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_ui.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
++#include "open/sidebar_ui.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/autofill/core/browser/ml_model/logging/autofill_ml_internals.mojom.h"
+ #include "components/browser_apis/bookmarks/bookmarks_api.mojom.h"
+@@ -598,6 +599,9 @@
+       .Add<help_bubble::mojom::HelpBubbleHandlerFactory>()
+       .Add<settings_search::mojom::SettingsSearchHandlerFactory>();
+ 
++  registry.ForWebUI<open_desktop::SidebarUI>()
++      .Add<open_desktop::mojom::Sidebar>();
++
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+     registry.ForWebUI<WebUIBrowserUI>()
+         .Add<webui_browser::mojom::PageHandlerFactory>()
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -510,6 +510,7 @@
+   source_set("chrome_browser_interface_binders_webui_parts_desktop") {
+     sources = [ "chrome_browser_interface_binders_webui_parts_desktop.cc" ]
+     deps = [
++      "//open:ui",
+       ":chrome_browser_interface_binders_webui_parts",
+       "//base",
+       "//chrome/browser/actor/ui:actor_overlay",
