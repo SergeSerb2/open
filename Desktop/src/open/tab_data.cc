@@ -23,6 +23,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/render_frame_host.h"
@@ -856,9 +857,17 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
 }
 
 void OpenTabData::OnPinned(tabs::TabInterface* tab, bool pinned) {
-  // A detached tab temporarily has no pinned collection. It keeps its kind.
-  if (tab->GetParentCollection() && pinned != (kind_ != TabKind::kNormal)) {
-    SetKind(tab, pinned ? TabKind::kPinned : TabKind::kNormal);
+  if (pinned == (kind_ != TabKind::kNormal)) {
+    return;
+  }
+  // A detached split still parents its panes, but temporarily loses its
+  // pinned ancestor. Only a strip can change their kind and folder.
+  for (auto* ancestor = tab->GetParentCollection(); ancestor;
+       ancestor = ancestor->GetParentCollection()) {
+    if (ancestor->type() == tabs::TabCollection::Type::TABSTRIP) {
+      SetKind(tab, pinned ? TabKind::kPinned : TabKind::kNormal);
+      return;
+    }
   }
 }
 
