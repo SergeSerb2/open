@@ -21,20 +21,21 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void Dismiss() override;
   bool newtab() const { return model_->newtab; }
   base::DictValue State() const;
+  static bool Implements(std::string_view id);
   static bool Run(BrowserView* owner, std::string_view id);
 
  private:
   OmniboxView* field() const;
   void OnResultChanged(AutocompleteController*, bool) override;
   void Refresh();
-  void SelectResult(uint32_t index) override;
+  void SelectResult(const std::string& id) override;
   void PickResult(const std::string& id) override;
   void FocusField(uint32_t start, uint32_t end) override;
   void ClearSearchMode() override;
 
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;
-  int selected_ = -1;
+  std::string selected_;
 };
 
 void CloseUrlbar(BrowserView* owner, bool save);

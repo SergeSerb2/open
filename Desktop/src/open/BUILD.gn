@@ -13,6 +13,7 @@ source_set("ui") {
   public_deps = [
     ":mojom",
     "//content/public/browser",
+    "//ui/base/unowned_user_data",
     "//ui/webui",
   ]
   deps = [

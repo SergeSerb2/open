@@ -15,6 +15,7 @@ struct UrlbarResult {
   ResultKind kind;
   string title;
   string? url;
+  string? tab_id;
   string? shortcut;
   string? badge;
   string? icon;
@@ -39,7 +40,7 @@ interface UrlbarPage {
 interface UrlbarHandler {
   Observe(pending_remote<UrlbarPage> page);
   PickResult(string id);
-  SelectResult(uint32 index);
+  SelectResult(string id);
   FocusField(uint32 start, uint32 end);
   ClearSearchMode();
   Dismiss();

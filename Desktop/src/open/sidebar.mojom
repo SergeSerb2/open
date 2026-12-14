@@ -76,6 +76,7 @@ interface Sidebar {
   SetKind(string id, Kind kind) => (bool accepted);
   Move(string id, string space_id);
   NewTab();
+  DismissUrlbar();
   CloseUnpinned();
   ResetPinnedTab(string id);
   UnloadTab(string id);

@@ -122,6 +122,11 @@ page.getRowBounds.addListener(() => {
     const {x, y, width, height} = element.getBoundingClientRect();
     return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
   });
+  const card = root.closest<HTMLElement>('[data-open=compact-card]');
+  if (card) {
+    const {x, y, width, height} = card.getBoundingClientRect();
+    rows.push({id: 'sidebar', x, y, width, height, visible: card.checkVisibility()});
+  }
   return {rows};
 });
 page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover', hover));
@@ -143,6 +148,12 @@ editor.addEventListener('close', () => {
     sidebar.renameSpace(editing.id, name.value.trim());
   } else {
     sidebar.createSpace(name.value.trim(), icon.value.trim() || null);
+  }
+});
+// Tabs, the menu and New Tab own their action through click (urlbar B28).
+document.addEventListener('mousedown', e => {
+  if (!(e.target as Element).closest('[role=tab], #tab-menu, [data-open=new-tab]')) {
+    sidebar.dismissUrlbar();
   }
 });
 root.addEventListener('dblclick', e => {

@@ -13,6 +13,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "open/overlays.mojom.h"
 #include "open/sidebar.mojom.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/webui/mojo_web_ui_controller.h"
 
 class BrowserWindowInterface;
@@ -39,6 +40,17 @@ class OverlayPipe : public base::SupportsUserData::Data {
  private:
   inline static int key_;
   mojo::Receiver<Interface> receiver_;
+};
+
+// Installed by the browser for the lifetime of its overlay host.
+class SidebarOverlayDelegate {
+ public:
+  DECLARE_USER_DATA(SidebarOverlayDelegate);
+  virtual void NewTab() = 0;
+  virtual void DismissUrlbar() = 0;
+
+ protected:
+  virtual ~SidebarOverlayDelegate() = default;
 };
 
 class SidebarUI : public ui::MojoWebUIController {

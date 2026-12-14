@@ -1,15 +1,18 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1052,7 +1052,12 @@
+@@ -1054,7 +1054,15 @@
        "//open/automation/server.h",
      ]
      if (is_mac) {
 -      sources += [ "//open/automation/input_mac.mm" ]
 +      sources += [
 +        "//open/automation/input_mac.mm",
++        "//open/floating_view.h",
 +        "//open/overlays.cc",
++        "//open/overlays.h",
 +        "//open/overlays_mac.mm",
 +        "//open/urlbar.cc",
++        "//open/urlbar.h",
 +      ]
      }
    }
@@ -24,17 +27,26 @@
  #import "base/mac/mac_util.h"
  #include "base/message_loop/message_pump_apple.h"
  #include "base/observer_list.h"
-@@ -297,6 +298,10 @@
-   content::ScopedNotifyNativeEventProcessorObserver scopedObserverNotifier(
-       &_observers, event);
-
-+  if (open_desktop::HandleOverlayEvent(event)) {
-+    return;
-+  }
-+
+@@ -300,13 +301,13 @@
    static const bool kOpenHeadless =
        base::CommandLine::ForCurrentProcess()->HasSwitch("headless") &&
        base::CommandLine::ForCurrentProcess()->HasSwitch("automation-socket");
+-  if (!kOpenHeadless || event.type != NSEventTypeKeyDown) {
++  NSWindow* previous = _openEventWindow;
++  if (kOpenHeadless && event.type == NSEventTypeKeyDown) {
++    _openEventWindow = event.window;
++  }
++  if (!open_desktop::HandleOverlayEvent(event)) {
+     [super sendEvent:event];
+-    return;
+-  }
+-  NSWindow* previous = _openEventWindow;
+-  _openEventWindow = event.window;
+-  [super sendEvent:event];
++  }
+   _openEventWindow = previous;
+ }
+
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -5,6 +5,9 @@
@@ -101,40 +113,6 @@
        // Do not lay out the vertical tabstrip in content-fullscreen on Mac. This
        // check cannot be done in BrowserView because the immersive mode
        // controller itself relies on BrowserView reporting which tab strip it
---- a/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.cc
-+++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_impl.cc
-@@ -18,6 +18,7 @@
-
- #if BUILDFLAG(IS_MAC)
- #include "chrome/browser/ui/views/frame/glass_frame_service.h"
-+#include "open/overlays.h"
- #endif
-
- // Proposed layout implementation.
-@@ -275,6 +276,23 @@
-
-   // Lay out the browser view itself.
-   auto layout = CalculateProposedLayout(params);
-+#if BUILDFLAG(IS_MAC)
-+  if (open_desktop::IsCompact(host)) {
-+    // Reserve the window margin once. Revealing either edge floats chrome
-+    // over the page without resizing it or giving up native omnibox focus.
-+    for (auto& [child, proposed] : layout.children) {
-+      if (child == views().multi_contents_view) {
-+        proposed.bounds = host->GetLocalBounds();
-+        proposed.bounds.Inset(8);
-+      } else if (child == views().top_container &&
-+                 !open_desktop::ShowCompactToolbar(host)) {
-+        proposed.bounds.set_y(-proposed.bounds.height());
-+      } else if (child == views().top_container_separator) {
-+        proposed.visibility = false;
-+      }
-+    }
-+  }
-+#endif
-   dialog_top_ = GetDialogTop(layout);
-   dialog_bottom_ = GetDialogBottom(layout);
-   std::move(layout).ApplyLayout(host, [this](views::View* view, bool visible) {
 --- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 @@ -3,6 +3,9 @@
@@ -160,7 +138,7 @@
    // Prevent inline autocomplete when the caret isn't at the end of the text.
    controller()->edit_model()->UpdateInput(!GetSelectionAtEnd());
  }
-@@ -1376,7 +1385,12 @@
+@@ -1376,6 +1385,11 @@
        (state_changes.text_differs || state_changes.keyword_differs)) {
      TextChanged();
    } else if (state_changes.selection_differs) {
@@ -172,4 +150,111 @@
      EmphasizeURLComponents();
    }
 
-   return something_changed;
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -18,6 +18,9 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "open/overlays.h"
++#endif
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -647,6 +650,10 @@
+   CHECK((popup_owner_ != nullptr) ^ (popup_owner != nullptr),
+         base::NotFatalUntil::M162);
+   popup_owner_ = popup_owner;
++#if BUILDFLAG(IS_MAC)
++  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionPopup,
++                            popup_owner != nullptr);
++#endif
+
+   // Container should become visible if |popup_owner_| and may lose visibility
+   // if not |popup_owner_|. Visibility must be maintained during layout
+@@ -1206,6 +1213,10 @@
+ }
+
+ void ExtensionsToolbarDesktop::OnMenuOpening() {
++#if BUILDFLAG(IS_MAC)
++  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionsMenu,
++                            true);
++#endif
+   content::WebContents* web_contents = GetCurrentWebContents();
+   if (!web_contents) {
+     return;
+@@ -1229,6 +1240,10 @@
+ }
+
+ void ExtensionsToolbarDesktop::OnMenuClosed() {
++#if BUILDFLAG(IS_MAC)
++  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionsMenu,
++                            false);
++#endif
+   UpdateContainerVisibility();
+ }
+
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -63,6 +63,7 @@
+
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/ui/fullscreen_util_mac.h"
++#include "open/overlays.h"
+ #endif
+
+ namespace {
+@@ -1045,6 +1046,21 @@
+                     bottom_corner_visible);
+   }
+
++  // Reserve only the Compact Mode margin for the floating toolbar. Let
++  // Chromium lay out the side panels, infobars and page in the remaining area.
++  auto reserve_toolbar = [&](gfx::Rect& bounds) {
++#if BUILDFLAG(IS_MAC)
++    if (open_desktop::IsCompact(views().browser_view)) {
++      if (!open_desktop::ShowCompactToolbar(views().browser_view)) {
++        bounds.set_y(-bounds.height());
++      }
++      params.SetTop(params.visual_client_area.y() + 8);
++      return;
++    }
++#endif
++    params.SetTop(bounds.bottom());
++  };
++
+   // When the tabstrip isn't at the top or in constrained widths, the top
+   // container is laid out before all side panels.
+   if (horizontal_layout.force_top_container_to_top &&
+@@ -1060,7 +1076,7 @@
+         top_container_layout, top_container_params, needs_exclusion);
+     top_container_layout.bounds =
+         GetTopContainerBoundsInParent(top_container_local_bounds, params);
+-    params.SetTop(top_container_layout.bounds.bottom());
++    reserve_toolbar(top_container_layout.bounds);
+
+     // Possibly bump the leading margin of the top container out to cover the
+     // caption buttons, leaving all of the child views in the same absolute
+@@ -1192,7 +1208,7 @@
+         params.InLocalCoordinates(params.visual_client_area), needs_exclusion);
+     top_container_layout.bounds =
+         GetTopContainerBoundsInParent(top_container_local_bounds, params);
+-    params.SetTop(top_container_layout.bounds.bottom());
++    reserve_toolbar(top_container_layout.bounds);
+   }
+
+   // Lay out infobar container.
+@@ -1291,6 +1307,12 @@
+                       gfx::Rect(content_left, params.visual_client_area.y(),
+                                 content_right - content_left,
+                                 params.visual_client_area.height()));
++
++#if BUILDFLAG(IS_MAC)
++  if (open_desktop::IsCompact(views().browser_view)) {
++    contents_layout.bounds.Inset(gfx::Insets::TLBR(0, 8, 8, 8));
++  }
++#endif
+
+   // Maybe expand and clip the web contents to avoid issues during animation.
+   if (browser_animations::GetPanelAnimationType() ==

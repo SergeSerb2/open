@@ -14,6 +14,7 @@ namespace open_desktop {
 bool HandleOverlayEvent(NSEvent* event) {
   if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeMouseMoved &&
       event.type != NSEventTypeLeftMouseDown &&
+      event.type != NSEventTypeRightMouseDown &&
       event.type != NSEventTypeLeftMouseDragged) {
     return false;
   }
@@ -34,7 +35,9 @@ bool HandleOverlayEvent(NSEvent* event) {
       point.x, client.isFlipped ? point.y : NSHeight(client.bounds) - point.y);
   views::View::ConvertPointToTarget(view->GetWidget()->GetRootView(), view,
                                     &local);
-  OverlayPointer(view, local, event.type == NSEventTypeLeftMouseDown);
+  OverlayPointer(view, local,
+                 event.type == NSEventTypeLeftMouseDown ||
+                     event.type == NSEventTypeRightMouseDown);
   return false;
 }
 
@@ -44,10 +47,8 @@ void SetNativeRects(content::WebContents* contents,
   NSBezierPath* region = [NSBezierPath bezierPath];
   region.windingRule = NSWindingRuleNonZero;
   for (const auto& rect : rects) {
-    CGFloat top =
-        view.isFlipped ? rect.y() : NSHeight(view.bounds) - rect.bottom();
-    [region appendBezierPathWithRect:NSMakeRect(rect.x(), top, rect.width(),
-                                                rect.height())];
+    [region appendBezierPathWithRect:NSMakeRect(rect.x(), rect.y(),
+                                                rect.width(), rect.height())];
   }
   objc_setAssociatedObject(view, @selector(hitTest:), region,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
