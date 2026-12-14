@@ -42,10 +42,12 @@
  // in-PWA-process instances, to limit the workaround's effect to just PWAs.
 --- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
-@@ -138,6 +138,19 @@
+@@ -138,6 +138,21 @@
    BOOL _willSetWebContentsOccludedAfterDelay;
  }
  
++@synthesize inputRegion = _inputRegion;
++
 +- (NSView*)hitTest:(NSPoint)point {
 +  if (!NSIsEmptyRect(_inputRegion)) {
 +    NSPoint local = [self convertPoint:point fromView:self.superview];

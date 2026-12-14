@@ -65,7 +65,6 @@ class Overlay : public Surface,
   Overlay(Profile* profile, views::View* contents) : Surface(profile) {
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
-    SetFocusBehavior(FocusBehavior::NEVER);
     observation_.Observe(contents);
     SetBoundsRect(contents->bounds());
     const GURL url("chrome://open-overlay/");
@@ -77,6 +76,11 @@ class Overlay : public Surface,
   }
 
  private:
+  // WebView resets its stored focus behavior when attaching WebContents.
+  FocusBehavior GetFocusBehavior() const override {
+    return FocusBehavior::NEVER;
+  }
+
   bool DoesIntersectRect(const views::View* target,
                          const gfx::Rect& rect) const override {
     return kSolidRegion.Intersects(rect) &&
@@ -102,6 +106,8 @@ END_METADATA
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   auto sidebar = std::make_unique<Surface>(window->GetProfile());
   sidebar->SetID(kSidebarViewId);
+  // Give FlexLayout a nonzero preferred height of one tab row.
+  sidebar->SetPreferredSize(gfx::Size(230, 40));
   const GURL url("chrome://open-sidebar/");
   SidebarUI::Attach(sidebar->GetWebContents(url), window);
   sidebar->LoadInitialURL(url);

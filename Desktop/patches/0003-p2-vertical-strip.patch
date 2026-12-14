@@ -43,7 +43,18 @@
    bottom_button_container_ = content_area_view_->AddChildView(
        std::make_unique<VerticalTabStripBottomContainer>(
            state_controller_, root_action_item, browser_view->browser(),
-@@ -706,7 +714,7 @@
+@@ -259,10 +267,6 @@
+-  bottom_button_container_->SetProperty(
+-      views::kFlexBehaviorKey,
+-      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
+-                               views::MaximumFlexSizeRule::kUnbounded));
+   bottom_button_container_->SetProperty(
+       views::kMarginsKey,
+       gfx::Insets::TLBR(
+           GetLayoutConstant(
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+           region_horizontal_padding, 0, region_horizontal_padding));
+@@ -706,7 +710,7 @@
    if (ShouldTrapFocusForOrganizerPanel()) {
      return organizer_panel_view_;
    }
@@ -52,7 +63,7 @@
  }
  
  void VerticalTabStripRegionView::SetOrganizerPanelView(
-@@ -993,6 +1001,9 @@
+@@ -993,6 +997,9 @@
    std::optional<size_t> separator_index =
        content_parent->GetIndexOf(top_button_separator_);
    CHECK(separator_index.has_value());

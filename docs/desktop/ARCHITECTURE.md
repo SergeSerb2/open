@@ -54,9 +54,11 @@ struct OpenTabData {                      // the ONLY Open-owned per-tab state
 | Layer | Technology | Status |
 | --- | --- | --- |
 | Sidebar: Spaces, Essentials, pinned, folders, tabs, Space switcher | Privileged WebUI (TypeScript, CSS) on `TabStripService` + Open data | Decided |
-| Overlays above pages: Compact Mode sidebar, command bar, Glance chrome, popovers, drop indicators | Transparent WebUI layer; input outside its solid regions passes to the page | Prototype |
-| Toolbar and address field | WebUI (Opus) or Views (Astra) | Prototype decides |
+| Overlays above pages: Compact Mode sidebar, command bar, Glance chrome, popovers, drop indicators | Transparent WebUI layer, created on demand and torn down when hidden; input outside its solid regions passes to the page | Technology decided; pass-through and frame timing still need a real-display run (P2 left them NOT VERIFIED) |
+| Toolbar and address field | Chromium Views (`LocationBarView` / omnibox) | Decided 2026-12-14 from P1 + P2 |
 | Window frame, caption buttons, page hosts (`MultiContentsView`), extension side panel, reserved accelerators | Chromium Views | Decided |
+
+**Decision 7 result (2026-12-14).** Toolbar and address field stay in Views: P1's Views field passed focus, drop and accessibility checks 20/20 where Webium passed 0/20, and P2 showed a Views field works next to a WebUI sidebar (`research/prototype-p2.md`). The overlay stays WebUI but on demand: a permanent overlay cost one extra renderer per window (P2: six overlay processes, about 1 GiB summed RSS at 3 windows). The P2 sidebar row pitch (40 px) matches the spec; its 240 px width must become 230 px.
 
 Rules for every variant: browser shortcuts stay in C++; one typed Mojo interface per WebUI, bound to one window, validated in C++; WebUI renderer crash must not lose tabs or shortcuts; Open Mods target versioned `data-open` selectors and never style site identity or permission UI.
 
