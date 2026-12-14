@@ -1,4 +1,5 @@
 #include "open/sidebar_ui.h"
+#include "open/overlays.h"
 
 #include <algorithm>
 #include <utility>
@@ -279,7 +280,11 @@ class SidebarUI::Handler
 
   void NewTab() override {
     if (window_) {
+#if BUILDFLAG(IS_MAC)
+      RunAction(window_.get(), "new-tab");
+#else
       chrome::NewTab(window_.get(), NewTabTypes::kNewTabCommand);
+#endif
     }
   }
 
