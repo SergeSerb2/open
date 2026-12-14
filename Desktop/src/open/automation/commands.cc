@@ -22,6 +22,7 @@
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
@@ -602,16 +603,18 @@ Dict State(Window* window) {
                             !tabs::VerticalTabStripStateController::From(window)
                                  ->IsCollapsed())
                    .Set("side", "left"))
-          .Set("urlbar", Dict()
-                             .Set("open", bar && bar->IsFocusWithin())
-                             .Set("floating", false)
-                             .Set("newtab", false))
+          .Set("urlbar",
+               Dict()
+                   .Set("open", bar && bar->IsFocusWithin())
+                   .Set("floating", false)
+                   .Set("newtab", false)
+                   .Set("query", bar ? bar->GetOmniboxView()->GetText()
+                                     : std::u16string()))
           .Set("glance", Value())
           .Set("missing", List()
                               .Append("compact")
                               .Append("toasts")
                               .Append("urlbar.search_mode")
-                              .Append("urlbar.query")
                               .Append("urlbar.results"));
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
