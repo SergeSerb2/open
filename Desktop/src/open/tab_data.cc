@@ -190,13 +190,17 @@ void WindowSpaces::ForgetRevealedTab(const tabs::TabInterface* tab) {
   }
 }
 
-void WindowSpaces::RevealSelectedTab(tabs::TabInterface* tab) {
+void WindowSpaces::RevealSelectedTab(tabs::TabInterface* tab,
+                                     bool expand_if_all_revealed) {
   const auto id = OpenTabData::Id(tab);
   auto* window = tab->GetBrowserWindowInterface();
   for (auto folder = OpenTabData::From(tab).folder(); folder;) {
     auto* ancestor = FindMutableFolder(*folder);
     folder = ancestor->parent;
     if (!ancestor->collapsed || !ancestor->revealed.insert(id).second) {
+      continue;
+    }
+    if (!expand_if_all_revealed) {
       continue;
     }
     bool has_hidden_tab = false;
@@ -269,12 +273,12 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
 
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
   auto& data = OpenTabData::From(tab);
-  if (data.kind() == TabKind::kEssential) {
+  if (restoring_ || data.kind() == TabKind::kEssential) {
     return;
   }
   active_ = data.space();
   Find(active_)->last_tab = OpenTabData::Id(tab);
-  RevealSelectedTab(tab);
+  RevealSelectedTab(tab, true);
   Save(tab->GetBrowserWindowInterface());
 }
 
@@ -307,6 +311,23 @@ void WindowSpaces::Restore(const std::string& data) {
                        icon ? std::make_optional(*icon) : std::nullopt,
                        *item.FindString("last")});
   }
+}
+
+void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
+                                const std::string& data) {
+  restoring_ = true;
+  Restore(data);
+  RestoreFolders(window);
+}
+
+void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
+  restoring_ = false;
+  if (auto* active = window->GetTabStripModel()->GetActiveTab()) {
+    // A restored selection should be visible without changing the saved
+    // collapse state.
+    RevealSelectedTab(active, false);
+  }
+  Save(window);
 }
 
 base::CallbackListSubscription WindowSpaces::Observe(

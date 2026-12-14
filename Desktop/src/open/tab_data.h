@@ -69,8 +69,8 @@ class WindowSpaces {
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
   std::string Serialize() const;
-  void Restore(const std::string& data);
-  void RestoreFolders(BrowserWindowInterface* window);
+  void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
   const Folder* FindFolder(const std::string& id) const;
   bool Contains(const Folder& folder, const tabs::TabInterface* tab) const;
@@ -90,12 +90,15 @@ class WindowSpaces {
 
  private:
   Folder* FindMutableFolder(const std::string& id);
+  void Restore(const std::string& data);
+  void RestoreFolders(BrowserWindowInterface* window);
   void SaveFolders(BrowserWindowInterface* window, const std::string& space);
-  void RevealSelectedTab(tabs::TabInterface* tab);
+  void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
+  bool restoring_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
