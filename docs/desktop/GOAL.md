@@ -1,0 +1,32 @@
+# Open Desktop: goal
+
+User decision, 2026-12-13: build Open Desktop.
+
+## The goal
+
+Open Desktop is a browser for macOS, Windows and Linux. Its engine is our own Chromium fork. Its user-visible behavior matches Zen 1.26b one to one: layout, visuals, animations, shortcuts, menus, settings and features. One implementation of the interface serves all three operating systems, as Zen does. Chrome Web Store extensions work.
+
+The native Mac app (`App/`, `Packages/`, `Engine/`) stays untouched. It is the quality floor. Open Desktop replaces it only when it is better on the Mac.
+
+## What "one to one" means
+
+- The reference is Zen 1.26b (Firefox 162), source tag `1.26b`, revision `a9b6d24f89`. Where Zen's behavior and native Open's behavior differ, Zen wins.
+- Firefox-only capabilities get a Chromium equivalent with the same user-visible result: Firefox add-ons become Chrome extensions, Zen Mods become Open Mods (user CSS against our own stable selectors), Mozilla Sync becomes Open Sync (`docs/sync.md`).
+- User-visible text never says "Zen". We do not use Zen's name, logo or brand art. Import from Zen is the one exception.
+
+## Done, per milestone
+
+Each milestone is done only when its predicate passes on the real built app, on every listed OS, through the automation socket. A check that cannot fail does not count.
+
+| Milestone | Predicate |
+| --- | --- |
+| M0 Foundation | Docs, glossary and lane rules are committed. The Chromium pin, tab ownership and sidebar technology are decided in `DECISIONS.md` with evidence. |
+| M1 Walking skeleton | A stock-plus-patches build launches on macOS arm64, Linux x64 and Windows x64. The automation socket answers. One window shows a vertical sidebar with real tabs. |
+| M2 Red baseline | The parity scenarios in `docs/desktop/scenarios/` run against the skeleton and fail for the right reason. They include the four Unified defects and the four risk flows in `feasibility-2026-12-13.md`. |
+| M3 Core parity | Sidebar, Spaces (Workspaces), Essentials, pinned tabs, folders, Split View, Glance, Compact Mode, command bar, shortcuts and session restore pass their scenarios on all three OSes. Window captures match the Zen references at matching scale after design review. |
+| M4 Full parity | Every area in `zen-browser-tests.md` has a passing scenario or a written, user-approved exception. Extensions install from the Chrome Web Store and pass the extension scenarios. |
+| M5 Ship | Signed installers and an update path exist for all three OSes. Mac responsiveness meets or beats native Open. |
+
+## Order of work
+
+Riskiest unknown first. No feature lane opens before M2 is green-for-the-right-reason (red where it should be red).
