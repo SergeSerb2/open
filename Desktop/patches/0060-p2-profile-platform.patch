@@ -1,6 +1,6 @@
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2341,6 +2341,18 @@
+@@ -2341,6 +2341,21 @@
    registry->RegisterDictionaryPref("open.boosts");
    registry->RegisterDictionaryPref("open.live_folders");
    registry->RegisterBooleanPref("open.media.controls_enabled", true);
@@ -10,6 +10,9 @@
 +  registry->RegisterBooleanPref("open.window_drag.enabled", true);
 +  registry->RegisterIntegerPref("open.window_drag.height_percentage", 5);
 +  registry->RegisterBooleanPref("open.device_sync.normal_tabs", false);
++  registry->RegisterStringPref("open.pinned.close_behavior", "reset-unload-switch");
++  registry->RegisterBooleanPref("open.spaces.wrap_around", true);
++  registry->RegisterBooleanPref("open.tabs.select_recently_used_on_close", true);
 +  registry->RegisterBooleanPref("open.tabs.rename_tabs", true);
 +  registry->RegisterBooleanPref("open.view.enable_loading_indicator", true);
 +  registry->RegisterBooleanPref("open.integrations.enabled", false);
@@ -51,3 +54,64 @@
        .Add<open_desktop::mojom::ToastHandler>();
  
    if (webui_browser::IsWebUIBrowserEnabled()) {
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1532,7 +1532,9 @@
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+-  if (active_tab->IsPinned()) {
++  if (active_tab->IsPinned() &&
++      browser->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior") !=
++          "close") {
+     open_desktop::ResetPin(active_tab, true);
+     return;
+   }
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -98,6 +98,7 @@
+ #include "components/contextual_tasks/public/features.h"
+ #include "components/feature_engagement/public/feature_constants.h"
+ #include "components/reading_list/core/reading_list_model.h"
++#include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+@@ -6778,19 +6779,22 @@
+     // Prefer the most recently used visible tab in this Space.
+     const auto& spaces = open_desktop::WindowSpaces::From(
+         delegate()->GetBrowserWindowInterface());
+-    int recent = kNoTab;
+-    for (int i = 0; i < count(); ++i) {
+-      auto* tab = GetTabAtIndex(i);
+-      if ((i < start_index || i >= start_index + block_size) &&
+-          is_eligible(i) && !open_desktop::OpenTabData::From(tab).parent() &&
+-          open_desktop::OpenTabData::From(tab).Visible(spaces) &&
+-          (recent == kNoTab ||
+-           open_desktop::OpenTabData::From(tab).last_selected() >
+-               open_desktop::OpenTabData::From(GetTabAtIndex(recent))
+-                   .last_selected())) {
+-        recent = i;
+-      }
+-    }
+-    if (recent != kNoTab) {
+-      return GetTabIndexAfterClosing(recent, block_tabs);
++    if (profile()->GetPrefs()->GetBoolean(
++            "open.tabs.select_recently_used_on_close")) {
++      int recent = kNoTab;
++      for (int i = 0; i < count(); ++i) {
++        auto* tab = GetTabAtIndex(i);
++        if ((i < start_index || i >= start_index + block_size) &&
++            is_eligible(i) && !open_desktop::OpenTabData::From(tab).parent() &&
++            open_desktop::OpenTabData::From(tab).Visible(spaces) &&
++            (recent == kNoTab ||
++             open_desktop::OpenTabData::From(tab).last_selected() >
++                 open_desktop::OpenTabData::From(GetTabAtIndex(recent))
++                     .last_selected())) {
++          recent = i;
++        }
++      }
++      if (recent != kNoTab) {
++        return GetTabIndexAfterClosing(recent, block_tabs);
++      }
+     }

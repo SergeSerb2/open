@@ -1600,6 +1600,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "library.enabled",
         "library.history.closed_tabs",
         "sidebar.on_right",
+        "spaces.wrap_around",
+        "tabs.select_recently_used_on_close",
         "welcome.seen",
         "migration.bookmarks_as_pinned_folders",
         "window_drag.enabled",
@@ -1698,13 +1700,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       return std::move(reply).Run(Success());
     }
+    if (name == "pinned.close_behavior") {
+      const auto* value = args.FindString("value");
+      if (!value || (*value != "close" && *value != "reset-unload-switch"))
+        return std::move(reply).Run(
+            Error("invalid_args", "Unsupported pinned close behavior"));
+      prefs->SetString("open.pinned.close_behavior", *value);
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
-      const bool known = name == "pinned.close_behavior" ||
-                         name == "tabs.select_recently_used_on_close" ||
-                         name == "spaces.wrap_around" ||
-                         name == "urlbar.replace_newtab";
-      return std::move(reply).Run(
-          Error(known ? "not_implemented" : "invalid_args", "Preference"));
+      return std::move(reply).Run(Error("invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
     if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&

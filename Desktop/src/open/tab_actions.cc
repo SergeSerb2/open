@@ -535,8 +535,12 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
   } else if (key.modifiers() == cycle && (key.key_code() == ui::VKEY_LEFT ||
                                           key.key_code() == ui::VKEY_RIGHT)) {
     index = std::ranges::find(list, spaces.active(), &Space::id) - list.begin();
-    index = (index + (key.key_code() == ui::VKEY_RIGHT ? 1 : list.size() - 1)) %
-            list.size();
+    const bool next = key.key_code() == ui::VKEY_RIGHT;
+    if ((next ? index + 1 == list.size() : index == 0) &&
+        !window->GetProfile()->GetPrefs()->GetBoolean("open.spaces.wrap_around")) {
+      return true;
+    }
+    index = (index + (next ? 1 : list.size() - 1)) % list.size();
   } else {
     return false;
   }
@@ -796,6 +800,8 @@ void CloseTab(tabs::TabInterface* tab) {
   if (tab->IsActivated()) {
     chrome::CloseTab(window);
   } else if (tab->IsPinned() &&
+             window->GetProfile()->GetPrefs()->GetString(
+                 "open.pinned.close_behavior") != "close" &&
              (OpenTabData::From(tab).kind() == TabKind::kEssential ||
               !tab->GetContents()->GetController().NeedsReload())) {
     ResetPin(tab, true);
