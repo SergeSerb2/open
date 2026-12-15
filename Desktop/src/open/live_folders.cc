@@ -133,6 +133,8 @@ struct LiveFolderEntry {
   std::optional<std::string> last_error;
   std::unique_ptr<network::SimpleURLLoader> loader;
   std::unique_ptr<network::SimpleURLLoader> icon_loader;
+  uint64_t fetch_generation = 0;
+  uint64_t icon_generation = 0;
   base::OneShotTimer timer;
   std::vector<base::OnceCallback<void(bool)>> pending_callbacks;
 };
@@ -541,8 +543,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       }
       if (entry->url != url->spec()) {
         entry->url = url->spec();
+        ++entry->fetch_generation;
+        ++entry->icon_generation;
+        entry->loader.reset();
         entry->icon_url.clear();
         entry->icon_loader.reset();
+        entry->last_error.reset();
         needs_refresh = true;
         changed = true;
       }
@@ -582,6 +588,10 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
     Save();
     if (needs_refresh) {
+      if (entry->loader) {
+        ++entry->fetch_generation;
+        entry->loader.reset();
+      }
       RefreshFolder(folder_id, base::DoNothing());
     } else if (interval_ms.has_value() && !entry->loader) {
       ScheduleNext(folder_id, false);
@@ -610,9 +620,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
 
   bool DeleteLiveFolder(BrowserWindowInterface* window,
                         const std::string& folder_id) {
-    auto& spaces = WindowSpaces::From(window);
-    const auto* folder = spaces.FindFolder(folder_id);
-    if (!folder) {
+    if (!WindowSpaces::From(window).FindFolder(folder_id)) {
       return false;
     }
     // Collect managed and manual tabs inside the folder and close them without
@@ -629,10 +637,20 @@ class LiveFoldersService : public base::SupportsUserData::Data {
         owner->GetTabStripModel()->CloseTab(handle, CLOSE_NONE);
       }
     }
-    const bool deleted = spaces.DeleteEmptyFolder(window, folder_id);
-    DeleteFolder(folder_id);
-    spaces.NotifyChanged();
-    spaces.NotifyPeers(window);
+    // Closing tabs may tear down the original window; resolve a surviving
+    // window after closes, matching ReconcileItems.
+    auto* surviving = FindWindowForFolder(profile_, folder_id);
+    if (!surviving) {
+      return false;
+    }
+    auto& surviving_spaces = WindowSpaces::From(surviving);
+    const bool deleted =
+        surviving_spaces.DeleteEmptyFolder(surviving, folder_id);
+    if (deleted) {
+      DeleteFolder(folder_id);
+    }
+    surviving_spaces.NotifyChanged();
+    surviving_spaces.NotifyPeers(surviving);
     return deleted;
   }
 
@@ -674,31 +692,9 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
   }
 
-  void EnsureFallbackFolderName(const std::string& folder_id) {
-    auto it = entries_.find(folder_id);
-    if (it == entries_.end()) {
-      return;
-    }
-    auto* window = FindWindowForFolder(profile_, folder_id);
-    if (!window) {
-      return;
-    }
-    auto& spaces = WindowSpaces::From(window);
-    const auto* folder = spaces.FindFolder(folder_id);
-    if (!folder || !folder->name.empty()) {
-      return;
-    }
-    GURL parsed(it->second->url);
-    std::string fallback = parsed.is_valid() && parsed.has_host()
-                               ? std::string(parsed.host())
-                               : "RSS Feed";
-    spaces.RenameFolder(window, folder_id, std::move(fallback));
-  }
-
   void FailFetch(const std::string& folder_id, std::string error) {
     auto& entry = *entries_.at(folder_id);
     entry.last_error = std::move(error);
-    EnsureFallbackFolderName(folder_id);
     Save();
     FinishFetch(folder_id, true);
   }
@@ -735,6 +731,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     request->load_flags = net::LOAD_BYPASS_CACHE;
     request->credentials_mode = network::mojom::CredentialsMode::kInclude;
 
+    const uint64_t generation = ++entry->fetch_generation;
     auto* partition = profile_->GetStoragePartition(
         ContainerStoragePartitionConfig(profile_, space->container));
     auto loader_factory = partition->GetURLLoaderFactoryForBrowserProcess();
@@ -744,7 +741,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     entry->loader->DownloadToString(
         loader_factory.get(),
         base::BindOnce(&LiveFoldersService::OnFetchComplete,
-                       weak_.GetWeakPtr(), folder_id),
+                       weak_.GetWeakPtr(), folder_id, generation),
         kMaxResponseBytes);
   }
 
@@ -760,6 +757,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     if (entry->icon_loader) {
       return;
     }
+    const uint64_t icon_generation = ++entry->icon_generation;
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = icon_url;
     request->site_for_cookies = net::SiteForCookies::FromUrl(icon_url);
@@ -774,17 +772,21 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     entry->icon_loader->DownloadToString(
         loader_factory.get(),
         base::BindOnce(&LiveFoldersService::OnIconFetched, weak_.GetWeakPtr(),
-                       folder_id),
+                       folder_id, icon_generation),
         kMaxIconBytes);
   }
 
   void OnIconFetched(const std::string& folder_id,
+                     uint64_t icon_generation,
                      std::optional<std::string> body) {
     auto it = entries_.find(folder_id);
     if (it == entries_.end()) {
       return;
     }
     auto* entry = it->second.get();
+    if (entry->icon_generation != icon_generation) {
+      return;
+    }
     auto loader = std::move(entry->icon_loader);
     if (!loader) {
       return;
@@ -805,12 +807,16 @@ class LiveFoldersService : public base::SupportsUserData::Data {
   }
 
   void OnFetchComplete(const std::string& folder_id,
+                       uint64_t generation,
                        std::optional<std::string> body) {
     auto it = entries_.find(folder_id);
     if (it == entries_.end()) {
       return;
     }
     auto* entry = it->second.get();
+    if (entry->fetch_generation != generation || !entry->loader) {
+      return;
+    }
     // The loader remains the in-flight marker through asynchronous parsing.
     const auto* response = entry->loader->ResponseInfo();
     if (entry->loader->NetError() != net::OK || !response ||
@@ -828,16 +834,20 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     data_decoder::DataDecoder::ParseXmlIsolated(
         *body, data_decoder::mojom::XmlParser::WhitespaceBehavior::kIgnore,
         base::BindOnce(&LiveFoldersService::OnXmlParsed, weak_.GetWeakPtr(),
-                       folder_id));
+                       folder_id, generation));
   }
 
   void OnXmlParsed(const std::string& folder_id,
+                   uint64_t generation,
                    data_decoder::DataDecoder::ValueOrError result) {
     auto it = entries_.find(folder_id);
     if (it == entries_.end()) {
       return;
     }
     auto* entry = it->second.get();
+    if (entry->fetch_generation != generation) {
+      return;
+    }
     std::vector<FeedItem> items;
     FeedInfo feed_info;
     if (!result.has_value() ||
@@ -859,12 +869,8 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "missing-space");
       return;
     }
-    if (folder->name.empty()) {
-      if (!feed_info.title.empty()) {
-        spaces.RenameFolder(window, folder_id, feed_info.title);
-      } else {
-        EnsureFallbackFolderName(folder_id);
-      }
+    if (folder->name.empty() && !feed_info.title.empty()) {
+      spaces.RenameFolder(window, folder_id, feed_info.title);
     }
     if (entry->icon_url.empty()) {
       GURL base_url(entry->url);

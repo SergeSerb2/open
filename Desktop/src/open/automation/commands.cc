@@ -957,6 +957,10 @@ void ClickAt(base::WeakPtr<Window> window,
   const bool sidebar =
       *args.FindDict("target")->FindString("surface") == "sidebar";
   auto* target = sidebar ? VisibleSidebar(view) : PageTarget(view, tab.get());
+  if (geometry.is_string() && geometry.GetString() == "obscured") {
+    return std::move(reply).Run(
+        Error("not_visible", "Target element is obscured"));
+  }
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
@@ -1124,7 +1128,11 @@ void Click(Window* window,
        base::GetQuotedJSONString(selector),
        "); if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
-       "return {x: Math.floor(r.x+r.width/2), y: Math.floor(r.y+r.height/2)}; "
+       "const x = Math.floor(r.x + r.width / 2);"
+       "const y = Math.floor(r.y + r.height / 2);"
+       "const hit = document.elementFromPoint(x, y);"
+       "if (!hit || (hit !== el && !el.contains(hit))) return 'obscured';"
+       "return {x, y}; "
        "})()"});
   contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(script),
@@ -1143,6 +1151,10 @@ void ClickSidebarSelectorAt(base::WeakPtr<Window> window,
   if (geometry.is_none()) {
     return std::move(reply).Run(
         Error("no_such_element", "No matching sidebar element"));
+  }
+  if (geometry.is_string() && geometry.GetString() == "obscured") {
+    return std::move(reply).Run(
+        Error("not_visible", "Sidebar target element is obscured"));
   }
   auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
   auto* sidebar = VisibleSidebar(view);
@@ -1244,7 +1256,11 @@ void ClickSidebarSelector(Window* window,
        base::GetQuotedJSONString(selector),
        "); if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
-       "return {x: Math.floor(r.x+r.width/2), y: Math.floor(r.y+r.height/2)}; "
+       "const x = Math.floor(r.x + r.width / 2);"
+       "const y = Math.floor(r.y + r.height / 2);"
+       "const hit = document.elementFromPoint(x, y);"
+       "if (!hit || (hit !== el && !el.contains(hit))) return 'obscured';"
+       "return {x, y}; "
        "})()"});
   sidebar->web_contents()
       ->GetPrimaryMainFrame()

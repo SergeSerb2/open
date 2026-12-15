@@ -16,7 +16,9 @@
 #include "base/callback_list.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/escape.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -30,10 +32,13 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/webrtc/media_capture_indicator.h"
 #include "content/public/browser/favicon_status.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/peer_connection_tracker_host_observer.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -72,6 +77,109 @@ std::optional<std::string> FaviconForTab(tabs::TabInterface* tab) {
   return std::nullopt;
 }
 
+class PeerConnectionRegistry
+    : public base::RefCounted<PeerConnectionRegistry>,
+      public content::PeerConnectionTrackerHostObserver {
+ public:
+  static scoped_refptr<PeerConnectionRegistry> Acquire() {
+    if (instance_) {
+      return base::WrapRefCounted(instance_);
+    }
+    auto created = base::MakeRefCounted<PeerConnectionRegistry>();
+    instance_ = created.get();
+    return created;
+  }
+
+  base::CallbackListSubscription Observe(
+      base::RepeatingCallback<void(content::WebContents*)> callback) {
+    return changed_.Add(std::move(callback));
+  }
+
+  bool HasActive(content::WebContents* web_contents) {
+    if (!web_contents) {
+      return false;
+    }
+    bool found = false;
+    std::erase_if(connections_, [&](const auto& pair) {
+      if (!pair.second) {
+        return true;
+      }
+      if (pair.second.get() == web_contents) {
+        found = true;
+      }
+      return false;
+    });
+    return found;
+  }
+
+  void OnFrameDeleted(content::GlobalRenderFrameHostId rfh_id) {
+    base::WeakPtr<content::WebContents> affected;
+    std::erase_if(connections_, [&](const auto& pair) {
+      if (pair.first.first == rfh_id) {
+        if (!affected && pair.second) {
+          affected = pair.second;
+        }
+        return true;
+      }
+      return !pair.second;
+    });
+    if (affected) {
+      changed_.Notify(affected.get());
+    }
+  }
+
+ private:
+  friend class base::RefCounted<PeerConnectionRegistry>;
+  using Key = std::pair<content::GlobalRenderFrameHostId, int>;
+
+  ~PeerConnectionRegistry() override {
+    if (instance_ == this) {
+      instance_ = nullptr;
+    }
+  }
+
+  void OnPeerConnectionAdded(content::GlobalRenderFrameHostId rfh_id,
+                             int lid,
+                             base::ProcessId,
+                             const std::string&,
+                             const std::string&) override {
+    auto* rfh = content::RenderFrameHost::FromID(rfh_id);
+    auto* web_contents =
+        rfh ? content::WebContents::FromRenderFrameHost(rfh) : nullptr;
+    if (!web_contents) {
+      return;
+    }
+    connections_[Key{rfh_id, lid}] = web_contents->GetWeakPtr();
+    changed_.Notify(web_contents);
+  }
+
+  void OnPeerConnectionRemoved(content::GlobalRenderFrameHostId rfh_id,
+                               int lid) override {
+    auto it = connections_.find(Key{rfh_id, lid});
+    if (it == connections_.end()) {
+      return;
+    }
+    auto affected = it->second;
+    connections_.erase(it);
+    if (affected) {
+      changed_.Notify(affected.get());
+    }
+  }
+
+  void OnPeerConnectionUpdated(content::GlobalRenderFrameHostId rfh_id,
+                               int lid,
+                               const std::string& type,
+                               const std::string&) override {
+    if (type == "close") {
+      OnPeerConnectionRemoved(rfh_id, lid);
+    }
+  }
+
+  static inline PeerConnectionRegistry* instance_ = nullptr;
+  std::map<Key, base::WeakPtr<content::WebContents>> connections_;
+  base::RepeatingCallbackList<void(content::WebContents*)> changed_;
+};
+
 }  // namespace
 
 CardSnapshot::CardSnapshot() = default;
@@ -87,22 +195,35 @@ class MediaControlsController::SharingObserver
     : public webrtc::MediaCaptureIndicator::Observer {
  public:
   explicit SharingObserver(MediaControlsController* controller)
-      : controller_(controller) {
+      : controller_(controller),
+        peer_connections_(PeerConnectionRegistry::Acquire()) {
     if (auto* dispatcher = MediaCaptureDevicesDispatcher::GetInstance()) {
       indicator_ = dispatcher->GetMediaStreamCaptureIndicator();
       if (indicator_) {
         indicator_->AddObserver(this);
       }
     }
+    peer_subscription_ = peer_connections_->Observe(
+        base::BindRepeating(&MediaControlsController::RefreshSharingFor,
+                            base::Unretained(controller_)));
   }
 
   ~SharingObserver() override {
+    peer_subscription_ = {};
     if (indicator_) {
       indicator_->RemoveObserver(this);
     }
   }
 
   MediaStreamCaptureIndicator* indicator() const { return indicator_.get(); }
+
+  bool HasActivePeerConnection(content::WebContents* web_contents) {
+    return peer_connections_->HasActive(web_contents);
+  }
+
+  void OnFrameDeleted(content::GlobalRenderFrameHostId rfh_id) {
+    peer_connections_->OnFrameDeleted(rfh_id);
+  }
 
  private:
   void OnIsCapturingVideoChanged(content::WebContents* web_contents,
@@ -113,21 +234,11 @@ class MediaControlsController::SharingObserver
                                  bool) override {
     controller_->RefreshSharingFor(web_contents);
   }
-  void OnIsCapturingTabChanged(content::WebContents* web_contents,
-                               bool) override {
-    controller_->RefreshSharingFor(web_contents);
-  }
-  void OnIsCapturingWindowChanged(content::WebContents* web_contents,
-                                  bool) override {
-    controller_->RefreshSharingFor(web_contents);
-  }
-  void OnIsCapturingDisplayChanged(content::WebContents* web_contents,
-                                   bool) override {
-    controller_->RefreshSharingFor(web_contents);
-  }
 
   raw_ptr<MediaControlsController> controller_;
   scoped_refptr<MediaStreamCaptureIndicator> indicator_;
+  scoped_refptr<PeerConnectionRegistry> peer_connections_;
+  base::CallbackListSubscription peer_subscription_;
 };
 
 class MediaControlsController::TabWatcher
@@ -149,6 +260,10 @@ class MediaControlsController::TabWatcher
       in_pip_ = info->picture_in_picture_state ==
                 media_session::mojom::MediaPictureInPictureState::
                     kInPictureInPicture;
+      mic_muted_ =
+          info->microphone_state == media_session::mojom::MicrophoneState::kMuted;
+      camera_muted_ =
+          info->camera_state == media_session::mojom::CameraState::kTurnedOff;
     }
     using AudioVideo = media_session::mojom::MediaAudioVideoState;
     if (web_contents()->IsCurrentlyAudible() ||
@@ -180,7 +295,6 @@ class MediaControlsController::TabWatcher
   uint64_t sharing_order_seq() const { return sharing_order_seq_; }
   bool has_mic() const { return has_mic_; }
   bool has_camera() const { return has_camera_; }
-  bool has_screen() const { return has_screen_; }
   bool mic_muted() const { return mic_muted_; }
   bool camera_muted() const { return camera_muted_; }
 
@@ -222,44 +336,42 @@ class MediaControlsController::TabWatcher
     }
   }
 
-  void DismissSharingCard() {
+  void DismissSharingCard(bool dismissed_by_user = false) {
+    if (dismissed_by_user) {
+      sharing_dismissed_ = true;
+    }
     if (!has_sharing_card_) {
       return;
     }
     has_sharing_card_ = false;
-    mic_muted_ = false;
-    camera_muted_ = false;
     controller_->NotifyChanged();
   }
 
-  void ToggleMicMuted() {
-    mic_muted_ = !mic_muted_;
-    controller_->NotifyChanged();
-  }
-
-  void ToggleCameraMuted() {
-    camera_muted_ = !camera_muted_;
-    controller_->NotifyChanged();
-  }
-
-  void UpdateSharing(bool has_mic, bool has_camera, bool has_screen) {
-    const bool active =
-        controller_->controls_enabled() && (has_mic || has_camera || has_screen);
-    bool changed = (has_mic_ != has_mic) || (has_camera_ != has_camera) ||
-                   (has_screen_ != has_screen);
+  void UpdateSharing(bool has_mic, bool has_camera, bool has_peer_connection) {
+    // Zen requires an active peer connection plus camera or mic capture
+    // (ZenMediaController.sys.mjs:592-631).
+    const bool active = controller_->controls_enabled() &&
+                        has_peer_connection && (has_mic || has_camera);
+    bool changed = (has_mic_ != has_mic) || (has_camera_ != has_camera);
     has_mic_ = has_mic;
     has_camera_ = has_camera;
-    has_screen_ = has_screen;
-    if (active && !has_sharing_card_) {
+    if (!active) {
+      sharing_dismissed_ = false;
+    }
+    if (active && !has_sharing_card_ && !sharing_dismissed_) {
       has_sharing_card_ = true;
       sharing_order_seq_ = controller_->NextOrderSeq();
-      mic_muted_ = false;
-      camera_muted_ = false;
+      // Never stack a playback card beside a sharing card for the same tab
+      // (ZenMediaController.sys.mjs:584).
+      if (has_card_) {
+        reveal_timer_.Stop();
+        short_sound_timer_.Stop();
+        has_card_ = false;
+        visible_ = false;
+      }
       changed = true;
     } else if (!active && has_sharing_card_) {
       has_sharing_card_ = false;
-      mic_muted_ = false;
-      camera_muted_ = false;
       changed = true;
     }
     if (changed) {
@@ -332,11 +444,14 @@ class MediaControlsController::TabWatcher
   void ResetSession() {
     DismissCard();
     DismissSharingCard();
+    sharing_dismissed_ = false;
     receiver_.reset();
     active_audio_players_.clear();
     attached_playing_ = false;
     playing_ = false;
     in_pip_ = false;
+    mic_muted_ = false;
+    camera_muted_ = false;
     metadata_title_.clear();
     metadata_artist_.clear();
     actions_.clear();
@@ -360,6 +475,9 @@ class MediaControlsController::TabWatcher
       return;
     }
     if (now_playing && !was_playing) {
+      if (has_sharing_card_) {
+        return;
+      }
       if (has_card_) {
         if (!tab_->IsActivated()) {
           OnTabBackgrounded();
@@ -424,19 +542,10 @@ class MediaControlsController::TabWatcher
       in_pip_ = pip;
       RefreshPipOrFullscreenVisibility();
     }
-    if (info->microphone_state ==
-        media_session::mojom::MicrophoneState::kMuted) {
-      mic_muted_ = true;
-    } else if (info->microphone_state ==
-               media_session::mojom::MicrophoneState::kUnmuted) {
-      mic_muted_ = false;
-    }
-    if (info->camera_state == media_session::mojom::CameraState::kTurnedOff) {
-      camera_muted_ = true;
-    } else if (info->camera_state ==
-               media_session::mojom::CameraState::kTurnedOn) {
-      camera_muted_ = false;
-    }
+    mic_muted_ =
+        info->microphone_state == media_session::mojom::MicrophoneState::kMuted;
+    camera_muted_ =
+        info->camera_state == media_session::mojom::CameraState::kTurnedOff;
     if (has_card_ || has_sharing_card_) {
       controller_->NotifyChanged();
     }
@@ -498,9 +607,15 @@ class MediaControlsController::TabWatcher
     }
   }
 
+  void OnAudioStateChanged(bool) override { controller_->NotifyChanged(); }
+
   void DidUpdateAudioMutingState(bool) override {
-    if (has_card_) {
-      controller_->NotifyChanged();
+    controller_->NotifyChanged();
+  }
+
+  void RenderFrameDeleted(content::RenderFrameHost* rfh) override {
+    if (controller_->sharing_observer_) {
+      controller_->sharing_observer_->OnFrameDeleted(rfh->GetGlobalId());
     }
   }
 
@@ -536,10 +651,10 @@ class MediaControlsController::TabWatcher
   std::set<content::MediaPlayerId> active_audio_players_;
 
   bool has_sharing_card_ = false;
+  bool sharing_dismissed_ = false;
   uint64_t sharing_order_seq_ = 0;
   bool has_mic_ = false;
   bool has_camera_ = false;
-  bool has_screen_ = false;
   bool mic_muted_ = false;
   bool camera_muted_ = false;
 
@@ -640,16 +755,15 @@ void MediaControlsController::RefreshSharingFor(
     return;
   }
   auto* indicator = sharing_observer_->indicator();
+  const bool has_peer_connection =
+      sharing_observer_->HasActivePeerConnection(web_contents);
   for (auto& [tab, watcher] : watchers_) {
     if (tab->GetContents() != web_contents) {
       continue;
     }
     const bool has_mic = indicator->IsCapturingAudio(web_contents);
     const bool has_camera = indicator->IsCapturingVideo(web_contents);
-    const bool has_screen = indicator->IsCapturingDisplay(web_contents) ||
-                            indicator->IsCapturingWindow(web_contents) ||
-                            indicator->IsCapturingTab(web_contents);
-    watcher->UpdateSharing(has_mic, has_camera, has_screen);
+    watcher->UpdateSharing(has_mic, has_camera, has_peer_connection);
     break;
   }
 }
@@ -686,12 +800,11 @@ std::vector<CardSnapshot> MediaControlsController::GetCards(
   std::vector<Entry> active_entries;
   if (controls_enabled_) {
     for (const auto& [tab, watcher] : watchers_) {
-      if (watcher->has_card()) {
-        active_entries.push_back({watcher.get(), false, watcher->order_seq()});
-      }
       if (watcher->has_sharing_card()) {
         active_entries.push_back(
             {watcher.get(), true, watcher->sharing_order_seq()});
+      } else if (watcher->has_card()) {
+        active_entries.push_back({watcher.get(), false, watcher->order_seq()});
       }
     }
   }
@@ -720,12 +833,16 @@ std::vector<CardSnapshot> MediaControlsController::GetCards(
     card.index = static_cast<int>(i);
 
     if (entry.sharing) {
+      using Action = media_session::mojom::MediaSessionAction;
       card.title = watcher->TabTitle();
       card.has_mic = watcher->has_mic();
       card.has_camera = watcher->has_camera();
-      card.has_screen = watcher->has_screen();
-      card.mic_muted = watcher->mic_muted();
-      card.camera_muted = watcher->camera_muted();
+      card.can_mute_mic =
+          watcher->has_mic() && watcher->HasAction(Action::kToggleMicrophone);
+      card.can_mute_camera =
+          watcher->has_camera() && watcher->HasAction(Action::kToggleCamera);
+      card.mic_muted = card.can_mute_mic && watcher->mic_muted();
+      card.camera_muted = card.can_mute_camera && watcher->camera_muted();
     } else {
       using Action = media_session::mojom::MediaSessionAction;
       card.title = watcher->title();
@@ -841,45 +958,59 @@ std::string MediaControlsController::RunAction(tabs::TabInterface* tab,
   } else if (action == "focus") {
     ActivateInWindow(window_, tab);
   } else if (action == "close") {
-    if (it->second->has_card()) {
+    if (it->second->has_sharing_card()) {
+      // Zen's onClose clears mute overrides and removes the card without
+      // ending capture (ZenMediaController.sys.mjs:407-418).
+      if (it->second->mic_muted() &&
+          it->second->HasAction(
+              media_session::mojom::MediaSessionAction::kToggleMicrophone)) {
+        session->ToggleMicrophone();
+      }
+      if (it->second->camera_muted() &&
+          it->second->HasAction(
+              media_session::mojom::MediaSessionAction::kToggleCamera)) {
+        session->ToggleCamera();
+      }
+      it->second->DismissSharingCard(/*dismissed_by_user=*/true);
+    } else if (it->second->has_card()) {
       session->Suspend(content::MediaSession::SuspendType::kUI);
       it->second->DismissCard();
-    } else if (it->second->has_sharing_card()) {
-      if (sharing_observer_ && sharing_observer_->indicator()) {
-        sharing_observer_->indicator()->StopMediaCapturing(
-            contents, MediaStreamCaptureIndicator::kUserMedia |
-                          MediaStreamCaptureIndicator::kDisplayMedia);
-      }
-      it->second->DismissSharingCard();
     }
   } else if (action == "close-sharing") {
     if (!it->second->has_sharing_card()) {
       return "no_such_element";
     }
-    if (sharing_observer_ && sharing_observer_->indicator()) {
-      sharing_observer_->indicator()->StopMediaCapturing(
-          contents, MediaStreamCaptureIndicator::kUserMedia |
-                        MediaStreamCaptureIndicator::kDisplayMedia);
+    if (it->second->mic_muted() &&
+        it->second->HasAction(
+            media_session::mojom::MediaSessionAction::kToggleMicrophone)) {
+      session->ToggleMicrophone();
     }
-    it->second->DismissSharingCard();
+    if (it->second->camera_muted() &&
+        it->second->HasAction(
+            media_session::mojom::MediaSessionAction::kToggleCamera)) {
+      session->ToggleCamera();
+    }
+    it->second->DismissSharingCard(/*dismissed_by_user=*/true);
   } else if (action == "mute-mic") {
     if (!it->second->has_sharing_card()) {
       return "no_such_element";
     }
-    if (it->second->HasAction(
+    if (!it->second->has_mic() ||
+        !it->second->HasAction(
             media_session::mojom::MediaSessionAction::kToggleMicrophone)) {
-      session->ToggleMicrophone();
+      return "rejected";
     }
-    it->second->ToggleMicMuted();
+    session->ToggleMicrophone();
   } else if (action == "mute-camera") {
     if (!it->second->has_sharing_card()) {
       return "no_such_element";
     }
-    if (it->second->HasAction(
+    if (!it->second->has_camera() ||
+        !it->second->HasAction(
             media_session::mojom::MediaSessionAction::kToggleCamera)) {
-      session->ToggleCamera();
+      return "rejected";
     }
-    it->second->ToggleCameraMuted();
+    session->ToggleCamera();
   } else {
     return "invalid_args";
   }

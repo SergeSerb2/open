@@ -33,36 +33,40 @@ img{display:block;width:100%;margin-top:6px} p,li{color:#c1cad1} h2{margin-botto
 """
 
 
-def metrics(receipt):
+def metrics(receipt, key=None):
     layout = receipt["ui.layout"]
     if layout["scale"] != 1 or layout["client"] != {"width": 1440, "height": 900}:
         raise ValueError(layout["client"])
     sb_w = layout["regions"]["sidebar"]["width"]
-    css = receipt.get("css") or []
-    row = next((r for k, r in layout["regions"].items()
-                if k.startswith("tab:") and r["width"] == 174 and r["height"] == 40), None)
-    bg = next((a for a in css if a[0] == "tab-background" and a[1]["width"] == 170), None)
-    label = next((a for a in css if a[0] in ("tab-label", "tab-text tab-label")), None)
-    if row and bg and label:
-        return (f'sidebar box {sb_w:g}px · '
-                f'row {row["height"]:g}px · fill {bg[1]["height"]:g}px · '
-                f'inset {(row["width"] - bg[1]["width"])/2:g}px per side · '
-                f'radius {bg[4]} · label {label[5]} / {label[6]} · label box {label[1]["height"]:.1f}px')
-    extra = []
-    if "media_controls" in layout["regions"]:
+    row = next(r for k, r in layout["regions"].items()
+               if k.startswith("tab:") and r["width"] == 174 and r["height"] == 40)
+    bg = next(a for a in receipt["css"] if a[0] == "tab-background" and a[1]["width"] == 170)
+    label = next(a for a in receipt["css"] if a[0] in ("tab-label", "tab-text tab-label"))
+    parts = [
+        f'sidebar box {sb_w:g}px',
+        f'row {row["height"]:g}px',
+        f'fill {bg[1]["height"]:g}px',
+        f'inset {(row["width"] - bg[1]["width"])/2:g}px per side',
+        f'radius {bg[4]}',
+        f'label {label[5]} / {label[6]}',
+        f'label box {label[1]["height"]:.1f}px',
+    ]
+    if key == "media":
         mc = layout["regions"]["media_controls"]
-        extra.append(f'media_controls {mc["width"]:g}×{mc["height"]:g} at ({mc["x"]:g},{mc["y"]:g})')
-    folders = [(k, r) for k, r in layout["regions"].items() if k.startswith("folder:") and r.get("visible")]
-    if folders:
-        _, fr = folders[0]
-        extra.append(f'folder {fr["width"]:g}×{fr["height"]:g} at ({fr["x"]:g},{fr["y"]:g})')
-    return f'sidebar box {sb_w:g}px' + ((' · ' + ' · '.join(extra)) if extra else '')
+        if not mc.get("visible") or mc["width"] <= 0 or mc["height"] <= 0:
+            raise ValueError(f"media_controls missing or hidden: {mc}")
+        parts.append(f'media_controls {mc["width"]:g}×{mc["height"]:g} at ({mc["x"]:g},{mc["y"]:g})')
+    elif key == "live-folder":
+        _, fr = next((k, r) for k, r in layout["regions"].items()
+                     if k.startswith("folder:") and r.get("visible"))
+        parts.append(f'folder {fr["width"]:g}×{fr["height"]:g} at ({fr["x"]:g},{fr["y"]:g})')
+    return " · ".join(parts)
 
 
 def compare_pair(theme, key, root=ROOT):
     from PIL import Image, ImageChops
 
-    files, images = [], []
+    files, images, receipts = [], [], []
     for app in ("open", "zen"):
         base = root / theme / app
         name = "menu-root" if (app, key) == ("zen", "menu") else key
@@ -72,24 +76,26 @@ def compare_pair(theme, key, root=ROOT):
             raise ValueError(path)
         files.append(path)
         images.append(image)
+        receipts.append(json.loads((base / f"{key}.json").read_text()))
     diff = ImageChops.difference(*images)
     out = root / theme / f"{key}-diff.png"
     diff.point(lambda v: min(255, v * 4)).save(out)
     peak = ImageChops.lighter(*diff.split()[:2])
     peak = ImageChops.lighter(peak, diff.getchannel("B"))
     total_share = sum(peak.histogram()[33:]) / (peak.width * peak.height)
-    # Sidebar-only crop (left 230px) to isolate sidebar chrome parity from page rasterization.
-    sb_crop = peak.crop((0, 0, 230, 900))
+    sb_w = int(round(receipts[0]["ui.layout"]["regions"]["sidebar"]["width"]))
+    if sb_w <= 0:
+        raise ValueError(f"Invalid measured sidebar width: {sb_w}")
+    sb_crop = peak.crop((0, 0, sb_w, 900))
     sidebar_share = sum(sb_crop.histogram()[33:]) / (sb_crop.width * sb_crop.height)
-    return files, images, out, total_share, sidebar_share
+    return files, images, receipts, out, total_share, sidebar_share, sb_w
 
 
 def section(theme, key, title, note, root=ROOT):
-    files, images, out, share, sidebar_share = compare_pair(theme, key, root=root)
+    files, images, receipts, out, share, sidebar_share, sb_w = compare_pair(theme, key, root=root)
     details = []
-    for app in ("open", "zen"):
-        data = json.loads((root / theme / app / f"{key}.json").read_text())
-        details.append(f"<li>{app.title()} · {metrics(data)}</li>")
+    for app, data in zip(("open", "zen"), receipts):
+        details.append(f"<li>{app.title()} · {metrics(data, key=key)}</li>")
     files.append(out)
     for point in [(50, 20), (600, 2), (250, 400), (800, 400), (50, 804), (1250, 25)]:
         colors = " / ".join("#" + bytes(im.getpixel(point)).hex() for im in images)
@@ -100,7 +106,7 @@ def section(theme, key, title, note, root=ROOT):
         cards += f'<a href="{url}">{label}<img loading="lazy" alt="{title} {label}" src="{url}"></a>'
     return (
         f"""<section id="{theme}-{key}"><h2>{theme.title()} · {title}</h2>
-    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel ({sidebar_share:.2%} in sidebar 0..230px).</p>
+    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel ({sidebar_share:.2%} in sidebar 0..{sb_w}px).</p>
     <div class="grid">{cards}</div><ul>{''.join(details)}</ul></section>""",
         share,
         sidebar_share,
@@ -134,16 +140,10 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
             else:
                 from backend_open import OpenBackend
                 assert open_binary is not None
-                extra = [
-                    "--force-device-scale-factor=1",
-                    "--force-prefers-reduced-motion",
-                    "--window-size=1440,900",
-                ]
-                if dark:
-                    extra.append("--force-dark-mode")
                 backend = OpenBackend(
                     open_binary,
-                    extra_args=extra,
+                    scale=1,
+                    dark_mode=dark,
                     fixture_origin=fx.origin,
                 )
             try:
@@ -179,8 +179,47 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
                 png_path = out_dir / f"{key}.png"
                 cap = backend.call("capture.window", window=w1, path=str(png_path))
                 layout = cap.get("layout") or backend.call("ui.layout", window=w1)
+                if app == "open":
+                    css = backend.call(
+                        "page.eval",
+                        target={"surface": "sidebar", "window": w1},
+                        js="""(() => Array.from(document.querySelectorAll('[data-open="tab-background"], [data-open="tab-label"]')).flatMap(el => {
+                            const r = el.getBoundingClientRect();
+                            if (!r.width || !r.height) return [];
+                            const cs = getComputedStyle(el);
+                            return [[el.dataset.open, {x: r.x, y: r.y, width: r.width, height: r.height}, cs.backgroundColor, cs.color, cs.borderRadius, cs.fontSize, cs.fontWeight]];
+                        }))()""",
+                    )
+                else:
+                    css = backend._client.execute_script(
+                        """return Array.from(document.querySelectorAll('.tabbrowser-tab .tab-background, .tabbrowser-tab .tab-label')).flatMap(el => {
+                            const r = el.getBoundingClientRect();
+                            if (!r.width || !r.height) return [];
+                            const cs = getComputedStyle(el);
+                            return [[el.className, {x: r.x, y: r.y, width: r.width, height: r.height}, cs.backgroundColor, cs.color, cs.borderRadius, cs.fontSize, cs.fontWeight]];
+                        });"""
+                    )
+                    if key == "media" and "media_controls" not in layout["regions"]:
+                        mc = backend._client.execute_script(
+                            """const el = document.getElementById('zen-media-controls-toolbar');
+                            if (!el || el.hasAttribute('hidden')) return null;
+                            const r = el.getBoundingClientRect();
+                            return {x: r.x, y: r.y, width: r.width, height: r.height, visible: r.width > 0 && r.height > 0};"""
+                        )
+                        if mc:
+                            layout["regions"]["media_controls"] = mc
+                    elif key == "live-folder":
+                        fr = backend._client.execute_script(
+                            """const f = document.querySelector('zen-folder');
+                            const lbl = f?.querySelector('.tab-group-label-container');
+                            if (!f || !lbl) return null;
+                            const r = lbl.getBoundingClientRect();
+                            return {id: f.id, x: r.x, y: r.y, width: r.width, height: r.height, visible: r.width > 0 && r.height > 0};"""
+                        )
+                        if fr:
+                            layout["regions"][f'folder:{fr["id"]}'] = {k: fr[k] for k in ("x", "y", "width", "height", "visible")}
                 (out_dir / f"{key}.json").write_text(
-                    json.dumps({"ui.layout": layout}, indent=2), encoding="utf-8"
+                    json.dumps({"ui.layout": layout, "css": css}, indent=2), encoding="utf-8"
                 )
                 print(f"captured {app} {theme} {key} -> {png_path}", flush=True)
             finally:

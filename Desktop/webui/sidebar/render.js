@@ -13,6 +13,16 @@ const kSvgNs = "http://www.w3.org/2000/svg";
 const kPlusPath = "M8 2.75v10.5M2.75 8h10.5";
 const kDotsPath = "M3 8h.01M8 8h.01M13 8h.01";
 const kDartPath = "M8 2.5v8M4.5 7.5 8 11l3.5-3.5M4 13.5h8";
+// Own 16x16 speaker glyphs for tab audio indicator (hard rule 1: no reference icons).
+const kTabAudioPaths = [
+    "M2.5 6h2.75l3.25-2.75v9.5L5.25 10H2.5Z",
+    "M10.75 5.5a3.5 3.5 0 0 1 0 5",
+    "M12.75 3.75a6 6 0 0 1 0 8.5",
+];
+const kTabAudioMutedPaths = [
+    "M2.5 6h2.75l3.25-2.75v9.5L5.25 10H2.5Z",
+    "M10.5 5.75 14 9.25M14 5.75 10.5 9.25",
+];
 // Own 16x16 warning triangle glyph for Live Folder fetch errors (hard rule 1).
 const kErrorPaths = [
     "M8 2.5 14 13H2Z",
@@ -33,12 +43,15 @@ function el(tag, name, attrs = {}) {
     }
     return element;
 }
-function glyph(paths, viewBox = "0 0 16 16", filled = false) {
+function glyph(paths, viewBox = "0 0 16 16", filled = false, cls = "") {
     const svg = document.createElementNS(kSvgNs, "svg");
     svg.setAttribute("viewBox", viewBox);
     svg.setAttribute("aria-hidden", "true");
     if (filled) {
         svg.setAttribute("filled", "");
+    }
+    if (cls) {
+        svg.setAttribute("class", cls);
     }
     for (const d of paths) {
         const path = document.createElementNS(kSvgNs, "path");
@@ -85,9 +98,11 @@ function createTab(id) {
     const content = el("div", "tab-content");
     const resetPin = el("button", "tab-reset-pin", { "aria-label": "Back to pinned page", tabindex: "-1" });
     resetPin.append(el("span", "tab-original-icon"));
+    const audio = el("button", "tab-audio", { type: "button", "aria-label": "Mute tab", tabindex: "-1" });
+    audio.append(glyph(kTabAudioPaths, "0 0 16 16", false, "icon-playing"), glyph(kTabAudioMutedPaths, "0 0 16 16", false, "icon-muted"));
     const label = el("span", "tab-label-container");
     label.append(el("span", "tab-label"), el("span", "tab-sublabel"));
-    content.append(resetPin, el("span", "tab-icon"), label, el("button", "tab-close", { "aria-label": "Close tab", tabindex: "-1" }), el("button", "tab-reset", { "aria-label": "Unload tab", tabindex: "-1" }));
+    content.append(resetPin, el("span", "tab-icon"), audio, label, el("button", "tab-close", { "aria-label": "Close tab", tabindex: "-1" }), el("button", "tab-reset", { "aria-label": "Unload tab", tabindex: "-1" }));
     tab.append(el("div", "tab-background"), content);
     return tab;
 }
@@ -97,7 +112,10 @@ function updateTab(tab, data, kind) {
     toggle(tab, "selected", data.active);
     toggle(tab, "multiselected", data.multiselected);
     toggle(tab, "unloaded", data.unloaded);
+    const muted = Boolean(data.muted);
     toggle(tab, "audible", data.audible);
+    toggle(tab, "muted", muted);
+    find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
     const sublabel = data.changedUrl?.title ?? data.sublabel ?? "";
     toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
     toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
@@ -225,6 +243,7 @@ export function mountSidebar(sidebar, actions) {
         const button = target.closest('button, [data-open="folder-label"]');
         const tabId = target.closest('[data-open="tab"]')?.dataset["id"] ?? "";
         switch (button?.dataset["open"]) {
+            case "tab-audio": return actions.toggleMute?.(tabId);
             case "tab-close": return actions.close(tabId);
             case "tab-reset": return actions.unloadTab(tabId);
             case "tab-reset-pin": return actions.resetPinnedTab(tabId);
@@ -329,7 +348,7 @@ export function mountSidebar(sidebar, actions) {
             toggle(row, "live-folder", live !== null);
             toggle(row, "live-loading", Boolean(live?.loading));
             const nameEl = find(row, "folder-name");
-            nameEl.textContent = data.name || (live ? "Loading…" : "");
+            nameEl.textContent = data.name || (live?.loading ? "Loading…" : "");
             if (live) {
                 if (!seenLiveFolders.has(data.id)) {
                     seenLiveFolders.add(data.id);

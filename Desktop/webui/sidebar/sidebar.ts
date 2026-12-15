@@ -1,3 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Adapted from Zen Browser:
+//   src/zen/live-folders/ZenLiveFoldersUI.sys.mjs (commit a9b6d24f)
+//
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
 import {mountDrawer} from '../overlays/compact/main.js';
@@ -67,6 +74,7 @@ function row(data: Row): Tab {
     unloaded: data.unloaded,
     multiselected: data.multiselected,
     audible: data.audible,
+    muted: data.muted,
     sublabel: data.sublabel,
     changedUrl: data.changedUrl && {
       favicon: data.changedUrl.faviconUrl,
@@ -80,17 +88,18 @@ function item(data: WireItem): Item {
     return row(data.row);
   }
   const folder = data.folder!;
-  const liveFolder: LiveFolderState | null = folder.isLiveFolder ? {
-    type: folder.liveType ?? 'rss',
-    url: folder.liveUrl ?? '',
-    icon: folder.liveIcon,
-    error: folder.liveError,
-    loading: folder.liveLoading,
-    lastFetchedMs: folder.liveLastFetchedMs,
-    intervalMs: folder.liveIntervalMs,
-    maxItems: folder.liveMaxItems,
-    timeRangeMs: folder.liveTimeRangeMs,
-  } : null;
+  const liveFolder: LiveFolderState | null =
+    folder.isLiveFolder && folder.liveType !== null && folder.liveUrl !== null ? {
+      type: folder.liveType,
+      url: folder.liveUrl,
+      icon: folder.liveIcon,
+      error: folder.liveError,
+      loading: folder.liveLoading,
+      lastFetchedMs: folder.liveLastFetchedMs,
+      intervalMs: folder.liveIntervalMs,
+      maxItems: folder.liveMaxItems,
+      timeRangeMs: folder.liveTimeRangeMs,
+    } : null;
   return {
     id: folder.id,
     name: folder.name,
@@ -124,7 +133,8 @@ function mediaCard(data: WireMediaCard): MediaCard {
     playbackRate: data.playbackRate,
     hasMic: data.hasMic,
     hasCamera: data.hasCamera,
-    hasScreen: data.hasScreen,
+    canMuteMic: data.canMuteMic,
+    canMuteCamera: data.canMuteCamera,
     micMuted: data.micMuted,
     cameraMuted: data.cameraMuted,
   };
@@ -177,6 +187,7 @@ const actions: SidebarActions = {
   openSpaceMenu: id => sidebar.openSpaceMenu(id),
   openLibrary: () => sidebar.openLibrary(),
   createNew: () => sidebar.createNew(),
+  toggleMute: id => sidebar.toggleMute(id),
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),

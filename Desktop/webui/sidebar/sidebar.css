@@ -461,6 +461,51 @@ svg[filled] {
   }
 }
 
+/* --- Audio indicator button (.tab-audio-button: Firefox tabs.css:941-977,
+   vertical-tabs.css:573-577) ----------------------------------------------- */
+
+[data-open='tab-audio'] {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--open-size-item-medium);
+  height: var(--open-size-item-medium);
+  margin-inline-start: -4px;
+  margin-inline-end: 2px;
+  margin-top: -1px;
+  border-radius: var(--open-radius-tab-button);
+  cursor: pointer;
+  outline: none;
+
+  & > svg {
+    width: var(--open-size-item-xsmall);
+    height: var(--open-size-item-xsmall);
+  }
+
+  & > .icon-muted {
+    display: none;
+  }
+
+  &:active {
+    scale: 0.97;
+  }
+}
+
+[data-open='tab']:not([essential]):is([audible], [muted]) > [data-open='tab-content'] > [data-open='tab-audio'] {
+  display: flex;
+}
+
+[data-open='tab'][muted] [data-open='tab-audio'] {
+  & > .icon-playing {
+    display: none;
+  }
+
+  & > .icon-muted {
+    display: block;
+  }
+}
+
 /* --- Close and reset buttons (vertical-tabs.css:716-730, 936-1036, 1083-1095) */
 
 [data-open='tab-close'],
@@ -620,11 +665,11 @@ svg[filled] {
 }
 
 @media not (forced-colors) {
-  :is([data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover {
+  :is([data-open='tab-audio'], [data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover {
     background-color: color-mix(in srgb, currentColor 10%, transparent);
   }
 
-  :is([data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover:active {
+  :is([data-open='tab-audio'], [data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']):hover:active {
     background-color: color-mix(in srgb, currentColor 20%, transparent);
   }
 }
@@ -683,7 +728,7 @@ svg[filled] {
     margin-inline: 0;
   }
 
-  & :is([data-open='tab-label-container'], [data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']) {
+  & :is([data-open='tab-audio'], [data-open='tab-label-container'], [data-open='tab-close'], [data-open='tab-reset'], [data-open='tab-reset-pin']) {
     display: none;
   }
 
@@ -1125,7 +1170,7 @@ svg[filled] {
   @container (width < 76px) {
     & [data-open='tab-content'] {
       justify-content: center;
-      & :is([data-open='tab-close'], [data-open='tab-label-container']) { display: none; }
+      & :is([data-open='tab-audio'], [data-open='tab-close'], [data-open='tab-label-container']) { display: none; }
     }
   }
 }
@@ -1253,7 +1298,10 @@ svg[filled] {
     position: relative;
     z-index: 2;
     margin: 4px 2px 6px;
-    transition: height 0.3s var(--open-media-stack-easing);
+
+    @media not (prefers-reduced-motion: reduce) {
+      transition: height 0.3s var(--open-media-stack-easing);
+    }
   }
 
   button {
@@ -1292,11 +1340,14 @@ svg[filled] {
     padding: 0 6px;
     overflow: hidden;
     pointer-events: none;
-    transition:
-      max-height 0.3s var(--open-media-stack-easing),
-      opacity 0.3s var(--open-media-stack-easing),
-      transform 0.3s var(--open-media-stack-easing),
-      padding 0.3s var(--open-media-stack-easing);
+
+    @media not (prefers-reduced-motion: reduce) {
+      transition:
+        max-height 0.3s var(--open-media-stack-easing),
+        opacity 0.3s var(--open-media-stack-easing),
+        transform 0.3s var(--open-media-stack-easing),
+        padding 0.3s var(--open-media-stack-easing);
+    }
   }
 
   &:is(:hover, [hover], :focus-within) {
@@ -1356,16 +1407,19 @@ svg[filled] {
     scale(calc(1 - 0.04 * var(--open-media-card-peek-level, 0)));
   opacity: calc(1 - 0.3 * var(--open-media-card-peek-level, 0));
   filter: blur(0);
-  transition:
-    transform 0.35s var(--open-media-stack-easing),
-    opacity 0.3s var(--open-media-stack-easing),
-    filter 0.3s var(--open-media-stack-easing),
-    padding 0.3s ease-out;
 
-  @starting-style {
-    opacity: 0;
-    transform: translateY(0.5rem);
-    filter: blur(4px);
+  @media not (prefers-reduced-motion: reduce) {
+    transition:
+      transform 0.35s var(--open-media-stack-easing),
+      opacity 0.3s var(--open-media-stack-easing),
+      filter 0.3s var(--open-media-stack-easing),
+      padding 0.3s ease-out;
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(0.5rem);
+      filter: blur(4px);
+    }
   }
 
   &[stack-overflow] {

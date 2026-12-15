@@ -14,6 +14,7 @@ struct Row {
   bool unloaded;
   bool multiselected;
   bool audible;
+  bool muted;
   string? split_id;
   string? sublabel;
 };
@@ -57,7 +58,8 @@ struct MediaCard {
   double playback_rate;
   bool has_mic;
   bool has_camera;
-  bool has_screen;
+  bool can_mute_mic;
+  bool can_mute_camera;
   bool mic_muted;
   bool camera_muted;
 };
@@ -146,6 +148,7 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   ImportFile(string source, string json) => (bool accepted);
   ExportSpace() => (string json);
   OpenTabMenu(string id, int32 x, int32 y);
+  ToggleMute(string id);
   MediaAction(string tab_id, string action);
   MediaSeek(string tab_id, double position_seconds);
   CreateLiveFolder(string type, string url, string name) => (string? folder_id);

@@ -57,7 +57,8 @@ struct CardSnapshot {
   double playback_rate = 1.0;
   bool has_mic = false;
   bool has_camera = false;
-  bool has_screen = false;
+  bool can_mute_mic = false;
+  bool can_mute_camera = false;
   bool mic_muted = false;
   bool camera_muted = false;
   int index = 0;

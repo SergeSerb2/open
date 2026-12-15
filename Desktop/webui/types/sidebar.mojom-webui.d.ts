@@ -15,6 +15,7 @@ export interface Row {
   unloaded: boolean;
   multiselected: boolean;
   audible: boolean;
+  muted: boolean;
   splitId: string | null;
   sublabel: string | null;
 }
@@ -58,7 +59,8 @@ export interface MediaCard {
   playbackRate: number;
   hasMic: boolean;
   hasCamera: boolean;
-  hasScreen: boolean;
+  canMuteMic: boolean;
+  canMuteCamera: boolean;
   micMuted: boolean;
   cameraMuted: boolean;
 }
@@ -159,6 +161,7 @@ export interface SidebarRemote {
   importFile(source: string, json: string): Promise<{ accepted: boolean }>;
   exportSpace(): Promise<{ json: string }>;
   openTabMenu(id: string, x: number, y: number): void;
+  toggleMute(id: string): void;
   mediaAction(tabId: string, action: string): void;
   mediaSeek(tabId: string, positionSeconds: number): void;
   createLiveFolder(

@@ -27,6 +27,8 @@ export interface Tab {
   readonly multiselected: boolean;
   // Playing sound (blocks "Clear" from closing every tab).
   readonly audible: boolean;
+  // Audio muted on the tab.
+  readonly muted?: boolean;
   readonly splitId?: string | null;
   // Live Folder managed item sublabel (zen-show-sublabel).
   readonly sublabel?: string | null;
@@ -87,7 +89,8 @@ export interface MediaCard {
   readonly playbackRate: number;
   readonly hasMic: boolean;
   readonly hasCamera: boolean;
-  readonly hasScreen: boolean;
+  readonly canMuteMic: boolean;
+  readonly canMuteCamera: boolean;
   readonly micMuted: boolean;
   readonly cameraMuted: boolean;
 }
@@ -129,6 +132,7 @@ export interface SidebarActions {
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
   createNew(): void;
+  toggleMute?(tabId: string): void;
   mediaAction?(tabId: string, action: string): void;
   mediaSeek?(tabId: string, positionSeconds: number): void;
   retryLiveFolder?(folderId: string): void;

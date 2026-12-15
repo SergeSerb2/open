@@ -109,6 +109,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->audible = contents->IsCurrentlyAudible();
+  row->muted = contents->IsAudioMuted();
   if (data.live_folder_item_id().has_value()) {
     row->sublabel = live_folders::GetItemSublabel(window->GetProfile(),
                                                   *data.live_folder_item_id());
@@ -135,10 +136,11 @@ mojom::ItemPtr MakeItem(BrowserWindowInterface* window,
   node->name = folder.name;
   node->collapsed = folder.collapsed;
   node->revealed.assign(folder.revealed.begin(), folder.revealed.end());
-  node->is_live_folder = folder.is_live_folder;
+  node->is_live_folder = false;
   if (folder.is_live_folder) {
     if (auto meta =
             live_folders::GetMetadata(window->GetProfile(), folder.id)) {
+      node->is_live_folder = true;
       node->live_type = meta->type;
       node->live_url = meta->url;
       node->live_icon = meta->icon;
@@ -331,7 +333,8 @@ class SidebarUI::Handler
         out->playback_rate = card.playback_rate;
         out->has_mic = card.has_mic;
         out->has_camera = card.has_camera;
-        out->has_screen = card.has_screen;
+        out->can_mute_mic = card.can_mute_mic;
+        out->can_mute_camera = card.can_mute_camera;
         out->mic_muted = card.mic_muted;
         out->camera_muted = card.camera_muted;
         model->media_cards.push_back(std::move(out));
@@ -759,6 +762,14 @@ class SidebarUI::Handler
     if (auto* delegate =
             SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
       delegate->OpenTabMenu(id, x, y);
+    }
+  }
+
+  void ToggleMute(const std::string& id) override {
+    if (auto* tab = Find(id)) {
+      auto* contents = tab->GetContents();
+      contents->SetAudioMuted(!contents->IsAudioMuted());
+      ScheduleUpdate();
     }
   }
 

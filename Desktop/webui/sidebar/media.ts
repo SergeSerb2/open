@@ -177,6 +177,13 @@ export function mountMediaControls(actions: SidebarActions): MediaControlsHandle
     const titleEl = el("span", "media-title");
     const artistEl = el("span", "media-artist");
     infoVbox.append(titleEl, artistEl);
+    infoVbox.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.mediaAction?.(node.data.tabId, "focus");
+      }
+    });
 
     const topButtons = el("div", "media-top-buttons");
     const pipBtn = el("button", "media-pip", {
@@ -411,9 +418,9 @@ export function mountMediaControls(actions: SidebarActions): MediaControlsHandle
     node.muteBtn.setAttribute("aria-label", data.muted ? "Unmute" : "Mute");
     node.progressBar.disabled = !data.canSeek;
 
-    node.micBtn.hidden = !data.hasMic;
+    node.micBtn.hidden = !(data.hasMic && data.canMuteMic);
     node.micBtn.setAttribute("aria-label", data.micMuted ? "Unmute microphone" : "Mute microphone");
-    node.cameraBtn.hidden = !data.hasCamera;
+    node.cameraBtn.hidden = !(data.hasCamera && data.canMuteCamera);
     node.cameraBtn.setAttribute("aria-label", data.cameraMuted ? "Turn on camera" : "Turn off camera");
 
     clearCardTimer(node);
@@ -427,8 +434,10 @@ export function mountMediaControls(actions: SidebarActions): MediaControlsHandle
           if (node.seeking || !node.data.playing) {
             return;
           }
-          const rate = node.data.playbackRate || 1;
-          node.livePosition = Math.min(node.data.duration, node.livePosition + rate);
+          node.livePosition = Math.max(
+            0,
+            Math.min(node.data.duration, node.livePosition + node.data.playbackRate),
+          );
           setProgressVisual(node, node.livePosition, node.data.duration);
         }, 1000);
       }

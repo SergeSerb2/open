@@ -387,10 +387,22 @@ self.onmessage = event => event.source.postMessage(Notification.permission);
                 if path == "/media":
                     title = (qs.get("title") or ["Fixture Track"])[0]
                     artist = (qs.get("artist") or ["Fixture Artist"])[0]
+                    minimal = (qs.get("minimal") or ["0"])[0] == "1"
+                    seek = (qs.get("seek") or ["0"])[0] == "1"
+                    pip = (qs.get("pip") or ["0"])[0] == "1"
+                    pip_markup = (
+                        '<canvas id="pip-canvas" width="64" height="64"></canvas>'
+                        '<video id="pip-video" muted playsinline width="64" height="64"></video>'
+                        '<button id="enter-pip" type="button">Enter PiP</button>'
+                        '<button id="exit-pip" type="button">Exit PiP</button>'
+                        if pip
+                        else ""
+                    )
                     body = f"""<h1>{html.escape(title)}</h1>
 <audio id="player" src="/tone.wav" loop controls></audio>
 <button id="play" type="button">Play</button>
 <div id="next-count">0</div>
+{pip_markup}
 <script>
 (function() {{
   document.addEventListener("check-worker", () => {{
@@ -401,7 +413,25 @@ self.onmessage = event => event.source.postMessage(Notification.permission);
       .catch(e => {{ document.body.dataset.worker = e.message }});
   }});
   const player = document.getElementById("player");
+  const minimal = {json.dumps(minimal)};
+  const enableSeek = {json.dumps(seek)};
+  const enablePip = {json.dumps(pip)};
   let nextCount = 0;
+  function syncPosition() {{
+    if (!enableSeek || !("mediaSession" in navigator) || !Number.isFinite(player.duration) || player.duration <= 0) {{
+      return;
+    }}
+    navigator.mediaSession.setPositionState({{
+      duration: player.duration,
+      playbackRate: player.playbackRate,
+      position: Math.min(player.currentTime, player.duration),
+    }});
+  }}
+  if (enableSeek) {{
+    player.addEventListener("loadedmetadata", syncPosition);
+    player.addEventListener("seeked", syncPosition);
+    player.addEventListener("play", syncPosition);
+  }}
   document.getElementById("play").addEventListener("click", async () => {{
     await player.play();
     if ("mediaSession" in navigator) {{
@@ -411,13 +441,48 @@ self.onmessage = event => event.source.postMessage(Notification.permission);
       }});
       navigator.mediaSession.setActionHandler("play", () => player.play());
       navigator.mediaSession.setActionHandler("pause", () => player.pause());
-      navigator.mediaSession.setActionHandler("nexttrack", () => {{
-        nextCount += 1;
-        document.getElementById("next-count").textContent = String(nextCount);
-      }});
-      navigator.mediaSession.setActionHandler("previoustrack", () => {{}});
+      if (!minimal) {{
+        navigator.mediaSession.setActionHandler("nexttrack", () => {{
+          nextCount += 1;
+          document.getElementById("next-count").textContent = String(nextCount);
+        }});
+        navigator.mediaSession.setActionHandler("previoustrack", () => {{}});
+      }}
+      if (enableSeek) {{
+        navigator.mediaSession.setActionHandler("seekto", details => {{
+          if (details && typeof details.seekTime === "number") {{
+            player.currentTime = details.seekTime;
+            syncPosition();
+          }}
+        }});
+        syncPosition();
+      }}
     }}
   }});
+  if (enablePip) {{
+    const canvas = document.getElementById("pip-canvas");
+    const ctx2d = canvas.getContext("2d");
+    let tick = 0;
+    const draw = () => {{
+      ctx2d.fillStyle = (tick++ % 2 === 0) ? "#2563eb" : "#16a34a";
+      ctx2d.fillRect(0, 0, 64, 64);
+    }};
+    draw();
+    window.setInterval(draw, 250);
+    const video = document.getElementById("pip-video");
+    document.getElementById("enter-pip").addEventListener("click", async () => {{
+      if (!video.srcObject) {{
+        video.srcObject = canvas.captureStream(5);
+      }}
+      await video.play();
+      await video.requestPictureInPicture();
+    }});
+    document.getElementById("exit-pip").addEventListener("click", async () => {{
+      if (document.pictureInPictureElement) {{
+        await document.exitPictureInPicture();
+      }}
+    }});
+  }}
 }})();
 </script>"""
                     self._send_html(_html_doc(title, body))
@@ -594,6 +659,47 @@ document.documentElement.dataset.gpc = String(Boolean(navigator.globalPrivacyCon
                         "<description>Rich fixture feed</description>"
                         + "".join(items_xml)
                         + "</channel></rss>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+
+                if path == "/rss-alt.xml":
+                    pub_now = email.utils.formatdate(usegmt=True)
+                    base = f"http://fixture.test:{server_ref.port}"
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<rss version="2.0"><channel>'
+                        "<title>Alt Desk Feed</title>"
+                        f"<link>{base}/</link>"
+                        f"<item><title>Alt Story 1</title><link>{base}/p/alt-1</link><guid>alt-1</guid><pubDate>{pub_now}</pubDate></item>"
+                        f"<item><title>Alt Story 2</title><link>{base}/p/alt-2</link><guid>alt-2</guid><pubDate>{pub_now}</pubDate></item>"
+                        "</channel></rss>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+
+                if path == "/rss-slow.xml":
+                    delay_ms = min(5000, max(100, int((qs.get("delay") or ["1200"])[0])))
+                    time.sleep(delay_ms / 1000.0)
+                    pub_now = email.utils.formatdate(usegmt=True)
+                    base = f"http://fixture.test:{server_ref.port}"
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<rss version="2.0"><channel>'
+                        "<title>Slow Old Feed</title>"
+                        f"<link>{base}/</link>"
+                        f"<item><title>Slow Story 1</title><link>{base}/p/slow-1</link><guid>slow-1</guid><pubDate>{pub_now}</pubDate></item>"
+                        "</channel></rss>"
                     ).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
