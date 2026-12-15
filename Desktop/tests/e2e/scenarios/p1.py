@@ -399,6 +399,32 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
         ctx.assert_eq(b.call("tab.get", tab=routed)["space"], s2, "background navigation routes to S2")
         ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s1, "background routing preserves focus")
 
+        ctx.step("open_background_throttle")
+        source = b.call("tab.open", window=w1, space=s1, url=origin_url, foreground=False)["tab"]
+        b.wait_for_load(source, expected_url=origin_url)
+        background_url = f"{fx.alt_origin}/p/background-in-place"
+        b.call("page.eval", target={"tab": source}, js=f"location.href={json.dumps(background_url)}; true")
+        opened = wait_until(
+            lambda: next((tab for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))
+                          if tab["url"] == background_url and tab["space"] == s2), None),
+            timeout=8, interval=.1, what="background in-place request reopened in Work")
+        ctx.assert_eq(opened["active"], False, "throttle creates a background tab")
+        ctx.assert_eq(b.call("tab.get", tab=source)["url"], origin_url, "background source survives")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["active"], True, "foreground tab retains focus")
+
+        ctx.step("open_redirect_chain")
+        b.call("space_routing.set_rules", rules=[
+            {"reference": "a.test", "open_in": s2, "match_type": "contains"},
+            {"reference": "b.test", "open_in": s1, "match_type": "contains"},
+        ])
+        before = len(flatten_tree_tabs(b.call("sidebar.tree", window=w1)))
+        chain = b.call("tab.open", window=w1, url=f"http://a.test:{fx.port}/route-start", foreground=False)["tab"]
+        b.wait_for_load(chain, expected_url=f"http://a.test:{fx.port}/p/route-end")
+        ctx.assert_eq(b.call("tab.get", tab=chain)["space"], s2, "first rule owns a.test → b.test → a.test")
+        ctx.assert_eq(len(flatten_tree_tabs(b.call("sidebar.tree", window=w1))), before + 1,
+                      "redirects keep the original routed tab")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["active"], True, "redirects preserve focus")
+
 
 # =============================================================================
 # Area 4: Boosts (P1-07 .. P1-08)
@@ -456,6 +482,20 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
 
     if ctx.is_open():
         from concurrent.futures import ThreadPoolExecutor
+
+        ctx.step("open_same_site_zoom")
+        original_scale = b.call("page.eval", target={"tab": t}, js="devicePixelRatio")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], size_override=1.25)
+        b.call("tab.navigate", tab=t, url=url1)
+        b.wait_for_load(t, expected_url=url1)
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js="devicePixelRatio") == original_scale * 1.25,
+                   timeout=5, interval=.1, what="temporary zoom applied")
+        sibling = url1.replace("fixture.test", "sub.fixture.test")
+        b.call("page.eval", target={"tab": t}, js=f"location.href={json.dumps(sibling)}; true")
+        b.wait_for_load(t, expected_url=sibling)
+        ctx.assert_eq(b.call("page.eval", target={"tab": t}, js="devicePixelRatio"), original_scale,
+                      "same-site navigation to an unboosted host clears temporary zoom")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], size_override=1)
 
         ctx.step("open_close_during_boost")
         closing = b.call("tab.open", window=w1, url=url2, space=s1, foreground=True)["tab"]
@@ -553,12 +593,26 @@ def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: Sce
     )
 
     ctx.step("after_4")
-    san = b.call(
-        "boosts.import_shared",
-        domain="fixture.test",
-        custom_css="@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }",
-        zap_selectors=["#ad-banner", "#bad { color: red }"],
-    )
+    css = "@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }"
+    selectors = ["#ad-banner", "#bad { color: red }"]
+    if ctx.is_open():
+        def reject(**args):
+            try:
+                b.call("boosts.import_shared", custom_css=css, **args)
+            except ProtocolError as error:
+                ctx.assert_eq(error.code, "invalid_args", "invalid Boost returns a protocol error")
+            else:
+                ctx.assert_true(False, "invalid shared Boost accepted", actual=args)
+
+        reject(domain="fixture.test", zap_selectors=selectors)
+        for invalid in ["a), html :is(b", "body, .ad", "a[", ":is(b", "[title='x]", "a[(])"]:
+            reject(domain="fixture.test", zap_selectors=[invalid])
+        for invalid in [".", "..", "---", "-bad.example", "bad-.example", "a..b", "[::g]"]:
+            reject(domain=invalid)
+        selectors = ["#ad-banner", ':is(.ad, [title="x,y"])']
+        imported = b.call("boosts.import_shared", domain="[0:0:0:0:0:0:0:1]", custom_css=css, zap_selectors=selectors)
+        ctx.assert_eq(imported["zap_selectors"], selectors, "nested commas and IPv6 are valid")
+    san = b.call("boosts.import_shared", domain="fixture.test", custom_css=css, zap_selectors=selectors)
     ctx.assert_true("@import" not in san["sanitized_css"].lower(), "@import stripped", actual=san["sanitized_css"])
     ctx.assert_true("url(" not in san["sanitized_css"].lower(), "url() stripped", actual=san["sanitized_css"])
     ctx.assert_true(
@@ -770,6 +824,109 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         b.wait_for_load(tb, expected_url=dest)
         ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False, "navigation closes Site Control")
 
+        # Loopback is a secure context on both platforms. Probe the page APIs
+        # without a simulated gesture or a browser-wide permission override.
+        secure = f"http://127.0.0.1:{fx.port}/media"
+
+        def evaluate(tab, js):
+            return b.call("page.eval", target={"tab": tab}, js=js)
+
+        def result(tab, key):
+            return wait_until(lambda: evaluate(tab, f"document.body.dataset.{key}"),
+                              timeout=6, interval=.08, what=f"page result for {key}")
+
+        def choose(tab, permission, state):
+            b.call("site_control.set_permission", tab=tab, permission=permission, state=state)
+
+        def query(tab):
+            evaluate(tab, """delete document.body.dataset.status;
+                navigator.permissions.query({name:'geolocation'}).then(s => {
+                    window.geoStatus = s;
+                    s.onchange = () => { document.body.dataset.changed = s.state };
+                    document.body.dataset.status = s.state;
+                }); true""")
+            return result(tab, "status")
+
+        ctx.step("open_permission_runtime")
+        for tab in (t, ta, tb):
+            b.call("tab.navigate", tab=tab, url=secure)
+            b.wait_for_load(tab, expected_url=secure)
+        choose(t, "geo", "block")
+        choose(ta, "geo", "block")
+        ctx.assert_eq(query(ta), "denied", "A explicitly denies geolocation")
+        ctx.assert_eq(query(tb), "prompt", "B inherits neither block")
+        choose(ta, "geo", "default")
+        ctx.assert_eq(result(ta, "changed"), "prompt", "PermissionStatus changes in A")
+        ctx.assert_eq(query(tb), "prompt", "B remains undecided")
+        ctx.assert_eq(evaluate(tb, "document.body.dataset.changed || 'none'"), "none", "no event in B")
+        ctx.assert_eq(query(ta), "prompt", "reset clears only A")
+        ctx.assert_eq(query(t), "denied", "default container keeps its block")
+
+        ctx.step("open_permission_embedding")
+        choose(ta, "desktop-notification", "allow")
+        for tab, expected in ((ta, "granted"), (tb, "prompt")):
+            evaluate(tab, """navigator.permissions.query({name:'notifications'}).then(s => {
+                    document.body.dataset.notifications = s.state;
+                }); true""")
+            ctx.assert_eq(result(tab, "notifications"), expected, "only A has a notification grant")
+            if tab == tb:
+                choose(tb, "desktop-notification", "block")
+            evaluate(tab, "document.dispatchEvent(new Event('check-worker'))")
+            ctx.assert_eq(result(tab, "worker"), "granted" if tab == ta else "denied",
+                          "service worker uses its own partition")
+            choose(tab, "sensors", "allow" if tab == ta else "block")
+            evaluate(tab, """navigator.permissions.query({name:'accelerometer'}).then(s => {
+                    document.body.dataset.sensors = s.state;
+                }); true""")
+            ctx.assert_eq(result(tab, "sensors"), "granted" if tab == ta else "denied",
+                          "sensor access follows the container rule")
+        parent_url = f"http://localhost:{fx.port}/p/parent"
+        parent = b.call("tab.open", window=w1, url=parent_url, container=a, foreground=True)["tab"]
+        b.wait_for_load(parent, expected_url=parent_url)
+        evaluate(parent, f"""(() => {{
+            const frame = document.createElement('iframe');
+            addEventListener('message', e => {{
+                if (e.source === frame.contentWindow && e.origin === 'http://127.0.0.1:{fx.port}')
+                    document.body.dataset.embedded = e.data;
+            }});
+            frame.src = 'http://127.0.0.1:{fx.port}/permission-frame';
+            document.body.append(frame);
+            return true;
+        }})()""")
+        ctx.assert_eq(result(parent, "embedded"), "denied", "grant does not cross embedding origins")
+
+        ctx.step("open_popup_runtime")
+        choose(ta, "popup", "allow")
+        choose(tb, "popup", "block")
+        for tab, expected in ((ta, True), (tb, False)):
+            b.call("tab.activate", window=w1, tab=tab)
+            allowed = evaluate(tab, """(() => {
+                const popup = window.open('about:blank');
+                if (popup) popup.close();
+                return !!popup;
+            })()""")
+            ctx.assert_eq(allowed, expected, "window.open respects the container popup rule")
+
+        ctx.step("open_media_runtime")
+        for tab, state in ((ta, "allow"), (tb, "block")):
+            b.call("tab.activate", window=w1, tab=tab)
+            choose(tab, "autoplay", state)
+            choose(tab, "sound", state)
+            evaluate(tab, """document.querySelector('audio').play().then(
+                () => { document.body.dataset.play = 'playing' },
+                e => { document.body.dataset.play = e.name }); true""")
+            ctx.assert_eq(result(tab, "play"), "playing" if tab == ta else "NotAllowedError",
+                          "unprompted audio playback follows autoplay")
+            if tab == tb:
+                b.call("input.click", window=w1, target={"surface": "page", "tab": tab, "selector": "#play"})
+            card = wait_until(lambda: next((c for c in b.call("media.state", window=w1)["cards"]
+                                           if c["tab"] == tab and c["playing"]), None),
+                              timeout=6, interval=.1, what="playing audio session")
+            ctx.assert_eq(card["muted"], tab == tb, "sound rule controls actual WebContents mute")
+        cards = b.call("media.state", window=w1)["cards"]
+        ctx.assert_eq(next(c["muted"] for c in cards if c["tab"] == ta), False,
+                      "B's sound block leaves A playing unmuted")
+
 
 # =============================================================================
 # Area 7: Media (P1-13 .. P1-14)
@@ -874,6 +1031,23 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ms4 = wait_until(_one_card, timeout=5.0, interval=0.15, what="1 media card left after closing tab B")
     vis4 = [x for x in ms4["cards"] if x["visible"]]
     ctx.assert_eq(vis4[0]["title"], "First", "only First card remains after closing B")
+
+    if ctx.is_open():
+        ctx.step("open_resume_and_transfer")
+        def card(window, playing):
+            return wait_until(lambda: next((item for item in b.call("media.state", window=window)["cards"]
+                                           if item["tab"] == a and item["playing"] == playing), None),
+                              timeout=5, interval=.05, what="media session playback state")
+
+        for playing in (False, True, False, True):
+            b.call("media.action", window=w1, tab=a, action="toggle")
+            ctx.assert_eq(card(w1, playing)["visible"], True, "quick pause and resume retain the card")
+        peer = b.call("window.new", synced=True)["window"]
+        b.call("tab.activate", window=peer, tab=a)
+        ctx.assert_eq(b.call("tab.get", tab=a)["live_in_window"], peer, "playing tab moved")
+        b.call("tab.activate", window=peer, tab=c)
+        wait_until(lambda: card(peer, True)["visible"], timeout=6, interval=.1, what="card in destination window")
+        ctx.assert_eq(card(peer, True)["title"], "First", "moved session retains its metadata")
 
 
 # =============================================================================

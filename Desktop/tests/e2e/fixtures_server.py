@@ -338,6 +338,34 @@ class FixtureServer:
                     self._send_html(_html_doc("Boost Zap Fixture", body))
                     return
 
+                if path in ("/route-start", "/route-middle"):
+                    dest = "b.test:{}/route-middle" if path == "/route-start" else "a.test:{}/p/route-end"
+                    self.send_response(302)
+                    self.send_header("Location", "http://" + dest.format(server_ref.port))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if path == "/permission-frame":
+                    self._send_html(_html_doc("Embedded permission", """
+<script>
+navigator.permissions.query({name: "notifications"}).then(status => {
+    parent.postMessage(status.state, "http://localhost:PORT");
+});
+</script>""".replace("PORT", str(server_ref.port))))
+                    return
+
+                if path == "/permission-worker.js":
+                    body = b"""
+self.onmessage = event => event.source.postMessage(Notification.permission);
+"""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/javascript")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
                 if path == "/route-origin":
                     alt_dest = f"http://alt.test:{server_ref.port}/p/route-dest"
                     body = (
@@ -365,6 +393,13 @@ class FixtureServer:
 <div id="next-count">0</div>
 <script>
 (function() {{
+  document.addEventListener("check-worker", () => {{
+    navigator.serviceWorker.onmessage = e => {{ document.body.dataset.worker = e.data }};
+    navigator.serviceWorker.register("/permission-worker.js")
+      .then(() => navigator.serviceWorker.ready)
+      .then(reg => reg.active.postMessage("read"))
+      .catch(e => {{ document.body.dataset.worker = e.message }});
+  }});
   const player = document.getElementById("player");
   let nextCount = 0;
   document.getElementById("play").addEventListener("click", async () => {{

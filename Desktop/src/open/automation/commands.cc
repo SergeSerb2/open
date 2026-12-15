@@ -1361,7 +1361,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                           *args.FindString("custom_css"), zaps);
     if (!sanitized)
       return std::move(reply).Run(
-          Error("invalid_args", "Invalid shared domain"));
+          Error("invalid_args", "Invalid shared domain or selector"));
     List out_zaps;
     for (const auto& sel : sanitized->zap_selectors) {
       out_zaps.Append(sel);
@@ -1650,11 +1650,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
       if (name == "boosts.enabled") {
         prefs->SetBoolean(boosts::kBoostsEnabledPref, *value);
-        boosts::ApplyToProfileTabs(
-            ProfileManager::GetLastUsedProfile(), std::nullopt,
-            base::BindOnce([](Reply done) { std::move(done).Run(Success()); },
-                           std::move(reply)));
-        return;
+        return std::move(reply).Run(Success());
       }
       if (name == "media.controls_enabled") {
         prefs->SetBoolean(media_controls::kMediaControlsEnabledPref, *value);
