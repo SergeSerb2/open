@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "base/types/expected.h"
+
 class Profile;
 
 namespace open_desktop {
@@ -48,15 +50,23 @@ std::vector<Binding> EffectiveShortcuts(Profile* profile);
 std::optional<Binding> FindEffectiveShortcut(Profile* profile,
                                              std::string_view action);
 bool IsShortcutCustomized(Profile* profile, std::string_view action);
-std::string SetShortcutBinding(Profile* profile,
-                               std::string_view action,
-                               int code,
-                               int modifiers,
-                               bool force = false);
+bool IsAddressBarAccelerator(int code, int modifiers);
+
+// A reset restores every default, including alternate chords. Settings keeps
+// this edit only until the next shortcut change or the user's decision.
+struct ShortcutEdit {
+  Binding target;
+  bool restore_defaults;
+  std::vector<Binding> conflicts;
+};
+
+base::expected<ShortcutEdit, std::string> PrepareShortcutEdit(
+    Profile* profile,
+    std::string_view action,
+    std::optional<int> code,
+    int modifiers);
+void CommitShortcutEdit(Profile* profile, const ShortcutEdit& edit);
 bool ClearShortcutBinding(Profile* profile, std::string_view action);
-std::string ResetShortcutBinding(Profile* profile,
-                                 std::string_view action,
-                                 bool force = false);
 void ResetAllShortcuts(Profile* profile);
 int ParseShortcutKey(std::string_view key);
 int ParseShortcutModifiers(bool ctrl, bool alt, bool shift, bool meta);

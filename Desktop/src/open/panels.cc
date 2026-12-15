@@ -610,8 +610,15 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch(kContainersPref);
     watch(kContainersMetaPref);
     watch(kContainersEnabledPref);
-    watch(kShortcutConflictPref);
-    watch(kShortcutOverridesPref);
+    // A prompt can authorize only the edit shown against these preferences.
+    auto shortcuts_changed = base::BindRepeating(
+        [](Panel* panel) {
+          panel->pending_shortcut_.reset();
+          panel->Update();
+        },
+        base::Unretained(this));
+    changes_.Add(kShortcutConflictPref, shortcuts_changed);
+    changes_.Add(kShortcutOverridesPref, shortcuts_changed);
     watch(space_routing::kSpaceRoutingPref);
     watch(kGlanceModifier);
     watch(prefs::kRestoreOnStartup);
@@ -2946,21 +2953,61 @@ void Panel::HandleSettingsCommand(const std::string& action,
     }
   }
 
-  if (action == "settings.shortcuts.bind") {
+  if (action == "settings.shortcuts.confirm" ||
+      action == "settings.shortcuts.cancel") {
+    const auto* token = data.FindString("confirmation");
+    if (!token || !pending_shortcut_ || pending_shortcut_->token != *token)
+      return std::move(callback).Run(JsonError("stale-confirmation"));
+    auto pending = std::exchange(pending_shortcut_, std::nullopt);
+    if (action == "settings.shortcuts.confirm") {
+      CommitShortcutEdit(profile_, pending->edit);
+      Update();
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.shortcuts.bind" ||
+      action == "settings.shortcuts.reset") {
+    pending_shortcut_.reset();
     const auto* act = data.FindString("action");
-    const auto* key = data.FindString("key");
-    if (!act || !key)
+    if (!act)
       return std::move(callback).Run(JsonError("invalid-args"));
-    int code = ParseShortcutKey(*key);
-    int mods = ParseShortcutModifiers(
-        data.FindBool("ctrl").value_or(false),
-        data.FindBool("alt").value_or(false),
-        data.FindBool("shift").value_or(false),
-        data.FindBool("meta").value_or(false));
-    bool force = data.FindBool("force").value_or(false);
-    std::string err = SetShortcutBinding(profile_, *act, code, mods, force);
-    if (!err.empty())
-      return std::move(callback).Run(JsonError(err));
+    std::optional<int> code;
+    int modifiers = 0;
+    if (action == "settings.shortcuts.bind") {
+      const auto* key = data.FindString("key");
+      if (!key)
+        return std::move(callback).Run(JsonError("invalid-args"));
+      code = ParseShortcutKey(*key);
+      modifiers = ParseShortcutModifiers(
+          data.FindBool("ctrl").value_or(false),
+          data.FindBool("alt").value_or(false),
+          data.FindBool("shift").value_or(false),
+          data.FindBool("meta").value_or(false));
+    }
+    auto edit = PrepareShortcutEdit(profile_, *act, code, modifiers);
+    if (!edit)
+      return std::move(callback).Run(JsonError(edit.error()));
+    if (!edit->conflicts.empty()) {
+      List conflicts;
+      for (const auto& other : edit->conflicts) {
+        conflicts.Append(Dict()
+                             .Set("action", other.action)
+                             .Set("title", other.title)
+                             .Set("chord", other.Chord(true)));
+      }
+      pending_shortcut_ = ShortcutConfirmation{
+          base::Uuid::GenerateRandomV4().AsLowercaseString(), std::move(*edit)};
+      return std::move(callback).Run(
+          base::WriteJson(Dict()
+                              .Set("ok", false)
+                              .Set("error", "conflict")
+                              .Set("confirmation", pending_shortcut_->token)
+                              .Set("title", pending_shortcut_->edit.target.title)
+                              .Set("conflicts", std::move(conflicts)))
+              .value());
+    }
+    CommitShortcutEdit(profile_, *edit);
     Update();
     return std::move(callback).Run(JsonOk());
   }
@@ -2969,18 +3016,6 @@ void Panel::HandleSettingsCommand(const std::string& action,
     const auto* act = data.FindString("action");
     if (!act || !ClearShortcutBinding(profile_, *act))
       return std::move(callback).Run(JsonError("cannot-clear"));
-    Update();
-    return std::move(callback).Run(JsonOk());
-  }
-
-  if (action == "settings.shortcuts.reset") {
-    const auto* act = data.FindString("action");
-    bool force = data.FindBool("force").value_or(false);
-    if (!act)
-      return std::move(callback).Run(JsonError("invalid-args"));
-    std::string err = ResetShortcutBinding(profile_, *act, force);
-    if (!err.empty())
-      return std::move(callback).Run(JsonError(err));
     Update();
     return std::move(callback).Run(JsonOk());
   }

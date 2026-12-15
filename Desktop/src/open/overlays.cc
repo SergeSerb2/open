@@ -1547,11 +1547,7 @@ class Host : public views::View,
         panels.Show("app-menu");
       return true;
     }
-    if ((!mods && code == ui::VKEY_F6)
-#if BUILDFLAG(IS_MAC)
-        || (mods == kCmd && code == ui::VKEY_K)
-#endif
-    ) {
+    if (IsAddressBarAccelerator(code, mods)) {
       // Consume denied shortcuts too, or Views can focus its native field.
       RunAction(window(), "focusURLBar");
       return true;
