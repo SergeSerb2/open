@@ -1,6 +1,7 @@
 #ifndef OPEN_URLBAR_H_
 #define OPEN_URLBAR_H_
 
+#include "base/callback_list.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "open/floating_view.h"
 
@@ -14,6 +15,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
  public:
   Urlbar(BrowserView* owner, bool newtab);
   ~Urlbar() override;
+  static bool CanOpen(BrowserWindowInterface* window, bool newtab);
   void Open(const std::u16string& value);
   void Edit();
   void Update() override;
@@ -37,6 +39,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
  private:
   OmniboxView* field() const;
   void OnResultChanged(AutocompleteController*, bool) override;
+  void SpacesChanged();
   void Refresh();
   void SelectResult(const std::string& id) override;
   void PickResult(const std::string& id) override;
@@ -50,8 +53,10 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;
   std::string selected_;
+  bool select_default_ = false;
   uint32_t revision_ = 0;
   std::vector<Button> buttons_;
+  base::CallbackListSubscription spaces_changed_;
 };
 
 void CloseUrlbar(BrowserView* owner, bool save, bool blur = false);

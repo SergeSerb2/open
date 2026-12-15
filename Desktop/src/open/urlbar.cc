@@ -6,6 +6,7 @@
 #include <set>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/i18n/case_conversion.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
@@ -126,9 +127,9 @@ bool Available(Window* window, const Action& action) {
   auto& spaces = WindowSpaces::From(window);
   const auto& data = OpenTabData::From(tab);
   auto* profile = window->GetProfile();
+  const bool locked = spaces.Locked(spaces.active());
   bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
-                  !data.parent() && !data.lock_tab() &&
-                  !spaces.Locked(spaces.active());
+                  !data.parent() && !data.lock_tab() && !locked;
   if (id == "expand-view")
     return tab->IsSplit();
   if (id == "pin-tab")
@@ -143,13 +144,18 @@ bool Available(Window* window, const Action& action) {
     return tab->IsPinned() && data.Changed(tab);
   if (id == "space-forward" || id == "space-backward")
     return spaces.all().size() > 1;
-  if (id == "new-space" || id == "new-folder")
+  if (id == "new-space")
     return !profile->IsOffTheRecord();
-  if (id == "collapse-folders" || id == "expand-folders")
+  if (id == "new-folder")
+    return !locked && !profile->IsOffTheRecord();
+  if (id == "collapse-folders" || id == "expand-folders") {
+    if (locked)
+      return false;
     return std::ranges::any_of(spaces.folders(), [&](const Folder& f) {
       return f.space == spaces.active() &&
              f.collapsed == (id == "expand-folders");
     });
+  }
   if (id.starts_with("appearance-"))
     return ThemeServiceFactory::GetForProfile(profile)
                ->GetBrowserColorScheme() != Appearance(id);
@@ -355,26 +361,43 @@ std::string FolderPath(WindowSpaces& spaces, const Folder& folder) {
   return base::JoinString(path, " / ");
 }
 
-void RevealFolder(Window* window, const std::string& id) {
+const Folder* CurrentFolder(WindowSpaces& spaces,
+                            const mojom::UrlbarResult& row) {
+  const auto* folder = spaces.FindFolder(row.id);
+  if (!folder || spaces.Locked(folder->space) || !spaces.Find(folder->space) ||
+      FolderPath(spaces, *folder) != row.badge)
+    return nullptr;
+  return folder;
+}
+
+void RevealFolder(Window* window, const mojom::UrlbarResult& row) {
   auto& spaces = WindowSpaces::From(window);
-  const auto* folder = spaces.FindFolder(id);
+  const auto* folder = CurrentFolder(spaces, row);
   if (!folder)
+    return;
+  const auto space = folder->space;
+  ActivateSpace(window, *spaces.Find(space));
+  // Switching can transfer tabs between windows. Resolve the path again
+  // before expanding anything in the destination.
+  folder = CurrentFolder(spaces, row);
+  if (!folder || spaces.active() != space || folder->space != space)
     return;
   std::vector<std::string> ancestors;
   for (auto* f = folder; f;
        f = f->parent ? spaces.FindFolder(*f->parent) : nullptr) {
     ancestors.push_back(f->id);
   }
-  ActivateSpace(window, *spaces.Find(folder->space));
   std::ranges::reverse(ancestors);
   for (const auto& ancestor : ancestors) {
-    if (spaces.FindFolder(ancestor))
-      spaces.SetFolderCollapsed(window, ancestor, false);
+    const auto* current = spaces.FindFolder(ancestor);
+    if (!current || current->space != space || spaces.Locked(space))
+      return;
+    spaces.SetFolderCollapsed(window, ancestor, false);
   }
   auto* sidebar = VisibleSidebar(BrowserView::GetBrowserViewForBrowser(window));
   if (sidebar) {
     if (auto* ui = SidebarUI::ForContents(sidebar->web_contents()))
-      ui->RevealFolder(id);
+      ui->RevealFolder(row.id);
   }
 }
 
@@ -444,6 +467,8 @@ void AddSidebarResults(Window* window,
   };
   std::vector<Match> folders;
   for (const auto& folder : spaces.folders()) {
+    if (spaces.Locked(folder.space) || !spaces.Find(folder.space))
+      continue;
     if (double value = score(base::UTF8ToUTF16(folder.name)))
       folders.push_back({value, &folder});
   }
@@ -500,6 +525,19 @@ bool Urlbar::Implements(std::string_view id) {
   auto it = std::ranges::find(kActions, id, &Action::id);
   return id == "copy-url-markdown" ||
          (it != std::end(kActions) && it->command != kUnavailable);
+}
+
+bool Urlbar::CanOpen(Window* window, bool newtab) {
+  auto* tab = window->GetTabStripModel()->GetActiveTab();
+  if (!tab)
+    return false;
+  const auto& spaces = WindowSpaces::From(window);
+  const auto& data = OpenTabData::From(tab);
+  // An Essential stays usable when the Space locks, but new tabs would
+  // belong to the locked Space. An unlocked Space may also have a blank.
+  return !data.Locked(spaces) &&
+         (!spaces.Locked(spaces.active()) ||
+          (!newtab && data.kind() == TabKind::kEssential));
 }
 
 bool Urlbar::Run(BrowserView* owner, std::string_view id) {
@@ -577,6 +615,8 @@ void Urlbar::Open(const std::u16string& value) {
   field()->SetUserText(value, false);
   field()->SelectAll(false);
   Edit();
+  spaces_changed_ = WindowSpaces::From(window()).Observe(
+      base::BindRepeating(&Urlbar::SpacesChanged, base::Unretained(this)));
 }
 void Urlbar::Edit() {
   std::u16string value = field()->GetText();
@@ -589,6 +629,7 @@ void Urlbar::Edit() {
   }
   model_->value = base::UTF16ToUTF8(value);
   selected_.clear();
+  select_default_ = true;
   if (model_->mode == Mode::kNone) {
     auto* client =
         owner()->GetLocationBarView()->GetOmniboxController()->client();
@@ -609,6 +650,18 @@ void Urlbar::Edit() {
 void Urlbar::OnResultChanged(AutocompleteController*, bool) {
   if (model_->mode == Mode::kNone)
     Refresh();
+}
+
+void Urlbar::SpacesChanged() {
+  if (WindowSpaces::From(window()).closing())
+    return;
+  // Lock Now in a peer can hide results without changing this window's tab
+  // or causing another autocomplete notification.
+  if (!CanOpen(window(), newtab())) {
+    CloseUrlbar(owner(), false);
+    return;
+  }
+  Refresh();
 }
 
 void Urlbar::Refresh() {
@@ -685,10 +738,16 @@ void Urlbar::Refresh() {
   model_->results = std::move(rows);
   // A missing selection stays unselected until the next edit or explicit
   // selection. Never submit a different destination at the old index.
-  if (selected_.empty() && !model_->results.empty() &&
+  if (!selected_.empty() &&
+      !std::ranges::contains(model_->results, selected_,
+                             &mojom::UrlbarResult::id))
+    selected_.clear();
+  if (select_default_ && !model_->results.empty() &&
       ((model_->mode == Mode::kCommands && field()->GetText().size() > 1) ||
-       (model_->mode == Mode::kNone && !model_->value.empty())))
+       (model_->mode == Mode::kNone && !model_->value.empty()))) {
     selected_ = model_->results.front()->id;
+    select_default_ = false;
+  }
   Update();
 }
 
@@ -730,6 +789,7 @@ void Urlbar::SelectResult(const std::string& id) {
   if (!std::ranges::contains(model_->results, id, &mojom::UrlbarResult::id))
     return;
   selected_ = id;
+  select_default_ = false;
   Update();
 }
 void Urlbar::ClearSearchMode() {
@@ -814,7 +874,8 @@ bool Urlbar::Key(int code, int mods) {
   if (code == ui::VKEY_RETURN) {
     if (!selected_.empty())
       Accept(selected_, mods);
-    else if (model_->mode == Mode::kSpaces && !model_->results.empty())
+    else if (select_default_ && model_->mode == Mode::kSpaces &&
+             !model_->results.empty())
       PickResult(model_->results.front()->id);
     return true;
   }
@@ -833,13 +894,23 @@ void Urlbar::Accept(const std::string& id, int mods) {
   auto picked = (*it).Clone();
   auto* browser = window();
   auto* view = owner();
-  if (!browser->GetTabStripModel()->GetActiveTab())
+  const bool newtab = model_->newtab;
+  if (!CanOpen(browser, newtab))
     return;
-  bool newtab = model_->newtab;
   auto* prefs = browser->GetProfile()->GetPrefs();
   if ((picked->kind == Kind::kFolder || picked->kind == Kind::kSwitchTab) &&
       !prefs->GetBoolean("open.urlbar.suggest_openpage"))
     return;
+  if (picked->kind == Kind::kFolder &&
+      !CurrentFolder(WindowSpaces::From(browser), *picked))
+    return;
+  // Check availability before a modifier can turn a stale command into a
+  // navigation. Run() checks again after the popup closes.
+  if (picked->kind == Kind::kAction) {
+    auto action = std::ranges::find(kActions, picked->id, &Action::id);
+    if (action == std::end(kActions) || !Available(browser, *action))
+      return;
+  }
   if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
     if (!tab || !std::ranges::contains(SidebarTabs(browser), tab) ||
@@ -891,7 +962,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
       action->ExecuteUserAction(
           ToolbarActionViewModel::InvocationSource::kCommand);
   } else if (picked->kind == Kind::kFolder) {
-    RevealFolder(browser, picked->id);
+    RevealFolder(browser, *picked);
   } else if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
     if (tab && CanSwitch(browser, tab) && tab->GetURL().spec() == picked->url)
@@ -906,11 +977,13 @@ void Urlbar::Accept(const std::string& id, int mods) {
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");
     const bool empty = active->GetURL() == chrome::kChromeUINewTabURL ||
                        active->GetURL() == chrome::kChromeUINewTabPageURL;
+    const bool create_tab = (newtab && !empty) || other_host;
+    if (!CanOpen(browser, create_tab))
+      return;
     NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);
     params.disposition =
-        (newtab && !empty) || other_host
-            ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
-            : ui::mojom::WindowOpenDisposition::kCurrentTab;
+        create_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+                   : ui::mojom::WindowOpenDisposition::kCurrentTab;
     Navigate(&params);
   }
 }

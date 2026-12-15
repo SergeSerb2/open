@@ -1082,6 +1082,12 @@ class Host : public views::View,
   }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
     auto* field = view_->GetLocationBarView();
+    if (field && now == field->omnibox_view() && active() &&
+        !Urlbar::CanOpen(window(), /*newtab=*/false)) {
+      field->GetOmniboxView()->RevertAll();
+      active()->GetContents()->Focus();
+      return;
+    }
     if (field &&
         (field->Contains(before) || (notice_ && notice_->Contains(before))) &&
         !field->Contains(now))
@@ -1545,8 +1551,11 @@ class Host : public views::View,
 #if BUILDFLAG(IS_MAC)
         || (mods == kCmd && code == ui::VKEY_K)
 #endif
-    )
-      return RunAction(window(), "focusURLBar");
+    ) {
+      // Consume denied shortcuts too, or Views can focus its native field.
+      RunAction(window(), "focusURLBar");
+      return true;
+    }
     if (bar() && bar()->Key(code, mods))
       return true;
     for (const auto& binding : EffectiveShortcuts(window()->GetProfile())) {
@@ -1554,8 +1563,10 @@ class Host : public views::View,
         continue;
       if (bar()) {
         if (binding.action == "new-tab" || binding.action == "focusURLBar" ||
-            binding.action == "focusURLBar2")
-          return RunAction(window(), binding.action);
+            binding.action == "focusURLBar2") {
+          RunAction(window(), binding.action);
+          return true;
+        }
         // Leave text editing to the omnibox.
         return binding.action != "key_selectAll";
       }
@@ -2124,6 +2135,8 @@ bool RunAction(Window* window, std::string_view id) {
       return false;
     host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
   } else if (id == "new-tab" || id == "focusURLBar" || id == "focusURLBar2") {
+    if (!Urlbar::CanOpen(window, id == "new-tab"))
+      return false;
     if (id == "new-tab" &&
         (host->panels.Find("welcome") ||
          !host->prefs()->GetBoolean("open.urlbar.replace_newtab")))
