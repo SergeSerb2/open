@@ -104,7 +104,7 @@ B12. Looking up a shortcut label for display (e.g., command palette rows) → `g
 | Bookmark This Page (`addBookmarkAsKb`) | `Cmd+D` | `Ctrl+D` | `website` | `src/browser/base/content/browser-sets-inc-xhtml.patch:19`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:92` |
 | Show All Bookmarks (`manBookmarkKb`) | `Cmd+Shift+O` | `Ctrl+Shift+O` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:24` |
 | Bookmarks Toolbar (`viewBookmarksToolbarKb`) | `Cmd+Shift+B` | `Ctrl+Shift+B` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:27-29` |
-| Add-ons / Extensions (`key_openAddons`) | `Cmd+Shift+A` | `Ctrl+Shift+A` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:8` |
+| Add-ons / Extensions (`key_openAddons`) | `Cmd+Shift+A` | `Ctrl+Shift+A` (Win) / `Ctrl+Shift+F` (Linux) | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:8` (`addons-shortcut-2`; Firefox `browserSets.ftl:53` picks F on Linux; verified in Zen 1.26b on Linux) |
 | Web Search (`key_search` / `key_search2`) | `Cmd+K` / `Cmd+Option+F` | `Ctrl+K` / `Ctrl+E` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:93-94` |
 | Page Info (`key_viewInfo`) | `Cmd+I` | `Ctrl+I` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:95` |
 | View Page Source (`key_viewSource`) | `Cmd+U` | `Ctrl+U` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:96` |
