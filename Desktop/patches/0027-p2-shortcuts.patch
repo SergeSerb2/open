@@ -15,7 +15,7 @@
 +
    if (is_mac || is_linux) {
      sources += [
-@@ -1057,10 +1067,5 @@
+@@ -1057,11 +1067,8 @@
        sources += [
          "//open/automation/input_mac.mm",
 -        "//open/floating_view.h",
@@ -25,8 +25,11 @@
 -        "//open/urlbar.cc",
 -        "//open/urlbar.h",
        ]
++    } else {
++      sources += [ "//open/automation/input_linux.cc" ]
      }
-@@ -1489,6 +1494,9 @@
+   }
+@@ -1489,6 +1496,9 @@
    ]
 
 -  if (is_mac || is_linux) {
@@ -37,7 +40,7 @@
 +      "//open:ui",
        "//chrome/app:command_ids",
        "//chrome/browser/ui:accelerator_table",
-@@ -1498,7 +1506,4 @@
+@@ -1498,7 +1508,4 @@
        "//components/viz/common",
        "//ui/gfx/codec",
 -      "//open:surfaces",
@@ -93,6 +96,16 @@
      {ui::VKEY_D, ui::EF_ALT_DOWN, IDC_FOCUS_LOCATION},
      {ui::VKEY_E, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
      {ui::VKEY_K, ui::EF_CONTROL_DOWN, IDC_FOCUS_SEARCH},
+@@ -176,9 +172,6 @@
+ constexpr AcceleratorMapping kDesktopOnlyAcceleratorMap[] = {
+     {ui::VKEY_M, ui::EF_SHIFT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_SHOW_AVATAR_MENU},
+-#if BUILDFLAG(ENABLE_PRINTING)
+-    {ui::VKEY_P, ui::EF_SHIFT_DOWN | ui::EF_CONTROL_DOWN, IDC_BASIC_PRINT},
+-#endif  // BUILDFLAG(ENABLE_PRINTING)
+     {ui::VKEY_A, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
+      IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY},
+     {ui::VKEY_R, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
 --- a/chrome/browser/ui/cocoa/accelerators_cocoa.mm
 +++ b/chrome/browser/ui/cocoa/accelerators_cocoa.mm
 @@ -40,13 +40,14 @@
@@ -152,7 +165,21 @@
 
  #include <stdint.h>
 
-@@ -1810,9 +1808,7 @@
+@@ -781,6 +779,13 @@
+     }
+     vertical_tab_strip_region_view_ =
+         AddChildView(std::move(vertical_tab_strip_container));
++#if BUILDFLAG(IS_LINUX)
++    // The navigation and address rows paint above the sidebar background.
++    top_container_->SetPaintToLayer();
++    top_container_->layer()->SetFillsBoundsOpaquely(false);
++    ReorderChildView(top_container_, children().size() - 1);
++    top_container_insertion_index_ = GetIndexOf(top_container_.get());
++#endif
+
+     vertical_tab_strip_top_corner_ =
+         AddChildView(std::make_unique<CustomFloatingCorner>(
+@@ -1810,9 +1815,7 @@
                                       int reason) {
    CHECK(new_contents, base::NotFatalUntil::M162);
    TRACE_EVENT0("ui", "BrowserView::OnActiveTabChanged");
@@ -162,7 +189,7 @@
    open_desktop::HideGlance(multi_contents_view_);
    views::WebView* active_contents_view = GetActiveContentsWebView();
    bool tab_change_in_split_view =
-@@ -3132,9 +3128,14 @@
+@@ -3132,9 +3135,14 @@
        ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
 
    if (GetIsNormalType() &&
@@ -170,7 +197,7 @@
 -      open_desktop::HandleSpaceShortcut(browser_, accelerator)) {
 -    return content::KeyboardEventProcessingResult::HANDLED;
 +      event.GetType() == blink::WebInputEvent::Type::kRawKeyDown) {
-+#if !BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_WIN)
 +    if (open_desktop::OverlayKey(this, event))
 +      return content::KeyboardEventProcessingResult::HANDLED;
 +#endif
@@ -180,7 +207,19 @@
    }
 
    // What we have to do here is as follows:
-@@ -4836,9 +4837,7 @@
+@@ -4291,6 +4299,11 @@
+           multi_contents_view_->GetActiveContentsView());
+       restore_focus_on_activation_ = true;
+     } else {
++#if BUILDFLAG(IS_LINUX)
++      // A promoted Glance moves to a new pane. Aura drops keys sent to a
++      // hidden renderer, so lay out its native host before assigning focus.
++      GetWidget()->LayoutRootViewIfNecessary();
++#endif
+       multi_contents_view_->GetActiveContentsView()->RequestFocus();
+     }
+   }
+@@ -4836,9 +4849,7 @@
    }
 
    LayoutSuperclass<views::View>(this);
@@ -190,7 +229,7 @@
 
    // TODO(jamescook): Why was this in the middle of layout code?
    toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
-@@ -5115,9 +5114,7 @@
+@@ -5115,9 +5126,7 @@
    if (GetIsNormalType()) {
      open_desktop::InitializeWindow(browser_);
      open_desktop::InstallSyncPreview(browser_, multi_contents_view_);

@@ -16,6 +16,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/version_info/version_info.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -73,6 +74,7 @@
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -131,20 +133,10 @@ constexpr Command kCommands[] = {
     {"page.nonce.set", "tab:s"},
     {"page.nonce.get", "tab:s"},
     {"page.eval", "target:d js:s"},
-#if BUILDFLAG(IS_MAC)
     {"input.key", "window:i chord:s repeat:i?"},
     {"input.type", "window:i text:s"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
-#endif
 };
-
-#if !BUILDFLAG(IS_MAC)
-constexpr std::string_view kPending[] = {
-    "input.key",
-    "input.type",
-    "input.click",
-};
-#endif
 
 bool Valid(const Dict& args, std::string_view schema) {
   size_t found = 0;
@@ -491,7 +483,13 @@ void Layout(Window* window, Reply reply) {
     add("sidebar", view->vertical_tab_strip_region_view_for_testing());
     sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
   }
+#if BUILDFLAG(IS_LINUX)
+  // The address toolbar is the row containing the native URL field.
+  if (auto* field = view->GetLocationBarView())
+    add("toolbar", field->parent());
+#else
   add("toolbar", view->toolbar());
+#endif
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
@@ -538,10 +536,12 @@ void Layout(Window* window, Reply reply) {
                 return std::move(done).Run(
                     Error("internal", "Invalid sidebar bounds"));
               }
+              // An element with no CSS box has no position to translate.
+              const bool has_box = row->width || row->height;
               row_regions.Set(row->id,
                               Dict()
-                                  .Set("x", bounds.x() + row->x)
-                                  .Set("y", bounds.y() + row->y)
+                                  .Set("x", has_box ? bounds.x() + row->x : 0)
+                                  .Set("y", has_box ? bounds.y() + row->y : 0)
                                   .Set("width", row->width)
                                   .Set("height", row->height)
                                   .Set("visible", drawn && row->visible));
@@ -640,6 +640,12 @@ void CaptureLayout(base::WeakPtr<Window> owner,
           },
           window->GetWeakPtr(), path, scale, std::move(*layout.Find("result")),
           std::move(reply)));
+#if BUILDFLAG(IS_LINUX)
+  // Aura's render pass also includes layers outside the window, such as the
+  // offscreen address toolbar in Compact Mode.
+  request->set_area(
+      gfx::Rect(gfx::ScaleToRoundedSize(layer->bounds().size(), scale)));
+#endif
   request->set_result_task_runner(
       base::SequencedTaskRunner::GetCurrentDefault());
   layer->RequestCopyOfOutput(std::move(request));
@@ -826,7 +832,6 @@ Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
 
 // The renderer resolves geometry only. Dispatch goes through the owning
 // browser window, including its hit testing and accelerator policy.
-#if BUILDFLAG(IS_MAC)
 views::View* PageTarget(BrowserView* view, ModelTab* tab) {
   // Split promotion reuses both hosts. Resolve their new frames before
   // hit-testing a click that follows the model change in the same turn.
@@ -967,7 +972,6 @@ void Click(Window* window,
                      args.Clone(), std::move(reply)),
       ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
-#endif
 
 void SavedHistory(
     SessionID id,
@@ -1079,11 +1083,6 @@ List Windows() {
 void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   auto it = std::ranges::find(kCommands, cmd, &Command::name);
   if (it == std::end(kCommands)) {
-#if !BUILDFLAG(IS_MAC)
-    if (std::ranges::contains(kPending, cmd)) {
-      return std::move(reply).Run(Error("not_implemented", cmd));
-    }
-#endif
     return std::move(reply).Run(Error("unknown_command", cmd));
   }
   if (!Valid(args, it->arguments)) {
@@ -1339,7 +1338,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "tab.open") {
     return std::move(reply).Run(OpenTab(window, args));
   }
-#if BUILDFLAG(IS_MAC)
   if (cmd == "input.key") {
     auto weak = window->GetWeakPtr();
     auto result = SendKey(window, args);
@@ -1398,7 +1396,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             },
             std::move(reply)));
   }
-#endif
   const auto* target = args.FindDict("target");
   if (target) {
     if (cmd == "page.eval" && target->FindString("popup")) {
@@ -1419,11 +1416,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(
         Error("no_such_tab", cmd, Dict().Set("tab", id)));
   }
-#if BUILDFLAG(IS_MAC)
   if (cmd == "input.click") {
     return Click(window, tab, args, std::move(reply));
   }
-#endif
   if (cmd == "session.status") {
     auto* service = SessionServiceFactory::GetForProfileIfExisting(
         tab->GetBrowserWindowInterface()->GetProfile());

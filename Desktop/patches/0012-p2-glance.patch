@@ -173,8 +173,8 @@
      }
    }
 +  if (GetViewByID(open_desktop::kGlanceViewId)) {
-+    const int margin = std::round(width * .1);
-+    available_space = gfx::Rect(margin, 0, width - margin * 2, height);
++    const int preview = std::round(width * .8);
++    available_space = gfx::Rect((width - preview) / 2, 0, preview, height);
 +  }
    ViewSizes sizes = GetViewSizes(available_space);
  
