@@ -9,13 +9,16 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "components/prefs/pref_service.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/tab_data.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/clipboard.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop::automation {
@@ -91,7 +94,11 @@ void DialogCommand(std::string_view cmd,
     if (!dialog)
       return std::move(reply).Run(Rejected("dialog-closed"));
     if (cmd.ends_with(".close")) {
-      dialog->Dismiss();
+      if (kind == "about")
+        dialog->GetFocusManager()->ProcessAccelerator(
+            ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
+      else
+        dialog->Dismiss();
       dialog = FindDialog(profile, kind);
     } else if (cmd == "about.copy_info") {
       dialog->Activate("copy");
@@ -264,7 +271,7 @@ void PanelCommand(std::string_view cmd,
     result.Set("seen_pref", prefs->GetBoolean("open.welcome.seen"));
     result.Set(
         "chrome_hidden",
-        welcome &&
+        !view->top_container()->IsDrawn() &&
             !view->vertical_tab_strip_region_view_for_testing()->IsDrawn());
     result.Set("title_text", model ? model->title : "");
   } else {

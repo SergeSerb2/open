@@ -272,6 +272,9 @@ class Host : public views::View,
     changes.Init(prefs());
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
+    changes.Add("open.sidebar.on_right",
+                base::BindRepeating(&Host::SidebarSideChanged,
+                                    base::Unretained(this)));
     changes.Add(
         kShortcutConflictPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
@@ -451,16 +454,25 @@ class Host : public views::View,
                       &Host::TrackEdge);
     }
   }
+  void SidebarSideChanged() {
+    if (drawer())
+      drawer()->Update();
+  }
+  int SidebarDistance(int x) const {
+    return prefs()->GetBoolean("open.sidebar.on_right") ? width() - 1 - x : x;
+  }
   bool WithinHoverEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    return point.x() < 0 && point.x() >= -200 && point.y() >= -7 &&
+    const int x = SidebarDistance(point.x());
+    return x < 0 && x >= -200 && point.y() >= -7 &&
            point.y() <= height() + 7;
   }
   void TrackEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    if (point.x() < -200 || point.x() > width_saved + 12 || point.y() < -7 ||
+    const int x = SidebarDistance(point.x());
+    if (x < -200 || x > width_saved + 12 || point.y() < -7 ||
         point.y() > height() + 7)
       Leave();
     else
@@ -698,6 +710,7 @@ void Drawer::Update() {
   if (page_)
     page_->Update(mojom::CompactOverlayModel::New(
         host->width_saved, owner()->IsVerticalTabStripCollapsed(),
+        host->prefs()->GetBoolean("open.sidebar.on_right"),
         std::vector<Hold>(host->holds.begin(), host->holds.end())));
 }
 void Drawer::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
@@ -959,8 +972,9 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   if (!IsCompact(view))
     return;
   int edge = host->toolbar_hover ? view->top_container()->height() : 8;
-  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && point.x() >= 8);
-  if (point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
+  const int x = host->SidebarDistance(point.x());
+  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && x >= 8);
+  if (x >= 0 && x < 6 && point.y() >= 0 &&
       point.y() < view->height())
     host->HoldDrawer(Hold::kHover, true);
 }

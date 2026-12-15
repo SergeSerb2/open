@@ -42,6 +42,8 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   void History(bool closed, base::OnceCallback<void(PanelItems)> callback);
   std::string Restore(const std::string& url);
 
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+
   // mojom::PanelHandler
   void Dismiss() override;
   void SelectSection(const std::string& section) override;

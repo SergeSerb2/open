@@ -51,6 +51,7 @@ enum Hold { kHover, kUserShow, kPopup, kFlash, kRenaming, kDragging, kEmptyTab }
 struct CompactOverlayModel {
   uint32 width;
   bool collapsed;
+  bool right;
   array<Hold> holds;
 };
 

@@ -50,6 +50,7 @@
 #include "open/overlays.h"
 #include "open/shortcuts.h"
 #include "open/tab_actions.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -222,7 +223,17 @@ PrefService* Panel::prefs() const {
   return window()->GetProfile()->GetPrefs();
 }
 
+bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
+  if (kind_ == "about" && accelerator.key_code() == ui::VKEY_ESCAPE) {
+    Dismiss();
+    return true;
+  }
+  return PanelBase::AcceleratorPressed(accelerator);
+}
+
 void Panel::Start() {
+  if (kind_ == "about")
+    AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
   Load(GURL("chrome://open-sidebar/panels.html"));
   if (kind_ == "library")
     QueryHistory();

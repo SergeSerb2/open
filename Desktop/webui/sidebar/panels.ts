@@ -268,7 +268,12 @@ function little(model: PanelModel) {
     root.append(back);
   }
   const active = model.items.find(item => item.selected);
-  const promote = button('Open in Space', () => handler.activate(''));
+  const name = active?.label || 'Open in Space';
+  const segments = Array.from(new Intl.Segmenter().segment(name), part => part.segment);
+  const label = segments.length > 12 ?
+      segments.slice(0, 6).join('') + '…' + segments.slice(-5).join('') : name;
+  const promote = button(label, () => handler.activate(''));
+  promote.ariaLabel = active ? 'Open in Space ' + name : name;
   promote.append(element('kbd', 'Ctrl O'));
   root.append(promote);
   if (active) {
