@@ -716,58 +716,156 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
   }
 }
 
+namespace {
+
+using PinnedGroups =
+    std::map<std::optional<std::string>, std::vector<PinnedItem>>;
+
+PinnedGroups CollectPinnedItems(BrowserWindowInterface* window,
+                                const std::string& space) {
+  PinnedGroups siblings;
+  const auto& state = WindowSpaces::From(window);
+  for (auto* tab : SidebarTabs(window)) {
+    const auto& data = OpenTabData::From(tab);
+    if (data.kind() == TabKind::kPinned && data.space() == space) {
+      siblings[data.folder()].push_back({tab, nullptr, {}});
+    }
+  }
+  for (const auto& folder : state.folders()) {
+    if (folder.space == space) {
+      siblings[folder.parent].push_back({nullptr, &folder, {}});
+    }
+  }
+  if (state.has_synced_order()) {
+    for (auto& [parent, items] : siblings) {
+      std::ranges::stable_sort(items, {}, [&](const PinnedItem& item) {
+        return state.SyncedPosition(
+            item.folder ? item.folder->id : OpenTabData::Id(item.tab.get()));
+      });
+    }
+  }
+  return siblings;
+}
+
+// Use the same sibling list as the sidebar and Library. A Folder occupies one
+// position among its siblings, independent of the positions of its children.
+std::map<std::string, size_t> RelativeOrder(
+    tabs::TabInterface* tab,
+    const Space& space,
+    TabKind kind,
+    const std::optional<std::string>& parent,
+    tabs::TabInterface* anchor,
+    bool before) {
+  auto* window = tab->GetBrowserWindowInterface();
+  std::map<std::string, size_t> order;
+  auto append = [&](const std::string& id) {
+    order.try_emplace(id, order.size());
+  };
+  auto append_tab = [&](tabs::TabInterface* sibling) {
+    if (sibling == tab)
+      return;
+    if (sibling == anchor && before)
+      append(OpenTabData::Id(tab));
+    // Sync represents a split by its UUID, while the UI uses pane IDs.
+    if (auto split = sibling->GetSplit()) {
+      auto panes = SplitPanes(sibling);
+      if (panes.front() != sibling)
+        return;
+      std::string id = base::ToLowerASCII(split->ToString());
+      for (size_t offset : {20, 16, 12, 8})
+        id.insert(offset, "-");
+      append(id);
+      for (auto* pane : panes)
+        append(OpenTabData::Id(pane));
+      sibling = panes.back();
+    } else {
+      append(OpenTabData::Id(sibling));
+    }
+    if (sibling == anchor && !before)
+      append(OpenTabData::Id(tab));
+  };
+  if (kind == TabKind::kPinned) {
+    auto groups = CollectPinnedItems(window, space.id);
+    for (const auto& item : groups[parent]) {
+      if (item.folder)
+        append(item.folder->id);
+      else
+        append_tab(item.tab.get());
+    }
+  } else {
+    for (auto* sibling : SidebarTabs(window)) {
+      const auto& data = OpenTabData::From(sibling);
+      if (data.kind() == kind && data.space() == space.id)
+        append_tab(sibling);
+    }
+  }
+  if (!anchor)
+    append(OpenTabData::Id(tab));
+  return order;
+}
+
+}  // namespace
+
 void MoveTabRelative(tabs::TabInterface* tab,
                      const Space& space,
                      tabs::TabInterface* anchor,
                      bool before,
                      const Folder* folder) {
   auto& data = OpenTabData::From(tab);
-  auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  auto* window = tab->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(window);
   if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id) ||
-      (anchor && OpenTabData::From(anchor).Locked(spaces)))
+      data.parent() || data.kind() == TabKind::kEssential || tab->IsSplit() ||
+      anchor == tab)
     return;
-  if (data.kind() == TabKind::kEssential || tab->IsSplit())
-    return;
+
+  TabKind kind = TabKind::kPinned;
+  std::optional<std::string> folder_id;
+  if (anchor) {
+    const auto& target = OpenTabData::From(anchor);
+    kind = target.kind();
+    folder_id = target.folder();
+    if (target.lock_tab() || target.Locked(spaces) || target.parent() ||
+        kind == TabKind::kEssential ||
+        target.space() != space.id || (folder && folder_id != folder->id))
+      return;
+    if (anchor->IsSplit()) {
+      auto panes = SplitPanes(anchor);
+      anchor = before ? panes.front() : panes.back();
+    }
+  } else {
+    if (!folder || data.folder() == folder->id)
+      return;
+    folder_id = folder->id;
+  }
+  if (folder_id) {
+    folder = spaces.FindFolder(*folder_id);
+    if (!folder || folder->is_live_folder || folder->space != space.id)
+      return;
+  }
+
+  auto order = RelativeOrder(tab, space, kind, folder_id, anchor, before);
+  if (!order.contains(OpenTabData::Id(tab)))
+    return;  // The anchor is not in this window's shared sidebar.
+
   if (data.space() != space.id)
     MoveTab(tab, space);
-  if (folder) {
-    if (data.kind() != TabKind::kPinned)
-      SetTabKind(tab, TabKind::kPinned);
-    MoveTabToFolder(tab, folder);
+  if (!folder && !SetTabKind(tab, kind).empty())
     return;
-  }
-  if (!anchor || anchor == tab)
+  if (!MoveTabToFolder(tab, folder))
     return;
-  const auto& anchor_data = OpenTabData::From(anchor);
-  if (anchor_data.kind() == TabKind::kEssential ||
-      anchor_data.space() != space.id) {
-    return;
-  }
-  if (data.kind() != anchor_data.kind())
-    SetTabKind(tab, anchor_data.kind());
-  auto* window = tab->GetBrowserWindowInterface();
-  const Folder* anchor_folder =
-      anchor_data.folder() ? spaces.FindFolder(*anchor_data.folder()) : nullptr;
-  if (data.folder() != anchor_data.folder())
-    data.SetFolder(tab, anchor_folder);
-  if (window == anchor->GetBrowserWindowInterface()) {
+
+  // Keep the native strip in step for local moves. An anchor in another
+  // window only changes logical order and never takes ownership of the page.
+  if (anchor && window == anchor->GetBrowserWindowInterface()) {
     auto* strip = window->GetTabStripModel();
     const int from = strip->GetIndexOfTab(tab);
-    const int anchor_idx = strip->GetIndexOfTab(anchor);
-    if (from != TabStripModel::kNoTab && anchor_idx != TabStripModel::kNoTab &&
-        from != anchor_idx) {
-      int target = from < anchor_idx ? (before ? anchor_idx - 1 : anchor_idx)
-                                     : (before ? anchor_idx : anchor_idx + 1);
-      const int first_non_pinned = strip->IndexOfFirstNonPinnedTab();
-      if (tab->IsPinned()) {
-        target = std::clamp(target, 0, std::max(0, first_non_pinned - 1));
-      } else {
-        target = std::clamp(target, first_non_pinned, strip->count() - 1);
-      }
-      if (target != from)
-        strip->MoveWebContentsAt(from, target, /*select_after_move=*/false);
-    }
+    const int index = strip->GetIndexOfTab(anchor);
+    const int target = index + (before ? 0 : 1) - (from < index ? 1 : 0);
+    if (target != from)
+      strip->MoveWebContentsAt(from, target, /*select_after_move=*/false);
   }
+  spaces.ApplyOrder(window, order);
 }
 
 base::expected<std::string, std::string_view> CreateFolder(
@@ -936,28 +1034,11 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
 
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space) {
-  std::map<std::optional<std::string>, std::vector<PinnedItem>> siblings;
-  for (auto* tab : SidebarTabs(window)) {
-    const auto& data = OpenTabData::From(tab);
-    if (data.kind() == TabKind::kPinned && data.space() == space) {
-      siblings[data.folder()].push_back({tab, nullptr, {}});
-    }
-  }
-  for (const auto& folder : WindowSpaces::From(window).folders()) {
-    if (folder.space == space) {
-      siblings[folder.parent].push_back({nullptr, &folder, {}});
-    }
-  }
+  auto siblings = CollectPinnedItems(window, space);
   auto nest =
       [&](auto&& self,
           const std::optional<std::string>& parent) -> std::vector<PinnedItem> {
     auto items = std::move(siblings[parent]);
-    const auto& state = WindowSpaces::From(window);
-    if (state.has_synced_order())
-      std::ranges::stable_sort(items, {}, [&](const PinnedItem& item) {
-        return state.SyncedPosition(
-            item.folder ? item.folder->id : OpenTabData::Id(item.tab.get()));
-      });
     for (auto& item : items) {
       if (item.folder) {
         item.children = self(self, item.folder->id);

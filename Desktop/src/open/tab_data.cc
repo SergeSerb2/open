@@ -842,11 +842,18 @@ void WindowSpaces::ApplyOrder(BrowserWindowInterface* window,
     auto& state = From(owner);
     for (const auto& [id, position] : order)
       state.synced_positions_[id] = position;
-    std::ranges::stable_sort(state.spaces_, {}, [&](const Space& space) {
-      return state.SyncedPosition(space.id);
-    });
-    state.Save(owner);
+    // A sibling reorder need not include the Space list.
+    if (std::ranges::any_of(state.spaces_, [&](const Space& space) {
+          return order.contains(space.id);
+        })) {
+      std::ranges::stable_sort(state.spaces_, {}, [&](const Space& space) {
+        return state.SyncedPosition(space.id);
+      });
+    }
   }
+  // Save notifies peer observers, so update every window before publishing.
+  for (auto* owner : owners)
+    From(owner).Save(owner);
 }
 
 void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
@@ -870,8 +877,12 @@ void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
         reordered.push_back(space);
     }
     state.spaces_ = std::move(reordered);
-    state.Save(owner);
+    // Include omitted Spaces, which retain their relative order at the end.
+    for (size_t i = 0; i < state.spaces_.size(); ++i)
+      state.synced_positions_[state.spaces_[i].id] = i;
   }
+  for (auto* owner : owners)
+    From(owner).Save(owner);
 }
 
 void WindowSpaces::UpdateSpace(BrowserWindowInterface* window,
