@@ -27,6 +27,17 @@ struct NativeWebKeyboardEvent;
 
 namespace open_desktop {
 
+struct FrameMode {
+  bool right;
+  bool horizontal;
+  bool little;
+  bool welcome;
+  bool urlbar_only;
+};
+FrameMode GetFrameMode(views::View* view);
+class Panels;
+Panels* GetPanels(BrowserWindowInterface* window);
+void PinPopover(BrowserView* view, bool pinned);
 void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);

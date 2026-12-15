@@ -34,6 +34,8 @@
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/floating_view.h"
+#include "open/little_window.h"
+#include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
@@ -260,7 +262,8 @@ class Host : public views::View,
  public:
   explicit Host(BrowserView* view)
       : view_(view),
-        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this) {
+        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
+        panels(view, this) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetLayoutManager(std::make_unique<views::FillLayout>());
@@ -287,6 +290,20 @@ class Host : public views::View,
     native->AddPreTargetHandler(this, ui::EventTarget::Priority::kSystem);
   }
   void RemovedFromWidget() override { DetachInput(); }
+  void OnWindowBoundsChanged(aura::Window*,
+                             const gfx::Rect& before,
+                             const gfx::Rect& after,
+                             ui::PropertyChangeReason) override {
+    if (after.size() == before.size() || !panels.Find("little"))
+      return;
+    auto* widget = GetWidget();
+    if (!widget->IsMaximized() && !widget->IsMinimized() &&
+        !widget->IsFullscreen()) {
+      const auto bounds = widget->GetWindowBoundsInScreen();
+      prefs()->SetInteger("open.little.width", bounds.width());
+      prefs()->SetInteger("open.little.height", bounds.height());
+    }
+  }
   void OnWindowDestroying(aura::Window*) override { DetachInput(); }
   void DetachInput() {
     // Desktop Aura can destroy its native window before removing the views.
@@ -317,9 +334,7 @@ class Host : public views::View,
   void NewTab() override { RunAction(window(), "new-tab"); }
   void ToggleLibrary() override {
     DismissUrlbar();
-    auto& spaces = WindowSpaces::From(window());
-    spaces.ToggleLibrary();
-    HoldDrawer(Hold::kPopup, spaces.library_open());
+    panels.ToggleLibrary("");
   }
   void DismissUrlbar() override {
     if (bar())
@@ -394,7 +409,8 @@ class Host : public views::View,
       active()->GetContents()->Focus();
   }
   void CompactChanged() {
-    bool value = prefs()->GetBoolean("open.compact");
+    bool value = prefs()->GetBoolean("open.compact") &&
+                 !WindowSpaces::From(window()).little();
     if (compact == value)
       return;
     if (value)
@@ -471,13 +487,18 @@ class Host : public views::View,
     bar()->Open(value);
   }
   void UpdateEmptyTab() {
-    if (!compact || !web_contents())
+    if (!compact || !web_contents() || WindowSpaces::From(window()).little())
       return;
     const auto& url = web_contents()->GetVisibleURL();
     HoldDrawer(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
                                     url == chrome::kChromeUINewTabPageURL);
   }
   void PrimaryPageChanged(content::Page&) override {
+    if (WindowSpaces::From(window()).urlbar_only() &&
+        web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS())
+      ExpandLittleWindow(window());
+    if (auto* panel = panels.Find("little"))
+      panel->Update();
     UpdateEmptyTab();
     CancelOverride();
   }
@@ -493,6 +514,7 @@ class Host : public views::View,
   }
   void TabChanged(content::WebContents* contents) {
     Observe(contents);
+    panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
@@ -514,6 +536,19 @@ class Host : public views::View,
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (code == ui::VKEY_ESCAPE && !mods && panels.Escape())
+      return true;
+    if (panels.Find("welcome"))
+      return false;
+    if (code == ui::VKEY_F && mods == kAlt &&
+        !WindowSpaces::From(window()).little()) {
+      DismissUrlbar();
+      if (panels.Find("app-menu"))
+        panels.Dismiss();
+      else
+        panels.Show("app-menu");
+      return true;
+    }
     if (bar() && bar()->Key(code, mods))
       return true;
     for (const auto& binding : RegisteredShortcuts()) {
@@ -625,6 +660,7 @@ class Host : public views::View,
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
+  Panels panels;
   PrefChangeRegistrar changes;
   base::flat_set<ToolbarHold> toolbar_holds;
   base::RepeatingTimer toolbar_edge;
@@ -696,6 +732,28 @@ void Drawer::Hidden() {
 }
 }  // namespace
 
+Panels* GetPanels(Window* window) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* host = view ? Get(view) : nullptr;
+  return host ? &host->panels : nullptr;
+}
+
+void PinPopover(BrowserView* view, bool pinned) {
+  Get(view)->HoldDrawer(Hold::kPopup, pinned);
+}
+
+FrameMode GetFrameMode(views::View* view) {
+  auto* host = Get(view);
+  if (!host)
+    return {};
+  auto* prefs = host->prefs();
+  return {prefs->GetBoolean("open.sidebar.on_right"),
+          prefs->GetString("open.layout") != "single",
+          WindowSpaces::From(host->window()).little(),
+          host->panels.Find("welcome") != nullptr,
+          WindowSpaces::From(host->window()).urlbar_only()};
+}
+
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
@@ -718,7 +776,8 @@ bool ShowCompactToolbar(views::View* view) {
 }
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->view_->IsFullscreen();
+  return host && host->compact && !host->view_->IsFullscreen() &&
+         !WindowSpaces::From(host->window()).little();
 }
 void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -786,6 +845,20 @@ bool RunAction(Window* window, std::string_view id) {
     return false;
   auto* strip = window->GetTabStripModel();
   auto* active = strip->GetActiveTab();
+  if (host->panels.Find("welcome"))
+    return false;
+  const bool little = WindowSpaces::From(window).little();
+  if ((little || host->panels.Find("library")) &&
+      (id == "toggle-sidebar" || id == "compact-mode-toggle" ||
+       id == "compact-mode-show-sidebar"))
+    return false;
+  if (little && id == "glance-expand")
+    return !AdoptLittleTabs(window, "").tabs.empty();
+  if (little && (id.starts_with("split-view-") || id == "new-empty-split-view" ||
+                 id == "glance-split"))
+    return false;
+  if (id == "key_preferences")
+    return host->panels.Show("settings") != nullptr;
   const auto* binding = FindShortcut(id);
   if (binding && binding->command)
     return chrome::ExecuteCommand(window, binding->command);
@@ -802,17 +875,8 @@ bool RunAction(Window* window, std::string_view id) {
   if (id == "new-unsynced-window")
     return Urlbar::Run(view, "blank-window");
   if (id == "new-little-window" || id == "little-window") {
-    auto* little = OpenUnsyncedWindow(window->GetProfile());
-    if (!little)
-      return false;
-    WindowSpaces::From(little).MarkLittle();
-    auto* child = BrowserView::GetBrowserViewForBrowser(little);
-    auto bounds = view->GetWidget()->GetWindowBoundsInScreen();
-    bounds.ClampToCenteredSize(gfx::Size(680, 360));
-    child->GetWidget()->SetBounds(bounds);
-    Get(child)->strip()->SetVisible(false);
-    Get(child)->Open(true);
-    return true;
+    return OpenLittleWindow(window->GetProfile(), GURL(),
+                            OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
     host->ToggleLibrary();
@@ -879,6 +943,10 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
+  if (pressed && host->panels.overlay() &&
+      !host->panels.overlay()->HitTestPoint(point) &&
+      !host->panels.Find("little") && !host->panels.Find("welcome"))
+    host->panels.Dismiss();
   if (pressed && host->bar() && !host->bar()->HitTestPoint(point)) {
     // Sidebar tabs, menus and New Tab handle the click before dismissal.
     auto* sidebar = VisibleSidebar(view);

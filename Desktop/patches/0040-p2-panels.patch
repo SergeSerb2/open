@@ -1,0 +1,147 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1049,6 +1049,10 @@
+       "//open/floating_view.h",
+       "//open/overlays.cc",
+       "//open/overlays.h",
++      "//open/panels.cc",
++      "//open/panels.h",
++      "//open/little_window.cc",
++      "//open/little_window.h",
+       "//open/urlbar.cc",
+       "//open/urlbar.h",
+     ]
+@@ -1058,6 +1062,7 @@
+     sources += [
+       "//open/automation/commands.cc",
+       "//open/automation/commands.h",
++      "//open/automation/panel_commands.cc",
+       "//open/automation/extensions.cc",
+       "//open/automation/extensions.h",
+       "//open/automation/server.cc",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2325,6 +2325,16 @@
+   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
+   registry->RegisterDictionaryPref("open.shortcut_conflicts");
+   registry->RegisterDictionaryPref("open.action_scores");
++  registry->RegisterBooleanPref("open.library.enabled", true);
++  registry->RegisterBooleanPref("open.library.history.closed_tabs", false);
++  registry->RegisterStringPref("open.library.last_tab", "history");
++  registry->RegisterListPref("open.library.hidden_tabs");
++  registry->RegisterBooleanPref("open.sidebar.on_right", false);
++  registry->RegisterStringPref("open.layout", "single");
++  registry->RegisterBooleanPref("open.recommended_perf", true);
++  registry->RegisterBooleanPref("open.welcome.seen", false);
++  registry->RegisterIntegerPref("open.little.width", 1200);
++  registry->RegisterIntegerPref("open.little.height", 800);
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -605,6 +605,7 @@
+       .Add<open_desktop::mojom::Sidebar>()
+       .Add<open_desktop::mojom::UrlbarHandler>()
+       .Add<open_desktop::mojom::CompactOverlayHandler>()
++      .Add<open_desktop::mojom::PanelHandler>()
+       .Add<open_desktop::mojom::ToastHandler>();
+
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -792,6 +792,11 @@
+
+ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumSize(
+     const views::View* host) const {
++#if BUILDFLAG(IS_LINUX)
++  const auto frame = open_desktop::GetFrameMode(views().browser_view);
++  if (frame.little)
++    return frame.urlbar_only ? gfx::Size(680, 66) : gfx::Size(400, 300);
++#endif
+   auto params = delegate().GetBrowserLayoutParams(/*use_browser_bounds=*/true);
+
+   // This is a simplified version of the same method in
+@@ -1362,14 +1367,18 @@
+ #if BUILDFLAG(IS_LINUX)
+   if (layout_data_->tab_strip_type == TabStripType::kVertical &&
+       !is_fullscreen(layout_data_->window_state)) {
++    const auto mode = open_desktop::GetFrameMode(views().browser_view);
+     const bool compact = open_desktop::IsCompact(views().browser_view);
++    const bool horizontal = mode.horizontal && !compact;
+     constexpr int kGap = 8;
+     constexpr int kPadding = 5;
+     const int width = vertical_tab_strip_bounds.width();
+     const gfx::Rect client = views().browser_view->GetLocalBounds();
+     auto& strip = layout.children.at(views().vertical_tab_strip_region_view);
+     strip.bounds = gfx::Rect(0, 0, width, client.height());
+-    strip.visibility = !compact;
++    strip.visibility = !compact && !mode.little && !mode.welcome;
++    if (mode.right)
++      strip.bounds.set_x(client.width() - width);
+     if (compact) {
+       // The floating card has an 8 DIP rim and a 5 DIP activation edge.
+       strip.bounds.Inset(gfx::Insets::VH(kGap / 2, -kGap));
+@@ -1382,6 +1391,12 @@
+                            strip.bounds.y() + (compact ? 2 : 0),
+                            width - 2 * kPadding,
+                            open_desktop::kSidebarHeaderHeight);
++    if (horizontal || mode.little) {
++      const int space = mode.little ? 0 : width;
++      top.bounds = gfx::Rect(mode.right ? 0 : space, 0,
++                              client.width() - space, mode.little ? 52 : 78);
++    }
++    top.visibility = !mode.welcome;
+     top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
+
+     if (!horizontal_layout.has_side_panel()) {
+@@ -1398,6 +1413,17 @@
+         const int border = compact ? 0 : views::Separator::kThickness;
+         contents_layout.bounds.Inset(
+             gfx::Insets::TLBR(kGap, left, kGap, kGap + border));
++      }
++      if (mode.right && !compact)
++        contents_layout.bounds.set_x(kGap);
++      if (horizontal)
++        contents_layout.bounds.Inset(gfx::Insets::TLBR(78, 0, 0, 0));
++      if (mode.little) {
++        contents_layout.bounds = client;
++        contents_layout.bounds.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
++        // The tabbed layout requires the contents host to stay visible.
++        if (mode.urlbar_only)
++          contents_layout.bounds.set_y(client.bottom());
+       }
+       if (infobar_visible) {
+         auto& banner = layout.children.at(views().infobar_container).bounds;
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -136,6 +136,7 @@
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "open/surfaces.h"
++#include "open/overlays.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
+ #include "ui/accessibility/ax_node_data.h"
+@@ -1564,6 +1565,21 @@
+
+   if (display_mode_ == DisplayMode::kNormal) {
+ #if BUILDFLAG(IS_LINUX)
++    const auto frame = open_desktop::GetFrameMode(browser_view_);
++    if (frame.little) {
++      // Little windows only lay out the native address row. The regular
++      // WebUI toolbar and its overflow controller have no visible actions.
++      auto* address = location_bar_view_->parent();
++      for (const auto& child : children()) {
++        if (child != address)
++          child->SetVisible(false);
++      }
++      const int left = frame.urlbar_only ? 8 : 48;
++      const int right = frame.urlbar_only ? 8 : 210;
++      address->SetBounds(left, 7, width() - left - right, 38);
++      location_bar_view_->SetBounds(0, 0, address->width(), 38);
++      return;
++    }
+     if (location_bar_view_ && location_bar_view_->parent() != this) {
+       constexpr int row_height = open_desktop::kAddressToolbarHeight;
+       location_bar_view_->parent()->SetBounds(0, height() - row_height,

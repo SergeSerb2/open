@@ -45,7 +45,6 @@ struct SidebarModel {
   array<Item> pinned;
   array<Row> tabs;
   bool folders_available;
-  bool library_open;
 };
 
 struct SidebarRegion {
@@ -89,7 +88,6 @@ interface Sidebar {
   SwitchSpace(string id);
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);
-  OpenLibraryPage(bool history);
   CreateNew();
   CreateSpace(string name, string? icon);
   RenameSpace(string id, string name);

@@ -140,6 +140,17 @@ def run_one(
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
+            # Seed the same first-run choice as the reference backend before
+            # profile creation. All other flows keep --no-first-run.
+            initial = dict(getattr(spec, "startup_zen_prefs", ()))
+            if negative:
+                initial.update(dict(getattr(spec, "neg_startup_zen_prefs", ())))
+            if "zen.welcome-screen.seen" in initial:
+                profile = backend.profile_dir / "Default"
+                profile.mkdir()
+                (profile / "Preferences").write_text(json.dumps({
+                    "open": {"welcome": {"seen": initial["zen.welcome-screen.seen"]}}
+                }))
         else:
             raise ValueError(f"Unknown backend: {backend_name!r}")
 

@@ -91,11 +91,8 @@ class WindowSpaces {
   void NotifyPeers(BrowserWindowInterface* window) const;
   bool little() const { return little_; }
   void MarkLittle() { little_ = true; }
-  bool library_open() const { return library_open_; }
-  void ToggleLibrary() {
-    library_open_ = !library_open_;
-    NotifyChanged();
-  }
+  bool urlbar_only() const { return urlbar_only_; }
+  void set_urlbar_only(bool value) { urlbar_only_ = value; }
   void NotifyChanged() { changed_.Notify(); }
   const std::string& placeholder_tab() const { return placeholder_tab_; }
   void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
@@ -158,7 +155,7 @@ class WindowSpaces {
 
  private:
   bool little_ = false;
-  bool library_open_ = false;
+  bool urlbar_only_ = false;
   bool closing_ = false;
   bool transferring_ = false;
   bool synced_ = true;

@@ -194,7 +194,6 @@ class SidebarUI::Handler
     model->revision = spaces().requested_revision();
     model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
-    model->library_open = spaces().library_open();
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
@@ -402,15 +401,6 @@ class SidebarUI::Handler
     std::move(done).Run(delegate != nullptr);
   }
 
-  void OpenLibraryPage(bool history) override {
-    if (!window_ || !spaces().library_open())
-      return;
-    SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
-        ->ToggleLibrary();
-    chrome::ExecuteCommand(window_.get(),
-                           history ? IDC_SHOW_HISTORY : IDC_SHOW_DOWNLOADS);
-  }
-
   void CreateNew() override {
     if (page_.is_bound()) {
       page_->EditSpace(nullptr);
@@ -525,6 +515,12 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::ToastHandler> receiver) {
   OverlayPipe<mojom::ToastHandler>::Bind(web_ui()->GetWebContents(),
                                          std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::PanelHandler> receiver) {
+  OverlayPipe<mojom::PanelHandler>::Bind(web_ui()->GetWebContents(),
+                                        std::move(receiver));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)
