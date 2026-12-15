@@ -770,6 +770,12 @@ void CaptureLayout(base::WeakPtr<Window> owner,
   compositor->ScheduleFullRedraw();
 }
 
+// A transient blank is not an addressable Open tab.
+Value SelectedTabId(ModelTab* tab) {
+  return tab && !OpenTabData::From(tab).lock_tab() ? Value(OpenTabData::Id(tab))
+                                                   : Value();
+}
+
 Dict State(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* sidebar = view->vertical_tab_strip_region_view_for_testing();
@@ -837,10 +843,9 @@ Dict State(Window* window) {
                      : page && parent                        ? "glance"
                      : page                                  ? "page"
                                                              : "none";
-  state.Set("focus",
-            Dict()
-                .Set("area", area)
-                .Set("tab", page ? Value(OpenTabData::Id(active)) : Value()));
+  state.Set("focus", Dict()
+                         .Set("area", area)
+                         .Set("tab", page ? SelectedTabId(active) : Value()));
   List toasts;
   state.Set("toasts", std::move(toasts));
   ReadOverlays(view, state);
@@ -869,7 +874,7 @@ Dict State(Window* window) {
     state.Set("content", Dict().Set("tab", placeholder).Set("live", false));
   } else if (active) {
     state.Set("content", Dict()
-                             .Set("tab", OpenTabData::Id(active))
+                             .Set("tab", SelectedTabId(active))
                              .Set("live", Live(active->GetContents())));
   }
   return state;
@@ -1731,9 +1736,8 @@ List Windows() {
     auto* frame = window->GetWindow();
     const auto& spaces = WindowSpaces::From(window);
     const auto& placeholder = spaces.placeholder_tab();
-    const Value active_id = !placeholder.empty() ? Value(placeholder)
-                            : active ? Value(OpenTabData::Id(active))
-                                     : Value();
+    const Value active_id =
+        !placeholder.empty() ? Value(placeholder) : SelectedTabId(active);
     windows.Append(
         Dict()
             .Set("id", Id(window))

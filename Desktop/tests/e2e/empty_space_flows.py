@@ -1,0 +1,201 @@
+"""SPACES-S2 through the real Open Desktop automation socket.
+
+Use --open-binary for the headless flow. For --native-unlock-socket, start a
+disposable macOS profile with one normal window and the sidebar expanded.
+Approve the one native prompt manually. The socket never supplies credentials.
+"""
+
+import argparse
+from pathlib import Path
+
+from backend_open import OpenBackend, OpenSocketClient
+from fixtures_server import FixtureServer
+from protocol import wait_until
+from scenarios.p0 import NEXT_SPACE_CHORD, bootstrap_start, find_space, flatten_tree_tabs, wait_durable
+
+
+def check_empty(call, window, space, expected):
+    tree = call("sidebar.tree", window=window)
+    selected = find_space(tree, space)
+    assert selected and selected["active"] and tree["active_space"] == space, tree
+    assert not selected["tabs"] and not selected["pinned"] and not selected["locked"], selected
+    tabs = flatten_tree_tabs(tree)
+    assert sorted(t["id"] for t in tabs) == sorted(expected), tabs
+    assert not any(t["active"] for t in tabs), tabs
+    state = call("ui.state", window=window)
+    assert state["space_lock"]["blank"] and not state["space_lock"]["locked"], state
+    assert state["content"]["tab"] is None and not state["glance"] and not state["split"], state
+    current = next(w for w in call("window.list") if w["id"] == window)
+    assert current["active_tab"] is None and current["active_space"] == space, current
+
+
+def exercise(browser, fixtures):
+    call = browser.call
+    window, home, root = bootstrap_start(browser, fixtures)
+    marker = call("page.nonce.set", tab=root)
+    container = call("container.create", name="Work")["container"]
+    work = call("space.create", window=window, name="Work", container=container)["space"]
+    other = call("space.create", window=window, name="Other")["space"]
+
+    def switch(space):
+        call("space.activate", window=window, space=space)
+
+    def key(chord):
+        call("input.key", window=window, chord=chord)
+
+    def selected():
+        return call("ui.state", window=window)["content"]["tab"]
+
+    def navigate(chord, path):
+        url = fixtures.url(path)
+        key(chord)
+        call("input.type", window=window, text=url)
+
+        def ready():
+            bar = call("ui.state", window=window)["urlbar"]
+            return bar["open"] and bar["query"] == url and bar["complete"] and bar["results"]
+
+        wait_until(ready, timeout=5, what=f"URL results for {url}")
+        key("Enter")
+        tab = wait_until(selected, timeout=5, what=f"selected tab for {url}")
+        return browser.wait_for_load(tab, expected_url=url)
+
+    switch(work)
+    check_empty(call, window, work, [root])
+    key(NEXT_SPACE_CHORD)
+    check_empty(call, window, other, [root])
+    key("Accel+T")
+    assert call("ui.state", window=window)["urlbar"]["newtab"]
+    key("Escape")
+    check_empty(call, window, other, [root])
+    switch(home)
+    assert selected() == root and call("page.nonce.get", tab=root) == marker
+    switch(work)
+    check_empty(call, window, work, [root])
+
+    first = navigate("Accel+L", "p/first")
+    assert first["space"] == work and first["container"] == container, first
+    assert navigate("Accel+L", "p/second")["id"] == first["id"]
+    switch(other)
+    check_empty(call, window, other, [root, first["id"]])
+    second = navigate("Accel+T", "p/new")
+    assert second["space"] == other and second["id"] != first["id"], second
+    switch(work)
+    assert selected() == first["id"]
+    assert call("page.nonce.get", tab=root) == marker
+
+    empty = call("space.create", window=window, name="Empty")["space"]
+    switch(empty)
+    real = [root, first["id"], second["id"]]
+    check_empty(call, window, empty, real)
+    wait_durable(browser, real)
+    browser.quit()
+    browser.extra_args.append("--restore-last-session")
+    browser.relaunch()
+    [restored] = call("window.list")
+    window = restored["id"]
+    check_empty(call, window, empty, real)
+    switch(work)
+    assert selected() == first["id"]
+    browser.wait_for_load(first["id"], expected_url=fixtures.url("p/second"))
+    switch(empty)
+    check_empty(call, window, empty, real)
+
+    # Closing the blank closes its window. A retired blank must also not keep
+    # a window alive after its last real tab closes.
+    for leave_empty in (True, False):
+        peer = call("window.new", synced=False)["window"]
+        before = call("sidebar.tree", window=peer)
+        [original] = flatten_tree_tabs(before)
+        target = call("space.create", window=peer, name="Empty")["space"]
+        call("space.activate", window=peer, space=target)
+        check_empty(call, peer, target, [original["id"]])
+        if not leave_empty:
+            call("tab.activate", window=peer, tab=original["id"])
+            assert call("ui.state", window=peer)["content"]["tab"] == original["id"]
+        call("command.run", window=peer, action="close-tab")
+        wait_until(lambda: [w["id"] for w in call("window.list")] == [window],
+                   timeout=8, what="unsynced window closed")
+        check_empty(call, window, empty, real)
+
+    # With the overlay disabled, New Tab must create a real tab immediately.
+    call("pref.set", name="urlbar.replace_newtab", value=False)
+    key("Accel+T")
+    new_tab = wait_until(selected, timeout=5, what="native New Tab")
+    assert new_tab not in real and call("tab.get", tab=new_tab)["space"] == empty
+    assert len(flatten_tree_tabs(call("sidebar.tree", window=window))) == len(real) + 1
+
+
+def native_unlock(call):
+    [win] = call("window.list")
+    window = win["id"]
+    tree = call("sidebar.tree", window=window)
+    assert len(tree["spaces"]) == 1 and win["kind"] == "normal", win
+    real = [t["id"] for t in flatten_tree_tabs(tree)]
+    assert real
+
+    def lock():
+        return call("ui.state", window=window)["space_lock"]
+
+    def click(selector, button="left"):
+        call("input.click", window=window, button=button,
+             target={"surface": "sidebar", "selector": selector})
+
+    def menu(item):
+        click("[data-open=space-header]", "right")
+        click("[data-open=space-lock-menu] summary")
+        click(f"[data-open=space-lock-{item}]")
+
+    assert lock()["supported"] and not lock()["enabled"], lock()
+    space = call("space.create", window=window, name="Protected")["space"]
+    call("space.activate", window=window, space=space)
+    check_empty(call, window, space, real)
+    menu("toggle")
+    wait_until(lambda: lock()["enabled"], timeout=5, what="opt in")
+    check_empty(call, window, space, real)
+    menu("now")
+    wait_until(lambda: lock()["locked"] and lock()["blank"], timeout=5, what="locked blank")
+    # Re-enter from a real tab so the unlock handler must resolve the
+    # selection again, with no previous tab in this Space to return to.
+    call("space.activate", window=window, space=win["active_space"])
+    assert call("window.list")[0]["active_tab"] == win["active_tab"]
+    requests = lock()["requests"]
+    print("Approve the native unlock prompt.", flush=True)
+    call("space.activate", window=window, space=space)
+    wait_until(lambda: not lock()["locked"] and not lock()["pending"], timeout=90, what="unlock")
+    assert lock()["requests"] == requests + 1
+    check_empty(call, window, space, real)
+    tab = call("tab.open", window=window, url="data:text/html,unlocked", foreground=True)["tab"]
+    assert call("tab.get", tab=tab)["space"] == space and call("window.list")[0]["active_tab"] == tab
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--open-binary", type=Path)
+    source.add_argument("--native-unlock-socket")
+    parser.add_argument("--out-dir", type=Path, default=Path(".re/empty-space-flows"))
+    args = parser.parse_args()
+    if args.native_unlock_socket:
+        client = OpenSocketClient.wait_for(args.native_unlock_socket)
+        try:
+            native_unlock(client.call)
+        finally:
+            client.close()
+        print("PASS empty Space after native unlock")
+        return
+
+    fixtures = FixtureServer()
+    browser = OpenBackend(args.open_binary, fixture_origin=fixtures.origin, log_dir=args.out_dir,
+                          extra_args=["--headless", "--screen-info={3200x2000}"])
+    try:
+        browser.launch()
+        exercise(browser, fixtures)
+        print("PASS empty Space switching, navigation, session restore and window close")
+    finally:
+        browser.close()
+        fixtures.close()
+
+
+if __name__ == "__main__":
+    main()

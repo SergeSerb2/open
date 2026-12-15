@@ -17,6 +17,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
@@ -949,6 +950,17 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     return;
   }
   placeholder_tab_.clear();
+  if (std::exchange(empty_selection_, false)) {
+    // DidActivate runs inside the strip's mutation guard. Retire the blank
+    // afterwards so it cannot keep a window alive after its last real tab.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<BrowserWindowInterface> win) {
+                         if (auto* spaces = WindowSpaces::MaybeFrom(win.get()))
+                           spaces->DiscardUnusedBlank(win.get());
+                       },
+                       tab->GetBrowserWindowInterface()->GetWeakPtr()));
+  }
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
       auto match =
@@ -993,6 +1005,7 @@ std::string WindowSpaces::Serialize() const {
                              .Set("positions", std::move(positions))
                              .Set("synced", synced_)
                              .Set("active", active_)
+                             .Set("empty_selection", empty_selection_)
                              .Set("spaces", std::move(list)))
       .value();
 }
@@ -1002,6 +1015,7 @@ void WindowSpaces::Restore(const std::string& data) {
   // Sessions predating window sync contain only normal synced windows.
   synced_ = state.FindBool("synced").value_or(true);
   active_ = *state.FindString("active");
+  empty_selection_ = state.FindBool("empty_selection").value_or(false);
   synced_positions_.clear();
   if (auto* positions = state.FindDict("positions"))
     for (auto [key, value] : *positions)
@@ -1024,8 +1038,8 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
   restoring_ = true;
   Restore(data);
   RestoreFolders(window);
-  if (lock_)
-    lock_->PrepareRestore(window);
+  if (empty_selection_ || HasLockedSpace())
+    EnsureBlank(window, empty_selection_ || Locked(active_));
 }
 
 void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
@@ -1413,8 +1427,9 @@ bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
   // The saved active tab may have been a transient blank omitted by session
   // restore. Chromium's replacement selection can be from a different Space.
   return Locked(spaces) ||
-         (spaces.restoring() && spaces.Locked(spaces.active()) && !lock_tab_ &&
-          kind_ != TabKind::kEssential);
+         (spaces.restoring() && !lock_tab_ &&
+          (spaces.empty_selection() ||
+           (spaces.Locked(spaces.active()) && kind_ != TabKind::kEssential)));
 }
 
 bool OpenTabData::Visible(const WindowSpaces& spaces) const {

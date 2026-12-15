@@ -46,20 +46,6 @@ tabs::TabInterface* Blank(TabStripModel* strip) {
   return nullptr;
 }
 
-// Keep one empty, non-session tab while the strip contains locked Spaces.
-// Chromium also needs a safe successor if the last ordinary tab is closed.
-void EnsureBlank(Window* window, bool select) {
-  auto* strip = window->GetTabStripModel();
-  if (auto* blank = Blank(strip)) {
-    if (select && !blank->IsActivated())
-      strip->ActivateTab(blank->GetHandle());
-  } else {
-    strip->InsertWebContentsAt(strip->count(),
-                               OpenTabData::CreateLockTab(window->GetProfile()),
-                               select ? ADD_ACTIVE : ADD_NONE);
-  }
-}
-
 void Conceal(Window* window, bool entering = false) {
   auto& spaces = WindowSpaces::From(window);
   auto* active = window->GetTabStripModel()->GetActiveTab();
@@ -73,17 +59,38 @@ void Conceal(Window* window, bool entering = false) {
     spaces.ClearPlaceholder(window);
   } else if (!entering && active &&
              OpenTabData::From(active).kind() == TabKind::kEssential) {
-    EnsureBlank(window, false);
+    spaces.EnsureBlank(window, false);
     return;
   } else if (active && !OpenTabData::From(active).lock_tab() &&
              OpenTabData::From(active).space() == spaces.active()) {
     spaces.Find(spaces.active())->last_tab = OpenTabData::Id(active);
   }
   spaces.calendar_anchor.clear();
-  EnsureBlank(window, true);
+  spaces.EnsureBlank(window, true);
 }
 
 }  // namespace
+
+// Locked Spaces also need a safe successor if the last ordinary tab closes.
+void WindowSpaces::EnsureBlank(Window* window, bool select) {
+  auto* strip = window->GetTabStripModel();
+  if (auto* blank = Blank(strip)) {
+    if (select && !blank->IsActivated())
+      strip->ActivateTab(blank->GetHandle());
+  } else {
+    strip->InsertWebContentsAt(strip->count(),
+                               OpenTabData::CreateLockTab(window->GetProfile()),
+                               select ? ADD_ACTIVE : ADD_NONE);
+  }
+}
+
+void WindowSpaces::DiscardUnusedBlank(Window* window) {
+  if (closing_ || restoring_ || HasLockedSpace())
+    return;
+  auto* strip = window->GetTabStripModel();
+  if (auto* blank = Blank(strip); blank && !blank->IsActivated())
+    strip->CloseTab(blank->GetHandle(), CLOSE_NONE);
+}
 
 #if BUILDFLAG(IS_WIN)
 void AuthenticateSpaces(base::OnceCallback<void(SpaceAuthResult)> done) {
@@ -238,13 +245,6 @@ void SpaceLock::LockAll(bool ask_on_return) {
   Refresh(/*relocking=*/true);
 }
 
-void SpaceLock::PrepareRestore(Window* window) {
-  auto& spaces = WindowSpaces::From(window);
-  if (spaces.HasLockedSpace()) {
-    EnsureBlank(window, Locked(spaces.active()));
-  }
-}
-
 void SpaceLock::Refresh(bool relocking) {
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](Window* window) {
     auto* spaces = WindowSpaces::MaybeFrom(window);
@@ -266,7 +266,7 @@ void SpaceLock::Refresh(bool relocking) {
       state.fallback.clear();
       if (auto* active = strip->GetActiveTab();
           active && OpenTabData::From(active).lock_tab() &&
-          spaces->placeholder_tab().empty()) {
+          spaces->placeholder_tab().empty() && !spaces->empty_selection()) {
         auto* space = spaces->Find(spaces->active());
         auto* last = OpenTabData::Find(space->last_tab);
         if (last && OpenTabData::From(last).space() == space->id &&
@@ -279,10 +279,10 @@ void SpaceLock::Refresh(bool relocking) {
       }
       if (spaces->HasLockedSpace()) {
         auto* active = strip->GetActiveTab();
-        EnsureBlank(window,
-                    active && OpenTabData::From(active).Locked(*spaces));
-      } else if (auto* blank = Blank(strip); blank && !blank->IsActivated()) {
-        strip->CloseTab(blank->GetHandle(), CLOSE_NONE);
+        spaces->EnsureBlank(
+            window, active && OpenTabData::From(active).Locked(*spaces));
+      } else {
+        spaces->DiscardUnusedBlank(window);
       }
     }
     spaces->Save(window);
