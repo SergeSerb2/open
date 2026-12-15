@@ -954,17 +954,36 @@ void Click(Window* window,
     if (!rendered) {
       // Force a fresh projection even if batched tab events are still queued.
       return WindowSpaces::From(window).AwaitSidebar(
-          {}, base::BindOnce(
-                  [](base::WeakPtr<Window> window, base::WeakPtr<ModelTab> tab,
-                     Dict args, Reply reply, bool ready) {
-                    if (!window || !tab || !ready) {
-                      return std::move(reply).Run(SidebarTimeout("model"));
-                    }
-                    Click(window.get(), tab.get(), args, std::move(reply),
-                          true);
-                  },
-                  window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(),
-                  std::move(reply)));
+          {},
+          base::BindOnce(
+              [](base::WeakPtr<Window> window, base::WeakPtr<ModelTab> tab,
+                 Dict args, Reply reply, bool ready) {
+                if (!window || !tab || !ready) {
+                  return std::move(reply).Run(SidebarTimeout("model"));
+                }
+                // The model acknowledgement precedes the compositor's
+                // hit-test data on the first frame after session restore.
+                // Dispatch only once the real sidebar has presented it.
+                auto* sidebar = VisibleSidebar(
+                    BrowserView::GetBrowserViewForBrowser(window.get()));
+                if (!sidebar || !sidebar->IsDrawn())
+                  return std::move(reply).Run(
+                      Error("not_visible", "Sidebar hidden"));
+                sidebar->web_contents()
+                    ->GetPrimaryMainFrame()
+                    ->InsertVisualStateCallback(base::BindOnce(
+                        [](base::WeakPtr<Window> owner,
+                           base::WeakPtr<ModelTab> target, Dict request,
+                           Reply done, bool presented) {
+                          if (!owner || !target || !presented)
+                            return std::move(done).Run(SidebarTimeout("frame"));
+                          Click(owner.get(), target.get(), request,
+                                std::move(done), true);
+                        },
+                        window, tab, std::move(args), std::move(reply)));
+              },
+              window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(),
+              std::move(reply)));
     }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
@@ -1284,7 +1303,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.show_toast") {
     const auto& kind = *args.FindString("kind");
-    auto* delegate = SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
+    auto* delegate =
+        SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
     if (!delegate || kind.empty())
       return std::move(reply).Run(Error("rejected", "Toast unavailable"));
     std::string message = kind.starts_with("zen-") ? kind.substr(4) : kind;
@@ -1618,7 +1638,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             base::BindOnce(
                 [](std::string tab_id, Reply done, bool accepted) {
                   if (!accepted)
-                    return std::move(done).Run(Error("rejected", "Rename rejected"));
+                    return std::move(done).Run(
+                        Error("rejected", "Rename rejected"));
                   auto* current = FindTab(nullptr, tab_id);
                   if (!current)
                     return std::move(done).Run(Error("no_such_tab", tab_id));
@@ -1635,8 +1656,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(
         Success(Value(CalendarPanel(window, "show", tab))));
   if (cmd == "integrations.set_pill") {
-    if (!CalendarAnchor(tab) || OpenTabData::From(tab).kind() != TabKind::kEssential ||
-        !OpenTabData::From(tab).Visible(WindowSpaces::From(tab->GetBrowserWindowInterface())))
+    if (!CalendarAnchor(tab) ||
+        OpenTabData::From(tab).kind() != TabKind::kEssential ||
+        !OpenTabData::From(tab).Visible(
+            WindowSpaces::From(tab->GetBrowserWindowInterface())))
       return std::move(reply).Run(Error("rejected", "Not an integration tab"));
     SetCalendarPill(tab, *args.FindBool("enabled"));
     return std::move(reply).Run(
@@ -1652,12 +1675,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!drag)
       return std::move(reply).Run(Error("rejected", "No content drag host"));
     return drag->Simulate(start, end,
-                   base::BindOnce(
-                       [](Reply done, bool started) {
-                         std::move(done).Run(Success(
-                             Value(Dict().Set("drag_started", started))));
-                       },
-                       std::move(reply)));
+                          base::BindOnce(
+                              [](Reply done, bool started) {
+                                std::move(done).Run(Success(Value(
+                                    Dict().Set("drag_started", started))));
+                              },
+                              std::move(reply)));
   }
   if (cmd == "share.overlay_state" || cmd == "share.overlay_accept") {
     auto* page = tab->IsActivated()
