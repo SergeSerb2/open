@@ -50,6 +50,7 @@
 #include "base/system/sys_info.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
 #include "base/version_info/version_info.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -109,6 +110,7 @@
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/tab_actions.h"
+#include "open/tab_data.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -209,7 +211,7 @@ constexpr Setting kSettings[] = {
      "open.warn_on_quit_shortcut"},
     {"general", "library", "Enable Library", "open.library.enabled"},
     {"general", "downloads", "Download location"},
-    {"general", "sync", "Account & Sync"},
+    {"general", "sync", "Device Sync"},
     {"general", "updates", "Updates"},
     {"appearance", "layout", "Browser layout"},
     {"appearance", "right", "Show sidebar on the right", kRight},
@@ -2727,14 +2729,26 @@ void Panel::HandleSettingsCommand(const std::string& action,
     const auto* id = data.FindString("id");
     if (!id || !HasContainer(profile_, *id))
       return std::move(callback).Run(JsonError("no-such-container"));
-    const int open_tabs = CountContainerTabs(profile_, *id);
-    if (open_tabs > 0 && !data.FindBool("confirmed").value_or(false)) {
+    // Only the last prompt from this panel can authorize closing these tabs.
+    // Compare identities even when a replacement leaves the count unchanged.
+    auto pending = std::exchange(pending_deletion_, std::nullopt);
+    const auto* token = data.FindString("confirmation");
+    auto tabs = ContainerTabIds(profile_, *id);
+    const bool matches = token && pending && pending->id == *id &&
+                         pending->token == *token && pending->tab_ids == tabs;
+    const bool confirming = token || data.FindBool("confirmed").value_or(false);
+    if (!matches && (confirming || !tabs.empty())) {
+      pending_deletion_ = ContainerDeletion{
+          *id, base::Uuid::GenerateRandomV4().AsLowercaseString(),
+          std::move(tabs)};
+      const int count = static_cast<int>(pending_deletion_->tab_ids.size());
       Update();
       return std::move(callback).Run(
           base::WriteJson(Dict()
                               .Set("ok", false)
                               .Set("error", "confirm-required")
-                              .Set("tab_count", open_tabs))
+                              .Set("tab_count", count)
+                              .Set("confirmation", pending_deletion_->token))
               .value());
     }
     if (!DeleteContainer(profile_, *id)) {

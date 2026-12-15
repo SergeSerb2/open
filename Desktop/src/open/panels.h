@@ -2,6 +2,7 @@
 #define OPEN_PANELS_H_
 
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -179,6 +180,12 @@ class Panel : public PanelBase,
   bool customizing_ = false;
   bool keep_open_ = false;
   int library_width_ = 0;
+  struct ContainerDeletion {
+    std::string id;
+    std::string token;
+    std::vector<std::string> tab_ids;
+  };
+  std::optional<ContainerDeletion> pending_deletion_;
   size_t step_ = 0;
   std::vector<uint32_t> essentials_;
   std::string history_sort_ = "date";

@@ -73,6 +73,8 @@ bool DeleteContainer(Profile* profile, const std::string& id);
 bool ReorderContainers(Profile* profile,
                        const std::vector<std::string>& ordered_ids);
 int CountContainerTabs(Profile* profile, const std::string& id);
+std::vector<std::string> ContainerTabIds(Profile* profile,
+                                         const std::string& id);
 void CloseContainerTabs(Profile* profile, const std::string& id);
 std::vector<ContainerInfo> ListContainers(Profile* profile);
 content::StoragePartitionConfig ContainerStoragePartitionConfig(
@@ -240,7 +242,7 @@ class WindowSpaces {
   std::string sidebar_action_;
   uint32_t revision_ = 0;
   Folder* FindMutableFolder(const std::string& id);
-  void Restore(const std::string& data);
+  void Restore(Profile* profile, const std::string& data);
   void RestoreFolders(BrowserWindowInterface* window);
   void SaveFolders(BrowserWindowInterface* window, const std::string& space);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
@@ -267,7 +269,11 @@ class OpenTabData {
   static tabs::TabInterface* Find(const std::string& id);
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
-  static std::string RestoredContainer(const std::string& data);
+  // Empty selects default storage. A deleted Container returns nullopt so
+  // restore also drops the sessionStorage namespace from its old partition.
+  static std::optional<std::string> RestoredContainer(
+      Profile* profile,
+      const std::string& data);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
   static std::string Serialize(content::WebContents* contents);
