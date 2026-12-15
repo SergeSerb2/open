@@ -33,7 +33,7 @@ This index lists `browser_*.js` files under [Zen’s test directory](https://git
 | [Spaces](#area-spaces) | 25 |
 | [Split View](#area-split_view) | 8 |
 | [Tabs](#area-tabs) | 9 |
-| [uBlock actions](#area-ub-actions) | 2 |
+| [URL bar actions](#area-ub-actions) | 2 |
 | [Welcome](#area-welcome) | 1 |
 | [Window dragging](#area-window_drag) | 1 |
 | [Window sync](#area-window_sync) | 8 |
@@ -367,7 +367,7 @@ This index lists `browser_*.js` files under [Zen’s test directory](https://git
 - [browser_tabs_fetch_checks.js](https://github.com/zen-browser/desktop/blob/a9b6d24f890de22ec0ea6b547d278431a2c02ed1/src/zen/tests/tabs/browser_tabs_fetch_checks.js)
 
 <a id="area-ub-actions"></a>
-## uBlock actions
+## URL bar actions
 
 - [browser_ub_actions_search.js](https://github.com/zen-browser/desktop/blob/a9b6d24f890de22ec0ea6b547d278431a2c02ed1/src/zen/tests/ub-actions/browser_ub_actions_search.js)
 - [browser_workspace_restrict_search.js](https://github.com/zen-browser/desktop/blob/a9b6d24f890de22ec0ea6b547d278431a2c02ed1/src/zen/tests/ub-actions/browser_workspace_restrict_search.js)
