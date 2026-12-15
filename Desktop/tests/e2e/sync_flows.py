@@ -14,7 +14,10 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
+from protocol import wait_until
 from scenarios.p0 import (
+    BACK_CHORD,
+    FORWARD_CHORD,
     bootstrap_start,
     find_folder_in_tree,
     flatten_tree_tabs,
@@ -88,6 +91,18 @@ class Flows:
         if uploaded is not None:
             return result["uploaded"]
 
+    def held(self, *records, uploaded):
+        result = self.call("device_sync.apply", records=list(records), uploaded=uploaded)
+        assert sorted(result["failed"]) == sorted(r["id"] for r in records), result
+        assert result["uploaded"] == uploaded, result
+
+    def unload_space(self):
+        other = self.call("space.create", window=self.window, name="Other")["space"]
+        url = self.fixtures.url("p/other")
+        tab = self.call("tab.open", window=self.window, space=other, foreground=True, url=url)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
+        self.call("command.run", window=self.window, action="unload-all-other-spaces")
+
     def project(self, uploaded=None, *, changed=(), deleted=()):
         args = {} if uploaded is None else {"uploaded": uploaded}
         result = self.call("device_sync.project", **args)
@@ -136,6 +151,56 @@ class Flows:
         assert {jar, "builtin-2", invalid, missing}.isdisjoint(projected)
         self.apply(record("container", "builtin-2", guid="builtin-2", name="My Work"))
         assert self.project()["builtin-2"]["data"]["name"] == "My Work"
+
+    def check_container_removal(self):
+        self.normal(True)
+        jar = self.call("container.create", name="Assigned")["container"]
+        peer = self.call("window.new", synced=False)["window"]
+        remote = self.call("space.create", window=peer, name="Private work", container=jar)["space"]
+        local = self.call("space.create", window=self.window, name="Shared", container=jar)["space"]
+        rule = {"reference": "alt.test", "match_type": "contains", "open_in": local, "container": jar}
+        assert self.call("space_routing.set_rules", rules=[rule])["count"] == 1
+
+        def assignments(expected):
+            for window, key in ((self.window, local), (peer, remote)):
+                space = next(s for s in self.tree(window)["spaces"] if s["id"] == key)
+                assert space["container"] == expected, space
+            rules = self.call("space_routing.list_rules")["rules"]
+            assert len(rules) == 1 and rules[0]["container"] == expected, rules
+
+        url = self.fixtures.url("p/member")
+        live = self.call("tab.open", window=peer, space=remote, foreground=False, url=url)["tab"]
+        assert self.browser.wait_for_load(live, expected_url=url)["container"] == jar
+        before = self.project()
+        assert jar in before and live not in before
+        assignments(jar)
+        if self.negative:
+            self.call("tab.close", tab=live)
+        result = self.call("device_sync.apply", records=[remove(jar)], uploaded=snapshot(before))
+        self.target(result["failed"], [jar], "live member in an unsynced window blocks deletion")
+        assert result["uploaded"] == snapshot(before)
+        assert self.call("tab.get", tab=live)["loaded"]
+        assignments(jar)
+
+        key = new_id()
+        lazy = self.tab(key, "lazy")
+        lazy["cleartext"]["data"].update(workspaceUuid=local, containerGuid=jar)
+        self.apply(lazy)
+        self.call("tab.close", tab=live)
+        uploaded = snapshot(self.project())
+        self.held(remove(jar), uploaded=uploaded)
+        tab = self.call("tab.get", tab=key)
+        assert not tab["loaded"] and tab["container"] == jar, tab
+        assignments(jar)
+        self.project(uploaded)
+        self.call("tab.close", tab=key)
+        uploaded = snapshot(self.project())
+        acknowledged = self.apply(remove(jar), uploaded=uploaded)
+        assert acknowledged == {k: v for k, v in uploaded.items() if k != jar}
+        assignments("")
+        after = self.project(acknowledged, changed=[local])
+        assert jar not in after and after[local]["data"]["containerGuid"] is None
+        assert self.apply(remove(jar), uploaded=acknowledged) == acknowledged
 
     def check_opt_in(self):
         a, b, split, pin = (new_id() for _ in range(4))
@@ -190,6 +255,31 @@ class Flows:
         self.call("tab.close", tab=local)
         self.project(with_local, changed=[self.space], deleted=[local])
 
+    def check_ineligible(self):
+        self.normal(True)
+        url = self.fixtures.url("p/pane")
+        pane = self.call("tab.open", window=self.window, foreground=False, url=url)["tab"]
+        self.browser.wait_for_load(pane, expected_url=url)
+        self.call("split.create", tabs=[self.root, pane], layout="vsep")
+        before = self.project()
+        split = next(k for k, r in before.items() if r["kind"] == "split")
+        assert before[split]["data"]["tabs"] == [self.root, pane]
+        uploaded = snapshot(before)
+        self.call("tab.navigate", tab=pane, url="chrome://settings/")
+        internal = self.browser.wait_for_load(pane, expected_url="chrome://settings/")
+        assert internal["split"] and internal["id"] == pane, internal
+        if self.negative:
+            self.call("tab.close", tab=pane)
+        result = self.call("device_sync.project", uploaded=uploaded)
+        self.target(result["deleted"], [], "ineligible pane and split still exist")
+        hidden = self.project(uploaded, changed=[self.space])
+        assert {pane, split}.isdisjoint(hidden) and self.root in hidden
+        self.call("tab.navigate", tab=pane, url=url)
+        self.browser.wait_for_load(pane, expected_url=url)
+        assert self.project(uploaded) == before
+        self.call("tab.close", tab=pane)
+        self.project(uploaded, changed=[self.space], deleted=[pane, split])
+
     def check_retarget(self):
         self.normal(True)
         key = new_id()
@@ -227,11 +317,7 @@ class Flows:
         self.browser.wait_for_load(key, expected_url=url)
 
         # Retarget the same ID after a real load and a user-requested discard.
-        other = self.call("space.create", window=self.window, name="Other")["space"]
-        self.call(
-            "tab.open", window=self.window, space=other, foreground=True, url=self.fixtures.url("p/other")
-        )
-        self.call("command.run", window=self.window, action="unload-all-other-spaces")
+        self.unload_space()
         assert not self.call("tab.get", tab=key)["loaded"]
         self.apply(self.tab(key, "third"))
         discarded = self.call("tab.get", tab=key, history=True)
@@ -240,6 +326,136 @@ class Flows:
         assert discarded["history"]["entries"][-1]["url"] == third
         assert self.project()[key]["data"]["url"] == third
         wait_durable(self.browser, [key])
+
+    def check_live_url(self):
+        self.normal(True)
+        before = self.project()
+        uploaded = snapshot(before)
+        incoming = self.tab(self.root, "remote", title="Remote page")
+        incoming["cleartext"]["data"]["staticLabel"] = "From another device"
+        if self.negative:
+            self.unload_space()
+        result = self.call("device_sync.apply", records=[incoming], uploaded=uploaded)
+        self.target(result["failed"], [self.root], "live normal tab cannot acknowledge a different URL")
+        assert result["uploaded"] == uploaded
+        assert self.project(uploaded) == before
+        assert self.call("tab.get", tab=self.root)["url"] == self.fixtures.url("p/start")
+
+        # The same retry can succeed after an explicit unload. Its digest
+        # must describe the new page even before the session save finishes.
+        self.unload_space()
+        assert not self.call("tab.get", tab=self.root)["loaded"]
+        uploaded = snapshot(self.project())
+        acknowledged = self.apply(incoming, uploaded=uploaded)
+        after = self.project(acknowledged)
+        assert after[self.root]["data"] == incoming["cleartext"]["data"]
+        assert acknowledged[self.root] != uploaded[self.root]
+        wait_durable(self.browser, [self.root])
+        assert self.project(acknowledged) == after
+        self.call("tab.activate", window=self.window, tab=self.root)
+        self.browser.wait_for_load(self.root, expected_url=self.fixtures.url("p/remote"))
+
+    def check_metadata(self):
+        self.normal(True)
+        first, middle, last = (self.fixtures.url(f"p/{key}") for key in ("first", "middle", "last"))
+        normal = self.call("tab.open", window=self.window, foreground=True, url=first)["tab"]
+        self.browser.wait_for_load(normal, expected_url=first)
+        for url in (middle, last):
+            self.call("tab.navigate", tab=normal, url=url)
+            self.browser.wait_for_load(normal, expected_url=url)
+        self.call("input.key", window=self.window, chord=BACK_CHORD)
+        self.browser.wait_for_load(normal, expected_url=middle)
+
+        # A pinned tab can have navigated away from the frozen sync URL.
+        self.call("tab.set_kind", tab=self.root, kind="pinned")
+        self.call("tab.navigate", tab=self.root, url=last)
+        self.browser.wait_for_load(self.root, expected_url=last)
+        self.unload_space()
+        before = self.project()
+        history = {}
+        for key in (normal, self.root):
+            tab = self.call("tab.get", tab=key, history=True)
+            assert not tab["loaded"] and len(tab["history"]["entries"]) >= 2, tab
+            history[key] = tab["history"]
+        assert [e["url"] for e in history[normal]["entries"]] == [first, middle, last]
+        assert history[normal]["index"] == 1
+        assert before[self.root]["data"]["url"] == self.fixtures.url("p/start")
+        assert history[self.root]["entries"][-1]["url"] == last
+
+        data = dict(before[normal]["data"], title="Retitled", staticLabel="Local reading")
+        if self.negative:
+            data["url"] = first
+        pin = dict(before[self.root]["data"], title="New pin title", staticLabel="My pin")
+        acknowledged = self.apply(
+            record("tab", normal, **data), record("tab", self.root, **pin), uploaded=snapshot(before)
+        )
+        current = self.call("tab.get", tab=normal, history=True)
+        history[normal]["entries"][1]["title"] = "Retitled"
+        self.target(current["history"], history[normal], "metadata keeps back and forward entries")
+        assert not current["loaded"] and current["title"] == "Local reading"
+        pinned = self.call("tab.get", tab=self.root, history=True)
+        assert pinned["history"] == history[self.root] and pinned["title"] == "My pin", pinned
+        assert not pinned["loaded"] and pinned["pinned_url"] == pin["url"]
+        after = self.project(acknowledged)
+        assert after[normal]["data"] == data and after[self.root]["data"] == pin
+        wait_durable(self.browser, [normal, self.root])
+        self.call("tab.activate", window=self.window, tab=normal)
+        self.browser.wait_for_load(normal, expected_url=middle)
+        for chord, url in ((BACK_CHORD, first), (FORWARD_CHORD, middle), (FORWARD_CHORD, last)):
+            self.call("input.key", window=self.window, chord=chord)
+            self.browser.wait_for_load(normal, expected_url=url)
+
+    def check_space_order(self):
+        self.normal(True)
+        other = self.call("space.create", window=self.window, name="Other")["space"]
+        child = new_id()
+        self.apply(self.tab(child, "second"))
+        layout = record("layout", "layout", spaces=[other, self.space], essentials={})
+        self.apply(layout)
+        before = self.project()
+        assert before["layout"]["data"]["spaces"] == [other, self.space]
+        assert before[self.space]["data"]["children"] == [self.root, child]
+
+        # Drag the second Space before the first through the Library's DOM
+        # handlers. This updates the local order independently of sync.
+        self.call("library.toggle", window=self.window, tab="spaces")
+        wait_until(
+            lambda: (
+                (cards := self.call("library.rendered", window=self.window, selector=".space-card"))
+                and cards["count"] == 2
+            ),
+            what="both Space cards",
+        )
+        dragged = self.call(
+            "page.eval",
+            target={"surface": "library", "window": self.window},
+            js="""(() => {
+              const [dest, src] = document.querySelectorAll('.space-card');
+              const dataTransfer = new DataTransfer();
+              const clientX = dest.getBoundingClientRect().left + 1;
+              for (const [node, type] of [[src, 'dragstart'], [dest, 'dragover'],
+                                          [dest, 'drop'], [src, 'dragend']]) {
+                node.dispatchEvent(new DragEvent(type, {dataTransfer, clientX, bubbles: true, cancelable: true}));
+              }
+              return src.dataset.spaceId;
+            })()""",
+        )
+        assert dragged == self.space
+        local = [self.space, other]
+        wait_until(lambda: [s["id"] for s in self.tree()["spaces"]] == local, what="local Space order")
+        self.call("library.toggle", window=self.window)
+        children = [child, self.root]
+        update = record("space", self.space, **dict(before[self.space]["data"], children=children))
+        batch = [update, layout] if self.negative else [update]
+        acknowledged = self.apply(*batch, uploaded=snapshot(before))
+        self.target(
+            [s["id"] for s in self.tree()["spaces"]], local, "child order preserves local Space order"
+        )
+        after = self.project(acknowledged, changed=["layout"])
+        assert after[self.space]["data"]["children"] == children
+        assert after["layout"]["data"]["spaces"] == local
+        self.apply(layout)
+        assert self.project(acknowledged)["layout"] == before["layout"]
 
     def check_order(self):
         self.normal(True)
@@ -285,6 +501,73 @@ class Flows:
             parentFolderId=parent,
             children=children,
         )
+
+    def check_space_removal(self):
+        self.held(remove(self.space), uploaded=snapshot(self.project()))
+        space, folder, child, moved, added = (new_id() for _ in range(5))
+        parent = self.folder(folder, child, moved)
+        victim = self.tab(child, "child", pinned=True, folder=folder)
+        survivor = self.tab(moved, "moved", pinned=True, folder=folder)
+        for item in (parent, victim, survivor):
+            item["cleartext"]["data"]["workspaceUuid"] = space
+        self.apply(record("space", space, name="Away"), parent, victim, survivor)
+        before = self.project()
+        uploaded = snapshot(before)
+        assert {space, folder, child, moved}.issubset(before)
+        batch = [
+            remove(child),
+            remove(folder),
+            self.tab(moved, "moved", pinned=True),
+            self.tab(added, "added", pinned=True),
+        ]
+        if not self.negative:
+            batch.append(remove(space))
+        result = self.call("device_sync.apply", records=batch, uploaded=uploaded)
+        self.target(set(result["failed"]), {space, folder, child, moved, added}, "defer the entire batch")
+        assert result["uploaded"] == uploaded
+        self.held(*batch, uploaded=uploaded)
+        self.held(remove(child), remove(folder), uploaded=uploaded)
+        assert self.project(uploaded) == before
+
+        # One Escape dismisses the only question. Retrying a declined
+        # tombstone cannot silently close a child or open another question.
+        self.call("input.key", window=self.window, chord="Escape")
+        self.held(*batch, uploaded=uploaded)
+        assert self.call("dialog.list", window=self.window) == []
+        assert self.project(uploaded) == before
+
+        # An upsert supersedes the declined deletion. Another upsert while
+        # the next dialog is open must invalidate that dialog's later Yes.
+        self.apply(record("space", space, **before[space]["data"]))
+        self.held(*batch, uploaded=uploaded)
+        renamed = record("space", space, **dict(before[space]["data"], name="Restored"))
+        uploaded = self.apply(renamed, uploaded=uploaded)
+        self.call("input.key", window=self.window, chord="Enter")
+        restored = self.project(uploaded)
+        assert restored[space]["data"]["name"] == "Restored"
+        self.held(*batch, uploaded=uploaded)
+        assert self.project(uploaded) == restored
+
+        # Accept the current question and replay the original batch. Moves
+        # must precede the confirmed deletion, including its implicit closes.
+        self.call("input.key", window=self.window, chord="Enter")
+        self.held(remove(space), uploaded=uploaded)
+        assert self.project(uploaded) == restored
+
+        def retry():
+            result = self.call("device_sync.apply", records=batch, uploaded=uploaded)
+            if result["failed"]:
+                assert result["uploaded"] == uploaded
+                return None
+            return result["uploaded"]
+
+        acknowledged = wait_until(retry, what="confirmed Space removal")
+        assert {space, folder, child}.isdisjoint(acknowledged)
+        after = self.project(acknowledged, changed=[self.space, "layout"])
+        assert {space, folder, child}.isdisjoint(after)
+        assert after[moved]["data"]["workspaceUuid"] == self.space
+        assert after[moved]["data"]["folderId"] is None and added in after
+        assert self.apply(remove(space), uploaded=acknowledged) == acknowledged
 
     def check_folder_only(self):
         folder, nested, a, b = (new_id() for _ in range(4))
