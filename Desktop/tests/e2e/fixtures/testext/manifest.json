@@ -3,6 +3,7 @@
   "name": "Open Parity Test Extension",
   "version": "1.0.0",
   "description": "Queries tabs and tab events over the local fixture WebSocket.",
+  "action": {"default_title": "Record click"},
   "permissions": ["tabs"],
   "host_permissions": ["http://fixture.test/*", "http://alt.test/*", "http://127.0.0.1/*"],
   "content_security_policy": {

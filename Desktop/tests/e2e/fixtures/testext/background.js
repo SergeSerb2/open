@@ -17,6 +17,10 @@ function serializeTab(t) {
   };
 }
 
+api.action.onClicked.addListener(tab => {
+  events.push({type: "action", url: tab.url});
+});
+
 api.tabs.onActivated.addListener((info) => {
   events.push({ type: "onActivated", tabId: info.tabId, windowId: info.windowId });
 });

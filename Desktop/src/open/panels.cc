@@ -675,9 +675,10 @@ void Panel::Activate(const std::string& id) {
   if (kind_ == "app-menu" && (id == "settings" || id == "about" ||
                               id == "library" || id == "site-control")) {
     Dismiss();
-    if (id == "site-control")
-      site_control::SiteControlController::From(browser)->Open();
-    else if (id == "library")
+    if (id == "site-control") {
+      if (auto* site = site_control::SiteControlController::From(browser))
+        site->Open();
+    } else if (id == "library")
       GetPanels(browser)->ToggleLibrary("");
     else
       GetPanels(browser)->Show(id);
@@ -826,6 +827,8 @@ Panel* Panels::Find(const std::string& kind) const {
 }
 
 Panel* Panels::Show(const std::string& kind) {
+  if (auto* site = site_control::SiteControlController::From(owner_->browser()))
+    site->Close();
   if (kind == "settings" || kind == "about") {
     if (auto* dialog = FindDialog(owner_->browser()->GetProfile(), kind)) {
       dialog->GetWidget()->Activate();
@@ -868,7 +871,7 @@ Panel* Panels::Show(const std::string& kind) {
   overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
   if (kind == "app-menu")
-    PinPopover(owner_, true);
+    PinPopover(owner_, PopoverOwner::kAppMenu, true);
   overlay_->Start();
   owner_->InvalidateLayout();
   return overlay_;
@@ -884,7 +887,7 @@ void Panels::Dismiss() {
   auto removed =
       host_->RemoveChildViewT(std::exchange(overlay_, nullptr).get());
   if (kind == "app-menu")
-    PinPopover(owner_, false);
+    PinPopover(owner_, PopoverOwner::kAppMenu, false);
   owner_->InvalidateLayout();
   if (auto* tab = owner_->browser()->GetTabStripModel()->GetActiveWebContents())
     tab->Focus();

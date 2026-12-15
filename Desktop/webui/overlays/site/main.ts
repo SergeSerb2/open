@@ -156,6 +156,11 @@ function render(model: SiteModel) {
     footer.append(security, reader, actions);
     panel.append(footer);
   }
+  document.onkeydown = event => {
+    if (event.key === 'Escape' && !document.querySelector(':popover-open')) {
+      handler.dismiss();
+    }
+  };
   document.body.replaceChildren(panel);
 }
 

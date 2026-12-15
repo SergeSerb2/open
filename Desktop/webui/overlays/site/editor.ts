@@ -178,6 +178,7 @@ export function editor(model: SiteModel, entry?: Style) {
     }
     item('rename', 'Rename', () => {
       const input = node('input');
+      input.id = 'rename-input';
       input.value = style.name;
       input.maxLength = 64;
       title.replaceWith(input);
@@ -188,7 +189,12 @@ export function editor(model: SiteModel, entry?: Style) {
         }
       };
       input.onkeydown = event => {
-        if (event.key === 'Enter') {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          input.onblur = null;
+          input.replaceWith(title);
+          title.focus();
+        } else if (event.key === 'Enter') {
           input.blur();
         }
       };

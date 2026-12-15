@@ -590,7 +590,18 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
         site_click(b, w1, t, "#boost-share")
         ctx.assert_eq(site_element(b, w1, "#transfer-submit")["text"], "Copy Boost",
                       "share form exposes a local transfer")
-        site_click(b, w1, t, "#cancel")
+        site_click(b, w1, t, "#transfer-submit")
+        copied = wait_until(lambda: b.call("site_control.copied_boost", window=w1, id=active),
+                            timeout=5, interval=.08, what="Boost JSON on the clipboard")
+        ctx.assert_eq(copied, {"domain": "fixture.test", "version": "1",
+                               "custom_css": "body { text-indent: 21px !important; }"},
+                      "Copy Boost wrote the edited style")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#rename")
+        site_element(b, w1, "#rename-input:focus")
+        b.call("input.key", window=w1, chord="Escape")
+        site_element(b, w1, "#boost-name")
+        b.call("page.eval", target={"tab": t}, js="history.pushState(null, '', '#edit'); true")
         site_click(b, w1, t, "#boost-name")
         site_click(b, w1, t, "#reset")
         wait_until(lambda: b.call("page.eval", target={"tab": t},
@@ -694,6 +705,25 @@ def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: Sce
         display = "getComputedStyle(document.getElementById('ad-banner')).display"
         wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == "none",
                    timeout=5, interval=.08, what="picked banner hidden in the page")
+        # A secondary press enters the button without activating Unhide.
+        site_element(b, w1, "#unhide-0")
+        b.call("input.click", window=w1, button="right",
+               target={"surface": "site", "tab": t, "selector": "#unhide-0"})
+        preview = "document.getElementById('ad-banner').hasAttribute('open-zap-unhide')"
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=preview),
+                   timeout=5, interval=.08, what="hover temporarily revealed the banner")
+        active = b.call("boosts.state", domain="fixture.test")["active_id"]
+        b.call("site_control.close", window=w1)
+        wait_until(lambda: not b.call("page.eval", target={"tab": t}, js=preview),
+                   timeout=5, interval=.08, what="closing the editor removed the preview")
+        ctx.assert_eq(b.call("page.eval", target={"tab": t}, js=display), "none",
+                      "the saved Zap still applies")
+        open_site(b, w1, t)
+        # The Edit affordance appears when the pointer enters its row.
+        site_click(b, w1, t, f"#toggle-{active}[state=enabled]")
+        site_click(b, w1, t, f"#toggle-{active}[state=disabled]")
+        site_click(b, w1, t, f"#edit-{active}")
+        site_click(b, w1, t, "#zap")
         site_click(b, w1, t, "#unhide-0")
         wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == disp1,
                    timeout=5, interval=.08, what="numbered Zap control restored banner")
@@ -724,6 +754,7 @@ def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: Sce
                 ctx.assert_true(False, "invalid shared Boost accepted", actual=args)
 
         reject(domain="fixture.test", zap_selectors=selectors)
+        reject(domain="fixture.test", zap_selectors=["#" + "a" * 4096])
         for invalid in ["a), html :is(b", "body, .ad", "a[", ":is(b", "[title='x]", "a[(])"]:
             reject(domain="fixture.test", zap_selectors=[invalid])
         for invalid in [".", "..", "---", "-bad.example", "bad-.example", "a..b", "[::g]"]:
@@ -890,11 +921,28 @@ def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: Scenario
         tile = site_element(b, w1, "#addon-" + ext_id)
         ctx.assert_eq([tile["width"], tile["height"]], [44, 32], "installed extension tile geometry")
         ctx.assert_eq(site_element(b, w1, "#security")["text"], "Not Secure", "HTTP identity rendered")
-        protection = site_element(b, w1, "#permission-site-protection")["state"]
-        changed = "allow" if protection == "block" else "block"
-        site_click(b, w1, t, "#permission-site-protection")
-        site_click(b, w1, t, f"#permission-site-protection[state={changed}]")
-        site_element(b, w1, f"#permission-site-protection[state={protection}]")
+        protection = site_element(b, w1, "#permission-site-protection[state=allow] small")
+        ctx.assert_eq(protection["text"], "Enabled", "Tracking Protection is on by default")
+        site_click(b, w1, t, "#permission-site-protection[state=allow]")
+        site_click(b, w1, t, "#permission-site-protection[state=block]")
+        site_element(b, w1, "#permission-site-protection[state=allow]")
+        fx.ext_query({"q": "events"})
+        site_click(b, w1, t, "#addon-" + ext_id)
+        wait_until(lambda: {"type": "action", "url": url} in fx.ext_query({"q": "events"}),
+                   timeout=5, interval=.08, what="extension received action.onClicked for this tab")
+        open_site(b, w1, t)
+        site_click(b, w1, t, "#actions")
+        site_element(b, w1, "#menu-manage")
+        b.call("input.key", window=w1, chord="Escape")
+        site_element(b, w1, "#site-control")
+        wait_until(lambda: not b.call("site_control.rendered", window=w1, selector="#actions-menu"),
+                   timeout=5, interval=.08, what="Escape dismissed only the menu")
+        b.call("input.key", window=w1, chord="Accel+T")
+        ctx.assert_eq(b.call("ui.state", window=w1)["urlbar"]["open"], True, "URL bar opened")
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False,
+                      "floating URL bar closed Site Control")
+        b.call("input.key", window=w1, chord="Escape")
+        open_site(b, w1, t)
         site_click(b, w1, t, "#actions")
         site_click(b, w1, t, "#menu-manage")
         wait_until(lambda: any(tab["url"].startswith("chrome://extensions")
@@ -1009,7 +1057,22 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         # Notifications expose both ends of the grant directly to this page.
         ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "A has a real grant")
         open_site(b, w1, ta)
-        site_element(b, w1, "#permission-developer-mode")
+
+        def toolbar_height():
+            return b.call("site_control.state", window=w1)["developer_toolbar_height"]
+
+        ctx.assert_eq(toolbar_height(), 40, "local pane shows the Developer Toolbar")
+        page_height = evaluate(ta, "window.innerHeight")
+        site_click(b, w1, ta, "#permission-developer-mode[state=allow]")
+        site_element(b, w1, "#permission-developer-mode[state=block]")
+        ctx.assert_eq(toolbar_height(), 0, "Developer Toolbar removed from pane")
+        wait_until(lambda: evaluate(ta, "window.innerHeight") == page_height + 40,
+                   timeout=5, interval=.08, what="page gained the toolbar's 40 pixels")
+        site_click(b, w1, ta, "#permission-developer-mode[state=block]")
+        site_element(b, w1, "#permission-developer-mode[state=allow]")
+        ctx.assert_eq(toolbar_height(), 40, "Developer Toolbar restored to pane")
+        wait_until(lambda: evaluate(ta, "window.innerHeight") == page_height,
+                   timeout=5, interval=.08, what="page returned to its original height")
         site_click(b, w1, ta, "#permission-geo[state=allow]")
         row = site_element(b, w1, "#permission-geo[state=block]")
         ctx.assert_eq(row["height"], 34, "permission control has a full badge hit target")
@@ -1028,6 +1091,49 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "visible control restores A's grant")
         b.call("site_control.close", window=w1)
         choose(ta, "geo", "default")
+        b.call("tab.activate", window=w1, tab=tb)
+
+        ctx.step("open_tracking_protection")
+        # Both hosts are trustworthy loopback origins, but they are different
+        # sites. Seed an unpartitioned SameSite=None cookie as first party.
+        seed = f"http://localhost:{fx.port}/cookie-seed"
+        for tab in (t, ta, tb):
+            b.call("tab.navigate", tab=tab, url=seed)
+            b.wait_for_load(tab, expected_url=seed)
+            ctx.assert_eq(evaluate(tab, "document.cookie"), "probe=present",
+                          "first-party cookies work with protection enabled")
+            b.call("tab.navigate", tab=tab, url=secure)
+            b.wait_for_load(tab, expected_url=secure)
+
+        def probe(tab, expected):
+            evaluate(tab, f"""(() => {{
+              delete document.body.dataset.cookieProbe;
+              const frame = document.createElement('iframe');
+              window.addEventListener('message', function receive(event) {{
+                if (event.source !== frame.contentWindow) return;
+                window.removeEventListener('message', receive);
+                document.body.dataset.cookieProbe = event.data;
+                frame.remove();
+              }});
+              frame.src = 'http://localhost:{fx.port}/cookie-probe';
+              document.body.append(frame);
+            }})(); true""")
+            ctx.assert_eq(result(tab, "cookieProbe"), expected, "cross-site Cookie header")
+
+        for tab in (t, ta, tb):
+            probe(tab, "absent")
+        for tab, isolated in ((ta, (t, tb)), (t, (ta, tb))):
+            b.call("tab.activate", window=w1, tab=tab)
+            open_site(b, w1, tab)
+            site_click(b, w1, tab, "#permission-site-protection[state=allow]")
+            site_element(b, w1, "#permission-site-protection[state=block]")
+            probe(tab, "received")
+            for other_tab in isolated:
+                probe(other_tab, "absent")
+            site_click(b, w1, tab, "#permission-site-protection[state=block]")
+            site_element(b, w1, "#permission-site-protection[state=allow]")
+            probe(tab, "absent")
+            b.call("site_control.close", window=w1)
         b.call("tab.activate", window=w1, tab=tb)
 
         ctx.step("open_permission_embedding")
@@ -1094,6 +1200,16 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         cards = b.call("media.state", window=w1)["cards"]
         ctx.assert_eq(next(c["muted"] for c in cards if c["tab"] == ta), False,
                       "B's sound block leaves A playing unmuted")
+
+        ctx.step("open_developer_mode_unlocked")
+        b.call("tab.activate", window=w1, tab=t)
+        b.call("tab.navigate", tab=t, url=url)
+        b.wait_for_load(t, expected_url=url)
+        open_site(b, w1, t)
+        ctx.assert_eq(toolbar_height(), 0, "a non-local site defaults to disabled")
+        site_click(b, w1, t, "#permission-developer-mode[state=block]")
+        site_element(b, w1, "#permission-developer-mode[state=allow]")
+        ctx.assert_eq(toolbar_height(), 40, "visiting a local host unlocked the switch elsewhere")
 
 
 # =============================================================================

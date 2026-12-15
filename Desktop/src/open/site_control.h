@@ -14,6 +14,10 @@
 #include "ui/views/view_tracker.h"
 
 class BrowserWindowInterface;
+namespace content {
+class WebContents;
+}
+class Profile;
 namespace tabs {
 class TabInterface;
 }
@@ -24,6 +28,7 @@ class WebView;
 namespace open_desktop::site_control {
 
 class SiteView;
+bool DeveloperMode(Profile* profile, content::WebContents* contents);
 
 class SiteControlController {
  public:

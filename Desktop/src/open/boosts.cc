@@ -341,6 +341,8 @@ std::string SanitizeSharedCSS(std::string_view css) {
 }
 
 bool IsSafeSharedSelector(std::string_view selector) {
+  if (selector.size() > 4096)
+    return false;
   std::string_view trimmed = base::TrimWhitespaceASCII(selector, base::TRIM_ALL);
   if (trimmed.empty() ||
       trimmed.find_first_of("{};@/\\") != std::string_view::npos)

@@ -21,6 +21,7 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -86,6 +87,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
+#include "ui/base/clipboard/clipboard.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
@@ -223,6 +225,7 @@ constexpr Command kCommands[] = {
     {"site_control.open", "window:i"},
     {"site_control.close", "window:i"},
     {"site_control.state", "window:i"},
+    {"site_control.copied_boost", "window:i id:s"},
     {"site_control.rendered", "window:i selector:s"},
     {"site_control.set_permission", "tab:s permission:s state:s"},
     {"site_control.toggle_permission", "window:i permission:s"},
@@ -958,10 +961,12 @@ void ClickAt(base::WeakPtr<Window> window,
   const bool sidebar =
       *args.FindDict("target")->FindString("surface") == "sidebar";
   const bool site = *args.FindDict("target")->FindString("surface") == "site";
-  auto* target =
-      site ? site_control::SiteControlController::From(window.get())->overlay()
-      : sidebar ? VisibleSidebar(view)
-                : PageTarget(view, tab.get());
+  auto* controller = site_control::SiteControlController::From(window.get());
+  if (!view || (site && !controller))
+    return std::move(reply).Run(Error("not_visible", "Target window closed"));
+  auto* target = site      ? controller->overlay()
+                 : sidebar ? VisibleSidebar(view)
+                           : PageTarget(view, tab.get());
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
@@ -997,6 +1002,8 @@ void Click(Window* window,
            Reply reply,
            bool rendered = false) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  if (!view)
+    return std::move(reply).Run(Error("not_visible", "Window closed"));
   const auto& target = *args.FindDict("target");
   const auto& surface = *target.FindString("surface");
   content::WebContents* contents = tab->GetContents();
@@ -1088,7 +1095,8 @@ void Click(Window* window,
     bar->OnOmniboxHovered(false);
     return std::move(reply).Run(std::move(result));
   } else if (surface == "site" && target.FindString("selector")) {
-    auto* panel = site_control::SiteControlController::From(window)->overlay();
+    auto* ctrl = site_control::SiteControlController::From(window);
+    auto* panel = ctrl ? ctrl->overlay() : nullptr;
     if (!panel || !panel->IsDrawn())
       return std::move(reply).Run(Error("not_visible", "Site Control closed"));
     contents = panel->web_contents();
@@ -1920,9 +1928,35 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(
         Success(Value(Dict().Set("open", ctrl->Close()))));
   }
+  if (cmd == "site_control.copied_boost") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl || !ctrl->editing())
+      return std::move(reply).Run(Error("not_visible", "Boost editor closed"));
+    // Only expose the fields of this transfer, never unrelated clipboard data.
+    return ui::Clipboard::GetForCurrentThread()->ReadText(
+        ui::ClipboardBuffer::kCopyPaste, std::nullopt,
+        base::BindOnce(
+            [](Reply done, std::string id, std::u16string text) {
+              auto data = base::JSONReader::ReadDict(base::UTF16ToUTF8(text),
+                                                     base::JSON_PARSE_RFC);
+              if (!data || !data->FindString("id") ||
+                  *data->FindString("id") != id)
+                return std::move(done).Run(Success(Value()));
+              Dict result;
+              for (const char* field : {"domain", "custom_css", "version"}) {
+                if (auto* value = data->FindString(field))
+                  result.Set(field, *value);
+              }
+              std::move(done).Run(Success(Value(std::move(result))));
+            },
+            std::move(reply), *args.FindString("id")));
+  }
   if (cmd == "site_control.rendered") {
     auto* ctrl = site_control::SiteControlController::From(window);
-    auto* panel = ctrl ? ctrl->overlay() : nullptr;
+    if (!ctrl)
+      return std::move(reply).Run(
+          Error("not_visible", "Site Control unavailable"));
+    auto* panel = ctrl->overlay();
     if (!panel || !panel->IsDrawn() || !Live(panel->web_contents()))
       return std::move(reply).Run(Success(Value()));
     std::string script = base::StrCat(
@@ -1945,15 +1979,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 [](base::WeakPtr<Window> owner, Reply done, Value geometry) {
                   // The DOM can change before the frame's solid rectangles
                   // reach Views. A picker is usable only after both agree.
-                  if (owner && geometry.is_dict()) {
+                  auto* site =
+                      site_control::SiteControlController::From(owner.get());
+                  if (!site)
+                    return std::move(done).Run(
+                        Error("not_visible", "Site Control unavailable"));
+                  if (geometry.is_dict()) {
                     const auto& box = geometry.GetDict();
                     gfx::Point center(box.FindDouble("x").value() +
                                           box.FindDouble("width").value() / 2,
                                       box.FindDouble("y").value() +
                                           box.FindDouble("height").value() / 2);
-                    auto* overlay =
-                        site_control::SiteControlController::From(owner.get())
-                            ->overlay();
+                    auto* overlay = site->overlay();
                     if (overlay && overlay->HitTestPoint(center))
                       return std::move(done).Run(Success(std::move(geometry)));
                   }
@@ -1969,7 +2006,19 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "Site Control unavailable",
                 Dict().Set("reason", "site-control-unavailable")));
     }
-    return std::move(reply).Run(Success(Value(ctrl->GetState())));
+    auto state = ctrl->GetState();
+    auto* owner = BrowserView::GetBrowserViewForBrowser(window);
+    if (!owner)
+      return std::move(reply).Run(Error("not_visible", "Window closed"));
+    owner->GetWidget()->LayoutRootViewIfNecessary();
+    auto* pane = owner->GetContentsContainerViewFor(
+        window->GetTabStripModel()->GetActiveWebContents());
+    auto* mark = pane ? pane->GetViewByID(kDeveloperMarkId) : nullptr;
+    state.Set("developer_toolbar_height",
+              mark && mark->IsDrawn() && !mark->size().IsEmpty()
+                  ? mark->parent()->height()
+                  : 0);
+    return std::move(reply).Run(Success(Value(std::move(state))));
   }
   if (cmd == "site_control.toggle_permission") {
     auto* ctrl = site_control::SiteControlController::From(window);

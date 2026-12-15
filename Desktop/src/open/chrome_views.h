@@ -11,6 +11,7 @@ class BrowserWindowInterface;
 class ContentsWebView;
 
 namespace gfx {
+class Point;
 class RoundedCornersF;
 }
 namespace content {
@@ -27,6 +28,8 @@ class View;
 namespace open_desktop {
 
 inline constexpr int kSiteButtonId = 819515;
+inline constexpr int kDeveloperMarkId = 819516;
+bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
 inline constexpr int kSplitPaneHeaderHeight = 34;
 inline constexpr float kContentCardRadius = 5.0f;
 

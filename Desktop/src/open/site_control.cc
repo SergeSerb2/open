@@ -3,6 +3,8 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 //
 // Adapted from Zen Browser:
+//   src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs (commit a9b6d24f)
+//   src/zen/boosts/ZenSelectorComponent.sys.mjs (commit a9b6d24f)
 //   src/zen/urlbar/ZenSiteDataPanel.sys.mjs (commit a9b6d24f)
 
 #include "open/site_control.h"
@@ -22,6 +24,7 @@
 #include "base/json/string_escape.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/strings/escape.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
@@ -61,13 +64,16 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_capability_type.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/boosts.h"
 #include "open/chrome_views.h"
+#include "open/container_cookies.h"
 #include "open/container_permissions.h"
 #include "open/floating_view.h"
 #include "open/overlays.h"
@@ -164,16 +170,53 @@ bool Local(const GURL& url) {
          url.host() == "[::1]";
 }
 
-bool DeveloperMode(Profile* profile, const GURL& url) {
-  return profile->GetPrefs()
-      ->GetDict("open.developer_mode")
-      .FindBool(url.DeprecatedGetOriginAsURL().spec())
-      .value_or(Local(url));
+bool OffersDeveloperMode(Profile* profile, content::WebContents* contents) {
+  const auto& url = contents->GetLastCommittedURL();
+  return url.SchemeIsHTTPOrHTTPS() &&
+         DevToolsWindow::AllowDevToolsFor(profile, contents) &&
+         (Local(url) ||
+          profile->GetPrefs()->GetBoolean("open.developer_mode_unlocked"));
 }
 
-bool Protect(Profile* profile, const GURL& url) {
-  return !CookieSettingsFactory::GetForProfile(profile)
-              ->IsThirdPartyAccessAllowed(url, nullptr);
+bool Protect(Profile* profile,
+             content::StoragePartition* partition,
+             const GURL& url) {
+  auto cookies = CookieSettingsFactory::GetForProfile(profile);
+  const auto& path = partition->GetPath();
+  if (!container_cookies::IsContainer(path))
+    return !cookies->IsThirdPartyAccessAllowed(url, nullptr);
+  const auto* sites = container_cookies::Exceptions(profile->GetPrefs(), path);
+  auto pattern = ContentSettingsPattern::FromURLToSchemefulSitePattern(url);
+  return cookies->ShouldBlockThirdPartyCookies() &&
+         (!sites || !sites->contains(pattern.ToString()));
+}
+
+void SetProtection(Profile* profile,
+                   content::StoragePartition* partition,
+                   const GURL& url,
+                   bool enable) {
+  const auto& path = partition->GetPath();
+  if (!container_cookies::IsContainer(path)) {
+    auto cookies = CookieSettingsFactory::GetForProfile(profile);
+    if (enable)
+      cookies->ResetThirdPartyCookieSetting(url);
+    else
+      cookies->SetCookieSettingForUserBypass(url);
+    return;
+  }
+  auto pattern = ContentSettingsPattern::FromURLToSchemefulSitePattern(url);
+  {
+    ScopedDictPrefUpdate update(profile->GetPrefs(), container_cookies::kPref);
+    auto* sites = update->EnsureDict(path.BaseName().AsUTF8Unsafe());
+    if (enable)
+      sites->Remove(pattern.ToString());
+    else
+      sites->Set(pattern.ToString(), true);
+  }
+  HostContentSettingsMapFactory::GetForProfile(profile)
+      ->OnContentSettingChanged(
+          ContentSettingsPattern::Wildcard(), pattern,
+          ContentSettingsTypeSet(ContentSettingsType::COOKIES));
 }
 
 bool InUse(content::WebContents* page, std::string_view permission) {
@@ -192,17 +235,58 @@ bool InUse(content::WebContents* page, std::string_view permission) {
 }
 }  // namespace
 
+bool DeveloperMode(Profile* profile, content::WebContents* contents) {
+  const auto& url = contents->GetLastCommittedURL();
+  return OffersDeveloperMode(profile, contents) &&
+         profile->GetPrefs()
+             ->GetDict("open.developer_mode")
+             .FindBool(url.DeprecatedGetOriginAsURL().spec())
+             .value_or(Local(url));
+}
+
 DEFINE_USER_DATA(SiteControlController);
 
 using SiteBase = FloatingPage<mojom::SiteHandler, mojom::SitePage>;
 
-class SiteView : public SiteBase {
+class SiteView : public SiteBase,
+                 public webrtc::MediaCaptureIndicator::Observer {
   METADATA_HEADER(SiteView, FloatingView)
  public:
   explicit SiteView(BrowserView* owner) : SiteBase(owner) {
+    media_.Observe(MediaCaptureDevicesDispatcher::GetInstance()
+                       ->GetMediaStreamCaptureIndicator()
+                       .get());
     auto* button = owner->GetLocationBarView()->GetViewByID(kSiteButtonId);
     if (button && button->IsDrawn())
       invoked_at_ = AnchorBounds(owner);
+  }
+  ~SiteView() override { ClearPreview(); }
+
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override {
+    ClearPreview();
+    editor_live_ = false;
+    SiteBase::PrimaryMainFrameRenderProcessGone(status);
+  }
+
+  void OnIsCapturingVideoChanged(content::WebContents* page, bool) override {
+    CaptureChanged(page);
+  }
+  void OnIsCapturingAudioChanged(content::WebContents* page, bool) override {
+    CaptureChanged(page);
+  }
+  void OnIsCapturingTabChanged(content::WebContents* page, bool) override {
+    CaptureChanged(page);
+  }
+  void OnIsCapturingDisplayChanged(content::WebContents* page, bool) override {
+    CaptureChanged(page);
+  }
+  void OnIsCapturingWindowChanged(content::WebContents* page, bool) override {
+    CaptureChanged(page);
+  }
+  void CaptureChanged(content::WebContents* page) {
+    if (Page() == page)
+      Update();
   }
   gfx::Rect button() const {
     return invoked_at_ ? *invoked_at_ : AnchorBounds(owner());
@@ -245,9 +329,10 @@ class SiteView : public SiteBase {
       std::move(read).Run(anchor_);
   }
   void Update() override {
-    if (!page_)
+    if (!page_ || !Page() || editor_live_)
       return;
 
+    editor_live_ = editing_;
     auto state = SiteControlController::From(window())->GetState();
     state.Set("reader", reader_ && chrome::IsCommandEnabled(
                                        window(), IDC_SHOW_READING_MODE));
@@ -284,7 +369,10 @@ class SiteView : public SiteBase {
     return true;
   }
   void Edit(const std::string& id, EditCallback callback) override {
+    if (editing_)
+      return std::move(callback).Run(false);
     editing_ = CanBoost() && (id.empty() || Activate(id, true));
+    editor_live_ = editing_;
     if (editing_)
       id_ = id;
     std::move(callback).Run(editing_);
@@ -338,26 +426,37 @@ class SiteView : public SiteBase {
     std::move(callback).Run(std::nullopt);
   }
 
+  void Reject(std::string_view reason) {
+    LOG(ERROR) << "Site Control rejected action: " << reason;
+    ShowToast(owner(), "site-error", "This action is unavailable", "");
+  }
+
   void Action(const std::string& action, const std::string& id) override {
+    if (!Page() || editing_ != (action == "copy-boost" || action == "delete" ||
+                                action == "inspector"))
+      return Reject(action);
     auto* browser = window();
     auto* profile = browser->GetProfile();
     const GURL url = Page()->GetLastCommittedURL();
-    if (action == "copy-boost" && editing_ && CanBoost()) {
+    if (action == "copy-boost" && !id_.empty() && CanBoost()) {
       ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
       writer.WriteText(base::UTF8ToUTF16(id));
       ShowToast(owner(), "copy-boost", "Boost copied", "");
       return;
     }
     if (action == "permission") {
-      SiteControlController::From(browser)->TogglePermission(id);
+      auto result = SiteControlController::From(browser)->TogglePermission(id);
+      if (!result.first.empty())
+        Reject(result.first);
       return;
     }
     if (action == "toggle") {
-      if (Activate(id, !IsActive(profile, Domain(), id)))
-        Update();
+      if (!Activate(id, !IsActive(profile, Domain(), id)))
+        return Reject(action);
+      Update();
       return;
     }
-    if (action == "delete" && editing_ && CanBoost() &&
+    if (action == "delete" && CanBoost() &&
         boosts::Remove(profile, Domain(), id_)) {
       boosts::ApplyToProfileTabs(profile, Domain());
       return Dismiss();
@@ -365,17 +464,19 @@ class SiteView : public SiteBase {
     if (action == "extension") {
       auto* container = ExtensionsContainer::From(*browser);
       auto* model = container ? container->GetActionForId(id) : nullptr;
-      if (model && model->IsEnabled(Page())) {
-        Dismiss();
-        model->ExecuteUserAction(
-            ToolbarActionViewModel::InvocationSource::kToolbarButton);
-      }
+      if (!model || !model->IsEnabled(Page()))
+        return Reject(action);
+      Dismiss();
+      model->ExecuteUserAction(
+          ToolbarActionViewModel::InvocationSource::kToolbarButton);
       return;
     }
     if (action == "share" && url.SchemeIsHTTPOrHTTPS()) {
 #if BUILDFLAG(IS_MAC)
-      Page()->GetRenderWidgetHostView()->ShowSharePicker("", "", url, {},
-                                                         base::DoNothing());
+      auto* view = Page()->GetRenderWidgetHostView();
+      if (!view)
+        return Reject("missing share target");
+      view->ShowSharePicker("", "", url, {}, base::DoNothing());
 #else
       ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
       writer.WriteText(base::UTF8ToUTF16(url.spec()));
@@ -390,10 +491,17 @@ class SiteView : public SiteBase {
           url.DeprecatedGetOriginAsURL(), base::DoNothing());
       return Dismiss();
     }
-    if (action == "inspector" && editing_) {
-      chrome::ExecuteCommand(browser, IDC_DEV_TOOLS_INSPECT);
+    if (action == "inspector") {
+      if (!chrome::ExecuteCommand(browser, IDC_DEV_TOOLS_INSPECT))
+        Reject(action);
       return;
     }
+    if (action != "security" && action != "bookmark" &&
+        action != "screenshot" && action != "manage" && action != "store" &&
+        !(action == "settings" && url.SchemeIsHTTPOrHTTPS()) &&
+        !(action == "reader" && reader_ &&
+          chrome::IsCommandEnabled(browser, IDC_SHOW_READING_MODE)))
+      return Reject(action);
     auto* location = owner()->GetLocationBarView();
     Dismiss();
     if (action == "security")
@@ -419,9 +527,11 @@ class SiteView : public SiteBase {
   }
 
   void Capture(CaptureCallback callback) override {
-    auto* view = Page()->GetRenderWidgetHostView();
-    if (!editing_ || !CanBoost() || window()->GetProfile()->IsOffTheRecord() ||
-        !view)
+    callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback),
+                                                           std::nullopt);
+    auto* view = Page() ? Page()->GetRenderWidgetHostView() : nullptr;
+    if (!view || !Page()->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+        !editing_ || !CanBoost() || window()->GetProfile()->IsOffTheRecord())
       return std::move(callback).Run(std::nullopt);
     view->CopyFromSurface({}, {}, base::Seconds(2),
                           base::BindOnce(
@@ -440,7 +550,10 @@ class SiteView : public SiteBase {
   }
 
   void Pick(float x, float y, uint32_t level, PickCallback callback) override {
-    if (!editing_ || !CanBoost() || level > 7 || !std::isfinite(x) ||
+    callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback),
+                                                           std::nullopt);
+    if (!Page() || !Page()->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+        !editing_ || !CanBoost() || level > 7 || !std::isfinite(x) ||
         !std::isfinite(y))
       return std::move(callback).Run(std::nullopt);
     auto* view = owner()->GetActiveContentsWebView();
@@ -450,6 +563,7 @@ class SiteView : public SiteBase {
     // geometry and a selector cross back to the privileged editor.
     std::string script =
         base::StringPrintf(R"JS((() => {
+      if (!innerWidth) return null;
       const scale = %d / innerWidth;
       let node = document.elementFromPoint((%f - %d)/scale,(%f - %d)/scale);
       if (!node || !document.body?.contains(node) || node === document.body) return null;
@@ -468,9 +582,11 @@ class SiteView : public SiteBase {
           part += ':nth-child('+(Array.prototype.indexOf.call(el.parentElement.children,el)+1)+')';
         }
         selector = part + (selector ? ' > '+selector : '');
+        if (selector.length > 4096) return null;
         if (document.querySelectorAll(selector).length===1) break;
       }
       if (level%%2 && node.parentElement===document.body) selector = 'body > '+selector;
+      if (new TextEncoder().encode(selector).length > 4096) return null;
       const rects = Array.from(document.querySelectorAll(selector)).slice(0,100).map(el=>{
         const r=el.getBoundingClientRect();
         return [r.left*scale+%d,r.top*scale+%d,r.width*scale,r.height*scale];
@@ -490,17 +606,45 @@ class SiteView : public SiteBase {
             std::move(callback)),
         ISOLATED_WORLD_ID_OPEN_BOOST_PICKER);
   }
+  void ClearPreview() {
+    auto* frame = preview_.AsRenderFrameHostIfValid();
+    preview_ = {};
+    if (frame && frame->IsActive() && frame->IsRenderFrameLive())
+      frame->ExecuteJavaScriptInIsolatedWorld(
+          u"globalThis.clearZapPreview?.()", base::NullCallback(),
+          ISOLATED_WORLD_ID_OPEN_BOOST_PICKER);
+  }
+
   void Preview(const std::string& selector, bool visible) override {
-    if (!editing_ || !CanBoost() || !boosts::IsSafeSharedSelector(selector))
+    ClearPreview();
+    if (!visible || !editing_ || !Page() || !CanBoost() ||
+        !boosts::IsSafeSharedSelector(selector))
       return;
-    Page()->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
-        base::UTF8ToUTF16("document.querySelectorAll(" +
-                          base::GetQuotedJSONString(selector) +
-                          ").forEach(e=>e.toggleAttribute('open-zap-unhide'," +
-                          (visible ? "true" : "false") + "))"),
+    auto* frame = Page()->GetPrimaryMainFrame();
+    if (!frame->IsRenderFrameLive())
+      return;
+    preview_ = frame->GetWeakDocumentPtr();
+    // pagehide also runs when the document enters the back/forward cache.
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16("(() => {const nodes = document.querySelectorAll(" +
+                          base::GetQuotedJSONString(selector) + R"JS();
+          const clear = () => {
+            nodes.forEach(e => e.removeAttribute('open-zap-unhide'));
+            removeEventListener('pagehide', clear);
+            delete globalThis.clearZapPreview;
+          };
+          globalThis.clearZapPreview = clear;
+          addEventListener('pagehide', clear);
+          nodes.forEach(e => e.setAttribute('open-zap-unhide', ''));
+        })())JS"),
         base::NullCallback(), ISOLATED_WORLD_ID_OPEN_BOOST_PICKER);
   }
 
+  content::WeakDocumentPtr preview_;
+  base::ScopedObservation<webrtc::MediaCaptureIndicator,
+                          webrtc::MediaCaptureIndicator::Observer>
+      media_{this};
+  bool editor_live_ = false;
   std::vector<base::OnceCallback<void(std::string)>> waiting_;
   // Snapshot the actual button at invocation. Hover controls can collapse
   // while the renderer loads, before the initial model is requested.
@@ -557,8 +701,11 @@ bool SiteControlController::Open() {
   auto* owner = BrowserView::GetBrowserViewForBrowser(window_);
   if (!owner || !window_->GetTabStripModel()->GetActiveWebContents())
     return false;
-  GetPanels(window_)->Dismiss();
-  PinPopover(owner, true);
+  auto* panels = GetPanels(window_);
+  if (!panels)
+    return false;
+  panels->Dismiss();
+  PinPopover(owner, PopoverOwner::kSiteControl, true);
   auto panel = std::make_unique<SiteView>(owner);
   view_.SetView(panel.get());
   ShowSiteOverlay(owner, std::move(panel));
@@ -570,13 +717,14 @@ bool SiteControlController::Open() {
 
 void SiteControlController::OutsidePress(gfx::Point point) {
   if (IsOpen() && !editing() && !surface()->HitTestPoint(point) &&
-      !surface()->button().Contains(point))
+      !surface()->button().Contains(point) &&
+      !IsPaneSiteButton(surface()->owner(), point))
     Close();
 }
 
 bool SiteControlController::Close() {
   if (auto* panel = surface()) {
-    PinPopover(panel->owner(), false);
+    PinPopover(panel->owner(), PopoverOwner::kSiteControl, false);
     auto removed = panel->parent()->RemoveChildViewT(panel);
   }
   return false;
@@ -664,12 +812,18 @@ base::DictValue SiteControlController::GetState() const {
     permissions.Append(
         base::DictValue()
             .Set("id", "site-protection")
-            .Set("state", Protect(profile, url) ? "allow" : "block"));
-    if (Local(url))
-      permissions.Append(
-          base::DictValue()
-              .Set("id", "developer-mode")
-              .Set("state", DeveloperMode(profile, url) ? "allow" : "block"));
+            .Set("state",
+                 Protect(profile,
+                         contents->GetPrimaryMainFrame()->GetStoragePartition(),
+                         url)
+                     ? "allow"
+                     : "block"));
+    if (OffersDeveloperMode(profile, contents))
+      permissions.Append(base::DictValue()
+                             .Set("id", "developer-mode")
+                             .Set("state", DeveloperMode(profile, contents)
+                                               ? "allow"
+                                               : "block"));
   }
 
   auto* bookmarks = BookmarkModelFactory::GetForBrowserContext(profile);
@@ -736,7 +890,7 @@ std::string SiteControlController::SetPermission(tabs::TabInterface* tab,
 
 std::pair<std::string, std::string> SiteControlController::TogglePermission(
     std::string_view permission) {
-  if (!IsOpen()) {
+  if (!IsOpen() || editing()) {
     return {"no_such_element", ""};
   }
   auto* active_tab = window_->GetTabStripModel()->GetActiveTab();
@@ -747,23 +901,22 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
   }
   auto* profile = window_->GetProfile();
   if (permission == "site-protection") {
-    bool enable = !Protect(profile, url);
-    CookieSettingsFactory::GetForProfile(profile)->SetThirdPartyCookieSetting(
-        url, enable ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ALLOW);
+    auto* partition = contents->GetPrimaryMainFrame()->GetStoragePartition();
+    bool enable = !Protect(profile, partition, url);
+    SetProtection(profile, partition, url, enable);
+    if (Protect(profile, partition, url) != enable)
+      return {"rejected", ""};
     surface()->Update();
     return {"", enable ? "allow" : "block"};
   }
-  if (permission == "developer-mode" && Local(url)) {
-    bool enable = !DeveloperMode(profile, url);
+  if (permission == "developer-mode" &&
+      OffersDeveloperMode(profile, contents)) {
+    bool enable = !DeveloperMode(profile, contents);
     {
       ScopedDictPrefUpdate update(profile->GetPrefs(), "open.developer_mode");
       update->Set(url.DeprecatedGetOriginAsURL().spec(), enable);
     }
     surface()->Update();
-    const bool inspecting =
-        DevToolsWindow::GetInstanceForInspectedWebContents(contents) != nullptr;
-    if (enable != inspecting)
-      chrome::ExecuteCommand(window_, IDC_DEV_TOOLS);
     return {"", enable ? "allow" : "block"};
   }
   if (permission == "screen" && InUse(contents, permission)) {
@@ -771,8 +924,7 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
         ->GetMediaStreamCaptureIndicator()
         ->StopMediaCapturing(contents,
                              MediaStreamCaptureIndicator::kDisplayMedia);
-    surface()->Update();
-    return {"", "block"};
+    return {"", InUse(contents, "screen") ? "allow" : "block"};
   }
   auto type = LookupPermissionType(permission);
   if (!type)
@@ -785,13 +937,8 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
   const std::string next = current == CONTENT_SETTING_ALLOW ? "block" : "allow";
   if (auto error = SetPermission(active_tab, permission, next); !error.empty())
     return {error, ""};
-  if (next == "block" &&
-      (permission == "camera" || permission == "microphone") &&
-      InUse(contents, permission)) {
-    MediaCaptureDevicesDispatcher::GetInstance()
-        ->GetMediaStreamCaptureIndicator()
-        ->StopMediaCapturing(contents, MediaStreamCaptureIndicator::kUserMedia);
-  }
+  // Changing the device grant notifies its permission subscribers.
+  // Stopping kUserMedia here would also stop the other device.
   surface()->Update();
   return {"", next};
 }

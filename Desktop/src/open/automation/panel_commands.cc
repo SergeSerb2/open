@@ -337,6 +337,8 @@ void PanelCommand(std::string_view cmd,
     return ReplyAfterRender(welcome, std::move(result), std::move(reply));
   } else {
     auto* site = site_control::SiteControlController::From(window);
+    if (!site)
+      return std::move(reply).Run(Rejected("Site Control unavailable"));
     if (cmd == "popover.open") {
       const auto& kind = *args.FindString("kind");
       if (kind != "site-control" && kind != "app-menu")
@@ -345,7 +347,6 @@ void PanelCommand(std::string_view cmd,
         if (!site->Open())
           return std::move(reply).Run(Rejected("Site Control unavailable"));
       } else {
-        site->Close();
         panels->Show(kind);
       }
     }

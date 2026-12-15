@@ -220,6 +220,20 @@ class FixtureServer:
                     self._handle_websocket()
                     return
 
+                if path == "/cookie-seed":
+                    self._send_html(_html_doc("Seed", "Seed"), [
+                        ("Set-Cookie", "probe=present; SameSite=None; Secure; Path=/"),
+                    ])
+                    return
+
+                if path == "/cookie-probe":
+                    cookies = self.headers.get("Cookie", "").split("; ")
+                    status = "received" if "probe=present" in cookies else "absent"
+                    self._send_html(_html_doc("Probe", (
+                        f'<script>parent.postMessage("{status}", "*")</script>'
+                    )))
+                    return
+
                 if path == "/favicon.ico":
                     self.send_response(204)
                     self.send_header("Content-Length", "0")
