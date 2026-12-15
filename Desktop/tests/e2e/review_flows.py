@@ -397,7 +397,7 @@ def main():
     for name in args.flows or [key for key in flows if key != "store_cancel"]:
         flow = flows[name]
         fixtures = FixtureServer()
-        flags = ["--headless"]
+        flags = ["--headless", "--screen-info={3200x2000}"]
         if name == "extension":
             flags.append(f"--load-extension={fixtures.prepare_test_extension()}")
         browser = OpenBackend(

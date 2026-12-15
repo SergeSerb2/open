@@ -143,7 +143,7 @@ def run_one(
                 raise ValueError("--open-binary is required for --backend open")
             backend = OpenBackend(
                 open_binary,
-                extra_args=["--headless"] if open_headless else [],
+                extra_args=["--headless", "--screen-info={3200x2000}"] if open_headless else [],
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )

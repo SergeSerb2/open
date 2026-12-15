@@ -815,7 +815,7 @@ void Panels::MaybeWelcome() {
       command->HasSwitch("kiosk"))
     return;
   prefs->SetBoolean(kSeen, true);
-  if (command->HasSwitch("headless"))
+  if (command->HasSwitch("headless") && !command->HasSwitch("automation-socket"))
     return;
   owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1200, 720)));
   Show("welcome");
@@ -843,10 +843,12 @@ Panel* Panels::Show(const std::string& kind) {
         views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
     params.name = kind == "settings" ? "Settings" : "About Open Desktop";
     auto* regular = RegularWindow(profile);
-    params.bounds = Centered(
+    const auto bounds = Centered(
         regular ? BrowserView::GetBrowserViewForBrowser(regular) : owner_.get(),
         kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 300));
     widget->Init(std::move(params));
+    // Set the DIP bounds once the native widget has its display scale.
+    widget->SetBounds(bounds);
     auto* panel = widget->SetContentsView(
         std::make_unique<Panel>(profile, nullptr, kind));
     panel->Start();
