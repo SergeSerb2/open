@@ -204,6 +204,13 @@ class FixtureServer:
                 finally:
                     server_ref._detach_ws(self.connection)
 
+            def do_POST(self) -> None:
+                if self.path != "/route-post":
+                    self.send_error(404)
+                    return
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
+                self._send_html(_html_doc("POST received", f"<p id='received'>{html.escape(body)}</p>"))
+
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)
                 path = parsed.path

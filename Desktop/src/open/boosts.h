@@ -29,29 +29,45 @@ struct BoostEntry {
   std::string font_family;
   std::string text_case_override = "none";
   double size_override = 1.0;
+  double dot_angle_deg = 131.61;
+  double secondary_dot_angle_deg_delta = 55;
+  double brightness = 0.5;
+  double saturation = 0.5;
+  double contrast = 0.75;
   bool enable_color_boost = false;
   bool smart_invert = false;
   bool auto_theme = false;
   bool change_was_made = false;
 };
 
-struct CreateParams {
-  std::string domain;
-  std::optional<std::string> name;
+struct StyleChanges {
   std::optional<std::string> custom_css;
+  std::optional<std::string> font_family;
+  std::optional<std::string> text_case_override;
   std::optional<bool> enable_color_boost;
   std::optional<bool> smart_invert;
+  std::optional<bool> auto_theme;
+  std::optional<double> size_override;
+  std::optional<double> dot_angle_deg;
+  std::optional<double> secondary_dot_angle_deg_delta;
+  std::optional<double> brightness;
+  std::optional<double> saturation;
+  std::optional<double> contrast;
   std::optional<std::vector<std::string>> zap_selectors;
+  std::optional<std::vector<std::string>> focus_selectors;
+};
+
+bool ReadStyleChanges(const base::DictValue& args, StyleChanges& changes);
+
+struct CreateParams : StyleChanges {
+  std::string domain;
+  std::optional<std::string> name;
   bool active = true;
 };
 
-struct UpdateParams {
+struct UpdateParams : StyleChanges {
   std::string domain;
   std::string id;
-  std::optional<std::string> custom_css;
-  std::optional<bool> enable_color_boost;
-  std::optional<bool> smart_invert;
-  std::optional<std::vector<std::string>> zap_selectors;
   std::optional<bool> active;
 };
 
@@ -71,7 +87,7 @@ bool HasActiveBoostForDomain(Profile* profile, std::string_view domain);
 std::string NormalizeDomain(std::string_view domain);
 std::string SanitizeSharedCSS(std::string_view css);
 bool IsSafeSharedSelector(std::string_view selector);
-SanitizedSharedBoost ImportShared(
+std::optional<SanitizedSharedBoost> ImportShared(
     std::string_view domain,
     std::string_view custom_css,
     const std::vector<std::string>& zap_selectors);
@@ -84,6 +100,7 @@ base::DictValue GetState(Profile* profile, std::string_view domain);
 std::string BuildBoostCSS(const BoostEntry& boost);
 void ApplyToWebContents(content::WebContents* contents,
                         base::OnceClosure done = {});
+void ApplyAutoTheme(content::WebContents* contents);
 void ApplyToProfileTabs(Profile* profile,
                         std::optional<std::string> domain_filter = std::nullopt,
                         base::OnceClosure done = {});

@@ -9,7 +9,9 @@
 
 #include <utility>
 
+#include "base/containers/lru_cache.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "base/uuid.h"
 #include "base/values.h"
@@ -50,8 +52,8 @@ bool IsValidMatchType(std::string_view match_type) {
 RouteConfig LoadRules(Profile* profile) {
   RouteConfig config;
   const auto& dict = profile->GetPrefs()->GetDict(kSpaceRoutingPref);
-  if (const auto* def = dict.FindString("default_external");
-      def && !def->empty()) {
+  if (const auto* def = dict.FindString("default_external")) {
+    CHECK(!def->empty());
     config.default_external = *def;
   }
   if (const auto* list = dict.FindList("rules")) {
@@ -78,15 +80,10 @@ size_t SaveRules(Profile* profile,
                  std::vector<RouteRule> rules,
                  std::optional<std::string> default_external) {
   auto* prefs = profile->GetPrefs();
-  std::string current_default = kDefaultExternalRoute;
-  if (const auto* existing =
-          prefs->GetDict(kSpaceRoutingPref).FindString("default_external");
-      existing && !existing->empty()) {
-    current_default = *existing;
-  }
-  if (default_external.has_value() && !default_external->empty()) {
-    current_default = std::move(*default_external);
-  }
+  std::string current_default = default_external
+                                    ? std::move(*default_external)
+                                    : LoadRules(profile).default_external;
+  CHECK(!current_default.empty());
 
   base::ListValue stored;
   for (auto& rule : rules) {
@@ -128,16 +125,21 @@ bool IsRouteMatching(std::string_view url, const RouteRule& rule) {
     return NormalizeUrl(url) == NormalizeUrl(rule.reference);
   }
   if (rule.match_type == "regex") {
-    re2::RE2::Options options;
-    options.set_case_sensitive(false);
-    options.set_log_errors(false);
-    re2::RE2 pattern(rule.reference, options);
-    if (!pattern.ok()) {
-      LOG(ERROR) << "Space routing invalid regex '" << rule.reference
-                 << "': " << pattern.error();
-      return false;
+    // UI sequence only. Match by pattern so edits cannot reuse stale rules.
+    static base::NoDestructor<
+        base::LRUCache<std::string, std::unique_ptr<re2::RE2>>>
+        cache(128);
+    auto it = cache->Get(rule.reference);
+    if (it == cache->end()) {
+      re2::RE2::Options options;
+      options.set_case_sensitive(false);
+      options.set_log_errors(false);
+      auto pattern = std::make_unique<re2::RE2>(rule.reference, options);
+      if (!pattern->ok())
+        LOG(ERROR) << "Invalid Space routing regex: " << pattern->error();
+      it = cache->Put(rule.reference, std::move(pattern));
     }
-    return re2::RE2::PartialMatch(url, pattern);
+    return it->second->ok() && re2::RE2::PartialMatch(url, *it->second);
   }
   return false;
 }
@@ -184,12 +186,11 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
     return std::nullopt;
   }
   const auto* active_space = spaces->Find(spaces->active());
-  const std::string source_container =
-      active_space ? active_space->container : std::string();
+  CHECK(active_space);
   return ResolvedRoute{
       target_space->id,
       target_space->container,
-      ShouldUseRouteContainer(explicit_container, source_container,
+      ShouldUseRouteContainer(explicit_container, active_space->container,
                               from_external),
   };
 }

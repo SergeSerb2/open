@@ -203,10 +203,16 @@ constexpr Command kCommands[] = {
     {"space_routing.match", "url:s from_external:b?"},
     {"boosts.create",
      "domain:s name:s? custom_css:s? enable_color_boost:b? smart_invert:b? "
-     "zap_selectors:l? active:b?"},
+     "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
+     "auto_theme:b? size_override:n? dot_angle_deg:n? "
+     "secondary_dot_angle_deg_delta:n? "
+     "brightness:n? saturation:n? contrast:n? active:b?"},
     {"boosts.update",
      "domain:s id:s custom_css:s? enable_color_boost:b? smart_invert:b? "
-     "zap_selectors:l? active:b?"},
+     "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
+     "auto_theme:b? size_override:n? dot_angle_deg:n? "
+     "secondary_dot_angle_deg_delta:n? "
+     "brightness:n? saturation:n? contrast:n? active:b?"},
     {"boosts.state", "domain:s"},
     {"boosts.import_shared", "domain:s custom_css:s zap_selectors:l?"},
     {"live_folder.create", "window:i type:s url:s name:s?"},
@@ -238,6 +244,7 @@ bool Valid(const Dict& args, std::string_view schema) {
     const char type = field[colon + 1];
     if ((type == 'i' && !v->is_int()) || (type == 's' && !v->is_string()) ||
         (type == 'l' && !v->is_list()) || (type == 'b' && !v->is_bool()) ||
+        (type == 'n' && !v->is_int() && !v->is_double() && !v->is_string()) ||
         (type == 'd' && !v->is_dict())) {
       return false;
     }
@@ -1245,6 +1252,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     std::optional<std::string> default_ext;
     if (const auto* def = args.FindString("default_external")) {
+      if (base::TrimWhitespaceASCII(*def, base::TRIM_ALL).empty())
+        return std::move(reply).Run(
+            Error("invalid_args", "Empty external route"));
       default_ext = *def;
     }
     const size_t count = space_routing::SaveRules(profile, std::move(rules),
@@ -1285,22 +1295,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (const auto* name = args.FindString("name")) {
       params.name = *name;
     }
-    if (const auto* css = args.FindString("custom_css")) {
-      params.custom_css = *css;
-    }
-    params.enable_color_boost = args.FindBool("enable_color_boost");
-    params.smart_invert = args.FindBool("smart_invert");
-    if (const auto* zaps = args.FindList("zap_selectors")) {
-      std::vector<std::string> list;
-      for (const auto& item : *zaps) {
-        if (!item.is_string()) {
-          return std::move(reply).Run(
-              Error("invalid_args", "Expected string zap_selectors"));
-        }
-        list.push_back(item.GetString());
-      }
-      params.zap_selectors = std::move(list);
-    }
+    if (!boosts::ReadStyleChanges(args, params))
+      return std::move(reply).Run(Error("invalid_args", "Invalid boost style"));
     params.active = args.FindBool("active").value_or(true);
     const auto created = boosts::Create(profile, params);
     auto payload = Dict()
@@ -1321,23 +1317,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     boosts::UpdateParams params;
     params.domain = *args.FindString("domain");
     params.id = *args.FindString("id");
-    if (const auto* css = args.FindString("custom_css")) {
-      params.custom_css = *css;
-    }
-    params.enable_color_boost = args.FindBool("enable_color_boost");
-    params.smart_invert = args.FindBool("smart_invert");
+    if (!boosts::ReadStyleChanges(args, params))
+      return std::move(reply).Run(Error("invalid_args", "Invalid boost style"));
     params.active = args.FindBool("active");
-    if (const auto* zaps = args.FindList("zap_selectors")) {
-      std::vector<std::string> list;
-      for (const auto& item : *zaps) {
-        if (!item.is_string()) {
-          return std::move(reply).Run(
-              Error("invalid_args", "Expected string zap_selectors"));
-        }
-        list.push_back(item.GetString());
-      }
-      params.zap_selectors = std::move(list);
-    }
     auto updated = boosts::Update(profile, params);
     if (!updated.has_value()) {
       return std::move(reply).Run(Error("no_such_element", params.id));
@@ -1373,13 +1355,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     auto sanitized = boosts::ImportShared(*args.FindString("domain"),
                                           *args.FindString("custom_css"), zaps);
+    if (!sanitized)
+      return std::move(reply).Run(
+          Error("invalid_args", "Invalid shared domain"));
     List out_zaps;
-    for (const auto& sel : sanitized.zap_selectors) {
+    for (const auto& sel : sanitized->zap_selectors) {
       out_zaps.Append(sel);
     }
     return std::move(reply).Run(Success(
         Value(Dict()
-                  .Set("sanitized_css", std::move(sanitized.sanitized_css))
+                  .Set("sanitized_css", std::move(sanitized->sanitized_css))
                   .Set("zap_selectors", std::move(out_zaps)))));
   }
   if (cmd == "live_folder.get") {
@@ -1400,7 +1385,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             [](Reply done, bool success) {
               if (!success)
                 return std::move(done).Run(
-                    Error("rejected", "Live Folder refresh failed"));
+                    Error("rejected", "Live Folder refresh failed",
+                          Dict().Set("reason", "refresh-failed")));
               std::move(done).Run(Success(Value(Dict().Set("ok", true))));
             },
             std::move(reply))));
@@ -1515,24 +1501,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                    ApplySidebar(candidate, *args.FindList("records")));
       return std::move(reply).Run(Success(Value(std::move(result))));
     }
-    return std::move(reply).Run(Error("rejected", "No synced window"));
+    return std::move(reply).Run(
+        Error("rejected", "No synced window",
+              Dict().Set("reason", "no-synced-window")));
   }
   if (cmd == "migration.import_bookmarks" ||
       cmd == "migration.import_arc_sidebar" || cmd == "share.serialize_space") {
     if (window->GetProfile()->IsOffTheRecord())
-      return std::move(reply).Run(Error("rejected", "Private window"));
+      return std::move(reply).Run(
+          Error("rejected", "Private window",
+                Dict().Set("reason", "private-window")));
     if (cmd == "migration.import_bookmarks") {
       auto result = ImportBookmarks(window, *args.FindList("tree"));
       if (!result)
         return std::move(reply).Run(
-            Error("rejected", "Invalid tree or bookmarks unavailable"));
+            Error("rejected", "Invalid tree or bookmarks unavailable",
+                  Dict().Set("reason", "invalid-import")));
       return std::move(reply).Run(Success(Value(std::move(*result))));
     }
     if (cmd == "migration.import_arc_sidebar") {
       auto result = ImportArcSidebar(window, *args.FindDict("sidebar_json"),
                                      args.FindString("profile_id"));
       if (!result)
-        return std::move(reply).Run(Error("rejected", "Import limit exceeded"));
+        return std::move(reply).Run(
+            Error("rejected", "Import limit exceeded",
+                  Dict().Set("reason", "import-limit")));
       return std::move(reply).Run(Success(Value(std::move(*result))));
     }
     auto doc = SerializeSpace(window, *args.FindString("space"));
@@ -1556,7 +1549,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* delegate =
         SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
     if (!delegate || kind.empty())
-      return std::move(reply).Run(Error("rejected", "Toast unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Toast unavailable",
+                Dict().Set("reason", "toast-unavailable")));
     std::string message = kind.starts_with("zen-") ? kind.substr(4) : kind;
     if (message.ends_with("-toast"))
       message.resize(message.size() - 6);
@@ -1663,11 +1658,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       if (name == "spaces.separate_essentials") {
         prefs->SetBoolean(kSeparateEssentialsPref, *value);
-        for (auto* w : GetAllBrowserWindowInterfaces()) {
-          if (auto* spaces = WindowSpaces::MaybeFrom(w)) {
-            spaces->SetSeparateEssentials(*value);
-          }
-        }
         return std::move(reply).Run(Success());
       }
       prefs->SetBoolean(name == "urlbar.replace_newtab"
@@ -1827,6 +1817,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(OpenTab(window, args));
   }
   if (cmd == "live_folder.create") {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        WindowSpaces::From(window).little())
+      return std::move(reply).Run(
+          Error("rejected", "Live Folder unavailable",
+                Dict().Set("reason", "non-normal-window")));
     const auto& type = *args.FindString("type");
     if (type != "rss") {
       return std::move(reply).Run(
@@ -1842,18 +1837,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 Dict().Set("reason", "private-window")));
     }
     const auto* name = args.FindString("name");
-    std::string id = live_folders::Create(window, type, url,
-                                          name ? *name : "Live Feed");
+    std::string id =
+        live_folders::Create(window, type, url, name ? *name : std::string());
     return std::move(reply).Run(Success(Value(Dict().Set("folder", id))));
   }
   if (cmd == "site_control.open") {
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
-    return std::move(reply).Run(
-        Success(Value(Dict().Set("open", ctrl->Open()))));
+    if (!ctrl->Open())
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "missing-anchor")));
+    return std::move(reply).Run(Success(Value(Dict().Set("open", true))));
   }
   if (cmd == "site_control.close") {
     if (auto* panels = GetPanels(window); panels && panels->Find("site-control"))
@@ -1861,16 +1860,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("open", ctrl->Close()))));
   }
   if (cmd == "site_control.state") {
     auto* ctrl = site_control::SiteControlController::From(window);
-    if (!ctrl) {
+    if (!ctrl || !window->GetTabStripModel()->GetActiveWebContents()) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
     return std::move(reply).Run(Success(Value(ctrl->GetState())));
   }
@@ -1878,13 +1879,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
     const auto& perm = *args.FindString("permission");
     auto [err, state] = ctrl->TogglePermission(perm);
     if (!err.empty()) {
       return std::move(reply).Run(
-          Error(err, perm, Dict().Set("permission", perm)));
+          Error(err, perm,
+                err == "rejected" ? Dict().Set("reason", "ineligible-origin")
+                                  : Dict().Set("permission", perm)));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("permission", perm).Set("state", state))));
@@ -1892,7 +1896,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "media.state") {
     auto* ctrl = media_controls::MediaControlsController::From(window);
     if (!ctrl) {
-      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Media unavailable",
+                Dict().Set("reason", "media-unavailable")));
     }
     return std::move(reply).Run(Success(Value(ctrl->GetState())));
   }
@@ -2092,7 +2098,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* ui =
         sidebar ? SidebarUI::ForContents(sidebar->GetWebContents()) : nullptr;
     if (!ui)
-      return std::move(reply).Run(Error("rejected", "Sidebar unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Sidebar unavailable",
+                Dict().Set("reason", "sidebar-unavailable")));
     return ui->EditTab(
         id, *args.FindString("text"), args.FindBool("commit").value_or(true),
         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
@@ -2100,7 +2108,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 [](std::string tab_id, Reply done, bool accepted) {
                   if (!accepted)
                     return std::move(done).Run(
-                        Error("rejected", "Rename rejected"));
+                        Error("rejected", "Rename rejected",
+                              Dict().Set("reason", "rename-rejected")));
                   auto* current = FindTab(nullptr, tab_id);
                   if (!current)
                     return std::move(done).Run(Error("no_such_tab", tab_id));
@@ -2121,20 +2130,24 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         OpenTabData::From(tab).kind() != TabKind::kEssential ||
         !OpenTabData::From(tab).Visible(
             WindowSpaces::From(tab->GetBrowserWindowInterface())))
-      return std::move(reply).Run(Error("rejected", "Not an integration tab"));
+      return std::move(reply).Run(
+          Error("rejected", "Not an integration tab",
+                Dict().Set("reason", "not-integration-tab")));
     SetCalendarPill(tab, *args.FindBool("enabled"));
     return std::move(reply).Run(
         Success(Value(Dict().Set("pill_enabled", CalendarPill(tab)))));
   }
   if (cmd == "window_drag.drag_content") {
     if (window->GetTabStripModel()->GetActiveTab() != tab)
-      return std::move(reply).Run(Error("rejected", "Tab must be selected"));
+      return std::move(reply).Run(Error("rejected", "Tab must be selected",
+                                        Dict().Set("reason", "inactive-tab")));
     gfx::PointF start(*args.FindInt("x"), *args.FindInt("y"));
     gfx::PointF end(start.x() + *args.FindInt("dx"),
                     start.y() + *args.FindInt("dy"));
     auto* drag = GetWindowDrag(BrowserView::GetBrowserViewForBrowser(window));
     if (!drag)
-      return std::move(reply).Run(Error("rejected", "No content drag host"));
+      return std::move(reply).Run(Error("rejected", "No content drag host",
+                                        Dict().Set("reason", "no-drag-host")));
     return drag->Simulate(start, end,
                           base::BindOnce(
                               [](Reply done, bool started) {
@@ -2151,7 +2164,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     bool visible = page && page->HasPreview();
     if (cmd == "share.overlay_accept") {
       if (!visible || !page->ConfirmShare())
-        return std::move(reply).Run(Error("rejected", "No share preview"));
+        return std::move(reply).Run(
+            Error("rejected", "No share preview",
+                  Dict().Set("reason", "no-share-preview")));
       return std::move(reply).Run(Success(Value(Dict().Set("imported", true))));
     }
     return std::move(reply).Run(Success(Value(
@@ -2168,7 +2183,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const std::string err =
         site_control::SiteControlController::SetPermission(tab, perm, state);
     if (!err.empty()) {
-      return std::move(reply).Run(Error(err, perm));
+      return std::move(reply).Run(
+          Error(err, perm,
+                err == "rejected" ? Dict().Set("reason", "ineligible-origin")
+                                  : Dict()));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("permission", perm).Set("state", state))));
@@ -2176,7 +2194,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "media.action") {
     auto* ctrl = media_controls::MediaControlsController::From(window);
     if (!ctrl) {
-      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Media unavailable",
+                Dict().Set("reason", "media-unavailable")));
     }
     const auto& action = *args.FindString("action");
     const std::string err = ctrl->RunAction(tab, action);

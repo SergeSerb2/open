@@ -78,6 +78,7 @@ class MediaControlsController::TabWatcher
 
   void DismissCard() {
     reveal_timer_.Stop();
+    short_sound_timer_.Stop();
     has_card_ = false;
     visible_ = false;
   }
@@ -92,7 +93,7 @@ class MediaControlsController::TabWatcher
         visible_) {
       return;
     }
-    if (!reveal_timer_.IsRunning()) {
+    if (!short_sound_timer_.IsRunning() && !reveal_timer_.IsRunning()) {
       reveal_timer_.Start(
           FROM_HERE, kTabSwitchDelay,
           base::BindOnce(&TabWatcher::OnRevealTimer, base::Unretained(this)));
@@ -113,12 +114,23 @@ class MediaControlsController::TabWatcher
   void OnWillDiscard(tabs::TabInterface*,
                      content::WebContents*,
                      content::WebContents* replacement) {
+    ResetSession();
+    Observe(replacement);
+    BindMediaSession(replacement);
+  }
+
+  void ResetSession() {
     DismissCard();
+    receiver_.reset();
+    active_audio_players_.clear();
     playing_ = false;
     metadata_title_.clear();
     metadata_artist_.clear();
-    Observe(replacement);
-    BindMediaSession(replacement);
+  }
+
+  void PrimaryPageChanged(content::Page&) override {
+    ResetSession();
+    BindMediaSession(web_contents());
   }
 
   void OnPlaybackChanged(bool now_playing) {
@@ -128,20 +140,17 @@ class MediaControlsController::TabWatcher
       DismissCard();
       return;
     }
+    if (!now_playing && short_sound_timer_.IsRunning()) {
+      DismissCard();
+    }
     if (now_playing && !was_playing) {
       if (!has_card_) {
         has_card_ = true;
         order_seq_ = controller_->NextOrderSeq();
       }
-      if (tab_->IsActivated()) {
-        reveal_timer_.Stop();
-        visible_ = false;
-      } else {
-        reveal_timer_.Start(
-            FROM_HERE, kShortSoundDelay,
-            base::BindOnce(&TabWatcher::OnShortSoundTimer,
-                           base::Unretained(this)));
-      }
+      short_sound_timer_.Start(FROM_HERE, kShortSoundDelay,
+                               base::BindOnce(&TabWatcher::OnShortSoundTimer,
+                                              base::Unretained(this)));
     }
   }
 
@@ -168,12 +177,14 @@ class MediaControlsController::TabWatcher
   // media_session::mojom::MediaSessionObserver:
   void MediaSessionInfoChanged(
       media_session::mojom::MediaSessionInfoPtr info) override {
-    if (!info) {
-      return;
+    // A session may describe a video-only or inactive player. Audio player
+    // events are the source of playback state, including concurrent players.
+    if (!info ||
+        info->state ==
+            media_session::mojom::MediaSessionInfo::SessionState::kInactive) {
+      if (active_audio_players_.empty())
+        DismissCard();
     }
-    OnPlaybackChanged(
-        info->playback_state ==
-        media_session::mojom::MediaPlaybackState::kPlaying);
   }
 
   void MediaSessionMetadataChanged(
@@ -209,16 +220,12 @@ class MediaControlsController::TabWatcher
   void MediaStoppedPlaying(const MediaPlayerInfo& media_info,
                            const content::MediaPlayerId& id,
                            WebContentsObserver::MediaStoppedReason) override {
-    active_audio_players_.erase(id);
-    if (active_audio_players_.empty()) {
+    if (active_audio_players_.erase(id) && active_audio_players_.empty()) {
       OnPlaybackChanged(false);
     }
   }
 
-  void WebContentsDestroyed() override {
-    DismissCard();
-    receiver_.reset();
-  }
+  void WebContentsDestroyed() override { ResetSession(); }
 
   raw_ptr<MediaControlsController> controller_;
   raw_ptr<tabs::TabInterface> tab_;
@@ -229,6 +236,7 @@ class MediaControlsController::TabWatcher
   std::string metadata_title_;
   std::string metadata_artist_;
   std::set<content::MediaPlayerId> active_audio_players_;
+  base::OneShotTimer short_sound_timer_;
   base::OneShotTimer reveal_timer_;
   base::CallbackListSubscription discarded_;
   mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
@@ -300,6 +308,10 @@ void MediaControlsController::OnTabStripModelChanged(
     for (const auto& item : change.GetInsert()->contents) {
       AttachTab(item.tab);
     }
+  } else if (change.type() == TabStripModelChange::kReplaced) {
+    auto* tab = change.GetReplace()->tab.get();
+    DetachTab(tab);
+    AttachTab(tab);
   } else if (change.type() == TabStripModelChange::kRemoved) {
     for (const auto& item : change.GetRemove()->contents) {
       DetachTab(item.tab);

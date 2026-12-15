@@ -43,7 +43,20 @@ DEFAULT_LOG_ROOT = _REPO_ROOT / ".re" / "e2e"
 # neutral pref names so startup/negative-control prefs apply on Open Desktop.
 _ZEN_STARTUP_PREF_MAP: dict[str, str] = {
     "zen.mediacontrols.enabled": "media.controls_enabled",
+    "zen.welcome-screen.seen": "welcome.seen",
     "zen.workspaces.separate-essentials": "spaces.separate_essentials",
+    "zen.integrations.enabled": "integrations.enabled",
+    "zen.integrations.google-calendar.enabled": "integrations.google_calendar.enabled",
+    "zen.integrations.google-calendar.prompted": "integrations.google_calendar.prompted",
+}
+
+
+# P0 performs these negative controls directly on Open's disposable session
+# and history. They have no Chromium preference equivalent (see scenarios/p0.py).
+_OPEN_SESSION_CONTROLS = {
+    "P0-02": {"browser.sessionstore.max_serialize_back": 1, "zen.window-sync.sync-only-pinned-tabs": True},
+    "P0-03": {"browser.startup.page": 0, "browser.sessionstore.resume_from_crash": False},
+    "P0-06": {"browser.sessionstore.max_serialize_back": 0},
 }
 
 
@@ -148,19 +161,17 @@ def run_one(
                 log_dir=log_dir,
             )
             # Onboarding and media observers can already have run by hello.
-            if spec.id.startswith("P1-") and startup_prefs:
-                names = {
-                    "zen.mediacontrols.enabled": "media.controls_enabled",
-                    "zen.welcome-screen.seen": "welcome.seen",
-                    "zen.workspaces.separate-essentials": "spaces.separate_essentials",
-                    "zen.integrations.enabled": "integrations.enabled",
-                    "zen.integrations.google-calendar.enabled": "integrations.google_calendar.enabled",
-                    "zen.integrations.google-calendar.prompted": "integrations.google_calendar.prompted",
-                }
+            if negative and spec.id in _OPEN_SESSION_CONTROLS:
+                if startup_prefs != _OPEN_SESSION_CONTROLS[spec.id]:
+                    raise ValueError(f"Unmapped session control for {spec.id}: {startup_prefs}")
+                ctx.info["open_session_control"] = startup_prefs
+            elif startup_prefs:
                 prefs: dict[str, Any] = {}
                 for key, value in startup_prefs.items():
+                    if key not in _ZEN_STARTUP_PREF_MAP:
+                        raise ValueError(f"Unmapped startup preference for Open: {key}")
                     target = prefs
-                    *path, leaf = names[key].split(".")
+                    *path, leaf = _ZEN_STARTUP_PREF_MAP[key].split(".")
                     for part in path:
                         target = target.setdefault(part, {})
                     target[leaf] = value
@@ -171,14 +182,6 @@ def run_one(
             raise ValueError(f"Unknown backend: {backend_name!r}")
 
         hello = backend.launch()
-        if backend_name == "open":
-            startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
-            if negative:
-                startup_prefs.update(dict(spec.neg_startup_zen_prefs))
-            for zen_pref, val in startup_prefs.items():
-                proto_pref = _ZEN_STARTUP_PREF_MAP.get(zen_pref)
-                if proto_pref is not None:
-                    backend.call("pref.set", name=proto_pref, value=val)
         spec.fn(backend, fx, ctx)
 
         status = "PASS"

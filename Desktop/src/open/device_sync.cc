@@ -378,7 +378,7 @@ List ApplySidebar(Window* window, const List& records) {
       auto id = Field(*r, "id"), space = Field(d, "workspaceUuid"),
            parent = Field(d, "parentFolderId");
       auto* f = spaces.FindFolder(parent);
-      if (!parent.empty() && (!f || f->space != space ||
+      if (!parent.empty() && (!f || f->is_live_folder || f->space != space ||
                               spaces.FolderLevel(*f) + 1 >= kMaxFolderDepth))
         return false;
       if (!spaces.Find(space))
@@ -413,8 +413,8 @@ List ApplySidebar(Window* window, const List& records) {
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
         (!essential && !spaces.Find(space)) ||
-        (!folder.empty() &&
-         (!f || f->space != space || !pinned || essential)) ||
+        (!folder.empty() && (!f || f->is_live_folder || f->space != space ||
+                             !pinned || essential)) ||
         !EnsureContainer(profile, jar)) {
       failed.Append(id);
       continue;

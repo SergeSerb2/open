@@ -618,6 +618,8 @@ base::expected<std::string, std::string_view> CreateFolder(
   if (window->GetProfile()->IsOffTheRecord()) {
     return base::unexpected("private-window");
   }
+  if (parent && parent->is_live_folder)
+    return base::unexpected("live-folder");
   if (parent && spaces.FolderLevel(*parent) + 1 >= kMaxFolderDepth) {
     return base::unexpected("folder-depth");
   }
@@ -653,7 +655,7 @@ base::expected<std::string, std::string_view> CreateFolder(
 bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
   auto& data = OpenTabData::From(tab);
   if (data.parent() || tab->IsSplit() || data.kind() == TabKind::kEssential ||
-      (folder && folder->space != data.space())) {
+      (folder && (folder->is_live_folder || folder->space != data.space()))) {
     return false;
   }
   if (data.folder() ==
