@@ -6,8 +6,6 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image, ImageChops
-
 ROOT = Path(__file__).resolve().parents[2] / ".re/visual/linux"
 # Review annotations for the first Linux run. Open first throughout.
 STATES = {
@@ -62,6 +60,8 @@ def metrics(receipt):
 
 
 def compare_pair(theme, key, root=ROOT):
+    from PIL import Image, ImageChops
+
     files, images = [], []
     for app in ("open", "zen"):
         base = root / theme / app

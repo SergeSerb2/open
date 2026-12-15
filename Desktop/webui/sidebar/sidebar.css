@@ -886,6 +886,8 @@ svg[filled] {
     animation: open-live-folder-shimmer 1s linear infinite;
 
     @media (prefers-reduced-motion: reduce) {
+      background: none;
+      -webkit-text-fill-color: currentcolor;
       animation: none;
     }
   }
@@ -1030,7 +1032,10 @@ svg[filled] {
     padding: 6px 8px;
   }
   button:hover:not(:disabled) { background: var(--open-hover-bg); }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
   input {
     width: 100%;
     margin-block: 4px 8px;
@@ -1409,11 +1414,17 @@ svg[filled] {
   /* Mic/Camera icon state */
   & .icon-mic-off { display: none; }
   &[mic-muted] .icon-mic-on { display: none; }
-  &[mic-muted] .icon-mic-off { display: block; color: var(--open-media-blocked-fill); }
+  &[mic-muted] .icon-mic-off {
+    display: block;
+    color: var(--open-media-blocked-fill);
+  }
 
   & .icon-cam-off { display: none; }
   &[camera-muted] .icon-cam-on { display: none; }
-  &[camera-muted] .icon-cam-off { display: block; color: var(--open-media-blocked-fill); }
+  &[camera-muted] .icon-cam-off {
+    display: block;
+    color: var(--open-media-blocked-fill);
+  }
 
   &[media-position-hidden] [data-open='media-progress-row'] {
     display: none;

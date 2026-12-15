@@ -689,8 +689,9 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       return;
     }
     GURL parsed(it->second->url);
-    std::string fallback =
-        parsed.is_valid() && parsed.has_host() ? parsed.host() : "RSS Feed";
+    std::string fallback = parsed.is_valid() && parsed.has_host()
+                               ? std::string(parsed.host())
+                               : "RSS Feed";
     spaces.RenameFolder(window, folder_id, std::move(fallback));
   }
 

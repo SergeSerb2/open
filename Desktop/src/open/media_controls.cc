@@ -315,7 +315,8 @@ class MediaControlsController::TabWatcher
     metadata_title_ = base::UTF16ToUTF8(meta.title);
     metadata_artist_ = base::UTF16ToUTF8(meta.artist);
     auto actions = session->GetMediaSessionActionsSync();
-    actions_.assign(actions.begin(), actions.end());
+    actions_ = base::flat_set<media_session::mojom::MediaSessionAction>(
+        actions.begin(), actions.end());
     position_ = session->GetMediaSessionPosition();
     return session;
   }
@@ -409,7 +410,7 @@ class MediaControlsController::TabWatcher
     if (!info ||
         info->state ==
             media_session::mojom::MediaSessionInfo::SessionState::kInactive) {
-      if (active_audio_players_.empty()) {
+      if (active_audio_players_.empty() && !(attached_playing_ && muted())) {
         attached_playing_ = false;
         playing_ = false;
         DismissCard();
@@ -458,7 +459,8 @@ class MediaControlsController::TabWatcher
   void MediaSessionActionsChanged(
       const std::vector<media_session::mojom::MediaSessionAction>& actions)
       override {
-    actions_.assign(actions.begin(), actions.end());
+    actions_ = base::flat_set<media_session::mojom::MediaSessionAction>(
+        actions.begin(), actions.end());
     if (has_card_ || has_sharing_card_) {
       controller_->NotifyChanged();
     }
@@ -677,7 +679,7 @@ void MediaControlsController::OnTabStripModelChanged(
 std::vector<CardSnapshot> MediaControlsController::GetCards(
     bool* out_bar_visible) const {
   struct Entry {
-    const TabWatcher* watcher;
+    raw_ptr<const TabWatcher> watcher;
     bool sharing;
     uint64_t seq;
   };
@@ -703,7 +705,7 @@ std::vector<CardSnapshot> MediaControlsController::GetCards(
   int visible_count = 0;
   for (size_t i = 0; i < active_entries.size(); ++i) {
     const auto& entry = active_entries[i];
-    const auto* watcher = entry.watcher;
+    const auto* watcher = entry.watcher.get();
     const bool raw_visible = entry.sharing ? true : watcher->visible();
     const bool visible = raw_visible && visible_count < kMaxStackedCards;
     if (visible) {

@@ -1296,9 +1296,10 @@ def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: Sce
         wait_until(
             lambda: sb_eval(f"""(() => {{
                 const info = document.querySelector({json.dumps(card_sel + ' [data-open="media-info"]')});
-                if (!info) return false;
+                const soh = info?.closest('.show-on-hover');
+                if (!info || !soh) return false;
                 const r = info.getBoundingClientRect();
-                return r.width > 0 && r.height > 10 && info.checkVisibility();
+                return r.width > 0 && r.height > 10 && info.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
             }})()"""),
             timeout=4.0,
             interval=0.1,
@@ -1425,9 +1426,10 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
         wait_until(
             lambda: peer_eval(f"""(() => {{
                 const btn = document.querySelector({json.dumps(peer_card + ' [data-open="media-close"]')});
-                if (!btn) return false;
+                const soh = btn?.closest('.show-on-hover');
+                if (!btn || !soh) return false;
                 const r = btn.getBoundingClientRect();
-                return r.width > 0 && r.height > 0 && btn.checkVisibility();
+                return r.width > 0 && r.height > 0 && btn.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
             }})()"""),
             timeout=4.0,
             interval=0.1,

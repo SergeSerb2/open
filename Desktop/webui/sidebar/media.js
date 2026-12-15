@@ -128,7 +128,10 @@ export function mountMediaControls(actions) {
         const hoverSection = el("div", "media-hover-section");
         const infoContainer = el("div", "media-info-container");
         infoContainer.classList.add("show-on-hover");
-        const infoVbox = el("div", "media-info");
+        const infoVbox = el("div", "media-info", {
+            role: "button",
+            tabindex: "0",
+        });
         const titleEl = el("span", "media-title");
         const artistEl = el("span", "media-artist");
         infoVbox.append(titleEl, artistEl);
