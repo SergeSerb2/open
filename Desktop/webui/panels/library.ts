@@ -119,6 +119,12 @@ interface RoutingRule {
   container: string;
 }
 
+interface RoutingDraft extends Omit<RoutingRule, 'id'> {
+  original: RoutingRule | null;
+  saving: boolean;
+  error: string;
+}
+
 interface LibraryPayload {
   mac: boolean;
   otr: boolean;
@@ -215,12 +221,7 @@ let downloadsErrorText = '';
 let boostsQuery = '';
 const localCollapsedFolders = new Map<string, boolean>();
 let routingQuery = '';
-let routingFormOpen = false;
-let routingEditingId = '';
-let routingDraftMatch: 'contains' | 'equal-to' | 'regex' = 'contains';
-let routingDraftPattern = '';
-let routingDraftSpace = '';
-let routingDraftContainer = '';
+let routingDraft: RoutingDraft | null = null;
 let confirmAction: (() => void) | null = null;
 let creatingSpaceOpen = false;
 let renamingSpaceId = '';
@@ -287,10 +288,9 @@ document.addEventListener('keydown', (ev) => {
     renderSectionBody();
     return;
   }
-  if (routingFormOpen) {
+  if (routingDraft) {
     ev.preventDefault();
-    routingFormOpen = false;
-    routingEditingId = '';
+    routingDraft = null;
     renderSection(true);
     return;
   }
@@ -1752,11 +1752,24 @@ function updateSpacesView(): void {
 
 // --- Space Routing section ---------------------------------------------------
 
-function validateRoutingPattern(): string {
-  const val = routingDraftPattern.trim();
+function editRoutingRule(original: RoutingRule | null): void {
+  routingDraft = {
+    original,
+    match_type: original?.match_type ?? 'contains',
+    reference: original?.reference ?? '',
+    open_in: original?.open_in ?? currentPayload?.space_routing.spaces[0]?.id ?? 'little-window',
+    container: original?.container ?? '',
+    saving: false,
+    error: '',
+  };
+  updateRoutingView(true);
+}
+
+function validateRoutingPattern(draft: RoutingDraft): string {
+  const val = draft.reference.trim();
   if (!val)
     return 'Enter a URL or pattern.';
-  if (routingDraftMatch === 'regex') {
+  if (draft.match_type === 'regex') {
     try {
       new RegExp(val);
     } catch (err) {
@@ -1776,15 +1789,7 @@ function buildRoutingShell(): void {
   const addBtn = el('button', 'pill-btn primary-btn', '+ New Rule');
   addBtn.id = 'routing-add-btn';
   addBtn.type = 'button';
-  addBtn.addEventListener('click', () => {
-    routingFormOpen = true;
-    routingEditingId = '';
-    routingDraftMatch = 'contains';
-    routingDraftPattern = '';
-    routingDraftSpace = currentPayload?.space_routing.spaces[0]?.id ?? 'little';
-    routingDraftContainer = '';
-    updateRoutingView(true);
-  });
+  addBtn.addEventListener('click', () => editRoutingRule(null));
   titleRow.appendChild(addBtn);
 
   const searchRow = el('div', 'search-row');
@@ -1825,7 +1830,9 @@ function buildRoutingShell(): void {
     chip.type = 'button';
     chip.dataset['matchType'] = mt;
     chip.addEventListener('click', () => {
-      routingDraftMatch = mt;
+      if (!routingDraft)
+        return;
+      routingDraft.match_type = mt;
       syncRoutingForm();
     });
     matchRow.appendChild(chip);
@@ -1840,13 +1847,12 @@ function buildRoutingShell(): void {
   patternInput.type = 'text';
   patternInput.placeholder = 'e.g. docs.example.com';
   patternInput.addEventListener('input', () => {
-    routingDraftPattern = patternInput.value;
-    const errEl = document.getElementById('routing-error');
-    const err = validateRoutingPattern();
-    if (errEl) {
-      errEl.textContent = err;
-      errEl.hidden = !err;
-    }
+    if (!routingDraft)
+      return;
+    routingDraft.reference = patternInput.value;
+    const err = validateRoutingPattern(routingDraft);
+    errEl.textContent = err;
+    errEl.hidden = !err;
   });
   const errEl = el('div', 'form-error');
   errEl.id = 'routing-error';
@@ -1865,47 +1871,80 @@ function buildRoutingShell(): void {
   const containerSelect = el('select', 'form-select');
   containerSelect.id = 'routing-container';
   containerSelect.addEventListener('change', () => {
-    routingDraftContainer = containerSelect.value;
+    if (routingDraft)
+      routingDraft.container = containerSelect.value;
   });
   containerField.append(containerLabel, containerSelect);
 
+  const saveError = el('div', 'form-error');
+  saveError.id = 'routing-save-error';
+  saveError.setAttribute('role', 'alert');
   const formActions = el('div', 'form-actions');
+  const refreshBtn = el('button', 'pill-btn', 'Refresh rules');
+  refreshBtn.id = 'routing-refresh-btn';
+  refreshBtn.type = 'button';
+  refreshBtn.addEventListener('click', () => {
+    // Keep the original rule for the next save, even after a refresh.
+    routingQuery = '';
+    searchInput.value = '';
+    handler.selectSection('space-routing');
+  });
   const cancelBtn = el('button', 'pill-btn', 'Cancel');
   cancelBtn.id = 'routing-cancel-btn';
   cancelBtn.type = 'button';
   cancelBtn.addEventListener('click', () => {
-    routingFormOpen = false;
-    routingEditingId = '';
+    routingDraft = null;
     syncRoutingForm();
   });
   const saveBtn = el('button', 'pill-btn primary-btn', 'Save Rule');
   saveBtn.id = 'routing-save-btn';
   saveBtn.type = 'submit';
-  formActions.append(cancelBtn, saveBtn);
+  formActions.append(refreshBtn, cancelBtn, saveBtn);
 
-  form.append(matchField, patternField, spaceField, containerField, formActions);
-  form.addEventListener('submit', (ev) => {
+  form.append(matchField, patternField, spaceField, containerField, saveError, formActions);
+  form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    routingDraftPattern = patternInput.value;
-    routingDraftContainer = containerSelect.value;
-    const err = validateRoutingPattern();
+    const draft = routingDraft;
+    if (!draft || draft.saving)
+      return;
+    draft.reference = patternInput.value;
+    const err = validateRoutingPattern(draft);
     if (err) {
       errEl.textContent = err;
       errEl.hidden = false;
       return;
     }
-    const payload: Record<string, unknown> = {
-      reference: routingDraftPattern.trim(),
-      open_in: routingDraftSpace,
-      match_type: routingDraftMatch,
-      container: routingDraftContainer,
-    };
-    if (routingEditingId)
-      payload['id'] = routingEditingId;
-    routingFormOpen = false;
-    routingEditingId = '';
-    syncRoutingForm();
-    void runCommand(handler, 'routing.save_rule', payload);
+    errEl.hidden = true;
+    const {original} = draft;
+    draft.saving = true;
+    form.inert = true;
+    try {
+      const reply = await runCommand(handler, 'routing.save_rule', {
+        reference: draft.reference.trim(),
+        open_in: draft.open_in,
+        match_type: draft.match_type,
+        container: draft.container,
+        ...(original && {id: original.id, original}),
+      });
+      if (routingDraft !== draft)
+        return;
+      if (reply.ok) {
+        routingDraft = null;
+      } else if (reply.error === 'missing-rule') {
+        draft.error = 'This rule was deleted. Your changes are still here.';
+      } else if (reply.error === 'stale-rule') {
+        draft.error = 'This rule changed. Refresh the list and reopen it to edit the latest version.';
+      } else if (reply.error === 'missing-destination') {
+        draft.error = 'The Space or Container was removed. Choose a new destination.';
+      } else {
+        draft.error = 'Could not save this rule. Check the details and try again.';
+      }
+    } catch {
+      draft.error = 'Could not save this rule. Refresh the list and try again.';
+    } finally {
+      draft.saving = false;
+      syncRoutingForm();
+    }
   });
 
   const listWrap = el('div');
@@ -1930,16 +1969,23 @@ function syncRoutingForm(): void {
   const form = document.getElementById('routing-form');
   if (!form || !currentPayload)
     return;
-  form.hidden = !routingFormOpen;
-  if (!routingFormOpen)
+  const draft = routingDraft;
+  form.hidden = !draft;
+  form.inert = Boolean(draft?.saving);
+  if (!draft)
     return;
 
+  const saveError = document.getElementById('routing-save-error')!;
+  saveError.textContent = draft.error;
+  saveError.hidden = !draft.error;
+  document.getElementById('routing-refresh-btn')!.hidden = !draft.error;
+
   for (const chip of form.querySelectorAll<HTMLButtonElement>('.routing-match-chip')) {
-    chip.setAttribute('aria-pressed', String(chip.dataset['matchType'] === routingDraftMatch));
+    chip.setAttribute('aria-pressed', String(chip.dataset['matchType'] === draft.match_type));
   }
   const patternInput = document.getElementById('routing-pattern') as HTMLInputElement;
   if (document.activeElement !== patternInput)
-    patternInput.value = routingDraftPattern;
+    patternInput.value = draft.reference;
 
   const spaceChips = document.getElementById('routing-space-chips');
   if (spaceChips) {
@@ -1949,15 +1995,13 @@ function syncRoutingForm(): void {
       ['little-window', 'Little Open'],
       ['most-recent-space', 'Do not route'],
     ];
-    if (!targets.some(([id]) => id === routingDraftSpace))
-      routingDraftSpace = targets[0]?.[0] ?? 'little-window';
     for (const [id, label] of targets) {
       const chip = el('button', 'pill-btn routing-space-chip', label);
       chip.type = 'button';
       chip.dataset['spaceId'] = id;
-      chip.setAttribute('aria-pressed', String(routingDraftSpace === id));
+      chip.setAttribute('aria-pressed', String(draft.open_in === id));
       chip.addEventListener('click', () => {
-        routingDraftSpace = id;
+        draft.open_in = id;
         syncRoutingForm();
       });
       spaceChips.appendChild(chip);
@@ -1976,7 +2020,12 @@ function syncRoutingForm(): void {
     opt.textContent = c.name;
     containerSelect.appendChild(opt);
   }
-  containerSelect.value = routingDraftContainer;
+  if (draft.container && !currentPayload.space_routing.containers.some(c => c.id === draft.container)) {
+    const removed = new Option('Removed Container', draft.container);
+    removed.disabled = true;
+    containerSelect.add(removed);
+  }
+  containerSelect.value = draft.container;
 }
 
 function updateRoutingView(focusPattern = false): void {
@@ -1984,7 +2033,8 @@ function updateRoutingView(focusPattern = false): void {
     return;
   const routing = currentPayload.space_routing;
   syncRoutingForm();
-  if (focusPattern && routingFormOpen) {
+  if (focusPattern && routingDraft) {
+    document.getElementById('routing-error')!.hidden = true;
     const input = document.getElementById('routing-pattern') as HTMLInputElement | null;
     input?.focus();
   }
@@ -2052,15 +2102,7 @@ function updateRoutingView(focusPattern = false): void {
     editBtn.title = 'Edit rule';
     editBtn.setAttribute('aria-label', `Edit rule ${rule.reference}`);
     editBtn.appendChild(svgIcon('edit', 14));
-    editBtn.addEventListener('click', () => {
-      routingFormOpen = true;
-      routingEditingId = rule.id;
-      routingDraftMatch = rule.match_type;
-      routingDraftPattern = rule.reference;
-      routingDraftSpace = rule.open_in;
-      routingDraftContainer = rule.container;
-      updateRoutingView(true);
-    });
+    editBtn.addEventListener('click', () => editRoutingRule(rule));
 
     const delBtn = el('button', 'icon-btn routing-delete');
     delBtn.type = 'button';

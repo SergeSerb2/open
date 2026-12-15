@@ -171,16 +171,15 @@
        } else if (params->disposition == Disposition::kNewSplitView &&
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,7 @@
  // found in the LICENSE file.
 
  #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
 +#include "open/little_window.h"
-+#include "open/space_routing.h"
 
  #include <algorithm>
  #include <memory>
-@@ -554,6 +556,20 @@
+@@ -554,6 +555,17 @@
        StartupTabProviderImpl(), process_startup, is_incognito_or_guest,
        is_post_crash_launch, promotions_enabled, whats_new_enabled);
    StartupTabs tabs = std::move(result.tabs);
@@ -189,11 +188,8 @@
 +      !command_line_->HasSwitch(switches::kOpenInNewWindow) &&
 +      !command_line_->HasSwitch(switches::kSameTab)) {
 +    std::erase_if(tabs, [this](const StartupTab& tab) {
-+      if (!tab.url.SchemeIsHTTPOrHTTPS() ||
-+          open_desktop::space_routing::MatchRoute(profile_, tab.url.spec(), true) !=
-+              open_desktop::space_routing::kDefaultExternalRoute)
-+        return false;
-+      return open_desktop::OpenExternalLittleWindow(profile_, tab.url) != nullptr;
++      return tab.url.SchemeIsHTTPOrHTTPS() &&
++             open_desktop::OpenExternalLittleWindow(profile_, tab.url);
 +    });
 +    if (tabs.empty())
 +      return;
@@ -240,16 +236,15 @@
        return;
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,7 @@
  // found in the LICENSE file.
 
  #import "chrome/browser/app_controller_mac.h"
 +#include "open/little_window.h"
-+#include "open/space_routing.h"
 
  #include <AppKit/AppKit.h>
  #include <dispatch/dispatch.h>
-@@ -928,6 +930,7 @@
+@@ -928,6 +929,7 @@
  // (NSApplicationDelegate protocol) This is the Apple-approved place to override
  // the default handlers.
  - (void)applicationWillFinishLaunching:(NSNotification*)notification {
@@ -257,15 +252,13 @@
    [self initShareMenu];
  }
 
-@@ -2668,6 +2671,18 @@
+@@ -2668,6 +2670,16 @@
      profile = ProfileManager::MaybeForceOffTheRecordMode(
          profile->GetOriginalProfile());
    }
 +  StartupTabs remaining;
 +  for (const auto& tab : tabs) {
 +    if (!profile->IsOffTheRecord() && tab.url.SchemeIsHTTPOrHTTPS() &&
-+        open_desktop::space_routing::MatchRoute(profile, tab.url.spec(), true) ==
-+            open_desktop::space_routing::kDefaultExternalRoute &&
 +        open_desktop::OpenExternalLittleWindow(profile, tab.url)) {
 +      continue;
 +    }
@@ -276,7 +269,7 @@
    // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser
    // window, not in PWA/app windows which cannot accept new tabs.
    BrowserWindowInterface* browser =
-@@ -2698,7 +2713,7 @@
+@@ -2698,7 +2710,7 @@
                                      : chrome::startup::IsFirstRun::kNo;
    StartupBrowserCreatorImpl launch(base::FilePath(), dummy, first_run);
    launch.OpenTabsInBrowser(browser, chrome::startup::IsProcessStartup::kNo,

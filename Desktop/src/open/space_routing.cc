@@ -164,16 +164,80 @@ bool IsRouteMatching(std::string_view url, const RouteRule& rule) {
   return false;
 }
 
+namespace {
+
+struct RouteTarget {
+  std::string open_in;
+  std::string container;
+};
+
+RouteTarget MatchTarget(Profile* profile,
+                        std::string_view url,
+                        bool from_external) {
+  const auto config = LoadRules(profile);
+  for (const auto& rule : config.rules) {
+    if (IsRouteMatching(url, rule))
+      return {rule.open_in, rule.container};
+  }
+  return {from_external ? config.default_external : kMostRecentSpaceRoute, ""};
+}
+
+std::optional<ResolvedRoute> ResolveRoute(
+    Profile* profile,
+    WindowSpaces* spaces,
+    const GURL& url,
+    const std::optional<std::string>& explicit_container,
+    bool from_external,
+    std::string_view source_space_id) {
+  if (profile->IsOffTheRecord() || !url.is_valid())
+    return std::nullopt;
+  const auto target = MatchTarget(profile, url.spec(), from_external);
+  if (target.open_in == kMostRecentSpaceRoute)
+    return std::nullopt;
+
+  // External startup can precede the first regular window. A Little Open
+  // rule can still select a Container without a source Space to inherit.
+  const Space* source = nullptr;
+  if (spaces) {
+    if (!source_space_id.empty())
+      source = spaces->Find(std::string(source_space_id));
+    if (!source)
+      source = spaces->Find(spaces->active());
+    CHECK(source);
+  }
+  ResolvedRoute route;
+  route.open_in_little_window = target.open_in == kDefaultExternalRoute;
+  const Space* destination = source;
+  if (!route.open_in_little_window) {
+    destination = spaces ? spaces->Find(target.open_in) : nullptr;
+    if (!destination)
+      return std::nullopt;
+    route.target_space = destination->id;
+  }
+  if (HasContainer(profile, target.container))
+    route.target_container = target.container;
+  else if (destination)
+    route.target_container = destination->container;
+  route.use_route_container =
+      !source || ShouldUseRouteContainer(explicit_container, source->container,
+                                         from_external);
+  return route;
+}
+
+}  // namespace
+
 std::string MatchRoute(Profile* profile,
                        std::string_view url,
                        bool from_external) {
-  const auto config = LoadRules(profile);
-  for (const auto& rule : config.rules) {
-    if (IsRouteMatching(url, rule)) {
-      return rule.open_in;
-    }
-  }
-  return from_external ? config.default_external : kMostRecentSpaceRoute;
+  return MatchTarget(profile, url, from_external).open_in;
+}
+
+std::optional<ResolvedRoute> ResolveExternalRoute(
+    Profile* profile,
+    BrowserWindowInterface* regular_window,
+    const GURL& url) {
+  return ResolveRoute(profile, WindowSpaces::MaybeFrom(regular_window), url,
+                      std::nullopt, /*from_external=*/true, {});
 }
 
 bool ShouldUseRouteContainer(
@@ -192,65 +256,15 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
     const std::optional<std::string>& explicit_container,
     bool from_external,
     std::string_view source_space_id) {
-  if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-      window->GetProfile()->IsOffTheRecord() || !url.is_valid()) {
+  if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
     return std::nullopt;
   }
   auto* spaces = WindowSpaces::MaybeFrom(window);
   if (!spaces || spaces->little()) {
     return std::nullopt;
   }
-  const auto config = LoadRules(window->GetProfile());
-  std::string target =
-      from_external ? config.default_external : kMostRecentSpaceRoute;
-  std::string rule_container;
-  for (const auto& rule : config.rules) {
-    if (IsRouteMatching(url.spec(), rule)) {
-      target = rule.open_in;
-      rule_container = rule.container;
-      break;
-    }
-  }
-  const std::string src_id =
-      source_space_id.empty() ? spaces->active() : std::string(source_space_id);
-  const auto* source_space = spaces->Find(src_id);
-  if (!source_space) {
-    source_space = spaces->Find(spaces->active());
-  }
-  CHECK(source_space);
-  if (target == kDefaultExternalRoute) {
-    const std::string resolved_container =
-        !rule_container.empty() &&
-                HasContainer(window->GetProfile(), rule_container)
-            ? rule_container
-            : source_space->container;
-    return ResolvedRoute{
-        "",
-        resolved_container,
-        ShouldUseRouteContainer(explicit_container, source_space->container,
-                                from_external),
-        /*open_in_little_window=*/true,
-    };
-  }
-  if (target == kMostRecentSpaceRoute) {
-    return std::nullopt;
-  }
-  const auto* target_space = spaces->Find(target);
-  if (!target_space) {
-    return std::nullopt;
-  }
-  const std::string resolved_container =
-      !rule_container.empty() &&
-              HasContainer(window->GetProfile(), rule_container)
-          ? rule_container
-          : target_space->container;
-  return ResolvedRoute{
-      target_space->id,
-      resolved_container,
-      ShouldUseRouteContainer(explicit_container, source_space->container,
-                              from_external),
-      /*open_in_little_window=*/false,
-  };
+  return ResolveRoute(window->GetProfile(), spaces, url, explicit_container,
+                      from_external, source_space_id);
 }
 
 }  // namespace open_desktop::space_routing

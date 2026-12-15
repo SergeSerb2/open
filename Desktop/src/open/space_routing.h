@@ -58,6 +58,11 @@ bool ShouldUseRouteContainer(
     const std::optional<std::string>& explicit_container,
     const std::string& source_space_container,
     bool from_external);
+// The regular window may be absent during external startup.
+std::optional<ResolvedRoute> ResolveExternalRoute(
+    Profile* profile,
+    BrowserWindowInterface* regular_window,
+    const GURL& url);
 std::optional<ResolvedRoute> ResolveNewTabRoute(
     BrowserWindowInterface* window,
     const GURL& url,
