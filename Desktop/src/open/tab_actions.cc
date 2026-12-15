@@ -1,4 +1,6 @@
 #include "open/tab_actions.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 
 #include <algorithm>
 #include <map>
@@ -22,6 +24,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -636,6 +639,33 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
   return true;
 }
 
+void UnloadOtherSpaces(BrowserWindowInterface* window) {
+  const auto& spaces = WindowSpaces::From(window);
+  for (auto* tab : *window->GetTabStripModel()) {
+    const auto& data = OpenTabData::From(tab);
+    auto* old = tab->GetContents();
+    if (data.kind() == TabKind::kEssential || data.space() == spaces.active() ||
+        data.parent() || data.glance() || tab->IsActivated() ||
+        OpenTabData::Id(tab) == spaces.placeholder_tab() ||
+        !old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+      continue;
+    }
+    content::WebContents::CreateParams params(
+        old->GetBrowserContext(),
+        CreateContainerSiteInstance(old->GetBrowserContext(),
+                                    old->GetVisibleURL(), data.container()));
+    params.initially_hidden = true;
+    params.desired_renderer_state =
+        content::WebContents::CreateParams::kNoRendererProcess;
+    auto replacement = content::WebContents::Create(params);
+    replacement->GetController().CopyStateFrom(&old->GetController(), true);
+    window->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
+    if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
+            window->GetProfile()))
+      service->TabRestored(tab->GetContents(), tab->IsPinned());
+  }
+}
+
 void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
   auto& spaces = WindowSpaces::From(window);
   auto* strip = window->GetTabStripModel();
@@ -749,6 +779,81 @@ void CloseUnpinned(BrowserWindowInterface* window) {
     window->GetTabStripModel()->CloseTab(
         handle, CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
   }
+}
+
+namespace {
+constexpr char kCalendarEnabled[] = "open.integrations.google_calendar.enabled";
+constexpr char kCalendarPrompted[] =
+    "open.integrations.google_calendar.prompted";
+constexpr char kPills[] = "open.integrations.pills";
+
+std::string CalendarContext(tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  std::string_view path = data.pinned_entry()->virtual_url().path();
+  std::string_view account = "0";
+  if (path.starts_with("/calendar/u/")) {
+    path.remove_prefix(12);
+    account = path.substr(0, path.find('/'));
+  }
+  return data.container() + ":" + std::string(account);
+}
+}  // namespace
+
+bool CalendarAnchor(tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+  if (profile->IsOffTheRecord() || !tab->IsPinned() || !data.pinned_entry())
+    return false;
+  const auto& url = data.pinned_entry()->virtual_url();
+  auto* prefs = profile->GetPrefs();
+  return url.SchemeIs("https") && url.host() == "calendar.google.com" &&
+         prefs->GetBoolean("open.integrations.enabled") &&
+         prefs->GetBoolean(kCalendarEnabled);
+}
+bool CalendarPill(tabs::TabInterface* tab) {
+  return tab->GetBrowserWindowInterface()
+      ->GetProfile()
+      ->GetPrefs()
+      ->GetDict(kPills)
+      .FindBool(CalendarContext(tab))
+      .value_or(true);
+}
+void SetCalendarPill(tabs::TabInterface* tab, bool enabled) {
+  auto* window = tab->GetBrowserWindowInterface();
+  ScopedDictPrefUpdate(window->GetProfile()->GetPrefs(), kPills)
+      ->Set(CalendarContext(tab), enabled);
+  WindowSpaces::From(window).NotifyChanged();
+}
+base::DictValue CalendarPanel(BrowserWindowInterface* window,
+                              std::string_view action,
+                              tabs::TabInterface* tab) {
+  auto& spaces = WindowSpaces::From(window);
+  auto& anchor = spaces.calendar_anchor;
+  auto* prefs = window->GetProfile()->GetPrefs();
+  if (action == "show" && tab && CalendarAnchor(tab))
+    anchor = OpenTabData::Id(tab);
+  auto* current = anchor.empty() ? nullptr : OpenTabData::Find(anchor);
+  bool open = current && CalendarAnchor(current) &&
+              OpenTabData::From(current).Visible(spaces);
+  if (open && (action == "enable" || action == "dismiss")) {
+    prefs->SetBoolean(kCalendarPrompted, true);
+    prefs->SetBoolean(kCalendarEnabled, action == "enable");
+    open = false;
+  }
+  if (action == "close")
+    open = false;
+  if (!open)
+    anchor.clear();
+  bool prompted = prefs->GetBoolean(kCalendarPrompted);
+  if (!action.empty())
+    spaces.NotifyChanged();
+  return base::DictValue()
+      .Set("open", open)
+      .Set("state", open ? (prompted ? "empty" : "prompt") : "closed")
+      .Set("kind", "events")
+      .Set("prompted", prompted)
+      .Set("provider_enabled", prefs->GetBoolean(kCalendarEnabled))
+      .Set("pill_enabled", open && CalendarPill(current));
 }
 
 }  // namespace open_desktop

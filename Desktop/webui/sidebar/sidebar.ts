@@ -93,7 +93,144 @@ function libraryButton(label: string, run: () => void) {
   library.append(button);
 }
 
+let canRename = false;
+let calendarTabs: string[] = [];
+let pills: string[] = [];
+let calendarAnchor = '';
+let hover = 0;
+const panel = document.createElement('aside');
+panel.id = 'calendar-preview';
+panel.hidden = true;
+document.body.append(panel);
+
+function tabById(id: string) {
+  return root.querySelector<HTMLElement>(`[role=tab][data-id="${CSS.escape(id)}"]`);
+}
+
+function editTab(id: string) {
+  const tab = tabById(id);
+  const label = tab?.querySelector<HTMLElement>('[data-open=tab-label-container]');
+  if (!canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
+    return;
+  }
+  const input = document.createElement('input');
+  input.id = 'tab-label-input';
+  input.setAttribute('aria-label', 'Rename tab');
+  input.value = tab.getAttribute('aria-label')!;
+  input.onclick = e => e.stopPropagation();
+  input.ondblclick = e => e.stopPropagation();
+  const result = new Promise<{accepted: boolean}>(resolve => {
+    function finish(commit: boolean) {
+      input.onblur = null;
+      input.remove();
+      document.documentElement.removeAttribute('renaming-tab');
+      if (commit) {
+        resolve(sidebar.renameTab(id, input.value));
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          tab!.animate({scale: ['1', '.98', '1']}, 250);
+        }
+      } else {
+        resolve({accepted: false});
+      }
+    }
+    input.onblur = () => finish(false);
+    input.onkeydown = e => {
+      e.stopPropagation();
+      if (!e.isComposing && (e.key === 'Escape' || e.key === 'Enter')) {
+        e.preventDefault();
+        finish(e.key === 'Enter');
+      }
+    };
+  });
+  label.append(input);
+  document.documentElement.toggleAttribute('renaming-tab', true);
+  input.focus();
+  input.select();
+  return {input, result};
+}
+page.editTab.addListener(async (id, text, commit) => {
+  const editor = editTab(id);
+  if (!editor) {
+    return {accepted: false};
+  }
+  editor.input.value = text;
+  editor.input.dispatchEvent(new KeyboardEvent('keydown', {
+    key: commit ? 'Enter' : 'Escape', bubbles: true,
+  }));
+  return editor.result;
+});
+
+function calendarAction(action: string) {
+  clearTimeout(hover);
+  sidebar.calendar(calendarAnchor, action);
+}
+function hideLater() {
+  clearTimeout(hover);
+  if (calendarAnchor) {
+    hover = window.setTimeout(() => calendarAction('close'), 200);
+  }
+}
+panel.onmouseenter = () => clearTimeout(hover);
+panel.onmouseleave = hideLater;
+root.addEventListener('pointerover', e => {
+  const tab = (e.target as Element).closest<HTMLElement>('[role=tab]');
+  const id = tab?.dataset['id'];
+  if (id && calendarTabs.includes(id) && !e.buttons && !tab.contains(e.relatedTarget as Node|null)) {
+    clearTimeout(hover);
+    hover = window.setTimeout(() => sidebar.calendar(id, 'show'), 400);
+  }
+});
+root.addEventListener('pointerout', e => {
+  const tab = (e.target as Element).closest('[role=tab]');
+  if (tab && !tab.contains(e.relatedTarget as Node|null)) {
+    hideLater();
+  }
+});
+function updatePanel(prompt: boolean) {
+  const anchor = tabById(calendarAnchor);
+  panel.hidden = !anchor;
+  if (!anchor) {
+    return;
+  }
+  panel.textContent = prompt ? 'Show upcoming Google Calendar events here?' : 'No upcoming events';
+  for (const key of prompt ? ['Enable', 'Dismiss'] : ['Close']) {
+    const button = document.createElement('button');
+    button.textContent = key;
+    button.onclick = () => calendarAction(key.toLowerCase());
+    panel.append(button);
+  }
+  const bounds = anchor.getBoundingClientRect();
+  panel.style.top = Math.min(innerHeight - panel.offsetHeight, bounds.bottom) + 'px';
+}
+
+function importFile(source: string) {
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = '.json';
+  file.onchange = async () => {
+    const selected = file.files?.item(0);
+    if (selected) {
+      await sidebar.importFile(source, await selected.text());
+    }
+  };
+  file.click();
+}
+async function exportSpace() {
+  const {json} = await sidebar.exportSpace();
+  if (json) {
+    const link = document.createElement('a');
+    link.download = 'Space.json';
+    link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+}
+
 page.showSidebar.addListener(model => {
+  canRename = model.canRename;
+  calendarTabs = model.calendarTabs;
+  pills = model.calendarPills;
+  calendarAnchor = model.calendarAnchor;
   spaces = model.spaces;
   foldersAvailable = model.foldersAvailable;
   const pinned = model.pinned.map(item);
@@ -115,6 +252,7 @@ page.showSidebar.addListener(model => {
     pinned,
     tabs: model.tabs.map(row),
   });
+  updatePanel(model.calendarPrompt);
   library.hidden = !model.libraryOpen;
   if (model.libraryOpen) {
     library.replaceChildren();
@@ -184,6 +322,10 @@ document.addEventListener('mousedown', e => {
   }
 });
 root.addEventListener('dblclick', e => {
+  const label = (e.target as Element).closest('[data-open=tab-label-container]');
+  if (label) {
+    editTab(label.closest<HTMLElement>('[role=tab]')!.dataset['id']!);
+  }
   if ((e.target as Element).matches('[data-open=space-name]')) {
     sidebar.openSpaceMenu(root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']!);
   }
@@ -212,6 +354,13 @@ root.addEventListener('contextmenu', e => {
   if (tab) {
     const id = tab.dataset['id']!;
     const pinned = tab.hasAttribute('pinned');
+    if (canRename && !tab.hasAttribute('essential')) {
+      action('Rename Tab', () => editTab(id));
+    }
+    if (calendarTabs.includes(id) && tab.hasAttribute('essential')) {
+      const enabled = pills.includes(id);
+      action(enabled ? 'Hide Countdown' : 'Show Countdown', () => sidebar.setPill(id, !enabled));
+    }
     if (tab.hasAttribute('essential')) {
       action('Remove from Essentials', () => sidebar.setKind(id, Kind.kNormal));
       action('Move to Pinned Tabs', () => sidebar.setKind(id, Kind.kPinned));
@@ -256,6 +405,11 @@ root.addEventListener('contextmenu', e => {
     }
   } else if (foldersAvailable) {
     action('New Folder', () => create([], null));
+    action('Unload All Other Spaces', () => sidebar.unloadOtherSpaces());
+    action('Share Space as File…', exportSpace);
+    action('Import Space…', () => importFile('space'));
+    action('Import Bookmarks…', () => importFile('bookmarks'));
+    action('Import from Arc', () => importFile('arc'));
   } else {
     return;
   }

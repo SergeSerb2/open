@@ -1,0 +1,52 @@
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -414,6 +414,7 @@
+     "service_worker_running_info.h",
+     "service_worker_version_base_info.cc",
+     "service_worker_version_base_info.h",
++    "open_frame_activity.h",
+     "partition_session_storage.h",
+     "session_storage_namespace_handle.cc",
+     "session_storage_namespace_handle.h",
+--- /dev/null
++++ b/content/public/browser/open_frame_activity.h
+@@ -0,0 +1,15 @@
++#ifndef CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
++#define CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
++
++#include "content/common/content_export.h"
++
++namespace content {
++class RenderWidgetHost;
++class RenderFrameMetadataProvider;
++
++// For the automation socket. Reporting is scoped to the sampling interval.
++CONTENT_EXPORT RenderFrameMetadataProvider* ReportOpenFrameSubmissions(
++    RenderWidgetHost* host, bool enable);
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -114,6 +114,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_process_host_priority_client.h"
+ #include "content/public/browser/render_widget_host_iterator.h"
++#include "content/public/browser/open_frame_activity.h"
+ #include "content/public/browser/render_widget_host_observer.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/tracked_element_observer.h"
+@@ -2102,6 +2103,13 @@
+   }
+ }
+
++RenderFrameMetadataProvider* ReportOpenFrameSubmissions(
++    RenderWidgetHost* host, bool enable) {
++  auto* provider = RenderWidgetHostImpl::From(host)->render_frame_metadata_provider();
++  provider->ReportAllFrameSubmissionsForTesting(enable);
++  return provider;
++}
++
+ void RenderWidgetHostImpl::AddInputEventObserver(
+     RenderWidgetHost::InputEventObserver* observer) {
+   if (!input_event_observers_.HasObserver(observer)) {

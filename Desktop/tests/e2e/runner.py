@@ -144,6 +144,14 @@ def run_one(
             raise ValueError(f"Unknown backend: {backend_name!r}")
 
         hello = backend.launch()
+        if backend_name == "open":
+            # Apply the same opt-in and its negative control before opening any tabs.
+            startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
+            if negative:
+                startup_prefs.update(dict(getattr(spec, "neg_startup_zen_prefs", ())))
+            for key, value in startup_prefs.items():
+                if key.startswith("zen.integrations."):
+                    backend.call("pref.set", name=key.removeprefix("zen.").replace("-", "_"), value=value)
         spec.fn(backend, fx, ctx)
 
         status = "PASS"

@@ -1,4 +1,7 @@
 #include "open/overlays.h"
+#include "open/page_surface.h"
+#include "open/share.h"
+#include "open/window_drag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -267,6 +270,8 @@ class Host : public views::View,
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
     changes.Init(prefs());
+    changes.Add("open.view.enable_loading_indicator",
+                base::BindRepeating(&Host::Progress, base::Unretained(this)));
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
     changes.Add(
@@ -361,7 +366,7 @@ class Host : public views::View,
     surface->SetBoundsRect(GetLocalBounds());
     return surface;
   }
-  void Toast(std::string id, std::string text, std::string keys) {
+  void Toast(std::string id, std::string text, std::string keys) override {
     if (!toasts())
       Add<Toasts>(kHost + 3, children().size())
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
@@ -477,11 +482,67 @@ class Host : public views::View,
     HoldDrawer(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
                                     url == chrome::kChromeUINewTabPageURL);
   }
+
+  PageSurface* surface() { return Find<PageSurface>(kHost + 4); }
+  PageSurface* EnsureSurface() {
+    if (!surface()) {
+      auto* page = Add<PageSurface>(kHost + 4, 0);
+      page->Position();
+      page->Load(GURL("chrome://open-sidebar/page.html"));
+    }
+    return surface();
+  }
+  base::OneShotTimer pending_progress;
+  base::TimeTicks started_loading;
+  void Progress() {
+    bool loading = web_contents() && web_contents()->IsLoading() &&
+                   !web_contents()->IsFullscreen() &&
+                   prefs()->GetBoolean("open.view.enable_loading_indicator");
+    if (!loading) {
+      pending_progress.Stop();
+      started_loading = {};
+      if (surface())
+        surface()->SetLoading(false, started_loading);
+      return;
+    }
+    if (started_loading.is_null())
+      started_loading = base::TimeTicks::Now();
+    if (surface()) {
+      pending_progress.Stop();
+      surface()->SetLoading(true, started_loading);
+    } else if (!pending_progress.IsRunning()) {
+      // Avoid starting a WebUI renderer for loads that finish immediately.
+      pending_progress.Start(FROM_HERE, base::Milliseconds(80),
+                             base::BindOnce(
+                                 [](Host* host) {
+                                   host->EnsureSurface()->SetLoading(
+                                       true, host->started_loading);
+                                 },
+                                 base::Unretained(this)));
+    }
+  }
+  void DidStartLoading() override { Progress(); }
+  void DidStopLoading() override { Progress(); }
+  void PageChanged() {
+    drag.Attach(web_contents());
+    if (auto* page = surface(); page && page->HasShare())
+      RemoveChildViewT(page);
+    if (web_contents() && !window()->GetProfile()->IsOffTheRecord()) {
+      const auto& url = web_contents()->GetLastCommittedURL();
+      auto link = ParseShareURL(*prefs(), url);
+      if (link.is_dict() && (*link.GetDict().FindString("type") == "space" ||
+                             *link.GetDict().FindString("type") == "folder"))
+        EnsureSurface()->Preview(link.GetDict(), url);
+    }
+    Progress();
+  }
   void PrimaryPageChanged(content::Page&) override {
+    PageChanged();
     UpdateEmptyTab();
     CancelOverride();
   }
   void DidToggleFullscreenModeForTab(bool entered, bool) override {
+    Progress();
     if (entered || !compact || !prefs()->GetBoolean("open.compact.flash") ||
         !active() || active()->IsSplit() ||
         OpenTabData::From(active()).parent())
@@ -492,7 +553,14 @@ class Host : public views::View,
                                Hold::kFlash, false));
   }
   void TabChanged(content::WebContents* contents) {
+    pending_progress.Stop();
+    started_loading = {};
     Observe(contents);
+    if (!WindowSpaces::From(window()).calendar_anchor.empty())
+      CalendarPanel(window(), "close");
+    if (surface())
+      RemoveChildViewT(surface());
+    PageChanged();
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
@@ -622,6 +690,7 @@ class Host : public views::View,
   }
 
   raw_ptr<BrowserView> view_;
+  WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
@@ -696,6 +765,12 @@ void Drawer::Hidden() {
 }
 }  // namespace
 
+PageSurface* GetPageSurface(BrowserView* view) {
+  return Get(view)->surface();
+}
+WindowDrag* GetWindowDrag(BrowserView* view) {
+  return &Get(view)->drag;
+}
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
@@ -703,6 +778,8 @@ void InstallOverlays(BrowserView* view) {
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
+    if (host->surface())
+      host->surface()->Position();
     if (host->drawer())
       host->drawer()->SetVisible(!view->IsFullscreen());
   }
@@ -777,7 +854,8 @@ void CloseUrlbar(BrowserView* view, bool save) {
     tab->GetContents()->Focus();
 }
 bool ImplementsAction(std::string_view id) {
-  return FindShortcut(id) || Urlbar::Implements(id);
+  return id == "unload-all-other-spaces" || FindShortcut(id) ||
+         Urlbar::Implements(id);
 }
 bool RunAction(Window* window, std::string_view id) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -786,6 +864,10 @@ bool RunAction(Window* window, std::string_view id) {
     return false;
   auto* strip = window->GetTabStripModel();
   auto* active = strip->GetActiveTab();
+  if (id == "unload-all-other-spaces") {
+    UnloadOtherSpaces(window);
+    return true;
+  }
   const auto* binding = FindShortcut(id);
   if (binding && binding->command)
     return chrome::ExecuteCommand(window, binding->command);

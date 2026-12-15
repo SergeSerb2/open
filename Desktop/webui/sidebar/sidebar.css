@@ -1032,3 +1032,37 @@ svg[filled] {
 #library button:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
+
+[data-open=tab-label-container]:has(#tab-label-input) > span { display: none; }
+
+#tab-label-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  outline: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, Canvas 70%, transparent);
+}
+
+#calendar-preview {
+  position: fixed;
+  z-index: 10;
+  inset-inline: 8px;
+  background: Canvas;
+  color: CanvasText;
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 4px 16px #0003;
+}
+
+#calendar-preview button {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  border-radius: 6px;
+  padding: 6px;
+}

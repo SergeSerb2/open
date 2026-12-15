@@ -26,6 +26,10 @@ struct NativeWebKeyboardEvent;
 }
 
 namespace open_desktop {
+class PageSurface;
+class WindowDrag;
+PageSurface* GetPageSurface(BrowserView* view);
+WindowDrag* GetWindowDrag(BrowserView* view);
 
 void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);

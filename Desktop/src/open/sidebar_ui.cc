@@ -1,4 +1,9 @@
 #include "open/sidebar_ui.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "components/prefs/pref_service.h"
+#include "open/share.h"
+#include "open/sidebar_import.h"
 
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -67,7 +72,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   auto* contents = tab->GetContents();
   auto row = mojom::Row::New();
   row->id = OpenTabData::Id(tab);
-  auto title = tab->GetTitle();
+  auto title = data.Title(tab);
   row->name = title.empty() ? contents->GetVisibleURL().spec()
                             : base::UTF16ToUTF8(title);
   if (auto split = tab->GetSplit()) {
@@ -127,6 +132,17 @@ class SidebarUI::Handler
     if (page_.is_bound()) {
       page_->SetImplicitHover(hovered);
     }
+  }
+
+  void EditTab(const std::string& id,
+               const std::string& text,
+               bool commit,
+               mojom::SidebarPage::EditTabCallback callback) {
+    if (!window_ || !page_.is_bound())
+      return std::move(callback).Run(false);
+    weak_.InvalidateWeakPtrs();
+    SendModel();
+    page_->EditTab(id, text, commit, std::move(callback));
   }
 
   void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback) {
@@ -195,6 +211,12 @@ class SidebarUI::Handler
     model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
     model->library_open = spaces().library_open();
+    model->can_rename =
+        window_->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
+    auto panel = CalendarPanel(window_.get(), "");
+    model->calendar_anchor = spaces().calendar_anchor;
+    model->calendar_prompt =
+        panel.FindBool("open").value() && !panel.FindBool("prompted").value();
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       model->spaces.push_back(
@@ -220,6 +242,13 @@ class SidebarUI::Handler
          PinnedItems(window_.get(), model->active_space_id)) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
+    for (auto* tab : SidebarTabs(window_.get())) {
+      if (CalendarAnchor(tab) && OpenTabData::From(tab).Visible(spaces())) {
+        model->calendar_tabs.push_back(OpenTabData::Id(tab));
+        if (CalendarPill(tab))
+          model->calendar_pills.push_back(OpenTabData::Id(tab));
+      }
+    }
     page_->ShowSidebar(std::move(model));
   }
 
@@ -230,6 +259,73 @@ class SidebarUI::Handler
                    OpenTabData::From(tab).Visible(spaces())
                ? tab
                : nullptr;
+  }
+
+  void RenameTab(const std::string& id,
+                 const std::string& text,
+                 RenameTabCallback callback) override {
+    auto* tab = Find(id);
+    if (!tab || OpenTabData::From(tab).kind() == TabKind::kEssential ||
+        !window_->GetProfile()->GetPrefs()->GetBoolean(
+            "open.tabs.rename_tabs")) {
+      return std::move(callback).Run(false);
+    }
+    auto& data = OpenTabData::From(tab);
+    auto previous = data.custom_title();
+    data.Rename(tab, text);
+    if (!data.custom_title().empty() && data.custom_title() != previous) {
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+        delegate->Toast("zen-tabs-renamed", "Tab renamed", {});
+    }
+    std::move(callback).Run(true);
+  }
+  void Calendar(const std::string& id, const std::string& action) override {
+    if (!window_)
+      return;
+    if (action == "show" || action == "close" || action == "dismiss" ||
+        action == "enable")
+      CalendarPanel(window_.get(), action, Find(id));
+  }
+  void SetPill(const std::string& id, bool enabled) override {
+    if (auto* tab = Find(id); tab && CalendarAnchor(tab))
+      SetCalendarPill(tab, enabled);
+  }
+  void UnloadOtherSpaces() override {
+    if (window_)
+      open_desktop::UnloadOtherSpaces(window_.get());
+  }
+  void ImportFile(const std::string& source,
+                  const std::string& json,
+                  ImportFileCallback callback) override {
+    if (!window_ || window_->GetProfile()->IsOffTheRecord())
+      return std::move(callback).Run(false);
+    auto doc = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+    bool accepted = false;
+    if (doc && source == "arc" && doc->is_dict()) {
+      auto imported = ImportArcSidebar(window_.get(), doc->GetDict(), nullptr);
+      accepted = imported.FindInt("spaces_imported").value_or(0) > 0 ||
+                 imported.FindInt("essentials_imported").value_or(0) > 0;
+    } else if (doc && source == "bookmarks" && doc->is_list()) {
+      accepted = ImportBookmarks(window_.get(), doc->GetList()).has_value();
+    } else if (doc && source == "space" && doc->is_dict()) {
+      accepted = ImportShare(window_.get(), doc->GetDict());
+    }
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+      delegate->Toast(
+          "import", accepted ? "Import complete" : "Could not import this file",
+          {});
+    std::move(callback).Run(accepted);
+  }
+  void ExportSpace(ExportSpaceCallback callback) override {
+    std::string json;
+    if (window_ && !window_->GetProfile()->IsOffTheRecord()) {
+      auto doc = SerializeSpace(window_.get(), spaces().active());
+      if (ValidateShare(doc))
+        json = base::WriteJson(doc).value_or("");
+    }
+    std::move(callback).Run(json);
   }
 
   void Rendered(uint32_t revision) override {
@@ -490,6 +586,15 @@ void SidebarUI::SetImplicitHover(bool hovered) {
   }
 }
 
+void SidebarUI::EditTab(const std::string& id,
+                        const std::string& text,
+                        bool commit,
+                        mojom::SidebarPage::EditTabCallback callback) {
+  if (!handler_)
+    return std::move(callback).Run(false);
+  handler_->EditTab(id, text, commit, std::move(callback));
+}
+
 void SidebarUI::GetRowBounds(
     mojom::SidebarPage::GetRowBoundsCallback callback) {
   if (handler_) {
@@ -519,6 +624,12 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver) {
   OverlayPipe<mojom::CompactOverlayHandler>::Bind(web_ui()->GetWebContents(),
                                                   std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver) {
+  OverlayPipe<mojom::PageSurfaceHandler>::Bind(web_ui()->GetWebContents(),
+                                               std::move(receiver));
 }
 
 void SidebarUI::BindInterface(
