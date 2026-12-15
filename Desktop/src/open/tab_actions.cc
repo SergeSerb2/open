@@ -33,6 +33,7 @@ namespace open_desktop {
 namespace {
 
 bool creating_unsynced_window = false;
+bool creating_little_window = false;
 
 // The strip owns the order. Insert at the end of the destination run, or at
 // its start when removing an Essential.
@@ -77,11 +78,18 @@ bool ValidSpace(const std::string& name,
 }
 
 void InitializeWindow(BrowserWindowInterface* window) {
+  if (CreatingLittleWindow())
+    WindowSpaces::From(window).MarkLittle();
   WindowSpaces::From(window).Initialize(window, !creating_unsynced_window,
                                         base::BindRepeating(&RestorePreview));
 }
 
-BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile) {
+bool CreatingLittleWindow() {
+  return creating_little_window;
+}
+
+BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little) {
+  base::AutoReset<bool> popup(&creating_little_window, little);
   base::AutoReset<bool> unsynced(&creating_unsynced_window, true);
   return chrome::OpenEmptyWindow(profile, false);
 }

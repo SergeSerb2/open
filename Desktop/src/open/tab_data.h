@@ -96,11 +96,8 @@ class WindowSpaces {
   std::string calendar_anchor;
   std::string last_calendar_tab;
   std::map<std::string, std::string> calendar_states;
-  bool library_open() const { return library_open_; }
-  void ToggleLibrary() {
-    library_open_ = !library_open_;
-    NotifyChanged();
-  }
+  bool urlbar_only() const { return urlbar_only_; }
+  void set_urlbar_only(bool value) { urlbar_only_ = value; }
   void NotifyChanged() { changed_.Notify(); }
   const std::string& placeholder_tab() const { return placeholder_tab_; }
   void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
@@ -176,7 +173,7 @@ class WindowSpaces {
 
  private:
   bool little_ = false;
-  bool library_open_ = false;
+  bool urlbar_only_ = false;
   bool closing_ = false;
   bool transferring_ = false;
   bool synced_ = true;
@@ -223,6 +220,10 @@ class OpenTabData {
   static std::string Serialize(content::WebContents* contents);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
+  void SetDetachedSpace(const Space& space) {
+    space_ = space.id;
+    folder_.reset();
+  }
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const std::string& container() const { return container_; }

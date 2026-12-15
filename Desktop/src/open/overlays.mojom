@@ -51,6 +51,7 @@ enum Hold { kHover, kUserShow, kPopup, kFlash, kRenaming, kDragging, kEmptyTab }
 struct CompactOverlayModel {
   uint32 width;
   bool collapsed;
+  bool right;
   array<Hold> holds;
 };
 
@@ -116,4 +117,44 @@ interface PageSurfaceHandler {
   Observe(pending_remote<PageSurfacePage> page);
   SetSolidRects(array<SolidRect> rects);
   AcceptShare();
+};
+
+// A panel pipe belongs to one hosted WebContents. Item IDs come from
+// the browser and are resolved again against the current model on click.
+struct PanelItem {
+  string id;
+  string label;
+  string detail;
+  bool selected;
+};
+struct PanelModel {
+  string kind;
+  string section;
+  string title;
+  string query;
+  string layout;
+  bool right;
+  bool customizing;
+  bool closed_tabs;
+  bool copied;
+  bool back_enabled;
+  array<PanelItem> navigation;
+  array<PanelItem> items;
+};
+interface PanelPage {
+  Update(PanelModel model);
+  ReadRendered() => (bool rendered, string anchor_position);
+};
+interface PanelHandler {
+  Observe(pending_remote<PanelPage> page);
+  SetSolidRects(array<SolidRect> rects);
+  Dismiss();
+  SelectSection(string section);
+  Customize(bool enabled);
+  SetHidden(string section, bool hidden);
+  Filter(string query);
+  Activate(string id);
+  SelectLayout(string layout);
+  Advance(array<uint32> essentials);
+  Back();
 };

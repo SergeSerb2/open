@@ -1,0 +1,25 @@
+#ifndef OPEN_LITTLE_WINDOW_H_
+#define OPEN_LITTLE_WINDOW_H_
+
+#include <string>
+#include <vector>
+
+class BrowserWindowInterface;
+class Profile;
+class GURL;
+
+namespace open_desktop {
+BrowserWindowInterface* RegularWindow(Profile* profile);
+BrowserWindowInterface* OpenLittleWindow(Profile* profile,
+                                         const GURL& url,
+                                         const std::string& container);
+void ExpandLittleWindow(BrowserWindowInterface* window);
+struct Adoption {
+  int window;
+  std::string space;
+  std::vector<std::string> tabs;
+};
+Adoption AdoptLittleTabs(BrowserWindowInterface* source,
+                         const std::string& space);
+}  // namespace open_desktop
+#endif

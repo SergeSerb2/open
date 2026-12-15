@@ -75,6 +75,7 @@
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/version.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -113,6 +114,30 @@ constexpr Command kCommands[] = {
     {"app.quit", ""},
     {"events.subscribe", "names:l"},
     {"pref.set", "name:s value:v"},
+    {"library.toggle", "window:i tab:s?"},
+    {"library.state", "window:i"},
+    {"library.customize", "window:i enabled:b"},
+    {"library.set_tab_hidden", "window:i tab:s hidden:b"},
+    {"library.history_items", "window:i closed_tabs:b?"},
+    {"library.history_restore", "window:i url:s"},
+    {"little_window.open", "url:s? container:s?"},
+    {"little_window.state", "window:i"},
+    {"little_window.open_in_space", "window:i space:s?"},
+    {"welcome.state", "window:i"},
+    {"welcome.advance", "window:i select_essentials:v?"},
+    {"settings.open", "pane:s?"},
+    {"settings.state", ""},
+    {"settings.filter", "query:s"},
+    {"settings.select_layout", "layout:s"},
+    {"settings.set_recommended_perf", "enabled:b"},
+    {"settings.close", ""},
+    {"popover.open", "window:i kind:s"},
+    {"popover.state", "window:i"},
+    {"site_control.close", "window:i"},
+    {"about.open", ""},
+    {"about.state", ""},
+    {"about.copy_info", ""},
+    {"about.close", ""},
     {"command.run", "window:i action:s"},
     {"window.list", ""},
     {"window.new", "synced:b?"},
@@ -206,7 +231,7 @@ Dict Hello() {
   return Dict()
       .Set("protocol", 1)
       .Set("product", "Open Desktop")
-      .Set("version", version)
+      .Set("version", kOpenVersion)
       .Set("engine",
            Dict().Set("version", version).Set("commit", kChromiumRevision))
       .Set("os", version_info::GetOSType())
@@ -704,7 +729,7 @@ Dict State(Window* window) {
                    .Set("visible", sidebar_visible)
                    .Set("width", sidebar_width)
                    .Set("expanded", vertical && !vertical->IsCollapsed())
-                   .Set("side", "left"))
+                   .Set("side", GetFrameMode(view).right ? "right" : "left"))
           .Set("urlbar",
                Dict()
                    .Set("open", bar && bar->IsFocusWithin())
@@ -1197,6 +1222,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("no_such_window", cmd, Dict().Set("window", *id)));
     }
   }
+  if (cmd.starts_with("library.") || cmd.starts_with("little_window.") ||
+      cmd.starts_with("welcome.") || cmd.starts_with("settings.") ||
+      cmd.starts_with("popover.") || cmd == "site_control.close" ||
+      cmd.starts_with("about.")) {
+    return PanelCommand(cmd, window, args, std::move(reply));
+  }
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
@@ -1343,6 +1374,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const auto& name = *args.FindString("name");
     auto* prefs = ProfileManager::GetLastUsedProfile()->GetPrefs();
     constexpr std::string_view switches[] = {
+        "library.enabled",
+        "library.history.closed_tabs",
+        "sidebar.on_right",
+        "welcome.seen",
         "migration.bookmarks_as_pinned_folders",
         "window_drag.enabled",
         "device_sync.normal_tabs",

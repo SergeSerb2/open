@@ -37,6 +37,8 @@
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/floating_view.h"
+#include "open/little_window.h"
+#include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
@@ -51,6 +53,7 @@
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_targeter.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 
 #if BUILDFLAG(IS_LINUX)
 #include "ui/aura/window.h"
@@ -61,7 +64,10 @@
 namespace open_desktop {
 
 FloatingView::FloatingView(BrowserView* owner)
-    : views::WebView(owner->browser()->GetProfile()), owner_(owner) {
+    : FloatingView(owner->browser()->GetProfile(), owner) {}
+
+FloatingView::FloatingView(Profile* profile, BrowserView* owner)
+    : views::WebView(profile), owner_(owner) {
   SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 }
@@ -255,6 +261,7 @@ class Host : public views::View,
 #endif
              public views::ViewTargeterDelegate,
              public views::FocusChangeListener,
+             public views::WidgetObserver,
              public SidebarOverlayDelegate,
              public content::RenderWidgetHost::InputEventObserver,
              public content::RenderWidgetHostObserver,
@@ -263,21 +270,27 @@ class Host : public views::View,
  public:
   explicit Host(BrowserView* view)
       : view_(view),
-        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this) {
+        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
+        panels(view, this) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetLayoutManager(std::make_unique<views::FillLayout>());
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
+    widget_.Observe(view_->GetWidget());
     changes.Init(prefs());
     changes.Add("open.view.enable_loading_indicator",
                 base::BindRepeating(&Host::Progress, base::Unretained(this)));
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
+    changes.Add("open.sidebar.on_right",
+                base::BindRepeating(&Host::SidebarSideChanged,
+                                    base::Unretained(this)));
     changes.Add(
         kShortcutConflictPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
-    compact = prefs()->GetBoolean("open.compact");
+    compact = prefs()->GetBoolean("open.compact") &&
+              !WindowSpaces::From(window()).little();
     width_saved = strip()->uncollapsed_width();
     if (compact)
       strip()->SetVisible(false);
@@ -319,12 +332,36 @@ class Host : public views::View,
   }
   base::ScopedObservation<aura::Window, aura::WindowObserver> native_{this};
 #endif
+  void OnWidgetDestroying(views::Widget*) override { widget_.Reset(); }
+  void OnWidgetBoundsChanged(views::Widget* widget,
+                             const gfx::Rect& bounds) override {
+    if (!panels.Find("little") || widget->IsMaximized() ||
+        widget->IsMinimized() || widget->IsFullscreen())
+      return;
+    prefs()->SetInteger("open.little.width", std::max(400, bounds.width()));
+    prefs()->SetInteger("open.little.height", std::max(300, bounds.height()));
+  }
+  void OnWidgetActivationChanged(views::Widget*, bool active) override {
+    if (!active)
+      DismissOnBlur();
+  }
+  void DismissOnBlur() {
+    if (!WindowSpaces::From(window()).urlbar_only())
+      return;
+    // Omnibox acceptance changes focus before the navigation commits.
+    blur_.Start(FROM_HERE, base::TimeDelta(), this, &Host::CheckBlur);
+  }
+  void CheckBlur() {
+    if (WindowSpaces::From(window()).urlbar_only() && web_contents() &&
+        !web_contents()->GetController().GetPendingEntry() &&
+        (!GetWidget()->IsActive() ||
+         !view_->GetLocationBarView()->IsFocusWithin()))
+      GetWidget()->Close();
+  }
   void NewTab() override { RunAction(window(), "new-tab"); }
   void ToggleLibrary() override {
     DismissUrlbar();
-    auto& spaces = WindowSpaces::From(window());
-    spaces.ToggleLibrary();
-    HoldDrawer(Hold::kPopup, spaces.library_open());
+    panels.ToggleLibrary("");
   }
   void DismissUrlbar() override {
     if (bar())
@@ -335,7 +372,10 @@ class Host : public views::View,
   }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
     auto* field = view_->GetLocationBarView();
-    if (compact && field && field->Contains(before) != field->Contains(now))
+    if (field && field->Contains(before) && !field->Contains(now))
+      DismissOnBlur();
+    if (IsCompact(view_) && field &&
+        field->Contains(before) != field->Contains(now))
       view_->InvalidateLayout();
   }
   bool DoesIntersectRect(const views::View*,
@@ -399,7 +439,8 @@ class Host : public views::View,
       active()->GetContents()->Focus();
   }
   void CompactChanged() {
-    bool value = prefs()->GetBoolean("open.compact");
+    bool value = prefs()->GetBoolean("open.compact") &&
+                 !WindowSpaces::From(window()).little();
     if (compact == value)
       return;
     if (value)
@@ -421,8 +462,7 @@ class Host : public views::View,
     view_->GetWidget()->LayoutRootViewIfNecessary();
   }
   void HoldDrawer(Hold reason, bool set) {
-    if (!compact || (set && view_->IsFullscreen()) ||
-        holds.contains(reason) == set)
+    if ((set && !IsCompact(view_)) || holds.contains(reason) == set)
       return;
     if (set)
       holds.insert(reason);
@@ -440,16 +480,25 @@ class Host : public views::View,
                       &Host::TrackEdge);
     }
   }
+  void SidebarSideChanged() {
+    if (drawer())
+      drawer()->Update();
+  }
+  int SidebarDistance(int x) const {
+    return prefs()->GetBoolean("open.sidebar.on_right") ? width() - 1 - x : x;
+  }
   bool WithinHoverEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    return point.x() < 0 && point.x() >= -200 && point.y() >= -7 &&
+    const int x = SidebarDistance(point.x());
+    return x < 0 && x >= -200 && point.y() >= -7 &&
            point.y() <= height() + 7;
   }
   void TrackEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    if (point.x() < -200 || point.x() > width_saved + 12 || point.y() < -7 ||
+    const int x = SidebarDistance(point.x());
+    if (x < -200 || x > width_saved + 12 || point.y() < -7 ||
         point.y() > height() + 7)
       Leave();
     else
@@ -462,6 +511,8 @@ class Host : public views::View,
                                  Hold::kHover, false));
   }
   void Open(bool newtab) {
+    if (panels.Find("library"))
+      panels.Dismiss();
     if (bar()) {
       bool toggle = newtab && bar()->newtab();
       CloseUrlbar(view_, toggle);
@@ -476,7 +527,7 @@ class Host : public views::View,
     bar()->Open(value);
   }
   void UpdateEmptyTab() {
-    if (!compact || !web_contents())
+    if (!IsCompact(view_) || !web_contents())
       return;
     const auto& url = web_contents()->GetVisibleURL();
     HoldDrawer(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
@@ -539,14 +590,21 @@ class Host : public views::View,
   }
   void PrimaryPageChanged(content::Page&) override {
     PageChanged();
+    const auto& url = web_contents()->GetLastCommittedURL();
+    if (WindowSpaces::From(window()).urlbar_only() && !url.is_empty() &&
+        !url.IsAboutBlank() && url != chrome::kChromeUINewTabURL &&
+        url != chrome::kChromeUINewTabPageURL)
+      ExpandLittleWindow(window());
+    if (auto* panel = panels.Find("little"))
+      panel->Update();
     UpdateEmptyTab();
     CancelOverride();
   }
   void DidToggleFullscreenModeForTab(bool entered, bool) override {
     Progress();
-    if (entered || !compact || !prefs()->GetBoolean("open.compact.flash") ||
-        !active() || active()->IsSplit() ||
-        OpenTabData::From(active()).parent())
+    if (entered || !IsCompact(view_) ||
+        !prefs()->GetBoolean("open.compact.flash") || !active() ||
+        active()->IsSplit() || OpenTabData::From(active()).parent())
       return;
     HoldDrawer(Hold::kFlash, true);
     flash.Start(FROM_HERE, base::Milliseconds(800),
@@ -562,6 +620,7 @@ class Host : public views::View,
     if (surface())
       RemoveChildViewT(surface());
     PageChanged();
+    panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
@@ -583,6 +642,19 @@ class Host : public views::View,
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (code == ui::VKEY_ESCAPE && !mods && panels.Escape())
+      return true;
+    if (panels.Find("welcome"))
+      return false;
+    if (code == ui::VKEY_F && mods == kAlt &&
+        !WindowSpaces::From(window()).little()) {
+      DismissUrlbar();
+      if (panels.Find("app-menu"))
+        panels.Dismiss();
+      else
+        panels.Show("app-menu");
+      return true;
+    }
     if (bar() && bar()->Key(code, mods))
       return true;
     for (const auto& binding : RegisteredShortcuts()) {
@@ -695,6 +767,9 @@ class Host : public views::View,
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
+  base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};
+  base::OneShotTimer blur_;
+  Panels panels;
   PrefChangeRegistrar changes;
   base::flat_set<ToolbarHold> toolbar_holds;
   base::RepeatingTimer toolbar_edge;
@@ -732,6 +807,7 @@ void Drawer::Update() {
   if (page_)
     page_->Update(mojom::CompactOverlayModel::New(
         host->width_saved, owner()->IsVerticalTabStripCollapsed(),
+        host->prefs()->GetBoolean("open.sidebar.on_right"),
         std::vector<Hold>(host->holds.begin(), host->holds.end())));
 }
 void Drawer::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
@@ -774,6 +850,28 @@ WindowDrag* GetWindowDrag(BrowserView* view) {
   auto* host = Get(view);
   return host ? &host->drag : nullptr;
 }
+Panels* GetPanels(Window* window) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* host = view ? Get(view) : nullptr;
+  return host ? &host->panels : nullptr;
+}
+
+void PinPopover(BrowserView* view, bool pinned) {
+  Get(view)->HoldDrawer(Hold::kPopup, pinned);
+}
+
+FrameMode GetFrameMode(views::View* view) {
+  auto* host = Get(view);
+  if (!host)
+    return {};
+  auto* prefs = host->prefs();
+  return {prefs->GetBoolean("open.sidebar.on_right"),
+          prefs->GetString("open.layout") != "single",
+          WindowSpaces::From(host->window()).little(),
+          host->panels.Find("welcome") != nullptr,
+          WindowSpaces::From(host->window()).urlbar_only()};
+}
+
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
@@ -798,7 +896,8 @@ bool ShowCompactToolbar(views::View* view) {
 }
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->view_->IsFullscreen();
+  return host && host->compact && !host->view_->IsFullscreen() &&
+         !WindowSpaces::From(host->window()).little();
 }
 void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -809,12 +908,12 @@ void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
     host->toolbar_holds.insert(hold);
   else
     host->toolbar_holds.erase(hold);
-  if (host->compact)
+  if (IsCompact(view))
     view->InvalidateLayout();
 }
 views::WebView* VisibleSidebar(BrowserView* view) {
   auto* host = Get(view);
-  if (host && host->compact)
+  if (IsCompact(view))
     return host->holds.empty() ? nullptr : host->drawer();
   return static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
 }
@@ -868,6 +967,20 @@ bool RunAction(Window* window, std::string_view id) {
     return false;
   auto* strip = window->GetTabStripModel();
   auto* active = strip->GetActiveTab();
+  if (host->panels.Find("welcome"))
+    return false;
+  const bool little = WindowSpaces::From(window).little();
+  if ((little || host->panels.Find("library")) &&
+      (id == "toggle-sidebar" || id == "compact-mode-toggle" ||
+       id == "compact-mode-show-sidebar"))
+    return false;
+  if (little && id == "glance-expand")
+    return !AdoptLittleTabs(window, "").tabs.empty();
+  if (little && (id.starts_with("split-view-") || id == "new-empty-split-view" ||
+                 id == "glance-split"))
+    return false;
+  if (id == "key_preferences")
+    return host->panels.Show("settings") != nullptr;
   if (id == "unload-all-other-spaces") {
     UnloadOtherSpaces(window);
     return true;
@@ -888,17 +1001,8 @@ bool RunAction(Window* window, std::string_view id) {
   if (id == "new-unsynced-window")
     return Urlbar::Run(view, "blank-window");
   if (id == "new-little-window" || id == "little-window") {
-    auto* little = OpenUnsyncedWindow(window->GetProfile());
-    if (!little)
-      return false;
-    WindowSpaces::From(little).MarkLittle();
-    auto* child = BrowserView::GetBrowserViewForBrowser(little);
-    auto bounds = view->GetWidget()->GetWindowBoundsInScreen();
-    bounds.ClampToCenteredSize(gfx::Size(680, 360));
-    child->GetWidget()->SetBounds(bounds);
-    Get(child)->strip()->SetVisible(false);
-    Get(child)->Open(true);
-    return true;
+    return OpenLittleWindow(window->GetProfile(), GURL(),
+                            OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
     host->ToggleLibrary();
@@ -965,6 +1069,10 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
+  if (pressed && host->panels.overlay() &&
+      !host->panels.overlay()->HitTestPoint(point) &&
+      !host->panels.Find("welcome"))
+    host->panels.Dismiss();
   if (pressed && host->bar() && !host->bar()->HitTestPoint(point)) {
     // Sidebar tabs, menus and New Tab handle the click before dismissal.
     auto* sidebar = VisibleSidebar(view);
@@ -977,8 +1085,9 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   if (!IsCompact(view))
     return;
   int edge = host->toolbar_hover ? view->top_container()->height() : 8;
-  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && point.x() >= 8);
-  if (point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
+  const int x = host->SidebarDistance(point.x());
+  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && x >= 8);
+  if (x >= 0 && x < 6 && point.y() >= 0 &&
       point.y() < view->height())
     host->HoldDrawer(Hold::kHover, true);
 }
@@ -996,13 +1105,13 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     return;
   }
   auto* sidebar = state.FindDict("sidebar");
-  if (host->compact) {
+  if (IsCompact(view)) {
     sidebar->Set("width", host->width_saved);
     sidebar->Set("visible", !host->holds.empty() && !view->IsFullscreen());
   }
   state.Set("compact",
             base::DictValue()
-                .Set("enabled", host->compact)
+                .Set("enabled", IsCompact(view))
                 .Set("sidebar_held", host->holds.contains(Hold::kUserShow)));
   if (host->bar())
     state.Set("urlbar", host->bar()->State());

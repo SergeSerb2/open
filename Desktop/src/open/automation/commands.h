@@ -22,6 +22,11 @@ void Dispatch(std::string_view command,
               const base::DictValue& args,
               Reply reply);
 
+void PanelCommand(std::string_view command,
+                  BrowserWindowInterface* window,
+                  const base::DictValue& args,
+                  Reply reply);
+
 base::DictValue SendKey(BrowserWindowInterface* window,
                         const base::DictValue& args);
 base::DictValue SendText(BrowserWindowInterface* window, std::string_view text);

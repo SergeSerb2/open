@@ -81,19 +81,6 @@ const actions: SidebarActions = {
 const render = location.hash === '#compact' ?
     mountDrawer(root, actions) : mountSidebar(root, actions);
 
-const library = document.createElement('nav');
-library.setAttribute('aria-label', 'Library');
-library.id = 'library';
-library.hidden = true;
-root.after(library);
-
-function libraryButton(label: string, run: () => void) {
-  const button = document.createElement('button');
-  button.textContent = label;
-  button.onclick = run;
-  library.append(button);
-}
-
 let canRename = false;
 let calendarTabs: string[] = [];
 let pills: string[] = [];
@@ -261,21 +248,6 @@ page.showSidebar.addListener(model => {
   });
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
-  library.hidden = !model.libraryOpen;
-  if (model.libraryOpen) {
-    library.replaceChildren();
-    libraryButton('Close Library', actions.openLibrary);
-    libraryButton('Downloads', () => sidebar.openLibraryPage(false));
-    libraryButton('History', () => sidebar.openLibraryPage(true));
-    if (model.foldersAvailable) {
-      for (const space of spaces) {
-        libraryButton(space.name, () => {
-          actions.openLibrary();
-          actions.switchSpace(space.id);
-        });
-      }
-    }
-  }
   if (model.revision) {
     sidebar.rendered(model.revision);
   }
