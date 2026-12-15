@@ -8,18 +8,24 @@
 #include "base/auto_reset.h"
 #include "base/callback_list.h"
 #include "base/containers/flat_set.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "url/gurl.h"
 
 class BrowserWindowInterface;
+class Profile;
 class TabStripModel;
 namespace content {
+class BrowserContext;
+class SiteInstance;
 class WebContents;
-}
+}  // namespace content
 namespace tabs {
 class TabInterface;
 }
@@ -31,13 +37,26 @@ inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
+inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
+
+bool HasContainer(Profile* profile, const std::string& id);
+std::string CreateContainer(Profile* profile, std::string name);
+content::StoragePartitionConfig ContainerStoragePartitionConfig(
+    content::BrowserContext* context,
+    const std::string& container_id);
+scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
+    content::BrowserContext* context,
+    const GURL& url,
+    const std::string& container_id);
 
 struct Space {
   std::string id;
   std::string name;
   std::optional<std::string> icon;
   std::string last_tab;
+  std::string container;
 };
 
 inline constexpr size_t kMaxFolderDepth = 5;
@@ -59,21 +78,41 @@ class WindowSpaces {
   explicit WindowSpaces(ui::UnownedUserDataHost& host);
   ~WindowSpaces();
   static WindowSpaces& From(BrowserWindowInterface* window);
+  static WindowSpaces* MaybeFrom(BrowserWindowInterface* window);
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
-  void Link(BrowserWindowInterface* window, BrowserWindowInterface* source);
-  BrowserWindowInterface* peer() const { return peer_.get(); }
-  void Unlink() { peer_.reset(); }
+  bool synced() const { return synced_; }
+  void Initialize(BrowserWindowInterface* window,
+                  bool synced,
+                  base::RepeatingCallback<void(BrowserWindowInterface*)> focus);
+  std::vector<BrowserWindowInterface*> Peers(
+      BrowserWindowInterface* window) const;
+  void NotifyPeers(BrowserWindowInterface* window) const;
+  bool little() const { return little_; }
+  void MarkLittle() { little_ = true; }
+  bool library_open() const { return library_open_; }
+  void ToggleLibrary() {
+    library_open_ = !library_open_;
+    NotifyChanged();
+  }
+  void NotifyChanged() { changed_.Notify(); }
+  const std::string& placeholder_tab() const { return placeholder_tab_; }
+  void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
+  void ClearPlaceholder(BrowserWindowInterface* window);
   Space* Find(const std::string& id);
   std::string Create(BrowserWindowInterface* window,
                      std::string name,
-                     std::optional<std::string> icon);
+                     std::optional<std::string> icon,
+                     std::string container = {});
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
+  bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
-  void EndClose() { closing_ = false; }
+  base::AutoReset<bool> BeginTransfer() {
+    return base::AutoReset<bool>(&transferring_, true);
+  }
   bool split_limit() const { return limit_timer_.IsRunning(); }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
@@ -118,8 +157,14 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  bool little_ = false;
+  bool library_open_ = false;
   bool closing_ = false;
-  base::WeakPtr<BrowserWindowInterface> peer_;
+  bool transferring_ = false;
+  bool synced_ = true;
+  base::CallbackListSubscription focus_;
+  std::string placeholder_tab_;
+
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;
   base::OneShotTimer sidebar_timeout_;
@@ -153,6 +198,7 @@ class OpenTabData {
   static tabs::TabInterface* Find(const std::string& id);
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
+  static std::string RestoredContainer(const std::string& data);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
   static std::string Serialize(content::WebContents* contents);
@@ -160,6 +206,7 @@ class OpenTabData {
   void PrepareForInsertion(WindowSpaces& spaces);
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
+  const std::string& container() const { return container_; }
   const std::optional<std::string>& folder() const { return folder_; }
   const auto& pinned_entry() const { return pinned_entry_; }
   tabs::TabInterface* parent() const { return parent_.get(); }
@@ -174,8 +221,8 @@ class OpenTabData {
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
-  bool Visible(const std::string& active) const;
-  bool Changed(const GURL& url) const;
+  bool Visible(const WindowSpaces& spaces) const;
+  bool Changed(const tabs::TabInterface* tab) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
@@ -191,11 +238,13 @@ class OpenTabData {
   base::OneShotTimer confirmation_;
   bool single_left_ = false;
   bool grid_ = false;
+
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
+  std::string container_;
   std::optional<std::string> folder_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;

@@ -34,10 +34,12 @@
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/floating_view.h"
+#include "open/shortcuts.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/display/screen.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -237,23 +239,6 @@ constexpr int kCmd = Event::kMetaKey;
 constexpr int kShift = Event::kShiftKey;
 constexpr int kAlt = Event::kAltKey;
 constexpr int kCtrl = Event::kControlKey;
-struct Binding {
-  int code;
-  int modifiers;
-  const char* action;
-  const char* title;
-  const char* keys;
-  std::string_view policy = "ask";
-};
-constexpr Binding kBindings[] = {
-    {ui::VKEY_S, kCmd | kAlt | kShift, "key_savePage", "Save Page",
-     "Cmd+Option+Shift+S", "website"},
-    {ui::VKEY_S, kCmd, "compact-mode-toggle", "Toggle Compact Mode", "Cmd+S"},
-    {ui::VKEY_S, kCmd | kAlt, "compact-mode-show-sidebar",
-     "Toggle Floating Sidebar", "Cmd+Option+S"},
-    {ui::VKEY_D, kCmd | kShift, "toggle-pin-tab", "Pin Tab", "Cmd+Shift+D"},
-};
-
 // Retain only window state while hidden. Each child owns a single WebContents.
 class Host : public views::View,
              public views::ViewTargeterDelegate,
@@ -276,7 +261,7 @@ class Host : public views::View,
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
     changes.Add(
-        "open.shortcut_conflicts",
+        kShortcutConflictPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     compact = prefs()->GetBoolean("open.compact");
     width_saved = strip()->uncollapsed_width();
@@ -285,6 +270,12 @@ class Host : public views::View,
   }
   ~Host() override { CancelKey(); }
   void NewTab() override { RunAction(window(), "new-tab"); }
+  void ToggleLibrary() override {
+    DismissUrlbar();
+    auto& spaces = WindowSpaces::From(window());
+    spaces.ToggleLibrary();
+    HoldDrawer(Hold::kPopup, spaces.library_open());
+  }
   void DismissUrlbar() override {
     if (bar())
       CloseUrlbar(view_, true);
@@ -472,30 +463,28 @@ class Host : public views::View,
 
   std::string_view Policy(const Binding& binding) const {
     auto* value =
-        prefs()->GetDict("open.shortcut_conflicts").FindString(binding.action);
-    return value ? std::string_view(*value) : binding.policy;
+        prefs()->GetDict(kShortcutConflictPref).FindString(binding.action);
+    return value && !binding.locked ? std::string_view(*value) : binding.policy;
   }
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
-    if (mods == kCmd && (code == ui::VKEY_T || code == ui::VKEY_L)) {
-      if (code == ui::VKEY_T &&
-          !prefs()->GetBoolean("open.urlbar.replace_newtab"))
-        return false;
-      Open(code == ui::VKEY_T);
-      return true;
-    }
     if (bar() && bar()->Key(code, mods))
       return true;
-    if (code == ui::VKEY_C &&
-        (mods == (kCmd | kShift) || mods == (kCmd | kShift | kAlt)))
-      return bar() || RunAction(window(),
-                                mods & kAlt ? "copy-url-markdown" : "copy-url");
-    for (const auto& binding : kBindings) {
-      if (binding.code != code || binding.modifiers != mods)
+    for (const auto& binding : RegisteredShortcuts()) {
+      if (!binding.code || binding.code != code || binding.modifiers != mods)
         continue;
-      if (bar())
-        return true;
+      if (bar()) {
+        if (binding.action == "new-tab" || binding.action == "focusURLBar" ||
+            binding.action == "focusURLBar2")
+          return RunAction(window(), binding.action);
+        // Leave text editing to the omnibox.
+        return binding.action != "key_selectAll";
+      }
+      if (binding.action == "key_selectAll" &&
+          !view_->GetActiveContentsWebView()->Contains(
+              view_->GetFocusManager()->GetFocusedView()))
+        return false;
       const auto policy = Policy(binding);
       const bool repeat = event.GetModifiers() & Event::kIsAutoRepeat;
       if (repeat && policy != "website")
@@ -528,9 +517,8 @@ class Host : public views::View,
       target->AddInputEventObserver(this);
       input::NativeWebKeyboardEvent page_key(event);
       page_key.skip_if_unhandled = true;
-      timeout.Start(
-          FROM_HERE, base::Seconds(5),
-          base::BindOnce(&Host::CancelKey, base::Unretained(this)));
+      timeout.Start(FROM_HERE, base::Seconds(5),
+                    base::BindOnce(&Host::CancelKey, base::Unretained(this)));
       target->ForwardKeyboardEvent(page_key);
       return true;
     }
@@ -554,7 +542,7 @@ class Host : public views::View,
         blocked = &binding;
         deadline = base::TimeTicks::Now() + base::Seconds(3);
         Toast("shortcut-blocked", std::string(" again to ") + binding.title,
-              binding.keys);
+              binding.Chord(true));
       }
     }
     while (!queued.empty() && !pending && active()) {
@@ -744,24 +732,87 @@ void CloseUrlbar(BrowserView* view, bool save) {
     tab->GetContents()->Focus();
 }
 bool ImplementsAction(std::string_view id) {
-  return id == "new-tab" || id == "focusURLBar" ||
-         id == "compact-mode-show-sidebar" || id == "toggle-pin-tab" ||
-         id == "key_savePage" || Urlbar::Implements(id);
+  return FindShortcut(id) || Urlbar::Implements(id);
 }
 bool RunAction(Window* window, std::string_view id) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* host = Get(view);
   if (!host || !host->active())
     return false;
+  auto* strip = window->GetTabStripModel();
+  auto* active = strip->GetActiveTab();
+  const auto* binding = FindShortcut(id);
+  if (binding && binding->command)
+    return chrome::ExecuteCommand(window, binding->command);
+  if (id == "key_selectAll") {
+    active->GetContents()->SelectAll();
+    return true;
+  }
+  if (id.starts_with("space-switch-") && binding)
+    return HandleSpaceShortcut(
+        window, ui::Accelerator(static_cast<ui::KeyboardCode>(binding->code),
+                                GetSpaceShortcutModifiers().select));
+  if (id == "space-create")
+    return Urlbar::Run(view, "new-space");
+  if (id == "new-unsynced-window")
+    return Urlbar::Run(view, "blank-window");
+  if (id == "new-little-window" || id == "little-window") {
+    auto* little = OpenUnsyncedWindow(window->GetProfile());
+    if (!little)
+      return false;
+    WindowSpaces::From(little).MarkLittle();
+    auto* child = BrowserView::GetBrowserViewForBrowser(little);
+    auto bounds = view->GetWidget()->GetWindowBoundsInScreen();
+    bounds.ClampToCenteredSize(gfx::Size(680, 360));
+    child->GetWidget()->SetBounds(bounds);
+    Get(child)->strip()->SetVisible(false);
+    Get(child)->Open(true);
+    return true;
+  }
+  if (id == "library-toggle" || id == "library") {
+    host->ToggleLibrary();
+    return true;
+  }
+  if (id == "glance-expand" || id == "glance-split")
+    return RunGlance(window, id == "glance-expand" ? GlanceCommand::kExpand
+                                                   : GlanceCommand::kSplit);
+  if (id == "close-all-unpinned-tabs") {
+    CloseUnpinned(window);
+    return true;
+  }
+  if (id == "split-view-unsplit") {
+    if (!active->IsSplit())
+      return false;
+    strip->RemoveSplit(*active->GetSplit());
+    return true;
+  }
+  if (id == "split-view-grid" || id == "split-view-horizontal" ||
+      id == "split-view-vertical" || id == "new-empty-split-view") {
+    Panes panes;
+    for (auto* tab : *strip)
+      if (tab->IsSelected())
+        panes.push_back(tab);
+    if (active->IsSplit())
+      panes = SplitPanes(active);
+    if (panes.size() == 1 || id == "new-empty-split-view") {
+      if (active->IsPinned() || panes.size() >= 4 ||
+          OpenTabData::From(active).parent())
+        return false;
+      chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+      panes.push_back(strip->GetActiveTab());
+    }
+    return CreateSplit(panes, id == "split-view-grid"         ? "grid"
+                              : id == "split-view-horizontal" ? "hsep"
+                                                              : "vsep")
+        .empty();
+  }
   if (id == "compact-mode-toggle")
     host->prefs()->SetBoolean("open.compact", !host->compact);
-  else if (id == "key_savePage")
-    return chrome::ExecuteCommand(window, IDC_SAVE_PAGE);
   else if (id == "compact-mode-show-sidebar") {
     if (!IsCompact(view))
       return false;
     host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
-  } else if (id == "new-tab" || id == "focusURLBar") {
+  } else if (id == "new-tab" || id == "focusURLBar" || id == "focusURLBar2") {
     if (id == "new-tab" &&
         !host->prefs()->GetBoolean("open.urlbar.replace_newtab"))
       return chrome::ExecuteCommand(window, IDC_NEW_TAB);

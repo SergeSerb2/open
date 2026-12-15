@@ -17,8 +17,14 @@ bool ValidSpace(const std::string& name,
                 const std::optional<std::string>& icon);
 using Panes = std::vector<tabs::TabInterface*>;
 Panes SidebarTabs(BrowserWindowInterface* window);
-void ActivateInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab);
-void ReturnSplits(BrowserWindowInterface* window);
+void ActivateInWindow(BrowserWindowInterface* window,
+                      tabs::TabInterface* tab,
+                      bool exchange_active = true);
+void InitializeWindow(BrowserWindowInterface* window);
+BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile);
+bool IsActiveInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab);
+void RestorePreview(BrowserWindowInterface* window);
+void ReturnTabs(BrowserWindowInterface* window, bool transfer);
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
 std::string CreateSplit(Panes panes, std::string_view layout);

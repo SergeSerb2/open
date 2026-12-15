@@ -1,6 +1,7 @@
 #include "open/surfaces.h"
 
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/scoped_observation.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
@@ -8,7 +9,9 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "open/sidebar_ui.h"
@@ -17,7 +20,10 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/image/image_skia.h"
 #include "ui/views/animation/animation_builder.h"
+#include "ui/views/background.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
@@ -50,6 +56,88 @@ gfx::Rect PaneBounds(tabs::TabInterface* tab,
 
 namespace {
 
+// Cover the departing page with its last rendered frame. The source strip
+// can select a different tab during detach, but it must not be exposed.
+class SyncPreview : public views::View, public views::ViewObserver {
+  METADATA_HEADER(SyncPreview, views::View)
+ public:
+  SyncPreview(BrowserWindowInterface* window, views::View* contents)
+      : window_(window->GetWeakPtr()) {
+    SetID(kSyncPreviewId);
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetVisible(false);
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(true);
+    observation_.Observe(contents);
+    SetBoundsRect(contents->bounds());
+    subscription_ = WindowSpaces::From(window).Observe(
+        base::BindRepeating(&SyncPreview::Update, base::Unretained(this)));
+  }
+
+  void OnPaint(gfx::Canvas* canvas) override {
+    canvas->DrawColor(SK_ColorWHITE);
+    if (!image_.isNull()) {
+      canvas->SaveLayerAlpha(102);
+      canvas->DrawImageInt(image_, 0, 0, image_.width(), image_.height(), 0, 0,
+                           width(), height(), true);
+      canvas->Restore();
+    }
+  }
+
+  bool OnMousePressed(const ui::MouseEvent&) override {
+    RestorePreview(window_.get());
+    return true;
+  }
+
+ private:
+  void OnViewBoundsChanged(views::View* contents) override {
+    SetBoundsRect(contents->bounds());
+  }
+  void OnViewIsDeleting(views::View*) override {
+    subscription_ = {};
+    observation_.Reset();
+  }
+  void Update() {
+    if (!window_)
+      return;
+    const auto& id = WindowSpaces::From(window_.get()).placeholder_tab();
+    if (id_ == id)
+      return;
+    id_ = id;
+    weak_.InvalidateWeakPtrs();
+    image_ = gfx::ImageSkia();
+    if (!id.empty()) {
+      auto* page = OpenTabData::Find(id)->GetContents();
+      if (auto* surface = page->GetRenderWidgetHostView()) {
+        surface->CopyFromSurface(
+            {}, {}, base::Seconds(2),
+            base::BindOnce(&SyncPreview::Captured, weak_.GetWeakPtr()));
+      } else {
+        LOG(ERROR) << "No surface for departing page";
+      }
+    }
+    SetVisible(!id.empty());
+    SchedulePaint();
+  }
+  void Captured(const content::CopyFromSurfaceResult& result) {
+    if (!result.has_value()) {
+      LOG(ERROR) << "Failed to capture departing page: "
+                 << static_cast<int>(result.error());
+      return;
+    }
+    image_ = gfx::ImageSkia::CreateFrom1xBitmap(result->bitmap);
+    SchedulePaint();
+  }
+  std::string id_;
+  gfx::ImageSkia image_;
+  base::WeakPtr<BrowserWindowInterface> window_;
+  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
+  base::CallbackListSubscription subscription_;
+  base::WeakPtrFactory<SyncPreview> weak_{this};
+};
+BEGIN_METADATA(SyncPreview)
+END_METADATA
+
 class Surface : public views::WebView {
   METADATA_HEADER(Surface, views::WebView)
 
@@ -75,6 +163,50 @@ class Surface : public views::WebView {
 };
 
 BEGIN_METADATA(Surface)
+END_METADATA
+
+// The plate beneath the animated page belongs to the attached Glance. Keep
+// it while switching Spaces, without keeping its WebContents mounted twice.
+class GlanceFrame : public views::View, public views::ViewObserver {
+  METADATA_HEADER(GlanceFrame, views::View)
+ public:
+  explicit GlanceFrame(BrowserWindowInterface* window) {
+    SetID(kGlanceFrameId);
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetBackground(views::CreateRoundedRectBackground(SK_ColorWHITE, 12));
+    subscription_ = WindowSpaces::From(window).Observe(
+        base::BindRepeating(&GlanceFrame::CheckAttachment,
+                            base::Unretained(this), window->GetWeakPtr()));
+  }
+
+  void Track(views::View* foreground) {
+    observation_.Reset();
+    observation_.Observe(foreground);
+    SetBoundsRect(foreground->bounds());
+    SetVisible(true);
+  }
+
+ private:
+  void OnViewBoundsChanged(views::View* foreground) override {
+    if (GetVisible())
+      SetBoundsRect(foreground->bounds());
+  }
+  void OnViewIsDeleting(views::View*) override { observation_.Reset(); }
+  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
+
+  void CheckAttachment(base::WeakPtr<BrowserWindowInterface> window) {
+    if (!window)
+      return;
+    for (auto* tab : *window->GetTabStripModel()) {
+      if (OpenTabData::From(tab).parent())
+        return;
+    }
+    auto removed = parent()->RemoveChildViewT(this);
+  }
+  base::CallbackListSubscription subscription_;
+};
+BEGIN_METADATA(GlanceFrame)
 END_METADATA
 
 // This view sits between the page host background and the active container.
@@ -178,6 +310,11 @@ END_METADATA
 
 }  // namespace
 
+void InstallSyncPreview(BrowserWindowInterface* window, views::View* contents) {
+  contents->parent()->AddChildView(
+      std::make_unique<SyncPreview>(window, contents));
+}
+
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   auto sidebar = std::make_unique<Surface>(window->GetProfile());
   sidebar->SetID(kSidebarViewId);
@@ -205,6 +342,8 @@ bool GlanceParentInteractive(views::View* contents) {
 void HideGlance(views::View* contents) {
   if (auto* view = contents->GetViewByID(kGlanceViewId)) {
     static_cast<Overlay*>(view)->ResetAnimation();
+    if (auto* frame = contents->GetViewByID(kGlanceFrameId))
+      frame->SetVisible(false);
     auto removed = contents->RemoveChildViewT(view);
     contents->InvalidateLayout();
   }
@@ -213,9 +352,19 @@ void HideGlance(views::View* contents) {
 void ShowGlance(BrowserWindowInterface* window,
                 views::View* contents,
                 views::View* foreground) {
+  auto* frame = contents->GetViewByID(kGlanceFrameId);
+  if (!frame)
+    frame = contents->AddChildView(std::make_unique<GlanceFrame>(window));
+  static_cast<GlanceFrame*>(frame)->Track(foreground);
   contents->AddChildViewAt(
       std::make_unique<Overlay>(window, contents, foreground),
       contents->GetIndexOf(foreground).value());
+  contents->ReorderChildView(
+      frame, contents->GetIndexOf(foreground).value() -
+                 (contents->GetIndexOf(frame).value() <
+                          contents->GetIndexOf(foreground).value()
+                      ? 1
+                      : 0));
   contents->InvalidateLayout();
   if (gfx::Animation::ShouldRenderRichAnimation()) {
     if (!foreground->layer()) {

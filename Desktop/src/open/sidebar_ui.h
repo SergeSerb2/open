@@ -47,6 +47,7 @@ class SidebarOverlayDelegate {
  public:
   DECLARE_USER_DATA(SidebarOverlayDelegate);
   virtual void NewTab() = 0;
+  virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
 
  protected:
