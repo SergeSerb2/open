@@ -417,6 +417,7 @@ svg[filled] {
 
 [data-open='tab-label'] {
   white-space: nowrap;
+  line-height: 1.7;
   transition: transform 0.1s ease-in-out;
 }
 
@@ -712,7 +713,7 @@ svg[filled] {
   position: relative;
   display: flex;
   flex-direction: column;
-  margin: 0 0 0 var(--open-tab-margin);
+  margin: 0;
   transition: var(--open-indent-transition);
 
   & > [data-open='folder-items'] > * {
@@ -1010,29 +1011,6 @@ svg[filled] {
   box-shadow: var(--open-selected-shadow);
 }
 
-#library:not([hidden]) {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  overflow: auto;
-  background: Canvas;
-  color: CanvasText;
-  z-index: 1;
-}
-
-#library button {
-  padding: 8px;
-  text-align: start;
-  border-radius: 6px;
-}
-
-#library button:hover {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
-
 [data-open=tab-label-container]:has(#tab-label-input) > span { display: none; }
 
 #tab-label-input {
@@ -1049,6 +1027,8 @@ svg[filled] {
 }
 
 #calendar-preview {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   position: fixed;
   z-index: 10;
   inset-inline: 8px;
@@ -1065,4 +1045,53 @@ svg[filled] {
   margin-top: 8px;
   border-radius: 6px;
   padding: 6px;
+}
+
+.calendar-hours {
+  position: relative;
+  margin-block: 8px;
+  font-size: 10px;
+}
+
+.calendar-hours > div {
+  height: 42px;
+  border-top: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+}
+
+#calendar-preview .calendar-hours button {
+  position: absolute;
+  --width: calc((100% - 54px) / var(--columns));
+  left: calc(54px + var(--column) * var(--width));
+  width: var(--width);
+  overflow: hidden;
+  margin: 0;
+  padding: 1px;
+}
+
+.calendar-hours hr {
+  position: absolute;
+  inset-inline: 0;
+  margin: 0;
+  border: 1px solid AccentColor;
+  pointer-events: none;
+}
+
+[data-open='tab']:has(.calendar-countdown) {
+  position: relative;
+}
+
+[data-open='tab'][essential]:has(.calendar-countdown) [data-open='tab-icon'] {
+  transform: translateY(-6px);
+}
+
+.calendar-countdown {
+  position: absolute;
+  bottom: 1px;
+  inset-inline: 4px;
+  font-size: 10px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
 }

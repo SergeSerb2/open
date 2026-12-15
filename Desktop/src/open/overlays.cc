@@ -12,6 +12,7 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
@@ -19,6 +20,8 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -26,6 +29,7 @@
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -37,13 +41,19 @@
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/floating_view.h"
+#include "open/little_window.h"
+#include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/models/list_selection_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/views/focus/focus_manager.h"
@@ -51,17 +61,47 @@
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_targeter.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 
 #if BUILDFLAG(IS_LINUX)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
+#include "ui/aura/window_targeter.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/events/event_target.h"
 #endif
 
 namespace open_desktop {
 
+#if BUILDFLAG(IS_LINUX)
+namespace {
+// A transparent overlay still owns a full-window Aura child. Restrict that
+// child to the same interactive regions as the Views hit test so clicks
+// elsewhere reach the page or sidebar underneath.
+class OverlayTargeter : public aura::WindowTargeter {
+ public:
+  explicit OverlayTargeter(const std::vector<gfx::RectF>& regions) {
+    for (const auto& region : regions)
+      regions_.push_back(gfx::ToEnclosingRect(region));
+  }
+
+  std::unique_ptr<HitTestRects> GetExtraHitTestShapeRects(
+      aura::Window* target) const override {
+    return target == window() ? std::make_unique<HitTestRects>(regions_)
+                              : nullptr;
+  }
+
+ private:
+  HitTestRects regions_;
+};
+}  // namespace
+#endif
+
 FloatingView::FloatingView(BrowserView* owner)
-    : views::WebView(owner->browser()->GetProfile()), owner_(owner) {
+    : FloatingView(owner->browser()->GetProfile(), owner) {}
+
+FloatingView::FloatingView(Profile* profile, BrowserView* owner)
+    : views::WebView(profile), owner_(owner) {
   SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 }
@@ -94,6 +134,9 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
   rects_ = std::move(regions);
 #if BUILDFLAG(IS_MAC)
   SetNativeRects(web_contents(), rects_);
+#elif BUILDFLAG(IS_LINUX)
+  web_contents()->GetNativeView()->SetEventTargeter(
+      std::make_unique<OverlayTargeter>(rects_));
 #endif
 }
 
@@ -244,6 +287,434 @@ class Toasts : public ToastBase {
 BEGIN_METADATA(Toasts)
 END_METADATA
 
+using MenuBase =
+    FloatingPage<mojom::ContextMenuHandler, mojom::ContextMenuPage>;
+class TabMenu : public MenuBase {
+  METADATA_HEADER(TabMenu, FloatingView)
+ public:
+  TabMenu(BrowserView* owner, std::string tab_id, int x, int y)
+      : MenuBase(owner), tab_id_(std::move(tab_id)), x_(x), y_(y) {}
+
+  void Open() {
+    Load(GURL("chrome://open-sidebar/overlays/menu/menu.html"));
+  }
+
+  base::ListValue DescribeItems() const {
+    base::ListValue out;
+    auto model = BuildModel();
+    if (!model)
+      return out;
+    for (const auto& item : model->items) {
+      if (item->kind == mojom::MenuItemKind::kSeparator)
+        continue;
+      out.Append(base::DictValue()
+                     .Set("id", item->id)
+                     .Set("label", item->label)
+                     .Set("enabled", item->enabled)
+                     .Set("submenu",
+                          item->kind == mojom::MenuItemKind::kSubmenu));
+    }
+    return out;
+  }
+
+  void Update() override {
+    if (!page_)
+      return;
+    if (auto model = BuildModel()) {
+      page_->Update(std::move(model));
+    } else {
+      Dismiss();
+    }
+  }
+
+  void Dismiss() override { CloseTabContextMenu(owner()); }
+
+  void RunItem(const std::string& id) override {
+    auto* browser_view = owner();
+    auto* browser = window();
+    auto* tab = OpenTabData::Find(tab_id_);
+    Dismiss();
+    if (!tab || !browser || !browser_view)
+      return;
+    auto* strip = browser->GetTabStripModel();
+    auto& spaces = WindowSpaces::From(browser);
+    auto* contents = tab->GetContents();
+    const int tab_index = strip->GetIndexOfTab(tab);
+
+    if (id == "new-tab-below") {
+      auto space_guard = spaces.SetInsertionSpace(spaces.active());
+      chrome::NewTab(browser, NewTabTypes::kNewTabCommand);
+    } else if (id == "folder-new" || id == "change-label") {
+      auto* sidebar = VisibleSidebar(browser_view);
+      if (sidebar) {
+        auto* ui = SidebarUI::ForContents(sidebar->GetWebContents());
+        if (ui)
+          ui->BeginTabEdit(OpenTabData::Id(tab), id == "folder-new");
+      }
+    } else if (id == "calendar-pill" && CalendarAnchor(tab)) {
+      SetCalendarPill(tab, !CalendarPill(tab));
+    } else if (id == "folder-remove") {
+      MoveTabToFolder(tab, nullptr);
+    } else if (id.starts_with("folder-move:")) {
+      if (const auto* folder = spaces.FindFolder(id.substr(12))) {
+        MoveTabToFolder(tab, folder);
+      }
+    } else if (id == "split-add") {
+      RunAction(browser, "new-empty-split-view");
+    } else if (id == "split-separate") {
+      if (tab->IsSplit())
+        strip->RemoveSplit(*tab->GetSplit());
+    } else if (id == "reload") {
+      contents->GetController().Reload(content::ReloadType::NORMAL, true);
+    } else if (id == "mute") {
+      contents->SetAudioMuted(!contents->IsAudioMuted());
+    } else if (id == "add-essential") {
+      SetTabKind(tab, TabKind::kEssential);
+    } else if (id == "remove-essential") {
+      SetTabKind(tab, TabKind::kNormal);
+    } else if (id == "move-pinned") {
+      SetTabKind(tab, TabKind::kPinned);
+    } else if (id == "pin") {
+      SetTabKind(tab, TabKind::kPinned);
+    } else if (id == "unpin") {
+      SetTabKind(tab, TabKind::kNormal);
+    } else if (id == "unload") {
+      if (tab->IsPinned()) {
+        ResetPin(tab, true);
+      }
+    } else if (id == "duplicate") {
+      if (tab_index != TabStripModel::kNoTab) {
+        chrome::DuplicateTabAt(browser, tab_index);
+      }
+    } else if (id == "bookmark") {
+      ActivateInWindow(browser, tab);
+      chrome::ExecuteCommand(browser, IDC_BOOKMARK_THIS_TAB);
+    } else if (id == "move-start" && tab_index != TabStripModel::kNoTab) {
+      int to = spaces.ConstrainIndex(*strip, tab, 0, tab_index);
+      if (to != tab_index)
+        strip->MoveWebContentsAt(tab_index, to, false);
+    } else if (id == "move-end" && tab_index != TabStripModel::kNoTab) {
+      int to = spaces.ConstrainIndex(*strip, tab, strip->count(), tab_index);
+      if (to != tab_index)
+        strip->MoveWebContentsAt(tab_index, to, false);
+    } else if (id == "move-new-window") {
+      if (auto* created = chrome::OpenEmptyWindow(browser->GetProfile(), false)) {
+        ActivateInWindow(created, tab);
+      }
+    } else if (id.starts_with("move-space:")) {
+      if (auto* space = spaces.Find(id.substr(11))) {
+        MoveTab(tab, *space);
+      }
+    } else if (id == "share-copy-url" || id == "share-copy-md") {
+      const auto url_u16 = base::UTF8ToUTF16(tab->GetURL().spec());
+      const auto text =
+          id == "share-copy-md"
+              ? u"[" + tab->GetTitle() + u"](" + url_u16 + u")"
+              : url_u16;
+      ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+      writer.WriteText(text);
+      ShowToast(browser_view, "copy-url", "Current URL Copied!", "");
+    } else if (id.starts_with("container:")) {
+      const std::string cid = id.substr(10);
+      NavigateParams params(browser, tab->GetURL(), ui::PAGE_TRANSITION_LINK);
+      params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+      if (!cid.empty()) {
+        params.source_site_instance =
+            CreateContainerSiteInstance(browser->GetProfile(), tab->GetURL(), cid);
+      }
+      Navigate(&params);
+    } else if (id == "select-all") {
+      ui::ListSelectionModel model;
+      model.SetSelectedIndex(strip->active_index());
+      for (auto* t : *strip) {
+        if (!OpenTabData::From(t).parent() &&
+            OpenTabData::From(t).Visible(spaces)) {
+          int idx = strip->GetIndexOfTab(t);
+          if (idx != TabStripModel::kNoTab) {
+            model.AddIndexToSelection(idx);
+          }
+        }
+      }
+      strip->SetSelectionFromModel(std::move(model));
+    } else if (id == "close") {
+      CloseTab(tab);
+    } else if (id == "close-duplicates") {
+      const GURL target_url = tab->GetURL();
+      std::vector<tabs::TabInterface*> dups;
+      for (auto* t : *strip) {
+        if (t != tab && !t->IsPinned() && !OpenTabData::From(t).parent() &&
+            OpenTabData::From(t).Visible(spaces) && t->GetURL() == target_url) {
+          dups.push_back(t);
+        }
+      }
+      for (auto* t : dups)
+        CloseTab(t);
+    } else if (id == "close-above" || id == "close-below" ||
+               id == "close-others") {
+      bool seen_self = false;
+      std::vector<tabs::TabInterface*> victims;
+      for (auto* t : *strip) {
+        if (t == tab) {
+          seen_self = true;
+          continue;
+        }
+        if (t->IsPinned() || OpenTabData::From(t).parent() ||
+            !OpenTabData::From(t).Visible(spaces)) {
+          continue;
+        }
+        if (id == "close-others" || (id == "close-above" && !seen_self) ||
+            (id == "close-below" && seen_self)) {
+          victims.push_back(t);
+        }
+      }
+      for (auto* t : victims)
+        CloseTab(t);
+    } else if (id == "reopen-closed") {
+      chrome::ExecuteCommand(browser, IDC_RESTORE_TAB);
+    } else if (id == "reset-pinned") {
+      if (tab->IsPinned())
+        ResetPin(tab, false);
+    }
+  }
+
+ private:
+  static mojom::ContextMenuItemPtr ActionItem(
+      std::string id,
+      std::string label,
+      bool enabled = true,
+      std::optional<std::string> badge = std::nullopt) {
+    return mojom::ContextMenuItem::New(
+        std::move(id), mojom::MenuItemKind::kAction, std::move(label),
+        std::move(badge), enabled, std::vector<mojom::ContextMenuItemPtr>());
+  }
+
+  static mojom::ContextMenuItemPtr Sep() {
+    return mojom::ContextMenuItem::New(
+        "", mojom::MenuItemKind::kSeparator, "", std::nullopt, false,
+        std::vector<mojom::ContextMenuItemPtr>());
+  }
+
+  static mojom::ContextMenuItemPtr SubmenuItem(
+      std::string id,
+      std::string label,
+      std::vector<mojom::ContextMenuItemPtr> children,
+      bool enabled = true) {
+    return mojom::ContextMenuItem::New(
+        std::move(id), mojom::MenuItemKind::kSubmenu, std::move(label),
+        std::nullopt, enabled, std::move(children));
+  }
+
+  mojom::ContextMenuModelPtr BuildModel() const {
+    auto* browser = window();
+    auto* tab = OpenTabData::Find(tab_id_);
+    if (!browser || !tab)
+      return nullptr;
+    auto& spaces = WindowSpaces::From(browser);
+    const auto& data = OpenTabData::From(tab);
+    const bool essential = data.kind() == TabKind::kEssential;
+    const bool pinned = data.kind() == TabKind::kPinned;
+    const bool is_split = tab->IsSplit();
+    const bool otr = browser->GetProfile()->IsOffTheRecord();
+
+    int essentials_count = 0;
+    int duplicate_count = 0;
+    const GURL tab_url = tab->GetURL();
+    for (auto* t : SidebarTabs(browser)) {
+      if (OpenTabData::From(t).kind() == TabKind::kEssential) {
+        ++essentials_count;
+      }
+      if (t != tab && !t->IsPinned() && OpenTabData::From(t).Visible(spaces) &&
+          t->GetURL() == tab_url) {
+        ++duplicate_count;
+      }
+    }
+
+    std::vector<mojom::ContextMenuItemPtr> items;
+    // Section 1: New Tab Below / Move to Folder / Split View
+    items.push_back(ActionItem("new-tab-below", "New Tab Below"));
+    if (!essential && !otr) {
+      std::vector<mojom::ContextMenuItemPtr> folder_items;
+      folder_items.push_back(ActionItem("folder-new", "New Folder"));
+      const auto current_folder = data.folder();
+      bool added_sep = false;
+      for (const auto& f : spaces.folders()) {
+        if (f.space != spaces.active() ||
+            (current_folder && *current_folder == f.id)) {
+          continue;
+        }
+        if (!added_sep) {
+          folder_items.push_back(Sep());
+          added_sep = true;
+        }
+        folder_items.push_back(ActionItem("folder-move:" + f.id, f.name));
+      }
+      if (current_folder) {
+        folder_items.push_back(Sep());
+        folder_items.push_back(ActionItem("folder-remove", "Remove from Folder"));
+      }
+      items.push_back(
+          SubmenuItem("move-to-folder", "Move to Folder", std::move(folder_items)));
+    }
+    if (is_split) {
+      items.push_back(ActionItem("split-separate", "Separate Split View"));
+    } else if (!essential) {
+      items.push_back(ActionItem("split-add", "Add Split View..."));
+    }
+
+    items.push_back(Sep());
+
+    // Section 2: Reload / Mute / Essentials
+    items.push_back(ActionItem("reload", "Reload Tab"));
+    const bool muted = tab->GetContents()->IsAudioMuted();
+    items.push_back(ActionItem("mute", muted ? "Unmute Tab" : "Mute Tab"));
+    if (essential) {
+      items.push_back(ActionItem("remove-essential", "Remove from Essentials"));
+      items.push_back(ActionItem("move-pinned", "Move to Pinned Tabs"));
+    } else if (!is_split && !otr) {
+      const std::string badge = base::NumberToString(essentials_count) + " / 12";
+      items.push_back(ActionItem("add-essential", "Add to Essentials",
+                                 essentials_count < 12, badge));
+    }
+
+    items.push_back(Sep());
+
+    // Section 3: Change Label / Change Icon
+    if (!essential && browser->GetProfile()->GetPrefs()->GetBoolean(
+                          "open.tabs.rename_tabs")) {
+      items.push_back(ActionItem("change-label", "Change Label..."));
+    }
+    if (essential && CalendarAnchor(tab)) {
+      items.push_back(ActionItem("calendar-pill", CalendarPill(tab)
+                                                      ? "Hide Countdown"
+                                                      : "Show Countdown"));
+    }
+    items.push_back(ActionItem("change-icon", "Change Icon..."));
+
+    items.push_back(Sep());
+
+    // Section 4: Pin / Unload / Duplicate
+    if (!essential) {
+      items.push_back(ActionItem(pinned ? "unpin" : "pin",
+                                 pinned ? "Unpin Tab" : "Pin Tab", !otr));
+    }
+    items.push_back(ActionItem("unload", "Unload Tab"));
+    items.push_back(ActionItem("duplicate", "Duplicate Tab"));
+
+    items.push_back(Sep());
+
+    // Section 5: Bookmark / Move Tab / Share / Containers / Select All
+    items.push_back(ActionItem("bookmark", "Bookmark Tab..."));
+    if (!essential) {
+      std::vector<mojom::ContextMenuItemPtr> move_items;
+      move_items.push_back(ActionItem("move-start", "Move to Start"));
+      move_items.push_back(ActionItem("move-end", "Move to End"));
+      move_items.push_back(ActionItem("move-new-window", "Move to New Window"));
+      bool space_sep = false;
+      for (const auto& s : spaces.all()) {
+        if (s.id == spaces.active())
+          continue;
+        if (!space_sep) {
+          move_items.push_back(Sep());
+          space_sep = true;
+        }
+        move_items.push_back(
+            ActionItem("move-space:" + s.id, "Move to " + s.name, !is_split));
+      }
+      items.push_back(SubmenuItem("move-tab", "Move Tab", std::move(move_items)));
+    }
+    {
+      std::vector<mojom::ContextMenuItemPtr> share_items;
+      share_items.push_back(ActionItem("share-copy-url", "Copy URL"));
+      share_items.push_back(ActionItem("share-copy-md", "Copy URL as Markdown"));
+      items.push_back(SubmenuItem("share", "Share", std::move(share_items)));
+    }
+    if (!otr) {
+      std::vector<mojom::ContextMenuItemPtr> container_items;
+      container_items.push_back(ActionItem("container:", "Default"));
+      const auto& containers =
+          browser->GetProfile()->GetPrefs()->GetDict(kContainersPref);
+      for (const auto [cid, cname] : containers) {
+        if (cname.is_string()) {
+          container_items.push_back(
+              ActionItem("container:" + cid, cname.GetString()));
+        }
+      }
+      items.push_back(SubmenuItem("reopen-container",
+                                  "Open in New Container Tab",
+                                  std::move(container_items)));
+    }
+    items.push_back(ActionItem("select-all", "Select All Tabs"));
+
+    items.push_back(Sep());
+
+    // Section 6: Send to Mobile
+    {
+      std::vector<mojom::ContextMenuItemPtr> mobile_items;
+      mobile_items.push_back(
+          ActionItem("send-mobile-none", "No devices connected", false));
+      items.push_back(
+          SubmenuItem("send-to-mobile", "Send to Mobile", std::move(mobile_items)));
+    }
+
+    items.push_back(Sep());
+
+    // Section 7: Close Tab / Close Duplicates / Close Multiple / Reopen Closed
+    items.push_back(ActionItem("close", "Close Tab"));
+    items.push_back(ActionItem(
+        "close-duplicates",
+        "Close Duplicate Tabs (" + base::NumberToString(duplicate_count) + ")",
+        duplicate_count > 0));
+    {
+      std::vector<mojom::ContextMenuItemPtr> close_items;
+      close_items.push_back(ActionItem("close-above", "Close Tabs Above"));
+      close_items.push_back(ActionItem("close-below", "Close Tabs Below"));
+      close_items.push_back(Sep());
+      close_items.push_back(ActionItem("close-others", "Close Other Tabs"));
+      items.push_back(SubmenuItem("close-multiple", "Close Multiple Tabs",
+                                  std::move(close_items)));
+    }
+    items.push_back(ActionItem(
+        "reopen-closed", "Reopen Closed Tab",
+        chrome::IsCommandEnabled(browser, IDC_RESTORE_TAB)));
+
+    items.push_back(Sep());
+
+    // Section 8: Add Route for Domain
+    items.push_back(ActionItem("add-route", "Add Route for Domain"));
+
+    // Pinned / Essential extra section (ZenPinnedTabManager.mjs:623-648)
+    if (pinned || essential) {
+      items.push_back(Sep());
+      std::vector<mojom::ContextMenuItemPtr> edit_items;
+      edit_items.push_back(ActionItem("edit-pinned-url", "Edit Pinned URL"));
+      edit_items.push_back(ActionItem(
+          "replace-pinned-url",
+          essential ? "Replace Essential URL with Current"
+                    : "Replace Pinned URL with Current",
+          data.Changed(tab)));
+      if (const auto& pin = data.pinned_entry()) {
+        edit_items.push_back(
+            ActionItem("pinned-url-val", pin->virtual_url().spec(), false));
+      }
+      items.push_back(SubmenuItem(
+          "edit-pinned-page",
+          essential ? "Edit Essential Page" : "Edit Pinned Page",
+          std::move(edit_items)));
+      items.push_back(ActionItem(
+          "reset-pinned",
+          essential ? "Reset Essential Tab" : "Reset Pinned Tab"));
+    }
+
+    return mojom::ContextMenuModel::New(x_, y_, std::move(items));
+  }
+
+  std::string tab_id_;
+  int x_;
+  int y_;
+};
+BEGIN_METADATA(TabMenu)
+END_METADATA
+
 constexpr int kCmd = Event::kMetaKey;
 constexpr int kShift = Event::kShiftKey;
 constexpr int kAlt = Event::kAltKey;
@@ -255,6 +726,7 @@ class Host : public views::View,
 #endif
              public views::ViewTargeterDelegate,
              public views::FocusChangeListener,
+             public views::WidgetObserver,
              public SidebarOverlayDelegate,
              public content::RenderWidgetHost::InputEventObserver,
              public content::RenderWidgetHostObserver,
@@ -263,24 +735,38 @@ class Host : public views::View,
  public:
   explicit Host(BrowserView* view)
       : view_(view),
-        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this) {
+        sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
+        panels(view, this) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
+#if BUILDFLAG(IS_LINUX)
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(false);
+#endif
     SetLayoutManager(std::make_unique<views::FillLayout>());
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
+    widget_.Observe(view_->GetWidget());
     changes.Init(prefs());
     changes.Add("open.view.enable_loading_indicator",
                 base::BindRepeating(&Host::Progress, base::Unretained(this)));
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
+    changes.Add("open.sidebar.on_right",
+                base::BindRepeating(&Host::SidebarSideChanged,
+                                    base::Unretained(this)));
     changes.Add(
         kShortcutConflictPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
-    compact = prefs()->GetBoolean("open.compact");
+    compact = prefs()->GetBoolean("open.compact") &&
+              !WindowSpaces::From(window()).little();
     width_saved = strip()->uncollapsed_width();
     if (compact)
       strip()->SetVisible(false);
+    WindowSpaces::From(window()).SetSplitLimitCallback(base::BindRepeating(
+        &Host::Toast, base::Unretained(this), std::string("split-limit"),
+        std::string("Can't add more panels to the split view!"),
+        std::string()));
   }
   ~Host() override { CancelKey(); }
 #if BUILDFLAG(IS_LINUX)
@@ -319,23 +805,58 @@ class Host : public views::View,
   }
   base::ScopedObservation<aura::Window, aura::WindowObserver> native_{this};
 #endif
+  void OnWidgetDestroying(views::Widget*) override { widget_.Reset(); }
+  void OnWidgetBoundsChanged(views::Widget* widget,
+                             const gfx::Rect& bounds) override {
+    if (!panels.Find("little") || widget->IsMaximized() ||
+        widget->IsMinimized() || widget->IsFullscreen())
+      return;
+    prefs()->SetInteger("open.little.width", std::max(400, bounds.width()));
+    prefs()->SetInteger("open.little.height", std::max(300, bounds.height()));
+  }
+  void OnWidgetActivationChanged(views::Widget*, bool active) override {
+    if (!active)
+      DismissOnBlur();
+  }
+  void DismissOnBlur() {
+    if (!WindowSpaces::From(window()).urlbar_only())
+      return;
+    // Omnibox acceptance changes focus before the navigation commits.
+    blur_.Start(FROM_HERE, base::TimeDelta(), this, &Host::CheckBlur);
+  }
+  void CheckBlur() {
+    if (WindowSpaces::From(window()).urlbar_only() && web_contents() &&
+        !web_contents()->GetController().GetPendingEntry() &&
+        (!GetWidget()->IsActive() ||
+         !view_->GetLocationBarView()->IsFocusWithin()))
+      GetWidget()->Close();
+  }
   void NewTab() override { RunAction(window(), "new-tab"); }
   void ToggleLibrary() override {
     DismissUrlbar();
-    auto& spaces = WindowSpaces::From(window());
-    spaces.ToggleLibrary();
-    HoldDrawer(Hold::kPopup, spaces.library_open());
+    panels.ToggleLibrary("");
   }
   void DismissUrlbar() override {
     if (bar())
       CloseUrlbar(view_, true);
+  }
+  void OpenTabMenu(const std::string& id, int x, int y) override {
+    auto* sidebar = VisibleSidebar(view_);
+    gfx::Point origin(x, y);
+    if (sidebar) {
+      views::View::ConvertPointToTarget(sidebar, view_, &origin);
+    }
+    OpenMenu(id, origin.x(), origin.y());
   }
   void OnFocusManagerDestroying(views::FocusManager*) override {
     focus_.Reset();
   }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
     auto* field = view_->GetLocationBarView();
-    if (compact && field && field->Contains(before) != field->Contains(now))
+    if (field && field->Contains(before) && !field->Contains(now))
+      DismissOnBlur();
+    if (IsCompact(view_) && field &&
+        field->Contains(before) != field->Contains(now))
       view_->InvalidateLayout();
   }
   bool DoesIntersectRect(const views::View*,
@@ -359,6 +880,44 @@ class Host : public views::View,
   Urlbar* bar() { return Find<Urlbar>(kHost + 1); }
   Drawer* drawer() { return Find<Drawer>(kHost + 2); }
   Toasts* toasts() { return Find<Toasts>(kHost + 3); }
+  TabMenu* menu() { return Find<TabMenu>(kHost + 5); }
+  void SyncZOrder() {
+#if BUILDFLAG(IS_LINUX)
+    if (!view_ || !view_->top_container())
+      return;
+    const bool top_above_host =
+        compact && !holds.empty() && !bar() && !menu();
+    auto* top = view_->top_container();
+    if (!top->layer()) {
+      top->SetPaintToLayer();
+      top->layer()->SetFillsBoundsOpaquely(false);
+    }
+    if (top_above_host) {
+      view_->ReorderChildView(top, view_->children().size() - 1);
+    } else {
+      view_->ReorderChildView(this, view_->children().size() - 1);
+    }
+#endif
+  }
+  base::ListValue OpenMenu(const std::string& tab_id, int x, int y) {
+    DismissUrlbar();
+    if (auto* existing = menu()) {
+      auto removed = RemoveChildViewT(existing);
+    }
+    auto* m = AddChildViewAt(std::make_unique<TabMenu>(view_, tab_id, x, y),
+                             children().size());
+    m->SetID(kHost + 5);
+    m->SetBoundsRect(GetLocalBounds());
+    m->Open();
+    SyncZOrder();
+    return m->DescribeItems();
+  }
+  void CloseMenu() {
+    if (auto* existing = menu()) {
+      auto removed = RemoveChildViewT(existing);
+      SyncZOrder();
+    }
+  }
   template <typename T>
   T* Add(int id, size_t position) {
     auto* surface = AddChildViewAt(std::make_unique<T>(view_), position);
@@ -397,9 +956,12 @@ class Host : public views::View,
     auto removed = RemoveChildViewT(panel);
     if (focused && active())
       active()->GetContents()->Focus();
+    SyncZOrder();
+    view_->InvalidateLayout();
   }
   void CompactChanged() {
-    bool value = prefs()->GetBoolean("open.compact");
+    bool value = prefs()->GetBoolean("open.compact") &&
+                 !WindowSpaces::From(window()).little();
     if (compact == value)
       return;
     if (value)
@@ -415,14 +977,14 @@ class Host : public views::View,
         RemoveDrawer();
     }
     strip()->SetVisible(!value);
+    SyncZOrder();
     if (value)
       UpdateEmptyTab();
     view_->InvalidateLayout();
     view_->GetWidget()->LayoutRootViewIfNecessary();
   }
   void HoldDrawer(Hold reason, bool set) {
-    if (!compact || (set && view_->IsFullscreen()) ||
-        holds.contains(reason) == set)
+    if ((set && !IsCompact(view_)) || holds.contains(reason) == set)
       return;
     if (set)
       holds.insert(reason);
@@ -431,6 +993,9 @@ class Host : public views::View,
     if (!drawer())
       Add<Drawer>(kHost + 2, 0)->Open();
     drawer()->Update();
+    SyncZOrder();
+    view_->InvalidateLayout();
+    view_->GetWidget()->LayoutRootViewIfNecessary();
     if (reason == Hold::kHover) {
       if (!set) {
         outside.Stop();
@@ -440,16 +1005,25 @@ class Host : public views::View,
                       &Host::TrackEdge);
     }
   }
+  void SidebarSideChanged() {
+    if (drawer())
+      drawer()->Update();
+  }
+  int SidebarDistance(int x) const {
+    return prefs()->GetBoolean("open.sidebar.on_right") ? width() - 1 - x : x;
+  }
   bool WithinHoverEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    return point.x() < 0 && point.x() >= -200 && point.y() >= -7 &&
+    const int x = SidebarDistance(point.x());
+    return x < 0 && x >= -200 && point.y() >= -7 &&
            point.y() <= height() + 7;
   }
   void TrackEdge() {
     auto point = display::Screen::Get()->GetCursorScreenPoint();
     views::View::ConvertPointFromScreen(this, &point);
-    if (point.x() < -200 || point.x() > width_saved + 12 || point.y() < -7 ||
+    const int x = SidebarDistance(point.x());
+    if (x < -200 || x > width_saved + 12 || point.y() < -7 ||
         point.y() > height() + 7)
       Leave();
     else
@@ -462,6 +1036,8 @@ class Host : public views::View,
                                  Hold::kHover, false));
   }
   void Open(bool newtab) {
+    if (panels.Find("library"))
+      panels.Dismiss();
     if (bar()) {
       bool toggle = newtab && bar()->newtab();
       CloseUrlbar(view_, toggle);
@@ -474,9 +1050,16 @@ class Host : public views::View,
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
+    SyncZOrder();
+    if (auto* loc = view_->GetLocationBarView()) {
+      loc->InvalidateLayout();
+      loc->SchedulePaint();
+      if (auto* omni = loc->omnibox_view())
+        omni->SchedulePaint();
+    }
   }
   void UpdateEmptyTab() {
-    if (!compact || !web_contents())
+    if (!IsCompact(view_) || !web_contents())
       return;
     const auto& url = web_contents()->GetVisibleURL();
     HoldDrawer(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
@@ -530,22 +1113,30 @@ class Host : public views::View,
     if (web_contents() && !window()->GetProfile()->IsOffTheRecord()) {
       const auto& url = web_contents()->GetLastCommittedURL();
       auto link = ParseShareURL(*prefs(), url);
-      if (link.is_dict() && (*link.GetDict().FindString("type") == "space" ||
-                             *link.GetDict().FindString("type") == "folder"))
+      if (link.is_dict() && *link.GetDict().FindString("type") == "boost")
+        ShowToast(view_, "boost-error", "Boost import is unavailable");
+      else if (link.is_dict())
         EnsureSurface()->Preview(link.GetDict(), url);
     }
     Progress();
   }
   void PrimaryPageChanged(content::Page&) override {
     PageChanged();
+    const auto& url = web_contents()->GetLastCommittedURL();
+    if (WindowSpaces::From(window()).urlbar_only() && !url.is_empty() &&
+        !url.IsAboutBlank() && url != chrome::kChromeUINewTabURL &&
+        url != chrome::kChromeUINewTabPageURL)
+      ExpandLittleWindow(window());
+    if (auto* panel = panels.Find("little"))
+      panel->Update();
     UpdateEmptyTab();
     CancelOverride();
   }
   void DidToggleFullscreenModeForTab(bool entered, bool) override {
     Progress();
-    if (entered || !compact || !prefs()->GetBoolean("open.compact.flash") ||
-        !active() || active()->IsSplit() ||
-        OpenTabData::From(active()).parent())
+    if (entered || !IsCompact(view_) ||
+        !prefs()->GetBoolean("open.compact.flash") || !active() ||
+        active()->IsSplit() || OpenTabData::From(active()).parent())
       return;
     HoldDrawer(Hold::kFlash, true);
     flash.Start(FROM_HERE, base::Milliseconds(800),
@@ -561,6 +1152,7 @@ class Host : public views::View,
     if (surface())
       RemoveChildViewT(surface());
     PageChanged();
+    panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
@@ -582,6 +1174,23 @@ class Host : public views::View,
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (menu() && !mods && code == ui::VKEY_ESCAPE) {
+      CloseMenu();
+      return true;
+    }
+    if (code == ui::VKEY_ESCAPE && !mods && panels.Escape())
+      return true;
+    if (panels.Find("welcome"))
+      return false;
+    if (code == ui::VKEY_F && mods == kAlt &&
+        !WindowSpaces::From(window()).little()) {
+      DismissUrlbar();
+      if (panels.Find("app-menu"))
+        panels.Dismiss();
+      else
+        panels.Show("app-menu");
+      return true;
+    }
     if (bar() && bar()->Key(code, mods))
       return true;
     for (const auto& binding : RegisteredShortcuts()) {
@@ -694,6 +1303,9 @@ class Host : public views::View,
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
+  base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};
+  base::OneShotTimer blur_;
+  Panels panels;
   PrefChangeRegistrar changes;
   base::flat_set<ToolbarHold> toolbar_holds;
   base::RepeatingTimer toolbar_edge;
@@ -731,6 +1343,7 @@ void Drawer::Update() {
   if (page_)
     page_->Update(mojom::CompactOverlayModel::New(
         host->width_saved, owner()->IsVerticalTabStripCollapsed(),
+        host->prefs()->GetBoolean("open.sidebar.on_right"),
         std::vector<Hold>(host->holds.begin(), host->holds.end())));
 }
 void Drawer::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
@@ -766,11 +1379,35 @@ void Drawer::Hidden() {
 }  // namespace
 
 PageSurface* GetPageSurface(BrowserView* view) {
-  return Get(view)->surface();
+  auto* host = Get(view);
+  return host ? host->surface() : nullptr;
 }
 WindowDrag* GetWindowDrag(BrowserView* view) {
-  return &Get(view)->drag;
+  auto* host = Get(view);
+  return host ? &host->drag : nullptr;
 }
+Panels* GetPanels(Window* window) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* host = view ? Get(view) : nullptr;
+  return host ? &host->panels : nullptr;
+}
+
+void PinPopover(BrowserView* view, bool pinned) {
+  Get(view)->HoldDrawer(Hold::kPopup, pinned);
+}
+
+FrameMode GetFrameMode(views::View* view) {
+  auto* host = Get(view);
+  if (!host)
+    return {};
+  auto* prefs = host->prefs();
+  return {prefs->GetBoolean("open.sidebar.on_right"),
+          prefs->GetString("open.layout") != "single",
+          WindowSpaces::From(host->window()).little(),
+          host->panels.Find("welcome") != nullptr,
+          WindowSpaces::From(host->window()).urlbar_only()};
+}
+
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
@@ -795,7 +1432,29 @@ bool ShowCompactToolbar(views::View* view) {
 }
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->view_->IsFullscreen();
+  return host && host->compact && !host->view_->IsFullscreen() &&
+         !WindowSpaces::From(host->window()).little();
+}
+bool IsCompactDrawerShown(views::View* view) {
+  auto* host = Get(view);
+  return host && host->compact && !host->holds.empty() &&
+         !host->view_->IsFullscreen();
+}
+bool IsFloatingUrlbarOpen(Window* window) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* host = view ? Get(view) : nullptr;
+  return host && host->bar() != nullptr;
+}
+base::ListValue OpenTabContextMenu(BrowserView* view,
+                                   const std::string& tab_id,
+                                   int x,
+                                   int y) {
+  auto* host = Get(view);
+  return host ? host->OpenMenu(tab_id, x, y) : base::ListValue();
+}
+void CloseTabContextMenu(BrowserView* view) {
+  if (auto* host = Get(view))
+    host->CloseMenu();
 }
 void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -806,12 +1465,12 @@ void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
     host->toolbar_holds.insert(hold);
   else
     host->toolbar_holds.erase(hold);
-  if (host->compact)
+  if (IsCompact(view))
     view->InvalidateLayout();
 }
 views::WebView* VisibleSidebar(BrowserView* view) {
   auto* host = Get(view);
-  if (host && host->compact)
+  if (IsCompact(view))
     return host->holds.empty() ? nullptr : host->drawer();
   return static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
 }
@@ -819,7 +1478,8 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys) {
-  Get(view)->Toast(id, message, keys);
+  if (auto* host = Get(view))
+    host->Toast(id, message, keys);
 }
 void FloatingSelection(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -849,7 +1509,14 @@ void CloseUrlbar(BrowserView* view, bool save) {
   {
     auto removed = host->RemoveChildViewT(host->bar());
   }
+  host->SyncZOrder();
   field->RevertAll();
+  if (auto* loc = view->GetLocationBarView()) {
+    loc->InvalidateLayout();
+    loc->SchedulePaint();
+    if (auto* omni = loc->omnibox_view())
+      omni->SchedulePaint();
+  }
   if (auto* tab = host->active())
     tab->GetContents()->Focus();
 }
@@ -864,6 +1531,20 @@ bool RunAction(Window* window, std::string_view id) {
     return false;
   auto* strip = window->GetTabStripModel();
   auto* active = strip->GetActiveTab();
+  if (host->panels.Find("welcome"))
+    return false;
+  const bool little = WindowSpaces::From(window).little();
+  if ((little || host->panels.Find("library")) &&
+      (id == "toggle-sidebar" || id == "compact-mode-toggle" ||
+       id == "compact-mode-show-sidebar"))
+    return false;
+  if (little && id == "glance-expand")
+    return !AdoptLittleTabs(window, "").tabs.empty();
+  if (little && (id.starts_with("split-view-") || id == "new-empty-split-view" ||
+                 id == "glance-split"))
+    return false;
+  if (id == "key_preferences")
+    return host->panels.Show("settings") != nullptr;
   if (id == "unload-all-other-spaces") {
     UnloadOtherSpaces(window);
     return true;
@@ -884,17 +1565,8 @@ bool RunAction(Window* window, std::string_view id) {
   if (id == "new-unsynced-window")
     return Urlbar::Run(view, "blank-window");
   if (id == "new-little-window" || id == "little-window") {
-    auto* little = OpenUnsyncedWindow(window->GetProfile());
-    if (!little)
-      return false;
-    WindowSpaces::From(little).MarkLittle();
-    auto* child = BrowserView::GetBrowserViewForBrowser(little);
-    auto bounds = view->GetWidget()->GetWindowBoundsInScreen();
-    bounds.ClampToCenteredSize(gfx::Size(680, 360));
-    child->GetWidget()->SetBounds(bounds);
-    Get(child)->strip()->SetVisible(false);
-    Get(child)->Open(true);
-    return true;
+    return OpenLittleWindow(window->GetProfile(), GURL(),
+                            OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
     host->ToggleLibrary();
@@ -961,6 +1633,10 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
+  if (pressed && host->panels.overlay() &&
+      !host->panels.overlay()->HitTestPoint(point) &&
+      !host->panels.Find("welcome"))
+    host->panels.Dismiss();
   if (pressed && host->bar() && !host->bar()->HitTestPoint(point)) {
     // Sidebar tabs, menus and New Tab handle the click before dismissal.
     auto* sidebar = VisibleSidebar(view);
@@ -973,8 +1649,9 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   if (!IsCompact(view))
     return;
   int edge = host->toolbar_hover ? view->top_container()->height() : 8;
-  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && point.x() >= 8);
-  if (point.x() >= 0 && point.x() < 6 && point.y() >= 0 &&
+  const int x = host->SidebarDistance(point.x());
+  host->SetToolbarHover(point.y() >= 0 && point.y() < edge && x >= 8);
+  if (x >= 0 && x < 6 && point.y() >= 0 &&
       point.y() < view->height())
     host->HoldDrawer(Hold::kHover, true);
 }
@@ -992,13 +1669,13 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     return;
   }
   auto* sidebar = state.FindDict("sidebar");
-  if (host->compact) {
+  if (IsCompact(view)) {
     sidebar->Set("width", host->width_saved);
     sidebar->Set("visible", !host->holds.empty() && !view->IsFullscreen());
   }
   state.Set("compact",
             base::DictValue()
-                .Set("enabled", host->compact)
+                .Set("enabled", IsCompact(view))
                 .Set("sidebar_held", host->holds.contains(Hold::kUserShow)));
   if (host->bar())
     state.Set("urlbar", host->bar()->State());

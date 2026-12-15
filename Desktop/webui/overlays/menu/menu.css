@@ -1,0 +1,127 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Open Desktop tab context menu overlay styles.
+ *
+ * Adapted from Zen, commit a9b6d24f890de22ec0ea6b547d278431a2c02ed1
+ * (/home/serge/.cache/open-desktop/zen-src):
+ *   src/zen/common/styles/zen-popup.css
+ *   src/zen/common/styles/zen-theme.css
+ */
+
+:root {
+  color-scheme: light;
+  font-family: var(--open-font-ui);
+  font-size: var(--open-font-size-ui);
+  background: transparent;
+}
+
+:root[scheme='dark'] {
+  color-scheme: dark;
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+[data-open='menu-backdrop'] {
+  position: fixed;
+  inset: 0;
+}
+
+[data-open='context-menu'],
+[data-open='context-submenu'] {
+  position: fixed;
+  width: 220px;
+  padding: 5px 0;
+  border-radius: 6px;
+  background: light-dark(#f4f4f4, #1f1f1f);
+  border: 1px solid light-dark(#c4c5c6, #555);
+  box-shadow: rgba(0, 0, 0, 0.24) 0 3px 8px;
+  color: light-dark(#15141a, #f4f4f4);
+  overflow-y: auto;
+  max-height: calc(100vh - 8px);
+}
+
+[data-open='context-submenu'] {
+  display: none;
+  z-index: 2;
+}
+
+[data-open='context-submenu'][open] {
+  display: block;
+}
+
+[data-open='menu-separator'] {
+  height: 1px;
+  margin: 4px 0;
+  background: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.14));
+}
+
+[data-open='menu-item'] {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 4px 12px;
+  text-align: start;
+  cursor: default;
+  white-space: nowrap;
+}
+
+[data-open='menu-item']:not([disabled]):hover,
+[data-open='menu-item'][submenu-open] {
+  background: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+}
+
+[data-open='menu-item'][disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+[data-open='menu-label'] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-open='menu-badge'] {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid light-dark(rgba(0, 0, 0, 0.24), rgba(255, 255, 255, 0.24));
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: light-dark(rgba(0, 0, 0, 0.72), rgba(255, 255, 255, 0.78));
+}
+
+[data-open='menu-chevron'] {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.75;
+}

@@ -1,9 +1,12 @@
 #include "open/automation/frame_activity.h"
 #include <algorithm>
+#include <set>
 #include "base/functional/bind.h"
+#include "base/scoped_observation.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/open_frame_activity.h"
 #include "content/public/browser/render_frame_host.h"
@@ -11,6 +14,11 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/compositor/compositor.h"
+#include "ui/compositor/compositor_observer.h"
+#include "ui/views/controls/webview/webview.h"
+#include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 
 namespace open_desktop::automation {
 namespace {
@@ -45,26 +53,65 @@ class Sample : public content::RenderFrameMetadataProvider::Observer,
  private:
   raw_ptr<content::RenderWidgetHost> host_;
 };
+
+class WindowSample : public ui::CompositorObserver {
+ public:
+  explicit WindowSample(ui::Compositor* compositor) {
+    observation_.Observe(compositor);
+  }
+  void OnCompositingStarted(ui::Compositor*, base::TimeTicks) override {
+    active = true;
+  }
+  void OnCompositingShuttingDown(ui::Compositor*) override {
+    observation_.Reset();
+  }
+  bool active = false;
+
+ private:
+  base::ScopedObservation<ui::Compositor, ui::CompositorObserver> observation_{
+      this};
+};
+
+void CollectViews(views::View* root, std::set<content::WebContents*>& pages) {
+  if (auto* web = views::AsViewClass<views::WebView>(root);
+      web && web->web_contents())
+    pages.insert(web->web_contents());
+  for (const auto& child : root->children())
+    CollectViews(child.get(), pages);
+}
 }  // namespace
 void SampleFrameActivity(BrowserWindowInterface* window, Reply reply) {
   std::vector<std::unique_ptr<Sample>> samples;
-  for (auto* tab : *window->GetTabStripModel()) {
-    auto* frame = tab->GetContents()->GetPrimaryMainFrame();
-    if (frame->IsRenderFrameLive())
-      samples.push_back(std::make_unique<Sample>(frame->GetRenderWidgetHost()));
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto compositor =
+      std::make_unique<WindowSample>(view->GetWidget()->GetCompositor());
+  std::set<content::WebContents*> pages;
+  CollectViews(view, pages);
+  for (auto* tab : *window->GetTabStripModel())
+    pages.insert(tab->GetContents());
+  std::set<content::RenderWidgetHost*> widgets;
+  for (auto* page : pages) {
+    page->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+      if (frame->IsRenderFrameLive() &&
+          widgets.insert(frame->GetRenderWidgetHost()).second)
+        samples.push_back(
+            std::make_unique<Sample>(frame->GetRenderWidgetHost()));
+    });
   }
   if (samples.empty())
     return std::move(reply).Run(Error("rejected", "No renderer to sample"));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(
-          [](std::vector<std::unique_ptr<Sample>> probes, Reply done) {
-            bool active = std::ranges::any_of(
-                probes, [](auto& p) { return p->frames > 0; });
+          [](std::unique_ptr<WindowSample> browser,
+             std::vector<std::unique_ptr<Sample>> probes, Reply done) {
+            bool active = browser->active ||
+                          std::ranges::any_of(
+                              probes, [](auto& p) { return p->frames > 0; });
             std::move(done).Run(Success(
                 base::Value(base::DictValue().Set("vsync_enabled", active))));
           },
-          std::move(samples), std::move(reply)),
+          std::move(compositor), std::move(samples), std::move(reply)),
       base::Milliseconds(250));
 }
 }  // namespace open_desktop::automation

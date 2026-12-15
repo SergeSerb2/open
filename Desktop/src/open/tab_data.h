@@ -1,6 +1,7 @@
 #ifndef OPEN_TAB_DATA_H_
 #define OPEN_TAB_DATA_H_
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +39,8 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kSeparateEssentialsPref[] =
+    "open.spaces.separate_essentials";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
@@ -57,6 +60,7 @@ struct Space {
   std::optional<std::string> icon;
   std::string last_tab;
   std::string container;
+  std::string theme_json = {};
 };
 
 inline constexpr size_t kMaxFolderDepth = 5;
@@ -66,6 +70,7 @@ struct Folder {
   std::string name;
   std::optional<std::string> parent;
   bool collapsed = false;
+  bool is_live_folder = false;
   // Tabs revealed by selection stay under the collapsed header when focus
   // moves away. This is window presentation state.
   base::flat_set<std::string> revealed;
@@ -83,6 +88,8 @@ class WindowSpaces {
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
   bool synced() const { return synced_; }
+  bool separate_essentials() const { return separate_essentials_; }
+  void SetSeparateEssentials(bool separate);
   void Initialize(BrowserWindowInterface* window,
                   bool synced,
                   base::RepeatingCallback<void(BrowserWindowInterface*)> focus);
@@ -92,11 +99,10 @@ class WindowSpaces {
   bool little() const { return little_; }
   void MarkLittle() { little_ = true; }
   std::string calendar_anchor;
-  bool library_open() const { return library_open_; }
-  void ToggleLibrary() {
-    library_open_ = !library_open_;
-    NotifyChanged();
-  }
+  std::string last_calendar_tab;
+  std::map<std::string, std::string> calendar_states;
+  bool urlbar_only() const { return urlbar_only_; }
+  void set_urlbar_only(bool value) { urlbar_only_ = value; }
   void NotifyChanged() { changed_.Notify(); }
   const std::string& placeholder_tab() const { return placeholder_tab_; }
   void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
@@ -109,7 +115,17 @@ class WindowSpaces {
       std::string container = {},
       std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString());
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
+  void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
+  bool has_synced_order() const { return !synced_positions_.empty(); }
+  size_t SyncedPosition(const std::string& id) const;
+  void ApplyOrder(BrowserWindowInterface* window,
+                  const std::map<std::string, size_t>& order);
+  void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
+  void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();
+  void SetSplitLimitCallback(base::RepeatingClosure callback) {
+    split_limit_callback_ = std::move(callback);
+  }
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
@@ -152,6 +168,9 @@ class WindowSpaces {
       std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString(),
       bool collapsed = false);
   bool DeleteEmptyFolder(BrowserWindowInterface* window, const std::string& id);
+  std::string CreateLiveFolder(BrowserWindowInterface* window,
+                               const std::string& space,
+                               std::string name);
   void RenameFolder(BrowserWindowInterface* window,
                     const std::string& id,
                     std::string name);
@@ -165,15 +184,17 @@ class WindowSpaces {
 
  private:
   bool little_ = false;
-  bool library_open_ = false;
+  bool urlbar_only_ = false;
   bool closing_ = false;
   bool transferring_ = false;
   bool synced_ = true;
+  bool separate_essentials_ = true;
   base::CallbackListSubscription focus_;
   std::string placeholder_tab_;
 
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;
+  base::RepeatingClosure split_limit_callback_;
   base::OneShotTimer sidebar_timeout_;
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;
@@ -184,6 +205,7 @@ class WindowSpaces {
   void SaveFolders(BrowserWindowInterface* window, const std::string& space);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
+  std::map<std::string, size_t> synced_positions_;
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
@@ -211,10 +233,17 @@ class OpenTabData {
   static std::string Serialize(content::WebContents* contents);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
+  void SetDetachedSpace(const Space& space) {
+    space_ = space.id;
+    folder_.reset();
+  }
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const std::string& container() const { return container_; }
   const std::optional<std::string>& folder() const { return folder_; }
+  const std::optional<std::string>& live_folder_item_id() const {
+    return live_folder_item_id_;
+  }
   const auto& pinned_entry() const { return pinned_entry_; }
   tabs::TabInterface* parent() const { return parent_.get(); }
   tabs::TabInterface* glance() const { return glance_.get(); }
@@ -229,6 +258,12 @@ class OpenTabData {
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const WindowSpaces& spaces) const;
+  const std::string& icon() const { return icon_; }
+  void ApplyIdentity(tabs::TabInterface* tab,
+                     const GURL& url,
+                     const std::string& title,
+                     const std::string& container,
+                     const std::string& icon);
   const std::string& custom_title() const { return custom_title_; }
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
@@ -236,6 +271,8 @@ class OpenTabData {
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
+  void SetLiveFolderItemId(tabs::TabInterface* tab,
+                           std::optional<std::string> item_id);
 
  private:
   void Save(tabs::TabInterface* tab);
@@ -256,7 +293,9 @@ class OpenTabData {
   std::string space_;
   std::string container_;
   std::string custom_title_;
+  std::string icon_;
   std::optional<std::string> folder_;
+  std::optional<std::string> live_folder_item_id_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
   base::CallbackListSubscription pinned_;

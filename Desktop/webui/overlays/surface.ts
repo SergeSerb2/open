@@ -31,6 +31,8 @@ export function watchSurface(selector: string, handler: {setSolidRects(rects: So
     }
   }
   window.addEventListener('resize', schedule);
+  // Popover visibility changes without a DOM mutation. Toggle doesn't bubble.
+  document.addEventListener('toggle', schedule, true);
   document.addEventListener('transitionrun', schedule);
   document.addEventListener('animationstart', schedule);
   new MutationObserver(schedule).observe(document.body, {

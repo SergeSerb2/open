@@ -4,12 +4,15 @@
 // Adapted from Zen src/zen/window-drag/actors/ZenWindowDragChild.sys.mjs
 // and ZenWindowDragParent.sys.mjs, a9b6d24f.
 #include "open/window_drag.h"
+#include <algorithm>
 #include "base/command_line.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/browser_widget.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/render_frame_host.h"
@@ -45,6 +48,39 @@ void WindowDrag::Attach(content::WebContents* web) {
     auto* host = web->GetPrimaryMainFrame()->GetRenderWidgetHost();
     host_.Observe(host);
     host->AddInputEventObserver(this);
+    const auto& url = web->GetLastCommittedURL();
+    if (web->GetPrimaryMainFrame()->IsRenderFrameLive() &&
+        (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile())) {
+      web->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+          uR"JS((() => {
+            if (window.openWindowPress) return;
+            const state = window.openWindowPress = {};
+            addEventListener('mousedown', e => {
+              if (!e.isTrusted) return;
+              state.down = e;
+              state.drag = false;
+            }, true);
+            addEventListener('dragstart', e => {
+              if (e.isTrusted) state.down = null;
+            }, true);
+            addEventListener('mousemove', e => {
+              if (e.isTrusted && state.drag && e.buttons & 1) e.preventDefault();
+            }, true);
+            addEventListener('mouseup', e => {
+              if (!e.isTrusted) return;
+              state.down = null;
+              if (state.drag) e.preventDefault();
+            }, true);
+            addEventListener('click', e => {
+              if (e.isTrusted && state.drag && e.detail) {
+                state.drag = false;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+              }
+            }, true);
+          })())JS",
+          base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
+    }
   }
 }
 void WindowDrag::RenderWidgetHostDestroyed(content::RenderWidgetHost*) {
@@ -71,7 +107,11 @@ void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
       return;
     }
     auto delta = static_cast<const Mouse&>(event).PositionInScreen() - origin_;
-    if (delta.Length() >= (owner_->GetWidget()->IsMaximized() ? 50 : 4)) {
+    bool snapped = owner_->GetWidget()->IsMaximized();
+#if BUILDFLAG(IS_LINUX)
+    snapped |= owner_->browser_widget()->tiled();
+#endif
+    if (delta.Length() >= (snapped ? 50 : 4)) {
       moved_ = true;
       TryMove();
     }
@@ -95,33 +135,61 @@ void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile())
     return;
   origin_ = mouse.PositionInScreen();
-  auto point = mouse.PositionInWidget();
-  if (point.y() > web->GetContainerBounds().height() * 0.05f)
-    return;
+  press_ = event.TimeStamp();
   tracking_ = true;
+}
+
+void WindowDrag::OnInputEventAck(const content::RenderWidgetHost&,
+                                 blink::mojom::InputEventResultSource,
+                                 blink::mojom::InputEventResultState,
+                                 const Input& event) {
+  if (!tracking_ || event.GetType() != Input::Type::kMouseDown ||
+      press_ != event.TimeStamp())
+    return;
+  auto* web = owner_->GetActiveWebContents();
+  int percent =
+      std::clamp(owner_->browser()->GetProfile()->GetPrefs()->GetInteger(
+                     "open.window_drag.height_percentage"),
+                 0, 100);
+  // Read the trusted event after dispatch so page listeners have had a
+  // chance to prevent the default action. Use CSS coordinates at page zoom.
   // Isolated world, top-level frame only. A page cannot trigger the browser's
   // move loop by dispatching a synthetic DOM event.
   std::string script = base::StringPrintf(R"JS((() => {
-    const x=%f, y=%f;
-    if (document.pointerLockElement || document.fullscreenElement ||
-        y>innerHeight*0.05 || x>=document.documentElement.clientWidth) return false;
+    const down = window.openWindowPress?.down;
+    if (!down || down.defaultPrevented || down.buttons !== 1 ||
+        document.pointerLockElement || document.fullscreenElement) return false;
+    const {clientX:x,clientY:y} = down;
+    if (y>innerHeight*%d/100 || x>=document.documentElement.clientWidth ||
+        y>=document.documentElement.clientHeight) return false;
     let e=document.elementFromPoint(x,y);
     if (!e) return false;
     while (e.shadowRoot?.elementFromPoint(x,y) && e.shadowRoot.elementFromPoint(x,y)!==e)
       e=e.shadowRoot.elementFromPoint(x,y);
-    const style=getComputedStyle(e);
-    if (style.userSelect!=='none' ||
-        /pointer|cell|crosshair|text|move|grab|resize|all-scroll/.test(style.cursor)) return false;
+    // A caret hit alone returns the nearest text even in empty margins.
+    // Require the pointer to intersect an actual text fragment.
+    const caret = document.caretPositionFromPoint(x,y);
+    if (caret?.offsetNode.nodeType === Node.TEXT_NODE) {
+      const text = caret.offsetNode;
+      const range = document.createRange();
+      range.setStart(text, Math.max(0, caret.offset-1));
+      range.setEnd(text, Math.min(text.length, caret.offset+1));
+      if (text.parentElement && getComputedStyle(text.parentElement).userSelect !== 'none' &&
+          [...range.getClientRects()].some(r => x>=r.left && x<r.right &&
+                                                 y>=r.top && y<r.bottom)) return false;
+    }
+    const cursor=getComputedStyle(e).cursor.split(',').pop().trim();
+    if (/^(pointer|cell|crosshair|text|vertical-text|move|grab|grabbing|[a-z]+-resize|all-scroll)$/.test(cursor)) return false;
     for (;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host) {
       if (e.isContentEditable || e.draggable ||
           e.matches('iframe,frame,embed,object,a[href],area[href],button,input,label,select,textarea,summary,audio,video,canvas') ||
           (e.tabIndex>=0 && !e.matches('html,body')) ||
-          /^(button|checkbox|combobox|grid|link|listbox|menu|menubar|menuitem|option|radio|scrollbar|searchbox|slider|spinbutton|switch|tab|textbox|toolbar|tree|treegrid)$/.test(e.role))
+          /^(button|checkbox|combobox|grid|link|listbox|menu|menubar|menuitem|option|radio|scrollbar|searchbox|slider|spinbutton|switch|tab|textbox|toolbar|tree|treegrid)$/i.test(e.getAttribute('role')))
           return false;
     }
     return true;
   })())JS",
-                                          point.x(), point.y());
+                                          percent);
   web->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(script),
       base::BindOnce(&WindowDrag::HitTested, weak_.GetWeakPtr()),
@@ -135,7 +203,7 @@ void WindowDrag::HitTested(base::Value result) {
       return;
     }
     Send(host_.GetSource(), Input::Type::kMouseMove, end_);
-    if (simulation_)
+    if (simulation_ && !moved_)
       Finish(false);
   } else
     TryMove();
@@ -143,7 +211,30 @@ void WindowDrag::HitTested(base::Value result) {
 void WindowDrag::TryMove() {
   if (!moved_ || !eligible_.has_value())
     return;
-  Finish(*eligible_ && !owner_->IsFullscreen());
+  tracking_ = false;
+  if (!*eligible_ || owner_->IsFullscreen())
+    return Finish(false);
+  // A page dragstart or mouseup can cancel the gesture after hit testing.
+  // Claim the gesture in the renderer before entering the native move loop.
+  owner_->GetActiveWebContents()
+      ->GetPrimaryMainFrame()
+      ->ExecuteJavaScriptInIsolatedWorld(
+          uR"JS((() => {
+        const press = window.openWindowPress;
+        if (!press?.down || document.pointerLockElement || document.fullscreenElement)
+          return false;
+        press.drag = true;
+        getSelection()?.removeAllRanges();
+        return true;
+      })())JS",
+          base::BindOnce(
+              [](base::WeakPtr<WindowDrag> drag, base::Value result) {
+                if (drag)
+                  drag->Finish(result.is_bool() && result.GetBool() &&
+                               !drag->owner_->IsFullscreen());
+              },
+              weak_.GetWeakPtr()),
+          ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
 void WindowDrag::Finish(bool started) {
   auto done = std::move(simulation_);

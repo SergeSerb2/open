@@ -10,16 +10,25 @@
 #include <set>
 
 #include "base/base64.h"
+#include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/token.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "crypto/hash.h"
 #include "open/sidebar_import.h"
+#include "ui/base/base_window.h"
 
 namespace open_desktop {
 namespace {
@@ -59,6 +68,80 @@ void Record(List& records,
   records.Append(std::move(record));
 }
 
+using SplitId = split_tabs::SplitTabId;
+
+// Preserve all 128 bits across the UUID wire format and Chromium tokens.
+std::string WireId(SplitId split) {
+  std::string id = base::ToLowerASCII(split.ToString());
+  for (size_t offset : {20, 16, 12, 8})
+    id.insert(offset, "-");
+  return id;
+}
+
+std::optional<SplitId> ReadSplitId(std::string id) {
+  if (base::Uuid::ParseLowercase(id).is_valid())
+    std::erase(id, '-');
+  auto token = base::Token::FromString(base::ToUpperASCII(id));
+  if (!token || token->is_zero())
+    return std::nullopt;
+  return SplitId::FromRawToken(*token);
+}
+
+std::string LocalIcon(std::string icon) {
+  std::string_view value(icon);
+  if (value.starts_with("moz-remote-image:"))
+    value.remove_prefix(17);
+  const GURL url(value);
+  return url.is_valid() && (url.SchemeIs("data") || url.SchemeIs("about") ||
+                            url.SchemeIs("chrome") || url.SchemeIs("resource"))
+             ? url.spec()
+             : "";
+}
+
+void CloseRemoteTab(tabs::TabInterface* tab) {
+  auto* owner = tab->GetBrowserWindowInterface();
+  auto* strip = owner->GetTabStripModel();
+  if (strip->count() == 1)
+    chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+  strip->CloseTab(tab->GetHandle(), CLOSE_NONE);
+}
+
+void ConfirmRemoval(Window* window, const Space& space) {
+  chrome::ShowQuestionMessageBoxAsync(
+      window->GetWindow()->GetNativeWindow(), u"Remove Space?",
+      u"Another device removed “" + base::UTF8ToUTF16(space.name) +
+          u"”. Remove this Space and its tabs here too?",
+      base::BindOnce(
+          [](base::WeakPtr<Window> owner, std::string id,
+             chrome::MessageBoxResult choice) {
+            if (!owner || choice != chrome::MESSAGE_BOX_RESULT_YES)
+              return;
+            auto& state = WindowSpaces::From(owner.get());
+            if (!state.Find(id) || state.all().size() <= 1)
+              return;
+            auto windows = state.Peers(owner.get());
+            windows.push_back(owner.get());
+            for (auto* w : windows) {
+              auto& local = WindowSpaces::From(w);
+              if (local.active() == id) {
+                const auto& next =
+                    local.all()[local.all().front().id == id ? 1 : 0];
+                ActivateSpace(w, next);
+              }
+            }
+            for (auto* tab : SidebarTabs(owner.get()))
+              if (OpenTabData::From(tab).space() == id)
+                CloseRemoteTab(tab);
+            // A page can veto close in beforeunload. Keep its Space in that
+            // case.
+            for (auto* tab : SidebarTabs(owner.get()))
+              if (OpenTabData::From(tab).space() == id)
+                return;
+            state.RemoveSpace(owner.get(), id);
+          },
+          window->GetWeakPtr(), space.id));
+}
+
 bool NormalTabs(Window* window) {
   return window->GetProfile()->GetPrefs()->GetBoolean(
       "open.device_sync.normal_tabs");
@@ -94,9 +177,12 @@ List ProjectSidebar(Window* window) {
   auto tabs = SidebarTabs(window);
   auto syncable = [&](auto* tab) {
     const auto& d = OpenTabData::From(tab);
+    const auto& pin = d.pinned_entry();
+    const auto& url = pin && !pin->virtual_url().IsAboutBlank()
+                          ? pin->virtual_url()
+                          : tab->GetURL();
     return !d.parent() && (normal || d.kind() != TabKind::kNormal) &&
-           OpenTabData::Id(tab) != spaces.placeholder_tab() &&
-           (d.pinned_entry() || tab->GetURL().SchemeIsHTTPOrHTTPS());
+           url.SchemeIsHTTPOrHTTPS();
   };
   for (auto* tab : tabs) {
     if (!syncable(tab))
@@ -112,8 +198,8 @@ List ProjectSidebar(Window* window) {
                .Set("url",
                     frozen ? pin->virtual_url().spec() : tab->GetURL().spec())
                .Set("title", frozen ? pin->title() : tab->GetTitle())
-               .Set("icon", Value())
-               .Set("hasStaticIcon", false)
+               .Set("icon", Nullable(d.icon()))
+               .Set("hasStaticIcon", !d.icon().empty())
                .Set("defaultContainer", false)
                .Set("containerGuid", Nullable(d.container()))
                .Set("pinned", pin.has_value())
@@ -142,7 +228,7 @@ List ProjectSidebar(Window* window) {
       if (panes.size() >= 2 && std::ranges::all_of(panes, syncable)) {
         if (panes.front() != tab)
           continue;
-        id = split->ToString();
+        id = WireId(*split);
         List members;
         for (auto* pane : panes)
           members.Append(OpenTabData::Id(pane));
@@ -163,6 +249,11 @@ List ProjectSidebar(Window* window) {
     if (!std::ranges::contains(siblings, Value(f.id)))
       siblings.Append(f.id);
   }
+  for (auto& [parent, siblings] : children) {
+    std::ranges::stable_sort(siblings, {}, [&](const Value& entry) {
+      return spaces.SyncedPosition(entry.GetString());
+    });
+  }
   for (const auto& f : spaces.folders()) {
     Record(records, f.id, "folder",
            Dict()
@@ -181,7 +272,11 @@ List ProjectSidebar(Window* window) {
                .Set("uuid", s.id)
                .Set("name", s.name)
                .Set("icon", Nullable(s.icon.value_or("")))
-               .Set("theme", Value())
+               .Set("theme", s.theme_json.empty()
+                                 ? Value()
+                                 : base::JSONReader::Read(s.theme_json,
+                                                          base::JSON_PARSE_RFC)
+                                       .value())
                .Set("containerGuid", Nullable(s.container))
                .Set("children", std::move(children[s.id])));
   }
@@ -214,11 +309,13 @@ List ApplySidebar(Window* window, const List& records) {
       payload = r;
     auto kind = Field(*payload, "kind");
     if (kind != "tab" && kind != "folder" && kind != "space" &&
-        kind != "container" && kind != "split")
+        kind != "container" && kind != "split" && kind != "layout")
       continue;
     if (!payload->FindDict("data") ||
-        (!base::Uuid::ParseLowercase(id).is_valid() &&
-         !(kind == "container" && Builtin(id)))) {
+        !(kind == "layout"  ? id == "layout"
+          : kind == "split" ? ReadSplitId(id).has_value()
+                            : base::Uuid::ParseLowercase(id).is_valid() ||
+                                  (kind == "container" && Builtin(id)))) {
       failed.Append(id);
       continue;
     }
@@ -236,18 +333,23 @@ List ApplySidebar(Window* window, const List& records) {
     else
       ScopedDictPrefUpdate(profile->GetPrefs(), kContainersPref)->Set(id, name);
   }
+  auto owners = spaces.Peers(window);
+  owners.push_back(window);
   for (const auto& id : removed) {
+    if (HasContainer(profile, id))
+      ScopedDictPrefUpdate(profile->GetPrefs(), kContainersPref)->Remove(id);
     if (auto* tab = OpenTabData::Find(id);
-        tab && std::ranges::contains(SidebarTabs(window), tab)) {
-      auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
-      if (strip->count() == 1)
-        failed.Append(id);
-      else
-        strip->CloseTab(tab->GetHandle(), CLOSE_NONE);
+        tab && std::ranges::contains(SidebarTabs(window), tab))
+      CloseRemoteTab(tab);
+  }
+  for (const auto& id : removed) {
+    if (auto split = ReadSplitId(id)) {
+      for (auto* owner : owners) {
+        auto* strip = owner->GetTabStripModel();
+        if (strip->ListSplits().contains(*split))
+          strip->RemoveSplit(*split);
+      }
     }
-    // A remote Space deletion requires explicit local confirmation.
-    if (spaces.Find(id) && spaces.all().size() > 1)
-      failed.Append(id);
   }
   for (auto* r : batch["space"]) {
     const auto& d = data(r);
@@ -257,15 +359,19 @@ List ApplySidebar(Window* window, const List& records) {
       failed.Append(id);
       continue;
     }
-    if (auto* current = spaces.Find(id))
-      spaces.Rename(window, *current, name);
-    else
-      spaces.Create(window, name,
-                    d.FindString("icon") ? std::make_optional(Field(d, "icon"))
-                                         : std::nullopt,
-                    jar, id);
+    if (!spaces.Find(id))
+      spaces.Create(window, name, std::nullopt, jar, id);
+    auto* current = spaces.Find(id);
+    current->name = name;
+    current->container = jar;
+    current->icon = d.FindString("icon") ? std::make_optional(Field(d, "icon"))
+                                         : std::nullopt;
+    current->theme_json = d.FindDict("theme")
+                              ? base::WriteJson(*d.FindDict("theme")).value()
+                              : "";
+    spaces.UpdateSpace(window, *current);
   }
-  auto& folders = batch["folder"];
+  auto folders = batch["folder"];
   for (size_t level = 0; level < kMaxFolderDepth && !folders.empty(); ++level) {
     std::erase_if(folders, [&](const Dict* r) {
       const auto& d = data(r);
@@ -293,7 +399,14 @@ List ApplySidebar(Window* window, const List& records) {
          folder = Field(d, "folderId");
     auto jar = Field(d, "containerGuid");
     bool essential = d.FindBool("essential").value_or(false);
-    bool pinned = essential || d.FindBool("pinned").value_or(true);
+    auto pin = d.FindBool("pinned");
+    if (!pin || (essential && !*pin)) {
+      failed.Append(id);
+      continue;
+    }
+    bool pinned = *pin;
+    if (essential)
+      space.clear();
     if (!pinned && !NormalTabs(window))
       continue;
     auto* f = spaces.FindFolder(folder);
@@ -309,26 +422,53 @@ List ApplySidebar(Window* window, const List& records) {
     TabKind kind = essential ? TabKind::kEssential
                    : pinned  ? TabKind::kPinned
                              : TabKind::kNormal;
-    if (auto* existing = OpenTabData::Find(id)) {
-      auto& state = OpenTabData::From(existing);
-      if (!std::ranges::contains(SidebarTabs(window), existing) ||
-          state.container() != jar || state.kind() != kind ||
-          state.space() != space ||
-          (state.pinned_entry() ? state.pinned_entry()->virtual_url()
-                                : existing->GetURL()) != url ||
-          (state.folder().value_or("") != folder &&
-           !MoveTabToFolder(existing, f))) {
+    ImportedTab item{url,    Field(d, "title"),       space, kind, jar,
+                     folder, Field(d, "staticLabel"), id};
+    auto* tab = OpenTabData::Find(id);
+    if (tab) {
+      auto& state = OpenTabData::From(tab);
+      if (!std::ranges::contains(SidebarTabs(window), tab)) {
         failed.Append(id);
         continue;
       }
-      state.Rename(existing, Field(d, "staticLabel"));
+      auto* owner = tab->GetBrowserWindowInterface();
+      auto* strip = owner->GetTabStripModel();
+      bool partition = state.container() != jar;
+      auto* old = tab->GetContents();
+      if (partition && (tab->IsActivated() || tab->IsVisible())) {
+        // Never relabel a live document as belonging to a different cookie jar.
+        failed.Append(id);
+        continue;
+      }
+      if (state.kind() != kind || state.space() != space ||
+          state.folder().value_or("") != folder) {
+        if (auto split = tab->GetSplit())
+          strip->RemoveSplit(*split);
+        state.SetKind(tab, kind);
+        state.Move(tab, space);
+        state.SetFolder(tab, f);
+        if (tab->IsPinned() != pinned)
+          strip->SetTabPinned(tab->GetHandle(), pinned);
+      }
+      if (partition || (!old->GetPrimaryMainFrame()->IsRenderFrameLive() &&
+                        (tab->GetURL() != url ||
+                         tab->GetTitle() != base::UTF8ToUTF16(item.title)))) {
+        WindowSpaces::From(owner).ForgetRevealedTab(tab);
+        strip->DiscardWebContents(old, MakeUnloaded(owner, item));
+      }
+      state.Rename(tab, item.custom_title);
     } else {
-      InsertUnloaded(window, {url, Field(d, "title"), space, kind, jar, folder,
-                              Field(d, "staticLabel"), id});
+      tab = InsertUnloaded(window, item);
     }
+    OpenTabData::From(tab).ApplyIdentity(tab, url, item.title, jar,
+                                         LocalIcon(Field(d, "icon")));
   }
   for (auto* r : batch["split"]) {
     const auto& d = data(r);
+    if (!d.FindBool("pinned").has_value()) {
+      failed.Append(Field(*r, "id"));
+      continue;
+    }
     if (!NormalTabs(window) && d.FindBool("pinned") == false)
       continue;
     Panes panes;
@@ -337,23 +477,63 @@ List ApplySidebar(Window* window, const List& records) {
       for (auto& member : *ids) {
         auto* tab = member.is_string() ? OpenTabData::Find(member.GetString())
                                        : nullptr;
-        if (!tab || tab->GetBrowserWindowInterface() != window ||
+        if (!tab || !std::ranges::contains(SidebarTabs(window), tab) ||
+            tab->IsPinned() != *d.FindBool("pinned") ||
             std::ranges::contains(panes, tab))
           break;
         panes.push_back(tab);
       }
-    if (!ids || panes.size() != ids->size() || panes.size() < 2 ||
-        !CreateSplit(panes, Field(d, "gridType")).empty())
+    auto split = *ReadSplitId(Field(*r, "id"));
+    bool conflict = false;
+    for (auto* owner : owners)
+      if (owner->GetTabStripModel()->ListSplits().contains(split) &&
+          std::ranges::none_of(
+              panes, [&](auto* tab) { return tab->GetSplit() == split; }))
+        conflict = true;
+    if (conflict || !ids || panes.size() != ids->size() ||
+        !CreateSplit(panes, Field(d, "gridType"), split).empty())
       failed.Append(Field(*r, "id"));
   }
-  for (size_t depth = kMaxFolderDepth; depth > 0; --depth) {
-    for (const auto& id : removed) {
-      auto* f = spaces.FindFolder(id);
-      if (f && spaces.FolderLevel(*f) + 1 == depth &&
-          !spaces.DeleteEmptyFolder(window, id))
-        failed.Append(id);
+  for (const auto& id : removed)
+    if (spaces.FindFolder(id))
+      spaces.UngroupFolder(window, id);
+  for (const auto& id : removed)
+    if (auto* space = spaces.Find(id); space && spaces.all().size() > 1)
+      ConfirmRemoval(window, *space);
+
+  std::map<std::string, size_t> order;
+  std::map<std::string, Panes> splits;
+  for (auto* tab : SidebarTabs(window))
+    if (auto split = tab->GetSplit())
+      splits[WireId(*split)].push_back(tab);
+  auto append = [&](const List* items) {
+    if (!items)
+      return;
+    for (const auto& item : *items) {
+      if (!item.is_string())
+        continue;
+      const auto& id = item.GetString();
+      if (auto it = splits.find(id); it != splits.end()) {
+        order.try_emplace(id, order.size());
+        for (auto* pane : SplitPanes(it->second.front()))
+          order.try_emplace(OpenTabData::Id(pane), order.size());
+      } else if (spaces.Find(id) || spaces.FindFolder(id) ||
+                 OpenTabData::Find(id)) {
+        order.try_emplace(id, order.size());
+      }
     }
+  };
+  for (auto* r : batch["layout"]) {
+    append(data(r).FindList("spaces"));
+    if (auto* groups = data(r).FindDict("essentials"))
+      for (auto [key, items] : *groups)
+        append(items.GetIfList());
   }
+  for (auto kind : {"space", "folder"})
+    for (auto* r : batch[kind])
+      append(data(r).FindList("children"));
+  if (!order.empty())
+    spaces.ApplyOrder(window, order);
   return failed;
 }
 }  // namespace open_desktop

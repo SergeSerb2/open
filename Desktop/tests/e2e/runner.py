@@ -39,6 +39,13 @@ DEFAULT_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b.json"
 DEFAULT_P1_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b-p1.json"
 DEFAULT_LOG_ROOT = _REPO_ROOT / ".re" / "e2e"
 
+# Maps Zen startup prefs declared on P1ScenarioSpec to their PROTOCOL.md §12.20
+# neutral pref names so startup/negative-control prefs apply on Open Desktop.
+_ZEN_STARTUP_PREF_MAP: dict[str, str] = {
+    "zen.mediacontrols.enabled": "media.controls_enabled",
+    "zen.workspaces.separate-essentials": "spaces.separate_essentials",
+}
+
 
 def _suite_source_hash(suite: str) -> str:
     fname = "p1.py" if suite == "p1" else "p0.py"
@@ -119,12 +126,12 @@ def run_one(
     backend: Any = None
     hello: dict[str, Any] | None = None
     try:
+        startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
+        if negative:
+            startup_prefs.update(getattr(spec, "neg_startup_zen_prefs", ()))
         if backend_name == "zen":
             from backend_zen import ZenBackend
 
-            startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
-            if negative:
-                startup_prefs.update(dict(spec.neg_startup_zen_prefs))
             backend = ZenBackend(
                 fixture_origin=fx.origin,
                 alt_origin=fx.alt_origin,
@@ -136,22 +143,42 @@ def run_one(
                 raise ValueError("--open-binary is required for --backend open")
             backend = OpenBackend(
                 open_binary,
-                extra_args=["--headless"] if open_headless else [],
+                extra_args=["--headless", "--screen-info={3200x2000}"] if open_headless else [],
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
+            # Onboarding and media observers can already have run by hello.
+            if spec.id.startswith("P1-") and startup_prefs:
+                names = {
+                    "zen.mediacontrols.enabled": "media.controls_enabled",
+                    "zen.welcome-screen.seen": "welcome.seen",
+                    "zen.workspaces.separate-essentials": "spaces.separate_essentials",
+                    "zen.integrations.enabled": "integrations.enabled",
+                    "zen.integrations.google-calendar.enabled": "integrations.google_calendar.enabled",
+                    "zen.integrations.google-calendar.prompted": "integrations.google_calendar.prompted",
+                }
+                prefs: dict[str, Any] = {}
+                for key, value in startup_prefs.items():
+                    target = prefs
+                    *path, leaf = names[key].split(".")
+                    for part in path:
+                        target = target.setdefault(part, {})
+                    target[leaf] = value
+                profile = backend.profile_dir / "Default"
+                profile.mkdir()
+                (profile / "Preferences").write_text(json.dumps({"open": prefs}), encoding="utf-8")
         else:
             raise ValueError(f"Unknown backend: {backend_name!r}")
 
         hello = backend.launch()
         if backend_name == "open":
-            # Apply the same opt-in and its negative control before opening any tabs.
             startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
             if negative:
-                startup_prefs.update(dict(getattr(spec, "neg_startup_zen_prefs", ())))
-            for key, value in startup_prefs.items():
-                if key.startswith("zen.integrations."):
-                    backend.call("pref.set", name=key.removeprefix("zen.").replace("-", "_"), value=value)
+                startup_prefs.update(dict(spec.neg_startup_zen_prefs))
+            for zen_pref, val in startup_prefs.items():
+                proto_pref = _ZEN_STARTUP_PREF_MAP.get(zen_pref)
+                if proto_pref is not None:
+                    backend.call("pref.set", name=proto_pref, value=val)
         spec.fn(backend, fx, ctx)
 
         status = "PASS"

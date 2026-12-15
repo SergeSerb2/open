@@ -13,6 +13,13 @@ const kinds: Record<ResultKind, UrlbarResultKind> = {
   [ResultKind.kTopSite]: 'top-site',
   [ResultKind.kExtension]: 'extension',
 };
+const theme = matchMedia('(prefers-color-scheme: dark)');
+function updateTheme() {
+  document.documentElement.setAttribute('scheme', theme.matches ? 'dark' : 'light');
+}
+theme.addEventListener('change', updateTheme);
+updateTheme();
+
 const handler = UrlbarHandler.getRemote();
 const page = new UrlbarPageCallbackRouter();
 const render = mountUrlbar(document.body, {

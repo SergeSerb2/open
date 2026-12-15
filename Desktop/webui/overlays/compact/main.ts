@@ -2,7 +2,7 @@ import type {SidebarActions, SidebarModel} from '../../sidebar/model.js';
 import {CompactOverlayHandler, CompactOverlayPageCallbackRouter, Hold} from '../../overlays.mojom-webui.js';
 import {watchSurface} from '../surface.js';
 import {mountCompactOverlay} from './render.js';
-import type {CompactHoldReason} from './model.js';
+import type {CompactHoldReason, CompactSide} from './model.js';
 
 const holds: Record<Hold, CompactHoldReason> = {
   [Hold.kHover]: 'hover', [Hold.kUserShow]: 'user-show', [Hold.kPopup]: 'popup',
@@ -23,7 +23,8 @@ export function mountDrawer(root: HTMLElement, sidebar: SidebarActions) {
   const solids = '[data-open=compact-card], dialog[open], :popover-open';
   watchSurface(solids, handler);
   const editor = new MutationObserver(() =>
-    handler.setHold(Hold.kRenaming, !!document.querySelector('dialog[open]')));
+    handler.setHold(Hold.kRenaming, !!document.querySelector('dialog[open], [renaming-tab]')));
+  editor.observe(document.documentElement, {attributes: true, attributeFilter: ['renaming-tab']});
   for (const dialog of document.querySelectorAll('dialog')) {
     editor.observe(dialog, {attributes: true, attributeFilter: ['open']});
   }
@@ -42,9 +43,10 @@ export function mountDrawer(root: HTMLElement, sidebar: SidebarActions) {
   let first = true;
   page.update.addListener(state => {
     const holdReasons = state.holds.map(reason => holds[reason]);
+    const side: CompactSide = state.right ? 'right' : 'left';
     update = model => {
       const values = {
-        enabled: true, side: 'left' as const, width: state.width, collapsed: state.collapsed,
+        enabled: true, side, width: state.width, collapsed: state.collapsed,
         holdReasons, acrylic: false, noPadding: false, keepHoverMs: 150, sidebar: model,
       };
       if (first) {

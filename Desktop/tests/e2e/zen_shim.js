@@ -1913,6 +1913,9 @@
         return {
           open: Boolean(ZenLib?.isLibraryOpen),
           active_tab: lib ? lib.activeTab : null,
+          rendered: Boolean(ZenLib?.isLibraryOpen &&
+            isElementVisible(win, lib?.querySelector(".zen-library-tab[active]"))),
+          closed_window_count: SessionStore.getClosedWindowCount(),
           sections: lib ? Object.keys(lib.zenLibrarySections || {}) : [],
           hidden_tabs: hiddenTabs,
           customizing: Boolean(lib?.customizing),
@@ -2045,6 +2048,8 @@
         const toolbox = win.document.getElementById("navigator-toolbox");
         const openInSpaceBtn = win.document.getElementById("zen-little-window-open-in-space");
         return {
+          rendered: isElementVisible(win, win.gZenLittleWindow?.isUrlbarOnly
+            ? win.gURLBar.inputField : openInSpaceBtn),
           is_little: root.hasAttribute("zen-little-window"),
           urlbar_only: Boolean(win.gZenLittleWindow?.isUrlbarOnly),
           sidebar_visible: isElementVisible(win, toolbox),
@@ -2498,6 +2503,7 @@
         const toolbox = doc.getElementById("navigator-toolbox");
         const titleEl = doc.getElementById("zen-welcome-title") || doc.getElementById("zen-welcome-page-sidebar-content");
         return {
+          rendered: active && isElementVisible(win, hasPageButtons ? buttonsBox : startEl),
           active,
           stage,
           page_id: pageAttr,
@@ -2591,6 +2597,7 @@
           return {
             open: false,
             window_count: 0,
+            rendered: false,
             pane: null,
             filtering: false,
             visible_rows: 0,
@@ -2618,6 +2625,7 @@
         return {
           open: true,
           window_count: count,
+          rendered: isElementVisible(sw, selected),
           pane: selected?.getAttribute("data-pane") || selected?.dataset?.pane || null,
           filtering,
           visible_rows: visibleRows,
@@ -2898,9 +2906,10 @@
           doc.getElementById("zen-site-data-icon-button")
         ) || null;
         return {
+          rendered: isElementVisible(win, openPanel),
           open: Boolean(openPanel),
           sidebar_pinned: sidebarPinned,
-          anchor_position: anchorPos,
+          anchor_position: openPanel ? anchorPos : null,
         };
       }
 
@@ -2939,6 +2948,7 @@
             open: false,
             window_count: 0,
             width: 0,
+            rendered: false,
             app_name: "",
             version: "",
             engine_version: "",
@@ -2954,6 +2964,7 @@
           open: true,
           window_count: count,
           width: aw.innerWidth || aw.outerWidth,
+          rendered: isElementVisible(aw, verEl),
           app_name: nameEl?.textContent?.trim() || "",
           version: verEl?.textContent?.trim() || "",
           engine_version: engEl?.textContent?.trim() || "",

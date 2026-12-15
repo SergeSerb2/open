@@ -1,14 +1,18 @@
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2325,6 +2325,17 @@
-   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
-   registry->RegisterDictionaryPref("open.shortcut_conflicts");
-   registry->RegisterDictionaryPref("open.action_scores");
+@@ -2341,6 +2341,21 @@
+   registry->RegisterDictionaryPref("open.boosts");
+   registry->RegisterDictionaryPref("open.live_folders");
+   registry->RegisterBooleanPref("open.media.controls_enabled", true);
 +  registry->RegisterBooleanPref("open.migration.bookmarks_as_pinned_folders", true);
 +  registry->RegisterIntegerPref("open.migration.bookmarks_max_tabs", 250);
 +  registry->RegisterStringPref("open.share.base_url", "");
 +  registry->RegisterBooleanPref("open.window_drag.enabled", true);
++  registry->RegisterIntegerPref("open.window_drag.height_percentage", 5);
 +  registry->RegisterBooleanPref("open.device_sync.normal_tabs", false);
++  registry->RegisterStringPref("open.pinned.close_behavior", "reset-unload-switch");
++  registry->RegisterBooleanPref("open.spaces.wrap_around", true);
++  registry->RegisterBooleanPref("open.tabs.select_recently_used_on_close", true);
 +  registry->RegisterBooleanPref("open.tabs.rename_tabs", true);
 +  registry->RegisterBooleanPref("open.view.enable_loading_indicator", true);
 +  registry->RegisterBooleanPref("open.integrations.enabled", false);
@@ -17,24 +21,24 @@
 +  registry->RegisterDictionaryPref("open.integrations.pills");
    SessionDataService::RegisterProfilePrefs(registry);
  #endif
-
+ 
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1047,6 +1047,10 @@
-   if (is_mac || is_linux || is_win) {
-     sources += [
-       "//open/floating_view.h",
+@@ -1055,6 +1055,10 @@
+       "//open/live_folders.h",
+       "//open/media_controls.cc",
+       "//open/media_controls.h",
 +      "//open/page_surface.cc",
 +      "//open/page_surface.h",
 +      "//open/window_drag.cc",
 +      "//open/window_drag.h",
        "//open/overlays.cc",
        "//open/overlays.h",
-       "//open/urlbar.cc",
-@@ -1058,6 +1062,8 @@
-     sources += [
+       "//open/panels.cc",
+@@ -1076,6 +1080,8 @@
        "//open/automation/commands.cc",
        "//open/automation/commands.h",
+       "//open/automation/panel_commands.cc",
 +      "//open/automation/frame_activity.cc",
 +      "//open/automation/frame_activity.h",
        "//open/automation/extensions.cc",
@@ -42,11 +46,70 @@
        "//open/automation/server.cc",
 --- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
 +++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
-@@ -605,6 +605,7 @@
-       .Add<open_desktop::mojom::Sidebar>()
-       .Add<open_desktop::mojom::UrlbarHandler>()
+@@ -607,6 +607,7 @@
        .Add<open_desktop::mojom::CompactOverlayHandler>()
+       .Add<open_desktop::mojom::ContextMenuHandler>()
+       .Add<open_desktop::mojom::PanelHandler>()
 +      .Add<open_desktop::mojom::PageSurfaceHandler>()
        .Add<open_desktop::mojom::ToastHandler>();
-
+ 
    if (webui_browser::IsWebUIBrowserEnabled()) {
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1532,7 +1532,9 @@
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+-  if (active_tab->IsPinned()) {
++  if (active_tab->IsPinned() &&
++      browser->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior") !=
++          "close") {
+     open_desktop::ResetPin(active_tab, true);
+     return;
+   }
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -98,6 +98,7 @@
+ #include "components/contextual_tasks/public/features.h"
+ #include "components/feature_engagement/public/feature_constants.h"
+ #include "components/reading_list/core/reading_list_model.h"
++#include "components/prefs/pref_service.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+@@ -6780,17 +6781,20 @@
+         delegate()->GetBrowserWindowInterface());
+-    int recent = kNoTab;
+-    for (int i = 0; i < count(); ++i) {
+-      auto* tab = GetTabAtIndex(i);
+-      if ((i < start_index || i >= start_index + block_size) &&
+-          is_eligible(i) && !open_desktop::OpenTabData::From(tab).parent() &&
+-          open_desktop::OpenTabData::From(tab).Visible(spaces) &&
+-          (recent == kNoTab ||
+-           open_desktop::OpenTabData::From(tab).last_selected() >
+-               open_desktop::OpenTabData::From(GetTabAtIndex(recent))
+-                   .last_selected())) {
+-        recent = i;
+-      }
+-    }
+-    if (recent != kNoTab) {
+-      return GetTabIndexAfterClosing(recent, block_tabs);
++    if (profile()->GetPrefs()->GetBoolean(
++            "open.tabs.select_recently_used_on_close")) {
++      int recent = kNoTab;
++      for (int i = 0; i < count(); ++i) {
++        auto* tab = GetTabAtIndex(i);
++        if ((i < start_index || i >= start_index + block_size) &&
++            is_eligible(i) && !open_desktop::OpenTabData::From(tab).parent() &&
++            open_desktop::OpenTabData::From(tab).Visible(spaces) &&
++            (recent == kNoTab ||
++             open_desktop::OpenTabData::From(tab).last_selected() >
++                 open_desktop::OpenTabData::From(GetTabAtIndex(recent))
++                     .last_selected())) {
++          recent = i;
++        }
++      }
++      if (recent != kNoTab) {
++        return GetTabIndexAfterClosing(recent, block_tabs);
++      }
+     }

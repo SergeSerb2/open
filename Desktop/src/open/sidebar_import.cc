@@ -5,8 +5,12 @@
 #include "open/sidebar_import.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversion_utils.h"
+#include "build/build_config.h"
 
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
@@ -32,7 +36,8 @@ using Window = BrowserWindowInterface;
 using Dict = base::DictValue;
 using List = base::ListValue;
 
-tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
+std::unique_ptr<content::WebContents> MakeUnloaded(Window* window,
+                                                   const ImportedTab& item) {
   auto* profile = window->GetProfile();
   content::WebContents::CreateParams params(
       profile, CreateContainerSiteInstance(profile, item.url, item.container));
@@ -49,6 +54,12 @@ tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
           base::span_from_ref(entry), profile);
   contents->GetController().Restore(0, content::RestoreType::kRestored,
                                     &entries);
+  return contents;
+}
+
+tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
+  auto* profile = window->GetProfile();
+  auto contents = MakeUnloaded(window, item);
   auto data =
       Dict()
           .Set("id", item.id)
@@ -73,6 +84,43 @@ tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
 }
 
 namespace {
+// Count before mutating bookmarks, the strip or profile preferences. An Arc
+// item graph is visited once per ID, even when a malformed file repeats edges.
+struct Budget {
+  int tabs = 2000;
+  int folders = 500;
+  int spaces = 100;
+  bool Visit(const List& list) {
+    for (const auto& item : list) {
+      if (item.is_dict() && !Visit(item.GetDict()))
+        return false;
+      if (item.is_list() && !Visit(item.GetList()))
+        return false;
+    }
+    return true;
+  }
+  bool Visit(const Dict& item) {
+    if ((item.contains("url") || item.contains("savedURL")) && --tabs < 0)
+      return false;
+    if ((item.contains("children") || item.contains("list") ||
+         (item.FindString("type") && *item.FindString("type") == "folder")) &&
+        --folders < 0)
+      return false;
+    if (auto* pairs = item.FindList("spaces")) {
+      spaces -= static_cast<int>(pairs->size() / 2);
+      if (spaces < 0)
+        return false;
+    }
+    for (auto [key, value] : item) {
+      if (value.is_dict() && !Visit(value.GetDict()))
+        return false;
+      if (value.is_list() && !Visit(value.GetList()))
+        return false;
+    }
+    return true;
+  }
+};
+
 struct Node {
   std::string name;
   GURL url;
@@ -87,7 +135,9 @@ bool Importable(const GURL& url) {
 
 std::string Text(const Dict& d, std::string_view key) {
   const auto* s = d.FindString(key);
-  return s ? *s : "";
+  return s ? base::UTF16ToUTF8(
+                 base::TrimWhitespace(base::UTF8ToUTF16(*s), base::TRIM_ALL))
+           : "";
 }
 
 struct Counts {
@@ -172,7 +222,9 @@ std::string Directory(const Dict* marker) {
   const auto* dir =
       marker ? marker->FindStringByDottedPath("custom._0.directoryBasename")
              : nullptr;
-  return dir ? *dir : "Default";
+  std::string name =
+      dir ? std::string(base::TrimWhitespaceASCII(*dir, base::TRIM_ALL)) : "";
+  return name.empty() ? "Default" : name;
 }
 
 std::string ProfileContainer(Profile* profile, const std::string& dir) {
@@ -183,6 +235,99 @@ std::string ProfileContainer(Profile* profile, const std::string& dir) {
       return std::string(id);
   }
   return CreateContainer(profile, dir);
+}
+
+std::optional<std::string> ArcIcon(const Dict& space) {
+  auto* icon = space.FindDictByDottedPath("customInfo.iconType");
+  if (!icon)
+    return std::nullopt;
+  auto text = Text(*icon, "emoji_v2");
+  if (text.empty()) {
+    auto point = icon->FindInt("emoji");
+    if (!point || !base::IsValidCodepoint(*point))
+      return std::nullopt;
+    base::WriteUnicodeCharacter(*point, &text);
+  }
+  return text;
+}
+
+void CollectColors(const Dict& node, List& colors, int depth) {
+  if (colors.size() == 3 || depth > 32)
+    return;
+  if (node.contains("red") && node.contains("green") && node.contains("blue")) {
+    if (node.FindDouble("alpha").value_or(1) <= 0)
+      return;
+    List rgb;
+    for (auto* channel : {"red", "green", "blue"}) {
+      auto value = node.FindDouble(channel);
+      if (!value)
+        return;
+      rgb.Append(
+          static_cast<int>(std::round(std::clamp(*value, 0., 1.) * 255)));
+    }
+    for (const auto& color : colors)
+      if (*color.GetDict().FindList("c") == rgb)
+        return;
+    colors.Append(Dict()
+                      .Set("type", "explicit-lightness")
+                      .Set("c", std::move(rgb))
+                      .Set("isPrimary", colors.empty())
+                      .Set("isCustom", false)
+                      .Set("algorithm", ""));
+    return;
+  }
+  for (auto [key, value] : node) {
+    if (value.is_dict())
+      CollectColors(value.GetDict(), colors, depth + 1);
+    if (value.is_list())
+      for (const auto& child : value.GetList())
+        if (child.is_dict())
+          CollectColors(child.GetDict(), colors, depth + 1);
+  }
+}
+
+std::string ArcTheme(const Dict& space) {
+  auto* style = space.FindDictByDottedPath(
+      "customInfo.windowTheme.background.single._0.style.color._0");
+  if (!style)
+    return {};
+  auto* single = style->FindDictByDottedPath("blendedSingleColor._0");
+  auto* gradient = style->FindDictByDottedPath("blendedGradient._0");
+  auto* info = single ? single : gradient;
+  List colors;
+  CollectColors(info ? *info : *style, colors, 0);
+  if (colors.empty())
+    return {};
+  const auto& first = *colors.front().GetDict().FindList("c");
+  int brightness = 0;
+  for (const auto& c : first)
+    brightness = std::max(brightness, c.GetInt());
+  for (auto& color : colors)
+    color.GetDict().Set("lightness",
+                        static_cast<int>(std::round(brightness * 100. / 255)));
+  double opacity = 0.5, texture = 0;
+  std::string overlay = "grain";
+  if (auto* modifiers = info ? info->FindDict("modifiers") : nullptr) {
+#if BUILDFLAG(IS_MAC)
+    constexpr double minimum = 0.3;
+#else
+    constexpr double minimum = 0.25;
+#endif
+    if (auto intensity = modifiers->FindDouble("intensityFactor"))
+      opacity = minimum + std::clamp(*intensity, 0., 1.) * (0.8 - minimum);
+    if (auto noise = modifiers->FindDouble("noiseFactor"))
+      texture = std::clamp(std::round(*noise * 16), 0., 15.) / 16;
+    auto type = Text(*modifiers, "overlay");
+    if (type == "sand" || type == "denim" || type == "tweed")
+      overlay = type;
+  }
+  return base::WriteJson(Dict()
+                             .Set("type", "gradient")
+                             .Set("gradientColors", std::move(colors))
+                             .Set("opacity", opacity)
+                             .Set("texture", texture)
+                             .Set("textureType", overlay))
+      .value();
 }
 
 // The source stores a graph encoded as alternating Swift key/value pairs.
@@ -221,6 +366,8 @@ class ArcTree {
       Node n;
       n.name = Text(item, "title");
       if (const auto* tab = data->FindDict("tab")) {
+        if (!seen_.insert(child.GetString()).second)
+          continue;
         n.url = GURL(Text(*tab, "savedURL"));
         if (!Importable(n.url))
           continue;
@@ -251,10 +398,14 @@ class ArcTree {
 };
 }  // namespace
 
+bool FitsImportBudget(const Dict& document) {
+  return Budget().Visit(document);
+}
+
 std::optional<Dict> ImportBookmarks(Window* window, const List& tree) {
   auto* model =
       BookmarkModelFactory::GetForBrowserContext(window->GetProfile());
-  if (!model || !model->loaded())
+  if (!model || !model->loaded() || !Budget().Visit(tree))
     return std::nullopt;
   auto* prefs = window->GetProfile()->GetPrefs();
   int limit = prefs->GetInteger("open.migration.bookmarks_max_tabs");
@@ -271,12 +422,38 @@ std::optional<Dict> ImportBookmarks(Window* window, const List& tree) {
       .Set("tabs_created", counts.tabs);
 }
 
-Dict ImportArcSidebar(Window* window,
-                      const Dict& document,
-                      const std::string* profile) {
+std::optional<Dict> ImportArcSidebar(Window* window,
+                                     const Dict& document,
+                                     const std::string* profile) {
   auto& spaces = WindowSpaces::From(window);
   int imported = 0, essentials = 0;
-  std::string first;
+  Budget budget;
+  if (!budget.Visit(document))
+    return std::nullopt;
+  // Reserve at most one additional overflow Space per profile with
+  // favorites but no corresponding Space in its container.
+  Pairs(document.FindListByDottedPath("sidebar.containers"),
+        [&](const auto& key, const auto& value) {
+          if (!key.is_dict() || !key.GetDict().contains("global") ||
+              !value.is_dict())
+            return;
+          std::set<std::string> profiles;
+          Pairs(value.GetDict().FindList("spaces"), [&](const auto&,
+                                                        const auto& raw) {
+            if (raw.is_dict())
+              profiles.insert(Directory(raw.GetDict().FindDict("profile")));
+          });
+          Pairs(value.GetDict().FindList("topAppsContainerIDs"),
+                [&](const auto& marker, const auto&) {
+                  if (profiles.insert(Directory(marker.GetIfDict())).second)
+                    --budget.spaces;
+                });
+        });
+  if (budget.spaces < 0)
+    return std::nullopt;
+  if (profile && (profile->empty() || *profile == "zen-all-profiles"))
+    profile = nullptr;
+  std::map<std::string, std::string> first;
   Pairs(
       document.FindListByDottedPath("sidebar.containers"),
       [&](const auto& key, const auto& value) {
@@ -299,7 +476,8 @@ Dict ImportArcSidebar(Window* window,
                        : "Space " + base::NumberToString(imported + 1);
           std::string id;
           auto* active = spaces.Find(spaces.active());
-          if (!imported && dir == "Default" && active->container.empty() &&
+          if (!first.contains(dir) && dir == "Default" &&
+              active->container.empty() &&
               PinnedItems(window, active->id).empty()) {
             id = active->id;
             spaces.Rename(window, *active, name);
@@ -307,8 +485,11 @@ Dict ImportArcSidebar(Window* window,
             id = spaces.Create(window, name, std::nullopt,
                                ProfileContainer(window->GetProfile(), dir));
           }
-          if (first.empty())
-            first = id;
+          auto* space = spaces.Find(id);
+          space->icon = ArcIcon(d);
+          space->theme_json = ArcTheme(d);
+          spaces.UpdateSpace(window, *space);
+          first.try_emplace(dir, id);
           ++imported;
           Pairs(d.FindList("containerIDs"),
                 [&](const auto& section, const auto& parent) {
@@ -336,10 +517,24 @@ Dict ImportArcSidebar(Window* window,
                     });
                 for (auto& n : tree.Collect(parent.GetString(), true)) {
                   bool essential = count++ < 12;
+                  if (!essential && !first.contains(dir)) {
+                    // Exports may have a favorites list but no Space for this
+                    // profile. Keep overflow in the same cookie container.
+                    auto it =
+                        std::ranges::find(spaces.all(), jar, &Space::container);
+                    if (it != spaces.all().end()) {
+                      first.emplace(dir, it->id);
+                    } else {
+                      first.emplace(
+                          dir, spaces.Create(window, dir, std::nullopt, jar));
+                      ++imported;
+                    }
+                  }
                   InsertUnloaded(
                       window, {.url = n.url,
                                .title = n.name,
-                               .space = first.empty() ? spaces.active() : first,
+                               .space = first.contains(dir) ? first.at(dir)
+                                                            : spaces.active(),
                                .kind = essential ? TabKind::kEssential
                                                  : TabKind::kPinned,
                                .container = jar,

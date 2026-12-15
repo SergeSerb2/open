@@ -28,6 +28,7 @@ class PageSurface : public PageBase,
 
  private:
   void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
+  bool ImportAndClose();
   bool preview_rendered_ = false;
   void OnDataReceived(std::string_view bytes,
                       base::OnceClosure resume) override;

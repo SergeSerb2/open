@@ -12,6 +12,7 @@
 :root {
   color-scheme: light dark;
   background: transparent;
+  --open-accent: light-dark(rgb(27 127 255), rgb(19 44 75));
 }
 
 body {
@@ -23,23 +24,24 @@ body {
 [data-open='glance-actions'] {
   position: absolute;
   inset-block-start: 15px;
-  inset-inline-start: 90%;
+  inset-inline-start: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: min(12px, 1vw);
+  padding: 12px;
 }
 
 button {
   display: grid;
   place-items: center;
-  width: min(32px, 8vw);
+  width: 32px;
+  height: 32px;
   aspect-ratio: 1;
   border-radius: 50%;
   padding: 0;
   border: 0;
-  color: light-dark(white, #1c1c1c);
-  background: light-dark(#1c1c1c, #e2e2e2);
+  color: var(--open-accent);
+  background: color-mix(in srgb, light-dark(#1c1c1c, #e2e2e2) 96%, var(--open-accent));
   box-shadow: 0 0 12px 1px rgb(0 0 0 / 7%);
   transition: background 50ms ease, scale 50ms ease;
   &:enabled:hover {

@@ -31,13 +31,35 @@ class WindowDrag;
 PageSurface* GetPageSurface(BrowserView* view);
 WindowDrag* GetWindowDrag(BrowserView* view);
 
+struct FrameMode {
+  bool right;
+  bool horizontal;
+  bool little;
+  bool welcome;
+  bool urlbar_only;
+};
+FrameMode GetFrameMode(views::View* view);
+class Panels;
+Panels* GetPanels(BrowserWindowInterface* window);
+void PinPopover(BrowserView* view, bool pinned);
 void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);
 void FloatingSelection(BrowserWindowInterface* window);
 bool IsCompact(views::View* view);
+bool IsCompactDrawerShown(views::View* view);
 bool ShowCompactToolbar(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
+bool IsFloatingUrlbarOpen(BrowserWindowInterface* window);
+void ShowToast(BrowserView* view,
+               std::string id,
+               std::string message,
+               std::string keys);
+base::ListValue OpenTabContextMenu(BrowserView* view,
+                                   const std::string& tab_id,
+                                   int x,
+                                   int y);
+void CloseTabContextMenu(BrowserView* view);
 enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
 void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
 views::WebView* VisibleSidebar(BrowserView* view);

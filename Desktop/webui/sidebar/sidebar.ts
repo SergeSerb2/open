@@ -1,9 +1,10 @@
 // Window-scoped Mojo adapter for the production sidebar.
+import {Calendar} from './calendar.js';
 import {mountDrawer} from '../overlays/compact/main.js';
 import type {Folder, Item, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import type {Item as WireItem, Row, Space} from '../sidebar.mojom-webui.js';
-import {Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 
 const sidebar = Sidebar.getRemote();
 const page = new SidebarPageCallbackRouter();
@@ -80,19 +81,6 @@ const actions: SidebarActions = {
 const render = location.hash === '#compact' ?
     mountDrawer(root, actions) : mountSidebar(root, actions);
 
-const library = document.createElement('nav');
-library.setAttribute('aria-label', 'Library');
-library.id = 'library';
-library.hidden = true;
-root.after(library);
-
-function libraryButton(label: string, run: () => void) {
-  const button = document.createElement('button');
-  button.textContent = label;
-  button.onclick = run;
-  library.append(button);
-}
-
 let canRename = false;
 let calendarTabs: string[] = [];
 let pills: string[] = [];
@@ -100,6 +88,7 @@ let calendarAnchor = '';
 let hover = 0;
 const panel = document.createElement('aside');
 panel.id = 'calendar-preview';
+const calendar = new Calendar(sidebar, panel, tabById);
 panel.hidden = true;
 document.body.append(panel);
 
@@ -110,11 +99,12 @@ function tabById(id: string) {
 function editTab(id: string) {
   const tab = tabById(id);
   const label = tab?.querySelector<HTMLElement>('[data-open=tab-label-container]');
-  if (!canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
+  if (document.getElementById('tab-label-input') || !canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
     return;
   }
   const input = document.createElement('input');
   input.id = 'tab-label-input';
+  input.maxLength = 256;
   input.setAttribute('aria-label', 'Rename tab');
   input.value = tab.getAttribute('aria-label')!;
   input.onclick = e => e.stopPropagation();
@@ -130,7 +120,7 @@ function editTab(id: string) {
           tab!.animate({scale: ['1', '.98', '1']}, 250);
         }
       } else {
-        resolve({accepted: false});
+        resolve({accepted: true});
       }
     }
     input.onblur = () => finish(false);
@@ -148,6 +138,17 @@ function editTab(id: string) {
   input.select();
   return {input, result};
 }
+page.beginTabEdit.addListener((id, newFolder) => {
+  if (!newFolder) {
+    editTab(id);
+    return;
+  }
+  const selected = tabById(id)?.hasAttribute('multiselected') ?
+      Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]'),
+                 row => row.dataset['id']!) : [id];
+  editFolder('New Folder', 'New Folder',
+             value => sidebar.createFolder(selected, value, null));
+});
 page.editTab.addListener(async (id, text, commit) => {
   const editor = editTab(id);
   if (!editor) {
@@ -189,11 +190,11 @@ root.addEventListener('pointerout', e => {
 function updatePanel(prompt: boolean) {
   const anchor = tabById(calendarAnchor);
   panel.hidden = !anchor;
-  if (!anchor) {
+  if (!anchor || !prompt) {
     return;
   }
-  panel.textContent = prompt ? 'Show upcoming Google Calendar events here?' : 'No upcoming events';
-  for (const key of prompt ? ['Enable', 'Dismiss'] : ['Close']) {
+  panel.textContent = 'Show upcoming Google Calendar events here?';
+  for (const key of ['Enable', 'Dismiss']) {
     const button = document.createElement('button');
     button.textContent = key;
     button.onclick = () => calendarAction(key.toLowerCase());
@@ -210,6 +211,10 @@ function importFile(source: string) {
   file.onchange = async () => {
     const selected = file.files?.item(0);
     if (selected) {
+      if (selected.size > 25 * 1024 * 1024) {
+        window.alert('Import files must be 25 MiB or smaller.');
+        return;
+      }
       await sidebar.importFile(source, await selected.text());
     }
   };
@@ -222,7 +227,7 @@ async function exportSpace() {
     link.download = 'Space.json';
     link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
     link.click();
-    URL.revokeObjectURL(link.href);
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 }
 
@@ -253,21 +258,7 @@ page.showSidebar.addListener(model => {
     tabs: model.tabs.map(row),
   });
   updatePanel(model.calendarPrompt);
-  library.hidden = !model.libraryOpen;
-  if (model.libraryOpen) {
-    library.replaceChildren();
-    libraryButton('Close Library', actions.openLibrary);
-    libraryButton('Downloads', () => sidebar.openLibraryPage(false));
-    libraryButton('History', () => sidebar.openLibraryPage(true));
-    if (model.foldersAvailable) {
-      for (const space of spaces) {
-        libraryButton(space.name, () => {
-          actions.openLibrary();
-          actions.switchSpace(space.id);
-        });
-      }
-    }
-  }
+  calendar.update(model.calendarContexts, pills, calendarAnchor);
   if (model.revision) {
     sidebar.rendered(model.revision);
   }
@@ -352,49 +343,10 @@ root.addEventListener('contextmenu', e => {
         value => sidebar.createFolder(tabs, value, parent));
   }
   if (tab) {
-    const id = tab.dataset['id']!;
-    const pinned = tab.hasAttribute('pinned');
-    if (canRename && !tab.hasAttribute('essential')) {
-      action('Rename Tab', () => editTab(id));
-    }
-    if (calendarTabs.includes(id) && tab.hasAttribute('essential')) {
-      const enabled = pills.includes(id);
-      action(enabled ? 'Hide Countdown' : 'Show Countdown', () => sidebar.setPill(id, !enabled));
-    }
-    if (tab.hasAttribute('essential')) {
-      action('Remove from Essentials', () => sidebar.setKind(id, Kind.kNormal));
-      action('Move to Pinned Tabs', () => sidebar.setKind(id, Kind.kPinned));
-    } else {
-      action(pinned ? 'Unpin Tab' : 'Pin Tab',
-             () => sidebar.setKind(id, pinned ? Kind.kNormal : Kind.kPinned));
-      action('Add to Essentials', () => sidebar.setKind(id, Kind.kEssential));
-      for (const space of spaces) {
-        if (space.id !== root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']) {
-          action('Move to ' + space.name, () => sidebar.move(id, space.id));
-        }
-      }
-      if (foldersAvailable) {
-        const selected = tab.hasAttribute('multiselected') ?
-          Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]')) : [tab];
-        if (selected.every(row => !row.hasAttribute('essential') && !row.closest('[data-open=split]'))) {
-          action('New Folder from Tabs', () => create(selected.map(row => row.dataset['id']!), null));
-        }
-        const currentFolder = folders.find(({folder}) =>
-          folder.items.some(child => child.kind === 'tab' && child.id === id))?.folder;
-        for (const {folder} of folders) {
-          if (folder !== currentFolder) {
-            action('Move to Folder: ' + folder.name,
-                () => sidebar.moveToFolder(id, folder.id));
-          }
-        }
-        if (currentFolder) {
-          action('Remove from Folder', () => sidebar.moveToFolder(id, null));
-        }
-      }
-    }
-    if (pinned) {
-      action('Reset Pinned Tab', () => sidebar.resetPinnedTab(id));
-    }
+    e.preventDefault();
+    sidebar.openTabMenu(tab.dataset['id']!, Math.round(e.clientX),
+                        Math.round(e.clientY));
+    return;
   } else if (folderId) {
     const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
     action('Rename Folder', () => editFolder('Rename Folder', folder.name,
@@ -426,11 +378,3 @@ function updateTheme() {
 theme.addEventListener('change', updateTheme);
 updateTheme();
 sidebar.observe(page.$.bindNewPipeAndPassRemote());
-
-const limit = document.createElement('div');
-limit.setAttribute('role', 'status');
-limit.dataset['open'] = 'split-limit';
-limit.hidden = true;
-root.append(limit);
-limit.textContent = 'Split View can show up to four tabs.';
-page.showSidebar.addListener(model => limit.hidden = !model.splitLimit);

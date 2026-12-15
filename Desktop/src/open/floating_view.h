@@ -6,6 +6,7 @@
 #include "ui/views/view_targeter_delegate.h"
 
 class BrowserView;
+class Profile;
 
 namespace open_desktop {
 
@@ -14,6 +15,7 @@ class FloatingView : public views::WebView, public views::ViewTargeterDelegate {
 
  public:
   explicit FloatingView(BrowserView* owner);
+  FloatingView(Profile* profile, BrowserView* owner);
   ~FloatingView() override;
   BrowserView* owner() const { return owner_; }
   BrowserWindowInterface* window() const;
@@ -45,6 +47,8 @@ class FloatingPage : public FloatingView, public Handler {
 
  protected:
   explicit FloatingPage(BrowserView* owner) : FloatingView(owner) {}
+  FloatingPage(Profile* profile, BrowserView* owner)
+      : FloatingView(profile, owner) {}
   void Observe(mojo::PendingRemote<Page> page) override {
     page_.reset();
     page_.Bind(std::move(page));

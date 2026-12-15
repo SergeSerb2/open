@@ -60,11 +60,12 @@
     "chrome_store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
     "name": "Dark Reader"
   },
-  "scenario_source_hash": "376475baf2b1121e",
+  "scenario_source_hash": "b6cafb7b9b1c1c01",
   "scenarios": {
     "P1-01": {
       "info": {},
       "refs": {
+        "rendered": true,
         "sections": [
           "space-routing",
           "media",
@@ -79,7 +80,9 @@
     },
     "P1-02": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "rendered": true
+      },
       "skipped_open_checks": [],
       "title": "Library History closed tabs list and restore"
     },
@@ -87,7 +90,9 @@
       "info": {},
       "refs": {
         "default_height": 800,
-        "default_width": 1200
+        "default_width": 1200,
+        "rendered": true,
+        "restored_window_count": 1
       },
       "skipped_open_checks": [],
       "title": "Little Open minimal chrome, new tabs, promote to Space"
@@ -95,6 +100,7 @@
     "P1-04": {
       "info": {},
       "refs": {
+        "rendered": true,
         "urlbar_only_width": 680
       },
       "skipped_open_checks": [],
@@ -168,7 +174,8 @@
     "P1-15": {
       "info": {},
       "refs": {
-        "pages_count": 6
+        "pages_count": 6,
+        "rendered": true
       },
       "skipped_open_checks": [
         "after_1: welcome title contains no banned Zen branding"
@@ -179,6 +186,7 @@
       "info": {},
       "refs": {
         "height": 780,
+        "rendered": true,
         "width": 760
       },
       "skipped_open_checks": [],
@@ -186,7 +194,9 @@
     },
     "P1-17": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "rendered": true
+      },
       "skipped_open_checks": [],
       "title": "Settings Appearance layout cards and Advanced perf toggle"
     },
@@ -201,6 +211,7 @@
     "P1-19": {
       "info": {},
       "refs": {
+        "space_icon": "\ud83c\udf3f",
         "spaces_imported": 2
       },
       "skipped_open_checks": [],
@@ -208,13 +219,20 @@
     },
     "P1-20": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "userinfo_rejected": true
+      },
       "skipped_open_checks": [],
       "title": "Share serialization, URL parsing, scheme security guard"
     },
     "P1-21": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "shared_split_loaded": [
+          false,
+          false
+        ]
+      },
       "skipped_open_checks": [],
       "title": "Share Space import overlay and confirmation"
     },
@@ -222,6 +240,7 @@
       "info": {},
       "refs": {
         "left_anchor_position": "bottomleft topleft",
+        "rendered": true,
         "right_anchor_position": "bottomright topright"
       },
       "skipped_open_checks": [],
@@ -230,6 +249,7 @@
     "P1-23": {
       "info": {},
       "refs": {
+        "rendered": true,
         "width": 280
       },
       "skipped_open_checks": [
@@ -239,7 +259,12 @@
     },
     "P1-24": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "default_selection_button_role": false,
+        "default_selection_empty": true,
+        "default_selection_prevented": false,
+        "default_selection_text": false
+      },
       "skipped_open_checks": [],
       "title": "Window drag from top content strip with interactive exclusions"
     },
@@ -259,7 +284,12 @@
     },
     "P1-26": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "remote_split_loaded": [
+          false,
+          false
+        ]
+      },
       "skipped_open_checks": [],
       "title": "Device sync apply with builtin container synthesis and tombstones"
     },
@@ -271,7 +301,9 @@
     },
     "P1-28": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "unchanged_static": false
+      },
       "skipped_open_checks": [],
       "title": "Inline tab renamer persist, cancel, clear"
     },

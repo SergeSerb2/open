@@ -22,6 +22,7 @@ from scenarios.p0 import (
     flatten_nodes_tabs,
     flatten_tree_tabs,
     follow_link,
+    wait_durable,
 )
 
 
@@ -37,6 +38,11 @@ class P1ScenarioSpec:
     not_testable_on_zen: str | None = None
     startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
     neg_startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
+
+
+def check_rendered(ctx: ScenarioContext, state: dict[str, Any]) -> None:
+    ctx.assert_ne(state["rendered"], False, "surface control must not be missing or hidden")
+    ctx.ref("rendered", state["rendered"])
 
 
 # =============================================================================
@@ -55,6 +61,7 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
     st1 = b.call("library.state", window=w1)
     ctx.assert_eq(res1["open"], True, "library opened")
     ctx.assert_eq(st1["open"], True, "library.state open is true")
+    check_rendered(ctx, st1)
     ctx.assert_non_empty(st1["sections"], "library sections non-empty")
     ctx.ref("sections", st1["sections"])
     ctx.assert_eq(st1["sidebar_toggle_disabled"], True, "sidebar toggle disabled while Library open")
@@ -89,6 +96,7 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
     st4 = b.call("library.state", window=w1)
     ctx.assert_eq(r_close["open"], False, "library closed")
     ctx.assert_eq(st4["open"], False, "library.state open is false")
+    ctx.assert_eq(st4["rendered"], False, "closed drawer is not rendered")
     ctx.assert_eq(st4["customizing"], False, "customize mode exited on close")
     ctx.assert_eq(st4["sidebar_toggle_disabled"], False, "sidebar toggle re-enabled on close")
 
@@ -109,6 +117,7 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
     ctx.step("after_2")
     b.call("library.toggle", window=w1, tab="history")
+    check_rendered(ctx, b.call("library.state", window=w1))
     items = b.call("library.history_items", window=w1, closed_tabs=True)
     ctx.assert_non_empty(items, "closed tabs list non-empty")
     urls = [it["url"] for it in items]
@@ -147,6 +156,7 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     ctx.assert_eq(st2["urlbar_only"], False, "full Little Open is not urlbar-only")
     ctx.assert_eq(st2["sidebar_visible"], False, "Little Open hides sidebar")
     ctx.assert_eq(st2["open_in_space_visible"], True, "Open in Space button visible")
+    check_rendered(ctx, st2)
     wins = b.call("window.list")
     wl_meta = next(w for w in wins if w["id"] == wl)
     ctx.assert_eq(wl_meta["kind"], "little", "window.list kind is little")
@@ -179,6 +189,43 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     sp2_urls = [t["url"] for t in flatten_nodes_tabs(sp2["tabs"])]
     ctx.assert_true(url1 in sp2_urls, "url1 promoted into S2", actual=sp2_urls)
     ctx.assert_true(url2 in sp2_urls, "url2 promoted into S2", actual=sp2_urls)
+    ctx.assert_true(sp2_urls.index(url1) < sp2_urls.index(url2), "promotion preserves tab order")
+
+    ctx.step("after_5")
+    closed_url = fx.url("p/regular-closed")
+    closed = b.call("tab.open", window=w1, url=closed_url, foreground=True)["tab"]
+    b.wait_for_load(closed, expected_url=closed_url)
+    b.call("tab.close", tab=closed)
+    before = b.call("library.state", window=w1)["closed_window_count"]
+    little_url = fx.url("p/little-excluded")
+    child = b.call("little_window.open", url=little_url)["window"]
+    extra_url = fx.url("p/little-closed")
+    extra = b.call("tab.open", window=child, url=extra_url, foreground=True)["tab"]
+    b.wait_for_load(extra, expected_url=extra_url)
+    keep_url = fx.url("p/regular-saved")
+    keep = b.call("tab.open", window=w1, url=keep_url, foreground=True)["tab"]
+    b.wait_for_load(keep, expected_url=keep_url)
+    wait_durable(b, [keep])
+    ctx.assert_eq(b.call("session.status", tab=extra)["saved"], None, "Little Open omitted from live session")
+    b.call("tab.close", tab=extra)
+    b.call("window.close", window=child)
+    wait_until(lambda: all(w["id"] != child for w in b.call("window.list")),
+               timeout=10, interval=0.1, what="Little Open closed without promotion")
+    b.call("library.toggle", window=w1, tab="history")
+    state = b.call("library.state", window=w1)
+    ctx.assert_eq(state["closed_window_count"], before, "no Little Open in closed windows")
+    recent = [row["url"] for row in b.call("library.history_items", window=w1, closed_tabs=True)]
+    ctx.assert_true(closed_url in recent, "regular closed tab recorded", actual=recent)
+    ctx.assert_true(not {extra_url, little_url}.intersection(recent), "no Little Open in closed tabs")
+    b.quit()
+    b.relaunch()
+    windows = b.call("window.list")
+    ctx.assert_eq(len(windows), 1, "only regular window restored")
+    restored = flatten_tree_tabs(b.call("sidebar.tree", window=windows[0]["id"]))
+    urls = [tab["url"] for tab in restored]
+    ctx.assert_true(keep_url in urls, "regular tab restored", actual=urls)
+    ctx.assert_true(not {extra_url, little_url}.intersection(urls), "Little Open absent after restore")
+    ctx.ref("restored_window_count", len(windows))
 
 
 def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -193,6 +240,7 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
     st2 = b.call("little_window.state", window=wl)
     ctx.assert_eq(st2["is_little"], True, "window is Little Open")
     ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
+    check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
     ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
 
@@ -740,6 +788,7 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         time.sleep(0.5)
         st1 = b.call("welcome.state", window=w1)
     ctx.assert_eq(st1["active"], True, "welcome onboarding active on unseen profile")
+    check_rendered(ctx, st1)
     ctx.assert_eq(st1["chrome_hidden"], True, "main browser chrome hidden during welcome")
     ctx.assert_eq(st1["seen_pref"], True, "welcome.seen marked true on launch")
     ctx.check_open(
@@ -773,6 +822,7 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         b.call("welcome.advance", window=w1, select_essentials=sel)
         cur = b.call("welcome.state", window=w1)
     ctx.assert_eq(cur["active"], False, "welcome wizard finished")
+    ctx.assert_eq(cur["rendered"], False, "wizard no longer rendered")
     ctx.assert_eq(cur["chrome_hidden"], False, "main browser chrome restored after welcome")
     ctx.assert_non_empty(pages_seen, "walked through welcome pages")
     ctx.ref("pages_count", len(pages_seen))
@@ -792,6 +842,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
     ctx.assert_eq(r1["open"], True, "Settings opened")
     ctx.assert_eq(st1["window_count"], 1, "singleton Settings window count == 1")
     ctx.assert_eq(st1["pane"], "general", "default pane is general")
+    check_rendered(ctx, st1)
     ctx.ref("width", st1["width"], compare_tol=20.0)
     ctx.ref("height", st1["height"], compare_tol=20.0)
 
@@ -818,6 +869,7 @@ def p1_17_settings_appearance_and_advanced(b: Any, fx: FixtureServer, ctx: Scena
 
     ctx.step("after_1")
     b.call("settings.open", pane="appearance")
+    check_rendered(ctx, b.call("settings.state"))
     r_mult = b.call("settings.select_layout", layout="multiple")
     ctx.assert_eq(
         (r_mult["sidebar_expanded"], r_mult["use_single_toolbar"]),
@@ -932,7 +984,8 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
                             "sp-work",
                             {
                                 "id": "sp-work",
-                                "title": "WorkSpace",
+                                "title": "  WorkSpace  ",
+                                "customInfo": {"iconType": {"emoji_v2": "🌿"}},
                                 "containerIDs": ["pinned", "c-work-pinned"],
                                 "profile": {"custom": {"_0": {"directoryBasename": "Profile 1"}}},
                             },
@@ -979,7 +1032,7 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
                 ]
             }
         }
-    res = b.call("migration.import_arc_sidebar", window=w1, sidebar_json=sidebar_json)
+    res = b.call("migration.import_arc_sidebar", window=w1, sidebar_json=sidebar_json, profile_id="")
 
     ctx.step("after_3")
     tree3 = b.call("sidebar.tree", window=w1)
@@ -988,6 +1041,8 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
     work_sp = next((sp for sp in tree3["spaces"] if sp["name"] == "WorkSpace"), None)
     ctx.assert_true(work_sp is not None, "WorkSpace imported", actual=[s["name"] for s in tree3["spaces"]])
     assert work_sp is not None
+    ctx.assert_eq(work_sp["icon"], "🌿", "trimmed WorkSpace keeps its custom emoji")
+    ctx.ref("space_icon", work_sp["icon"])
     ctx.assert_ne(work_sp["container"], "", "non-Default Arc profile got a dedicated Container")
     docs_folder = None
     for sp in tree3["spaces"]:
@@ -1039,6 +1094,10 @@ def p1_20_share_serialize_parse_and_scheme_guard(b: Any, fx: FixtureServer, ctx:
     ctx.step("after_3")
     p_space = b.call("share.parse_url", url=f"{fx.origin}/space/abcd-1234-ef56-7890")
     ctx.assert_eq(p_space, {"type": "space", "id": "ABCD-1234-EF56-7890"}, "space URL parsed & uppercased")
+    credentials = fx.origin.replace("://", "://user@")
+    rejected = b.call("share.parse_url", url=f"{credentials}/space/abcd-1234-ef56-7890")
+    ctx.assert_eq(rejected, None, "share URL with userinfo rejected")
+    ctx.ref("userinfo_rejected", rejected is None)
     p_split = b.call("share.parse_url", url=f"{fx.origin}/split/abcd-1234-ef56-7890?utm=1#top")
     ctx.assert_eq(p_split, {"type": "split-view", "id": "ABCD-1234-EF56-7890"}, "split normalized to split-view")
     ctx.assert_eq(b.call("share.parse_url", url="https://other.invalid/space/ABCD-1234-EF56-7890"), None, "foreign origin rejected")
@@ -1080,6 +1139,10 @@ def p1_21_share_import_overlay(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
                         "items": [{"type": "tab", "url": fx.url("p/imp-1"), "label": "Imp 1", "isPinned": True}],
                     },
                     {"type": "tab", "url": fx.url("p/imp-2"), "label": "Imp 2", "isPinned": False},
+                    {"type": "splitView", "tabs": [
+                        {"type": "tab", "url": fx.url("p/imp-left"), "isPinned": True},
+                        {"type": "tab", "url": fx.url("p/imp-right"), "isPinned": True},
+                    ]},
                 ],
             },
         },
@@ -1116,6 +1179,12 @@ def p1_21_share_import_overlay(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
         "Pack folder imported into Imported Space",
         actual=imp_sp["pinned"],
     )
+    ctx.step("imported_split")
+    panes = [t["loaded"] for t in flatten_tree_tabs(tree4)
+             if (t["pinned_url"] or t["url"]) in (fx.url("p/imp-left"), fx.url("p/imp-right"))]
+    ctx.assert_eq(panes, [False, False], "nested shared split stays unloaded")
+    ctx.ref("shared_split_loaded", panes)
+    ctx.assert_true(all(t["id"] != share_tab for t in flatten_tree_tabs(tree4)), "share tab closed")
 
 
 # =============================================================================
@@ -1140,6 +1209,7 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     ctx.step("after_2")
     st2 = b.call("popover.state", window=w1)
     ctx.assert_eq(st2["open"], True, "popover is open")
+    check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_pinned"], True, "Compact Mode sidebar pinned open by popover")
     left_anchor = st2["anchor_position"]
     ctx.ref("left_anchor_position", left_anchor)
@@ -1148,12 +1218,15 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     b.call("site_control.close", window=w1)
     st3 = b.call("popover.state", window=w1)
     ctx.assert_eq(st3["open"], False, "popover closed")
+    ctx.assert_eq(st3["rendered"], False, "closed popover is not rendered")
+    ctx.assert_eq(st3["anchor_position"], None, "no anchor when closed")
 
     ctx.step("after_4")
     b.call("input.key", window=w1, chord="Accel+S")
     b.call("pref.set", name="sidebar.on_right", value=True)
-    time.sleep(0.2)
+    b.call("popover.open", window=w1, kind="site-control")
     st4 = b.call("popover.state", window=w1)
+    ctx.assert_eq(st4["rendered"], True, "right-side popover rendered")
     ctx.ref("right_anchor_position", st4["anchor_position"])
     ctx.assert_ne(st4["anchor_position"], left_anchor, "popover anchor position flips when sidebar moves right")
 
@@ -1171,6 +1244,7 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
         b.call("about.open")
     st1 = b.call("about.state")
     ctx.assert_eq(st1["open"], True, "About dialog open")
+    check_rendered(ctx, st1)
     ctx.assert_eq(st1["window_count"], 1, "single About dialog window")
     ctx.assert_non_empty(st1["version"], "version text non-empty")
     ctx.assert_non_empty(st1["engine_version"], "engine version non-empty")
@@ -1194,6 +1268,7 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
     cl = b.call("about.close")
     ctx.assert_eq(cl["open"], False, "About dialog closed on Escape")
     ctx.assert_eq(cl["window_count"], 0, "zero About windows open")
+    ctx.assert_eq(b.call("about.state")["rendered"], False, "About no longer rendered")
 
 
 # =============================================================================
@@ -1223,6 +1298,17 @@ def p1_24_window_drag_from_content(b: Any, fx: FixtureServer, ctx: ScenarioConte
     ctx.step("after_4")
     r4 = b.call("window_drag.drag_content", window=w1, tab=t, x=60, y=240, dx=25, dy=12)
     ctx.assert_eq(r4["drag_started"], False, "dragging below top 5% strip does not initiate window drag")
+
+    ctx.step("after_4a")
+    plain = fx.url("window-drag-plain")
+    t_plain = b.call("tab.open", window=w1, url=plain, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t_plain, expected_url=plain)
+    for x, expected, key in [
+        (60, True, "empty"), (340, False, "text"), (140, False, "button_role"), (230, False, "prevented")
+    ]:
+        result = b.call("window_drag.drag_content", window=w1, tab=t_plain, x=x, y=10, dx=25, dy=12)
+        ctx.assert_eq(result["drag_started"], expected, f"default user-select, {key}")
+        ctx.ref(f"default_selection_{key}", result["drag_started"])
 
     ctx.step("after_5")
     b.call("pref.set", name="window_drag.enabled", value=False)
@@ -1357,8 +1443,33 @@ def p1_26_device_sync_apply_and_tombstone(b: Any, fx: FixtureServer, ctx: Scenar
     assert rem_tab is not None
     ctx.assert_eq(rem_tab["loaded"], False, "synced tab materialized unloaded")
 
+    ctx.step("remote_split")
+    other_id = "44444444-5555-4666-8777-888888888888"
+    split_id = "55555555-6666-4777-8888-999999999999"
+    other_url = fx.url("p/ds-other")
+    other = {**records[2]["cleartext"]["data"], "url": other_url, "title": "Other"}
+    split = {"splitId": split_id, "workspaceUuid": sp_id, "folderId": fd_id,
+             "pinned": True, "tabs": [tb_id, other_id], "gridType": "vsep"}
+    result = b.call("device_sync.apply", records=[
+        {"id": split_id, "cleartext": {"kind": "split", "data": split}},
+        {"id": other_id, "cleartext": {"kind": "tab", "data": other}},
+    ])
+    ctx.assert_eq(result["failed"], [], "remote split accepted before its second tab")
+    remote_tree = b.call("sidebar.tree", window=w1)
+    ctx.assert_eq(remote_tree["active_space"], s1, "sync leaves active Space unchanged")
+    loaded = [t["loaded"] for t in flatten_tree_tabs(remote_tree)
+              if (t["pinned_url"] or t["url"]) in (remote_url, other_url)]
+    ctx.assert_eq(loaded, [False, False], "both synced split panes stay unloaded")
+    projected = b.call("device_sync.project")["records"]
+    group = next(r for r in projected if r["kind"] == "split" and r["id"] == split_id)
+    reapplied = b.call("device_sync.apply", records=[{"id": group["id"], "cleartext": {
+        "kind": "split", "data": group["data"]}}])
+    ctx.assert_eq(reapplied["failed"], [], "projected split can be reapplied")
+    ctx.ref("remote_split_loaded", loaded)
+
     ctx.step("after_3")
-    del_res = b.call("device_sync.apply", records=[{"id": fd_id, "deleted": True}, {"id": tb_id, "deleted": True}])
+    del_res = b.call("device_sync.apply", records=[{"id": fd_id, "deleted": True}, {"id": tb_id, "deleted": True},
+                                                {"id": other_id, "deleted": True}, {"id": split_id, "deleted": True}])
     ctx.assert_eq(del_res["failed"], [], "folder tombstone applied cleanly")
     tree3 = b.call("sidebar.tree", window=w1)
     ctx.assert_eq(find_folder_in_tree(tree3, fd_id), None, "RemoteFolder deleted by tombstone")
@@ -1434,6 +1545,11 @@ def p1_28_ui_tab_renamer(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> Non
     ctx.assert_eq(r4["static_label"], False, "empty rename clears static label")
     ctx.assert_eq(r4["title"], "Page rename-me-2", "title reverts to page title")
 
+    ctx.step("after_5")
+    unchanged = b.call("ui.rename_tab", window=w1, tab=t, text=r4["title"], commit=True)
+    ctx.assert_eq(unchanged["static_label"], False, "unchanged title stays dynamic")
+    ctx.ref("unchanged_static", unchanged["static_label"])
+
 
 def p1_29_ui_loading_indicator_and_toasts(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
@@ -1492,7 +1608,6 @@ def p1_30_integrations_opt_in_prompt_and_pill(b: Any, fx: FixtureServer, ctx: Sc
     ctx.step("step_2")
     cal_url = "https://calendar.google.com/calendar/u/0/r"
     cal = b.call("tab.open", window=w1, url=cal_url, space=s1, foreground=False)["tab"]
-    time.sleep(0.3)
     b.call("tab.set_kind", tab=cal, kind="essential")
 
     ctx.step("after_3")
@@ -1508,6 +1623,10 @@ def p1_30_integrations_opt_in_prompt_and_pill(b: Any, fx: FixtureServer, ctx: Sc
     ctx.assert_eq(p_off["pill_enabled"], False, "Essential countdown pill disabled")
     p_on = b.call("integrations.set_pill", tab=cal, enabled=True)
     ctx.assert_eq(p_on["pill_enabled"], True, "Essential countdown pill re-enabled")
+
+    closed = b.call("integrations.panel_action", window=w1, action="close")
+    ctx.assert_eq(closed["pill_enabled"], True, "closing the panel preserves the countdown setting")
+    b.call("integrations.show_panel", window=w1, tab=cal)
 
     ctx.step("after_5")
     r5 = b.call("integrations.panel_action", window=w1, action="dismiss")
@@ -1604,11 +1723,13 @@ def p1_33_security_gpc_and_privacy_defaults(b: Any, fx: FixtureServer, ctx: Scen
     ctx.assert_ne(sec["engine_env_version"], sec["marketing_version"], "engine version reported instead of marketing version")
     if ctx.is_open():
         # Open-only: the engine is the pinned Chromium, so compare with Desktop/VERSIONS, not Zen's Firefox version.
-        pinned = next(
-            line.split("=", 1)[1].strip()
+        versions = dict(
+            line.split("=", 1)
             for line in (Path(__file__).resolve().parents[3] / "VERSIONS").read_text(encoding="utf-8").splitlines()
-            if line.startswith("CHROMIUM_TAG=")
+            if line.startswith(("CHROMIUM_TAG=", "OPEN_DESKTOP_VERSION="))
         )
+        pinned = versions["CHROMIUM_TAG"]
+        ctx.assert_eq(sec["marketing_version"], versions["OPEN_DESKTOP_VERSION"], "[open] product version")
         ctx.assert_eq(sec["engine_env_version"], pinned, "[open] engine env version is the pinned Chromium tag")
     else:
         ctx.ref("engine_env_version", sec["engine_env_version"])
