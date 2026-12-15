@@ -163,8 +163,8 @@ constexpr Command kCommands[] = {
     {"share.validate_document", "document:d"},
     {"share.overlay_state", "tab:s"},
     {"share.overlay_accept", "tab:s"},
-    {"device_sync.project", ""},
-    {"device_sync.apply", "records:l"},
+    {"device_sync.project", "uploaded:d?"},
+    {"device_sync.apply", "records:l uploaded:d?"},
     {"window_drag.drag_content", "window:i tab:s x:i y:i dx:i dy:i"},
     {"ui.rename_tab", "window:i tab:s text:s commit:b?"},
     {"ui.loading_indicator", "window:i"},
@@ -1748,17 +1748,23 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             .Set("marketing_version", kOpenDesktopVersion))));
   }
   if (cmd == "device_sync.project" || cmd == "device_sync.apply") {
+    const auto* uploaded = args.FindDict("uploaded");
+    if (uploaded) {
+      for (auto [id, digest] : *uploaded) {
+        if (id.empty() || !digest.is_string() || digest.GetString().empty())
+          return std::move(reply).Run(
+              Error("invalid_args", "Expected ID to digest map"));
+      }
+    }
     for (auto* candidate : GetAllBrowserWindowInterfaces()) {
       if (candidate->GetProfile() != ProfileManager::GetLastUsedProfile() ||
           candidate->GetType() != Window::TYPE_NORMAL ||
           !WindowSpaces::From(candidate).synced())
         continue;
-      Dict result;
-      if (cmd == "device_sync.project")
-        result.Set("records", ProjectSidebar(candidate));
-      else
-        result.Set("failed",
-                   ApplySidebar(candidate, *args.FindList("records")));
+      auto result =
+          cmd == "device_sync.project"
+              ? ProjectSidebar(candidate, uploaded)
+              : ApplySidebar(candidate, *args.FindList("records"), uploaded);
       return std::move(reply).Run(Success(Value(std::move(result))));
     }
     return std::move(reply).Run(
