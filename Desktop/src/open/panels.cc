@@ -35,7 +35,7 @@
 #include <utility>
 
 #include "base/auto_reset.h"
-#include "base/barrier_closure.h"
+#include "base/barrier_callback.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -288,7 +288,7 @@ std::string ResolveSiteScope(std::string_view host) {
 class OneShotRemoverObserver : public content::BrowsingDataRemover::Observer {
  public:
   OneShotRemoverObserver(content::BrowsingDataRemover* remover,
-                         base::OnceClosure done)
+                         base::OnceCallback<void(bool)> done)
       : remover_(remover), done_(std::move(done)) {
     remover_->AddObserver(this);
   }
@@ -304,21 +304,23 @@ class OneShotRemoverObserver : public content::BrowsingDataRemover::Observer {
     auto cb = std::move(done_);
     delete this;
     if (cb)
-      std::move(cb).Run();
+      std::move(cb).Run(failed_data_types == 0);
   }
 
  private:
   raw_ptr<content::BrowsingDataRemover> remover_;
-  base::OnceClosure done_;
+  base::OnceCallback<void(bool)> done_;
 };
 
 class BoostEditCommitObserver : public content::WebContentsObserver {
  public:
   BoostEditCommitObserver(content::WebContents* contents,
                           base::WeakPtr<BrowserWindowInterface> browser,
+                          std::string domain,
                           std::string boost_id)
       : content::WebContentsObserver(contents),
         browser_(std::move(browser)),
+        domain_(std::move(domain)),
         boost_id_(std::move(boost_id)) {}
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
@@ -326,19 +328,21 @@ class BoostEditCommitObserver : public content::WebContentsObserver {
         handle->IsSameDocument()) {
       return;
     }
-    auto browser = browser_;
-    auto boost_id = boost_id_;
-    auto* target_contents = web_contents();
-    Observe(nullptr);
+    if (handle->IsErrorPage() ||
+        boosts::NormalizeDomain(handle->GetURL().host()) != domain_) {
+      delete this;
+      return;
+    }
     // Defer until after site_features.cc finishes DidFinishNavigation
     // (which closes any prior Site Control panel on commit).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(
             [](base::WeakPtr<BrowserWindowInterface> win,
-               content::WebContents* expected, std::string id) {
-              if (!win ||
-                  win->GetTabStripModel()->GetActiveWebContents() != expected) {
+               base::WeakPtr<content::WebContents> expected, GURL url,
+               std::string id) {
+              if (!win || !expected || expected->GetLastCommittedURL() != url ||
+                  win->GetTabStripModel()->GetActiveWebContents() != expected.get()) {
                 return;
               }
               if (auto* ctrl =
@@ -346,7 +350,8 @@ class BoostEditCommitObserver : public content::WebContentsObserver {
                 ctrl->OpenBoostEditor(id);
               }
             },
-            std::move(browser), target_contents, std::move(boost_id)));
+            browser_, web_contents()->GetWeakPtr(), handle->GetURL(),
+            std::move(boost_id_)));
     delete this;
   }
 
@@ -354,6 +359,7 @@ class BoostEditCommitObserver : public content::WebContentsObserver {
 
  private:
   base::WeakPtr<BrowserWindowInterface> browser_;
+  std::string domain_;
   std::string boost_id_;
 };
 
@@ -616,8 +622,11 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     if (auto* collection = ProfileBrowserCollection::GetForProfile(profile_))
       browsers_.Observe(collection);
     for (auto* browser : GetAllBrowserWindowInterfaces()) {
-      if (browser->GetProfile() == profile_)
-        tab_strips_.AddObservation(browser->GetTabStripModel());
+      if (browser->GetProfile() == profile_) {
+        auto* strip = browser->GetTabStripModel();
+        if (observed_strips_.insert(strip).second)
+          strip->AddObserver(this);
+      }
     }
   } else if (kind_ == "library") {
     restore_ = TabRestoreServiceFactory::GetForProfile(profile_);
@@ -658,7 +667,9 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
       auto* browser = window();
       spaces_sub_ = WindowSpaces::From(browser).Observe(
           base::BindRepeating(&Panel::Update, base::Unretained(this)));
-      tab_strips_.AddObservation(browser->GetTabStripModel());
+      auto* strip = browser->GetTabStripModel();
+      if (observed_strips_.insert(strip).second)
+        strip->AddObserver(this);
     }
   } else if (kind_ == "about") {
     // SetTryingToQuit(false) clears this pref when a close is vetoed.
@@ -692,7 +703,9 @@ Panel::~Panel() {
   if (download_manager_)
     download_manager_->RemoveObserver(this);
   download_items_.RemoveAllObservations();
-  tab_strips_.RemoveAllObservations();
+  for (TabStripModel* strip : observed_strips_)
+    strip->RemoveObserver(this);
+  observed_strips_.clear();
   browsers_.Reset();
 }
 
@@ -1105,8 +1118,8 @@ void Panel::OnDownloadDestroyed(download::DownloadItem* download) {
 void Panel::OnBrowserCreated(BrowserWindowInterface* browser) {
   if (kind_ == "settings" && browser->GetProfile() == profile_) {
     auto* strip = browser->GetTabStripModel();
-    if (!tab_strips_.IsObservingSource(strip))
-      tab_strips_.AddObservation(strip);
+    if (observed_strips_.insert(strip).second)
+      strip->AddObserver(this);
     if (section_ == "containers")
       Update();
   }
@@ -1114,10 +1127,14 @@ void Panel::OnBrowserCreated(BrowserWindowInterface* browser) {
 
 void Panel::OnBrowserClosed(BrowserWindowInterface* browser) {
   auto* strip = browser->GetTabStripModel();
-  if (tab_strips_.IsObservingSource(strip))
-    tab_strips_.RemoveObservation(strip);
+  if (observed_strips_.erase(strip))
+    strip->RemoveObserver(this);
   if (kind_ == "settings" && section_ == "containers")
     Update();
+}
+
+void Panel::OnTabStripModelDestroyed(TabStripModel* strip) {
+  observed_strips_.erase(strip);
 }
 
 void Panel::OnTabStripModelChanged(TabStripModel*,
@@ -1894,6 +1911,15 @@ void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds);
 #endif
 
 void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
+  if (kind_ == "library") {
+    const int w =
+        rects.empty() ? 0 : static_cast<int>(std::round(rects[0]->width));
+    if (w != library_width_) {
+      library_width_ = w;
+      if (owner())
+        owner()->InvalidateLayout();
+    }
+  }
   UpdateRects(rects);
 #if BUILDFLAG(IS_MAC)
   if (kind_ == "little" || kind_ == "app-menu")
@@ -1908,19 +1934,6 @@ void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
 void Panel::Update() {
   if (page_)
     page_->Update(Model());
-}
-
-void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
-  if (kind_ == "library") {
-    const int w =
-        rects.empty() ? 0 : static_cast<int>(std::round(rects[0]->width));
-    if (w != library_width_) {
-      library_width_ = w;
-      if (owner())
-        owner()->InvalidateLayout();
-    }
-  }
-  PanelBase::SetSolidRects(std::move(rects));
 }
 
 void Panel::ReadMediaData(const std::string& path,
@@ -1983,6 +1996,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
       prefs()->SetBoolean(kClosed, *closed);
     }
     history_limit_ = 100;
+    Update();
     QueryHistory();
     return std::move(callback).Run(JsonOk());
   }
@@ -2069,29 +2083,27 @@ void Panel::HandleLibraryCommand(const std::string& action,
               const int removed_count = static_cast<int>(urls.size());
               auto finish = base::BindOnce(
                   [](base::WeakPtr<Panel> p, std::string dom, int removed,
-                     CommandCallback cb) {
-                    if (p) {
-                      std::erase_if(p->history_rows_, [&](const HistoryRow& r) {
-                        std::string h = base::ToLowerASCII(r.host);
-                        return h == dom || h.ends_with("." + dom);
-                      });
-                      p->Update();
+                     CommandCallback cb, std::vector<bool> results) {
+                    if (p)
                       p->QueryHistory();
-                    }
+                    if (std::ranges::contains(results, false))
+                      return std::move(cb).Run(JsonError("forget-failed"));
                     std::move(cb).Run(JsonOk(
                         Dict().Set("removed", removed).Set("scope", dom)));
                   },
                   panel, domain, removed_count, std::move(done));
-              auto barrier = base::BarrierClosure(2, std::move(finish));
+              auto barrier = base::BarrierCallback<bool>(2, std::move(finish));
               auto* svc = HistoryServiceFactory::GetForProfile(
                   panel->profile_, ServiceAccessType::EXPLICIT_ACCESS);
               if (svc && !urls.empty()) {
-                svc->ExpireHistoryBetween(urls, std::nullopt, base::Time(),
-                                          base::Time::Max(),
-                                          /*user_initiated=*/true, barrier,
-                                          &panel->history_tracker_);
+                // Non-null begin time satisfies HistoryService's DCHECK that
+                // restrict_urls is not combined with DeletionTimeRange::AllTime.
+                svc->ExpireHistoryBetween(
+                    urls, std::nullopt, base::Time::Min(), base::Time::Max(),
+                    /*user_initiated=*/true, base::BindOnce(barrier, true),
+                    &panel->history_tracker_);
               } else {
-                barrier.Run();
+                barrier.Run(urls.empty());
               }
               if (auto* remover = panel->profile_->GetBrowsingDataRemover()) {
                 auto filter = content::BrowsingDataFilterBuilder::Create(
@@ -2106,7 +2118,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
                     content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
                     std::move(filter), observer);
               } else {
-                barrier.Run();
+                barrier.Run(false);
               }
             },
             weak_.GetWeakPtr(), scope, std::move(callback)),
@@ -2327,16 +2339,24 @@ void Panel::HandleLibraryCommand(const std::string& action,
     if (!domain || !id || !browser)
       return std::move(callback).Run(JsonError("invalid-args"));
     const std::string target_domain = boosts::NormalizeDomain(*domain);
-    // Activate an existing tab on this domain if one is open; otherwise open it.
+    if (target_domain.empty())
+      return std::move(callback).Run(JsonError("invalid-domain"));
+    // A pending navigation can still close Site Control on commit.
+    auto ready = [&](tabs::TabInterface* tab) {
+      auto* contents = tab->GetContents();
+      return !contents->IsLoading() &&
+             boosts::NormalizeDomain(contents->GetLastCommittedURL().host()) ==
+                 target_domain;
+    };
     tabs::TabInterface* matched = nullptr;
     auto* strip = browser->GetTabStripModel();
     if (auto* active = strip->GetActiveTab()) {
-      if (boosts::NormalizeDomain(active->GetURL().host()) == target_domain)
+      if (ready(active))
         matched = active;
     }
     if (!matched) {
       for (auto* tab : *strip) {
-        if (boosts::NormalizeDomain(tab->GetURL().host()) == target_domain) {
+        if (ready(tab)) {
           matched = tab;
           break;
         }
@@ -2368,7 +2388,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
     if (!preview_contents)
       return std::move(callback).Run(JsonError("editor-unavailable"));
     new BoostEditCommitObserver(preview_contents, browser->GetWeakPtr(),
-                                boost_id);
+                                target_domain, boost_id);
     std::move(callback).Run(JsonOk());
     if (weak)
       weak->Dismiss();

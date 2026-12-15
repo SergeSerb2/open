@@ -42,8 +42,8 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
-inline constexpr char kContainersMetaPref[] = "open.containers.meta";
-inline constexpr char kContainersEnabledPref[] = "open.containers.enabled";
+inline constexpr char kContainersMetaPref[] = "open.containers_meta";
+inline constexpr char kContainersEnabledPref[] = "open.containers_enabled";
 inline constexpr char kSeparateEssentialsPref[] =
     "open.spaces.separate_essentials";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";

@@ -480,9 +480,8 @@ function buildPanesOnce(): void {
     banner.id = 'default-browser-banner';
     banner.dataset['searchText'] = 'default browser make open desktop default';
     const bText = el('div', 'row-text');
-    bText.appendChild(el('span', 'row-label', 'Open Desktop is not your default browser'));
-    bText.appendChild(el('span', 'row-desc', 'Set Open Desktop as your default web browser.'));
-    const bBtn = el('button', 'pill-btn primary-btn', 'Set as Default');
+    bText.appendChild(el('span', 'row-label', 'Open Desktop works best as your default browser'));
+    const bBtn = el('button', 'pill-btn', 'Set as Default');
     bBtn.id = 'set-default-browser-btn';
     bBtn.type = 'button';
     bBtn.addEventListener('click', () => {
@@ -491,17 +490,33 @@ function buildPanesOnce(): void {
     banner.append(bText, bBtn);
     pane.appendChild(banner);
 
+    const syncCard = el('div', 'card');
+    const syncRow = el('div', 'setting-row');
+    syncRow.dataset['searchText'] = 'account sync normal tabs devices';
+    const syncText = el('div', 'row-text');
+    syncText.appendChild(el('span', 'row-label', 'Take Open Desktop with you'));
+    const syncDesc = el('span', 'row-desc');
+    syncDesc.id = 'general-sync-desc';
+    syncText.appendChild(syncDesc);
+    const syncBtn = el('button', 'pill-btn primary-btn', 'Configure Sync...');
+    syncBtn.id = 'general-sync-btn';
+    syncBtn.type = 'button';
+    syncBtn.addEventListener('click', () => syncDialog.showModal());
+    syncRow.append(syncText, syncBtn);
+    syncCard.appendChild(syncRow);
+    pane.appendChild(syncCard);
+
     const startupCard = el('div', 'card');
-    startupCard.appendChild(el('div', 'card-title', 'Startup & Workspace'));
+    startupCard.appendChild(el('div', 'card-title', 'Startup'));
     startupCard.appendChild(makeToggleRow(
         'restore-session',
         'Open previous windows and tabs',
-        'Restore your previous session when launching Open Desktop.',
+        '',
         'restore_session'));
     startupCard.appendChild(makeToggleRow(
         'continue-left-off',
-        'Continue where you left off in each Space',
-        'Remember the last active tab in every Space across restarts.',
+        'Continue where you left off',
+        '',
         'continue_where_left_off',
         'restore_session'));
     startupCard.appendChild(makeToggleRow(
@@ -511,13 +526,13 @@ function buildPanesOnce(): void {
         'check_default_browser'));
     startupCard.appendChild(makeToggleRow(
         'warn-quit',
-        'Confirm before quitting with shortcut',
-        'Prevent accidental quit when pressing the quit shortcut.',
+        'Warn before quitting with shortcut',
+        '',
         'warn_on_quit'));
     startupCard.appendChild(makeToggleRow(
         'library-enabled',
         'Enable Library',
-        'Show the Library drawer for History, Downloads, Media, Boosts, Spaces, and Space Routing.',
+        '',
         'library_enabled'));
     pane.appendChild(startupCard);
 
@@ -526,7 +541,7 @@ function buildPanesOnce(): void {
     const dlLocRow = el('div', 'setting-row');
     dlLocRow.dataset['searchText'] = 'download location save files folder';
     const dlText = el('div', 'row-text');
-    dlText.appendChild(el('span', 'row-label', 'Save files to'));
+    dlText.appendChild(el('span', 'row-label', 'Download location'));
     const dlPath = el('span', 'row-desc');
     dlPath.id = 'general-download-path';
     dlText.appendChild(dlPath);
@@ -541,26 +556,9 @@ function buildPanesOnce(): void {
     dlCard.appendChild(makeToggleRow(
         'download-prompt',
         'Always ask where to save files',
-        'Prompt for a destination folder before saving downloads.',
+        '',
         'download_prompt'));
     pane.appendChild(dlCard);
-
-    const syncCard = el('div', 'card');
-    syncCard.appendChild(el('div', 'card-title', 'Account & Sync'));
-    const syncRow = el('div', 'setting-row');
-    syncRow.dataset['searchText'] = 'account sync normal tabs devices';
-    const syncText = el('div', 'row-text');
-    syncText.appendChild(el('span', 'row-label', 'Synchronization'));
-    const syncDesc = el('span', 'row-desc');
-    syncDesc.id = 'general-sync-desc';
-    syncText.appendChild(syncDesc);
-    const syncBtn = el('button', 'pill-btn', 'Configure Sync...');
-    syncBtn.id = 'general-sync-btn';
-    syncBtn.type = 'button';
-    syncBtn.addEventListener('click', () => syncDialog.showModal());
-    syncRow.append(syncText, syncBtn);
-    syncCard.appendChild(syncRow);
-    pane.appendChild(syncCard);
 
     const updCard = el('div', 'card');
     updCard.appendChild(el('div', 'card-title', 'Updates'));
@@ -973,7 +971,6 @@ function buildPanesOnce(): void {
     pane.dataset['filterExclude'] = 'true';
     pane.dataset['filterTitle'] = 'Keyboard Shortcuts';
     pane.appendChild(el('h2', 'pane-heading', 'Keyboard Shortcuts'));
-    pane.appendChild(el('p', 'pane-subtitle', 'Click any shortcut to rebind it. Press Escape to cancel or Backspace to clear.'));
 
     const layout = el('div', 'shortcuts-layout');
     const main = el('div', 'shortcuts-main');
@@ -1005,9 +1002,13 @@ function buildPanesOnce(): void {
     // Pointer-following keycap aside with Reset All & Extensions actions
     const aside = el('aside', 'shortcuts-aside');
     aside.id = 'shortcuts-aside';
-    const art = el('div', 'art-keycap', isMacPlatform() ? '⌘' : 'Ctrl');
+    const artRow = el('div', 'art-keycaps');
+    const artMod = el('div', 'art-keycap', isMacPlatform() ? '⌘' : 'Ctrl');
+    const art = el('div', 'art-keycap', 'K');
     art.id = 'shortcuts-art-keycap';
-    const artHint = el('span', 'muted', 'Click a keycap to record a new chord.');
+    artRow.append(artMod, art);
+    const artHeading = el('h3', 'aside-heading', 'Keyboard Shortcuts');
+    const artHint = el('span', 'muted', 'Select a shortcut, then click its keys to record new ones. Press Backspace to remove it or Escape to cancel.');
     artHint.id = 'shortcuts-art-hint';
 
     const resetAllBtn = el('button', 'pill-btn aside-btn', 'Reset All');
@@ -1026,7 +1027,7 @@ function buildPanesOnce(): void {
       void runCommand(handler, 'settings.open_url', {url: 'chrome://extensions/shortcuts'});
     });
 
-    aside.append(art, artHint, resetAllBtn, extBtn);
+    aside.append(artRow, artHeading, artHint, resetAllBtn, extBtn);
 
     pane.addEventListener('pointermove', (ev) => {
       const rect = aside.getBoundingClientRect();
@@ -1125,6 +1126,8 @@ function normalizeRecordedKey(ev: KeyboardEvent): string | null {
     return ev.code.slice(5);
   return null;
 }
+
+let renderingShortcuts = false;
 
 function stopShortcutRecording(): void {
   if (!recordingAction)
@@ -1261,6 +1264,8 @@ function updateShortcutsList(): void {
   const filtered = currentPayload.shortcuts.filter(
       s => !q || `${s.title} ${s.action} ${s.display_chord} ${s.category}`.toLowerCase().includes(q));
 
+  renderingShortcuts = true;
+  try {
   groupsEl.replaceChildren();
   const orderedGroups: Array<{name: string; items: ShortcutItem[]}> = [];
   const customized = filtered.filter(s => s.customized);
@@ -1309,7 +1314,7 @@ function updateShortcutsList(): void {
       keyBtn.textContent = isRec ? 'Press keys...' : (sc.display_chord || 'Not set');
       keyBtn.disabled = sc.locked;
       keyBtn.addEventListener('blur', () => {
-        if (recordingAction === sc.action)
+        if (!renderingShortcuts && keyBtn.isConnected && recordingAction === sc.action)
           stopShortcutRecording();
       });
       keyBtn.addEventListener('click', () => {
@@ -1390,6 +1395,15 @@ function updateShortcutsList(): void {
       card.appendChild(row);
     }
     groupsEl.appendChild(card);
+  }
+  } finally {
+    renderingShortcuts = false;
+  }
+  if (recordingAction) {
+    const fresh = document.querySelector<HTMLButtonElement>(
+        `.shortcut-keycap[data-action="${recordingAction}"]`);
+    if (fresh && document.activeElement !== fresh)
+      fresh.focus();
   }
 }
 

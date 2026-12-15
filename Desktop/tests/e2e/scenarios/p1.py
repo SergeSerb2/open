@@ -51,7 +51,7 @@ def check_rendered(ctx: ScenarioContext, state: dict[str, Any]) -> None:
 
 
 _TINY_PNG = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK3cAAAAASUVORK5CYII="
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 )
 
 
@@ -209,6 +209,24 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
         b.call("library.toggle", window=w1)
         b.call("space.activate", window=w1, space=s1)
 
+        # A removed Space must not leave hidden normal or pinned tabs in the strip.
+        pin = b.call("tab.open", window=w1, url=fx.url("p/lib-pin"), space=s2, foreground=False)["tab"]
+        b.wait_for_load(pin, expected_url=fx.url("p/lib-pin"))
+        b.call("tab.set_kind", tab=pin, kind="pinned")
+        b.call("library.toggle", window=w1, tab="spaces")
+        lib_click(b, w1, f'.space-card[data-space-id="{s2}"] .space-delete')
+        lib_click(b, w1, "#confirm-ok")
+        wait_until(lambda: find_space(b.call("sidebar.tree", window=w1), s2) is None,
+                   what="deleted Space disappeared")
+        for victim in (pin, routed_tab):
+            try:
+                b.call("tab.get", tab=victim)
+            except ProtocolError as exc:
+                ctx.assert_eq(exc.code, "no_such_tab", "owned tab closed")
+            else:
+                raise AssertionError("deleted Space left its tab running")
+        b.call("library.toggle", window=w1)
+
         # 3) Boosts section: create Boost, toggle via UI, open existing Site Control Boost editor via UI.
         b_url = fx.url("p/lib-boost")
         b_tab = b.call("tab.open", window=w1, url=b_url, space=s1, foreground=True)["tab"]
@@ -252,6 +270,8 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             b.call("pref.set", name="library.media.folders", value=str(media_dir))
             b.call("pref.set", name="library.media.enabled", value=False)
             b.call("library.toggle", window=w1, tab="media")
+            ctx.assert_true(media_dir.name in lib_element(b, w1, "#media-optin")["text"],
+                            "opt-in identifies the configured folder")
             lib_click(b, w1, "#media-enable-btn")
             lib_element(b, w1, '.media-card[data-name="photo.png"]')
             ctx.assert_eq(
@@ -267,6 +287,23 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             lib_click(b, w1, '.media-card[data-name="photo.png"]')
             lib_element(b, w1, "#media-preview")
             lib_element(b, w1, "#media-preview img")
+
+            def decoded_width():
+                return panel_read(b, w1, "library", "document.querySelector('#media-preview img')?.naturalWidth")
+
+            wait_until(lambda: decoded_width() == 1, what="preview decoded the original image")
+            b.call("input.key", window=w1, chord="Escape", surface="library")
+            wait_until(lambda: b.call("library.rendered", window=w1, selector="#media-preview") is None,
+                       what="lightbox closed before refresh")
+            (media_dir / "photo.png").write_bytes(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AARAAI/gH/xp559wAAAABJRU5ErkJggg=="
+            ))
+            lib_click(b, w1, "#media-refresh-btn")
+            wait_until(lambda: panel_read(b, w1, "library",
+                                          "document.querySelector('.media-card img')?.naturalWidth") == 2,
+                       what="grid decoded the replacement image")
+            lib_click(b, w1, '.media-card[data-name="photo.png"]')
+            wait_until(lambda: decoded_width() == 2, what="preview decoded the replacement image")
             b.call("input.key", window=w1, chord="Escape", surface="library")
             wait_until(
                 lambda: b.call("library.rendered", window=w1, selector="#media-preview") is None,
@@ -329,6 +366,41 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
     )
 
     if ctx.is_open() and not ctx.negative:
+        ctx.step("open_history_duplicate_restore_ui")
+        duplicate = fx.url("p/history-shared")
+        for name in ("older", "newer"):
+            start = fx.url(f"p/history-{name}")
+            tab = b.call("tab.open", window=w1, url=start, foreground=True)["tab"]
+            b.wait_for_load(tab, expected_url=start)
+            b.call("tab.navigate", tab=tab, url=duplicate)
+            b.wait_for_load(tab, expected_url=duplicate)
+            b.call("tab.close", tab=tab)
+        before = active_tab_id(b, w1)
+        if not b.call("library.state", window=w1)["open"]:
+            b.call("library.toggle", window=w1, tab="history")
+        lib_click(b, w1, "#history-mode-closed")
+        def closed_ids():
+            selector = f'.history-row[data-url="{duplicate}"]'
+            ids = panel_read(b, w1, "library",
+                             f"Array.from(document.querySelectorAll({json.dumps(selector)}), r => r.dataset.closedId)")
+            return ids if len(ids) == 2 else None
+
+        rows = wait_until(closed_ids, what="both closed tabs with the same URL")
+        ctx.assert_true(rows[0] != rows[1], "closed tabs have distinct IDs")
+        b.call("input.click", window=w1, modifiers=["Accel"],
+               target={"surface": "library", "selector": f'.history-row[data-closed-id="{rows[1]}"] .row-main'})
+        background = wait_until(lambda: next((t for t in flatten_tree_tabs(b.call("sidebar.tree", window=w1))
+                                             if t["url"] == duplicate), None), what="older tab restored")
+        ctx.assert_eq(active_tab_id(b, w1), before, "background restore preserved focus")
+        history = b.call("tab.get", tab=background["id"], history=True)["history"]
+        ctx.assert_eq([e["url"] for e in history["entries"]], [fx.url("p/history-older"), duplicate],
+                      "older row restored its own Back history")
+        lib_click(b, w1, f'.history-row[data-closed-id="{rows[0]}"] .row-main')
+        wait_until(lambda: not b.call("library.state", window=w1)["open"], what="foreground restore dismissed drawer")
+        history = b.call("tab.get", tab=active_tab_id(b, w1), history=True)["history"]
+        ctx.assert_eq([e["url"] for e in history["entries"]], [fx.url("p/history-newer"), duplicate],
+                      "foreground row restored its own Back history")
+
         ctx.step("open_history_sort_forget_clear_ui")
         url_alpha = fx.url("p/hist-alpha")
         url_alt1 = f"{fx.alt_origin}/p/hist-alt-1"
@@ -348,12 +420,18 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
         # Exercise sort controls via real UI clicks.
         lib_click(b, w1, '[data-history-sort="mostvisited"]')
+        wait_until(lambda: panel_read(b, w1, "library",
+                                     "document.querySelector('.history-row')?.dataset.url") == duplicate,
+                   what="Most Visited puts the repeated URL before newer single visits")
         ctx.assert_eq(
             lib_element(b, w1, '[data-history-sort="mostvisited"]')["checked"],
             True,
             "Most Visited sort active",
         )
         lib_click(b, w1, '[data-history-sort="site"]')
+        wait_until(lambda: panel_read(b, w1, "library",
+                                     "document.querySelector('.group-heading')?.textContent") == "alt.test",
+                   what="site grouping lists alt.test before fixture.test")
         ctx.assert_eq(
             lib_element(b, w1, '[data-history-sort="site"]')["checked"],
             True,
@@ -743,6 +821,15 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
         ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s1, "background routing preserves focus")
 
         ctx.step("open_background_throttle")
+        override = b.call("container.create", name="Route override")["container"]
+        b.call("space_routing.set_rules", rules=[
+            {"reference": "alt.test", "match_type": "contains", "open_in": s2, "container": override}
+        ])
+        ctx.assert_eq(b.call("space_routing.list_rules")["rules"][0]["container"], override,
+                      "routing rule preserved its Container")
+        direct = b.call("tab.open", window=w1, url=dest_url, foreground=False)["tab"]
+        b.wait_for_load(direct, expected_url=dest_url)
+        ctx.assert_eq(b.call("tab.get", tab=direct)["container"], override, "new tab used rule Container")
         source = b.call("tab.open", window=w1, space=s1, url=origin_url, foreground=False)["tab"]
         b.wait_for_load(source, expected_url=origin_url)
         background_url = f"{fx.alt_origin}/p/background-in-place"
@@ -752,6 +839,7 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
                           if tab["url"] == background_url and tab["space"] == s2), None),
             timeout=8, interval=.1, what="background in-place request reopened in Work")
         ctx.assert_eq(opened["active"], False, "throttle creates a background tab")
+        ctx.assert_eq(opened["container"], override, "same-tab navigation used rule Container")
         ctx.assert_eq(b.call("tab.get", tab=source)["url"], origin_url, "background source survives")
         ctx.assert_eq(b.call("tab.get", tab=t1)["active"], True, "foreground tab retains focus")
 
@@ -2688,6 +2776,11 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         )
         set_click(b, w1, "#pref-download-prompt")
 
+        b.call("pref.set", name="containers.enabled", value=False)
+        wait_until(lambda: b.call("settings.rendered", selector='.cat-btn[data-pane="containers"]') is None,
+                   what="disabled Containers pane hidden")
+        b.call("pref.set", name="containers.enabled", value=True)
+
         # 2) Containers pane: create with color/icon, reorder via Alt+ArrowUp, delete with open-tab confirm.
         set_click(b, w1, '.cat-btn[data-pane="containers"]')
         set_click(b, w1, "#containers-add-btn")
@@ -2733,9 +2826,19 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
 
         # Open a tab inside a new container, then delete via UI -> must confirm and close the open tab.
         c_open = b.call("container.create", name="OpenTabBox")["container"]
+        w2 = b.call("window.new", synced=False)["window"]
+        assignment = b.call("space.create", window=w2, name="Assigned", container=c_open)["space"]
+        b.call("space_routing.set_rules", rules=[
+            {"reference": "alt.test", "match_type": "contains", "open_in": assignment, "container": c_open}
+        ])
         c_tab_url = fx.url("p/container-open-tab")
         c_tab = b.call("tab.open", window=w1, url=c_tab_url, space=s1, container=c_open, foreground=False)["tab"]
         b.wait_for_load(c_tab, expected_url=c_tab_url)
+        peer = b.call("tab.open", window=w2, url=c_tab_url, space=assignment, foreground=False)["tab"]
+        b.wait_for_load(peer, expected_url=c_tab_url)
+        ctx.assert_eq(b.call("tab.get", tab=peer)["container"], c_open, "second window inherited Container")
+        wait_until(lambda: "2 open tabs" in set_element(b, '.container-row[data-container-name="OpenTabBox"]')["text"],
+                   what="Settings counted a window created after it opened")
         set_click(b, w1, '.container-row[data-container-name="OpenTabBox"] .container-delete')
         set_element(b, "#container-delete-confirm")
         set_click(b, w1, "#container-delete-confirm")
@@ -2747,6 +2850,14 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             what="confirmed container delete removed container and closed its open tab",
         )
 
+        ctx.assert_true(all(t["id"] != peer for t in flatten_tree_tabs(b.call("sidebar.tree", window=w2))),
+                        "confirmed deletion closed the second window's tab")
+        ctx.assert_eq(b.call("space_routing.list_rules")["rules"][0]["container"], "",
+                      "deleted Container cleared from routing rule")
+        after = b.call("tab.open", window=w2, url=c_tab_url, space=assignment, foreground=False)["tab"]
+        b.wait_for_load(after, expected_url=c_tab_url)
+        ctx.assert_eq(b.call("tab.get", tab=after)["container"], "", "new tab uses default storage after deletion")
+        b.call("window.close", window=w2)
         # 3) Links pane: toggle Little Open external route (little-window <-> most-recent-space) and verify real external routing.
         set_click(b, w1, '.cat-btn[data-pane="links"]')
         ctx.assert_eq(
@@ -2774,6 +2885,13 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         ext_little = b.call("space_routing.open_external", window=w1, url=fx.url("p/ext-little"))
         ctx.assert_eq(ext_little["little"], True, "external link opened in Little Open window when little-window")
         b.call("window.close", window=ext_little["window"])
+        destination = b.call("space.create", window=w1, name="External")["space"]
+        b.call("space.activate", window=w1, space=s1)
+        b.call("space_routing.set_rules", rules=[], default_external=destination)
+        named = b.call("space_routing.open_external", window=w1, url=fx.url("p/ext-named"))
+        ctx.assert_eq(named["space"], destination, "external link used the selected Space")
+        b.call("space_routing.set_rules", rules=[], default_external="little-window")
+
         set_click(b, w1, '[data-glance-mod="ctrl"]')
         wait_until(
             lambda: (el := b.call("settings.rendered", selector='[data-glance-mod="ctrl"]')) is not None
@@ -2789,6 +2907,15 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("input.type", window=w1, text="Library", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')
 
+        defaults = next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == "library-toggle")
+        ctx.assert_non_empty(defaults, "Library has a default shortcut")
+        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
+        set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="true"]')
+        set_click(b, w1, "#settings-filter")
+        b.call("input.key", window=w1, chord="Backspace", surface="settings")
+        set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="false"]')
+        ctx.assert_eq(next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == "library-toggle"),
+                      defaults, "Backspace outside the recorder kept the binding")
         # Locked conflict check (Accel+w belongs to locked close-tab; Alt+f reserved by app menu).
         set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
         b.call("input.key", window=w1, chord="Accel+w", surface="settings")
@@ -2828,6 +2955,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         wait_until(
             lambda: any(
                 s["action"] == "library-toggle"
+                and s["chords"] == defaults
                 and len(s["chords"]) > 0
                 and all("Y" not in ch for ch in s["chords"])
                 for s in b.call("shortcuts.list")
@@ -2843,6 +2971,11 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             interval=0.1,
             what="Settings visible close button closed Settings window",
         )
+        b.call("window.focus", window=w1)
+        b.call("input.key", window=w1, chord="Alt+Shift+l")
+        wait_until(lambda: b.call("library.state", window=w1)["open"],
+                   what="restored default shortcut opened Library")
+        b.call("library.toggle", window=w1)
 
 
 def p1_17_settings_appearance_and_advanced(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:

@@ -85,6 +85,7 @@
 #include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/tab_data.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -630,7 +631,7 @@ void Layout(Window* window, Reply reply) {
             for (const auto& row : *rows) {
               std::string_view id(row->id);
               const bool named = id == "space_switcher" || id == "sidebar" ||
-                                 id == "media_controls";
+                                 id == "media_controls" || id == "new_tab";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
                   base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
@@ -1372,6 +1373,21 @@ Panel* FindPanelBySurface(Window* window, const std::string& kind) {
   return nullptr;
 }
 
+// The input may close the panel. Order the reply after event dispatch without
+// waiting for a new painted frame from a hidden or destroyed WebContents.
+void ReplyAfterPanelInput(content::WebContents* contents, Reply reply, Dict result) {
+  contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+      u"true",
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              [](Reply done, Dict res, Value) {
+                std::move(done).Run(std::move(res));
+              },
+              std::move(reply), std::move(result)),
+          Value()),
+      ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
 void ClickPanelSelectorAt(base::WeakPtr<Window> window,
                           std::string kind,
                           Dict args,
@@ -1419,12 +1435,8 @@ void ClickPanelSelectorAt(base::WeakPtr<Window> window,
   auto* current = FindPanelBySurface(window.get(), kind);
   if (!current || !current->web_contents() || !Live(current->web_contents()))
     return std::move(reply).Run(std::move(result));
-  current->web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
-      base::BindOnce(
-          [](Reply done, Dict click_result, bool) {
-            std::move(done).Run(std::move(click_result));
-          },
-          std::move(reply), std::move(result)));
+  ReplyAfterPanelInput(current->web_contents(), std::move(reply),
+                       std::move(result));
 }
 
 void ClickPanelSelector(Window* window,
@@ -1785,7 +1797,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.open_from_external = true;
     Navigate(&params);
-    auto* dest_win = params.browser;
+    auto* dest_win = params.browser.get();
     auto* contents = params.navigated_or_inserted_contents.get();
     auto* tab =
         contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
@@ -2138,10 +2150,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       auto value = args.FindBool("value");
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
-      prefs->SetBoolean(name == "privacy.global_privacy_control"
-                            ? universal_optout::prefs::kUniversalOptOutEnabled
-                            : "open." + name,
-                        *value);
+      std::string key = "open." + name;
+      if (name == "privacy.global_privacy_control")
+        key = universal_optout::prefs::kUniversalOptOutEnabled;
+      else if (name == "containers.enabled")
+        key = kContainersEnabledPref;
+      prefs->SetBoolean(key, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "window_drag.height_percentage") {
@@ -2549,12 +2563,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         if (!result.FindBool("ok").value() || !weak_contents ||
             !Live(weak_contents.get()))
           return std::move(reply).Run(std::move(result));
-        return weak_contents->GetPrimaryMainFrame()->InsertVisualStateCallback(
-            base::BindOnce(
-                [](Reply done, Dict res, bool) {
-                  std::move(done).Run(std::move(res));
-                },
-                std::move(reply), std::move(result)));
+        return ReplyAfterPanelInput(weak_contents.get(), std::move(reply),
+                                    std::move(result));
       }
       if (*surface == "library") {
         auto* panels = GetPanels(window);
@@ -2568,12 +2578,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         if (!result.FindBool("ok").value() || !weak_contents ||
             !Live(weak_contents.get()))
           return std::move(reply).Run(std::move(result));
-        return weak_contents->GetPrimaryMainFrame()->InsertVisualStateCallback(
-            base::BindOnce(
-                [](Reply done, Dict res, bool) {
-                  std::move(done).Run(std::move(res));
-                },
-                std::move(reply), std::move(result)));
+        return ReplyAfterPanelInput(weak_contents.get(), std::move(reply),
+                                    std::move(result));
       }
       return std::move(reply).Run(
           Error("invalid_args", "Unsupported input.key surface"));
@@ -2777,7 +2783,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       views::WebView* web =
           surface == "sidebar"
               ? VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win))
-              : static_cast<views::WebView*>(InputPanel(win, surface));
+              : surface == "library" || surface == "settings"
+                    ? FindPanelBySurface(win, surface)
+                    : InputPanel(win, surface);
       if (!web || !web->web_contents())
         return std::move(reply).Run(Error("not_visible", "Surface hidden"));
       return web->web_contents()

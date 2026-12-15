@@ -84,7 +84,6 @@ class Panel : public PanelBase,
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
 
   // mojom::PanelHandler
-  void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
   void Dismiss() override;
   void SelectSection(const std::string& section) override;
   void Customize(bool enabled) override;
@@ -149,6 +148,7 @@ class Panel : public PanelBase,
   void OnBrowserClosed(BrowserWindowInterface* browser) override;
 
   // TabStripModelObserver
+  void OnTabStripModelDestroyed(TabStripModel* strip) override;
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
@@ -193,8 +193,7 @@ class Panel : public PanelBase,
   base::ScopedMultiSourceObservation<download::DownloadItem,
                                      download::DownloadItem::Observer>
       download_items_{this};
-  base::ScopedMultiSourceObservation<TabStripModel, TabStripModelObserver>
-      tab_strips_{this};
+  std::set<raw_ptr<TabStripModel>> observed_strips_;
   base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
       browsers_{this};
   bool media_scanning_ = false;

@@ -788,7 +788,15 @@ function updateHistoryView(): void {
             `Forget ${scope}`,
             `Remove all history, cookies, and site data for ${scope}?`,
             () => {
-              void runCommand(handler, 'history.forget_site', {host: scope});
+              document.getElementById('history-error')?.remove();
+              void runCommand(handler, 'history.forget_site', {host: scope}).then(result => {
+                if (!result.ok && list.isConnected) {
+                  const error = el('p', 'form-error', `Could not remove all data for ${scope}.`);
+                  error.id = 'history-error';
+                  error.setAttribute('role', 'alert');
+                  list.before(error);
+                }
+              });
             });
       });
       actions.appendChild(forgetSiteBtn);
@@ -1157,6 +1165,8 @@ function updateMediaView(): void {
   }
 
   if (!media.enabled) {
+    closeLightbox();
+    mediaVisibleList = [];
     if (refreshBtn)
       refreshBtn.hidden = true;
     if (searchRow)
@@ -1214,7 +1224,18 @@ function updateMediaView(): void {
       return false;
     return true;
   });
+  const preview = mediaVisibleList[mediaLightboxIndex];
   mediaVisibleList = visible;
+  if (preview) {
+    const index = visible.findIndex(item => item.path === preview.path);
+    const item = visible[index];
+    if (!item) {
+      closeLightbox();
+    } else if (index !== mediaLightboxIndex || preview.modified_ms !== item.modified_ms ||
+               preview.size !== item.size) {
+      showLightbox(index);
+    }
+  }
 
   body.replaceChildren();
   if (media.loading && visible.length === 0) {
