@@ -667,6 +667,8 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     AttachDownloads();
     if (owner()) {
       auto* browser = window();
+      // SpaceLock::Refresh saves every window, including when only a
+      // background Space locks and the active tab does not change.
       spaces_sub_ = WindowSpaces::From(browser).Observe(
           base::BindRepeating(&Panel::Update, base::Unretained(this)));
       auto* strip = browser->GetTabStripModel();
@@ -1396,6 +1398,18 @@ std::string Panel::BuildLibraryPayload() const {
     auto& spaces = WindowSpaces::From(browser);
     List spaces_list;
     for (const auto& space : spaces.all()) {
+      Dict s;
+      s.Set("id", space.id);
+      s.Set("name", space.name);
+      s.Set("icon", space.icon.value_or(""));
+      s.Set("container", space.container);
+      s.Set("active", space.id == spaces.active());
+      const bool locked = spaces.Locked(space.id);
+      s.Set("locked", locked);
+      if (locked) {
+        spaces_list.Append(std::move(s));
+        continue;
+      }
       List pinned;
       for (const auto& item : PinnedItems(browser, space.id))
         pinned.Append(SerializePinnedNode(browser, item));
@@ -1417,12 +1431,6 @@ std::string Panel::BuildLibraryPayload() const {
                                       ->GetPrimaryMainFrame()
                                       ->IsRenderFrameLive()));
       }
-      Dict s;
-      s.Set("id", space.id);
-      s.Set("name", space.name);
-      s.Set("icon", space.icon.value_or(""));
-      s.Set("container", space.container);
-      s.Set("active", space.id == spaces.active());
       s.Set("pinned", std::move(pinned));
       s.Set("tabs", std::move(tabs));
       spaces_list.Append(std::move(s));
@@ -1976,6 +1984,24 @@ void Panel::Command(const std::string& action,
   std::move(callback).Run(JsonError("unsupported-panel"));
 }
 
+// A row can outlive its model. Only resolve tabs still on this Library's
+// board, including synced peers but excluding Essentials and transient tabs.
+tabs::TabInterface* Panel::FindLibraryTab(const std::string* id) const {
+  auto* tab = id ? OpenTabData::Find(*id) : nullptr;
+  auto* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!source || source->GetProfile() != profile_ ||
+      !std::ranges::contains(SidebarTabs(window()), tab)) {
+    return nullptr;
+  }
+  const auto& data = OpenTabData::From(tab);
+  auto& spaces = WindowSpaces::From(source);
+  if (data.kind() == TabKind::kEssential || !spaces.Find(data.space()) ||
+      data.Locked(spaces) || data.Locked(WindowSpaces::From(window()))) {
+    return nullptr;
+  }
+  return tab;
+}
+
 void Panel::HandleLibraryCommand(const std::string& action,
                                  const Dict& data,
                                  CommandCallback callback) {
@@ -2398,13 +2424,14 @@ void Panel::HandleLibraryCommand(const std::string& action,
   }
 
   if (action.starts_with("spaces.")) {
-    if (!browser)
+    if (!browser || browser->GetProfile() != profile_ ||
+        !IsLibrarySection(profile_, "spaces"))
       return std::move(callback).Run(JsonError("no-browser"));
     auto& spaces = WindowSpaces::From(browser);
     if (action == "spaces.activate") {
       const auto* id = data.FindString("id");
       auto* space = id ? spaces.Find(*id) : nullptr;
-      if (!space)
+      if (!space || spaces.Locked(space->id))
         return std::move(callback).Run(JsonError("no-such-space"));
       auto weak = weak_.GetWeakPtr();
       {
@@ -2433,7 +2460,8 @@ void Panel::HandleLibraryCommand(const std::string& action,
       const auto* id = data.FindString("id");
       const auto* name = data.FindString("name");
       auto* space = id ? spaces.Find(*id) : nullptr;
-      if (!space || !name || !ValidSpace(*name, std::nullopt))
+      if (!space || spaces.Locked(space->id) || !name ||
+          !ValidSpace(*name, std::nullopt))
         return std::move(callback).Run(JsonError("invalid-space"));
       spaces.Rename(browser, *space, *name);
       Update();
@@ -2441,7 +2469,8 @@ void Panel::HandleLibraryCommand(const std::string& action,
     }
     if (action == "spaces.remove") {
       const auto* id = data.FindString("id");
-      if (!id || spaces.all().size() <= 1 || !spaces.Find(*id))
+      if (!id || spaces.all().size() <= 1 || !spaces.Find(*id) ||
+          spaces.Locked(*id))
         return std::move(callback).Run(JsonError("cannot-remove-space"));
       bool removed = false;
       {
@@ -2453,8 +2482,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
           removed ? JsonOk() : JsonError("close-vetoed"));
     }
     if (action == "spaces.activate_tab") {
-      const auto* tab_id = data.FindString("tab_id");
-      auto* tab = tab_id ? OpenTabData::Find(*tab_id) : nullptr;
+      auto* tab = FindLibraryTab(data.FindString("tab_id"));
       if (!tab)
         return std::move(callback).Run(JsonError("no-such-tab"));
       auto weak = weak_.GetWeakPtr();
@@ -2468,8 +2496,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
       return;
     }
     if (action == "spaces.close_tab") {
-      const auto* tab_id = data.FindString("tab_id");
-      auto* tab = tab_id ? OpenTabData::Find(*tab_id) : nullptr;
+      auto* tab = FindLibraryTab(data.FindString("tab_id"));
       if (!tab)
         return std::move(callback).Run(JsonError("no-such-tab"));
       base::AutoReset<bool> keep(&keep_open_, true);
@@ -2478,24 +2505,43 @@ void Panel::HandleLibraryCommand(const std::string& action,
       return std::move(callback).Run(JsonOk());
     }
     if (action == "spaces.move_tab") {
-      const auto* tab_id = data.FindString("tab_id");
       const auto* space_id = data.FindString("space_id");
       const auto* anchor_id = data.FindString("anchor_tab_id");
       const auto* folder_id = data.FindString("folder_id");
       const bool before = data.FindBool("before").value_or(false);
-      auto* tab = tab_id ? OpenTabData::Find(*tab_id) : nullptr;
-      auto* space = space_id ? spaces.Find(*space_id) : nullptr;
-      if (!tab || !space || tab->IsSplit() ||
-          OpenTabData::From(tab).kind() == TabKind::kEssential)
+      auto* tab = FindLibraryTab(data.FindString("tab_id"));
+      if (!tab || tab->IsSplit() || !space_id || !spaces.Find(*space_id) ||
+          spaces.Locked(*space_id) ||
+          (data.contains("anchor_tab_id") && !anchor_id) ||
+          (data.contains("folder_id") && !folder_id)) {
         return std::move(callback).Run(JsonError("cannot-move-tab"));
-      auto* anchor =
-          anchor_id && !anchor_id->empty() ? OpenTabData::Find(*anchor_id)
-                                           : nullptr;
-      const Folder* folder =
-          folder_id && !folder_id->empty() ? spaces.FindFolder(*folder_id)
-                                           : nullptr;
-      if (folder && folder->space != space->id)
-        folder = nullptr;
+      }
+      // MoveTabRelative can move or pin before it uses the drop target.
+      // Resolve the entire destination in the owning strip before any write.
+      auto& source = WindowSpaces::From(tab->GetBrowserWindowInterface());
+      const auto* space = source.Find(*space_id);
+      if (!space || source.Locked(*space_id))
+        return std::move(callback).Run(JsonError("cannot-move-tab"));
+      const Folder* folder = nullptr;
+      if (folder_id && !folder_id->empty()) {
+        const auto* displayed = spaces.FindFolder(*folder_id);
+        folder = source.FindFolder(*folder_id);
+        if (!displayed || displayed->space != *space_id ||
+            displayed->is_live_folder || !folder ||
+            folder->space != *space_id || folder->is_live_folder) {
+          return std::move(callback).Run(JsonError("cannot-move-tab"));
+        }
+      }
+      tabs::TabInterface* anchor = nullptr;
+      if (anchor_id) {
+        anchor = FindLibraryTab(anchor_id);
+        if (!anchor || anchor == tab ||
+            OpenTabData::From(anchor).space() != *space_id ||
+            OpenTabData::From(anchor).folder().value_or("") !=
+                (folder ? folder->id : "")) {
+          return std::move(callback).Run(JsonError("cannot-move-tab"));
+        }
+      }
       base::AutoReset<bool> keep(&keep_open_, true);
       if (anchor || folder) {
         MoveTabRelative(tab, *space, anchor, before, folder);
@@ -2506,13 +2552,22 @@ void Panel::HandleLibraryCommand(const std::string& action,
       return std::move(callback).Run(JsonOk());
     }
     if (action == "spaces.reorder") {
-      const auto* list = data.FindList("order");
-      if (!list)
-        return std::move(callback).Run(JsonError("invalid-args"));
+      const auto* id = data.FindString("id");
+      const auto* target = data.FindString("target");
+      const auto before = data.FindBool("before");
+      if (!id || !target || !before || *id == *target || !spaces.Find(*id) ||
+          !spaces.Find(*target) || spaces.Locked(*id) ||
+          spaces.Locked(*target)) {
+        return std::move(callback).Run(JsonError("cannot-reorder-space"));
+      }
       std::vector<std::string> ids;
-      for (const auto& item : *list) {
-        if (item.is_string())
-          ids.push_back(item.GetString());
+      for (const auto& space : spaces.all()) {
+        if (space.id == *target && *before)
+          ids.push_back(*id);
+        if (space.id != *id)
+          ids.push_back(space.id);
+        if (space.id == *target && !*before)
+          ids.push_back(*id);
       }
       spaces.ReorderSpaces(browser, ids);
       Update();
@@ -3092,7 +3147,10 @@ void Panel::Activate(const std::string& id) {
       if (weak)
         weak->Dismiss();
     } else if (section_ == "spaces") {
-      auto* space = WindowSpaces::From(browser).Find(id);
+      auto& spaces = WindowSpaces::From(browser);
+      auto* space = spaces.Find(id);
+      if (!space || spaces.Locked(id))
+        return;
       auto weak = weak_.GetWeakPtr();
       {
         base::AutoReset<bool> keep(&keep_open_, true);

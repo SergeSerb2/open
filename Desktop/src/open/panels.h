@@ -105,6 +105,7 @@ class Panel : public PanelBase,
   PrefService* prefs() const;
   PanelItems Navigation() const;
   std::string BuildLibraryPayload() const;
+  tabs::TabInterface* FindLibraryTab(const std::string* id) const;
   std::string BuildSettingsPayload() const;
   void QueryHistory();
   void ScanMedia();
