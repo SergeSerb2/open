@@ -185,7 +185,7 @@ function updateRow(refs: RowRefs, item: UrlbarResult, index: number): void {
   }
 }
 
-interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "clearSearchMode" | "dismiss"> {
+interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "clearSearchMode" | "dismiss" | "clickNotificationButton"> {
   selectResult(id: string): void;
   focusField(start: number, end: number): void;
 }
@@ -328,13 +328,14 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
 
   notifButtons.addEventListener("click", event => {
     const btn = (event.target as Element).closest<HTMLButtonElement>("button[data-id]");
-    if ("clickNotificationButton" in actions && btn && btn.dataset["id"]) {
+    if (btn && btn.dataset["id"]) {
       actions.clickNotificationButton(btn.dataset["id"]);
     }
   });
 
   return function render(model: UrlbarModel): void {
     const wasOpen = current?.open ?? false;
+    const lastNotification = current?.notification;
     current = model;
 
     bar.hidden = !model.open;
@@ -411,7 +412,10 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
     }
 
     // Optional bottom notification strip.
-    if (model.notification !== null) {
+    if (model.notification && (notification.hidden ||
+        model.notification.buttons[0]?.id !== lastNotification?.buttons[0]?.id ||
+        model.notification.title !== lastNotification?.title ||
+        model.notification.description !== lastNotification?.description)) {
       notification.hidden = false;
       notifTitle.textContent = model.notification.title;
       notifDesc.textContent = model.notification.description ?? "";
@@ -423,10 +427,14 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
         return btn;
       });
       notifButtons.replaceChildren(...btns);
-      requestAnimationFrame(() => notification.setAttribute("shown", ""));
-    } else {
+      requestAnimationFrame(() => {
+        if (current?.notification) notification.setAttribute("shown", "");
+      });
+    } else if (!model.notification && lastNotification) {
       notification.removeAttribute("shown");
-      notification.hidden = true;
+      void Promise.allSettled(notification.getAnimations().map(a => a.finished)).then(() => {
+        if (!current?.notification) notification.hidden = true;
+      });
     }
 
     positionBar();

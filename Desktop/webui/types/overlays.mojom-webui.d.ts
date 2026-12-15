@@ -17,6 +17,7 @@ export enum ResultKind {
   kSpace = 5,
   kTopSite = 6,
   kExtension = 7,
+  kFolder = 8,
 }
 
 export enum SearchMode {
@@ -39,6 +40,11 @@ export interface UrlbarResult {
 }
 
 export interface UrlbarModel {
+  notification: {revision: number; title: string; description: string; buttons: string[]} | null;
+  anchor: SolidRect | null;
+  singleToolbar: boolean;
+  acrylic: boolean;
+  showSpaces: boolean;
   newtab: boolean;
   value: string;
   start: number;
@@ -60,6 +66,8 @@ export interface UrlbarHandlerRemote {
   selectResult(id: string): void;
   focusField(start: number, end: number): void;
   clearSearchMode(): void;
+  searchSpaces(): void;
+  clickNotification(revision: number, index: number): void;
   dismiss(): void;
   setSolidRects(rects: SolidRect[]): void;
 }

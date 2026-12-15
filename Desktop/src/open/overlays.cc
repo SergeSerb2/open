@@ -1058,6 +1058,7 @@ class Host : public views::View,
       GetWidget()->Close();
   }
   void NewTab() override { RunAction(window(), "new-tab"); }
+  bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   void ToggleLibrary() override {
     CloseMenu();
     DismissUrlbar();
@@ -1084,6 +1085,17 @@ class Host : public views::View,
         (field->Contains(before) || (notice_ && notice_->Contains(before))) &&
         !field->Contains(now))
       DismissOnBlur();
+    if (field && now == field->omnibox_view() && !bar() && active() &&
+        !WindowSpaces::From(window()).urlbar_only() &&
+        (prefs()->GetString("open.urlbar.behavior") == "float" ||
+         WindowSpaces::From(window()).little() || view_->IsFullscreen()))
+      Open(false);
+    if (field && now && field->Contains(before) && !field->Contains(now) &&
+        !bar() && !WindowSpaces::From(window()).urlbar_only()) {
+      auto* editor = field->GetOmniboxView();
+      if (!GetFrameMode(view_).horizontal || editor->GetText().empty())
+        editor->RevertAll();
+    }
     if (field && field->Contains(before) != field->Contains(now)) {
       if (auto* little = panels.Find("little"))
         little->Update();
@@ -1336,6 +1348,8 @@ class Host : public views::View,
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
+    if (newtab)
+      WindowSpaces::From(window()).NotifyChanged();
     SyncZOrder();
     if (auto* loc = view_->GetLocationBarView()) {
       loc->OnThemeChanged();
@@ -1526,6 +1540,12 @@ class Host : public views::View,
         panels.Show("app-menu");
       return true;
     }
+    if ((!mods && code == ui::VKEY_F6)
+#if BUILDFLAG(IS_MAC)
+        || (mods == kCmd && code == ui::VKEY_K)
+#endif
+    )
+      return RunAction(window(), "focusURLBar");
     if (bar() && bar()->Key(code, mods))
       return true;
     for (const auto& binding : EffectiveShortcuts(window()->GetProfile())) {
@@ -1886,6 +1906,10 @@ bool IsCompactDrawerShown(views::View* view) {
   return host && host->compact && !host->holds.empty() &&
          !host->view_->IsFullscreen();
 }
+Urlbar* FloatingUrlbar(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  return host ? host->bar() : nullptr;
+}
 bool IsFloatingUrlbarOpen(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* host = view ? Get(view) : nullptr;
@@ -1948,22 +1972,31 @@ bool FloatingEdit(Window* window) {
   host->bar()->Edit();
   return true;
 }
-void CloseUrlbar(BrowserView* view, bool save) {
+void CloseUrlbar(BrowserView* view, bool save, bool blur) {
   auto* host = Get(view);
   auto* field = view->GetLocationBarView()->GetOmniboxView();
   host->saved_query.clear();
-  if (save && host->bar()->newtab()) {
+  const bool newtab = host->IsNewTabOpen();
+  const bool retain = blur && !newtab && GetFrameMode(view).horizontal &&
+                      !host->bar()->in_search_mode() &&
+                      !field->GetText().empty();
+  if (save && newtab) {
     host->saved_query = field->GetText();
     host->clear_query.Start(
-        FROM_HERE, base::Seconds(45),
+        FROM_HERE,
+        base::Milliseconds(
+            host->prefs()->GetInteger("open.urlbar.wait_to_clear")),
         base::BindOnce([](Host* host) { host->saved_query.clear(); },
                        base::Unretained(host)));
   }
   {
     auto removed = host->RemoveChildViewT(host->bar());
   }
+  if (newtab)
+    WindowSpaces::From(host->window()).NotifyChanged();
   host->SyncZOrder();
-  field->RevertAll();
+  if (!retain)
+    field->RevertAll();
   if (auto* loc = view->GetLocationBarView()) {
     loc->OnThemeChanged();
     loc->InvalidateLayout();
@@ -2082,7 +2115,8 @@ bool RunAction(Window* window, std::string_view id) {
     host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
   } else if (id == "new-tab" || id == "focusURLBar" || id == "focusURLBar2") {
     if (id == "new-tab" &&
-        !host->prefs()->GetBoolean("open.urlbar.replace_newtab"))
+        (host->panels.Find("welcome") ||
+         !host->prefs()->GetBoolean("open.urlbar.replace_newtab")))
       return chrome::ExecuteCommand(window, IDC_NEW_TAB);
     host->Open(id == "new-tab");
   } else if (id == "toggle-pin-tab") {
@@ -2117,7 +2151,7 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
     if (sidebar)
       views::View::ConvertPointToTarget(view, sidebar, &local);
     if (!sidebar || !sidebar->IsDrawn() || !sidebar->HitTestPoint(local))
-      CloseUrlbar(view, true);
+      CloseUrlbar(view, true, /*blur=*/true);
   }
   host->last_pointer_ = point;
   if (!IsCompact(view))

@@ -12,6 +12,7 @@ const kinds: Record<ResultKind, UrlbarResultKind> = {
   [ResultKind.kSpace]: 'space',
   [ResultKind.kTopSite]: 'top-site',
   [ResultKind.kExtension]: 'extension',
+  [ResultKind.kFolder]: 'folder',
 };
 const theme = matchMedia('(prefers-color-scheme: dark)');
 function updateTheme() {
@@ -28,10 +29,21 @@ const render = mountUrlbar(document.body, {
   focusField: (start, end) => handler.focusField(start, end),
   clearSearchMode: () => handler.clearSearchMode(),
   dismiss: () => handler.dismiss(),
+  clickNotificationButton: id => {
+    const [revision, index] = id.split('/').map(Number);
+    handler.clickNotification(revision!, index!);
+  },
 });
 // The read-only input receives pointer selections. The native editor keeps
 // keyboard focus, so Blink cannot paint its caret or active selection for us.
 const input = document.querySelector<HTMLInputElement>('[data-open=urlbar-input]')!;
+const bar = document.querySelector<HTMLElement>('[data-open=urlbar]')!;
+const spaces = document.createElement('button');
+spaces.dataset['open'] = 'urlbar-spaces';
+spaces.textContent = 'Spaces';
+spaces.hidden = true;
+spaces.addEventListener('click', () => handler.searchSpaces());
+bar.querySelector('[data-open=urlbar-notification]')!.before(spaces);
 const field = document.createElement('div');
 field.dataset['open'] = 'urlbar-field';
 const overlay = document.createElement('span');
@@ -43,8 +55,16 @@ input.replaceWith(field);
 field.append(input, overlay);
 watchSurface('[data-open=urlbar]', handler);
 page.update.addListener(model => {
+  spaces.hidden = !model.showSpaces || model.mode !== SearchMode.kNone;
+  bar.toggleAttribute('single-toolbar', model.singleToolbar);
+  if (model.anchor) {
+    const {x, y, width} = model.anchor;
+    bar.style.setProperty('--anchor-left', x + 'px');
+    bar.style.setProperty('--anchor-top', y + 'px');
+    bar.style.setProperty('--anchor-width', width + 'px');
+  }
   render({
-    open: true, floating: true, newtab: model.newtab, value: model.value,
+    open: true, floating: !model.anchor, newtab: model.newtab, value: model.value,
     placeholder: 'Search or enter address', selection: model,
     searchMode: model.mode === SearchMode.kCommands ? {kind: 'actions', label: 'Actions'} :
         model.mode === SearchMode.kSpaces ? {kind: 'spaces', label: 'Spaces'} : null,
@@ -52,11 +72,19 @@ page.update.addListener(model => {
       ...row, kind: kinds[row.kind],
       url: row.kind === ResultKind.kSearch || row.title === row.url ? null : row.url,
       actionLabel: row.kind === ResultKind.kSwitchTab ? 'Switch to Tab' : null,
-      glyph: row.kind === ResultKind.kSpace ? 'forward' :
+      glyph: row.kind === ResultKind.kFolder ? 'folder' :
+          row.kind === ResultKind.kSpace ? 'forward' :
           row.kind === ResultKind.kAction ? (row.id === 'close-tab' ? 'close' : 'sparkle') : null,
       badge: row.badge ? {text: row.badge, icon: row.icon, accentColor: null} : null,
     })),
-    notification: null, acrylic: false,
+    notification: model.notification && {
+      title: model.notification.title,
+      description: model.notification.description,
+      buttons: model.notification.buttons.map((label, index) => ({
+        id: `${model.notification!.revision}/${index}`, label,
+      })),
+    },
+    acrylic: model.acrylic,
   });
   prefix.data = model.value.slice(0, model.start);
   selection.textContent = model.value.slice(model.start, model.end);

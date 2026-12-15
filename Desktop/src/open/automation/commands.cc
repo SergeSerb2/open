@@ -160,6 +160,7 @@ constexpr Command kCommands[] = {
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
     {"ui.state", "window:i"},
+    {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
     {"migration.import_arc_sidebar", "window:i sidebar_json:d profile_id:s?"},
     {"share.serialize_space", "window:i space:s"},
@@ -988,6 +989,8 @@ void ClickAt(base::WeakPtr<Window> window,
     auto* site = site_control::SiteControlController::From(window.get());
     if (site)
       target = site->overlay();
+  } else if (surface == "urlbar") {
+    target = FloatingUrlbar(view);
   } else if (sidebar) {
     target = VisibleSidebar(view);
   } else if (surface == "page") {
@@ -1011,7 +1014,8 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // A picker can be laid out before its next animation frame publishes the
   // native input region. Do not click through it to the page underneath.
-  if (panel && !panel->HitTestPoint(point - bounds.OffsetFromOrigin()))
+  if ((panel || surface == "urlbar") &&
+      !target->HitTestPoint(point - bounds.OffsetFromOrigin()))
     return std::move(reply).Run(
         Error("not_visible", "Outside panel input region"));
   if (direct) {
@@ -1145,6 +1149,19 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "Panel not visible"));
     contents = input_panel->web_contents();
     selector = *target.FindString("selector");
+  } else if (surface == "urlbar" && target.FindString("selector")) {
+    auto* popup = FloatingUrlbar(view);
+    if (!popup || !popup->web_contents())
+      return std::move(reply).Run(Error("not_visible", "No address popup"));
+    contents = popup->web_contents();
+    selector = *target.FindString("selector");
+  } else if (surface == "urlbar") {
+    auto* bar = view->GetLocationBarView();
+    view->GetWidget()->LayoutRootViewIfNecessary();
+    if (!bar || !bar->IsDrawn() || bar->size().IsEmpty())
+      return std::move(reply).Run(Error("not_visible", "Address bar hidden"));
+    return std::move(reply).Run(
+        SendClick(window, ClientBounds(view, bar).CenterPoint(), args));
   } else if (surface == "site-button") {
     auto* bar = view->GetLocationBarView();
     bar->OnOmniboxHovered(true);
@@ -2147,6 +2164,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "window_drag.enabled",
         "device_sync.normal_tabs",
         "tabs.rename_tabs",
+        "urlbar.open_pinned_in_new_tab",
+        "urlbar.suggest_openpage",
+        "urlbar.show_pinned",
+        "urlbar.quick_actions",
+        "urlbar.hide_one_offs",
+        "urlbar.shortcuts.spaces",
+        "urlbar.enable_overrides",
+        "theme.acrylic_urlbar",
         "view.enable_loading_indicator",
         "integrations.enabled",
         "integrations.google_calendar.enabled",
@@ -2162,6 +2187,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       else if (name == "containers.enabled")
         key = kContainersEnabledPref;
       prefs->SetBoolean(key, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "urlbar.behavior") {
+      auto* value = args.FindString("value");
+      if (!value || (*value != "default" && *value != "float" &&
+                     *value != "floating-on-type"))
+        return std::move(reply).Run(Error("invalid_args", "Unknown behavior"));
+      prefs->SetString("open." + name, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "urlbar.wait_to_clear") {
+      auto value = args.FindInt("value");
+      if (!value || *value < 0)
+        return std::move(reply).Run(
+            Error("invalid_args", "Expected milliseconds"));
+      prefs->SetInteger("open." + name, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "window_drag.height_percentage") {
@@ -2258,6 +2299,29 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,
                                                                 *value);
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "urlbar.notify") {
+    auto* bar = FloatingUrlbar(BrowserView::GetBrowserViewForBrowser(window));
+    if (!bar)
+      return std::move(reply).Run(Error("not_visible", "No address popup"));
+    std::vector<Urlbar::Button> buttons;
+    for (const auto& value : *args.FindList("buttons")) {
+      const auto* button = value.GetIfDict();
+      if (!button || !Valid(*button, "label:s action:s") ||
+          !ImplementsAction(*button->FindString("action")))
+        return std::move(reply).Run(Error("invalid_args", "Unknown button"));
+      buttons.push_back(
+          {*button->FindString("label"),
+           base::BindOnce(
+               [](base::WeakPtr<Window> owner, std::string id) {
+                 if (owner)
+                   RunAction(owner.get(), id);
+               },
+               window->GetWeakPtr(), *button->FindString("action"))});
+    }
+    bar->ShowNotification(*args.FindString("title"),
+                          *args.FindString("description"), std::move(buttons));
     return std::move(reply).Run(Success());
   }
   if (cmd == "command.run") {
@@ -2786,12 +2850,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!win)
         return std::move(reply).Run(Error("no_such_window", "Surface target"));
       const auto& surface = *target->FindString("surface");
-      views::WebView* web =
-          surface == "sidebar"
-              ? VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win))
-              : surface == "library" || surface == "settings"
-                    ? FindPanelBySurface(win, surface)
-                    : InputPanel(win, surface);
+      auto* view = BrowserView::GetBrowserViewForBrowser(win);
+      views::WebView* web;
+      if (surface == "sidebar")
+        web = VisibleSidebar(view);
+      else if (surface == "urlbar")
+        web = FloatingUrlbar(view);
+      else if (surface == "library" || surface == "settings")
+        web = FindPanelBySurface(win, surface);
+      else
+        web = InputPanel(win, surface);
       if (!web || !web->web_contents())
         return std::move(reply).Run(Error("not_visible", "Surface hidden"));
       return web->web_contents()

@@ -76,6 +76,8 @@ struct Space {
 };
 
 struct SidebarModel {
+  bool urlbar_newtab;
+  string? reveal_folder;
   uint32 revision;
   array<Row> essentials;
   array<Space> spaces;

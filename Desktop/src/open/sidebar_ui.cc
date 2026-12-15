@@ -66,6 +66,14 @@ namespace {
 
 constexpr char kHostKey[] = "open.sidebar.window";
 
+// A rename survives navigation in the sidebar. A switch suggestion for
+// that label must still refer to the page the user named.
+struct LabelUrl : base::SupportsUserData::Data {
+  explicit LabelUrl(const GURL& url) : url(url) {}
+  GURL url;
+  inline static int key;
+};
+
 struct Host : base::SupportsUserData::Data {
   explicit Host(BrowserWindowInterface* browser)
       : window(browser->GetWeakPtr()) {}
@@ -175,6 +183,11 @@ class SidebarUI::Handler
     receiver_.Bind(std::move(receiver));
   }
 
+  void RevealFolder(const std::string& id) {
+    reveal_folder_ = id;
+    ScheduleUpdate();
+  }
+
   void SetImplicitHover(bool hovered) {
     if (page_.is_bound()) {
       page_->SetImplicitHover(hovered);
@@ -273,6 +286,10 @@ class SidebarUI::Handler
     }
     auto model = mojom::SidebarModel::New();
     model->revision = spaces().requested_revision();
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+      model->urlbar_newtab = delegate->IsNewTabOpen();
+    model->reveal_folder = std::exchange(reveal_folder_, std::nullopt);
     model->active_space_id = spaces().active();
     model->can_rename =
         window_->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
@@ -383,6 +400,13 @@ class SidebarUI::Handler
       return std::move(callback).Run(true);
     auto previous = data.custom_title();
     data.Rename(tab, text);
+    auto* contents = tab->GetContents();
+    if (data.custom_title().empty())
+      contents->RemoveUserData(&LabelUrl::key);
+    else
+      contents->SetUserData(
+          &LabelUrl::key,
+          std::make_unique<LabelUrl>(contents->GetLastCommittedURL()));
     if (!data.custom_title().empty() && data.custom_title() != previous) {
       if (auto* delegate =
               SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
@@ -915,6 +939,7 @@ class SidebarUI::Handler
 
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
+  std::optional<std::string> reveal_folder_;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
   PrefChangeRegistrar pref_registrar_;
@@ -939,6 +964,11 @@ SidebarUI::SidebarUI(content::WebUI* web_ui) : ui::MojoWebUIController(web_ui) {
 
 SidebarUI::~SidebarUI() = default;
 
+bool SidebarUI::IsLabelUrlCurrent(content::WebContents* contents) {
+  auto* label = static_cast<LabelUrl*>(contents->GetUserData(&LabelUrl::key));
+  return !label || label->url == contents->GetLastCommittedURL();
+}
+
 SidebarUI* SidebarUI::ForContents(content::WebContents* contents) {
   auto* ui = contents ? contents->GetWebUI() : nullptr;
   auto* controller = ui ? ui->GetController() : nullptr;
@@ -948,6 +978,11 @@ SidebarUI* SidebarUI::ForContents(content::WebContents* contents) {
 void SidebarUI::Attach(content::WebContents* contents,
                        BrowserWindowInterface* window) {
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
+}
+
+void SidebarUI::RevealFolder(const std::string& id) {
+  if (handler_)
+    handler_->RevealFolder(id);
 }
 
 void SidebarUI::SetImplicitHover(bool hovered) {

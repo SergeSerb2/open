@@ -684,6 +684,12 @@ svg[filled] {
 }
 
 [data-open='new-tab'] {
+  &[in-urlbar] {
+    color: var(--open-text);
+    background: var(--open-selected-bg);
+    box-shadow: var(--open-selected-shadow);
+  }
+
   display: flex;
   align-items: center;
   flex: none;
