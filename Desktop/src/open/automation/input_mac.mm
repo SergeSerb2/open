@@ -190,6 +190,13 @@ base::DictValue DispatchMacClick(NSWindow* native,
                                                       fromView:nil]];
         if (!hit)
           return Error("not_visible", "No view at target center");
+        // Direct mouseDown: skips NSWindow's first-responder transfer. Without
+        // it a page input can receive the click while the omnibox keeps focus.
+        const auto* target = args.FindDict("target");
+        const auto* surface = target ? target->FindString("surface") : nullptr;
+        if (!right && surface && *surface == "page" &&
+            native.firstResponder != hit && hit.acceptsFirstResponder)
+          [native makeFirstResponder:hit];
         if (right)
           [hit rightMouseDown:event];
         else
