@@ -50,7 +50,6 @@
 #include "open/overlays.h"
 #include "open/shortcuts.h"
 #include "open/tab_actions.h"
-#include "open/version.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -199,7 +198,7 @@ Window* DialogTarget(Profile* profile) {
 }  // namespace
 
 std::string AppVersion() {
-  return std::string(kOpenVersion) + " (" +
+  return std::string(kOpenDesktopVersion) + " (" +
 #if defined(ARCH_CPU_X86_64)
          "64-bit)";
 #elif defined(ARCH_CPU_X86)

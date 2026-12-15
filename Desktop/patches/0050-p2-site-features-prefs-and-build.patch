@@ -41,7 +41,7 @@
        "//open/overlays.h",
        "//open/panels.cc",
 @@ -1056,6 +1062,10 @@
-       "//open/version.h",
+       "//open/chromium_revision.h",
        "//open/little_window.cc",
        "//open/little_window.h",
 +      "//open/site_control.cc",

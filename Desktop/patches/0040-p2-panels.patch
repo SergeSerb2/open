@@ -6,7 +6,7 @@
        "//open/overlays.h",
 +      "//open/panels.cc",
 +      "//open/panels.h",
-+      "//open/version.h",
++      "//open/chromium_revision.h",
 +      "//open/little_window.cc",
 +      "//open/little_window.h",
        "//open/urlbar.cc",
