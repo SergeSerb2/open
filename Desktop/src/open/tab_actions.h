@@ -5,6 +5,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/types/expected.h"
+#include "base/values.h"
 #include "open/tab_data.h"
 
 namespace ui {
@@ -49,6 +50,7 @@ base::expected<std::string, std::string_view> CreateFolder(
     std::string name,
     const Folder* parent);
 bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder);
+void UnloadOtherSpaces(BrowserWindowInterface* window);
 void UnloadFolder(BrowserWindowInterface* window, const Folder& folder);
 
 struct PinnedItem {
@@ -61,6 +63,13 @@ std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
 void ResetPin(tabs::TabInterface* tab, bool unload);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);
+
+bool CalendarAnchor(tabs::TabInterface* tab);
+bool CalendarPill(tabs::TabInterface* tab);
+void SetCalendarPill(tabs::TabInterface* tab, bool enabled);
+base::DictValue CalendarPanel(BrowserWindowInterface* window,
+                              std::string_view action,
+                              tabs::TabInterface* tab = nullptr);
 
 }  // namespace open_desktop
 

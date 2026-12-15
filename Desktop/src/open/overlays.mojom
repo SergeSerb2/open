@@ -89,3 +89,31 @@ interface ToastHandler {
   DismissComplete(string id, uint32 revision);
   SetSolidRects(array<SolidRect> rects);
 };
+
+// Created only while the selected page has progress or a share preview.
+struct ShareRow {
+  uint32 depth;
+  string label;
+  bool folder;
+};
+struct PageSurfaceModel {
+  bool loading;
+  bool long_load;
+  int32 top;
+  int32 left;
+  int32 width;
+  int32 height;
+  string share_type;
+  string title;
+  string author;
+  array<ShareRow> rows;
+  bool failed;
+};
+interface PageSurfacePage {
+  Update(PageSurfaceModel model);
+};
+interface PageSurfaceHandler {
+  Observe(pending_remote<PageSurfacePage> page);
+  SetSolidRects(array<SolidRect> rects);
+  AcceptShare();
+};

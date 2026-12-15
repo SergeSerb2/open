@@ -1,0 +1,135 @@
+:root {
+  color-scheme: light dark;
+  font: 14px system-ui;
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  position: fixed;
+  overflow: hidden;
+}
+
+#progress {
+  position: absolute;
+  z-index: 9;
+  left: 50%;
+  translate: -50% 0;
+  height: 0.4rem;
+  width: 0;
+  opacity: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  color: color-mix(in srgb, AccentColor, CanvasText 70%);
+  transition:
+    width 300ms,
+    opacity 300ms;
+}
+
+#progress.loading {
+  width: 5rem;
+  opacity: 1;
+}
+
+#progress.loading[long-load] {
+  width: 10rem;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+#progress::after {
+  display: block;
+  content: '';
+  height: 100%;
+  background: currentColor;
+  border-radius: inherit;
+}
+
+.loading::after {
+  animation: pulse 800ms ease-in-out infinite alternate;
+}
+
+.loading[long-load]::after {
+  width: 40%;
+  animation: slide 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  from {
+    opacity: 0.35;
+  }
+}
+@keyframes slide {
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 250%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #progress {
+    transition: none;
+  }
+  #progress::after {
+    animation: none;
+  }
+}
+
+section:not([hidden]) {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  background: rgb(0 0 0 / 0.28);
+}
+
+article {
+  width: min(380px, 75%);
+  background: Canvas;
+  color: CanvasText;
+  padding: 24px;
+  border-radius: 18px;
+  box-shadow: 0 14px 44px #0003;
+  max-height: 75%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  margin: 8px 0;
+}
+
+header,
+p {
+  color: GrayText;
+}
+
+ul {
+  padding: 6px;
+  list-style: none;
+  border-radius: 10px;
+  background: color-mix(in srgb, CanvasText 6%, transparent);
+}
+
+li {
+  padding: 6px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.folder {
+  font-weight: 600;
+}
+
+button {
+  width: 100%;
+  padding: 10px;
+  border: none;
+  border-radius: 10px;
+  background: AccentColor;
+  color: AccentColorText;
+  font: inherit;
+}
+
+button:disabled {
+  opacity: 0.5;
+}

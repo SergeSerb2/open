@@ -1,0 +1,176 @@
+#include "open/page_surface.h"
+
+#include "base/json/json_reader.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/share.h"
+#include "open/urlbar.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
+
+namespace open_desktop {
+namespace {
+void AddRows(mojom::PageSurfaceModel& model,
+             const base::ListValue& items,
+             int depth) {
+  for (const auto& value : items) {
+    const auto& item = value.GetDict();
+    if (const auto* folder = item.FindList("items")) {
+      model.rows.push_back(
+          mojom::ShareRow::New(depth, *item.FindString("name"), true));
+      AddRows(model, *folder, depth + 1);
+    } else if (const auto* split = item.FindList("tabs")) {
+      AddRows(model, *split, depth);
+    } else {
+      auto* label = item.FindString("label");
+      model.rows.push_back(mojom::ShareRow::New(
+          depth, label ? *label : *item.FindString("url"), false));
+    }
+  }
+}
+}  // namespace
+PageSurface::PageSurface(BrowserView* owner) : PageBase(owner) {}
+PageSurface::~PageSurface() = default;
+void PageSurface::SetLoading(bool loading, base::TimeTicks start) {
+  if (loading == model_->loading)
+    return;
+  model_->loading = loading;
+  model_->long_load = false;
+  timer_.Stop();
+  if (loading) {
+    timer_.Start(FROM_HERE, base::Seconds(3) - (base::TimeTicks::Now() - start),
+                 base::BindOnce(
+                     [](PageSurface* self) {
+                       self->model_->long_load = true;
+                       self->Update();
+                     },
+                     base::Unretained(this)));
+  } else if (!HasShare()) {
+    timer_.Start(FROM_HERE, base::Milliseconds(300),
+                 base::BindOnce(
+                     [](PageSurface* self) {
+                       if (!self->HasShare())
+                         self->Remove();
+                     },
+                     base::Unretained(this)));
+  }
+  Update();
+}
+void PageSurface::Position() {
+  auto* view = owner()->GetActiveContentsWebView();
+  if (!view)
+    return;
+  auto bounds =
+      views::View::ConvertRectToTarget(view, owner(), view->GetLocalBounds());
+  if (model_->top == bounds.y() && model_->left == bounds.x() &&
+      model_->width == bounds.width() && model_->height == bounds.height())
+    return;
+  model_->top = bounds.y();
+  model_->left = bounds.x();
+  model_->width = bounds.width();
+  model_->height = bounds.height();
+  Update();
+}
+void PageSurface::Update() {
+  if (page_)
+    page_->Update(model_.Clone());
+}
+void PageSurface::Preview(const base::DictValue& link, const GURL& url) {
+  url_ = url;
+  model_->share_type = *link.FindString("type");
+  Update();
+  auto request = std::make_unique<network::ResourceRequest>();
+  request->url = url.Resolve("/api/shares/" + *link.FindString("id"));
+  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+  request->redirect_mode = network::mojom::RedirectMode::kError;
+  constexpr auto annotation =
+      net::DefineNetworkTrafficAnnotation("open_share_preview", R"(
+    semantics {
+      sender: "Open Desktop"
+      description: "Retrieves a shared sidebar preview from the configured server."
+      trigger: "User navigates to a shared Space or Folder link."
+      data: "Share identifier in the URL."
+      destination: WEBSITE
+    }
+    policy {
+      cookies_allowed: NO
+      setting: "No request is made unless a share server has been configured."
+      policy_exception_justification: "User-initiated navigation."
+    })");
+  loader_ = network::SimpleURLLoader::Create(std::move(request), annotation);
+  loader_->SetTimeoutDuration(base::Seconds(30));
+  loader_->DownloadAsStream(window()
+                                ->GetProfile()
+                                ->GetDefaultStoragePartition()
+                                ->GetURLLoaderFactoryForBrowserProcess()
+                                .get(),
+                            this);
+}
+void PageSurface::OnDataReceived(std::string_view bytes,
+                                 base::OnceClosure resume) {
+  if (body_.size() + bytes.size() > 25 * 1024 * 1024) {
+    loader_.reset();
+    OnComplete(false);
+    return;
+  }
+  body_.append(bytes);
+  std::move(resume).Run();
+}
+void PageSurface::OnRetry(base::OnceClosure retry) {
+  NOTREACHED();
+}
+void PageSurface::OnComplete(bool success) {
+  auto envelope = success
+                      ? base::JSONReader::ReadDict(body_, base::JSON_PARSE_RFC)
+                      : std::nullopt;
+  body_.clear();
+  body_.shrink_to_fit();
+  auto* doc = envelope ? envelope->FindDict("data") : nullptr;
+  if (!doc || !ValidateShare(*doc) ||
+      *doc->FindStringByDottedPath("shared.type") != model_->share_type) {
+    model_->failed = true;
+  } else {
+    doc_ = std::move(*doc);
+    model_->title = *doc_.FindStringByDottedPath("shared.name");
+    if (auto* name = envelope->FindString("name"))
+      model_->author = *name;
+    AddRows(*model_, *doc_.FindListByDottedPath("shared.items"), 0);
+  }
+  Update();
+}
+void PageSurface::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
+  preview_rendered_ = !rects.empty() && !doc_.empty();
+  UpdateRects(rects);
+}
+void PageSurface::AcceptShare() {
+  ConfirmShare();
+}
+bool PageSurface::ConfirmShare() {
+  auto* strip = window()->GetTabStripModel();
+  auto* tab = strip->GetActiveTab();
+
+  if (!tab || tab->GetContents()->GetLastCommittedURL() != url_ ||
+      !HasPreview())
+    return false;
+  auto handle = tab->GetHandle();
+  auto* view = owner();
+  auto document = std::move(doc_);
+  if (ImportShare(window(), document)) {
+    ShowToast(view, "share-imported", "Import complete");
+    strip->CloseTab(handle, CLOSE_NONE);
+    return true;
+  }
+  return false;
+}
+BEGIN_METADATA(PageSurface)
+END_METADATA
+}  // namespace open_desktop

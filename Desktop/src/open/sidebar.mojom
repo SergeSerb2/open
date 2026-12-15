@@ -46,6 +46,11 @@ struct SidebarModel {
   array<Row> tabs;
   bool folders_available;
   bool library_open;
+  bool can_rename;
+  array<string> calendar_tabs;
+  array<string> calendar_pills;
+  string calendar_anchor;
+  bool calendar_prompt;
 };
 
 struct SidebarRegion {
@@ -63,6 +68,7 @@ interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
   EditSpace(Space? space);
+  EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
 };
 
@@ -93,6 +99,12 @@ interface Sidebar {
   CreateNew();
   CreateSpace(string name, string? icon);
   RenameSpace(string id, string name);
+  RenameTab(string id, string text) => (bool accepted);
+  Calendar(string id, string action);
+  SetPill(string id, bool enabled);
+  UnloadOtherSpaces();
+  ImportFile(string source, string json) => (bool accepted);
+  ExportSpace() => (string json);
 };
 
 // Bound only to the on-demand Glance controls in the owning window.

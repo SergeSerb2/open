@@ -46,6 +46,7 @@ class OverlayPipe : public base::SupportsUserData::Data {
 class SidebarOverlayDelegate {
  public:
   DECLARE_USER_DATA(SidebarOverlayDelegate);
+  virtual void Toast(std::string id, std::string text, std::string keys) = 0;
   virtual void NewTab() = 0;
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
@@ -63,12 +64,17 @@ class SidebarUI : public ui::MojoWebUIController {
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
   void SetImplicitHover(bool hovered);
+  void EditTab(const std::string& id,
+               const std::string& text,
+               bool commit,
+               mojom::SidebarPage::EditTabCallback callback);
   void GetRowBounds(mojom::SidebarPage::GetRowBoundsCallback callback);
   void BindInterface(mojo::PendingReceiver<mojom::Sidebar> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::UrlbarHandler> receiver);
   void BindInterface(
       mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
+  void BindInterface(mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver);
 
  private:
   class Handler;

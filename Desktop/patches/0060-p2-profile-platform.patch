@@ -1,0 +1,52 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2325,6 +2325,17 @@
+   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
+   registry->RegisterDictionaryPref("open.shortcut_conflicts");
+   registry->RegisterDictionaryPref("open.action_scores");
++  registry->RegisterBooleanPref("open.migration.bookmarks_as_pinned_folders", true);
++  registry->RegisterIntegerPref("open.migration.bookmarks_max_tabs", 250);
++  registry->RegisterStringPref("open.share.base_url", "");
++  registry->RegisterBooleanPref("open.window_drag.enabled", true);
++  registry->RegisterBooleanPref("open.device_sync.normal_tabs", false);
++  registry->RegisterBooleanPref("open.tabs.rename_tabs", true);
++  registry->RegisterBooleanPref("open.view.enable_loading_indicator", true);
++  registry->RegisterBooleanPref("open.integrations.enabled", false);
++  registry->RegisterBooleanPref("open.integrations.google_calendar.enabled", true);
++  registry->RegisterBooleanPref("open.integrations.google_calendar.prompted", false);
++  registry->RegisterDictionaryPref("open.integrations.pills");
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1047,6 +1047,10 @@
+   if (is_mac || is_linux || is_win) {
+     sources += [
+       "//open/floating_view.h",
++      "//open/page_surface.cc",
++      "//open/page_surface.h",
++      "//open/window_drag.cc",
++      "//open/window_drag.h",
+       "//open/overlays.cc",
+       "//open/overlays.h",
+       "//open/urlbar.cc",
+@@ -1058,6 +1062,8 @@
+     sources += [
+       "//open/automation/commands.cc",
+       "//open/automation/commands.h",
++      "//open/automation/frame_activity.cc",
++      "//open/automation/frame_activity.h",
+       "//open/automation/extensions.cc",
+       "//open/automation/extensions.h",
+       "//open/automation/server.cc",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -605,6 +605,7 @@
+       .Add<open_desktop::mojom::Sidebar>()
+       .Add<open_desktop::mojom::UrlbarHandler>()
+       .Add<open_desktop::mojom::CompactOverlayHandler>()
++      .Add<open_desktop::mojom::PageSurfaceHandler>()
+       .Add<open_desktop::mojom::ToastHandler>();
+
+   if (webui_browser::IsWebUIBrowserEnabled()) {

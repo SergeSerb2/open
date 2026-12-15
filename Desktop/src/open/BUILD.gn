@@ -28,6 +28,7 @@ source_set("ui") {
     "//chrome/browser/ui:browser_commands",
     "//components/browser_apis/tab_strip:service",
     "//components/favicon_base",
+    "//components/prefs",
     "//components/tabs:public",
     "//content/public/common",
     "//open/webui:resources",
@@ -73,6 +74,7 @@ source_set("tab_data") {
   ]
   deps = [
     "//chrome/browser/profiles:profile",
+    "//net",
     "//third_party/blink/public/common",
     "//chrome/browser/sessions",
     "//chrome/browser/ui/browser_window",
@@ -84,6 +86,12 @@ source_set("tab_data") {
 
 source_set("tab_actions") {
   sources = [
+    "sidebar_import.cc",
+    "sidebar_import.h",
+    "device_sync.cc",
+    "device_sync.h",
+    "share.cc",
+    "share.h",
     "shortcuts.cc",
     "shortcuts.h",
     "tab_actions.cc",
@@ -92,6 +100,10 @@ source_set("tab_actions") {
   public_deps = [ ":tab_data" ]
   deps = [
     "//chrome/browser/sessions",
+    "//chrome/browser/profiles:profile",
+    "//crypto",
+    "//chrome/browser/bookmarks",
+    "//components/bookmarks/browser",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui:browser_commands",

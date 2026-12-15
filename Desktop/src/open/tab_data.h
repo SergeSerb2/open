@@ -91,6 +91,7 @@ class WindowSpaces {
   void NotifyPeers(BrowserWindowInterface* window) const;
   bool little() const { return little_; }
   void MarkLittle() { little_ = true; }
+  std::string calendar_anchor;
   bool library_open() const { return library_open_; }
   void ToggleLibrary() {
     library_open_ = !library_open_;
@@ -101,10 +102,12 @@ class WindowSpaces {
   void SetPlaceholder(BrowserWindowInterface* window, std::string tab_id);
   void ClearPlaceholder(BrowserWindowInterface* window);
   Space* Find(const std::string& id);
-  std::string Create(BrowserWindowInterface* window,
-                     std::string name,
-                     std::optional<std::string> icon,
-                     std::string container = {});
+  std::string Create(
+      BrowserWindowInterface* window,
+      std::string name,
+      std::optional<std::string> icon,
+      std::string container = {},
+      std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString());
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void ShowSplitLimit();
   bool transferring() const { return transferring_; }
@@ -141,10 +144,14 @@ class WindowSpaces {
   const Folder* FindFolder(const std::string& id) const;
   bool Contains(const Folder& folder, const tabs::TabInterface* tab) const;
   size_t FolderLevel(const Folder& folder) const;
-  std::string CreateFolder(BrowserWindowInterface* window,
-                           const std::string& space,
-                           std::string name,
-                           const Folder* parent);
+  std::string CreateFolder(
+      BrowserWindowInterface* window,
+      const std::string& space,
+      std::string name,
+      const Folder* parent,
+      std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString(),
+      bool collapsed = false);
+  bool DeleteEmptyFolder(BrowserWindowInterface* window, const std::string& id);
   void RenameFolder(BrowserWindowInterface* window,
                     const std::string& id,
                     std::string name);
@@ -222,6 +229,9 @@ class OpenTabData {
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const WindowSpaces& spaces) const;
+  const std::string& custom_title() const { return custom_title_; }
+  std::u16string Title(const tabs::TabInterface* tab) const;
+  void Rename(tabs::TabInterface* tab, std::string title);
   bool Changed(const tabs::TabInterface* tab) const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
@@ -245,6 +255,7 @@ class OpenTabData {
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
   std::string container_;
+  std::string custom_title_;
   std::optional<std::string> folder_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
