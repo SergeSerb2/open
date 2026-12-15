@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "base/base64.h"
+#include "base/containers/span.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
@@ -22,6 +23,10 @@
 #include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "chrome/common/chrome_paths.h"
+#include "skia/ext/image_operations.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/codec/jpeg_codec.h"
+#include "ui/gfx/codec/png_codec.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -171,15 +176,56 @@ MediaScanResult RunScan(std::vector<base::FilePath> roots) {
   return result;
 }
 
-std::optional<std::string> ReadFileDataUrl(base::FilePath path) {
+std::optional<std::string> ReadFileDataUrl(base::FilePath path,
+                                           uint32_t max_dim) {
   const std::string ext = ExtensionOf(path);
   const std::string mime = MimeForExtension(ext);
   if (mime.empty()) {
     return std::nullopt;
   }
+  constexpr size_t kMaxRawThumbBytes = 512 * 1024;
   std::string bytes;
   if (!base::ReadFileToStringWithMaxSize(path, &bytes, kMaxPreviewBytes)) {
     return std::nullopt;
+  }
+  if (max_dim > 0) {
+    auto raw_span = base::as_byte_span(bytes);
+    SkBitmap bitmap;
+    if (ext == "png") {
+      bitmap = gfx::PNGCodec::Decode(raw_span);
+    } else if (ext == "jpg" || ext == "jpeg") {
+      bitmap = gfx::JPEGCodec::Decode(raw_span);
+    }
+    if (!bitmap.isNull() && bitmap.width() > 0 && bitmap.height() > 0) {
+      const int max_side = std::max(bitmap.width(), bitmap.height());
+      const int target_max = static_cast<int>(max_dim);
+      if (max_side > target_max || bytes.size() > kMaxRawThumbBytes) {
+        int dst_w = bitmap.width();
+        int dst_h = bitmap.height();
+        if (max_side > target_max) {
+          const double scale =
+              static_cast<double>(target_max) / static_cast<double>(max_side);
+          dst_w = std::max(1, static_cast<int>(bitmap.width() * scale));
+          dst_h = std::max(1, static_cast<int>(bitmap.height() * scale));
+        }
+        SkBitmap resized = skia::ImageOperations::Resize(
+            bitmap, skia::ImageOperations::RESIZE_GOOD, dst_w, dst_h);
+        if (ext == "png") {
+          if (auto encoded = gfx::PNGCodec::EncodeBGRASkBitmap(
+                  resized, /*discard_transparency=*/false)) {
+            return "data:image/png;base64," + base::Base64Encode(*encoded);
+          }
+        } else {
+          if (auto encoded = gfx::JPEGCodec::Encode(resized, 82)) {
+            return "data:image/jpeg;base64," + base::Base64Encode(*encoded);
+          }
+        }
+      }
+    } else if (bytes.size() > kMaxRawThumbBytes) {
+      // Do not send multi-megabyte unresized thumbnails for formats without
+      // an off-thread decoder here; full preview is loaded on demand.
+      return std::nullopt;
+    }
   }
   return "data:" + mime + ";base64," + base::Base64Encode(bytes);
 }
@@ -246,10 +292,11 @@ void ScanMediaFolders(const std::string& pref_value,
 
 void ReadMediaDataUrl(
     const base::FilePath& path,
+    uint32_t max_dim,
     base::OnceCallback<void(std::optional<std::string>)> callback) {
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&ReadFileDataUrl, path), std::move(callback));
+      base::BindOnce(&ReadFileDataUrl, path, max_dim), std::move(callback));
 }
 
 }  // namespace open_desktop

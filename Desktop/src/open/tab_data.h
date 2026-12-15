@@ -146,10 +146,14 @@ class WindowSpaces {
       std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString());
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
+  void ClearContainer(BrowserWindowInterface* window,
+                      const std::string& container_id);
   bool has_synced_order() const { return !synced_positions_.empty(); }
   size_t SyncedPosition(const std::string& id) const;
   void ApplyOrder(BrowserWindowInterface* window,
                   const std::map<std::string, size_t>& order);
+  void ReorderSpaces(BrowserWindowInterface* window,
+                     const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();

@@ -32,6 +32,7 @@ interface HistoryEntry {
   url: string;
   title: string;
   host: string;
+  site_domain: string;
   timestamp_ms: number;
   visit_count: number;
   is_closed: boolean;
@@ -126,6 +127,7 @@ interface LibraryPayload {
     sort: string;
     when: number;
     closed_tabs: boolean;
+    has_more?: boolean;
     entries: HistoryEntry[];
   };
   downloads: {
@@ -135,6 +137,7 @@ interface LibraryPayload {
     enabled: boolean;
     folders_pref: string;
     loading: boolean;
+    configured_roots?: string[];
     roots: string[];
     items: MediaItem[];
   };
@@ -187,6 +190,7 @@ watchSurface('#library-root, dialog[open], #media-preview:not([hidden]), #librar
 
 let currentModel: PanelModel | null = null;
 let currentPayload: LibraryPayload | null = null;
+let historyLoadingMore = false;
 let activeRenderedSection = '';
 
 // Local section UI state preserved across model updates.
@@ -198,8 +202,16 @@ let mediaQuery = '';
 let mediaFolder = 'all';
 let mediaLightboxIndex = -1;
 let mediaVisibleList: MediaItem[] = [];
-const mediaDataCache = new Map<string, string | null>();
-const mediaInFlight = new Set<string>();
+const MAX_MEDIA_THUMB_CACHE = 60;
+const MAX_MEDIA_FULL_CACHE = 8;
+const MAX_CONCURRENT_THUMB_READS = 4;
+const mediaThumbCache = new Map<string, string | null>();
+const mediaFullCache = new Map<string, string | null>();
+const mediaInFlight = new Map<string, Promise<string | null>>();
+let activeThumbReads = 0;
+const thumbQueue: Array<() => void> = [];
+let mediaObserver: IntersectionObserver | null = null;
+let downloadsErrorText = '';
 let boostsQuery = '';
 const localCollapsedFolders = new Map<string, boolean>();
 let routingQuery = '';
@@ -212,6 +224,8 @@ let routingDraftContainer = '';
 let confirmAction: (() => void) | null = null;
 let creatingSpaceOpen = false;
 let renamingSpaceId = '';
+let draggingTabId = '';
+let draggingSpaceId = '';
 
 function closeContextMenu(): void {
   contextMenuEl.hidden = true;
@@ -307,23 +321,67 @@ function closeLightbox(): void {
   lightboxStage.replaceChildren();
 }
 
-function loadMediaData(path: string, onReady: (dataUrl: string | null) => void): void {
-  if (mediaDataCache.has(path)) {
-    onReady(mediaDataCache.get(path) ?? null);
-    return;
+function cachePut(cache: Map<string, string | null>, key: string, value: string | null, limit: number): void {
+  if (cache.has(key))
+    cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined)
+      cache.delete(oldest);
+    else
+      break;
   }
-  if (mediaInFlight.has(path))
-    return;
-  mediaInFlight.add(path);
-  handler.readMediaData(path).then(({dataUrl}) => {
-    mediaInFlight.delete(path);
-    mediaDataCache.set(path, dataUrl);
-    onReady(dataUrl);
-  }).catch(() => {
-    mediaInFlight.delete(path);
-    mediaDataCache.set(path, null);
-    onReady(null);
+}
+
+function drainThumbQueue(): void {
+  while (activeThumbReads < MAX_CONCURRENT_THUMB_READS && thumbQueue.length > 0) {
+    const next = thumbQueue.shift()!;
+    next();
+  }
+}
+
+function loadMediaData(item: MediaItem, thumbnail: boolean): Promise<string | null> {
+  const maxDim = thumbnail ? 320 : 0;
+  const cache = thumbnail ? mediaThumbCache : mediaFullCache;
+  const limit = thumbnail ? MAX_MEDIA_THUMB_CACHE : MAX_MEDIA_FULL_CACHE;
+  const versionKey = `${item.path}@${item.modified_ms}:${item.size}`;
+  const key = `${maxDim}:${versionKey}`;
+  if (cache.has(versionKey)) {
+    const hit = cache.get(versionKey) ?? null;
+    cachePut(cache, versionKey, hit, limit);
+    return Promise.resolve(hit);
+  }
+  const pending = mediaInFlight.get(key);
+  if (pending)
+    return pending;
+
+  const promise = new Promise<string | null>((resolve) => {
+    const run = () => {
+      if (thumbnail)
+        activeThumbReads++;
+      handler.readMediaData(item.path, maxDim).then(({dataUrl}) => {
+        cachePut(cache, versionKey, dataUrl, limit);
+        resolve(dataUrl);
+      }).catch(() => {
+        cachePut(cache, versionKey, null, limit);
+        resolve(null);
+      }).finally(() => {
+        mediaInFlight.delete(key);
+        if (thumbnail) {
+          activeThumbReads--;
+          drainThumbQueue();
+        }
+      });
+    };
+    if (thumbnail && activeThumbReads >= MAX_CONCURRENT_THUMB_READS) {
+      thumbQueue.push(run);
+    } else {
+      run();
+    }
   });
+  mediaInFlight.set(key, promise);
+  return promise;
 }
 
 function showLightbox(index: number): void {
@@ -340,8 +398,11 @@ function showLightbox(index: number): void {
   lightboxStage.replaceChildren(el('span', 'muted', 'Loading...'));
   lightboxEl.hidden = false;
 
-  loadMediaData(item.path, (url) => {
-    if (mediaLightboxIndex !== index)
+  const expectedKey = `${item.path}@${item.modified_ms}:${item.size}`;
+  void loadMediaData(item, false).then((url) => {
+    const current = mediaVisibleList[mediaLightboxIndex];
+    if (mediaLightboxIndex !== index || !current ||
+        `${current.path}@${current.modified_ms}:${current.size}` !== expectedKey)
       return;
     lightboxStage.replaceChildren();
     if (!url) {
@@ -389,10 +450,12 @@ function renderRail(): void {
   rootEl.dataset['downloading'] = String(hasActiveDl);
   customizeBtn.setAttribute('aria-pressed', String(currentModel.customizing));
 
-  const visibleCount = currentModel.navigation.filter(n => !n.selected).length;
+  const visibleCount = currentModel.navigation.filter(n => n.selected).length;
   tabsEl.replaceChildren();
   for (const nav of currentModel.navigation) {
-    const isHidden = nav.selected;
+    const isHidden = !nav.selected;
+    if (isHidden && !currentModel.customizing)
+      continue;
     const isActive = nav.id === currentModel.section;
     const btn = el('button', 'rail-tab');
     btn.type = 'button';
@@ -454,7 +517,7 @@ function openRailContextMenu(
   });
   contextMenuEl.appendChild(customizeItem);
 
-  if (isHidden || visibleCount > 1) {
+  if (currentModel?.customizing && (isHidden || visibleCount > 1)) {
     const toggleItem = el('button', '', isHidden ? `Show ${label}` : `Hide ${label}`);
     toggleItem.type = 'button';
     toggleItem.addEventListener('click', () => {
@@ -583,6 +646,14 @@ function buildHistoryShell(): void {
 
   const body = el('div', 'section-body');
   body.id = 'history-list';
+  body.addEventListener('scroll', () => {
+    if (!currentPayload?.history.has_more || historyLoadingMore)
+      return;
+    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 120) {
+      historyLoadingMore = true;
+      void runCommand(handler, 'history.load_more');
+    }
+  });
 
   const footer = el('div', 'section-footer');
   const openAllBtn = el('button', 'pill-btn', 'Open All History');
@@ -600,6 +671,7 @@ function buildHistoryShell(): void {
 function updateHistoryView(): void {
   if (!currentModel || !currentPayload)
     return;
+  historyLoadingMore = false;
   const hist = currentPayload.history;
   const searchInput = document.getElementById('history-search') as HTMLInputElement | null;
   if (searchInput && document.activeElement !== searchInput)
@@ -655,6 +727,8 @@ function updateHistoryView(): void {
     const row = el('div', 'list-row history-row');
     row.dataset['url'] = entry.url;
     row.dataset['host'] = entry.host;
+    if (entry.is_closed && entry.closed_id !== undefined)
+      row.dataset['closedId'] = String(entry.closed_id);
 
     const main = el('button', 'row-main');
     main.type = 'button';
@@ -673,6 +747,7 @@ function updateHistoryView(): void {
         url: entry.url,
         background: ev.metaKey || ev.ctrlKey,
         closed: entry.is_closed,
+        closed_id: entry.closed_id ?? 0,
       });
     });
     main.addEventListener('auxclick', (ev) => {
@@ -681,6 +756,7 @@ function updateHistoryView(): void {
           url: entry.url,
           background: true,
           closed: entry.is_closed,
+          closed_id: entry.closed_id ?? 0,
         });
       }
     });
@@ -702,16 +778,17 @@ function updateHistoryView(): void {
     actions.appendChild(forgetBtn);
 
     if (!entry.is_closed && entry.host) {
+      const scope = entry.site_domain || entry.host;
       const forgetSiteBtn = el('button', 'pill-btn history-forget-site-btn', 'Forget site');
       forgetSiteBtn.type = 'button';
-      forgetSiteBtn.title = `Forget all history and data for ${entry.host}`;
+      forgetSiteBtn.title = `Forget all history and data for ${scope}`;
       forgetSiteBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         showConfirm(
-            `Forget ${entry.host}`,
-            `Remove all history, cookies, and site data for ${entry.host}?`,
+            `Forget ${scope}`,
+            `Remove all history, cookies, and site data for ${scope}?`,
             () => {
-              void runCommand(handler, 'history.forget_site', {host: entry.host});
+              void runCommand(handler, 'history.forget_site', {host: scope});
             });
       });
       actions.appendChild(forgetSiteBtn);
@@ -862,6 +939,11 @@ function updateDownloadsView(): void {
   });
 
   list.replaceChildren();
+  if (downloadsErrorText) {
+    const errBanner = el('div', 'form-error', downloadsErrorText);
+    errBanner.id = 'downloads-error';
+    list.appendChild(errBanner);
+  }
   if (items.length === 0) {
     const empty = el('div', 'empty-state');
     empty.appendChild(el('h3', '', 'No downloads'));
@@ -952,6 +1034,17 @@ function updateDownloadsView(): void {
       });
       actions.appendChild(retryBtn);
     }
+    if (item.url) {
+      const copyBtn = el('button', 'icon-btn dl-copy-link');
+      copyBtn.type = 'button';
+      copyBtn.title = 'Copy Download Link';
+      copyBtn.setAttribute('aria-label', `Copy link for ${item.filename}`);
+      copyBtn.appendChild(svgIcon('links', 14));
+      copyBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.copy_link', {guid: item.guid});
+      });
+      actions.appendChild(copyBtn);
+    }
     if (item.state === 'complete' && item.file_exists) {
       const showBtn = el('button', 'icon-btn dl-show');
       showBtn.type = 'button';
@@ -962,14 +1055,31 @@ function updateDownloadsView(): void {
         void runCommand(handler, 'downloads.show', {guid: item.guid});
       });
       actions.appendChild(showBtn);
+
+      const delFileBtn = el('button', 'icon-btn dl-delete-file');
+      delFileBtn.type = 'button';
+      delFileBtn.title = 'Delete File';
+      delFileBtn.setAttribute('aria-label', `Delete ${item.filename} from disk`);
+      delFileBtn.appendChild(svgIcon('trash', 14));
+      delFileBtn.addEventListener('click', () => {
+        downloadsErrorText = '';
+        void runCommand(handler, 'downloads.delete_file', {guid: item.guid}).then((res) => {
+          if (!res.ok) {
+            downloadsErrorText = `Could not delete "${item.filename}" from disk.`;
+            updateDownloadsView();
+          }
+        });
+      });
+      actions.appendChild(delFileBtn);
     }
     if (item.state !== 'in_progress' && item.state !== 'paused') {
       const removeBtn = el('button', 'icon-btn dl-remove');
       removeBtn.type = 'button';
       removeBtn.title = 'Remove from list';
       removeBtn.setAttribute('aria-label', `Remove ${item.filename}`);
-      removeBtn.appendChild(svgIcon('trash', 14));
+      removeBtn.appendChild(svgIcon('close', 14));
       removeBtn.addEventListener('click', () => {
+        downloadsErrorText = '';
         void runCommand(handler, 'downloads.remove', {guid: item.guid});
       });
       actions.appendChild(removeBtn);
@@ -1041,6 +1151,11 @@ function updateMediaView(): void {
   if (!body || !chipsEl)
     return;
 
+  if (mediaObserver) {
+    mediaObserver.disconnect();
+    mediaObserver = null;
+  }
+
   if (!media.enabled) {
     if (refreshBtn)
       refreshBtn.hidden = true;
@@ -1051,7 +1166,15 @@ function updateMediaView(): void {
     optin.id = 'media-optin';
     optin.appendChild(svgIcon('media', 36));
     optin.appendChild(el('h3', '', 'Browse local images and videos'));
-    optin.appendChild(el('p', 'muted', 'Media scans your Downloads, Pictures, and Desktop folders locally.'));
+    const rootNames = (media.configured_roots ?? []).map(baseName).filter(Boolean);
+    const folderList = rootNames.length === 0
+        ? 'configured folders'
+        : rootNames.length === 1
+            ? `${rootNames[0]} folder`
+            : rootNames.length === 2
+                ? `${rootNames[0]} and ${rootNames[1]} folders`
+                : `${rootNames.slice(0, -1).join(', ')}, and ${rootNames[rootNames.length - 1]} folders`;
+    optin.appendChild(el('p', 'muted', `Media scans your ${folderList} locally.`));
     const enableBtn = el('button', 'pill-btn primary-btn', 'Enable Media Library');
     enableBtn.id = 'media-enable-btn';
     enableBtn.type = 'button';
@@ -1109,6 +1232,7 @@ function updateMediaView(): void {
   }
 
   const grid = el('div', 'media-grid');
+  const pendingCards: Array<{card: HTMLButtonElement; thumb: HTMLElement; item: MediaItem}> = [];
   visible.forEach((item, index) => {
     const card = el('button', 'media-card');
     card.type = 'button';
@@ -1118,16 +1242,8 @@ function updateMediaView(): void {
 
     const thumb = el('div', 'media-thumb');
     thumb.appendChild(svgIcon('media', 22));
-    if (item.kind === 'image' && !item.cloud_placeholder) {
-      loadMediaData(item.path, (url) => {
-        if (!url || !card.isConnected)
-          return;
-        const img = document.createElement('img');
-        img.src = url;
-        img.alt = item.name;
-        thumb.replaceChildren(img);
-      });
-    }
+    if (item.kind === 'image' && !item.cloud_placeholder)
+      pendingCards.push({card, thumb, item});
 
     const meta = el('div', 'media-meta');
     meta.appendChild(el('span', 'media-name', item.name));
@@ -1138,6 +1254,36 @@ function updateMediaView(): void {
     grid.appendChild(card);
   });
   body.appendChild(grid);
+
+  const loadCardThumb = (card: HTMLButtonElement, thumb: HTMLElement, item: MediaItem) => {
+    void loadMediaData(item, true).then((url) => {
+      if (!url || !card.isConnected)
+        return;
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = item.name;
+      thumb.replaceChildren(img);
+    });
+  };
+  if (pendingCards.length > 0) {
+    const byEl = new Map<Element, {card: HTMLButtonElement; thumb: HTMLElement; item: MediaItem}>();
+    mediaObserver = new IntersectionObserver((entries, obs) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting)
+          continue;
+        const info = byEl.get(entry.target);
+        if (!info)
+          continue;
+        obs.unobserve(entry.target);
+        byEl.delete(entry.target);
+        loadCardThumb(info.card, info.thumb, info.item);
+      }
+    }, {root: body, rootMargin: '200px'});
+    for (const info of pendingCards) {
+      byEl.set(info.card, info);
+      mediaObserver.observe(info.card);
+    }
+  }
 }
 
 // --- Boosts section ----------------------------------------------------------
@@ -1296,17 +1442,65 @@ function buildSpacesShell(): void {
   sectionHost.replaceChildren(view);
 }
 
-function renderSpaceTabRow(tab: SpaceTabNode): HTMLElement {
+function renderSpaceTabRow(
+    tab: SpaceTabNode,
+    spaceId: string,
+    folderId = ''): HTMLElement {
   const row = el('div', 'space-tab-row');
   row.dataset['tabId'] = tab.id;
+  row.dataset['spaceId'] = spaceId;
+  if (folderId)
+    row.dataset['folderId'] = folderId;
   row.dataset['active'] = String(tab.active);
   row.dataset['unloaded'] = String(Boolean(tab.unloaded));
   row.draggable = true;
 
   row.addEventListener('dragstart', (ev) => {
+    ev.stopPropagation();
+    draggingTabId = tab.id;
+    draggingSpaceId = '';
+    ev.dataTransfer?.setData('application/x-open-tab', tab.id);
     ev.dataTransfer?.setData('text/plain', tab.id);
     if (ev.dataTransfer)
       ev.dataTransfer.effectAllowed = 'move';
+  });
+  row.addEventListener('dragend', () => {
+    draggingTabId = '';
+  });
+  row.addEventListener('dragover', (ev) => {
+    if (draggingSpaceId || ev.dataTransfer?.types.includes('application/x-open-space'))
+      return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const before = ev.clientY < rect.top + rect.height / 2;
+    row.classList.toggle('drop-before', before);
+    row.classList.toggle('drop-after', !before);
+  });
+  row.addEventListener('dragleave', () => {
+    row.classList.remove('drop-before', 'drop-after');
+  });
+  row.addEventListener('drop', (ev) => {
+    if (draggingSpaceId || ev.dataTransfer?.types.includes('application/x-open-space'))
+      return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const before = ev.clientY < rect.top + rect.height / 2;
+    row.classList.remove('drop-before', 'drop-after');
+    const tabId = draggingTabId ||
+        ev.dataTransfer?.getData('application/x-open-tab') ||
+        ev.dataTransfer?.getData('text/plain') || '';
+    draggingTabId = '';
+    if (!tabId || tabId === tab.id)
+      return;
+    void runCommand(handler, 'spaces.move_tab', {
+      tab_id: tabId,
+      space_id: spaceId,
+      anchor_tab_id: tab.id,
+      before,
+      folder_id: folderId,
+    });
   });
 
   const label = el('span', 'space-tab-label', tab.title || tab.url);
@@ -1328,7 +1522,10 @@ function renderSpaceTabRow(tab: SpaceTabNode): HTMLElement {
   return row;
 }
 
-function renderSpacePinnedNode(node: SpaceTabNode | SpaceFolderNode): HTMLElement {
+function renderSpacePinnedNode(
+    node: SpaceTabNode | SpaceFolderNode,
+    spaceId: string,
+    parentFolderId = ''): HTMLElement {
   if (node.type === 'folder') {
     const wrap = el('div', 'space-folder');
     wrap.dataset['folderId'] = node.id;
@@ -1344,16 +1541,44 @@ function renderSpacePinnedNode(node: SpaceTabNode | SpaceFolderNode): HTMLElemen
       localCollapsedFolders.set(node.id, !collapsed);
       updateSpacesView();
     });
+    head.addEventListener('dragover', (ev) => {
+      if (draggingSpaceId || ev.dataTransfer?.types.includes('application/x-open-space'))
+        return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      head.classList.add('drag-over');
+    });
+    head.addEventListener('dragleave', () => {
+      head.classList.remove('drag-over');
+    });
+    head.addEventListener('drop', (ev) => {
+      if (draggingSpaceId || ev.dataTransfer?.types.includes('application/x-open-space'))
+        return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      head.classList.remove('drag-over');
+      const tabId = draggingTabId ||
+          ev.dataTransfer?.getData('application/x-open-tab') ||
+          ev.dataTransfer?.getData('text/plain') || '';
+      draggingTabId = '';
+      if (!tabId)
+        return;
+      void runCommand(handler, 'spaces.move_tab', {
+        tab_id: tabId,
+        space_id: spaceId,
+        folder_id: node.id,
+      });
+    });
     wrap.appendChild(head);
     if (!collapsed) {
       const children = el('div', 'space-folder-children');
       for (const child of node.children)
-        children.appendChild(renderSpacePinnedNode(child));
+        children.appendChild(renderSpacePinnedNode(child, spaceId, node.id));
       wrap.appendChild(children);
     }
     return wrap;
   }
-  return renderSpaceTabRow(node);
+  return renderSpaceTabRow(node, spaceId, parentFolderId);
 }
 
 function updateSpacesView(): void {
@@ -1373,18 +1598,57 @@ function updateSpacesView(): void {
     const card = el('div', 'space-card');
     card.dataset['spaceId'] = space.id;
     card.dataset['active'] = String(space.active);
+    card.draggable = true;
 
+    card.addEventListener('dragstart', (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest('.space-tab-row'))
+        return;
+      draggingSpaceId = space.id;
+      draggingTabId = '';
+      ev.dataTransfer?.setData('application/x-open-space', space.id);
+      if (ev.dataTransfer)
+        ev.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragend', () => {
+      draggingSpaceId = '';
+    });
     card.addEventListener('dragover', (ev) => {
       ev.preventDefault();
-      card.classList.add('drag-over');
+      if (draggingSpaceId || ev.dataTransfer?.types.includes('application/x-open-space')) {
+        const rect = card.getBoundingClientRect();
+        const before = ev.clientX < rect.left + rect.width / 2;
+        card.classList.toggle('drop-before', before);
+        card.classList.toggle('drop-after', !before);
+      } else {
+        card.classList.add('drag-over');
+      }
     });
     card.addEventListener('dragleave', () => {
-      card.classList.remove('drag-over');
+      card.classList.remove('drag-over', 'drop-before', 'drop-after');
     });
     card.addEventListener('drop', (ev) => {
       ev.preventDefault();
-      card.classList.remove('drag-over');
-      const tabId = ev.dataTransfer?.getData('text/plain');
+      const rect = card.getBoundingClientRect();
+      const before = ev.clientX < rect.left + rect.width / 2;
+      card.classList.remove('drag-over', 'drop-before', 'drop-after');
+      const srcSpace = draggingSpaceId ||
+          ev.dataTransfer?.getData('application/x-open-space') || '';
+      if (srcSpace) {
+        draggingSpaceId = '';
+        if (srcSpace === space.id)
+          return;
+        const ids = spacesData.map(s => s.id).filter(id => id !== srcSpace);
+        const targetIdx = ids.indexOf(space.id);
+        if (targetIdx < 0)
+          return;
+        ids.splice(before ? targetIdx : targetIdx + 1, 0, srcSpace);
+        void runCommand(handler, 'spaces.reorder', {order: ids});
+        return;
+      }
+      const tabId = draggingTabId ||
+          ev.dataTransfer?.getData('application/x-open-tab') ||
+          ev.dataTransfer?.getData('text/plain') || '';
+      draggingTabId = '';
       if (tabId)
         void runCommand(handler, 'spaces.move_tab', {tab_id: tabId, space_id: space.id});
     });
@@ -1450,12 +1714,12 @@ function updateSpacesView(): void {
     const body = el('div', 'space-card-body');
     if (space.pinned.length > 0) {
       for (const node of space.pinned)
-        body.appendChild(renderSpacePinnedNode(node));
+        body.appendChild(renderSpacePinnedNode(node, space.id));
       if (space.tabs.length > 0)
         body.appendChild(el('div', 'space-divider'));
     }
     for (const tab of space.tabs)
-      body.appendChild(renderSpaceTabRow(tab));
+      body.appendChild(renderSpaceTabRow(tab, space.id));
 
     if (space.pinned.length === 0 && space.tabs.length === 0)
       body.appendChild(el('span', 'muted', 'No open tabs'));
@@ -1661,11 +1925,11 @@ function syncRoutingForm(): void {
     spaceChips.replaceChildren();
     const targets: Array<[string, string]> = [
       ...currentPayload.space_routing.spaces.map((s): [string, string] => [s.id, s.name]),
-      ['little', 'Little Open'],
-      ['none', 'Do not route'],
+      ['little-window', 'Little Open'],
+      ['most-recent-space', 'Do not route'],
     ];
     if (!targets.some(([id]) => id === routingDraftSpace))
-      routingDraftSpace = targets[0]?.[0] ?? 'little';
+      routingDraftSpace = targets[0]?.[0] ?? 'little-window';
     for (const [id, label] of targets) {
       const chip = el('button', 'pill-btn routing-space-chip', label);
       chip.type = 'button';
@@ -1708,8 +1972,8 @@ function updateRoutingView(focusPattern = false): void {
   if (defSelect) {
     defSelect.replaceChildren();
     const extOptions: Array<[string, string]> = [
-      ['current', 'Current Space'],
-      ['little', 'Little Open'],
+      ['most-recent-space', 'Current Space'],
+      ['little-window', 'Little Open'],
       ...routing.spaces.map((s): [string, string] => [s.id, s.name]),
     ];
     for (const [val, label] of extOptions) {
@@ -1726,9 +1990,9 @@ function updateRoutingView(focusPattern = false): void {
     return;
   const q = routingQuery.trim().toLowerCase();
   const spaceName = (id: string): string => {
-    if (id === 'little')
+    if (id === 'little-window')
       return 'Little Open';
-    if (id === 'none')
+    if (id === 'most-recent-space')
       return 'Do not route';
     return routing.spaces.find(s => s.id === id)?.name ?? id;
   };

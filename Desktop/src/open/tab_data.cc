@@ -147,23 +147,33 @@ void CloseContainerTabs(Profile* profile, const std::string& id) {
   if (!profile || id.empty()) {
     return;
   }
+  std::vector<tabs::TabHandle> victims;
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     if (window->GetProfile() != profile) {
       continue;
     }
-    auto* strip = window->GetTabStripModel();
-    std::vector<tabs::TabInterface*> victims;
-    for (auto* tab : *strip) {
+    for (auto* tab : *window->GetTabStripModel()) {
       if (OpenTabData::From(tab).container() == id) {
-        victims.push_back(tab);
+        victims.push_back(tab->GetHandle());
       }
     }
-    for (auto* tab : victims) {
-      int idx = strip->GetIndexOfTab(tab);
-      if (idx != TabStripModel::kNoTab) {
-        strip->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
-      }
+  }
+  for (auto handle : victims) {
+    auto* tab = handle.Get();
+    if (!tab) {
+      continue;
     }
+    auto* owner = tab->GetBrowserWindowInterface();
+    auto* strip = owner->GetTabStripModel();
+    if (strip->count() == 1) {
+      auto replacement =
+          content::WebContents::Create(content::WebContents::CreateParams(profile));
+      replacement->GetController().LoadURL(
+          GURL("chrome://newtab/"), content::Referrer(),
+          ui::PAGE_TRANSITION_TYPED, std::string());
+      strip->AppendWebContents(std::move(replacement), /*foreground=*/true);
+    }
+    strip->CloseTab(handle, CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
   }
 }
 
@@ -172,7 +182,32 @@ bool DeleteContainer(Profile* profile, const std::string& id) {
     return false;
   }
   CloseContainerTabs(profile, id);
+  // A page can veto closing in beforeunload. Retain the container and all
+  // Space/routing assignments if any tab in it survived.
+  if (CountContainerTabs(profile, id) > 0) {
+    return false;
+  }
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile) {
+      continue;
+    }
+    if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
+      spaces->ClearContainer(window, id);
+    }
+  }
   auto* prefs = profile->GetPrefs();
+  if (prefs->FindPreference("open.space_routing")) {
+    ScopedDictPrefUpdate routing(prefs, "open.space_routing");
+    if (auto* rules = routing->FindList("rules")) {
+      for (auto& entry : *rules) {
+        if (auto* item = entry.GetIfDict()) {
+          if (const auto* c = item->FindString("container"); c && *c == id) {
+            item->Remove("container");
+          }
+        }
+      }
+    }
+  }
   {
     ScopedDictPrefUpdate update(prefs, kContainersPref);
     update->Remove(id);
@@ -753,6 +788,20 @@ void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
       ->Remove(id);
 }
 
+void WindowSpaces::ClearContainer(BrowserWindowInterface* window,
+                                  const std::string& container_id) {
+  bool changed = false;
+  for (auto& space : spaces_) {
+    if (space.container == container_id) {
+      space.container.clear();
+      changed = true;
+    }
+  }
+  if (changed) {
+    Save(window);
+  }
+}
+
 size_t WindowSpaces::SyncedPosition(const std::string& id) const {
   auto it = synced_positions_.find(id);
   return it == synced_positions_.end() ? SIZE_MAX : it->second;
@@ -771,6 +820,31 @@ void WindowSpaces::ApplyOrder(BrowserWindowInterface* window,
     std::ranges::stable_sort(state.spaces_, {}, [&](const Space& space) {
       return state.SyncedPosition(space.id);
     });
+    state.Save(owner);
+  }
+}
+
+void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
+                                 const std::vector<std::string>& ordered_ids) {
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    std::vector<Space> reordered;
+    reordered.reserve(state.spaces_.size());
+    base::flat_set<std::string> seen;
+    for (const auto& id : ordered_ids) {
+      if (!seen.insert(id).second)
+        continue;
+      auto it = std::ranges::find(state.spaces_, id, &Space::id);
+      if (it != state.spaces_.end())
+        reordered.push_back(*it);
+    }
+    for (const auto& space : state.spaces_) {
+      if (seen.insert(space.id).second)
+        reordered.push_back(space);
+    }
+    state.spaces_ = std::move(reordered);
     state.Save(owner);
   }
 }
@@ -938,6 +1012,12 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
 
 void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
   restoring_ = false;
+  if (!window->GetProfile()->GetPrefs()->GetBoolean(
+          "open.spaces.continue_where_left_off")) {
+    for (auto& space : spaces_) {
+      space.last_tab.clear();
+    }
+  }
   if (auto* active = window->GetTabStripModel()->GetActiveTab()) {
     // A restored selection should be visible without changing the saved
     // collapse state.

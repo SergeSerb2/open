@@ -25,6 +25,8 @@
 namespace open_desktop::space_routing {
 namespace {
 
+LittleWindowOpener g_little_window_opener = nullptr;
+
 std::string NormalizeUrl(std::string_view input) {
   std::string clean =
       base::ToLowerASCII(base::TrimWhitespaceASCII(input, base::TRIM_ALL));
@@ -43,6 +45,18 @@ std::string NormalizeUrl(std::string_view input) {
 }
 
 }  // namespace
+
+void SetLittleWindowOpener(LittleWindowOpener opener) {
+  g_little_window_opener = opener;
+}
+
+BrowserWindowInterface* OpenInLittleWindow(Profile* profile,
+                                           const GURL& url,
+                                           const std::string& container) {
+  return g_little_window_opener
+             ? g_little_window_opener(profile, url, container)
+             : nullptr;
+}
 
 bool IsValidMatchType(std::string_view match_type) {
   return match_type == "contains" || match_type == "equal-to" ||
@@ -176,13 +190,14 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
     BrowserWindowInterface* window,
     const GURL& url,
     const std::optional<std::string>& explicit_container,
-    bool from_external) {
+    bool from_external,
+    std::string_view source_space_id) {
   if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
       window->GetProfile()->IsOffTheRecord() || !url.is_valid()) {
     return std::nullopt;
   }
   auto* spaces = WindowSpaces::MaybeFrom(window);
-  if (!spaces) {
+  if (!spaces || spaces->little()) {
     return std::nullopt;
   }
   const auto config = LoadRules(window->GetProfile());
@@ -196,12 +211,34 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
       break;
     }
   }
+  const std::string src_id =
+      source_space_id.empty() ? spaces->active() : std::string(source_space_id);
+  const auto* source_space = spaces->Find(src_id);
+  if (!source_space) {
+    source_space = spaces->Find(spaces->active());
+  }
+  CHECK(source_space);
+  if (target == kDefaultExternalRoute) {
+    const std::string resolved_container =
+        !rule_container.empty() &&
+                HasContainer(window->GetProfile(), rule_container)
+            ? rule_container
+            : source_space->container;
+    return ResolvedRoute{
+        "",
+        resolved_container,
+        ShouldUseRouteContainer(explicit_container, source_space->container,
+                                from_external),
+        /*open_in_little_window=*/true,
+    };
+  }
+  if (target == kMostRecentSpaceRoute) {
+    return std::nullopt;
+  }
   const auto* target_space = spaces->Find(target);
   if (!target_space) {
     return std::nullopt;
   }
-  const auto* active_space = spaces->Find(spaces->active());
-  CHECK(active_space);
   const std::string resolved_container =
       !rule_container.empty() &&
               HasContainer(window->GetProfile(), rule_container)
@@ -210,8 +247,9 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
   return ResolvedRoute{
       target_space->id,
       resolved_container,
-      ShouldUseRouteContainer(explicit_container, active_space->container,
+      ShouldUseRouteContainer(explicit_container, source_space->container,
                               from_external),
+      /*open_in_little_window=*/false,
   };
 }
 

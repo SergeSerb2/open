@@ -18,11 +18,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <set>
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/barrier_closure.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -82,9 +84,12 @@
 #include "content/public/browser/download_request_utils.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
@@ -95,6 +100,7 @@
 #include "open/tab_actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/display/screen.h"
@@ -240,6 +246,88 @@ std::string CurrentLayout(PrefService* prefs) {
     return "collapsed";
   return prefs->GetBoolean(kSingleToolbar) ? "single" : "multiple";
 }
+
+std::string ResolveSiteScope(std::string_view host) {
+  const std::string lower = base::ToLowerASCII(host);
+  if (lower.empty())
+    return {};
+  const std::string reg =
+      net::registry_controlled_domains::GetDomainAndRegistry(
+          lower, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  return reg.empty() ? lower : reg;
+}
+
+class OneShotRemoverObserver : public content::BrowsingDataRemover::Observer {
+ public:
+  OneShotRemoverObserver(content::BrowsingDataRemover* remover,
+                         base::OnceClosure done)
+      : remover_(remover), done_(std::move(done)) {
+    remover_->AddObserver(this);
+  }
+  ~OneShotRemoverObserver() override {
+    if (remover_)
+      remover_->RemoveObserver(this);
+  }
+  void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
+    if (remover_) {
+      remover_->RemoveObserver(this);
+      remover_ = nullptr;
+    }
+    auto cb = std::move(done_);
+    delete this;
+    if (cb)
+      std::move(cb).Run();
+  }
+
+ private:
+  raw_ptr<content::BrowsingDataRemover> remover_;
+  base::OnceClosure done_;
+};
+
+class BoostEditCommitObserver : public content::WebContentsObserver {
+ public:
+  BoostEditCommitObserver(content::WebContents* contents,
+                          base::WeakPtr<BrowserWindowInterface> browser,
+                          std::string boost_id)
+      : content::WebContentsObserver(contents),
+        browser_(std::move(browser)),
+        boost_id_(std::move(boost_id)) {}
+
+  void DidFinishNavigation(content::NavigationHandle* handle) override {
+    if (!handle->HasCommitted() || !handle->IsInPrimaryMainFrame() ||
+        handle->IsSameDocument()) {
+      return;
+    }
+    auto browser = browser_;
+    auto boost_id = boost_id_;
+    auto* target_contents = web_contents();
+    Observe(nullptr);
+    // Defer until after site_features.cc finishes DidFinishNavigation
+    // (which closes any prior Site Control panel on commit).
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<BrowserWindowInterface> win,
+               content::WebContents* expected, std::string id) {
+              if (!win ||
+                  win->GetTabStripModel()->GetActiveWebContents() != expected) {
+                return;
+              }
+              if (auto* ctrl =
+                      site_control::SiteControlController::From(win.get())) {
+                ctrl->OpenBoostEditor(id);
+              }
+            },
+            std::move(browser), target_contents, std::move(boost_id)));
+    delete this;
+  }
+
+  void WebContentsDestroyed() override { delete this; }
+
+ private:
+  base::WeakPtr<BrowserWindowInterface> browser_;
+  std::string boost_id_;
+};
 
 std::string ShortcutCategory(std::string_view action) {
   if (action.starts_with("space-"))
@@ -497,9 +585,11 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch("open.pinned.close_behavior");
     watch(universal_optout::prefs::kUniversalOptOutEnabled);
     CheckDefaultBrowser();
+    if (auto* collection = ProfileBrowserCollection::GetForProfile(profile_))
+      browsers_.Observe(collection);
     for (auto* browser : GetAllBrowserWindowInterfaces()) {
       if (browser->GetProfile() == profile_)
-        browser->GetTabStripModel()->AddObserver(this);
+        tab_strips_.AddObservation(browser->GetTabStripModel());
     }
   } else if (kind_ == "library") {
     restore_ = TabRestoreServiceFactory::GetForProfile(profile_);
@@ -540,7 +630,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
       auto* browser = window();
       spaces_sub_ = WindowSpaces::From(browser).Observe(
           base::BindRepeating(&Panel::Update, base::Unretained(this)));
-      browser->GetTabStripModel()->AddObserver(this);
+      tab_strips_.AddObservation(browser->GetTabStripModel());
     }
   } else if (kind_ == "welcome") {
     section_ = kWelcome[0].id;
@@ -553,10 +643,8 @@ Panel::~Panel() {
   if (download_manager_)
     download_manager_->RemoveObserver(this);
   download_items_.RemoveAllObservations();
-  if (kind_ == "library" && owner()) {
-    if (auto* browser = window())
-      browser->GetTabStripModel()->RemoveObserver(this);
-  }
+  tab_strips_.RemoveAllObservations();
+  browsers_.Reset();
 }
 
 BEGIN_METADATA(Panel)
@@ -656,10 +744,12 @@ void Panel::SelectSection(const std::string& section) {
   section_ = section;
   query_.clear();
   if (kind_ == "library") {
-    if (section_ == "history")
+    if (section_ == "history") {
+      history_limit_ = 100;
       QueryHistory();
-    else if (section_ == "media")
+    } else if (section_ == "media") {
       ScanMedia();
+    }
   }
   Update();
 }
@@ -737,12 +827,41 @@ void Panel::History(bool closed,
 }
 
 void Panel::QueryHistory() {
+  history_query_tracker_.TryCancelAll();
   history_rows_.clear();
+  history_has_more_ = false;
   if (section_ != "history")
     return;
   const bool closed = prefs()->GetBoolean(kClosed);
   const int days = history_when_days_ > 0 ? history_when_days_ : 120;
   const base::Time cutoff = base::Time::Now() - base::Days(days);
+  const std::string q = base::ToLowerASCII(query_);
+  auto sort_rows = [](std::vector<HistoryRow>& rows, const std::string& sort,
+                      bool is_closed) {
+    if (sort == "mostvisited" && !is_closed) {
+      std::sort(rows.begin(), rows.end(),
+                [](const HistoryRow& a, const HistoryRow& b) {
+                  if (a.visit_count != b.visit_count)
+                    return a.visit_count > b.visit_count;
+                  return a.timestamp_ms > b.timestamp_ms;
+                });
+    } else if (sort == "site") {
+      std::sort(rows.begin(), rows.end(),
+                [](const HistoryRow& a, const HistoryRow& b) {
+                  if (a.host.empty() != b.host.empty())
+                    return !a.host.empty();
+                  int cmp = base::CompareCaseInsensitiveASCII(a.host, b.host);
+                  if (cmp != 0)
+                    return cmp < 0;
+                  return a.timestamp_ms > b.timestamp_ms;
+                });
+    } else {
+      std::sort(rows.begin(), rows.end(),
+                [](const HistoryRow& a, const HistoryRow& b) {
+                  return a.timestamp_ms > b.timestamp_ms;
+                });
+    }
+  };
   if (closed) {
     if (restore_) {
       for (const auto& entry : restore_->entries()) {
@@ -756,35 +875,54 @@ void Panel::QueryHistory() {
           row.url = nav->virtual_url().spec();
           row.title = base::UTF16ToUTF8(nav->title());
           row.host = nav->virtual_url().host();
+          row.site_domain = ResolveSiteScope(row.host);
           row.timestamp_ms = ts.InMillisecondsSinceUnixEpoch();
           row.visit_count = 1;
           row.is_closed = true;
           row.closed_id = static_cast<uint32_t>(entry->id.id());
+          if (!q.empty()) {
+            std::string hay = base::ToLowerASCII(row.title + " " + row.url);
+            if (!hay.contains(q))
+              continue;
+          }
           history_rows_.push_back(std::move(row));
         }
       }
+      sort_rows(history_rows_, history_sort_, true);
     }
     Update();
     return;
   }
   history::QueryOptions options;
   options.begin_time = cutoff;
-  options.max_count = 300;
-  options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+  if (history_sort_ == "mostvisited") {
+    options.max_count = 0;
+    options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+  } else if (history_sort_ == "site") {
+    options.max_count = 0;
+    options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+  } else {
+    options.max_count = static_cast<int>(history_limit_ + 1);
+    options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+  }
   auto* service = HistoryServiceFactory::GetForProfile(
       profile_, ServiceAccessType::EXPLICIT_ACCESS);
   if (!service) {
     Update();
     return;
   }
+  const std::string sort_at_req = history_sort_;
+  const size_t limit_at_req = history_limit_;
   service->QueryHistory(
-      u"", options,
+      base::UTF8ToUTF16(query_), options,
       base::BindOnce(
           [](base::WeakPtr<Panel> panel, bool closed_at_req,
+             std::string sort_mode, size_t limit,
              history::QueryResults results) {
             if (!panel || panel->prefs()->GetBoolean(kClosed) != closed_at_req)
               return;
-            panel->history_rows_.clear();
+            std::vector<HistoryRow> rows;
+            rows.reserve(results.size());
             for (const auto& row : results) {
               HistoryRow item;
               item.id = row.url().spec() + "@" +
@@ -793,21 +931,51 @@ void Panel::QueryHistory() {
               item.url = row.url().spec();
               item.title = base::UTF16ToUTF8(row.title());
               item.host = row.url().host();
+              item.site_domain = ResolveSiteScope(item.host);
               item.timestamp_ms =
                   row.visit_time().InMillisecondsSinceUnixEpoch();
               item.visit_count = row.visit_count();
               item.is_closed = false;
-              panel->history_rows_.push_back(std::move(item));
+              rows.push_back(std::move(item));
             }
+            if (sort_mode == "mostvisited") {
+              std::sort(rows.begin(), rows.end(),
+                        [](const HistoryRow& a, const HistoryRow& b) {
+                          if (a.visit_count != b.visit_count)
+                            return a.visit_count > b.visit_count;
+                          return a.timestamp_ms > b.timestamp_ms;
+                        });
+            } else if (sort_mode == "site") {
+              std::sort(rows.begin(), rows.end(),
+                        [](const HistoryRow& a, const HistoryRow& b) {
+                          if (a.host.empty() != b.host.empty())
+                            return !a.host.empty();
+                          int cmp =
+                              base::CompareCaseInsensitiveASCII(a.host, b.host);
+                          if (cmp != 0)
+                            return cmp < 0;
+                          return a.timestamp_ms > b.timestamp_ms;
+                        });
+            } else {
+              std::sort(rows.begin(), rows.end(),
+                        [](const HistoryRow& a, const HistoryRow& b) {
+                          return a.timestamp_ms > b.timestamp_ms;
+                        });
+            }
+            panel->history_has_more_ = rows.size() > limit;
+            if (rows.size() > limit)
+              rows.resize(limit);
+            panel->history_rows_ = std::move(rows);
             panel->Update();
           },
-          weak_.GetWeakPtr(), closed),
-      &history_tracker_);
+          weak_.GetWeakPtr(), closed, sort_at_req, limit_at_req),
+      &history_query_tracker_);
 }
 
 void Panel::ScanMedia() {
   if (kind_ != "library")
     return;
+  const uint64_t gen = ++media_scan_generation_;
   const bool enabled = prefs()->GetBoolean(kMediaEnabled);
   if (!enabled) {
     media_scanning_ = false;
@@ -822,8 +990,10 @@ void Panel::ScanMedia() {
   ScanMediaFolders(
       folders,
       base::BindOnce(
-          [](base::WeakPtr<Panel> panel, MediaScanResult result) {
-            if (!panel || !panel->prefs()->GetBoolean(kMediaEnabled))
+          [](base::WeakPtr<Panel> panel, uint64_t generation,
+             MediaScanResult result) {
+            if (!panel || panel->media_scan_generation_ != generation ||
+                !panel->prefs()->GetBoolean(kMediaEnabled))
               return;
             panel->media_scanning_ = false;
             panel->scanned_media_paths_.clear();
@@ -832,7 +1002,7 @@ void Panel::ScanMedia() {
             panel->media_scan_ = std::move(result);
             panel->Update();
           },
-          weak_.GetWeakPtr()));
+          weak_.GetWeakPtr(), gen));
 }
 
 void Panel::TabRestoreServiceChanged(sessions::TabRestoreService*) {
@@ -879,6 +1049,24 @@ void Panel::OnDownloadDestroyed(download::DownloadItem* download) {
     download_items_.RemoveObservation(download);
 }
 
+void Panel::OnBrowserCreated(BrowserWindowInterface* browser) {
+  if (kind_ == "settings" && browser->GetProfile() == profile_) {
+    auto* strip = browser->GetTabStripModel();
+    if (!tab_strips_.IsObservingSource(strip))
+      tab_strips_.AddObservation(strip);
+    if (section_ == "containers")
+      Update();
+  }
+}
+
+void Panel::OnBrowserClosed(BrowserWindowInterface* browser) {
+  auto* strip = browser->GetTabStripModel();
+  if (tab_strips_.IsObservingSource(strip))
+    tab_strips_.RemoveObservation(strip);
+  if (kind_ == "settings" && section_ == "containers")
+    Update();
+}
+
 void Panel::OnTabStripModelChanged(TabStripModel*,
                                    const TabStripModelChange&,
                                    const TabStripSelectionChange&) {
@@ -893,28 +1081,65 @@ void Panel::OnTabChangedAt(tabs::TabInterface*, TabChangeType) {
     Update();
 }
 
-std::string Panel::Restore(const std::string& url) {
+std::string Panel::Restore(const std::string& url,
+                           std::optional<int> closed_id,
+                           bool background) {
   if (!restore_)
     return {};
-  for (const auto& entry : restore_->entries()) {
-    auto* nav = ClosedEntry(*entry);
-    if (nav && nav->virtual_url().spec() == url) {
-      auto* browser = window();
-      auto result = restore_->RestoreEntryById(
-          BrowserLiveTabContext::From(browser), entry->id,
-          ui::mojom::WindowOpenDisposition::kNewForegroundTab);
-      if (result && !result->empty())
-        return OpenTabData::Id(browser->GetTabStripModel()->GetActiveTab());
+  auto* browser = window();
+  auto* strip = browser->GetTabStripModel();
+  auto* prev = strip->GetActiveTab();
+  tabs::TabHandle prev_handle = prev ? prev->GetHandle() : tabs::TabHandle();
+  base::flat_set<tabs::TabHandle> before;
+  for (auto* tab : *strip)
+    before.insert(tab->GetHandle());
+
+  std::optional<SessionID> target_id;
+  if (closed_id && *closed_id > 0) {
+    target_id = SessionID::FromSerializedValue(*closed_id);
+  } else {
+    for (const auto& entry : restore_->entries()) {
+      auto* nav = ClosedEntry(*entry);
+      if (nav && nav->virtual_url().spec() == url) {
+        target_id = entry->id;
+        break;
+      }
+    }
+  }
+  if (!target_id)
+    return {};
+
+  const auto disp = background
+                        ? ui::mojom::WindowOpenDisposition::kNewBackgroundTab
+                        : ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  auto result = restore_->RestoreEntryById(
+      BrowserLiveTabContext::From(browser), *target_id, disp);
+  if (!result || result->empty())
+    return {};
+
+  tabs::TabInterface* restored = nullptr;
+  for (auto* tab : *strip) {
+    if (!before.contains(tab->GetHandle())) {
+      restored = tab;
       break;
     }
   }
-  return {};
+  if (background && prev_handle.Get() && strip->GetActiveTab() != prev_handle.Get())
+    strip->ActivateTab(prev_handle);
+  if (!restored)
+    restored = strip->GetActiveTab();
+  return restored ? OpenTabData::Id(restored) : std::string();
 }
 
 void Panel::Filter(const std::string& query) {
   if (kind_ != "settings" && kind_ != "library")
     return;
   query_ = query;
+  if (kind_ == "library" && section_ == "history") {
+    history_limit_ = 100;
+    QueryHistory();
+    return;
+  }
   Update();
 }
 
@@ -958,43 +1183,15 @@ std::string Panel::BuildLibraryPayload() const {
     hist.Set("sort", history_sort_);
     hist.Set("when", history_when_days_);
     hist.Set("closed_tabs", prefs()->GetBoolean(kClosed));
-    std::vector<HistoryRow> sorted = history_rows_;
-    if (history_sort_ == "mostvisited" && !prefs()->GetBoolean(kClosed)) {
-      std::sort(sorted.begin(), sorted.end(),
-                [](const HistoryRow& a, const HistoryRow& b) {
-                  if (a.visit_count != b.visit_count)
-                    return a.visit_count > b.visit_count;
-                  return a.timestamp_ms > b.timestamp_ms;
-                });
-    } else if (history_sort_ == "site") {
-      std::sort(sorted.begin(), sorted.end(),
-                [](const HistoryRow& a, const HistoryRow& b) {
-                  if (a.host.empty() != b.host.empty())
-                    return !a.host.empty();
-                  int cmp = base::CompareCaseInsensitiveASCII(a.host, b.host);
-                  if (cmp != 0)
-                    return cmp < 0;
-                  return a.timestamp_ms > b.timestamp_ms;
-                });
-    } else {
-      std::sort(sorted.begin(), sorted.end(),
-                [](const HistoryRow& a, const HistoryRow& b) {
-                  return a.timestamp_ms > b.timestamp_ms;
-                });
-    }
-    const std::string q = base::ToLowerASCII(query_);
+    hist.Set("has_more", history_has_more_);
     List entries;
-    for (const auto& row : sorted) {
-      if (!q.empty()) {
-        std::string hay = base::ToLowerASCII(row.title + " " + row.url);
-        if (!hay.contains(q))
-          continue;
-      }
+    for (const auto& row : history_rows_) {
       Dict d;
       d.Set("id", row.id);
       d.Set("url", row.url);
       d.Set("title", row.title.empty() ? row.url : row.title);
       d.Set("host", row.host);
+      d.Set("site_domain", row.site_domain);
       d.Set("timestamp_ms", static_cast<double>(row.timestamp_ms));
       d.Set("visit_count", row.visit_count);
       d.Set("is_closed", row.is_closed);
@@ -1067,8 +1264,13 @@ std::string Panel::BuildLibraryPayload() const {
   {
     Dict media;
     media.Set("enabled", prefs()->GetBoolean(kMediaEnabled));
-    media.Set("folders_pref", prefs()->GetString(kMediaFolders));
+    const std::string folders_pref = prefs()->GetString(kMediaFolders);
+    media.Set("folders_pref", folders_pref);
     media.Set("loading", media_scanning_);
+    List configured_roots;
+    for (const auto& p : ResolveMediaFolders(folders_pref))
+      configured_roots.Append(p.AsUTF8Unsafe());
+    media.Set("configured_roots", std::move(configured_roots));
     List roots;
     for (const auto& r : media_scan_.roots)
       roots.Append(r);
@@ -1286,14 +1488,18 @@ std::string Panel::BuildSettingsPayload() const {
   List engines;
   if (auto* service = TemplateURLServiceFactory::GetForProfile(profile_)) {
     const auto* def = service->GetDefaultSearchProvider();
+    const auto& cleared_aliases = prefs()->GetDict("open.search.cleared_aliases");
     for (const auto& engine : service->GetTemplateURLs()) {
       if (engine->prepopulate_id() == 0 && engine->keyword().empty())
         continue;
+      const bool alias_cleared = cleared_aliases.contains(engine->sync_guid());
       engines.Append(
           Dict()
               .Set("id", engine->sync_guid())
               .Set("name", base::UTF16ToUTF8(engine->short_name()))
-              .Set("keyword", base::UTF16ToUTF8(engine->keyword()))
+              .Set("keyword",
+                   alias_cleared ? std::string()
+                                 : base::UTF16ToUTF8(engine->keyword()))
               .Set("url", engine->url())
               .Set("is_default", engine == def)
               .Set("is_builtin", engine->prepopulate_id() > 0)
@@ -1305,22 +1511,24 @@ std::string Panel::BuildSettingsPayload() const {
   payload.Set("search_engines", std::move(engines));
 
   // Locales
-  constexpr std::array<std::pair<const char*, const char*>, 10> kLocales = {{
-      {"en-US", "English (United States)"},
-      {"en-GB", "English (United Kingdom)"},
-      {"de", "Deutsch"},
-      {"fr", "Français"},
-      {"es", "Español"},
-      {"it", "Italiano"},
-      {"pt-BR", "Português (Brasil)"},
-      {"ja", "日本語"},
-      {"ko", "한국어"},
-      {"zh-CN", "中文 (简体)"},
-  }};
+  const std::string active_locale = g_browser_process->GetApplicationLocale();
+  const std::string saved_locale = g_browser_process->local_state()->GetString(
+      language::prefs::kApplicationLocale);
   List locales;
-  for (const auto& [code, name] : kLocales) {
-    locales.Append(Dict().Set("code", code).Set("name", name));
-  }
+  base::flat_set<std::string> seen_locales;
+  auto add_locale = [&](const std::string& code) {
+    if (code.empty() || !seen_locales.insert(code).second)
+      return;
+    std::string label = base::UTF16ToUTF8(l10n_util::GetDisplayNameForLocale(
+        code, active_locale, /*is_for_ui=*/true));
+    if (label.empty())
+      label = code;
+    locales.Append(Dict().Set("code", code).Set("name", label));
+  };
+  for (const std::string& code : l10n_util::GetUserFacingUILocaleList())
+    add_locale(code);
+  add_locale(active_locale);
+  add_locale(saved_locale);
   payload.Set("locales", std::move(locales));
 
   // Shortcuts
@@ -1491,7 +1699,21 @@ void Panel::Update() {
     page_->Update(Model());
 }
 
+void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
+  if (kind_ == "library") {
+    const int w =
+        rects.empty() ? 0 : static_cast<int>(std::round(rects[0]->width));
+    if (w != library_width_) {
+      library_width_ = w;
+      if (owner())
+        owner()->InvalidateLayout();
+    }
+  }
+  PanelBase::SetSolidRects(std::move(rects));
+}
+
 void Panel::ReadMediaData(const std::string& path,
+                          uint32_t max_dim,
                           ReadMediaDataCallback callback) {
   if (kind_ != "library" || !prefs()->GetBoolean(kMediaEnabled) ||
       !scanned_media_paths_.contains(path)) {
@@ -1499,7 +1721,7 @@ void Panel::ReadMediaData(const std::string& path,
     return;
   }
   ReadMediaDataUrl(
-      base::FilePath::FromUTF8Unsafe(path),
+      base::FilePath::FromUTF8Unsafe(path), max_dim,
       base::BindOnce(
           [](ReadMediaDataCallback done, std::optional<std::string> url) {
             std::move(done).Run(url);
@@ -1549,6 +1771,13 @@ void Panel::HandleLibraryCommand(const std::string& action,
         history_sort_ = "date";
       prefs()->SetBoolean(kClosed, *closed);
     }
+    history_limit_ = 100;
+    QueryHistory();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "history.load_more") {
+    history_limit_ += 100;
     QueryHistory();
     return std::move(callback).Run(JsonOk());
   }
@@ -1559,15 +1788,20 @@ void Panel::HandleLibraryCommand(const std::string& action,
       return std::move(callback).Run(JsonError("invalid-args"));
     const bool bg = data.FindBool("background").value_or(false);
     const bool closed = data.FindBool("closed").value_or(false);
-    base::AutoReset<bool> keep(&keep_open_, bg);
-    if (closed) {
-      Restore(*url);
-    } else {
-      NavigateTo(browser, GURL(*url), bg);
+    const auto closed_id = data.FindInt("closed_id");
+    auto weak = weak_.GetWeakPtr();
+    {
+      base::AutoReset<bool> keep(&keep_open_, true);
+      if (closed) {
+        Restore(*url, closed_id, bg);
+      } else {
+        NavigateTo(browser, GURL(*url), bg);
+      }
     }
-    if (!bg)
-      Dismiss();
-    return std::move(callback).Run(JsonOk());
+    std::move(callback).Run(JsonOk());
+    if (!bg && weak)
+      weak->Dismiss();
+    return;
   }
 
   if (action == "history.forget") {
@@ -1598,55 +1832,75 @@ void Panel::HandleLibraryCommand(const std::string& action,
     const auto* host = data.FindString("host");
     if (!host || host->empty())
       return std::move(callback).Run(JsonError("invalid-args"));
-    const std::string target_host = base::ToLowerASCII(*host);
+    const std::string scope = ResolveSiteScope(*host);
+    if (scope.empty())
+      return std::move(callback).Run(JsonError("invalid-args"));
     auto* service = HistoryServiceFactory::GetForProfile(
         profile_, ServiceAccessType::EXPLICIT_ACCESS);
-    if (service) {
-      history::QueryOptions options;
-      options.max_count = 5000;
-      service->QueryHistory(
-          u"", options,
-          base::BindOnce(
-              [](base::WeakPtr<Panel> panel, std::string domain,
-                 CommandCallback done, history::QueryResults results) {
-                if (!panel)
-                  return std::move(done).Run(JsonError("closed"));
-                std::vector<GURL> urls;
-                for (const auto& row : results) {
-                  std::string h = base::ToLowerASCII(row.url().host());
-                  if (h == domain || h.ends_with("." + domain))
-                    urls.push_back(row.url());
-                }
-                auto* svc = HistoryServiceFactory::GetForProfile(
-                    panel->profile_, ServiceAccessType::EXPLICIT_ACCESS);
-                if (svc && !urls.empty())
-                  svc->DeleteURLs(urls);
-                if (auto* remover = panel->profile_->GetBrowsingDataRemover()) {
-                  auto filter = content::BrowsingDataFilterBuilder::Create(
-                      content::BrowsingDataFilterBuilder::Mode::kDelete);
-                  filter->AddRegisterableDomain(domain);
-                  remover->RemoveWithFilter(
-                      base::Time(), base::Time::Max(),
-                      content::BrowsingDataRemover::DATA_TYPE_COOKIES |
-                          content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
-                          content::BrowsingDataRemover::DATA_TYPE_CACHE,
-                      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
-                      std::move(filter));
-                }
-                std::erase_if(panel->history_rows_, [&](const HistoryRow& r) {
-                  std::string h = base::ToLowerASCII(r.host);
-                  return h == domain || h.ends_with("." + domain);
-                });
-                panel->Update();
-                panel->QueryHistory();
-                std::move(done).Run(
-                    JsonOk(Dict().Set("removed", static_cast<int>(urls.size()))));
-              },
-              weak_.GetWeakPtr(), target_host, std::move(callback)),
-          &history_tracker_);
-      return;
-    }
-    return std::move(callback).Run(JsonError("no-history"));
+    if (!service)
+      return std::move(callback).Run(JsonError("no-history"));
+    history::QueryOptions options;
+    options.max_count = 0;
+    options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+    service->QueryHistory(
+        u"", options,
+        base::BindOnce(
+            [](base::WeakPtr<Panel> panel, std::string domain,
+               CommandCallback done, history::QueryResults results) {
+              if (!panel)
+                return std::move(done).Run(JsonError("closed"));
+              std::set<GURL> urls;
+              for (const auto& row : results) {
+                std::string h = base::ToLowerASCII(row.url().host());
+                if (h == domain || h.ends_with("." + domain))
+                  urls.insert(row.url());
+              }
+              const int removed_count = static_cast<int>(urls.size());
+              auto finish = base::BindOnce(
+                  [](base::WeakPtr<Panel> p, std::string dom, int removed,
+                     CommandCallback cb) {
+                    if (p) {
+                      std::erase_if(p->history_rows_, [&](const HistoryRow& r) {
+                        std::string h = base::ToLowerASCII(r.host);
+                        return h == dom || h.ends_with("." + dom);
+                      });
+                      p->Update();
+                      p->QueryHistory();
+                    }
+                    std::move(cb).Run(JsonOk(
+                        Dict().Set("removed", removed).Set("scope", dom)));
+                  },
+                  panel, domain, removed_count, std::move(done));
+              auto barrier = base::BarrierClosure(2, std::move(finish));
+              auto* svc = HistoryServiceFactory::GetForProfile(
+                  panel->profile_, ServiceAccessType::EXPLICIT_ACCESS);
+              if (svc && !urls.empty()) {
+                svc->ExpireHistoryBetween(urls, std::nullopt, base::Time(),
+                                          base::Time::Max(),
+                                          /*user_initiated=*/true, barrier,
+                                          &panel->history_tracker_);
+              } else {
+                barrier.Run();
+              }
+              if (auto* remover = panel->profile_->GetBrowsingDataRemover()) {
+                auto filter = content::BrowsingDataFilterBuilder::Create(
+                    content::BrowsingDataFilterBuilder::Mode::kDelete);
+                filter->AddRegisterableDomain(domain);
+                auto* observer = new OneShotRemoverObserver(remover, barrier);
+                remover->RemoveWithFilterAndReply(
+                    base::Time(), base::Time::Max(),
+                    content::BrowsingDataRemover::DATA_TYPE_COOKIES |
+                        content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+                        content::BrowsingDataRemover::DATA_TYPE_CACHE,
+                    content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+                    std::move(filter), observer);
+              } else {
+                barrier.Run();
+              }
+            },
+            weak_.GetWeakPtr(), scope, std::move(callback)),
+        &history_tracker_);
+    return;
   }
 
   if (action == "history.clear") {
@@ -1688,20 +1942,28 @@ void Panel::HandleLibraryCommand(const std::string& action,
   }
 
   if (action == "history.open_legacy") {
+    auto weak = weak_.GetWeakPtr();
     if (browser) {
-      Dismiss();
+      base::AutoReset<bool> keep(&keep_open_, true);
       NavigateTo(browser, GURL("chrome://history/"));
     }
-    return std::move(callback).Run(JsonOk());
+    std::move(callback).Run(JsonOk());
+    if (weak)
+      weak->Dismiss();
+    return;
   }
 
   if (action.starts_with("downloads.")) {
     if (action == "downloads.open_legacy") {
+      auto weak = weak_.GetWeakPtr();
       if (browser) {
-        Dismiss();
+        base::AutoReset<bool> keep(&keep_open_, true);
         chrome::ExecuteCommand(browser, IDC_SHOW_DOWNLOADS);
       }
-      return std::move(callback).Run(JsonOk());
+      std::move(callback).Run(JsonOk());
+      if (weak)
+        weak->Dismiss();
+      return;
     }
     if (!download_manager_)
       return std::move(callback).Run(JsonError("no-download-manager"));
@@ -1741,17 +2003,25 @@ void Panel::HandleLibraryCommand(const std::string& action,
       if (item->GetState() == download::DownloadItem::COMPLETE &&
           !item->GetFileExternallyRemoved()) {
         item->DeleteFile(base::BindOnce(
-            [](base::WeakPtr<Panel> panel, std::string g, bool) {
+            [](base::WeakPtr<Panel> panel, std::string g, CommandCallback done,
+               bool success) {
+              if (!success) {
+                if (panel)
+                  panel->Update();
+                std::move(done).Run(JsonError("delete-failed"));
+                return;
+              }
               if (panel && panel->download_manager_) {
                 if (auto* d = panel->download_manager_->GetDownloadByGuid(g))
                   d->Remove();
                 panel->Update();
               }
+              std::move(done).Run(JsonOk());
             },
-            weak_.GetWeakPtr(), *guid));
-      } else {
-        item->Remove();
+            weak_.GetWeakPtr(), *guid, std::move(callback)));
+        return;
       }
+      item->Remove();
     } else if (action == "downloads.retry") {
       const GURL url = item->GetURL();
       if (url.is_valid() && browser) {
@@ -1861,17 +2131,37 @@ void Panel::HandleLibraryCommand(const std::string& action,
         }
       }
     }
-    if (matched) {
-      ActivateInWindow(browser, matched);
-    } else {
-      NavigateTo(browser, GURL("https://" + *domain + "/"));
-    }
     const std::string boost_id = *id;
-    auto* ctrl = site_control::SiteControlController::From(browser);
-    Dismiss();
-    bool opened = ctrl && ctrl->OpenBoostEditor(boost_id);
-    return std::move(callback).Run(
-        opened ? JsonOk() : JsonError("editor-unavailable"));
+    auto weak = weak_.GetWeakPtr();
+    if (matched) {
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        ActivateInWindow(browser, matched);
+      }
+      auto* ctrl = site_control::SiteControlController::From(browser);
+      bool opened = ctrl && ctrl->OpenBoostEditor(boost_id);
+      std::move(callback).Run(
+          opened ? JsonOk() : JsonError("editor-unavailable"));
+      if (weak)
+        weak->Dismiss();
+      return;
+    }
+    NavigateParams params(browser, GURL("https://" + *domain + "/"),
+                          ui::PAGE_TRANSITION_LINK);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    {
+      base::AutoReset<bool> keep(&keep_open_, true);
+      Navigate(&params);
+    }
+    auto* preview_contents = params.navigated_or_inserted_contents.get();
+    if (!preview_contents)
+      return std::move(callback).Run(JsonError("editor-unavailable"));
+    new BoostEditCommitObserver(preview_contents, browser->GetWeakPtr(),
+                                boost_id);
+    std::move(callback).Run(JsonOk());
+    if (weak)
+      weak->Dismiss();
+    return;
   }
 
   if (action.starts_with("spaces.")) {
@@ -1883,9 +2173,15 @@ void Panel::HandleLibraryCommand(const std::string& action,
       auto* space = id ? spaces.Find(*id) : nullptr;
       if (!space)
         return std::move(callback).Run(JsonError("no-such-space"));
-      Dismiss();
-      ActivateSpace(browser, *space);
-      return std::move(callback).Run(JsonOk());
+      auto weak = weak_.GetWeakPtr();
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        ActivateSpace(browser, *space);
+      }
+      std::move(callback).Run(JsonOk());
+      if (weak)
+        weak->Dismiss();
+      return;
     }
     if (action == "spaces.create") {
       const auto* name = data.FindString("name");
@@ -1914,18 +2210,29 @@ void Panel::HandleLibraryCommand(const std::string& action,
       const auto* id = data.FindString("id");
       if (!id || spaces.all().size() <= 1 || !spaces.Find(*id))
         return std::move(callback).Run(JsonError("cannot-remove-space"));
-      spaces.RemoveSpace(browser, *id);
+      bool removed = false;
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        removed = DeleteSpace(browser, *id);
+      }
       Update();
-      return std::move(callback).Run(JsonOk());
+      return std::move(callback).Run(
+          removed ? JsonOk() : JsonError("close-vetoed"));
     }
     if (action == "spaces.activate_tab") {
       const auto* tab_id = data.FindString("tab_id");
       auto* tab = tab_id ? OpenTabData::Find(*tab_id) : nullptr;
       if (!tab)
         return std::move(callback).Run(JsonError("no-such-tab"));
-      Dismiss();
-      ActivateInWindow(browser, tab);
-      return std::move(callback).Run(JsonOk());
+      auto weak = weak_.GetWeakPtr();
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        ActivateInWindow(browser, tab);
+      }
+      std::move(callback).Run(JsonOk());
+      if (weak)
+        weak->Dismiss();
+      return;
     }
     if (action == "spaces.close_tab") {
       const auto* tab_id = data.FindString("tab_id");
@@ -1940,13 +2247,41 @@ void Panel::HandleLibraryCommand(const std::string& action,
     if (action == "spaces.move_tab") {
       const auto* tab_id = data.FindString("tab_id");
       const auto* space_id = data.FindString("space_id");
+      const auto* anchor_id = data.FindString("anchor_tab_id");
+      const auto* folder_id = data.FindString("folder_id");
+      const bool before = data.FindBool("before").value_or(false);
       auto* tab = tab_id ? OpenTabData::Find(*tab_id) : nullptr;
       auto* space = space_id ? spaces.Find(*space_id) : nullptr;
       if (!tab || !space || tab->IsSplit() ||
           OpenTabData::From(tab).kind() == TabKind::kEssential)
         return std::move(callback).Run(JsonError("cannot-move-tab"));
+      auto* anchor =
+          anchor_id && !anchor_id->empty() ? OpenTabData::Find(*anchor_id)
+                                           : nullptr;
+      const Folder* folder =
+          folder_id && !folder_id->empty() ? spaces.FindFolder(*folder_id)
+                                           : nullptr;
+      if (folder && folder->space != space->id)
+        folder = nullptr;
       base::AutoReset<bool> keep(&keep_open_, true);
-      MoveTab(tab, *space);
+      if (anchor || folder) {
+        MoveTabRelative(tab, *space, anchor, before, folder);
+      } else {
+        MoveTab(tab, *space);
+      }
+      Update();
+      return std::move(callback).Run(JsonOk());
+    }
+    if (action == "spaces.reorder") {
+      const auto* list = data.FindList("order");
+      if (!list)
+        return std::move(callback).Run(JsonError("invalid-args"));
+      std::vector<std::string> ids;
+      for (const auto& item : *list) {
+        if (item.is_string())
+          ids.push_back(item.GetString());
+      }
+      spaces.ReorderSpaces(browser, ids);
       Update();
       return std::move(callback).Run(JsonOk());
     }
@@ -2159,8 +2494,22 @@ void Panel::HandleSettingsCommand(const std::string& action,
 
   if (action == "settings.containers.delete") {
     const auto* id = data.FindString("id");
-    if (!id || !DeleteContainer(profile_, *id))
+    if (!id || !HasContainer(profile_, *id))
       return std::move(callback).Run(JsonError("no-such-container"));
+    const int open_tabs = CountContainerTabs(profile_, *id);
+    if (open_tabs > 0 && !data.FindBool("confirmed").value_or(false)) {
+      Update();
+      return std::move(callback).Run(
+          base::WriteJson(Dict()
+                              .Set("ok", false)
+                              .Set("error", "confirm-required")
+                              .Set("tab_count", open_tabs))
+              .value());
+    }
+    if (!DeleteContainer(profile_, *id)) {
+      Update();
+      return std::move(callback).Run(JsonError("close-vetoed"));
+    }
     Update();
     return std::move(callback).Run(JsonOk());
   }
@@ -2187,7 +2536,24 @@ void Panel::HandleSettingsCommand(const std::string& action,
       const auto* id = data.FindString("id");
       for (TemplateURL* engine : service->GetTemplateURLs()) {
         if (id && engine->sync_guid() == *id) {
+          service->SetIsActiveTemplateURL(engine, true);
           service->SetUserSelectedDefaultSearchProvider(engine);
+          Update();
+          return std::move(callback).Run(JsonOk());
+        }
+      }
+      return std::move(callback).Run(JsonError("no-such-engine"));
+    }
+    if (action == "settings.search.set_active") {
+      const auto* id = data.FindString("id");
+      const auto active = data.FindBool("active");
+      if (!id || !active)
+        return std::move(callback).Run(JsonError("invalid-args"));
+      for (TemplateURL* engine : service->GetTemplateURLs()) {
+        if (engine->sync_guid() == *id) {
+          if (!*active && engine == service->GetDefaultSearchProvider())
+            return std::move(callback).Run(JsonError("cannot-disable-default"));
+          service->SetIsActiveTemplateURL(engine, *active);
           Update();
           return std::move(callback).Run(JsonOk());
         }
@@ -2202,18 +2568,35 @@ void Panel::HandleSettingsCommand(const std::string& action,
       std::string trimmed;
       base::TrimWhitespaceASCII(*kw, base::TRIM_ALL, &trimmed);
       std::u16string kw16 = base::UTF8ToUTF16(trimmed);
+      const auto& cleared = prefs()->GetDict("open.search.cleared_aliases");
       TemplateURL* target = nullptr;
       for (TemplateURL* engine : service->GetTemplateURLs()) {
         if (engine->sync_guid() == *id) {
           target = engine;
-        } else if (!kw16.empty() && engine->keyword() == kw16) {
+        } else if (!kw16.empty() && !cleared.contains(engine->sync_guid()) &&
+                   engine->keyword() == kw16) {
           return std::move(callback).Run(JsonError("duplicate-keyword"));
         }
       }
-      if (!target || kw16.empty())
-        return std::move(callback).Run(JsonError("invalid-keyword"));
-      service->ResetTemplateURL(target, target->short_name(), kw16,
-                                target->url());
+      if (!target)
+        return std::move(callback).Run(JsonError("no-such-engine"));
+      if (kw16.empty()) {
+        {
+          ScopedDictPrefUpdate update(prefs(), "open.search.cleared_aliases");
+          update->Set(target->sync_guid(), true);
+        }
+        service->ResetTemplateURL(
+            target, target->short_name(),
+            base::UTF8ToUTF16("__open_no_alias_" + target->sync_guid()),
+            target->url());
+      } else {
+        {
+          ScopedDictPrefUpdate update(prefs(), "open.search.cleared_aliases");
+          update->Remove(target->sync_guid());
+        }
+        service->ResetTemplateURL(target, target->short_name(), kw16,
+                                  target->url());
+      }
       Update();
       return std::move(callback).Run(JsonOk());
     }
@@ -2279,8 +2662,11 @@ void Panel::HandleSettingsCommand(const std::string& action,
   if (action == "settings.shortcuts.reset") {
     const auto* act = data.FindString("action");
     bool force = data.FindBool("force").value_or(false);
-    if (!act || !ResetShortcutBinding(profile_, *act, force))
-      return std::move(callback).Run(JsonError("conflict-or-invalid"));
+    if (!act)
+      return std::move(callback).Run(JsonError("invalid-args"));
+    std::string err = ResetShortcutBinding(profile_, *act, force);
+    if (!err.empty())
+      return std::move(callback).Run(JsonError(err));
     Update();
     return std::move(callback).Run(JsonOk());
   }
@@ -2326,6 +2712,19 @@ void Panel::HandleSettingsCommand(const std::string& action,
       auto* tab = target->GetTabStripModel()->GetActiveTab();
       OpenLittleWindow(profile_, GURL(),
                        tab ? OpenTabData::From(tab).container() : "");
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.start_drag") {
+    if (auto* widget = GetWidget();
+        widget && !base::CommandLine::ForCurrentProcess()->HasSwitch(
+                      "automation-socket")) {
+      const int ox = data.FindInt("offset_x").value_or(0);
+      const int oy = data.FindInt("offset_y").value_or(0);
+      widget->RunMoveLoop(gfx::Vector2d(ox, oy),
+                          views::Widget::MoveLoopSource::kMouse,
+                          views::Widget::MoveLoopEscapeBehavior::kDontHide);
     }
     return std::move(callback).Run(JsonOk());
   }
@@ -2398,17 +2797,33 @@ void Panel::Activate(const std::string& id) {
     if (!std::ranges::contains(Model()->items, id, &Item::id))
       return;
     if (section_ == "history") {
-      if (prefs()->GetBoolean(kClosed))
-        Restore(id);
-      else
-        NavigateTo(browser, GURL(id));
+      auto weak = weak_.GetWeakPtr();
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        if (prefs()->GetBoolean(kClosed))
+          Restore(id);
+        else
+          NavigateTo(browser, GURL(id));
+      }
+      if (weak)
+        weak->Dismiss();
     } else if (section_ == "spaces") {
       auto* space = WindowSpaces::From(browser).Find(id);
-      Dismiss();
-      ActivateSpace(browser, *space);
+      auto weak = weak_.GetWeakPtr();
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        ActivateSpace(browser, *space);
+      }
+      if (weak)
+        weak->Dismiss();
     } else if (section_ == "downloads") {
-      Dismiss();
-      chrome::ExecuteCommand(browser, IDC_SHOW_DOWNLOADS);
+      auto weak = weak_.GetWeakPtr();
+      {
+        base::AutoReset<bool> keep(&keep_open_, true);
+        chrome::ExecuteCommand(browser, IDC_SHOW_DOWNLOADS);
+      }
+      if (weak)
+        weak->Dismiss();
     }
     return;
   }
@@ -2530,6 +2945,7 @@ Panel* FindDialog(Profile* profile, const std::string& kind) {
 
 Panels::Panels(BrowserView* owner, views::View* host)
     : owner_(owner), host_(host) {
+  space_routing::SetLittleWindowOpener(&OpenLittleWindow);
   changes_.Init(owner->browser()->GetProfile()->GetPrefs());
   changes_.Add("open.library.enabled", base::BindRepeating(
                                            [](Panels* panels) {
@@ -2646,6 +3062,19 @@ Panel* Panels::Show(const std::string& kind) {
   overlay_->Start();
   owner_->InvalidateLayout();
   return overlay_;
+}
+
+int Panels::LibraryWidth() const {
+  auto* lib = Find("library");
+  if (!lib)
+    return 0;
+  if (lib->library_width() > 0)
+    return lib->library_width();
+  const int win_w = owner_->width();
+  if (win_w <= 0)
+    return lib->section() == "spaces" ? 820 : 418;
+  return lib->section() == "spaces" ? std::min(820, win_w * 90 / 100)
+                                    : std::min(418, win_w * 95 / 100);
 }
 
 void Panels::Dismiss() {

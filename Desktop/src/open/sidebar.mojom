@@ -91,6 +91,8 @@ struct SidebarModel {
   map<string, string> calendar_contexts;
   bool media_bar_visible;
   array<MediaCard> media_cards;
+  bool show_new_tab;
+  bool new_tab_top;
 };
 
 struct SidebarRegion {

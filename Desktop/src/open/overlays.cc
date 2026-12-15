@@ -1465,6 +1465,7 @@ class Host : public views::View,
   std::optional<Binding> pending;
   std::optional<Binding> blocked;
   base::TimeTicks deadline;
+  base::TimeTicks quit_confirm_deadline;
   base::TimeTicks timestamp;
   raw_ptr<content::RenderWidgetHost> target = nullptr;
   base::OneShotTimer timeout;
@@ -1572,7 +1573,8 @@ FrameMode GetFrameMode(views::View* view) {
           !single,
           WindowSpaces::From(host->window()).little(),
           host->panels.Find("welcome") != nullptr,
-          WindowSpaces::From(host->window()).urlbar_only()};
+          WindowSpaces::From(host->window()).urlbar_only(),
+          host->panels.LibraryWidth()};
 }
 
 void InstallOverlays(BrowserView* view) {
@@ -1736,6 +1738,21 @@ bool RunAction(Window* window, std::string_view id) {
     return true;
   }
   const auto* binding = FindShortcut(id);
+  if (id == "key_quitApplication" &&
+      window->GetProfile()->GetPrefs()->GetBoolean("open.warn_on_quit_shortcut")) {
+    const auto now = base::TimeTicks::Now();
+    if (now >= host->quit_confirm_deadline) {
+      host->quit_confirm_deadline = now + base::Seconds(2);
+      const std::string chord = binding ? binding->Chord(true) : "Quit";
+      ShowToast(view, "quit-confirm",
+                "Press " + chord + " again to quit",
+                "Confirm before quitting with shortcut");
+      return true;
+    }
+    host->quit_confirm_deadline = {};
+    if (host->toasts())
+      host->toasts()->Hide("quit-confirm");
+  }
   if (binding && binding->command)
     return chrome::ExecuteCommand(window, binding->command);
   if (id == "key_selectAll") {

@@ -5,12 +5,16 @@
  *
  * Open Desktop Settings window controller.
  * Adapted from Zen 1.26b (a9b6d24f):
- *   src/zen/settings/ZenSettings.mjs
- *   src/zen/settings/panes/ZenSettingsGeneralPane.mjs
- *   src/zen/settings/panes/ZenSettingsAppearancePane.mjs
- *   src/zen/settings/panes/ZenSettingsContainersPane.mjs
- *   src/zen/settings/panes/ZenSettingsLinksPane.mjs
- *   src/zen/settings/panes/ZenSettingsShortcutsPane.mjs
+ *   src/zen/settings/ZenSettingsWindow.mjs
+ *   src/zen/settings/sections/ZenSettingsGeneral.mjs
+ *   src/zen/settings/sections/ZenSettingsAppearance.mjs
+ *   src/zen/settings/sections/ZenSettingsContainers.mjs
+ *   src/zen/settings/sections/ZenSettingsLinks.mjs
+ *   src/zen/settings/sections/ZenSettingsSearch.mjs
+ *   src/zen/settings/sections/ZenSettingsLanguage.mjs
+ *   src/zen/settings/sections/ZenSettingsShortcuts.mjs
+ *   src/zen/settings/sections/ZenSettingsAdvanced.mjs
+ *   src/zen/settings/sections/ZenSettingsFilter.mjs
  */
 
 import {el, isMacPlatform, runCommand, watchSurface} from './common.js';
@@ -160,9 +164,34 @@ const conflictDialog = document.getElementById('shortcut-conflict-dialog') as HT
 const conflictMsg = document.getElementById('shortcut-conflict-msg') as HTMLElement;
 const conflictCancelBtn = document.getElementById('conflict-cancel-btn') as HTMLButtonElement;
 const conflictReassignBtn = document.getElementById('conflict-reassign-btn') as HTMLButtonElement;
+const resetAllDialog = document.getElementById('shortcuts-reset-all-dialog') as HTMLDialogElement;
+const resetAllCancelBtn = document.getElementById('reset-all-cancel-btn') as HTMLButtonElement;
+const resetAllConfirmBtn = document.getElementById('reset-all-confirm-btn') as HTMLButtonElement;
+const settingsHeader = document.getElementById('settings-header') as HTMLElement;
+const settingsTitle = document.getElementById('settings-title') as HTMLElement;
+const settingsCloseBtn = document.getElementById('settings-close-btn') as HTMLButtonElement;
+const settingsSidebar = document.getElementById('settings-sidebar') as HTMLElement;
 
 filterIcon.appendChild(svgIcon('search', 14));
 filterClearBtn.appendChild(svgIcon('close', 12));
+settingsCloseBtn.appendChild(svgIcon('close', 12));
+settingsCloseBtn.addEventListener('click', () => handler.dismiss());
+
+function bindWindowDrag(elTarget: HTMLElement): void {
+  elTarget.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0)
+      return;
+    const hit = ev.target as HTMLElement | null;
+    if (hit?.closest('button, input, select, a, textarea, [role="button"]'))
+      return;
+    void runCommand(handler, 'settings.start_drag', {
+      offset_x: Math.round(ev.clientX),
+      offset_y: Math.round(ev.clientY),
+    });
+  });
+}
+bindWindowDrag(settingsHeader);
+bindWindowDrag(settingsSidebar);
 
 let currentModel: PanelModel | null = null;
 let currentPayload: SettingsPayload | null = null;
@@ -184,6 +213,7 @@ let pendingConflictBind: {
   shift: boolean;
   meta: boolean;
 } | null = null;
+let pendingConflictReset = '';
 let shortcutAlertText = '';
 let shortcutAlertKind = '';
 let draggingContainerId = '';
@@ -346,7 +376,7 @@ containerDelConfirm.addEventListener('click', () => {
   deletingContainerId = '';
   containerDelDialog.close();
   if (id)
-    void runCommand(handler, 'settings.containers.delete', {id});
+    void runCommand(handler, 'settings.containers.delete', {id, confirmed: true});
 });
 
 // Search engine add modal
@@ -373,15 +403,27 @@ searchAddForm.addEventListener('submit', async (ev) => {
 // Shortcut conflict modal
 conflictCancelBtn.addEventListener('click', () => {
   pendingConflictBind = null;
+  pendingConflictReset = '';
   conflictDialog.close();
 });
 conflictReassignBtn.addEventListener('click', async () => {
   const req = pendingConflictBind;
+  const resetAct = pendingConflictReset;
   pendingConflictBind = null;
+  pendingConflictReset = '';
   conflictDialog.close();
-  if (!req)
-    return;
-  await runCommand(handler, 'settings.shortcuts.bind', {...req, force: true});
+  if (req) {
+    await runCommand(handler, 'settings.shortcuts.bind', {...req, force: true});
+  } else if (resetAct) {
+    await runCommand(handler, 'settings.shortcuts.reset', {action: resetAct, force: true});
+  }
+});
+
+resetAllCancelBtn.addEventListener('click', () => resetAllDialog.close());
+resetAllConfirmBtn.addEventListener('click', () => {
+  resetAllDialog.close();
+  shortcutAlertText = '';
+  void runCommand(handler, 'settings.shortcuts.reset_all');
 });
 
 // --- Toggle / row builders ---------------------------------------------------
@@ -745,8 +787,8 @@ function buildPanesOnce(): void {
     extSw.addEventListener('click', () => {
       if (!currentPayload)
         return;
-      const on = currentPayload.prefs.default_external_route === 'little';
-      setPref('default_external_route', on ? 'current' : 'little');
+      const on = currentPayload.prefs.default_external_route === 'little-window';
+      setPref('default_external_route', on ? 'most-recent-space' : 'little-window');
     });
     extRow.append(extText, extSw);
     littleCard.appendChild(extRow);
@@ -895,7 +937,15 @@ function buildPanesOnce(): void {
     const sel = el('select', 'pill-select');
     sel.id = 'language-select';
     sel.addEventListener('change', () => setPref('app_locale', sel.value));
-    row.append(text, sel);
+    const moreLangBtn = el('button', 'pill-btn', 'More languages...');
+    moreLangBtn.id = 'language-more-btn';
+    moreLangBtn.type = 'button';
+    moreLangBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/languages'});
+    });
+    const langControls = el('div', 'controls-row');
+    langControls.append(sel, moreLangBtn);
+    row.append(text, langControls);
     card.appendChild(row);
 
     const webRow = el('div', 'setting-row');
@@ -965,7 +1015,8 @@ function buildPanesOnce(): void {
     resetAllBtn.type = 'button';
     resetAllBtn.addEventListener('click', () => {
       shortcutAlertText = '';
-      void runCommand(handler, 'settings.shortcuts.reset_all');
+      if (!resetAllDialog.open)
+        resetAllDialog.showModal();
     });
 
     const extBtn = el('button', 'pill-btn aside-btn', 'Extension Shortcuts');
@@ -1075,9 +1126,34 @@ function normalizeRecordedKey(ev: KeyboardEvent): string | null {
   return null;
 }
 
+function stopShortcutRecording(): void {
+  if (!recordingAction)
+    return;
+  recordingAction = '';
+  const hint = document.getElementById('shortcuts-art-hint');
+  if (hint)
+    hint.textContent = 'Click a keycap to record a new chord.';
+  updateShortcutsList();
+}
+
+window.addEventListener('blur', () => stopShortcutRecording());
+document.addEventListener('mousedown', (ev) => {
+  if (!recordingAction)
+    return;
+  const hit = ev.target as HTMLElement | null;
+  if (!hit?.closest(`.shortcut-keycap[data-action="${recordingAction}"]`))
+    stopShortcutRecording();
+}, true);
+
 document.addEventListener('keydown', (ev) => {
   if (!recordingAction)
     return;
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !active.classList.contains('shortcut-keycap') ||
+      active.dataset['action'] !== recordingAction) {
+    stopShortcutRecording();
+    return;
+  }
   ev.preventDefault();
   ev.stopPropagation();
   const action = recordingAction;
@@ -1147,9 +1223,13 @@ document.addEventListener('keydown', (ev) => {
       shortcutAlertKind = 'locked';
       updateShortcutsList();
     } else if (err.startsWith('conflict:')) {
-      const other = err.slice('conflict:'.length);
-      const otherTitle = currentPayload?.shortcuts.find(s => s.action === other)?.title ?? other;
+      const parts = err.slice('conflict:'.length).split(':');
+      const otherAction = parts[0] ?? '';
+      const otherTitle = parts.slice(1).join(':') ||
+          currentPayload?.shortcuts.find(s => s.action === otherAction)?.title ||
+          otherAction;
       pendingConflictBind = req;
+      pendingConflictReset = '';
       conflictMsg.textContent = `This shortcut is already assigned to "${otherTitle}". Reassign it?`;
       conflictDialog.showModal();
       updateShortcutsList();
@@ -1228,6 +1308,10 @@ function updateShortcutsList(): void {
       keyBtn.dataset['recording'] = String(isRec);
       keyBtn.textContent = isRec ? 'Press keys...' : (sc.display_chord || 'Not set');
       keyBtn.disabled = sc.locked;
+      keyBtn.addEventListener('blur', () => {
+        if (recordingAction === sc.action)
+          stopShortcutRecording();
+      });
       keyBtn.addEventListener('click', () => {
         if (sc.locked)
           return;
@@ -1276,7 +1360,28 @@ function updateShortcutsList(): void {
         resetBtn.setAttribute('aria-label', `Reset ${sc.title}`);
         resetBtn.appendChild(svgIcon('retry', 13));
         resetBtn.addEventListener('click', () => {
-          void runCommand(handler, 'settings.shortcuts.reset', {action: sc.action, force: true});
+          shortcutAlertText = '';
+          void runCommand(handler, 'settings.shortcuts.reset', {action: sc.action, force: false})
+              .then((res) => {
+                if (res.ok)
+                  return;
+                const err = res.error ?? '';
+                if (err.startsWith('locked-conflict:')) {
+                  const other = err.slice('locked-conflict:'.length);
+                  shortcutAlertText = `Default shortcut is reserved by "${other}" and cannot be restored.`;
+                  shortcutAlertKind = 'locked';
+                  updateShortcutsList();
+                } else if (err.startsWith('conflict:')) {
+                  const parts = err.slice('conflict:'.length).split(':');
+                  const otherTitle = parts.slice(1).join(':') || parts[0] || 'another action';
+                  pendingConflictBind = null;
+                  pendingConflictReset = sc.action;
+                  conflictMsg.textContent =
+                      `Restoring "${sc.title}" conflicts with "${otherTitle}". Reassign it?`;
+                  conflictDialog.showModal();
+                  updateShortcutsList();
+                }
+              });
         });
         controls.appendChild(resetBtn);
       }
@@ -1385,14 +1490,23 @@ function updateContainersList(): void {
     delBtn.setAttribute('aria-label', `Delete ${c.name}`);
     delBtn.appendChild(svgIcon('trash', 14));
     delBtn.addEventListener('click', () => {
-      if (c.tab_count > 0) {
+      const promptDelete = (count: number) => {
         deletingContainerId = c.id;
         containerDelTitle.textContent = `Delete "${c.name}"?`;
         containerDelMsg.textContent =
-            `This container currently has ${c.tab_count} open tab${c.tab_count === 1 ? '' : 's'}. Deleting it will close those tabs.`;
+            `This container currently has ${count} open tab${count === 1 ? '' : 's'}. Deleting it will close those tabs.`;
         containerDelDialog.showModal();
+      };
+      if (c.tab_count > 0) {
+        promptDelete(c.tab_count);
       } else {
-        void runCommand(handler, 'settings.containers.delete', {id: c.id});
+        void runCommand(handler, 'settings.containers.delete', {id: c.id, confirmed: false})
+            .then((res) => {
+              if (!res.ok && res.error === 'confirm-required') {
+                const liveCount = typeof res['tab_count'] === 'number' ? res['tab_count'] : 1;
+                promptDelete(liveCount);
+              }
+            });
       }
     });
 
@@ -1434,9 +1548,26 @@ function updateSearchEngines(): void {
     text.appendChild(el('span', 'row-desc', eng.url));
 
     const controls = el('div', 'shortcut-controls');
+    const activeSw = el('button', 'switch search-active-toggle');
+    activeSw.type = 'button';
+    activeSw.setAttribute('role', 'switch');
+    activeSw.setAttribute('aria-checked', String(eng.active));
+    activeSw.setAttribute('aria-label', `Show ${eng.name} in search`);
+    activeSw.disabled = eng.is_default;
+    activeSw.addEventListener('click', () => {
+      if (eng.is_default)
+        return;
+      void runCommand(handler, 'settings.search.set_active', {
+        id: eng.id,
+        active: !eng.active,
+      });
+    });
+    controls.appendChild(activeSw);
+
     const kwInput = el('input', 'keyword-input');
     kwInput.type = 'text';
     kwInput.value = eng.keyword;
+    kwInput.placeholder = 'No alias';
     kwInput.setAttribute('aria-label', `Keyword for ${eng.name}`);
     const commitKeyword = async () => {
       const next = kwInput.value.trim();
@@ -1450,7 +1581,7 @@ function updateSearchEngines(): void {
         if (errEl) {
           errEl.textContent = res.error === 'duplicate-keyword'
               ? `Keyword "${next}" is already used by another search engine.`
-              : 'Keyword cannot be empty.';
+              : `Could not update keyword (${res.error ?? 'invalid'}).`;
           errEl.hidden = false;
         }
         kwInput.value = eng.keyword;
@@ -1495,6 +1626,7 @@ function renderSidebar(): void {
     btn.appendChild(svgIcon(nav.id, 15));
     btn.appendChild(el('span', '', nav.label));
     btn.addEventListener('click', () => {
+      stopShortcutRecording();
       if (currentModel?.query) {
         filterInput.value = '';
         filterClearBtn.hidden = true;
@@ -1567,7 +1699,7 @@ function syncControls(): void {
 
   // Links specifics
   const littleExt = document.getElementById('pref-little-external');
-  littleExt?.setAttribute('aria-checked', String(p.default_external_route === 'little'));
+  littleExt?.setAttribute('aria-checked', String(p.default_external_route === 'little-window'));
   const littleSc = document.getElementById('links-little-shortcut');
   if (littleSc)
     littleSc.textContent = p.little_shortcut || 'Not set';
@@ -1682,10 +1814,16 @@ function applyPaneVisibilityAndFilter(): void {
 }
 
 page.update.addListener((model: PanelModel) => {
+  if (model.section !== 'shortcuts' && recordingAction)
+    recordingAction = '';
   currentModel = model;
   currentPayload = JSON.parse(model.payload || '{}') as SettingsPayload;
   buildPanesOnce();
   renderSidebar();
+  const activeNav = model.navigation.find(n => n.id === model.section);
+  settingsTitle.textContent = model.query.trim()
+      ? 'Search Results'
+      : (activeNav?.label ?? 'Settings');
   syncControls();
   applyPaneVisibilityAndFilter();
 });

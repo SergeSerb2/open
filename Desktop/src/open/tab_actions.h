@@ -40,6 +40,9 @@ void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);
 void ActivateSpace(BrowserWindowInterface* window, const Space& space);
+bool DeleteSpace(BrowserWindowInterface* window,
+                 const std::string& id,
+                 bool user_gesture = true);
 struct SpaceShortcutModifiers {
   int select;
   int cycle;
@@ -49,6 +52,11 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
 void MoveTab(tabs::TabInterface* tab, const Space& space);
+void MoveTabRelative(tabs::TabInterface* tab,
+                     const Space& space,
+                     tabs::TabInterface* anchor,
+                     bool before,
+                     const Folder* folder);
 base::expected<std::string, std::string_view> CreateFolder(
     BrowserWindowInterface* window,
     const std::vector<tabs::TabInterface*>& tabs,
@@ -67,6 +75,7 @@ struct PinnedItem {
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
 void ResetPin(tabs::TabInterface* tab, bool unload);
+bool HandlePinnedClose(tabs::TabInterface* tab);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);
 

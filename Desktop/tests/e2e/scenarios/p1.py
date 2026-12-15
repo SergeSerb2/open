@@ -138,12 +138,23 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
 
     if ctx.is_open() and not ctx.negative:
         ctx.step("open_library_sections_ui")
-        # Restore boosts tab visibility so all 6 sections are exercised.
+        # Restore boosts tab visibility so all 6 sections are exercised, and verify rail hide/show UI (L7).
         b.call("library.toggle", window=w1, tab="history")
         b.call("library.customize", window=w1, enabled=True)
         for sec in st1["sections"]:
             b.call("library.set_tab_hidden", window=w1, tab=sec, hidden=False)
+        lib_click(b, w1, '.rail-tab[data-section="boosts"] .rail-tab-toggle')
         b.call("library.customize", window=w1, enabled=False)
+        wait_until(
+            lambda: b.call("library.rendered", window=w1, selector='.rail-tab[data-section="boosts"]') is None,
+            timeout=5.0,
+            interval=0.1,
+            what="hidden section omitted from rail outside Customize mode",
+        )
+        b.call("library.customize", window=w1, enabled=True)
+        lib_click(b, w1, '.rail-tab[data-section="boosts"] .rail-tab-toggle')
+        b.call("library.customize", window=w1, enabled=False)
+        lib_element(b, w1, '.rail-tab[data-section="boosts"]')
         b.call("library.toggle", window=w1)
 
         # 1) Spaces section: create Space S2, open Spaces section, click S2 card to activate.
@@ -233,10 +244,9 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             media_dir = Path(tmpdir)
             (media_dir / "photo.png").write_bytes(_TINY_PNG)
             (media_dir / ".secret.png").write_bytes(_TINY_PNG)
-            try:
-                os.symlink(media_dir / "photo.png", media_dir / "link.png")
-            except OSError:
-                pass
+            symlink_path = media_dir / "link.png"
+            os.symlink(media_dir / "photo.png", symlink_path)
+            ctx.assert_true(symlink_path.is_symlink(), "media symlink fixture created")
             b.call("pref.set", name="library.media.folders", value=str(media_dir))
             b.call("pref.set", name="library.media.enabled", value=False)
             b.call("library.toggle", window=w1, tab="media")
@@ -254,6 +264,7 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             )
             lib_click(b, w1, '.media-card[data-name="photo.png"]')
             lib_element(b, w1, "#media-preview")
+            lib_element(b, w1, "#media-preview img")
             b.call("input.key", window=w1, chord="Escape", surface="library")
             wait_until(
                 lambda: b.call("library.rendered", window=w1, selector="#media-preview") is None,
@@ -357,14 +368,15 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
             what="forgotten history URL removed from HistoryService",
         )
 
-        # Forget This Site via UI (with confirmation) and assert all alt.test visits gone.
+        # Forget This Site via UI (with confirmation) and assert all alt.test visits gone while control site stays.
         lib_click(b, w1, '.history-row[data-host="alt.test"] .history-forget-site-btn')
         lib_click(b, w1, "#confirm-ok")
         wait_until(
-            lambda: all("alt.test" not in r["url"] for r in b.call("library.history_items", window=w1, closed_tabs=False)),
+            lambda: all("alt.test" not in r["url"] for r in b.call("library.history_items", window=w1, closed_tabs=False))
+            and any(url_stay == r["url"] for r in b.call("library.history_items", window=w1, closed_tabs=False)),
             timeout=6.0,
             interval=0.1,
-            what="Forget This Site removed all alt.test visits",
+            what="Forget This Site removed all alt.test visits while keeping unrelated control site",
         )
 
         # Clear History via UI and assert history is empty.
@@ -2541,16 +2553,33 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             what="confirmed container delete removed container and closed its open tab",
         )
 
-        # 3) Links pane: toggle Little Open external route and Glance modifier.
+        # 3) Links pane: toggle Little Open external route (little-window <-> most-recent-space) and verify real external routing.
         set_click(b, w1, '.cat-btn[data-pane="links"]')
-        set_click(b, w1, "#pref-little-external")
-        wait_until(
-            lambda: b.call("space_routing.list_rules")["default_external"] == "little",
-            timeout=5.0,
-            interval=0.1,
-            what="Links Little Open toggle updated space_routing default_external",
+        ctx.assert_eq(
+            b.call("space_routing.list_rules")["default_external"],
+            "little-window",
+            "default external route starts as little-window",
         )
         set_click(b, w1, "#pref-little-external")
+        wait_until(
+            lambda: b.call("space_routing.list_rules")["default_external"] == "most-recent-space",
+            timeout=5.0,
+            interval=0.1,
+            what="Links Little Open toggle switched default_external to most-recent-space",
+        )
+        ext_cur = b.call("space_routing.open_external", window=w1, url=fx.url("p/ext-current"))
+        ctx.assert_eq(ext_cur["little"], False, "external link stayed in normal window when most-recent-space")
+        ctx.assert_eq(ext_cur["window"], w1, "external link opened in current window")
+        set_click(b, w1, "#pref-little-external")
+        wait_until(
+            lambda: b.call("space_routing.list_rules")["default_external"] == "little-window",
+            timeout=5.0,
+            interval=0.1,
+            what="Links Little Open toggle switched default_external back to little-window",
+        )
+        ext_little = b.call("space_routing.open_external", window=w1, url=fx.url("p/ext-little"))
+        ctx.assert_eq(ext_little["little"], True, "external link opened in Little Open window when little-window")
+        b.call("window.close", window=ext_little["window"])
         set_click(b, w1, '[data-glance-mod="ctrl"]')
         wait_until(
             lambda: (el := b.call("settings.rendered", selector='[data-glance-mod="ctrl"]')) is not None
@@ -2560,17 +2589,21 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             what="Glance modifier pill switched to ctrl",
         )
 
-        # 4) Shortcuts pane: locked conflict alert, rebind library-toggle, send NEW chord in real browser, reset.
+        # 4) Shortcuts pane: locked conflict alert (Accel+w & Alt+f), rebind library-toggle, send NEW chord, reset with confirmation.
         set_click(b, w1, '.cat-btn[data-pane="shortcuts"]')
         set_click(b, w1, "#shortcuts-search")
         b.call("input.type", window=w1, text="Library", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')
 
-        # Locked conflict check (Accel+w belongs to locked close-tab).
+        # Locked conflict check (Accel+w belongs to locked close-tab; Alt+f reserved by app menu).
         set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
         b.call("input.key", window=w1, chord="Accel+w", surface="settings")
         alert = set_element(b, "#shortcuts-alert")
         ctx.assert_true("reserved" in alert["text"].lower(), "locked conflict alert shown", actual=alert)
+        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
+        b.call("input.key", window=w1, chord="Alt+f", surface="settings")
+        alert_altf = set_element(b, "#shortcuts-alert")
+        ctx.assert_true("reserved" in alert_altf["text"].lower(), "Alt+F reserved conflict alert shown", actual=alert_altf)
 
         # Real rebind to Accel+Shift+y -> close Settings -> press Accel+Shift+y in browser -> Library opens!
         set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
@@ -2597,16 +2630,25 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("library.toggle", window=w1)
         b.call("settings.open", pane="shortcuts")
         set_click(b, w1, "#shortcuts-reset-all")
+        set_click(b, w1, "#reset-all-confirm-btn")
         wait_until(
             lambda: any(
-                s["action"] == "library-toggle" and all("Y" not in ch for ch in s["chords"])
+                s["action"] == "library-toggle"
+                and len(s["chords"]) > 0
+                and all("Y" not in ch for ch in s["chords"])
                 for s in b.call("shortcuts.list")
             ),
             timeout=5.0,
             interval=0.1,
-            what="Reset All restored default library-toggle shortcut",
+            what="confirmed Reset All restored non-empty default library-toggle shortcut",
         )
-        b.call("settings.close")
+        set_click(b, w1, "#settings-close-btn")
+        wait_until(
+            lambda: not b.call("settings.state")["open"],
+            timeout=5.0,
+            interval=0.1,
+            what="Settings visible close button closed Settings window",
+        )
 
 
 def p1_17_settings_appearance_and_advanced(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:

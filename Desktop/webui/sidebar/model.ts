@@ -112,6 +112,8 @@ export interface SidebarModel {
   readonly tabs: readonly Tab[];
   // Media and WebRTC sharing control cards at the bottom of the sidebar.
   readonly media?: MediaBarState;
+  readonly showNewTab?: boolean;
+  readonly newTabTop?: boolean;
 }
 
 // User actions the sidebar sends back to the browser. The browser validates

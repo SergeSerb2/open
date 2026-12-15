@@ -208,6 +208,7 @@ constexpr Command kCommands[] = {
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
     {"space_routing.match", "url:s from_external:b?"},
+    {"space_routing.open_external", "window:i url:s"},
     {"boosts.create",
      "domain:s name:s? custom_css:s? enable_color_boost:b? smart_invert:b? "
      "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
@@ -1680,7 +1681,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(
             Error("invalid_args", "Invalid space routing rule"));
       }
-      rules.push_back({"", *ref, *open_in, *match_type});
+      const auto* container = dict ? dict->FindString("container") : nullptr;
+      rules.push_back(
+          {"", *ref, *open_in, *match_type, container ? *container : ""});
     }
     std::optional<std::string> default_ext;
     if (const auto* def = args.FindString("default_external")) {
@@ -1703,7 +1706,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                      .Set("id", r.id)
                      .Set("reference", r.reference)
                      .Set("open_in", r.open_in)
-                     .Set("match_type", r.match_type));
+                     .Set("match_type", r.match_type)
+                     .Set("container", r.container));
     }
     return std::move(reply).Run(
         Success(Value(Dict()
@@ -1716,6 +1720,30 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         profile, *args.FindString("url"),
         args.FindBool("from_external").value_or(false));
     return std::move(reply).Run(Success(Value(Dict().Set("target", target))));
+  }
+  if (cmd == "space_routing.open_external") {
+    auto* window = FindWindow(*args.FindInt("window"));
+    if (!window)
+      return std::move(reply).Run(Error("not_found", "Unknown window"));
+    const GURL url(*args.FindString("url"));
+    if (!url.is_valid())
+      return std::move(reply).Run(Error("invalid_args", "Invalid URL"));
+    NavigateParams params(window, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.open_from_external = true;
+    Navigate(&params);
+    auto* dest_win = params.browser;
+    auto* contents = params.navigated_or_inserted_contents.get();
+    auto* tab =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (!dest_win || !tab)
+      return std::move(reply).Run(Error("failed", "External navigation failed"));
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("window", dest_win->GetSessionID().id())
+            .Set("little", WindowSpaces::From(dest_win).little())
+            .Set("space", OpenTabData::From(tab).space())
+            .Set("tab", OpenTabData::Id(tab)))));
   }
   if (cmd == "boosts.create") {
     auto* profile = ProfileManager::GetLastUsedProfile();

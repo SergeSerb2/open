@@ -43,6 +43,7 @@ void ScanMediaFolders(const std::string& pref_value,
 
 void ReadMediaDataUrl(
     const base::FilePath& path,
+    uint32_t max_dim,
     base::OnceCallback<void(std::optional<std::string>)> callback);
 
 }  // namespace open_desktop

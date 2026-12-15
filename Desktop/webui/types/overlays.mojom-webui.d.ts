@@ -227,7 +227,7 @@ export interface PanelHandlerRemote {
   advance(essentials: number[]): void;
   back(): void;
   command(action: string, payload: string): Promise<{ result: string }>;
-  readMediaData(path: string): Promise<{ dataUrl: string | null }>;
+  readMediaData(path: string, maxDim: number): Promise<{ dataUrl: string | null }>;
 }
 
 export class PanelHandler {

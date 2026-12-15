@@ -5,7 +5,10 @@
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
   Open Desktop Settings dialog.
-  Adapted from Zen 1.26b (a9b6d24f): src/zen/settings/zen-settings.xhtml
+  Adapted from Zen 1.26b (a9b6d24f):
+    src/zen/settings/zen-settings-window.inc.xhtml
+    src/zen/settings/sidebar.inc.xhtml
+    src/zen/settings/panes/*.inc.xhtml
 -->
 <html lang="en">
 <head>
@@ -31,6 +34,10 @@
     </aside>
 
     <main id="settings-main">
+      <header id="settings-header">
+        <h1 id="settings-title">General</h1>
+        <button id="settings-close-btn" class="window-close-btn" type="button" aria-label="Close Settings" title="Close"></button>
+      </header>
       <div id="settings-panes"></div>
       <div id="settings-empty" class="empty-state" hidden>
         <h3>No matching settings</h3>
@@ -141,6 +148,20 @@
     <footer class="dialog-actions">
       <button id="conflict-cancel-btn" class="pill-btn" type="button">Cancel</button>
       <button id="conflict-reassign-btn" class="pill-btn primary-btn" type="button">Reassign</button>
+    </footer>
+  </dialog>
+
+  <!-- Reset all shortcuts confirmation modal -->
+  <dialog id="shortcuts-reset-all-dialog" class="modal-dialog">
+    <header class="dialog-header">
+      <h3>Reset All Shortcuts?</h3>
+    </header>
+    <div class="dialog-body">
+      <p class="muted">Restore every keyboard shortcut to its default binding?</p>
+    </div>
+    <footer class="dialog-actions">
+      <button id="reset-all-cancel-btn" class="pill-btn" type="button">Cancel</button>
+      <button id="reset-all-confirm-btn" class="pill-btn danger-btn" type="button">Reset All</button>
     </footer>
   </dialog>
 

@@ -54,9 +54,9 @@ std::string SetShortcutBinding(Profile* profile,
                                int modifiers,
                                bool force = false);
 bool ClearShortcutBinding(Profile* profile, std::string_view action);
-bool ResetShortcutBinding(Profile* profile,
-                          std::string_view action,
-                          bool force = false);
+std::string ResetShortcutBinding(Profile* profile,
+                                 std::string_view action,
+                                 bool force = false);
 void ResetAllShortcuts(Profile* profile);
 int ParseShortcutKey(std::string_view key);
 int ParseShortcutModifiers(bool ctrl, bool alt, bool shift, bool meta);

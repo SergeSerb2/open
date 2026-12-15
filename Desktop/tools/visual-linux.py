@@ -144,16 +144,21 @@ def capture_panels(app, binary):
                     time.sleep(0.7)
                     if app == "open":
                         box = browser.call("library.rendered", window=w, selector="#library-root")
+                        if not box or box["width"] <= 0 or box["height"] <= 0:
+                            raise RuntimeError(f"Open Library selector #library-root missing or empty: {box!r}")
                         browser.call("capture.window", window=w, path=str(png))
-                        rect = [0, 0, int(round(box["width"])), int(round(box["height"]))] if box else [0, 0, 418, 900]
+                        rect = [int(round(box.get("x", 0))), int(round(box.get("y", 0))),
+                                int(round(box["width"])), int(round(box["height"]))]
                     else:
                         browser.call("capture.window", window=w, path=str(png))
                         rect = browser._client.execute_script("""
                             const lib = document.querySelector('zen-library');
-                            if (!lib) return [0, 0, 418, 900];
+                            if (!lib) return null;
                             const r = lib.getBoundingClientRect();
                             return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
                         """)
+                        if not rect or rect[2] <= 0 or rect[3] <= 0:
+                            raise RuntimeError(f"Zen Library element zen-library missing or empty: {rect!r}")
                 else:
                     if browser.call("library.state", window=w)["open"]:
                         browser.call("library.toggle", window=w)
@@ -162,6 +167,8 @@ def capture_panels(app, binary):
                     time.sleep(0.8)
                     if app == "open":
                         cap = browser.call("settings.capture", path=str(png))
+                        if not cap or cap["width"] <= 0 or cap["height"] <= 0:
+                            raise RuntimeError(f"Open Settings capture returned empty bounds: {cap!r}")
                         rect = [0, 0, int(cap["width"]), int(cap["height"])]
                     else:
                         full = ImageGrab.grab(xdisplay=browser.display)
@@ -171,16 +178,16 @@ def capture_panels(app, binary):
                             return [Math.round(win.screenX), Math.round(win.screenY),
                                     Math.round(win.outerWidth), Math.round(win.outerHeight)];
                         """)
-                        if raw:
-                            x, y, rw, rh = raw
-                            x0, y0 = max(0, x), max(0, y)
-                            x1, y1 = min(full.width, x + rw), min(full.height, y + rh)
-                            cropped = full.crop((x0, y0, x1, y1))
-                            cropped.save(png)
-                            rect = [0, 0, cropped.width, cropped.height]
-                        else:
-                            full.save(png)
-                            rect = [0, 0, full.width, full.height]
+                        if not raw or raw[2] <= 0 or raw[3] <= 0:
+                            raise RuntimeError(f"Zen Settings window bounds missing or empty: {raw!r}")
+                        x, y, rw, rh = raw
+                        x0, y0 = max(0, x), max(0, y)
+                        x1, y1 = min(full.width, x + rw), min(full.height, y + rh)
+                        if x1 <= x0 or y1 <= y0:
+                            raise RuntimeError(f"Zen Settings crop outside display: raw={raw!r}, display={full.size!r}")
+                        cropped = full.crop((x0, y0, x1, y1))
+                        cropped.save(png)
+                        rect = [0, 0, cropped.width, cropped.height]
                 (dest / f"{key}.json").write_text(json.dumps({"rect": rect}))
                 print(png, rect, flush=True)
             if browser.call("settings.state")["open"]:
@@ -245,14 +252,27 @@ def section(theme, key, title, note, root=ROOT):
         receipts.append(data)
         if key in SITE or key in PANELS:
             rect = tuple(round(v) for v in data["rect"])
+            if len(rect) != 4 or rect[2] <= 0 or rect[3] <= 0:
+                raise ValueError(f"Missing or empty measured rect for {app} {key}: {rect!r}")
             boxes.append(rect)
             details.append(f"<li>{app.title()} · size {image.size}, rect {rect}</li>")
         else:
             details.append(f"<li>{app.title()} · {metrics(data, key=key)}</li>")
+    def pad_to(im, w, h, fill):
+        if im.size == (w, h):
+            return im
+        canvas = Image.new("RGB", (w, h), fill)
+        canvas.paste(im, (0, 0))
+        return canvas
+
+    size_note = ""
     if images[0].size != images[1].size:
-        w_min = min(images[0].width, images[1].width)
-        h_min = min(images[0].height, images[1].height)
-        aligned = [im.crop((0, 0, w_min, h_min)) for im in images]
+        w_max = max(images[0].width, images[1].width)
+        h_max = max(images[0].height, images[1].height)
+        size_note = f" Size mismatch Open {images[0].size} vs Zen {images[1].size}."
+        # Pad with opposite colors so uncovered regions always register as changed pixels.
+        aligned = [pad_to(images[0], w_max, h_max, (0, 0, 0)),
+                   pad_to(images[1], w_max, h_max, (255, 255, 255))]
         diff = ImageChops.difference(*aligned)
     else:
         diff = ImageChops.difference(*images)
@@ -263,18 +283,21 @@ def section(theme, key, title, note, root=ROOT):
     sidebar_share = None
     sb_note = ""
     if boxes:
-        # Align by measured origins. Include the background around a smaller panel.
+        # Align by measured origins across the full extent; never discard size regressions.
         width, height = (max(box[i] for box in boxes) for i in (2, 3))
         if key in PANELS and key.startswith("settings-"):
-            width = min(im.width for im in images)
-            height = min(im.height for im in images)
-        crops = [im.crop((x, y, x + width, y + height))
-                 for im, (x, y, _, _) in zip(images, boxes)]
+            width = max(im.width for im in images)
+            height = max(im.height for im in images)
+        crops = [
+            pad_to(im.crop((x, y, min(im.width, x + width), min(im.height, y + height))),
+                   width, height, (0, 0, 0) if idx == 0 else (255, 255, 255))
+            for idx, (im, (x, y, _, _)) in enumerate(zip(images, boxes))
+        ]
         panel = ImageChops.difference(*crops)
         panel.point(lambda v: min(255, v * 4)).save(root / theme / f"{key}-panel-diff.png")
         panel_share = changed(panel)
-        note += f" Aligned {width} × {height} panel difference {panel_share:.2%}."
-        print(theme, key, boxes, f"panel {panel_share:.2%}, window {share:.2%}")
+        note += f"{size_note} Aligned {width} × {height} panel difference {panel_share:.2%}."
+        print(theme, key, boxes, f"panel {panel_share:.2%}, window {share:.2%}{size_note}")
         sidebar_share = panel_share
     else:
         sb_w = int(round(receipts[0]["ui.layout"]["regions"]["sidebar"]["width"]))

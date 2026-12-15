@@ -12,6 +12,8 @@
 #include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "components/download/public/common/download_item.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -36,6 +38,7 @@ struct HistoryRow {
   std::string url;
   std::string title;
   std::string host;
+  std::string site_domain;
   int64_t timestamp_ms = 0;
   int visit_count = 1;
   bool is_closed = false;
@@ -46,6 +49,7 @@ class Panel : public PanelBase,
               public sessions::TabRestoreServiceObserver,
               public content::DownloadManager::Observer,
               public download::DownloadItem::Observer,
+              public BrowserCollectionObserver,
               public TabStripModelObserver {
   METADATA_HEADER(Panel, FloatingView)
  public:
@@ -55,6 +59,7 @@ class Panel : public PanelBase,
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
+  int library_width() const { return library_width_; }
   ~Panel() override;
   void Start();
   void Update() override;
@@ -68,11 +73,14 @@ class Panel : public PanelBase,
   bool SetLayout(const std::string& layout);
   void SetRecommended(bool enabled);
   void History(bool closed, base::OnceCallback<void(PanelItems)> callback);
-  std::string Restore(const std::string& url);
+  std::string Restore(const std::string& url,
+                      std::optional<int> closed_id = std::nullopt,
+                      bool background = false);
 
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
 
   // mojom::PanelHandler
+  void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
   void Dismiss() override;
   void SelectSection(const std::string& section) override;
   void Customize(bool enabled) override;
@@ -86,6 +94,7 @@ class Panel : public PanelBase,
                const std::string& payload,
                CommandCallback callback) override;
   void ReadMediaData(const std::string& path,
+                     uint32_t max_dim,
                      ReadMediaDataCallback callback) override;
 
  private:
@@ -121,6 +130,10 @@ class Panel : public PanelBase,
   void OnDownloadRemoved(download::DownloadItem* download) override;
   void OnDownloadDestroyed(download::DownloadItem* download) override;
 
+  // BrowserCollectionObserver
+  void OnBrowserCreated(BrowserWindowInterface* browser) override;
+  void OnBrowserClosed(BrowserWindowInterface* browser) override;
+
   // TabStripModelObserver
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,
@@ -136,18 +149,27 @@ class Panel : public PanelBase,
   std::string query_;
   bool customizing_ = false;
   bool keep_open_ = false;
+  int library_width_ = 0;
   size_t step_ = 0;
   std::vector<uint32_t> essentials_;
   std::string history_sort_ = "date";
   int history_when_days_ = 0;  // 0 = default 120 days
+  size_t history_limit_ = 100;
+  bool history_has_more_ = false;
   std::vector<HistoryRow> history_rows_;
+  base::CancelableTaskTracker history_query_tracker_;
   base::CancelableTaskTracker history_tracker_;
   raw_ptr<sessions::TabRestoreService> restore_ = nullptr;
   raw_ptr<content::DownloadManager> download_manager_ = nullptr;
   base::ScopedMultiSourceObservation<download::DownloadItem,
                                      download::DownloadItem::Observer>
       download_items_{this};
+  base::ScopedMultiSourceObservation<TabStripModel, TabStripModelObserver>
+      tab_strips_{this};
+  base::ScopedObservation<ProfileBrowserCollection, BrowserCollectionObserver>
+      browsers_{this};
   bool media_scanning_ = false;
+  uint64_t media_scan_generation_ = 0;
   MediaScanResult media_scan_;
   std::set<std::string> scanned_media_paths_;
   bool is_default_browser_ = false;
@@ -165,6 +187,7 @@ class Panels {
   Panel* Show(const std::string& kind);
   Panel* Find(const std::string& kind) const;
   Panel* overlay() const { return overlay_; }
+  int LibraryWidth() const;
   void Dismiss();
   bool ToggleLibrary(const std::string& section);
   void MaybeWelcome();

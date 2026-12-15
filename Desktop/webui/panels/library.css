@@ -1019,3 +1019,23 @@ body {
   justify-content: flex-end;
   gap: 8px;
 }
+
+.space-tab-row.drop-before {
+  box-shadow: inset 0 2px 0 var(--lib-accent);
+}
+
+.space-tab-row.drop-after {
+  box-shadow: inset 0 -2px 0 var(--lib-accent);
+}
+
+.space-folder-head.drag-over {
+  background: color-mix(in srgb, var(--lib-accent) 16%, transparent);
+}
+
+.space-card.drop-before {
+  box-shadow: inset 3px 0 0 var(--lib-accent);
+}
+
+.space-card.drop-after {
+  box-shadow: inset -3px 0 0 var(--lib-accent);
+}

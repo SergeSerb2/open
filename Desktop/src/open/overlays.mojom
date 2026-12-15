@@ -160,7 +160,7 @@ interface PanelHandler {
   Advance(array<uint32> essentials);
   Back();
   Command(string action, string payload) => (string result);
-  ReadMediaData(string path) => (string? data_url);
+  ReadMediaData(string path, uint32 max_dim) => (string? data_url);
 };
 
 enum MenuItemKind { kAction, kSubmenu, kSeparator };

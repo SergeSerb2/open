@@ -92,6 +92,8 @@ export interface SidebarModel {
   calendarContexts: Record<string, string>;
   mediaBarVisible: boolean;
   mediaCards: MediaCard[];
+  showNewTab: boolean;
+  newTabTop: boolean;
 }
 
 export interface SidebarRegion {
