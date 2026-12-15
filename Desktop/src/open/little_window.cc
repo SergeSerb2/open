@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "base/task/single_thread_task_runner.h"
+
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -40,9 +42,11 @@ Window* RegularWindow(Profile* profile) {
 }
 
 namespace {
-void SizeWindow(Window* window, bool compact) {
+void SizeWindow(Window* window,
+                bool compact,
+                std::optional<gfx::Point> anchor = {}) {
   auto* screen = display::Screen::Get();
-  auto center = screen->GetCursorScreenPoint();
+  auto center = anchor.value_or(screen->GetCursorScreenPoint());
   auto area = screen->GetDisplayNearestPoint(center).work_area();
   auto* prefs = window->GetProfile()->GetPrefs();
   gfx::Size size = compact ? gfx::Size(680, 66)
@@ -77,6 +81,7 @@ Window* OpenLittleWindow(Profile* profile,
                           ui::PAGE_TRANSITION_TYPED);
     params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.open_container = container;
+    params.open_skip_space_routing = true;
     Navigate(&params);
     if (!params.navigated_or_inserted_contents) {
       window->GetWindow()->Close();
@@ -86,25 +91,133 @@ Window* OpenLittleWindow(Profile* profile,
   }
   spaces.set_urlbar_only(url.is_empty());
   SizeWindow(window, url.is_empty());
+  window->GetWindow()->Show();
   if (url.is_empty()) {
     auto* field = BrowserView::GetBrowserViewForBrowser(window)
                       ->GetLocationBarView()
                       ->GetOmniboxView();
     field->SetFocus(false);
-    field->SetUserText(u"", false);
+    field->SetUserText(u"", true);
   } else {
     GetPanels(window)->Show("little");
   }
   return window;
 }
 
-void ExpandLittleWindow(Window* window) {
-  auto& spaces = WindowSpaces::From(window);
-  if (!spaces.urlbar_only())
+void OpenLittleLinkInBrowser(Window* source, const GURL& url) {
+  auto* profile = source->GetProfile();
+  auto* target = RegularWindow(profile);
+  if (!target)
+    target = chrome::OpenEmptyWindow(profile, false);
+  if (!target)
     return;
-  spaces.set_urlbar_only(false);
-  SizeWindow(window, false);
-  GetPanels(window)->Show("little");
+  NavigateParams params(target, url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.open_container =
+      OpenTabData::From(source->GetTabStripModel()->GetActiveTab()).container();
+  Navigate(&params);
+  target->GetWindow()->Activate();
+}
+
+void SwitchLittleContainer(Window* window, const std::string& container) {
+  auto& spaces = WindowSpaces::From(window);
+  auto* strip = window->GetTabStripModel();
+  auto* tab = strip->GetActiveTab();
+  if (!spaces.little() || !tab ||
+      (!container.empty() && !HasContainer(window->GetProfile(), container)) ||
+      OpenTabData::From(tab).container() == container)
+    return;
+  auto url = tab->GetContents()->GetVisibleURL();
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return;
+  NavigateParams params(window, url, ui::PAGE_TRANSITION_LINK);
+  params.open_container = container;
+  params.open_skip_space_routing = true;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.tabstrip_index = strip->active_index();
+  auto handle = tab->GetHandle();
+  Navigate(&params);
+  if (params.navigated_or_inserted_contents) {
+    spaces.Find(spaces.active())->container = container;
+    strip->CloseTab(handle, CLOSE_NONE);
+  }
+}
+
+int LittleNoticeHeight(BrowserView* view);
+void ResizeLittleField(Window* window, int height) {
+  const auto* state = window ? WindowSpaces::MaybeFrom(window) : nullptr;
+  if (!state || !state->urlbar_only())
+    return;
+  // Popup measurement runs inside Views layout. Do not re-enter it.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Window> owner, int measured) {
+            if (!owner || !WindowSpaces::From(owner.get()).urlbar_only())
+              return;
+            auto* widget =
+                BrowserView::GetBrowserViewForBrowser(owner.get())->GetWidget();
+            auto bounds = widget->GetWindowBoundsInScreen();
+            const int desired =
+                std::max(66, measured + 14) +
+                LittleNoticeHeight(
+                    BrowserView::GetBrowserViewForBrowser(owner.get()));
+            if (desired == bounds.height())
+              return;
+            bounds.set_height(desired);
+            bounds.AdjustToFit(
+                display::Screen::Get()
+                    ->GetDisplayNearestWindow(widget->GetNativeWindow())
+                    .work_area());
+            widget->SetBounds(bounds);
+          },
+          window->GetWeakPtr(), height));
+}
+
+void ExpandLittleWindow(Window* window) {
+  // Leave the commit notification before moving the live tab between strips.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Window> source) {
+            if (!source || !WindowSpaces::From(source.get()).urlbar_only())
+              return;
+            auto* view = BrowserView::GetBrowserViewForBrowser(source.get());
+            auto anchor =
+                view->GetWidget()->GetWindowBoundsInScreen().CenterPoint();
+            auto* target = source.get();
+#if BUILDFLAG(IS_LINUX)
+            target = OpenUnsyncedWindow(source->GetProfile(), true);
+            if (!target)
+              return;
+            auto* from = source->GetTabStripModel();
+            auto* to = target->GetTabStripModel();
+            auto* tab = from->GetActiveTab();
+            auto& spaces = WindowSpaces::From(target);
+            auto* space = spaces.Find(spaces.active());
+            space->container = OpenTabData::From(tab).container();
+            // UnloadController skips close requests during tab transfer.
+            // Release the guard before closing the old GTK window.
+            {
+              auto transfer = WindowSpaces::From(source.get()).BeginTransfer();
+              chrome::NewTab(source.get(), NewTabTypes::kNoUserAction);
+              auto blank = to->GetActiveTab()->GetHandle();
+              auto detached = from->DetachTabForInsertion(tab->GetHandle());
+              OpenTabData::From(tab).SetDetachedSpace(*space);
+              to->InsertDetachedTabAt(0, std::move(detached),
+                                      AddTabTypes::ADD_ACTIVE);
+              to->CloseTab(blank, CLOSE_NONE);
+            }
+#endif
+            WindowSpaces::From(target).set_urlbar_only(false);
+            SizeWindow(target, false, anchor);
+            GetPanels(target)->Show("little");
+#if BUILDFLAG(IS_LINUX)
+            target->GetWindow()->Show();
+            source->GetWindow()->Close();
+#endif
+          },
+          window->GetWeakPtr()));
 }
 
 Adoption AdoptLittleTabs(Window* source, const std::string& space) {

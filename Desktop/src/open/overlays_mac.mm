@@ -1,8 +1,10 @@
 #include "open/overlays.h"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
+#include "base/functional/bind.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/web_contents.h"
@@ -10,6 +12,17 @@
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop {
+
+base::OnceClosure CaptureLittleCaller() {
+  NSRunningApplication* caller =
+      NSWorkspace.sharedWorkspace.frontmostApplication;
+  if (!caller || [caller isEqual:NSRunningApplication.currentApplication])
+    return {};
+  return base::BindOnce(^{
+    if (!caller.terminated)
+      [caller activateWithOptions:0];
+  });
+}
 
 bool HandleOverlayEvent(NSEvent* event) {
   if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeMouseMoved &&
@@ -39,6 +52,29 @@ bool HandleOverlayEvent(NSEvent* event) {
                  event.type == NSEventTypeLeftMouseDown ||
                      event.type == NSEventTypeRightMouseDown);
   return false;
+}
+
+// The native material lives inside the transparent WebContents and follows
+// its measured menu. AppKit composites the rest of the browser underneath.
+void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
+  NSView* web = contents->GetNativeView().GetNativeNSView();
+  NSVisualEffectView* material =
+      objc_getAssociatedObject(web, @selector(material));
+  if (!material) {
+    material = [[NSVisualEffectView alloc] init];
+    material.material = NSVisualEffectMaterialMenu;
+    material.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    material.state = NSVisualEffectStateActive;
+    material.wantsLayer = YES;
+    material.layer.cornerRadius = 12;
+    material.layer.masksToBounds = YES;
+    [web addSubview:material positioned:NSWindowBelow relativeTo:nil];
+    objc_setAssociatedObject(web, @selector(material), material,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+  const auto y =
+      web.isFlipped ? bounds.y() : NSHeight(web.bounds) - bounds.bottom();
+  material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
 void SetNativeRects(content::WebContents* contents,

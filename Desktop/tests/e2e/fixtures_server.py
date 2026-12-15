@@ -240,6 +240,15 @@ class FixtureServer:
                     self.end_headers()
                     return
 
+                if path == "/receipt.txt":
+                    data = b"Page receipt"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
                 if path.startswith("/p/"):
                     name = path[len("/p/"):]
                     next_href = f"/p/{name}-2"
@@ -249,6 +258,8 @@ class FixtureServer:
                         f'<div><a id="next" href="{html.escape(next_href)}">Next Page</a>'
                         f'<a id="g" href="/p/glance-target">Preview Target</a></div>'
                     )
+                    if name == "little-1":
+                        body += '<a id="save" href="/receipt.txt" download="receipt.txt">Save receipt</a>'
                     self._send_html(_html_doc(f"Page {name}", body))
                     return
 

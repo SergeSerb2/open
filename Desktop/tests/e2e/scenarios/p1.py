@@ -138,6 +138,33 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
 # =============================================================================
 
 
+def panel_read(b: Any, window: int, surface: str, expression: str) -> Any:
+    return b.call("page.eval", target={"surface": surface, "window": window}, js=expression)
+
+
+def active_tab_id(b: Any, window: int) -> str:
+    return next(w["active_tab"] for w in b.call("window.list") if w["id"] == window)
+
+
+def panel_click(b: Any, window: int, surface: str, selector: str) -> None:
+    wait_until(lambda: panel_read(b, window, surface,
+               f"!!document.querySelector({json.dumps(selector)})?.checkVisibility()"),
+               timeout=6, interval=.05, what=f"visible {surface} {selector}")
+
+    def click_when_drawn():
+        # DOM layout can precede the next native input-region update.
+        try:
+            b.call("input.click", window=window, target={
+                "surface": surface, "tab": active_tab_id(b, window), "selector": selector})
+        except ProtocolError as error:
+            if error.code == "not_visible":
+                return False
+            raise
+        return True
+
+    wait_until(click_when_drawn, timeout=6, interval=.05, what=f"hit-testable {surface} {selector}")
+
+
 def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
@@ -147,6 +174,8 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
 
     ctx.step("after_2")
     url1 = fx.url("p/little-1")
+    if ctx.is_open() and not ctx.negative:
+        container = b.call("container.create", name="Reading")["container"]
     if ctx.negative:
         wl = b.call("window.new", synced=False)["window"]
     else:
@@ -165,6 +194,33 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     ctx.ref("default_height", st2["height"], compare_tol=40.0)
 
     ctx.step("after_3")
+    if ctx.is_open():
+        first = active_tab_id(b, wl)
+        b.wait_for_load(first, expected_url=url1)
+        ctx.assert_true("Little Open" in b.call("little_window.state", window=wl)["window_title"],
+                        "Little Open title suffix")
+        panel_click(b, wl, "little", ".intro button")
+        wait_until(lambda: panel_read(b, wl, "little", "!document.querySelector('.intro')"),
+                   what="introduction dismissed")
+        b.call("input.click", window=wl,
+               target={"surface": "page", "tab": first, "selector": "#save"})
+        wait_until(lambda: panel_read(b, wl, "little", """(() => {
+            const card = document.querySelector('.download');
+            return card?.innerText.includes('receipt.txt') &&
+                   card.innerText.includes('Complete') && card.innerText.includes('fixture.test');
+        })()"""), timeout=10, what="completed download card with name and host")
+        receipt = b.profile_dir / "Default" / "Downloads" / "receipt.txt"
+        ctx.assert_true("Page receipt" in receipt.read_text(), "real downloaded document")
+        panel_click(b, wl, "little", '[aria-label="Dismiss download"]')
+        wait_until(lambda: panel_read(b, wl, "little", "!document.querySelector('.download')"),
+                   what="download card dismissed")
+        ctx.assert_true(receipt.exists(), "dismissing a completed download keeps the file")
+        panel_click(b, wl, "little", ".container")
+        panel_click(b, wl, "little", f'.containers:popover-open [data-id="container:{container}"]')
+        switched = wait_until(lambda: t if (t := active_tab_id(b, wl)) != first else None,
+                              what="reopened in selected container")
+        b.wait_for_load(switched, expected_url=url1)
+        ctx.assert_eq(b.call("tab.get", tab=switched)["container"], container, "container changed")
     url2 = fx.url("p/little-2")
     t_l2 = b.call("tab.open", window=wl, url=url2, foreground=True)["tab"]
     b.wait_for_load(t_l2, expected_url=url2)
@@ -175,7 +231,11 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     )
 
     ctx.step("after_4")
-    b.call("little_window.open_in_space", window=wl, space=s2)
+    if ctx.is_open():
+        panel_click(b, wl, "little", '[aria-label="Choose Space"]')
+        panel_click(b, wl, "little", f'.picker:popover-open [data-space="{s2}"]')
+    else:
+        b.call("little_window.open_in_space", window=wl, space=s2)
     wait_until(
         lambda: all(w["id"] != wl for w in b.call("window.list")),
         timeout=10.0,
@@ -199,6 +259,9 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     before = b.call("library.state", window=w1)["closed_window_count"]
     little_url = fx.url("p/little-excluded")
     child = b.call("little_window.open", url=little_url)["window"]
+    if ctx.is_open():
+        ctx.assert_true(panel_read(b, child, "little", "!document.querySelector('.intro')"),
+                        "intro dismissal survives closing the window")
     extra_url = fx.url("p/little-closed")
     extra = b.call("tab.open", window=child, url=extra_url, foreground=True)["tab"]
     b.wait_for_load(extra, expected_url=extra_url)
@@ -257,6 +320,25 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
         n0,
         "W1 tab count unchanged after Escape dismiss",
     )
+
+    if ctx.is_open():
+        address = fx.url("p/expanded")
+        field = b.call("little_window.open")["window"]
+        b.call("input.type", window=field, text=address)
+        b.call("input.key", window=field, chord="Enter")
+        def expanded():
+            for win in b.call("window.list"):
+                if win["kind"] == "little" and not b.call("little_window.state", window=win["id"])["urlbar_only"]:
+                    return win
+        full = wait_until(expanded, timeout=10, interval=.1, what="Little Open expanded")
+        b.wait_for_load(full["active_tab"], expected_url=address)
+        state = b.call("little_window.state", window=full["id"])
+        ctx.assert_true(state["height"] > st2["height"], "window grew on navigation")
+        ctx.assert_true(state["open_in_space_visible"], "promotion is available")
+        panel_click(b, full["id"], "little", ".promote")
+        wait_until(lambda: len(b.call("window.list")) == 1, what="promoted window closed")
+        ctx.assert_eq(b.call("tab.get", tab=active_tab_id(b, w1))["url"], address,
+                      "navigation survived promotion")
 
 
 # =============================================================================
@@ -2155,8 +2237,15 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
 
     ctx.step("after_2")
     pages_seen: list[str] = []
+    if ctx.is_open():
+        ctx.assert_eq(st1["stage"], "splash", "first launch starts with the introduction")
     if st1["stage"] == "splash":
-        b.call("welcome.advance", window=w1)
+        if ctx.is_open():
+            ctx.assert_true(panel_read(b, w1, "welcome", "!!document.querySelector('.dawn .sun')"),
+                            "splash artwork rendered")
+            panel_click(b, w1, "welcome", ".primary")
+        else:
+            b.call("welcome.advance", window=w1)
         st2 = wait_until(
             lambda: st if (st := b.call("welcome.state", window=w1))["stage"] == "pages" else None,
             timeout=6.0,
@@ -2176,12 +2265,73 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         if cur["page_id"]:
             pages_seen.append(cur["page_id"])
         sel = [0, 1] if cur["page_id"] and "essential" in cur["page_id"].lower() else None
-        b.call("welcome.advance", window=w1, select_essentials=sel)
-        cur = b.call("welcome.state", window=w1)
+        if ctx.is_zen():
+            b.call("welcome.advance", window=w1, select_essentials=sel)
+            cur = b.call("welcome.state", window=w1)
+            continue
+
+        def click(selector: str) -> None:
+            panel_click(b, w1, "welcome", selector)
+
+        def change(selector: str, old_page: str) -> dict:
+            click(selector)
+            return wait_until(lambda: state if (state := b.call("welcome.state", window=w1))["page_id"]
+                              != old_page else None, timeout=8, interval=.05, what=f"left {old_page}")
+
+        page = cur["page_id"]
+        if page == "import":
+            ctx.assert_true(panel_read(b, w1, "welcome", """document.querySelector(
+                '[data-source="Start fresh"]').ariaPressed === 'true'"""), "import starts opt-in")
+            click('[data-source="Import from Chrome"]:enabled')
+            click('[data-profile="Work"]')
+            cur = change(".primary", page)
+            urls = [tab["url"] for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))]
+            ctx.assert_true(fx.url("p/import-Work") in urls, "selected Chrome bookmark imported", actual=urls)
+            ctx.assert_true(fx.url("p/import-Default") not in urls, "other profile untouched")
+            continue
+        if page == "colors":
+            click('[aria-label="Sky"]')
+            state = wait_until(lambda: st if (st := b.call("welcome.state", window=w1)).get("user_color")
+                               == 0x556AAC else None, what="theme service applied color")
+            ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],
+                          "Space stores the chosen color")
+        if page == "essentials":
+            for index in (0, 1):
+                click(f'.choice[data-id="{index}"]')
+        if page == "finish":
+            click(".primary")
+            # The final click destroys the panel and its Mojo channel. Observe
+            # completion through the browser before asking for the closed state.
+            wait_until(lambda: len(b.call("sidebar.tree", window=w1)["essentials"]) == 2,
+                       what="selected Essentials created")
+            cur = b.call("welcome.state", window=w1)
+            continue
+        cur = change(".primary", page)
+        if page == "search":
+            # The reference skips this optional page when the add-on is unavailable.
+            # Exercise both choices in Open before rejoining the common sequence.
+            ctx.assert_eq(cur["page_id"], "block-ads", "ad choice shown")
+            ctx.assert_true(panel_read(b, w1, "welcome", """document.querySelector(
+                '[data-id="block"]').ariaPressed === 'true'"""), "blocking is preselected")
+            click('[data-id="allow"]')
+            allowed = change(".primary", "block-ads")
+            ctx.assert_eq(allowed["ads_blocked"], False, "allow applied in the browser")
+            change("aside button:first-child", "essentials")
+            click('[data-id="block"]')
+            cur = change(".primary", "block-ads")
+            ctx.assert_eq(cur["ads_blocked"], True, "blocking enabled in the browser")
     ctx.assert_eq(cur["active"], False, "welcome wizard finished")
     ctx.assert_eq(cur["rendered"], False, "wizard no longer rendered")
     ctx.assert_eq(cur["chrome_hidden"], False, "main browser chrome restored after welcome")
     ctx.assert_non_empty(pages_seen, "walked through welcome pages")
+    if ctx.is_open():
+        ctx.assert_eq(pages_seen, ["import", "colors", "search", "essentials", "default-browser", "finish"],
+                      "all common pages visited in order")
+        tree = b.call("sidebar.tree", window=w1)
+        ctx.assert_eq(sorted(tab["url"] for tab in tree["essentials"]),
+                      ["https://discord.com/", "https://obsidian.md/"], "two real Essentials")
+        ctx.assert_true(any(node.get("name") == "Open basics" for space in tree["spaces"]
+                            for node in space["pinned"]), "starter folder created")
     ctx.ref("pages_count", len(pages_seen))
 
 
@@ -2587,6 +2737,27 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     ctx.ref("right_anchor_position", st4["anchor_position"])
     ctx.assert_ne(st4["anchor_position"], left_anchor, "popover anchor position flips when sidebar moves right")
 
+    if ctx.is_open():
+        b.call("site_control.close", window=w1)
+        for right, expected in ((True, "bottomright topright"), (False, "bottomleft topleft")):
+            b.call("pref.set", name="sidebar.on_right", value=right)
+            b.call("input.key", window=w1, chord="Alt+F")
+            menu = wait_until(lambda: st if (st := b.call("popover.state", window=w1))["open"]
+                              else None, what="App Menu shown")
+            ctx.assert_eq(menu["anchor_position"], expected, "menu aligns toward content")
+            ctx.assert_true(panel_read(b, w1, "app-menu", """(() => {
+                const m = document.querySelector('main');
+                const r = m.getBoundingClientRect();
+                const reserve = m.dataset.platform === 'mac' ? 26 : 0;
+                return r.top >= 0 && r.bottom <= innerHeight &&
+                    parseFloat(getComputedStyle(m).getPropertyValue('--available')) === screen.availHeight - reserve &&
+                    getComputedStyle(m).overflowY === 'auto';
+            })()"""), "menu fits work area and scrolls")
+            panel_click(b, w1, "app-menu", '[data-id="about"]')
+            wait_until(lambda: b.call("about.state")["rendered"], what="menu opened About")
+            b.call("about.close")
+            ctx.assert_eq(b.call("popover.state", window=w1)["open"], False, "menu released after click")
+
 
 # =============================================================================
 # Area 13: About (P1-23)
@@ -2620,6 +2791,24 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
     ctx.assert_eq(cp["copied_hint_visible"], True, "Copied hint shown after clicking version")
     lines = [ln for ln in cp["clipboard_text"].splitlines() if ln.strip()]
     ctx.assert_eq(len(lines), 4, "copied build info has 4 lines", )
+
+    if ctx.is_open():
+        ctx.assert_eq(panel_read(b, w1, "about", "document.querySelectorAll('footer a[href]').length"),
+                      7, "all About links rendered")
+        ctx.assert_eq(panel_read(b, w1, "about", "document.querySelector('[data-id=privacy]').href"),
+                      "https://github.com/SergeSerb2/open/blob/main/docs/privacy.md",
+                      "About points to the Open privacy policy")
+        before = active_tab_id(b, w1)
+        panel_click(b, w1, "about", '[data-id="license"]')
+        opened = wait_until(lambda: t if (t := active_tab_id(b, w1)) != before else None,
+                            what="license opened in browser tab")
+        b.wait_for_load(opened, expected_url="chrome://credits/")
+        ctx.assert_true(b.call("about.state")["rendered"], "link preserved dialog")
+        ctx.assert_true(panel_read(b, w1, "about", """(() => {
+            const state = document.querySelector('main').dataset.page;
+            const update = document.querySelector('.update');
+            return state ? update?.dataset.state === state && !!update.textContent : !update;
+        })()"""), "updater state controls visibility")
 
     ctx.step("after_4")
     cl = b.call("about.close")

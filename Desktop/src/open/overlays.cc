@@ -9,7 +9,15 @@
 #include <deque>
 #include <map>
 
+#include "base/command_line.h"
+#include "base/no_destructor.h"
 #include "base/containers/adapters.h"
+#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
+#include "ui/views/view_utils.h"
+#include "ui/views/controls/label.h"
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+#endif
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/scoped_observation.h"
@@ -23,6 +31,8 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/omnibox/omnibox_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -60,6 +70,7 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/controls/button/label_button.h"
 #include "ui/views/view_targeter.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
@@ -166,6 +177,9 @@ using Phase = mojom::ToastPhase;
 using Window = BrowserWindowInterface;
 constexpr int kHost = 819503;
 constexpr int kDrawer = 819509;
+
+// Returning focus is valid only until another browser window takes focus.
+uint64_t browser_activation = 0;
 
 using DrawerBase =
     FloatingPage<mojom::CompactOverlayHandler, mojom::CompactOverlayPage>;
@@ -778,6 +792,48 @@ constexpr int kShift = Event::kShiftKey;
 constexpr int kAlt = Event::kAltKey;
 constexpr int kCtrl = Event::kControlKey;
 // Retain only window state while hidden. Each child owns a single WebContents.
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+// The global binding belongs to the last active regular browser. Linux
+// deliberately uses the in-app binding only (prefs/zen/static.yaml:11-15).
+class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer {
+ public:
+  static LittleShortcut& Get() {
+    static base::NoDestructor<LittleShortcut> shortcut;
+    return *shortcut;
+  }
+
+  void SetOwner(Window* window) {
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch("headless"))
+      return;
+    auto* listener = ui::GlobalAcceleratorListener::GetInstance();
+    if (!listener || listener->IsShortcutHandlingSuspended())
+      return;
+    owner_ = window ? window->GetWeakPtr() : nullptr;
+    if (!window || !window->GetProfile()->GetPrefs()->GetBoolean(
+                       "open.keyboard.global_shortcuts")) {
+      if (registered_)
+        listener->UnregisterAccelerators(this);
+      registered_ = false;
+      return;
+    }
+    if (!registered_) {
+#if BUILDFLAG(IS_MAC)
+      ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
+#else
+      ui::Accelerator key(ui::VKEY_L, ui::EF_ALT_DOWN);
+#endif
+      registered_ = listener->RegisterAccelerator(key, this);
+    }
+  }
+  void OnKeyPressed(const ui::Accelerator&) override;
+  void ExecuteCommand(const std::string&, const std::string&) override {}
+
+ private:
+  base::WeakPtr<Window> owner_;
+  bool registered_ = false;
+};
+#endif
+
 class Host : public views::View,
 #if defined(USE_AURA)
              public aura::WindowObserver,
@@ -803,6 +859,16 @@ class Host : public views::View,
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
     widget_.Observe(view_->GetWidget());
+    if (WindowSpaces::From(window()).little()) {
+      close_field_ = AddChildView(std::make_unique<views::LabelButton>(
+          base::BindRepeating([](Host* host) { host->GetWidget()->Close(); },
+                              base::Unretained(this)),
+          u"×"));
+      close_field_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      close_field_->SetTextSubpixelRenderingEnabled(false);
+      close_field_->SetTooltipText(u"Close Little Open");
+      close_field_->SetVisible(false);
+    }
     changes.Init(prefs());
     changes.Add("open.view.enable_loading_indicator",
                 base::BindRepeating(&Host::Progress, base::Unretained(this)));
@@ -871,12 +937,72 @@ class Host : public views::View,
     if (!panels.Find("little") || widget->IsMaximized() ||
         widget->IsMinimized() || widget->IsFullscreen())
       return;
-    prefs()->SetInteger("open.little.width", std::max(400, bounds.width()));
-    prefs()->SetInteger("open.little.height", std::max(300, bounds.height()));
+    little_size_ = bounds.size();
   }
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
-    if (!active)
+    if (!active) {
       DismissOnBlur();
+    } else {
+      if (caller_activation_ != browser_activation)
+        return_focus_.Reset();
+      caller_activation_ = ++browser_activation;
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+      if (WindowSpaces::From(window()).synced() &&
+          !window()->GetProfile()->IsOffTheRecord())
+        LittleShortcut::Get().SetOwner(window());
+#endif
+    }
+  }
+  void OnWidgetClosing(views::Widget* widget) override {
+    if (!little_size_.IsEmpty()) {
+      prefs()->SetInteger("open.little.width", little_size_.width());
+      prefs()->SetInteger("open.little.height", little_size_.height());
+    }
+    if (return_focus_ && caller_activation_ == browser_activation &&
+        widget->IsActive())
+      std::move(return_focus_).Run();
+  }
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+  void ShowShortcutNotice() {
+    if (prefs()->GetBoolean("open.little.shortcut_notice_dismissed"))
+      return;
+    auto* row = AddChildView(std::make_unique<views::View>());
+    notice_ = row;
+    row->SetProperty(views::kViewIgnoredByLayoutKey, true);
+    auto* text = row->AddChildView(std::make_unique<views::Label>(
+        u"A global shortcut opened Little Open."));
+    text->SetSubpixelRenderingEnabled(false);
+    text->SetBounds(16, 0, 340, 36);
+    auto action = [](Host* host, bool disable) {
+      if (disable) {
+        host->prefs()->SetBoolean("open.keyboard.global_shortcuts", false);
+        LittleShortcut::Get().SetOwner(nullptr);
+      } else {
+        host->prefs()->SetBoolean("open.little.shortcut_notice_dismissed",
+                                  true);
+      }
+      host->notice_->SetVisible(false);
+      host->notice_ = nullptr;
+      ResizeLittleField(host->window(), 0);
+    };
+    auto* disable = row->AddChildView(std::make_unique<views::LabelButton>(
+        base::BindRepeating(action, base::Unretained(this), true),
+        u"Disable global shortcuts"));
+    disable->SetTextSubpixelRenderingEnabled(false);
+    disable->SetBounds(365, 0, 202, 36);
+    auto* dismiss = row->AddChildView(std::make_unique<views::LabelButton>(
+        base::BindRepeating(action, base::Unretained(this), false),
+        u"Dismiss"));
+    dismiss->SetTextSubpixelRenderingEnabled(false);
+    dismiss->SetBounds(575, 0, 96, 36);
+    ResizeLittleField(window(), 0);
+  }
+#endif
+  void UpdateNotice() {
+    if (notice_) {
+      notice_->SetVisible(WindowSpaces::From(window()).urlbar_only());
+      notice_->SetBounds(0, height() - 38, width(), 36);
+    }
   }
   void DismissOnBlur() {
     if (!WindowSpaces::From(window()).urlbar_only())
@@ -916,6 +1042,10 @@ class Host : public views::View,
     auto* field = view_->GetLocationBarView();
     if (field && field->Contains(before) && !field->Contains(now))
       DismissOnBlur();
+    if (field && field->Contains(before) != field->Contains(now)) {
+      if (auto* little = panels.Find("little"))
+        little->Update();
+    }
     if (IsCompact(view_) && field &&
         field->Contains(before) != field->Contains(now))
       view_->InvalidateLayout();
@@ -975,8 +1105,8 @@ class Host : public views::View,
     if (auto* panel = drawer())
       RaiseNativeView(panel->web_contents());
     for (views::View* child : children()) {
-      auto* surface = static_cast<FloatingView*>(child);
-      RaiseNativeView(surface->web_contents());
+      if (auto* surface = views::AsViewClass<FloatingView>(child))
+        RaiseNativeView(surface->web_contents());
     }
 #endif
   }
@@ -1300,6 +1430,22 @@ class Host : public views::View,
         return true;
       }
     }
+    if (code == ui::VKEY_RETURN && !mods &&
+        WindowSpaces::From(window()).urlbar_only() &&
+        view_->GetLocationBarView()->IsFocusWithin()) {
+      auto* controller = view_->GetLocationBarView()->GetOmniboxController();
+      const auto disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+      if (controller->IsPopupOpen()) {
+        controller->edit_model()->OpenCurrentSelection(event.TimeStamp(),
+                                                       disposition, true);
+      } else {
+        controller->edit_model()->OpenSelection(
+            OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch,
+                                  OmniboxPopupSelection::LineState::kNormal),
+            event.TimeStamp(), disposition, true);
+      }
+      return true;
+    }
     if (menu() && !mods && code == ui::VKEY_ESCAPE) {
       CloseMenu();
       return true;
@@ -1431,6 +1577,11 @@ class Host : public views::View,
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
   base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};
+  uint64_t caller_activation_ = 0;
+  gfx::Size little_size_;
+  base::OnceClosure return_focus_;
+  raw_ptr<views::View> notice_ = nullptr;
+  raw_ptr<views::LabelButton> close_field_ = nullptr;
   base::OneShotTimer blur_;
   Panels panels;
   PrefChangeRegistrar changes;
@@ -1470,6 +1621,19 @@ Host* Get(views::View* view) {
   }
   return nullptr;
 }
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
+  if (!owner_ || !owner_->GetTabStripModel()->GetActiveTab())
+    return;
+  if (owner_->GetWindow()->IsActive()) {
+    RunAction(owner_.get(), "new-little-window");
+    return;
+  }
+  if (auto* child = OpenExternalLittleWindow(owner_->GetProfile(), GURL()))
+    ::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(child))
+        ->ShowShortcutNotice();
+}
+#endif
 void Drawer::Update() {
   auto* host = Get(owner());
   if (page_)
@@ -1560,6 +1724,41 @@ FrameMode GetFrameMode(views::View* view) {
           WindowSpaces::From(host->window()).urlbar_only()};
 }
 
+int LittleNoticeHeight(BrowserView* view) {
+  auto* host = Get(view);
+  return host && host->notice_ ? 38 : 0;
+}
+
+#if BUILDFLAG(IS_MAC)
+base::OnceClosure CaptureLittleCaller();
+#endif
+
+Window* OpenExternalLittleWindow(Profile* profile, const GURL& url) {
+  base::OnceClosure restore;
+#if BUILDFLAG(IS_MAC)
+  restore = CaptureLittleCaller();
+#elif BUILDFLAG(IS_WIN)
+  HWND previous = ::GetForegroundWindow();
+  DWORD process = 0;
+  if (previous && ::GetWindowThreadProcessId(previous, &process) &&
+      process != ::GetCurrentProcessId()) {
+    restore = base::BindOnce(
+        [](HWND caller, DWORD expected) {
+          DWORD current = 0;
+          if (::GetWindowThreadProcessId(caller, &current) &&
+              current == expected)
+            ::SetForegroundWindow(caller);
+        },
+        previous, process);
+  }
+#endif
+  auto* child = OpenLittleWindow(profile, url, "");
+  if (child)
+    Get(BrowserView::GetBrowserViewForBrowser(child))->return_focus_ =
+        std::move(restore);
+  return child;
+}
+
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
@@ -1575,6 +1774,11 @@ void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
+    host->UpdateNotice();
+    if (auto* close = host->close_field_.get()) {
+      close->SetVisible(WindowSpaces::From(host->window()).urlbar_only());
+      close->SetBounds(view->width() - 42, 8, 34, 34);
+    }
     if (host->surface())
       host->surface()->Position();
     if (auto* panel = host->drawer()) {

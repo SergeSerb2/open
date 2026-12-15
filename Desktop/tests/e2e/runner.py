@@ -164,6 +164,23 @@ def run_one(
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
+            if spec.id == "P1-03":
+                profile = backend.profile_dir / "Default"
+                profile.mkdir()
+                (profile / "Preferences").write_text(json.dumps({
+                    "download": {"default_directory": str(profile / "Downloads")},
+                }), encoding="utf-8")
+            if spec.id == "P1-15":
+                # Discovery runs before app.ready. Use the same on-disk layout
+                # as Chrome, in the disposable browser data directory.
+                for name in ("Default", "Work"):
+                    directory = backend.profile_dir / "Chrome" / name
+                    directory.mkdir(parents=True)
+                    (directory / "Bookmarks").write_text(json.dumps({"roots": {
+                        "bookmark_bar": {"name": "Reading", "type": "folder", "children": [
+                            {"type": "url", "name": name, "url": fx.url(f"p/import-{name}")},
+                        ]},
+                    }}), encoding="utf-8")
             # Onboarding and media observers can already have run by hello.
             if negative and spec.id in _OPEN_SESSION_CONTROLS:
                 if startup_prefs != _OPEN_SESSION_CONTROLS[spec.id]:

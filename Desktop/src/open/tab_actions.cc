@@ -319,6 +319,8 @@ std::string CreateSplit(Panes panes,
   auto* window = panes.front()->GetBrowserWindowInterface();
   auto* strip = window->GetTabStripModel();
   auto& spaces = WindowSpaces::From(window);
+  if (spaces.little())
+    return "popup";
   if (panes.size() > 4) {
     if (!restore)
       spaces.ShowSplitLimit();

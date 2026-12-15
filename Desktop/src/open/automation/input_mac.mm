@@ -15,6 +15,7 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/widget/widget.h"
 
 namespace open_desktop::automation {
 namespace {
@@ -175,6 +176,26 @@ base::DictValue SendClick(BrowserWindowInterface* window,
       point.x(),
       content.isFlipped ? point.y() : NSHeight(content.bounds) - point.y());
   NSPoint location = [content convertPoint:local toView:nil];
+  // A headless Little Open window resizes before it is ordered. Its native
+  // content view can still have the initial frame height. Convert the page
+  // point through the live renderer while preserving AppKit hit testing.
+  auto* browser = BrowserView::GetBrowserViewForBrowser(window);
+  const auto* surface = args.FindStringByDottedPath("target.surface");
+  if (surface && *surface == "page" && GetFrameMode(browser).little) {
+    auto* page = browser->GetActiveContentsWebView();
+    auto* renderer = page->web_contents()->GetRenderWidgetHostView();
+    if (!renderer)
+      return Error("not_visible", "Page renderer not attached");
+    NSView* web = renderer->GetNativeView().GetNativeNSView();
+    auto origin = page->GetBoundsInScreen().origin() -
+                  browser->GetWidget()->GetClientAreaBoundsInScreen().origin();
+    const auto p = point - origin;
+    location =
+        [web convertPoint:NSMakePoint(p.x(), web.isFlipped
+                                                 ? p.y()
+                                                 : NSHeight(web.bounds) - p.y())
+                   toView:nil];
+  }
   // Headless NSWindows are never ordered onto the display. Resolve the
   // responder through AppKit's window-wide hit test and deliver both halves
   // to it, as NSWindow does for an ordinary mouse sequence.
