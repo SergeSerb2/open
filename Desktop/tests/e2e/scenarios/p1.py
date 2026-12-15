@@ -1,0 +1,1667 @@
+"""All 33 P1 parity scenarios (docs/desktop/scenarios/P1.md) for M4 full parity."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from fixtures_server import FixtureServer
+from protocol import (
+    ProtocolError,
+    ScenarioContext,
+    ScenarioFailure,
+    wait_until,
+)
+from scenarios.p0 import (
+    bootstrap_start,
+    find_folder_in_tree,
+    find_space,
+    flatten_nodes_tabs,
+    flatten_tree_tabs,
+    follow_link,
+)
+
+
+@dataclass(frozen=True)
+class P1ScenarioSpec:
+    id: str
+    area: str
+    title: str
+    lane: str  # "loopback" | "network"
+    fn: Callable[[Any, FixtureServer, ScenarioContext], None]
+    neg_expected_step: str
+    open_only: bool = False
+    not_testable_on_zen: str | None = None
+    startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
+    neg_startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
+
+
+# =============================================================================
+# Area 1: Library (P1-01 .. P1-02)
+# =============================================================================
+
+
+def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="library.enabled", value=False)
+
+    ctx.step("after_1")
+    res1 = b.call("library.toggle", window=w1)
+    st1 = b.call("library.state", window=w1)
+    ctx.assert_eq(res1["open"], True, "library opened")
+    ctx.assert_eq(st1["open"], True, "library.state open is true")
+    ctx.assert_non_empty(st1["sections"], "library sections non-empty")
+    ctx.ref("sections", st1["sections"])
+    ctx.assert_eq(st1["sidebar_toggle_disabled"], True, "sidebar toggle disabled while Library open")
+
+    ctx.step("after_2")
+    r_dl = b.call("library.toggle", window=w1, tab="downloads")
+    ctx.assert_eq(r_dl["active_tab"], "downloads", "switched to downloads section")
+    r_hist = b.call("library.toggle", window=w1, tab="history")
+    ctx.assert_eq(r_hist["active_tab"], "history", "switched to history section")
+
+    ctx.step("after_3")
+    c_on = b.call("library.customize", window=w1, enabled=True)
+    ctx.assert_eq(c_on["customizing"], True, "entered customize mode")
+    h1 = b.call("library.set_tab_hidden", window=w1, tab="boosts", hidden=True)
+    ctx.assert_true("boosts" in h1["hidden_tabs"], "boosts hidden in rail", actual=h1)
+
+    # Attempt to hide every remaining section; the last visible one must be rejected.
+    rejected_last = False
+    for sec in st1["sections"]:
+        if sec == "boosts":
+            continue
+        try:
+            b.call("library.set_tab_hidden", window=w1, tab=sec, hidden=True)
+        except ProtocolError as pe:
+            ctx.assert_eq(pe.code, "rejected", "hiding last visible tab returns rejected")
+            rejected_last = True
+            break
+    ctx.assert_true(rejected_last, "must reject hiding the last remaining Library section")
+
+    ctx.step("after_4")
+    r_close = b.call("library.toggle", window=w1)
+    st4 = b.call("library.state", window=w1)
+    ctx.assert_eq(r_close["open"], False, "library closed")
+    ctx.assert_eq(st4["open"], False, "library.state open is false")
+    ctx.assert_eq(st4["customizing"], False, "customize mode exited on close")
+    ctx.assert_eq(st4["sidebar_toggle_disabled"], False, "sidebar toggle re-enabled on close")
+
+
+def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    url_closed = fx.url("p/lib-closed")
+    url_stay = fx.url("p/lib-stay")
+    t1 = b.call("tab.open", window=w1, url=url_closed, space=s1, foreground=True)["tab"]
+    t2 = b.call("tab.open", window=w1, url=url_stay, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t1, expected_url=url_closed)
+    b.wait_for_load(t2, expected_url=url_stay)
+    if not ctx.negative:
+        b.call("tab.close", tab=t1)
+        time.sleep(0.2)
+
+    ctx.step("after_2")
+    b.call("library.toggle", window=w1, tab="history")
+    items = b.call("library.history_items", window=w1, closed_tabs=True)
+    ctx.assert_non_empty(items, "closed tabs list non-empty")
+    urls = [it["url"] for it in items]
+    ctx.assert_true(url_closed in urls, "closed tab URL listed in Library closed tabs", actual=urls)
+
+    ctx.step("after_3")
+    restored = b.call("library.history_restore", window=w1, url=url_closed)["tab"]
+    b.wait_for_load(restored, expected_url=url_closed)
+    tree3 = b.call("sidebar.tree", window=w1)
+    ctx.assert_true(
+        any(t["url"] == url_closed for t in flatten_tree_tabs(tree3)),
+        "restored tab present in sidebar tree",
+    )
+
+
+# =============================================================================
+# Area 2: Little Open (P1-03 .. P1-04)
+# =============================================================================
+
+
+def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    s2 = b.call("space.create", window=w1, name="Work")["space"]
+    n0 = len(flatten_tree_tabs(b.call("sidebar.tree", window=w1)))
+
+    ctx.step("after_2")
+    url1 = fx.url("p/little-1")
+    if ctx.negative:
+        wl = b.call("window.new", synced=False)["window"]
+    else:
+        wl = b.call("little_window.open", url=url1)["window"]
+    st2 = b.call("little_window.state", window=wl)
+    ctx.assert_eq(st2["is_little"], True, "window is Little Open")
+    ctx.assert_eq(st2["urlbar_only"], False, "full Little Open is not urlbar-only")
+    ctx.assert_eq(st2["sidebar_visible"], False, "Little Open hides sidebar")
+    ctx.assert_eq(st2["open_in_space_visible"], True, "Open in Space button visible")
+    wins = b.call("window.list")
+    wl_meta = next(w for w in wins if w["id"] == wl)
+    ctx.assert_eq(wl_meta["kind"], "little", "window.list kind is little")
+    ctx.assert_eq(wl_meta["synced"], False, "Little Open is unsynced")
+    ctx.ref("default_width", st2["width"], compare_tol=40.0)
+    ctx.ref("default_height", st2["height"], compare_tol=40.0)
+
+    ctx.step("after_3")
+    url2 = fx.url("p/little-2")
+    t_l2 = b.call("tab.open", window=wl, url=url2, foreground=True)["tab"]
+    b.wait_for_load(t_l2, expected_url=url2)
+    ctx.assert_eq(
+        len(flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+        n0,
+        "regular window W1 tab count unchanged while browsing in Little Open",
+    )
+
+    ctx.step("after_4")
+    b.call("little_window.open_in_space", window=wl, space=s2)
+    wait_until(
+        lambda: all(w["id"] != wl for w in b.call("window.list")),
+        timeout=10.0,
+        interval=0.1,
+        what="Little Open closed after promote",
+    )
+    tree4 = b.call("sidebar.tree", window=w1)
+    ctx.assert_eq(tree4["active_space"], s2, "W1 switched to target Space S2")
+    sp2 = find_space(tree4, s2)
+    assert sp2 is not None
+    sp2_urls = [t["url"] for t in flatten_nodes_tabs(sp2["tabs"])]
+    ctx.assert_true(url1 in sp2_urls, "url1 promoted into S2", actual=sp2_urls)
+    ctx.assert_true(url2 in sp2_urls, "url2 promoted into S2", actual=sp2_urls)
+
+
+def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+    n0 = len(flatten_tree_tabs(b.call("sidebar.tree", window=w1)))
+
+    ctx.step("after_2")
+    if ctx.negative:
+        wl = b.call("little_window.open", url=fx.url("p/little-not-compact"))["window"]
+    else:
+        wl = b.call("little_window.open")["window"]
+    st2 = b.call("little_window.state", window=wl)
+    ctx.assert_eq(st2["is_little"], True, "window is Little Open")
+    ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
+    ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
+    ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
+
+    ctx.step("after_3")
+    b.call("input.key", window=wl, chord="Escape")
+    wait_until(
+        lambda: all(w["id"] != wl for w in b.call("window.list")),
+        timeout=8.0,
+        interval=0.1,
+        what="urlbar-only Little Open dismissed on Escape",
+    )
+    ctx.assert_eq(
+        len(flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+        n0,
+        "W1 tab count unchanged after Escape dismiss",
+    )
+
+
+# =============================================================================
+# Area 3: Space routing (P1-05 .. P1-06)
+# =============================================================================
+
+
+def p1_05_space_routing_rules_and_containers(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    c2 = b.call("container.create", name="WorkC")["container"]
+    c3 = b.call("container.create", name="CustomC")["container"]
+    s2 = b.call("space.create", window=w1, name="Work", container=c2)["space"]
+
+    rules = [
+        {"reference": "https://www.Example.com/", "open_in": s2, "match_type": "equal-to"},
+        {"reference": r"^https://sub[0-9]+\.test\.org", "open_in": s2, "match_type": "regex"},
+        {"reference": "[unclosed", "open_in": s2, "match_type": "regex"},
+    ]
+    if not ctx.negative:
+        rules.insert(0, {"reference": "alt.test", "open_in": s2, "match_type": "contains"})
+    res = b.call("space_routing.set_rules", rules=rules, default_external="little-window")
+    ctx.assert_true(res["count"] >= 3, "rules persisted")
+
+    ctx.step("after_3")
+    ctx.assert_eq(
+        b.call("space_routing.match", url="http://example.com")["target"],
+        s2,
+        "equal-to matches http://example.com ignoring scheme/www/slash",
+    )
+    ctx.assert_eq(
+        b.call("space_routing.match", url="https://example.com/sub")["target"],
+        "most-recent-space",
+        "equal-to rejects subpath",
+    )
+    ctx.assert_eq(
+        b.call("space_routing.match", url="https://SUB42.test.org/x")["target"],
+        s2,
+        "regex matches case-insensitively",
+    )
+    ctx.assert_eq(
+        b.call("space_routing.match", url="https://unmatched.invalid/", from_external=True)["target"],
+        "little-window",
+        "unmatched external link defaults to little-window",
+    )
+
+    ctx.step("after_4")
+    alt_url1 = f"{fx.alt_origin}/p/routed-1"
+    t1 = b.call("tab.open", window=w1, url=alt_url1, foreground=True)["tab"]
+    b.wait_for_load(t1, expected_url=alt_url1)
+    wait_until(
+        lambda: b.call("tab.get", tab=t1, window=w1)["space"] == s2,
+        timeout=5.0,
+        interval=0.1,
+        what="T1 routed to Space S2",
+    ) if not ctx.negative else time.sleep(0.4)
+    t1_info = b.call("tab.get", tab=t1, window=w1)
+    ctx.assert_eq(t1_info["space"], s2, "T1 routed to Space S2")
+    ctx.assert_eq(t1_info["container"], c2, "T1 inherited S2 container C2")
+    ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s2, "W1 switched to S2")
+
+    ctx.step("after_5")
+    b.call("space.activate", window=w1, space=s1)
+    alt_url2 = f"{fx.alt_origin}/p/routed-explicit"
+    t2 = b.call("tab.open", window=w1, url=alt_url2, container=c3, foreground=True)["tab"]
+    b.wait_for_load(t2, expected_url=alt_url2)
+    wait_until(
+        lambda: b.call("tab.get", tab=t2, window=w1)["space"] == s2,
+        timeout=5.0,
+        interval=0.1,
+        what="T2 routed to Space S2",
+    )
+    t2_info = b.call("tab.get", tab=t2, window=w1)
+    ctx.assert_eq(t2_info["space"], s2, "T2 routed to Space S2")
+    ctx.assert_eq(t2_info["container"], c3, "T2 preserved explicit container C3")
+
+
+def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    s2 = b.call("space.create", window=w1, name="Work")["space"]
+    target_space = s1 if ctx.negative else s2
+    b.call(
+        "space_routing.set_rules",
+        rules=[{"reference": "alt.test", "open_in": target_space, "match_type": "contains"}],
+    )
+    origin_url = fx.url("route-origin")
+    t1 = b.call("tab.open", window=w1, url=origin_url, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t1, expected_url=origin_url)
+
+    ctx.step("after_3")
+    dest_url = f"{fx.alt_origin}/p/route-dest"
+    b.call("input.click", window=w1, target={"surface": "page", "tab": t1, "selector": "a#ext-alt"})
+    if not ctx.negative:
+        wait_until(
+            lambda: any(
+                t["url"] == dest_url and t["space"] == s2
+                for t in flatten_tree_tabs(b.call("sidebar.tree", window=w1))
+            ),
+            timeout=8.0,
+            interval=0.15,
+            what="routed tab opened in S2",
+        )
+    else:
+        time.sleep(0.8)
+    tree3 = b.call("sidebar.tree", window=w1)
+    sp2 = find_space(tree3, s2)
+    assert sp2 is not None
+    sp2_urls = [t["url"] for t in flatten_nodes_tabs(sp2["tabs"])]
+    ctx.assert_true(dest_url in sp2_urls, "routed destination opened as new tab in S2", actual=sp2_urls)
+    t1_after = b.call("tab.get", tab=t1, window=w1)
+    ctx.assert_eq(t1_after["space"], s1, "origin tab stayed in S1")
+    ctx.assert_eq(t1_after["url"], origin_url, "origin tab preserved original page")
+    ctx.assert_eq(tree3["active_space"], s2, "window switched to S2")
+
+
+# =============================================================================
+# Area 4: Boosts (P1-07 .. P1-08)
+# =============================================================================
+
+
+def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    url1 = fx.url("p/boost-target")
+    url2 = fx.url("p/boost-target-2")
+    t = b.call("tab.open", window=w1, url=url1, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url1)
+    base_indent = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
+    ctx.assert_eq(base_indent, "0px", "baseline textIndent is 0px")
+
+    ctx.step("after_3")
+    created = b.call(
+        "boosts.create",
+        domain="fixture.test",
+        name="Fixture Boost",
+        custom_css="body { text-indent: 13px !important; }",
+        enable_color_boost=True,
+        smart_invert=True,
+        active=not ctx.negative,
+    )
+    if not ctx.negative:
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent") == "13px",
+            timeout=5.0,
+            interval=0.1,
+            what="boost CSS applied live",
+        )
+    indent3 = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
+    ctx.assert_eq(indent3, "13px", "boost custom CSS applied live without reload")
+    bst = b.call("boosts.state", domain="fixture.test")
+    ctx.assert_eq(bst["enabled"], True, "boosts enabled")
+    ctx.assert_eq(bst["active_id"], created["id"], "active boost ID matches")
+
+    ctx.step("after_4")
+    follow_link(b, w1, t, url2)
+    indent4 = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
+    ctx.assert_eq(indent4, "13px", "same-site navigation keeps boost active")
+
+    ctx.step("after_5")
+    alt_url = f"{fx.alt_origin}/p/boost-other"
+    b.call("tab.navigate", tab=t, url=alt_url)
+    b.wait_for_load(t, expected_url=alt_url)
+    indent5 = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
+    ctx.assert_eq(indent5, "0px", "cross-domain navigation clears boost")
+
+    ctx.step("after_6")
+    b.call("tab.navigate", tab=t, url=url1)
+    b.wait_for_load(t, expected_url=url1)
+    b.call("pref.set", name="boosts.enabled", value=False)
+    wait_until(
+        lambda: b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent") == "0px",
+        timeout=5.0,
+        interval=0.1,
+        what="boost stripped when boosts.enabled=false",
+    )
+    ctx.assert_eq(
+        b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent"),
+        "0px",
+        "disabling boosts.enabled removes boost live",
+    )
+
+
+def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    url_zap = fx.url("boost-zap")
+    t = b.call("tab.open", window=w1, url=url_zap, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url_zap)
+    disp1 = b.call(
+        "page.eval",
+        target={"tab": t},
+        js="getComputedStyle(document.getElementById('ad-banner')).display",
+    )
+    ctx.assert_ne(disp1, "none", "banner initially visible")
+
+    ctx.step("after_2")
+    zaps = [] if ctx.negative else ["#ad-banner"]
+    created = b.call("boosts.create", domain="fixture.test", name="Zap Boost", zap_selectors=zaps, active=True)
+    if not ctx.negative:
+        wait_until(
+            lambda: b.call(
+                "page.eval",
+                target={"tab": t},
+                js="getComputedStyle(document.getElementById('ad-banner')).display",
+            )
+            == "none",
+            timeout=5.0,
+            interval=0.1,
+            what="zapped element hidden",
+        )
+    disp2 = b.call(
+        "page.eval",
+        target={"tab": t},
+        js="getComputedStyle(document.getElementById('ad-banner')).display",
+    )
+    keep2 = b.call(
+        "page.eval",
+        target={"tab": t},
+        js="getComputedStyle(document.getElementById('keep-me')).display",
+    )
+    ctx.assert_eq(disp2, "none", "zapped element has display:none")
+    ctx.assert_ne(keep2, "none", "non-zapped content stays visible")
+
+    ctx.step("after_3")
+    b.call("boosts.update", domain="fixture.test", id=created["id"], zap_selectors=[])
+    wait_until(
+        lambda: b.call(
+            "page.eval",
+            target={"tab": t},
+            js="getComputedStyle(document.getElementById('ad-banner')).display",
+        )
+        != "none",
+        timeout=5.0,
+        interval=0.1,
+        what="un-zapped element visible again",
+    )
+
+    ctx.step("after_4")
+    san = b.call(
+        "boosts.import_shared",
+        domain="fixture.test",
+        custom_css="@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }",
+        zap_selectors=["#ad-banner", "#bad { color: red }"],
+    )
+    ctx.assert_true("@import" not in san["sanitized_css"].lower(), "@import stripped", actual=san["sanitized_css"])
+    ctx.assert_true("url(" not in san["sanitized_css"].lower(), "url() stripped", actual=san["sanitized_css"])
+    ctx.assert_true(
+        all("{" not in s and "}" not in s for s in san["zap_selectors"]),
+        "braces stripped from shared zap selectors",
+        actual=san["zap_selectors"],
+    )
+
+
+# =============================================================================
+# Area 5: Live Folders (P1-09 .. P1-10)
+# =============================================================================
+
+
+def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("after_2")
+    feed_url = fx.url("rss-error") if ctx.negative else fx.url("rss.xml")
+    fid = b.call("live_folder.create", window=w1, type="rss", url=feed_url, name="News")["folder"]
+    if not ctx.negative:
+        lf2 = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=fid))["item_count"] == 3 else None,
+            timeout=10.0,
+            interval=0.2,
+            what="RSS live folder fetched 3 valid items",
+        )
+    else:
+        time.sleep(1.0)
+        lf2 = b.call("live_folder.get", folder=fid)
+    ctx.assert_eq(lf2["collapsed"], True, "Live Folder created collapsed")
+    ctx.assert_eq(lf2["error"], None, "no fetch error on valid RSS")
+    ctx.assert_eq(lf2["item_count"], 3, "3 valid HTTP items fetched (javascript: dropped)")
+    ctx.assert_true(
+        all(not it["loaded"] for it in lf2["items"]),
+        "all fetched Live Folder tabs are lazy/unloaded",
+        actual=lf2["items"],
+    )
+    ctx.assert_true(
+        all(it["url"].startswith("http://") for it in lf2["items"]),
+        "only http(s) URLs added",
+        actual=lf2["items"],
+    )
+
+    ctx.step("after_3")
+    item1 = next(it for it in lf2["items"] if it["url"].endswith("/p/rss-1"))
+    b.call("tab.close", tab=item1["tab"])
+    b.call("live_folder.refresh", folder=fid)
+    lf3 = b.call("live_folder.get", folder=fid)
+    ctx.assert_eq(lf3["item_count"], 2, "dismissed item not re-added on refresh")
+    ctx.assert_true(
+        all(not it["url"].endswith("/p/rss-1") for it in lf3["items"]),
+        "rss-1 stayed dismissed",
+    )
+
+    ctx.step("after_4")
+    fx.rss_drop_ids.add("rss-3")
+    b.call("live_folder.refresh", folder=fid)
+    lf4 = b.call("live_folder.get", folder=fid)
+    ctx.assert_eq(lf4["item_count"], 1, "removed feed item pruned from folder")
+    ctx.assert_true(lf4["items"][0]["url"].endswith("/p/rss-2"), "only rss-2 remains", actual=lf4["items"])
+
+
+def p1_10_live_folder_http_error_preserves_tabs(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    fid = b.call("live_folder.create", window=w1, type="rss", url=fx.url("rss-flaky"), name="Flaky")["folder"]
+    wait_until(
+        lambda: b.call("live_folder.get", folder=fid)["item_count"] == 2,
+        timeout=10.0,
+        interval=0.2,
+        what="flaky feed initial 2 items",
+    )
+
+    ctx.step("after_3")
+    if not ctx.negative:
+        fx.rss_flaky_fail = True
+    b.call("live_folder.refresh", folder=fid)
+    lf3 = b.call("live_folder.get", folder=fid)
+    ctx.assert_eq(lf3["error"], "failed-fetch", "HTTP 503 enters failed-fetch error state")
+    ctx.assert_eq(lf3["item_count"], 2, "existing managed tabs preserved during fetch error")
+
+
+# =============================================================================
+# Area 6: Site Control (P1-11 .. P1-12)
+# =============================================================================
+
+
+def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    ext_dir = fx.prepare_test_extension()
+    ext_id = b.call("extensions.load_unpacked", path=str(ext_dir))["id"]
+    url = "about:blank" if ctx.negative else fx.url("p/site-ctrl")
+    t = b.call("tab.open", window=w1, url=url, space=s1, foreground=True)["tab"]
+    if not ctx.negative:
+        b.wait_for_load(t, expected_url=url)
+    else:
+        time.sleep(0.3)
+
+    ctx.step("after_2")
+    b.call("site_control.open", window=w1)
+    st2 = b.call("site_control.state", window=w1)
+    ctx.assert_eq(st2["open"], True, "Site Control panel open")
+    ctx.assert_eq(st2["share_enabled"], True, "Share enabled on HTTP page")
+    ctx.assert_eq(st2["boost_enabled"], True, "Boost enabled on HTTP page")
+    ctx.ref("http_security_identity", st2["security_identity"])
+    ctx.assert_non_empty(st2["addons"], "installed addons listed in Site Control")
+    ctx.assert_true(
+        any(a["id"] == ext_id for a in st2["addons"]),
+        "loaded test extension appears in Site Control",
+        actual=st2["addons"],
+    )
+
+    ctx.step("after_3")
+    b.call("site_control.close", window=w1)
+    b.call("tab.navigate", tab=t, url="about:blank")
+    time.sleep(0.3)
+    b.call("site_control.open", window=w1)
+    st3 = b.call("site_control.state", window=w1)
+    ctx.assert_eq(st3["share_enabled"], False, "Share disabled on about:blank")
+    ctx.assert_eq(st3["boost_enabled"], False, "Boost disabled on about:blank")
+    b.call("site_control.close", window=w1)
+
+
+def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    url = fx.url("p/site-perm")
+    t = b.call("tab.open", window=w1, url=url, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url)
+    if not ctx.negative:
+        b.call("site_control.set_permission", tab=t, permission="geo", state="allow")
+
+    ctx.step("after_2")
+    b.call("site_control.open", window=w1)
+    st2 = b.call("site_control.state", window=w1)
+    geo2 = next((p for p in st2["permissions"] if p["id"] == "geo"), None)
+    ctx.assert_true(geo2 is not None, "geo permission row listed", actual=st2["permissions"])
+    assert geo2 is not None
+    ctx.assert_eq(geo2["state"], "allow", "geo initially allow")
+
+    ctx.step("after_3")
+    toggled = b.call("site_control.toggle_permission", window=w1, permission="geo")
+    ctx.assert_eq(toggled["state"], "block", "geo toggled to block immediately")
+    b.call("site_control.close", window=w1)
+    b.call("site_control.open", window=w1)
+    st3 = b.call("site_control.state", window=w1)
+    geo3 = next((p for p in st3["permissions"] if p["id"] == "geo"), None)
+    ctx.assert_true(geo3 is not None and geo3["state"] == "block", "geo block persisted on reopen", actual=geo3)
+    b.call("site_control.close", window=w1)
+
+
+# =============================================================================
+# Area 7: Media (P1-13 .. P1-14)
+# =============================================================================
+
+
+def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    url_a = fx.url("media?title=Track+One&artist=Tester")
+    url_b = fx.url("p/media-other")
+    a = b.call("tab.open", window=w1, url=url_a, space=s1, foreground=True)["tab"]
+    b_tab = b.call("tab.open", window=w1, url=url_b, space=s1, foreground=False)["tab"]
+    b.wait_for_load(a, expected_url=url_a)
+    b.wait_for_load(b_tab, expected_url=url_b)
+    b.call("tab.activate", tab=a, window=w1)
+    b.call("input.click", window=w1, target={"surface": "page", "tab": a, "selector": "#play"})
+    time.sleep(0.4)
+
+    ctx.step("after_2")
+    b.call("tab.activate", tab=b_tab, window=w1)
+    if not ctx.negative:
+        ms2 = wait_until(
+            lambda: st if (st := b.call("media.state", window=w1))["bar_visible"] and any(c["visible"] for c in st["cards"]) else None,
+            timeout=6.0,
+            interval=0.2,
+            what="media card visible for background tab A",
+        )
+    else:
+        time.sleep(1.8)
+        ms2 = b.call("media.state", window=w1)
+    ctx.assert_eq(ms2["bar_visible"], True, "media control bar visible")
+    vis_cards = [c for c in ms2["cards"] if c["visible"]]
+    ctx.assert_non_empty(vis_cards, "at least one visible media card")
+    c0 = vis_cards[0]
+    ctx.assert_eq(c0["title"], "Track One", "media card displays MediaSession title")
+    ctx.assert_eq(c0["artist"], "Tester", "media card displays MediaSession artist")
+    ctx.assert_eq(c0["playing"], True, "media card playing")
+
+    ctx.step("after_3")
+    b.call("media.action", window=w1, tab=a, action="mute")
+    ms3 = b.call("media.state", window=w1)
+    c0_3 = next(c for c in ms3["cards"] if c["visible"])
+    ctx.assert_eq(c0_3["muted"], True, "media card muted toggled on")
+
+    ctx.step("after_4")
+    b.call("tab.activate", tab=a, window=w1)
+    wait_until(
+        lambda: not any(c["visible"] for c in b.call("media.state", window=w1)["cards"]),
+        timeout=5.0,
+        interval=0.15,
+        what="media card hidden when playing tab becomes active",
+    )
+
+
+def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    url_a = fx.url("media?title=First&artist=One")
+    url_b = fx.url("media?title=Second&artist=Two")
+    url_c = fx.url("p/media-c")
+    a = b.call("tab.open", window=w1, url=url_a, space=s1, foreground=True)["tab"]
+    b_tab = b.call("tab.open", window=w1, url=url_b, space=s1, foreground=False)["tab"]
+    c = b.call("tab.open", window=w1, url=url_c, space=s1, foreground=False)["tab"]
+    b.wait_for_load(a, expected_url=url_a)
+    b.wait_for_load(b_tab, expected_url=url_b)
+    b.wait_for_load(c, expected_url=url_c)
+
+    b.call("tab.activate", tab=a, window=w1)
+    b.call("input.click", window=w1, target={"surface": "page", "tab": a, "selector": "#play"})
+    time.sleep(0.4)
+    b.call("tab.activate", tab=b_tab, window=w1)
+    if not ctx.negative:
+        b.call("input.click", window=w1, target={"surface": "page", "tab": b_tab, "selector": "#play"})
+        time.sleep(0.4)
+    b.call("tab.activate", tab=c, window=w1)
+
+    ctx.step("after_3")
+    if not ctx.negative:
+        def _two_cards() -> dict[str, Any] | None:
+            st = b.call("media.state", window=w1)
+            return st if len([x for x in st["cards"] if x["visible"]]) == 2 else None
+
+        ms3 = wait_until(_two_cards, timeout=6.0, interval=0.2, what="2 stacked media cards visible")
+    else:
+        time.sleep(1.8)
+        ms3 = b.call("media.state", window=w1)
+    vis = [x for x in ms3["cards"] if x["visible"]]
+    ctx.assert_eq(len(vis), 2, "2 media cards stacked")
+    ctx.ref("front_title", vis[0]["title"])
+    ctx.ref("back_title", vis[1]["title"])
+
+    ctx.step("after_4")
+    b.call("tab.close", tab=b_tab)
+
+    def _one_card() -> dict[str, Any] | None:
+        st = b.call("media.state", window=w1)
+        return st if len([x for x in st["cards"] if x["visible"]]) == 1 else None
+
+    ms4 = wait_until(_one_card, timeout=5.0, interval=0.15, what="1 media card left after closing tab B")
+    vis4 = [x for x in ms4["cards"] if x["visible"]]
+    ctx.assert_eq(vis4[0]["title"], "First", "only First card remains after closing B")
+
+
+# =============================================================================
+# Area 8: Welcome (P1-15)
+# =============================================================================
+
+
+def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    wins = b.call("window.list")
+    w1 = wins[0]["id"]
+
+    ctx.step("after_1")
+    if not ctx.negative:
+        st1 = wait_until(
+            lambda: st if (st := b.call("welcome.state", window=w1))["active"] and st["stage"] in ("splash", "pages") else None,
+            timeout=8.0,
+            interval=0.2,
+            what="welcome stage active",
+        )
+    else:
+        time.sleep(0.5)
+        st1 = b.call("welcome.state", window=w1)
+    ctx.assert_eq(st1["active"], True, "welcome onboarding active on unseen profile")
+    ctx.assert_eq(st1["chrome_hidden"], True, "main browser chrome hidden during welcome")
+    ctx.assert_eq(st1["seen_pref"], True, "welcome.seen marked true on launch")
+    ctx.check_open(
+        lambda: "zen" not in st1["title_text"].lower(),
+        "welcome title contains no banned Zen branding",
+    )
+
+    ctx.step("after_2")
+    pages_seen: list[str] = []
+    if st1["stage"] == "splash":
+        b.call("welcome.advance", window=w1)
+        st2 = wait_until(
+            lambda: st if (st := b.call("welcome.state", window=w1))["stage"] == "pages" else None,
+            timeout=6.0,
+            interval=0.2,
+            what="welcome entered pages stage",
+        )
+    else:
+        st2 = st1
+    ctx.assert_eq(st2["stage"], "pages", "welcome entered paged wizard")
+    ctx.assert_eq(st2["back_enabled"], False, "back button disabled on first page")
+
+    ctx.step("after_3")
+    cur = st2
+    for _ in range(12):
+        if not cur["active"]:
+            break
+        if cur["page_id"]:
+            pages_seen.append(cur["page_id"])
+        sel = [0, 1] if cur["page_id"] and "essential" in cur["page_id"].lower() else None
+        b.call("welcome.advance", window=w1, select_essentials=sel)
+        cur = b.call("welcome.state", window=w1)
+    ctx.assert_eq(cur["active"], False, "welcome wizard finished")
+    ctx.assert_eq(cur["chrome_hidden"], False, "main browser chrome restored after welcome")
+    ctx.assert_non_empty(pages_seen, "walked through welcome pages")
+    ctx.ref("pages_count", len(pages_seen))
+
+
+# =============================================================================
+# Area 9: Settings (P1-16 .. P1-17)
+# =============================================================================
+
+
+def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("after_1")
+    r1 = b.call("settings.open")
+    st1 = b.call("settings.state")
+    ctx.assert_eq(r1["open"], True, "Settings opened")
+    ctx.assert_eq(st1["window_count"], 1, "singleton Settings window count == 1")
+    ctx.assert_eq(st1["pane"], "general", "default pane is general")
+    ctx.ref("width", st1["width"], compare_tol=20.0)
+    ctx.ref("height", st1["height"], compare_tol=20.0)
+
+    ctx.step("after_2")
+    r2 = b.call("settings.open", pane="links")
+    ctx.assert_eq(r2["window_count"], 1, "second open reuses singleton Settings window")
+    ctx.assert_eq(r2["pane"], "links", "switched to links pane")
+
+    ctx.step("after_3")
+    query = "zzzznotasetting999" if ctx.negative else "compact"
+    f3 = b.call("settings.filter", query=query)
+    ctx.assert_eq(f3["filtering"], True, "filtering mode active")
+    ctx.assert_true(f3["visible_rows"] > 0, "matching settings rows visible", actual=f3)
+    ctx.assert_eq(f3["shortcuts_in_filter"], False, "Shortcuts pane excluded from global filter")
+
+    ctx.step("after_4")
+    f4 = b.call("settings.filter", query="")
+    ctx.assert_eq(f4["filtering"], False, "filter cleared")
+    b.call("settings.close")
+
+
+def p1_17_settings_appearance_and_advanced(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("after_1")
+    b.call("settings.open", pane="appearance")
+    r_mult = b.call("settings.select_layout", layout="multiple")
+    ctx.assert_eq(
+        (r_mult["sidebar_expanded"], r_mult["use_single_toolbar"]),
+        (True, False),
+        "multiple layout sets expanded=true, single_toolbar=false",
+    )
+    col_choice = "single" if ctx.negative else "collapsed"
+    r_col = b.call("settings.select_layout", layout=col_choice)
+    ctx.assert_eq(
+        (r_col["sidebar_expanded"], r_col["use_single_toolbar"]),
+        (False, False),
+        "collapsed layout sets expanded=false, single_toolbar=false",
+    )
+    r_single = b.call("settings.select_layout", layout="single")
+    ctx.assert_eq(
+        (r_single["sidebar_expanded"], r_single["use_single_toolbar"]),
+        (True, True),
+        "single layout sets expanded=true, single_toolbar=true",
+    )
+
+    ctx.step("after_2")
+    b.call("settings.open", pane="advanced")
+    p_off = b.call("settings.set_recommended_perf", enabled=False)
+    ctx.assert_eq(p_off["recommended_perf"], False, "recommended perf turned off")
+    ctx.assert_eq(p_off["hw_accel_visible"], True, "hardware acceleration row revealed")
+    p_on = b.call("settings.set_recommended_perf", enabled=True)
+    ctx.assert_eq(p_on["recommended_perf"], True, "recommended perf turned back on")
+    ctx.assert_eq(p_on["hw_accel_visible"], False, "hardware acceleration row hidden again")
+    b.call("settings.close")
+
+
+# =============================================================================
+# Area 10: Migration (P1-18 .. P1-19)
+# =============================================================================
+
+
+def p1_18_migration_bookmarks_to_folders(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    b.call("pref.set", name="migration.bookmarks_as_pinned_folders", value=not ctx.negative)
+    b.call("pref.set", name="migration.bookmarks_max_tabs", value=2)
+    tree_in = [
+        {"title": "Loose Link", "url": fx.url("p/bm-loose")},
+        {"title": "EmptyFolder", "children": []},
+        {
+            "title": "Reading",
+            "children": [
+                {"title": "BM 1", "url": fx.url("p/bm-1")},
+                {"title": "Bad JS", "url": "javascript:alert(1)"},
+                {
+                    "title": "Deeper",
+                    "children": [
+                        {"title": "BM 2", "url": fx.url("p/bm-2")},
+                        {"title": "BM 3", "url": fx.url("p/bm-3")},
+                    ],
+                },
+            ],
+        },
+    ]
+    res = b.call("migration.import_bookmarks", window=w1, tree=tree_in)
+
+    ctx.step("after_3")
+    tree3 = b.call("sidebar.tree", window=w1)
+    sp1 = find_space(tree3, s1)
+    assert sp1 is not None
+    reading = next((n for n in sp1["pinned"] if n.get("type") == "folder" and n["name"] == "Reading"), None)
+    ctx.assert_true(reading is not None, "Reading folder created in pinned section", actual=sp1["pinned"])
+    assert reading is not None
+    ctx.assert_eq(reading["collapsed"], True, "imported bookmark folder starts collapsed")
+    empty_f = next((n for n in sp1["pinned"] if n.get("type") == "folder" and n["name"] == "EmptyFolder"), None)
+    ctx.assert_eq(empty_f, None, "empty bookmark folder skipped")
+    imported_tabs = flatten_nodes_tabs([reading])
+    ctx.assert_eq(len(imported_tabs), 2, "imported pinned tabs capped at max_tabs=2")
+    ctx.assert_true(
+        all(not t["loaded"] for t in imported_tabs),
+        "all imported bookmark tabs are unloaded",
+        actual=imported_tabs,
+    )
+    ctx.ref("tabs_created", res["tabs_created"])
+
+
+def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    fav_url = fx.url("p/arc-fav")
+    pin_url = fx.url("p/arc-pin")
+    doc_url = fx.url("p/arc-doc")
+    work_url = fx.url("p/arc-work")
+
+    if ctx.negative:
+        sidebar_json: dict[str, Any] = {"sidebar": {"containers": [{"global": {}}, {"items": []}]}}
+    else:
+        sidebar_json = {
+            "sidebar": {
+                "containers": [
+                    {"global": {}},
+                    {
+                        "topAppsContainerIDs": [
+                            {"default": True},
+                            "top-apps-default",
+                        ],
+                        "spaces": [
+                            "sp-personal",
+                            {
+                                "id": "sp-personal",
+                                "title": "Personal",
+                                "containerIDs": ["pinned", "c-personal-pinned"],
+                                "profile": {"default": True},
+                            },
+                            "sp-work",
+                            {
+                                "id": "sp-work",
+                                "title": "WorkSpace",
+                                "containerIDs": ["pinned", "c-work-pinned"],
+                                "profile": {"custom": {"_0": {"directoryBasename": "Profile 1"}}},
+                            },
+                        ],
+                        "items": [
+                            "top-apps-default",
+                            {"id": "top-apps-default", "childrenIds": ["it-fav"]},
+                            "it-fav",
+                            {
+                                "id": "it-fav",
+                                "data": {"tab": {"savedURL": fav_url, "savedTitle": "Fav App"}},
+                            },
+                            "c-personal-pinned",
+                            {"id": "c-personal-pinned", "childrenIds": ["it-pin", "it-folder", "it-js"]},
+                            "it-pin",
+                            {
+                                "id": "it-pin",
+                                "title": "Renamed Pin",
+                                "data": {"tab": {"savedURL": pin_url, "savedTitle": "Orig Title"}},
+                            },
+                            "it-folder",
+                            {"id": "it-folder", "title": "Docs", "data": {"list": {}}, "childrenIds": ["it-doc"]},
+                            "it-doc",
+                            {
+                                "id": "it-doc",
+                                "data": {"tab": {"savedURL": doc_url, "savedTitle": "Doc Page"}},
+                            },
+                            "it-js",
+                            {
+                                "id": "it-js",
+                                "data": {"tab": {"savedURL": "javascript:alert(1)", "savedTitle": "Unsafe"}},
+                            },
+                            "c-work-pinned",
+                            {"id": "c-work-pinned", "childrenIds": ["it-work"]},
+                            "it-work",
+                            {
+                                "id": "it-work",
+                                "data": {"tab": {"savedURL": work_url, "savedTitle": "Work Tab"}},
+                            },
+                        ],
+                    },
+                    {"littleBrowser": {}},
+                    {"items": []},
+                ]
+            }
+        }
+    res = b.call("migration.import_arc_sidebar", window=w1, sidebar_json=sidebar_json)
+
+    ctx.step("after_3")
+    tree3 = b.call("sidebar.tree", window=w1)
+    ess_urls = [t["pinned_url"] or t["url"] for t in tree3["essentials"]]
+    ctx.assert_true(fav_url in ess_urls, "Arc favorite imported into Essentials", actual=ess_urls)
+    work_sp = next((sp for sp in tree3["spaces"] if sp["name"] == "WorkSpace"), None)
+    ctx.assert_true(work_sp is not None, "WorkSpace imported", actual=[s["name"] for s in tree3["spaces"]])
+    assert work_sp is not None
+    ctx.assert_ne(work_sp["container"], "", "non-Default Arc profile got a dedicated Container")
+    docs_folder = None
+    for sp in tree3["spaces"]:
+        for n in sp["pinned"]:
+            if n.get("type") == "folder" and n["name"] == "Docs":
+                docs_folder = n
+    ctx.assert_true(docs_folder is not None and docs_folder["collapsed"], "Docs folder imported collapsed")
+    all_tabs = flatten_tree_tabs(tree3)
+    pin_tab = next((t for t in all_tabs if (t["pinned_url"] or t["url"]) == pin_url), None)
+    ctx.assert_true(pin_tab is not None, "renamed pin imported")
+    assert pin_tab is not None
+    ctx.assert_eq(pin_tab["title"], "Renamed Pin", "renamed Arc tab preserved static title")
+    ctx.assert_eq(pin_tab["loaded"], False, "imported Arc pin is unloaded")
+    ctx.assert_true(all(not (t["url"] or "").startswith("javascript:") for t in all_tabs), "javascript: skipped")
+    ctx.ref("spaces_imported", res["spaces_imported"])
+
+
+# =============================================================================
+# Area 11: Share (P1-20 .. P1-21)
+# =============================================================================
+
+
+def p1_20_share_serialize_parse_and_scheme_guard(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    base_pref = fx.alt_origin if ctx.negative else fx.origin
+    b.call("pref.set", name="share.base_url", value=base_pref)
+    s2 = b.call("space.create", window=w1, name="SharedSpace")["space"]
+    t1 = b.call("tab.open", window=w1, url=fx.url("p/sh-1"), space=s2, foreground=True)["tab"]
+    t2 = b.call("tab.open", window=w1, url=fx.url("p/sh-2"), space=s2, foreground=False)["tab"]
+    t3 = b.call("tab.open", window=w1, url=fx.url("p/sh-3"), space=s2, foreground=False)["tab"]
+    b.wait_for_load(t1, expected_url=fx.url("p/sh-1"))
+    b.wait_for_load(t2, expected_url=fx.url("p/sh-2"))
+    b.wait_for_load(t3, expected_url=fx.url("p/sh-3"))
+    b.call("tab.set_kind", tab=t1, kind="pinned")
+    b.call("folder.create", tabs=[t2], name="Sub")
+    b.call("tab.open", window=w1, url="about:blank", space=s2, foreground=False)
+
+    ser = b.call("share.serialize_space", window=w1, space=s2)
+    ctx.assert_eq(ser["valid"], True, "serialized space passes share schema")
+    doc = ser["document"]
+    ctx.assert_eq(doc["shared"]["type"], "space", "shared type is space")
+    ctx.assert_eq(doc["shared"]["name"], "SharedSpace", "shared name matches")
+    raw_json = json.dumps(doc)
+    ctx.assert_true("about:blank" not in raw_json, "about:blank excluded from share")
+    ctx.assert_true("p/sh-1" in raw_json and "p/sh-2" in raw_json and "p/sh-3" in raw_json, "HTTP tabs included")
+
+    ctx.step("after_3")
+    p_space = b.call("share.parse_url", url=f"{fx.origin}/space/abcd-1234-ef56-7890")
+    ctx.assert_eq(p_space, {"type": "space", "id": "ABCD-1234-EF56-7890"}, "space URL parsed & uppercased")
+    p_split = b.call("share.parse_url", url=f"{fx.origin}/split/abcd-1234-ef56-7890?utm=1#top")
+    ctx.assert_eq(p_split, {"type": "split-view", "id": "ABCD-1234-EF56-7890"}, "split normalized to split-view")
+    ctx.assert_eq(b.call("share.parse_url", url="https://other.invalid/space/ABCD-1234-EF56-7890"), None, "foreign origin rejected")
+    ctx.assert_eq(b.call("share.parse_url", url=f"{fx.origin}/space/ABCD-1234-EF56"), None, "12-char legacy ID rejected")
+    ctx.assert_eq(b.call("share.parse_url", url=f"{fx.origin}/space/ABCD-1234-EF56-7890/extra"), None, "extra segment rejected")
+
+    ctx.step("after_4")
+    bad_doc = {
+        "version": "1",
+        "shared": {
+            "type": "space",
+            "name": "Bad",
+            "items": [{"type": "tab", "url": "javascript:alert(1)", "label": "XSS"}],
+        },
+    }
+    ctx.assert_eq(b.call("share.validate_document", document=bad_doc)["valid"], False, "javascript: scheme rejected")
+
+
+def p1_21_share_import_overlay(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    share_id = "AAAA-BBBB-CCCC-DDDD"
+    fx.share_store[share_id] = {
+        "id": share_id,
+        "name": "Tester",
+        "createdAt": "2026-12-14T00:00:00Z",
+        "expiresAt": "2027-12-14T00:00:00Z",
+        "size": 256,
+        "data": {
+            "version": "1",
+            "shared": {
+                "type": "space",
+                "name": "Imported Space",
+                "items": [
+                    {
+                        "type": "folder",
+                        "name": "Pack",
+                        "items": [{"type": "tab", "url": fx.url("p/imp-1"), "label": "Imp 1", "isPinned": True}],
+                    },
+                    {"type": "tab", "url": fx.url("p/imp-2"), "label": "Imp 2", "isPinned": False},
+                ],
+            },
+        },
+    }
+    b.call("pref.set", name="share.base_url", value=fx.alt_origin if ctx.negative else fx.origin)
+    share_tab = b.call("tab.open", window=w1, url=fx.url(f"space/{share_id}"), space=s1, foreground=True)["tab"]
+
+    ctx.step("after_3")
+    if not ctx.negative:
+        ov3 = wait_until(
+            lambda: st if (st := b.call("share.overlay_state", tab=share_tab))["visible"] else None,
+            timeout=8.0,
+            interval=0.2,
+            what="share import overlay visible",
+        )
+    else:
+        time.sleep(1.0)
+        ov3 = b.call("share.overlay_state", tab=share_tab)
+    ctx.assert_eq(ov3["visible"], True, "share import overlay shown")
+    ctx.assert_eq(ov3["title"], "Imported Space", "overlay shows shared Space title")
+    ctx.assert_true(ov3["item_count"] > 0, "overlay renders preview items", actual=ov3)
+
+    ctx.step("after_4")
+    b.call("share.overlay_accept", tab=share_tab)
+
+    def _imported_space() -> dict[str, Any] | None:
+        tr = b.call("sidebar.tree", window=w1)
+        return tr if any(sp["name"] == "Imported Space" for sp in tr["spaces"]) else None
+
+    tree4 = wait_until(_imported_space, timeout=8.0, interval=0.2, what="Imported Space added to sidebar")
+    imp_sp = next(sp for sp in tree4["spaces"] if sp["name"] == "Imported Space")
+    ctx.assert_true(
+        any(n.get("type") == "folder" and n["name"] == "Pack" for n in imp_sp["pinned"]),
+        "Pack folder imported into Imported Space",
+        actual=imp_sp["pinned"],
+    )
+
+
+# =============================================================================
+# Area 12: Popover (P1-22)
+# =============================================================================
+
+
+def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    b.call("input.key", window=w1, chord="Accel+S")
+    wait_until(
+        lambda: b.call("ui.state", window=w1)["compact"]["enabled"],
+        timeout=5.0,
+        interval=0.1,
+        what="Compact Mode enabled",
+    )
+    if not ctx.negative:
+        b.call("popover.open", window=w1, kind="site-control")
+
+    ctx.step("after_2")
+    st2 = b.call("popover.state", window=w1)
+    ctx.assert_eq(st2["open"], True, "popover is open")
+    ctx.assert_eq(st2["sidebar_pinned"], True, "Compact Mode sidebar pinned open by popover")
+    left_anchor = st2["anchor_position"]
+    ctx.ref("left_anchor_position", left_anchor)
+
+    ctx.step("after_3")
+    b.call("site_control.close", window=w1)
+    st3 = b.call("popover.state", window=w1)
+    ctx.assert_eq(st3["open"], False, "popover closed")
+
+    ctx.step("after_4")
+    b.call("input.key", window=w1, chord="Accel+S")
+    b.call("pref.set", name="sidebar.on_right", value=True)
+    time.sleep(0.2)
+    st4 = b.call("popover.state", window=w1)
+    ctx.ref("right_anchor_position", st4["anchor_position"])
+    ctx.assert_ne(st4["anchor_position"], left_anchor, "popover anchor position flips when sidebar moves right")
+
+
+# =============================================================================
+# Area 13: About (P1-23)
+# =============================================================================
+
+
+def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("after_1")
+    if not ctx.negative:
+        b.call("about.open")
+    st1 = b.call("about.state")
+    ctx.assert_eq(st1["open"], True, "About dialog open")
+    ctx.assert_eq(st1["window_count"], 1, "single About dialog window")
+    ctx.assert_non_empty(st1["version"], "version text non-empty")
+    ctx.assert_non_empty(st1["engine_version"], "engine version non-empty")
+    ctx.ref("width", st1["width"], compare_tol=20.0)
+    ctx.check_open(
+        lambda: "zen" not in st1["app_name"].lower() and "firefox" not in st1["engine_version"].lower(),
+        "About dialog contains no Zen or Firefox brand strings",
+    )
+
+    ctx.step("after_2")
+    r2 = b.call("about.open")
+    ctx.assert_eq(r2["window_count"], 1, "re-opening About keeps singleton window")
+
+    ctx.step("after_3")
+    cp = b.call("about.copy_info")
+    ctx.assert_eq(cp["copied_hint_visible"], True, "Copied hint shown after clicking version")
+    lines = [ln for ln in cp["clipboard_text"].splitlines() if ln.strip()]
+    ctx.assert_eq(len(lines), 4, "copied build info has 4 lines", )
+
+    ctx.step("after_4")
+    cl = b.call("about.close")
+    ctx.assert_eq(cl["open"], False, "About dialog closed on Escape")
+    ctx.assert_eq(cl["window_count"], 0, "zero About windows open")
+
+
+# =============================================================================
+# Area 14: Window dragging (P1-24)
+# =============================================================================
+
+
+def p1_24_window_drag_from_content(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="window_drag.enabled", value=False)
+
+    ctx.step("step_1")
+    url = fx.url("window-drag")
+    t = b.call("tab.open", window=w1, url=url, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url)
+
+    ctx.step("after_2")
+    r2 = b.call("window_drag.drag_content", window=w1, tab=t, x=60, y=10, dx=25, dy=12)
+    ctx.assert_eq(r2["drag_started"], True, "dragging empty top strip initiates window drag")
+
+    ctx.step("after_3")
+    r3 = b.call("window_drag.drag_content", window=w1, tab=t, x=340, y=12, dx=25, dy=12)
+    ctx.assert_eq(r3["drag_started"], False, "dragging over link in top strip does not initiate window drag")
+
+    ctx.step("after_4")
+    r4 = b.call("window_drag.drag_content", window=w1, tab=t, x=60, y=240, dx=25, dy=12)
+    ctx.assert_eq(r4["drag_started"], False, "dragging below top 5% strip does not initiate window drag")
+
+    ctx.step("after_5")
+    b.call("pref.set", name="window_drag.enabled", value=False)
+    t2 = b.call("tab.open", window=w1, url=fx.url("window-drag?off=1"), space=s1, foreground=True)["tab"]
+    b.wait_for_load(t2, expected_url=fx.url("window-drag?off=1"))
+    r5 = b.call("window_drag.drag_content", window=w1, tab=t2, x=60, y=10, dx=25, dy=12)
+    ctx.assert_eq(r5["drag_started"], False, "disabling window_drag.enabled prevents content drag")
+
+
+# =============================================================================
+# Area 15: Device sync (P1-25 .. P1-26)
+# =============================================================================
+
+
+def p1_25_device_sync_projection_and_normal_tabs(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="device_sync.normal_tabs", value=True)
+
+    ctx.step("step_1")
+    s2 = b.call("space.create", window=w1, name="SyncWork")["space"]
+    p1 = b.call("tab.open", window=w1, url=fx.url("p/ds-pin"), space=s2, foreground=True)["tab"]
+    f1 = b.call("tab.open", window=w1, url=fx.url("p/ds-f1"), space=s2, foreground=False)["tab"]
+    e1 = b.call("tab.open", window=w1, url=fx.url("p/ds-ess"), space=s1, foreground=False)["tab"]
+    n1 = b.call("tab.open", window=w1, url=fx.url("p/ds-norm"), space=s2, foreground=False)["tab"]
+    sp1 = b.call("tab.open", window=w1, url=fx.url("p/ds-sp1"), space=s2, foreground=False)["tab"]
+    sp2 = b.call("tab.open", window=w1, url=fx.url("p/ds-sp2"), space=s2, foreground=False)["tab"]
+    for tid, p in [
+        (p1, "p/ds-pin"),
+        (f1, "p/ds-f1"),
+        (e1, "p/ds-ess"),
+        (n1, "p/ds-norm"),
+        (sp1, "p/ds-sp1"),
+        (sp2, "p/ds-sp2"),
+    ]:
+        b.wait_for_load(tid, expected_url=fx.url(p))
+    b.call("tab.set_kind", tab=p1, kind="pinned")
+    b.call("folder.create", tabs=[f1], name="SyncBox")
+    b.call("tab.set_kind", tab=e1, kind="essential")
+    b.call("tab.set_kind", tab=sp1, kind="pinned")
+    b.call("tab.set_kind", tab=sp2, kind="pinned")
+    b.call("split.create", tabs=[sp1, sp2], layout="vsep")
+
+    ctx.step("after_2")
+    proj2 = b.call("device_sync.project")["records"]
+    ctx.assert_non_empty(proj2, "sync projections non-empty")
+    kinds2 = {r["kind"] for r in proj2}
+    for req_kind in ("space", "tab", "folder", "split", "layout"):
+        ctx.assert_true(req_kind in kinds2, f"projection contains kind {req_kind}", actual=sorted(kinds2))
+    ctx.assert_true(all(bool(r["digest"]) for r in proj2), "every record has non-empty SHA-256 digest")
+    raw2 = json.dumps(proj2)
+    ctx.assert_true("p/ds-pin" in raw2 and "p/ds-ess" in raw2, "pinned and essential tabs projected")
+    ctx.assert_true("p/ds-norm" not in raw2, "normal tab excluded when device_sync.normal_tabs=false")
+    ctx.ref("default_kinds", sorted(kinds2))
+
+    ctx.step("after_3")
+    b.call("pref.set", name="device_sync.normal_tabs", value=True)
+    proj3 = b.call("device_sync.project")["records"]
+    norm_recs = [r for r in proj3 if r["kind"] == "tab" and "p/ds-norm" in json.dumps(r["data"])]
+    ctx.assert_non_empty(norm_recs, "normal tab projected when device_sync.normal_tabs=true")
+    ctx.assert_eq(norm_recs[0]["data"].get("pinned"), False, "normal tab record has pinned=false")
+
+
+def p1_26_device_sync_apply_and_tombstone(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("after_2")
+    sp_id = "11111111-2222-4333-8444-555555555555"
+    fd_id = "22222222-3333-4444-8555-666666666666"
+    tb_id = "33333333-4444-4555-8666-777777777777"
+    remote_url = fx.url("p/ds-remote")
+
+    records: list[dict[str, Any]] = [
+        {"id": "unknown-rec-1", "cleartext": {"kind": "future-widget", "data": {"hello": 1}}},
+    ]
+    if not ctx.negative:
+        records = [
+            {
+                "id": sp_id,
+                "cleartext": {
+                    "kind": "space",
+                    "data": {
+                        "uuid": sp_id,
+                        "name": "RemoteSpace",
+                        "icon": None,
+                        "containerGuid": "builtin-2",
+                    },
+                },
+            },
+            {
+                "id": fd_id,
+                "cleartext": {
+                    "kind": "folder",
+                    "data": {
+                        "name": "RemoteFolder",
+                        "workspaceUuid": sp_id,
+                        "parentFolderId": None,
+                        "collapsed": True,
+                    },
+                },
+            },
+            {
+                "id": tb_id,
+                "cleartext": {
+                    "kind": "tab",
+                    "data": {
+                        "url": remote_url,
+                        "title": "Remote Tab",
+                        "workspaceUuid": sp_id,
+                        "folderId": fd_id,
+                        "pinned": True,
+                        "essential": False,
+                        "containerGuid": "builtin-2",
+                    },
+                },
+            },
+            *records,
+        ]
+    applied = b.call("device_sync.apply", records=records)
+    ctx.assert_eq(applied["failed"], [], "batch applied with zero failed IDs")
+
+    tree2 = b.call("sidebar.tree", window=w1)
+    rem_sp = next((sp for sp in tree2["spaces"] if sp["name"] == "RemoteSpace"), None)
+    ctx.assert_true(rem_sp is not None, "RemoteSpace materialized", actual=[s["name"] for s in tree2["spaces"]])
+    assert rem_sp is not None
+    ctx.assert_ne(rem_sp["container"], "", "builtin-2 container synthesized for RemoteSpace")
+    rem_fd = find_folder_in_tree(tree2, fd_id)
+    ctx.assert_true(rem_fd is not None, "RemoteFolder materialized")
+    rem_tab = next((t for t in flatten_tree_tabs(tree2) if (t["pinned_url"] or t["url"]) == remote_url), None)
+    ctx.assert_true(rem_tab is not None, "Remote tab materialized")
+    assert rem_tab is not None
+    ctx.assert_eq(rem_tab["loaded"], False, "synced tab materialized unloaded")
+
+    ctx.step("after_3")
+    del_res = b.call("device_sync.apply", records=[{"id": fd_id, "deleted": True}, {"id": tb_id, "deleted": True}])
+    ctx.assert_eq(del_res["failed"], [], "folder tombstone applied cleanly")
+    tree3 = b.call("sidebar.tree", window=w1)
+    ctx.assert_eq(find_folder_in_tree(tree3, fd_id), None, "RemoteFolder deleted by tombstone")
+
+
+# =============================================================================
+# Area 16: Container-specific Essentials (P1-27)
+# =============================================================================
+
+
+def p1_27_container_specific_essentials(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    c1 = b.call("container.create", name="WorkC")["container"]
+    s2 = b.call("space.create", window=w1, name="Work", container=c1)["space"]
+
+    e0 = b.call("tab.open", window=w1, url=fx.url("p/ce-0"), space=s1, foreground=True)["tab"]
+    b.wait_for_load(e0, expected_url=fx.url("p/ce-0"))
+    b.call("tab.set_kind", tab=e0, kind="essential")
+
+    ctx.step("after_3")
+    b.call("space.activate", window=w1, space=s2)
+    e1 = b.call("tab.open", window=w1, url=fx.url("p/ce-1"), space=s2, container=c1, foreground=True)["tab"]
+    b.wait_for_load(e1, expected_url=fx.url("p/ce-1"))
+    b.call("tab.set_kind", tab=e1, kind="essential")
+
+    el3 = b.call("essentials.list", window=w1)
+    ctx.assert_true(e1 in el3["visible"], "E1 visible in S2", actual=el3)
+    ctx.assert_true(e0 not in el3["visible"], "E0 hidden in S2 when separate essentials enabled", actual=el3)
+
+    ctx.step("after_4")
+    b.call("space.activate", window=w1, space=s1)
+    el4 = b.call("essentials.list", window=w1)
+    ctx.assert_true(e0 in el4["visible"], "E0 visible in S1", actual=el4)
+    ctx.assert_true(e1 not in el4["visible"], "E1 hidden in S1", actual=el4)
+
+    ctx.step("after_5")
+    b.call("tab.activate", tab=e1, window=w1)
+    ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s2, "activating E1 auto-switched Space to S2")
+
+
+# =============================================================================
+# Area 17: Browser UI (P1-28 .. P1-29)
+# =============================================================================
+
+
+def p1_28_ui_tab_renamer(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="tabs.rename_tabs", value=False)
+
+    ctx.step("step_1")
+    url1 = fx.url("p/rename-me")
+    url2 = fx.url("p/rename-me-2")
+    t = b.call("tab.open", window=w1, url=url1, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url1)
+
+    ctx.step("after_2")
+    r2 = b.call("ui.rename_tab", window=w1, tab=t, text="My Custom Tab", commit=True)
+    ctx.assert_eq(r2["title"], "My Custom Tab", "tab renamed to custom title")
+    ctx.assert_eq(r2["static_label"], True, "static label flag set")
+    follow_link(b, w1, t, url2)
+    ctx.assert_eq(b.call("tab.get", tab=t, window=w1)["title"], "My Custom Tab", "custom title persists across navigation")
+
+    ctx.step("after_3")
+    r3 = b.call("ui.rename_tab", window=w1, tab=t, text="Discarded", commit=False)
+    ctx.assert_eq(r3["title"], "My Custom Tab", "Escape cancels rename")
+
+    ctx.step("after_4")
+    r4 = b.call("ui.rename_tab", window=w1, tab=t, text="", commit=True)
+    ctx.assert_eq(r4["static_label"], False, "empty rename clears static label")
+    ctx.assert_eq(r4["title"], "Page rename-me-2", "title reverts to page title")
+
+
+def p1_29_ui_loading_indicator_and_toasts(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="view.enable_loading_indicator", value=False)
+
+    ctx.step("after_2")
+    slow_url = fx.url("slow?ms=3600")
+    t = b.call("tab.open", window=w1, url=slow_url, space=s1, foreground=True)["tab"]
+    if not ctx.negative:
+        st2 = wait_until(
+            lambda: st if (st := b.call("ui.loading_indicator", window=w1))["visible"] else None,
+            timeout=2.0,
+            interval=0.1,
+            what="loading indicator visible",
+        )
+    else:
+        time.sleep(0.6)
+        st2 = b.call("ui.loading_indicator", window=w1)
+    ctx.assert_eq(st2["visible"], True, "loading indicator visible during slow load")
+    ctx.assert_eq(st2["long_load"], False, "long_load initially false (< 3000ms)")
+
+    ctx.step("after_3")
+    st3 = wait_until(
+        lambda: st if (st := b.call("ui.loading_indicator", window=w1))["long_load"] else None,
+        timeout=3.8,
+        interval=0.1,
+        what="loading indicator enters long_load after 3000ms",
+    )
+    ctx.assert_eq(st3["long_load"], True, "long_load becomes true after 3000ms")
+
+    ctx.step("after_4")
+    b.wait_for_load(t, expected_url=slow_url, timeout=8.0)
+    wait_until(
+        lambda: not b.call("ui.loading_indicator", window=w1)["visible"],
+        timeout=4.0,
+        interval=0.1,
+        what="loading indicator hidden after load complete",
+    )
+
+    ctx.step("after_5")
+    b.call("ui.show_toast", window=w1, kind="zen-tabs-renamed")
+    t_res = b.call("ui.show_toast", window=w1, kind="zen-tabs-renamed")
+    ctx.assert_eq(t_res["count"], 1, "re-showing toast deduplicates in place")
+
+
+# =============================================================================
+# Area 18: Integrations (P1-30)
+# =============================================================================
+
+
+def p1_30_integrations_opt_in_prompt_and_pill(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_2")
+    cal_url = "https://calendar.google.com/calendar/u/0/r"
+    cal = b.call("tab.open", window=w1, url=cal_url, space=s1, foreground=False)["tab"]
+    time.sleep(0.3)
+    b.call("tab.set_kind", tab=cal, kind="essential")
+
+    ctx.step("after_3")
+    r3 = b.call("integrations.show_panel", window=w1, tab=cal)
+    st3 = b.call("integrations.panel_state", window=w1)
+    ctx.assert_eq(r3["open"], True, "integration panel opened")
+    ctx.assert_eq(st3["state"], "prompt", "panel opens in opt-in prompt state without fetching")
+    ctx.assert_eq(st3["kind"], "events", "Google Calendar integration kind is events")
+    ctx.assert_eq(st3["prompted"], False, "not yet prompted")
+
+    ctx.step("after_4")
+    p_off = b.call("integrations.set_pill", tab=cal, enabled=False)
+    ctx.assert_eq(p_off["pill_enabled"], False, "Essential countdown pill disabled")
+    p_on = b.call("integrations.set_pill", tab=cal, enabled=True)
+    ctx.assert_eq(p_on["pill_enabled"], True, "Essential countdown pill re-enabled")
+
+    ctx.step("after_5")
+    r5 = b.call("integrations.panel_action", window=w1, action="dismiss")
+    ctx.assert_eq(r5["open"], False, "panel closed on dismiss")
+    ctx.assert_eq(r5["prompted"], True, "provider marked prompted")
+    ctx.assert_eq(r5["provider_enabled"], False, "provider disabled on dismiss")
+
+
+# =============================================================================
+# Area 19: Performance (P1-31 .. P1-32)
+# =============================================================================
+
+
+def p1_31_perf_unload_all_other_spaces(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1")
+    s2 = b.call("space.create", window=w1, name="Other")["space"]
+    a1 = b.call("tab.open", window=w1, url=fx.url("p/ua1"), space=s1, foreground=True)["tab"]
+    a2 = b.call("tab.open", window=w1, url=fx.url("p/ua2"), space=s1, foreground=False)["tab"]
+    e1 = b.call("tab.open", window=w1, url=fx.url("p/ue1"), space=s1, foreground=False)["tab"]
+    b1 = b.call("tab.open", window=w1, url=fx.url("p/ub1"), space=s2, foreground=False)["tab"]
+    b2 = b.call("tab.open", window=w1, url=fx.url("p/ub2"), space=s2, foreground=False)["tab"]
+    for tid, p in [(a1, "p/ua1"), (a2, "p/ua2"), (e1, "p/ue1"), (b1, "p/ub1"), (b2, "p/ub2")]:
+        b.wait_for_load(tid, expected_url=fx.url(p))
+    b.call("tab.set_kind", tab=e1, kind="essential")
+
+    if ctx.negative:
+        b.call("space.activate", window=w1, space=s2)
+    else:
+        b.call("space.activate", window=w1, space=s1)
+        b.call("tab.activate", tab=a1, window=w1)
+
+    ctx.step("after_3")
+    b.call("command.run", window=w1, action="unload-all-other-spaces")
+    time.sleep(0.4)
+    ctx.assert_eq(b.call("tab.get", tab=b1, window=w1)["loaded"], False, "inactive Space tab B1 unloaded")
+    ctx.assert_eq(b.call("tab.get", tab=b2, window=w1)["loaded"], False, "inactive Space tab B2 unloaded")
+    ctx.assert_eq(b.call("tab.get", tab=a1, window=w1)["loaded"], True, "active Space tab A1 kept loaded")
+    ctx.assert_eq(b.call("tab.get", tab=a2, window=w1)["loaded"], True, "active Space tab A2 kept loaded")
+    ctx.assert_eq(b.call("tab.get", tab=e1, window=w1)["loaded"], True, "Essential E1 kept loaded")
+
+
+def p1_32_perf_idle_vsync(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    ctx.step("step_1_2")
+    a = b.call("tab.open", window=w1, url=fx.url("anim"), space=s1, foreground=True)["tab"]
+    b_tab = b.call("tab.open", window=w1, url=fx.url("p/idle"), space=s1, foreground=False)["tab"]
+    b.wait_for_load(a, expected_url=fx.url("anim"))
+    b.wait_for_load(b_tab, expected_url=fx.url("p/idle"))
+    if not ctx.negative:
+        b.call("tab.activate", tab=b_tab, window=w1)
+    else:
+        b.call("tab.activate", tab=a, window=w1)
+
+    ctx.step("after_3")
+    deadline = time.monotonic() + (2.0 if ctx.negative else 6.0)
+    last_vsync = True
+    while time.monotonic() < deadline:
+        last_vsync = b.call("perf.idle_state", window=w1)["vsync_enabled"]
+        if not last_vsync:
+            break
+        time.sleep(0.2)
+    ctx.assert_eq(last_vsync, False, "vsync settles to disabled when animated tab is hidden")
+
+
+# =============================================================================
+# Area 20: Security (P1-33)
+# =============================================================================
+
+
+def p1_33_security_gpc_and_privacy_defaults(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
+    w1, s1, l0 = bootstrap_start(b, fx)
+
+    if ctx.negative:
+        b.call("pref.set", name="privacy.global_privacy_control", value=False)
+
+    ctx.step("after_1")
+    url1 = fx.url("headers")
+    t = b.call("tab.open", window=w1, url=url1, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t, expected_url=url1)
+    hdrs1 = json.loads(b.call("page.eval", target={"tab": t}, js="document.documentElement.dataset.headers"))
+    gpc1 = b.call("page.eval", target={"tab": t}, js="document.documentElement.dataset.gpc")
+    ctx.assert_eq(hdrs1.get("sec-gpc"), "1", "Sec-GPC: 1 header sent by default")
+    ctx.assert_eq(gpc1, "true", "navigator.globalPrivacyControl is true by default")
+
+    ctx.step("after_2")
+    sec = b.call("security.defaults")
+    ctx.assert_eq(sec["telemetry_enabled"], False, "telemetry disabled by default")
+    ctx.assert_eq(sec["ai_chat_enabled"], False, "AI chat disabled by default")
+    ctx.assert_eq(sec["gpc_enabled"], True, "GPC pref enabled by default")
+    ctx.assert_non_empty(sec["engine_env_version"], "engine env version non-empty")
+    ctx.assert_ne(sec["engine_env_version"], sec["marketing_version"], "engine version reported instead of marketing version")
+    ctx.ref("engine_env_version", sec["engine_env_version"])
+
+    ctx.step("after_3")
+    b.call("pref.set", name="privacy.global_privacy_control", value=False)
+    url2 = fx.url("headers?off=1")
+    b.call("tab.navigate", tab=t, url=url2)
+    b.wait_for_load(t, expected_url=url2)
+    hdrs3 = json.loads(b.call("page.eval", target={"tab": t}, js="document.documentElement.dataset.headers"))
+    gpc3 = b.call("page.eval", target={"tab": t}, js="document.documentElement.dataset.gpc")
+    ctx.assert_eq(hdrs3.get("sec-gpc"), None, "Sec-GPC header omitted when disabled")
+    ctx.assert_eq(gpc3, "false", "navigator.globalPrivacyControl is false when disabled")
+
+
+# =============================================================================
+# Registry
+# =============================================================================
+
+P1_SCENARIOS: list[P1ScenarioSpec] = [
+    P1ScenarioSpec("P1-01", "library", "Library drawer toggle, sections, customize rail", "loopback", p1_01_library_toggle_and_customize, "after_1"),
+    P1ScenarioSpec("P1-02", "library", "Library History closed tabs list and restore", "loopback", p1_02_library_history_closed_tabs, "after_2"),
+    P1ScenarioSpec("P1-03", "little_window", "Little Open minimal chrome, new tabs, promote to Space", "loopback", p1_03_little_window_chrome_and_promote, "after_2"),
+    P1ScenarioSpec("P1-04", "little_window", "URL-bar-only Little Open compact mode and Escape dismiss", "loopback", p1_04_little_window_urlbar_only, "after_2"),
+    P1ScenarioSpec("P1-05", "space_routing", "Space routing rules, matching, container inheritance", "loopback", p1_05_space_routing_rules_and_containers, "after_4"),
+    P1ScenarioSpec("P1-06", "space_routing", "Space routing in-place navigation redirect", "loopback", p1_06_space_routing_in_place_redirect, "after_3"),
+    P1ScenarioSpec("P1-07", "boosts", "Boosts live CSS/color injection and domain scoping", "loopback", p1_07_boosts_live_css_and_domain_scope, "after_3"),
+    P1ScenarioSpec("P1-08", "boosts", "Boosts zap hide/unhide and shared CSS sanitization", "loopback", p1_08_boosts_zap_and_import_sanitization, "after_2"),
+    P1ScenarioSpec("P1-09", "live-folders", "RSS Live Folder lazy tabs, scheme guard, dismissal", "loopback", p1_09_live_folder_rss_and_dismiss, "after_2"),
+    P1ScenarioSpec("P1-10", "live-folders", "Live Folder preserves tabs on HTTP 503 error", "loopback", p1_10_live_folder_http_error_preserves_tabs, "after_3"),
+    P1ScenarioSpec("P1-11", "site_control", "Site Control security state, actions, installed addons", "loopback", p1_11_site_control_panel_and_addons, "after_2"),
+    P1ScenarioSpec("P1-12", "site_control", "Site Control permission allow/block toggle", "loopback", p1_12_site_control_permission_toggle, "after_2"),
+    P1ScenarioSpec("P1-13", "media", "Media card background metadata, mute, active-tab hide", "loopback", p1_13_media_card_metadata_and_visibility, "after_2", neg_startup_zen_prefs=(("zen.mediacontrols.enabled", False),)),
+    P1ScenarioSpec("P1-14", "media", "Media stack ordering and tab-close cleanup", "loopback", p1_14_media_stack_and_tab_close, "after_3"),
+    P1ScenarioSpec("P1-15", "welcome", "Welcome onboarding flow and chrome restoration", "loopback", p1_15_welcome_onboarding_flow, "after_1", startup_zen_prefs=(("zen.welcome-screen.seen", False),), neg_startup_zen_prefs=(("zen.welcome-screen.seen", True),)),
+    P1ScenarioSpec("P1-16", "settings", "Settings singleton window, pane switch, filter", "loopback", p1_16_settings_singleton_and_filter, "after_3"),
+    P1ScenarioSpec("P1-17", "settings", "Settings Appearance layout cards and Advanced perf toggle", "loopback", p1_17_settings_appearance_and_advanced, "after_1"),
+    P1ScenarioSpec("P1-18", "migration", "Bookmark folders import as collapsed pinned Folders", "loopback", p1_18_migration_bookmarks_to_folders, "after_3"),
+    P1ScenarioSpec("P1-19", "migration", "Arc sidebar JSON import into Essentials, Spaces, Folders", "loopback", p1_19_migration_arc_sidebar_json, "after_3"),
+    P1ScenarioSpec("P1-20", "share", "Share serialization, URL parsing, scheme security guard", "loopback", p1_20_share_serialize_parse_and_scheme_guard, "after_3"),
+    P1ScenarioSpec("P1-21", "share", "Share Space import overlay and confirmation", "loopback", p1_21_share_import_overlay, "after_3"),
+    P1ScenarioSpec("P1-22", "popover", "Popover pins Compact Mode sidebar and flips alignment", "loopback", p1_22_popover_compact_pin_and_alignment, "after_2"),
+    P1ScenarioSpec("P1-23", "about", "About dialog singleton, build info copy, Escape close", "loopback", p1_23_about_dialog_singleton_and_copy, "after_1"),
+    P1ScenarioSpec("P1-24", "window_drag", "Window drag from top content strip with interactive exclusions", "loopback", p1_24_window_drag_from_content, "after_2"),
+    P1ScenarioSpec("P1-25", "device_sync", "Device sync canonical projections and normal-tabs opt-in", "loopback", p1_25_device_sync_projection_and_normal_tabs, "after_2"),
+    P1ScenarioSpec("P1-26", "device_sync", "Device sync apply with builtin container synthesis and tombstones", "loopback", p1_26_device_sync_apply_and_tombstone, "after_2"),
+    P1ScenarioSpec("P1-27", "container_essentials", "Container-specific Essentials filtering and Space auto-switch", "loopback", p1_27_container_specific_essentials, "after_3", neg_startup_zen_prefs=(("zen.workspaces.separate-essentials", False),)),
+    P1ScenarioSpec("P1-28", "ui", "Inline tab renamer persist, cancel, clear", "loopback", p1_28_ui_tab_renamer, "after_2"),
+    P1ScenarioSpec("P1-29", "ui", "Loading indicator long-load transition and toast deduplication", "loopback", p1_29_ui_loading_indicator_and_toasts, "after_2"),
+    P1ScenarioSpec(
+        "P1-30",
+        "integrations",
+        "Integrations opt-in prompt, dismiss, and Essential pill",
+        "loopback",
+        p1_30_integrations_opt_in_prompt_and_pill,
+        "after_3",
+        not_testable_on_zen="Zen 1.26b Linux release binary (BuildID 20261210081844, SourceStamp e5d2b101) omits modules/zen/integrations/ (present only in zen-src commit a9b6d24f / Twilight)",
+        startup_zen_prefs=(("zen.integrations.enabled", True), ("zen.integrations.google-calendar.enabled", True), ("zen.integrations.google-calendar.prompted", False)),
+        neg_startup_zen_prefs=(("zen.integrations.enabled", False),),
+    ),
+    P1ScenarioSpec("P1-31", "performance", "Unload All Other Spaces preserves active Space and Essentials", "loopback", p1_31_perf_unload_all_other_spaces, "after_3"),
+    P1ScenarioSpec("P1-32", "performance", "Idle browser reaches zero active vsync with animated background tab", "loopback", p1_32_perf_idle_vsync, "after_3"),
+    P1ScenarioSpec("P1-33", "security", "Global Privacy Control header and privacy/telemetry defaults", "loopback", p1_33_security_gpc_and_privacy_defaults, "after_1"),
+]
+
+P1_SCENARIOS_BY_ID: dict[str, P1ScenarioSpec] = {s.id: s for s in P1_SCENARIOS}

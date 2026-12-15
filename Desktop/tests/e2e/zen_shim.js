@@ -78,6 +78,79 @@
       zen: "zen.glance.activation-modifiers",
       type: "string",
     },
+    // P1 prefs (PROTOCOL.md §12.20)
+    "library.enabled": {
+      zen: "zen.library.enabled",
+      type: "bool",
+    },
+    "library.history.closed_tabs": {
+      zen: "zen.library.history.closed-tabs",
+      type: "bool",
+    },
+    "boosts.enabled": {
+      zen: "zen.boosts.enabled",
+      type: "bool",
+    },
+    "media.controls_enabled": {
+      zen: "zen.mediacontrols.enabled",
+      type: "bool",
+    },
+    "migration.bookmarks_as_pinned_folders": {
+      zen: "zen.migration.bookmarks-as-pinned-folders",
+      type: "bool",
+    },
+    "migration.bookmarks_max_tabs": {
+      zen: "zen.migration.bookmarks-as-pinned-folders.max-tabs",
+      type: "int",
+    },
+    "share.base_url": {
+      zen: "zen.share.base-url",
+      type: "string",
+    },
+    "sidebar.on_right": {
+      zen: "zen.tabs.vertical.right-side",
+      type: "bool",
+    },
+    "window_drag.enabled": {
+      zen: "zen.view.drag-window-from-content",
+      type: "bool",
+    },
+    "device_sync.normal_tabs": {
+      zen: "zen.spaces-sync.normal-tabs",
+      type: "bool",
+    },
+    "spaces.separate_essentials": {
+      zen: "zen.workspaces.separate-essentials",
+      type: "bool",
+    },
+    "tabs.rename_tabs": {
+      zen: "zen.tabs.rename-tabs",
+      type: "bool",
+    },
+    "view.enable_loading_indicator": {
+      zen: "zen.view.enable-loading-indicator",
+      type: "bool",
+    },
+    "integrations.enabled": {
+      zen: "zen.integrations.enabled",
+      type: "bool",
+    },
+    "integrations.google_calendar.enabled": {
+      zen: "zen.integrations.google-calendar.enabled",
+      type: "bool",
+    },
+    "integrations.google_calendar.prompted": {
+      zen: "zen.integrations.google-calendar.prompted",
+      type: "bool",
+    },
+    "privacy.global_privacy_control": {
+      zen: "privacy.globalprivacycontrol.enabled",
+      type: "bool",
+    },
+    "welcome.seen": {
+      zen: "zen.welcome-screen.seen",
+      type: "bool",
+    },
   };
 
   // Neutral action <-> Zen key ID / command ID mapping (PROTOCOL.md §9.1).
@@ -110,6 +183,7 @@
     "glance-expand": "cmd_zenExpand",
     "glance-split": "cmd_zenGlanceSplit",
     "toggle-pin-tab": "cmd_zenTogglePinTab",
+    "unload-all-other-spaces": "cmd_zenUnloadAllOtherWorkspace",
   };
 
   const ZEN_KEY_TO_ACTION = {};
@@ -1248,6 +1322,8 @@
           Services.prefs.setStringPref(spec.zen, String(value));
         } else if (spec.type === "bool") {
           Services.prefs.setBoolPref(spec.zen, Boolean(value));
+        } else if (spec.type === "int") {
+          Services.prefs.setIntPref(spec.zen, parseInt(String(value), 10));
         }
         Services.prefs.savePrefFile(null);
         return { name, value };
@@ -1486,22 +1562,26 @@
             reason: "perturbation-unified-selection",
           });
         }
-        const wsId = tab.getAttribute("zen-workspace-id");
-        if (
-          wsId &&
-          !tab.hasAttribute("zen-essential") &&
-          wsId !== win.gZenWorkspaces.activeWorkspace
-        ) {
-          await win.gZenWorkspaces.changeWorkspaceWithID(wsId);
+        if (tab.hasAttribute("zen-essential") && typeof win.gZenWorkspaces?.switchTabIfNeeded === "function") {
+          await win.gZenWorkspaces.switchTabIfNeeded(tab);
+        } else {
+          const wsId = tab.getAttribute("zen-workspace-id");
+          if (
+            wsId &&
+            !tab.hasAttribute("zen-essential") &&
+            wsId !== win.gZenWorkspaces.activeWorkspace
+          ) {
+            await win.gZenWorkspaces.changeWorkspaceWithID(wsId);
+          }
+          win.gBrowser.selectedTab = tab;
         }
-        win.gBrowser.selectedTab = tab;
         await waitFrames(win, 3);
         return { tab: ensureTabId(tab), window: getWindowId(win) };
       }
 
       case "tab.close": {
         const { win, tab } = findTab(args.tab, args.window ?? null);
-        if (tab.pinned) {
+        if (tab.pinned && !(tab.hasAttribute("zen-live-folder-item-id") && !isTabLoaded(tab))) {
           const fakeEvent = {
             stopPropagation() {},
             preventDefault() {},
@@ -1782,6 +1862,1396 @@
         const popupId = `popup-${STATE.nextPopupId++}`;
         STATE.popupBrowsers.set(popupId, popupBrowser);
         return { popup: popupId };
+      }
+
+      // =====================================================================
+      // P1 commands (PROTOCOL.md §12)
+      // =====================================================================
+
+      case "library.toggle": {
+        const win = findWindow(args.window);
+        const ZenLib = win.customElements.get("zen-library");
+        if (!ZenLib) {
+          throw new ShimError("internal", "zen-library custom element not registered on window");
+        }
+        const wasOpen = Boolean(ZenLib.isLibraryOpen);
+        const wantClose = wasOpen && (!args.tab || ZenLib.getInstance()?.activeTab === args.tab);
+        ZenLib.toggle(args.tab || undefined);
+        // Wait for spring animation AND post-animation #onCloseFinish/#releaseSidebarCommands to settle
+        const toggleSidebarCmd = win.document.getElementById("cmd_zenToggleSidebar");
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          const prog = ZenLib.libraryProgress;
+          const isOpen = Boolean(ZenLib.isLibraryOpen);
+          if (wantClose) {
+            if (prog === 0 && !isOpen && !toggleSidebarCmd?.hasAttribute("disabled")) break;
+          } else if (!ZenLib.isAvailable) {
+            break;
+          } else {
+            if (prog === 1 && isOpen) break;
+          }
+          await new Promise((r) => win.setTimeout(r, 40));
+        }
+        await waitFrames(win, 3);
+        const lib = ZenLib.getInstance();
+        return {
+          open: Boolean(ZenLib.isLibraryOpen),
+          active_tab: lib ? lib.activeTab : null,
+        };
+      }
+
+      case "library.state": {
+        const win = findWindow(args.window);
+        const ZenLib = win.customElements.get("zen-library");
+        const lib = ZenLib?.getInstance();
+        const hiddenRaw = Services.prefs.getStringPref("zen.library.hidden-tabs", "");
+        const hiddenTabs = hiddenRaw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const toggleSidebarCmd = win.document.getElementById("cmd_zenToggleSidebar");
+        return {
+          open: Boolean(ZenLib?.isLibraryOpen),
+          active_tab: lib ? lib.activeTab : null,
+          sections: lib ? Object.keys(lib.zenLibrarySections || {}) : [],
+          hidden_tabs: hiddenTabs,
+          customizing: Boolean(lib?.customizing),
+          sidebar_toggle_disabled: Boolean(toggleSidebarCmd?.hasAttribute("disabled")),
+        };
+      }
+
+      case "library.customize": {
+        const win = findWindow(args.window);
+        const ZenLib = win.customElements.get("zen-library");
+        const lib = ZenLib?.getInstance();
+        if (!lib) throw new ShimError("internal", "ZenLibrary instance not found");
+        const want = Boolean(args.enabled);
+        if (Boolean(lib.customizing) !== want) {
+          const btn = win.document.getElementById("zen-library-customize-button");
+          if (!btn) throw new ShimError("no_such_element", "Customize button not found");
+          btn.click();
+          await waitFrames(win, 3);
+        }
+        return { customizing: Boolean(lib.customizing) };
+      }
+
+      case "library.set_tab_hidden": {
+        const win = findWindow(args.window);
+        const ZenLib = win.customElements.get("zen-library");
+        const lib = ZenLib?.getInstance();
+        if (!lib) throw new ShimError("internal", "ZenLibrary instance not found");
+        const tabId = String(args.tab);
+        const wantHidden = Boolean(args.hidden);
+        const getHidden = () =>
+          Services.prefs
+            .getStringPref("zen.library.hidden-tabs", "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const before = getHidden();
+        if (before.includes(tabId) !== wantHidden) {
+          const row = lib.querySelector(`.zen-library-tab[data-section="${tabId}"]`);
+          const toggleBtn = row?.querySelector(".zen-library-tab-toggle");
+          if (!toggleBtn) {
+            throw new ShimError("no_such_element", `No customize toggle for section ${tabId}`);
+          }
+          toggleBtn.click();
+          await waitFrames(win, 3);
+        }
+        const after = getHidden();
+        if (after.includes(tabId) !== wantHidden) {
+          throw new ShimError("rejected", `Library refused hiding section ${tabId}`, {
+            reason: "last-visible-tab",
+          });
+        }
+        return { hidden_tabs: after };
+      }
+
+      case "library.history_items": {
+        const win = findWindow(args.window);
+        const closedTabs = Boolean(args.closed_tabs);
+        const ZenLib = win.customElements.get("zen-library");
+        const lib = ZenLib?.getInstance();
+        if (!lib) throw new ShimError("internal", "ZenLibrary instance not found");
+        if (closedTabs) {
+          const data = SessionStore.getClosedTabDataForWindow(win);
+          return (data || []).map((entry) => {
+            const entries = entry.state?.entries || [];
+            const idx = Math.max(0, (entry.state?.index || 1) - 1);
+            const cur = entries[Math.min(idx, entries.length - 1)] || {};
+            return {
+              title: entry.title || cur.title || "",
+              url: cur.url || "",
+            };
+          });
+        }
+        const rows = Array.from(lib.querySelectorAll("zen-library-history-section .zen-library-list-row"));
+        return rows.map((r) => ({
+          title: r.querySelector(".zen-library-row-title")?.textContent?.trim() || r.textContent.trim(),
+          url: r.getAttribute("data-url") || "",
+        }));
+      }
+
+      case "library.history_restore": {
+        const win = findWindow(args.window);
+        const targetUrl = String(args.url);
+        const closed = SessionStore.getClosedTabDataForWindow(win) || [];
+        const idx = closed.findIndex((entry) => {
+          const entries = entry.state?.entries || [];
+          const i = Math.max(0, (entry.state?.index || 1) - 1);
+          return entries[Math.min(i, entries.length - 1)]?.url === targetUrl;
+        });
+        if (idx === -1) {
+          throw new ShimError("no_such_tab", `No closed tab with url ${targetUrl}`);
+        }
+        const tab = SessionStore.undoCloseTab(win, idx);
+        await waitFrames(win, 3);
+        return { tab: ensureTabId(tab) };
+      }
+
+      case "little_window.open": {
+        const { ZenLittleWindow } = ChromeUtils.importESModule(
+          "resource:///modules/zen/littlewindow/ZenLittleWindow.sys.mjs"
+        );
+        const before = new Set(getBrowserWindows());
+        const newWinPromise = new Promise((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            Services.obs.removeObserver(obs, "browser-delayed-startup-finished");
+            reject(new ShimError("timeout", "Timed out opening Little Open window"));
+          }, 20000);
+          const obs = {
+            observe(subject) {
+              if (!before.has(subject)) {
+                window.clearTimeout(timer);
+                Services.obs.removeObserver(obs, "browser-delayed-startup-finished");
+                resolve(subject);
+              }
+            },
+          };
+          Services.obs.addObserver(obs, "browser-delayed-startup-finished");
+        });
+        const opts = { atPointer: false };
+        if (args.url) opts.url = String(args.url);
+        if (args.container) opts.userContextId = parseInt(String(args.container), 10);
+        ZenLittleWindow.open(opts);
+        const lw = await newWinPromise;
+        await waitFrames(lw, 6);
+        return { window: getWindowId(lw) };
+      }
+
+      case "little_window.state": {
+        const win = findWindow(args.window);
+        const root = win.document.documentElement;
+        const toolbox = win.document.getElementById("navigator-toolbox");
+        const openInSpaceBtn = win.document.getElementById("zen-little-window-open-in-space");
+        return {
+          is_little: root.hasAttribute("zen-little-window"),
+          urlbar_only: Boolean(win.gZenLittleWindow?.isUrlbarOnly),
+          sidebar_visible: isElementVisible(win, toolbox),
+          width: win.outerWidth,
+          height: win.outerHeight,
+          open_in_space_visible: isElementVisible(win, openInSpaceBtn),
+        };
+      }
+
+      case "little_window.open_in_space": {
+        const { ZenLittleWindow } = ChromeUtils.importESModule(
+          "resource:///modules/zen/littlewindow/ZenLittleWindow.sys.mjs"
+        );
+        const lw = findWindow(args.window);
+        const targetSpace = args.space || null;
+        await ZenLittleWindow.openInSpace(lw, targetSpace);
+        await waitFrames(window, 5);
+        const regWins = getBrowserWindows().filter(
+          (w) => !w.document.documentElement.hasAttribute("zen-little-window")
+        );
+        const reg = regWins[0];
+        const tree = buildSidebarTree(reg);
+        return {
+          window: getWindowId(reg),
+          space: tree.active_space,
+          tabs: allTabsInWindow(reg).map((t) => ensureTabId(t)),
+        };
+      }
+
+      case "space_routing.set_rules": {
+        const { gZenSpaceRoutingManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs"
+        );
+        for (const existing of [...gZenSpaceRoutingManager.getAllRoutes()]) {
+          gZenSpaceRoutingManager.removeRoute(existing.id);
+        }
+        const rules = Array.isArray(args.rules) ? args.rules : [];
+        for (const r of rules) {
+          const created = gZenSpaceRoutingManager.createNewRoute();
+          created.reference = String(r.reference || "");
+          created.openIn = String(r.open_in || "most-recent-space");
+          created.matchType = String(r.match_type || "contains");
+          gZenSpaceRoutingManager.updateRoute(created);
+        }
+        if (args.default_external) {
+          gZenSpaceRoutingManager.setDefaultExternalRoute(String(args.default_external));
+        }
+        gZenSpaceRoutingManager.saveRoutes();
+        return { count: gZenSpaceRoutingManager.getAllRoutes().length };
+      }
+
+      case "space_routing.list_rules": {
+        const { gZenSpaceRoutingManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs"
+        );
+        return {
+          rules: gZenSpaceRoutingManager.getAllRoutes().map((r) => ({
+            id: r.id,
+            reference: r.reference,
+            open_in: r.openIn,
+            match_type: r.matchType,
+          })),
+          default_external: gZenSpaceRoutingManager.getDefaultExternalRoute(),
+        };
+      }
+
+      case "space_routing.match": {
+        const { gZenSpaceRoutingManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs"
+        );
+        const target = gZenSpaceRoutingManager.routeUri(String(args.url), {
+          fromExternal: Boolean(args.from_external),
+        });
+        return { target };
+      }
+
+      case "boosts.create": {
+        const { gZenBoostsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs"
+        );
+        const domain = String(args.domain);
+        const boost = gZenBoostsManager.createNewBoost(domain);
+        const data = boost.boostEntry.boostData;
+        if (args.name !== undefined) boost.boostEntry.name = String(args.name);
+        if (args.custom_css !== undefined) data.customCSS = String(args.custom_css);
+        if (args.enable_color_boost !== undefined) data.enableColorBoost = Boolean(args.enable_color_boost);
+        if (args.smart_invert !== undefined) data.smartInvert = Boolean(args.smart_invert);
+        if (Array.isArray(args.zap_selectors)) data.zapSelectors = [...args.zap_selectors];
+        data.changeWasMade = true;
+        gZenBoostsManager.saveBoostToStore(boost);
+        const wantActive = args.active !== undefined ? Boolean(args.active) : true;
+        if (wantActive) {
+          gZenBoostsManager.makeBoostActiveForDomain(domain, boost.id);
+        }
+        gZenBoostsManager.updateBoost(boost);
+        await waitFrames(window, 4);
+        return {
+          id: boost.id,
+          domain,
+          active: gZenBoostsManager.getActiveBoostId(domain) === boost.id,
+        };
+      }
+
+      case "boosts.update": {
+        const { gZenBoostsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs"
+        );
+        const domain = String(args.domain);
+        const boost = gZenBoostsManager.loadBoostFromStore(domain, String(args.id));
+        if (!boost) {
+          throw new ShimError("no_such_element", `No boost ${args.id} for ${domain}`);
+        }
+        const data = boost.boostEntry.boostData;
+        if (args.custom_css !== undefined) data.customCSS = String(args.custom_css);
+        if (args.enable_color_boost !== undefined) data.enableColorBoost = Boolean(args.enable_color_boost);
+        if (args.smart_invert !== undefined) data.smartInvert = Boolean(args.smart_invert);
+        if (Array.isArray(args.zap_selectors)) data.zapSelectors = [...args.zap_selectors];
+        data.changeWasMade = true;
+        gZenBoostsManager.saveBoostToStore(boost);
+        if (args.active !== undefined) {
+          const isAct = gZenBoostsManager.getActiveBoostId(domain) === boost.id;
+          if (Boolean(args.active) !== isAct) {
+            gZenBoostsManager.toggleBoostActiveForDomain(domain, boost.id);
+          }
+        }
+        gZenBoostsManager.updateBoost(boost);
+        await waitFrames(window, 4);
+        return {
+          id: boost.id,
+          domain,
+          active: gZenBoostsManager.getActiveBoostId(domain) === boost.id,
+        };
+      }
+
+      case "boosts.state": {
+        const { gZenBoostsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs"
+        );
+        const domain = String(args.domain);
+        const activeId = gZenBoostsManager.getActiveBoostId(domain) || null;
+        const list = gZenBoostsManager.loadBoostsFromStore(domain) || [];
+        return {
+          enabled: Services.prefs.getBoolPref("zen.boosts.enabled", true),
+          active_id: activeId,
+          boosts: list.map((b) => {
+            const bd = b.boostEntry?.boostData || {};
+            return {
+              id: b.id,
+              name: b.boostEntry?.name || "",
+              active: b.id === activeId,
+              custom_css: bd.customCSS || "",
+              zap_selectors: Array.isArray(bd.zapSelectors) ? bd.zapSelectors : [],
+            };
+          }),
+        };
+      }
+
+      case "boosts.import_shared": {
+        const { gZenBoostsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs"
+        );
+        const sanitized = gZenBoostsManager.boostDataFromShared({
+          customCSS: String(args.custom_css || ""),
+          zapSelectors: Array.isArray(args.zap_selectors) ? args.zap_selectors : [],
+          domain: String(args.domain || ""),
+        });
+        return {
+          sanitized_css: sanitized.customCSS || "",
+          zap_selectors: Array.isArray(sanitized.zapSelectors) ? sanitized.zapSelectors : [],
+        };
+      }
+
+      case "live_folder.create": {
+        const { ZenLiveFoldersManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenLiveFoldersManager.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const type = String(args.type || "rss");
+        const url = String(args.url || "");
+        const label = String(args.name || "Live Feed");
+        const folder = win.gZenFolders.createFolder([], {
+          label,
+          isLiveFolder: true,
+          collapsed: true,
+        });
+        await ZenLiveFoldersManager.adoptSyncedFolder(folder.id, {
+          type,
+          state: { url, type: "" },
+        });
+        await waitFrames(win, 3);
+        return { folder: folder.id };
+      }
+
+      case "live_folder.get": {
+        const { ZenLiveFoldersManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenLiveFoldersManager.sys.mjs"
+        );
+        const folderId = String(args.folder);
+        const lf = ZenLiveFoldersManager.getFolder(folderId);
+        if (!lf) {
+          throw new ShimError("no_such_folder", `No live folder ${folderId}`, { folder: folderId });
+        }
+        let folderEl = null;
+        let ownerWin = null;
+        for (const w of getBrowserWindows()) {
+          const el = w.document.getElementById(folderId);
+          if (el) {
+            folderEl = el;
+            ownerWin = w;
+            break;
+          }
+        }
+        const tabs = folderEl
+          ? Array.from(folderEl.tabs || []).filter((t) => isRealTab(t) && t.hasAttribute("zen-live-folder-item-id"))
+          : [];
+        const rawErr = lf.state?.lastErrorId || null;
+        const normErr = rawErr
+          ? rawErr.replace(/^zen-live-folder-/, "")
+          : null;
+        return {
+          id: folderId,
+          type: lf.constructor.type,
+          collapsed: Boolean(folderEl?.collapsed),
+          error: normErr,
+          item_count: tabs.length,
+          items: tabs.map((t) => ({
+            tab: ensureTabId(t),
+            item_id: t.getAttribute("zen-live-folder-item-id") || "",
+            url: getTabUrl(t, t),
+            loaded: isTabLoaded(t),
+          })),
+        };
+      }
+
+      case "live_folder.refresh": {
+        const { ZenLiveFoldersManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenLiveFoldersManager.sys.mjs"
+        );
+        const lf = ZenLiveFoldersManager.getFolder(String(args.folder));
+        if (!lf) {
+          throw new ShimError("no_such_folder", `No live folder ${args.folder}`, { folder: args.folder });
+        }
+        await lf.refresh();
+        await waitFrames(window, 4);
+        return { ok: true };
+      }
+
+      case "site_control.open": {
+        const win = findWindow(args.window);
+        const panel = win.document.getElementById("zen-unified-site-data-panel");
+        if (!panel) throw new ShimError("internal", "Site Control panel not found");
+        if (panel.state !== "open") {
+          const shown = new Promise((resolve) => {
+            panel.addEventListener("popupshown", () => resolve(), { once: true });
+          });
+          const btn = win.document.getElementById("zen-site-data-icon-button");
+          win.gZenSiteDataPanel.togglePanel(null, btn);
+          await Promise.race([shown, new Promise((r) => win.setTimeout(r, 4000))]);
+          await waitFrames(win, 3);
+        }
+        return { open: panel.state === "open" };
+      }
+
+      case "site_control.close": {
+        const win = findWindow(args.window);
+        const panel = win.document.getElementById("zen-unified-site-data-panel");
+        if (panel && panel.state !== "closed") {
+          const hidden = new Promise((resolve) => {
+            panel.addEventListener("popuphidden", () => resolve(), { once: true });
+          });
+          panel.hidePopup();
+          await Promise.race([hidden, new Promise((r) => win.setTimeout(r, 3000))]);
+          await waitFrames(win, 2);
+        }
+        return { open: panel?.state === "open" };
+      }
+
+      case "site_control.state": {
+        const win = findWindow(args.window);
+        const doc = win.document;
+        const panel = doc.getElementById("zen-unified-site-data-panel");
+        const secEl = doc.getElementById("zen-site-data-security-info");
+        const shareBtn = doc.getElementById("zen-site-data-header-share");
+        const boostBtn = doc.getElementById("zen-site-data-header-boost");
+        const anchorBtn = doc.getElementById("zen-site-data-icon-button");
+        const addonsEl = doc.getElementById("zen-site-data-addons");
+        const addons = addonsEl
+          ? Array.from(addonsEl.querySelectorAll("toolbaritem, toolbarbutton"))
+              .filter((el) => el.getAttribute("data-extensionid"))
+              .map((el) => ({
+                id: el.getAttribute("data-extensionid"),
+                name: el.getAttribute("label") || el.getAttribute("tooltiptext") || "",
+              }))
+          : [];
+        const permEls = Array.from(
+          doc.querySelectorAll("#zen-site-data-settings-list .permission-popup-permission-item")
+        );
+        const permissions = permEls.map((el) => {
+          const lc = el.querySelector(".permission-popup-permission-label-container");
+          let permId = lc?._permission?.id || "";
+          if (!permId) {
+            const cls = Array.from(el.classList).find((c) =>
+              c.startsWith("permission-popup-permission-item-")
+            );
+            permId = cls ? cls.slice("permission-popup-permission-item-".length) : "";
+          }
+          return {
+            id: permId,
+            state: el.getAttribute("state") || "",
+          };
+        });
+        return {
+          open: panel?.state === "open",
+          security_identity: secEl?.getAttribute("identity") || null,
+          share_enabled: Boolean(shareBtn && !shareBtn.hasAttribute("disabled") && !shareBtn.disabled),
+          boost_enabled: Boolean(boostBtn && !boostBtn.hasAttribute("disabled") && !boostBtn.disabled),
+          boosting: anchorBtn?.getAttribute("boosting") === "true",
+          addons,
+          permissions,
+        };
+      }
+
+      case "site_control.set_permission": {
+        const { SitePermissions } = ChromeUtils.importESModule(
+          "resource:///modules/SitePermissions.sys.mjs"
+        );
+        const { win, tab } = findTab(args.tab, args.window ?? null);
+        const perm = String(args.permission);
+        const stateStr = String(args.state);
+        const principal = tab.linkedBrowser?.contentPrincipal;
+        if (!principal) throw new ShimError("not_loaded", "Tab has no contentPrincipal");
+        if (stateStr === "allow") {
+          SitePermissions.setForPrincipal(principal, perm, SitePermissions.ALLOW);
+        } else if (stateStr === "block") {
+          SitePermissions.setForPrincipal(principal, perm, SitePermissions.BLOCK);
+        } else {
+          SitePermissions.removeFromPrincipal(principal, perm);
+        }
+        await waitFrames(win, 2);
+        return { permission: perm, state: stateStr };
+      }
+
+      case "site_control.toggle_permission": {
+        const win = findWindow(args.window);
+        const perm = String(args.permission);
+        const row = win.document.querySelector(
+          `#zen-site-data-settings-list .permission-popup-permission-item-${perm}`
+        );
+        if (!row) {
+          throw new ShimError("no_such_element", `No permission row ${perm}`, { permission: perm });
+        }
+        row.click();
+        await waitFrames(win, 3);
+        return { permission: perm, state: row.getAttribute("state") || "" };
+      }
+
+      case "media.state": {
+        const win = findWindow(args.window);
+        const toolbar = win.document.getElementById("zen-media-controls-toolbar");
+        const barVisible = Boolean(toolbar && !toolbar.hidden && isElementVisible(win, toolbar));
+        const cardEls = toolbar ? Array.from(toolbar.querySelectorAll(".zen-media-card")) : [];
+        const cards = cardEls.map((el, idx) => {
+          const tabForCard = allTabsInWindow(win).find((t) => {
+            const bid = t.linkedBrowser?.browserId;
+            return bid !== undefined && (el.dataset.browserId === String(bid) || el.id?.includes(String(bid)));
+          });
+          // Also check ZenMediaController internal cards map if available
+          let tabId = tabForCard ? ensureTabId(tabForCard) : null;
+          let playing = !el.hasAttribute("paused");
+          let muted = el.hasAttribute("muted");
+          const title =
+            el.querySelector(".zen-media-title")?.textContent?.trim() ||
+            el.querySelector(".zen-media-title")?.getAttribute("value") ||
+            "";
+          const artist =
+            el.querySelector(".zen-media-artist")?.textContent?.trim() ||
+            el.querySelector(".zen-media-artist")?.getAttribute("value") ||
+            "";
+          const visible = !el.hidden && !el.hasAttribute("stack-overflow") && !el.hasAttribute("zen-hiding");
+          const zIdx = parseInt(el.style.zIndex || "0", 10);
+          return {
+            tab: tabId,
+            title,
+            artist,
+            playing,
+            muted,
+            visible,
+            index: zIdx > 0 ? 100 - zIdx : idx,
+            sharing: el.hasAttribute("media-sharing"),
+          };
+        });
+        // Sort by visual stack index (0 = frontmost)
+        cards.sort((a, b) => a.index - b.index);
+        return { bar_visible: barVisible, cards };
+      }
+
+      case "media.action": {
+        const win = findWindow(args.window);
+        const { tab } = findTab(args.tab, args.window);
+        const action = String(args.action);
+        const toolbar = win.document.getElementById("zen-media-controls-toolbar");
+        const cardEls = toolbar ? Array.from(toolbar.querySelectorAll(".zen-media-card")) : [];
+        const targetTitle = tab.label || "";
+        // Match card by browserId or title or frontmost visible card
+        let card = cardEls.find((el) => {
+          const t = el.querySelector(".zen-media-title")?.textContent?.trim() || "";
+          return t && targetTitle && t === targetTitle;
+        });
+        if (!card) {
+          card = cardEls.find((el) => !el.hidden && !el.hasAttribute("zen-hiding")) || cardEls[0];
+        }
+        if (!card) throw new ShimError("no_such_element", "No media card found");
+        const selMap = {
+          toggle: ".zen-media-playpause-button",
+          mute: ".zen-media-mute-button",
+          next: ".zen-media-next-button",
+          prev: ".zen-media-prev-button",
+          focus: ".zen-media-focus-button",
+          close: ".zen-media-close-button",
+        };
+        const sel = selMap[action];
+        if (!sel) throw new ShimError("invalid_args", `Unknown media action ${action}`);
+        const btn = card.querySelector(sel);
+        if (!btn) throw new ShimError("no_such_element", `No button ${sel} on media card`);
+        btn.click();
+        await waitFrames(win, 4);
+        return { ok: true };
+      }
+
+      case "welcome.state": {
+        const win = findWindow(args.window);
+        const doc = win.document;
+        const root = doc.documentElement;
+        const active = root.hasAttribute("zen-welcome-stage");
+        const startEl = doc.getElementById("zen-welcome-start");
+        const buttonsBox = doc.getElementById("zen-welcome-page-sidebar-buttons");
+        const hasPageButtons = Boolean(buttonsBox && buttonsBox.querySelector("button"));
+        const stage = !active
+          ? "done"
+          : hasPageButtons
+            ? "pages"
+            : startEl && isElementVisible(win, startEl)
+              ? "splash"
+              : "initializing";
+        const backBtn = doc.getElementById("zen-welcome-back");
+        const pageAttr =
+          (doc.getElementById("zen-welcome-essentials") ? "zen-welcome-essentials" : null) ||
+          doc.getElementById("zen-welcome-page-sidebar-content")?.querySelector("[data-l10n-id]")?.getAttribute("data-l10n-id") ||
+          doc.querySelector("#zen-welcome-pages [data-l10n-id]")?.getAttribute("data-l10n-id") ||
+          null;
+        const toolbox = doc.getElementById("navigator-toolbox");
+        const titleEl = doc.getElementById("zen-welcome-title") || doc.getElementById("zen-welcome-page-sidebar-content");
+        return {
+          active,
+          stage,
+          page_id: pageAttr,
+          back_enabled: Boolean(backBtn && !backBtn.disabled && !backBtn.hasAttribute("disabled") && !backBtn.hidden),
+          seen_pref: Services.prefs.getBoolPref("zen.welcome-screen.seen", false),
+          chrome_hidden: !isElementVisible(win, toolbox),
+          title_text: titleEl?.textContent?.trim() || "",
+        };
+      }
+
+      case "welcome.advance": {
+        const win = findWindow(args.window);
+        const doc = win.document;
+        const startBtn = doc.getElementById("zen-welcome-start-button");
+        const buttonsBox = doc.getElementById("zen-welcome-page-sidebar-buttons");
+        const hasPageButtons = Boolean(buttonsBox && buttonsBox.querySelector("button"));
+        if (!hasPageButtons && startBtn) {
+          // animateInitialStage attaches the click listener right before animating startBtn opacity from 0 -> 1
+          const readyDeadline = Date.now() + 5000;
+          while (Date.now() < readyDeadline) {
+            if (parseFloat(win.getComputedStyle(startBtn).opacity || "0") > 0.05) break;
+            await new Promise((r) => win.setTimeout(r, 50));
+          }
+          startBtn.click();
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            if (buttonsBox && buttonsBox.querySelector("button")) break;
+            await new Promise((r) => win.setTimeout(r, 50));
+          }
+        } else {
+          if (Array.isArray(args.select_essentials)) {
+            const tiles = Array.from(doc.querySelectorAll("#zen-welcome-essentials .zen-welcome-essential"));
+            for (const idx of args.select_essentials) {
+              if (tiles[idx]) tiles[idx].click();
+            }
+            await waitFrames(win, 2);
+          }
+          const nextBtn =
+            doc.querySelector("#zen-welcome-page-sidebar-buttons button.primary") ||
+            doc.querySelector("#zen-welcome-page-sidebar-buttons button:not([disabled])");
+          if (!nextBtn) {
+            throw new ShimError("no_such_element", "No welcome advance button visible");
+          }
+          nextBtn.click();
+          await new Promise((r) => win.setTimeout(r, 550));
+        }
+        await waitFrames(win, 4);
+        const st = await dispatch("welcome.state", { window: args.window });
+        return { stage: st.stage, page_id: st.page_id, active: st.active };
+      }
+
+      case "settings.open": {
+        const { ZenSettings } = ChromeUtils.importESModule(
+          "resource:///modules/zen/settings/ZenSettings.sys.mjs"
+        );
+        const pane = args.pane || undefined;
+        ZenSettings.open(pane);
+        const deadline = Date.now() + 8000;
+        let sw = null;
+        while (Date.now() < deadline) {
+          sw = Services.wm.getMostRecentWindow("Zen:Settings");
+          if (sw && sw.document?.readyState === "complete" && sw.document.getElementById("zen-settings-categories")) {
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 50));
+        }
+        if (!sw) throw new ShimError("timeout", "Settings window did not open");
+        await waitFrames(sw, 4);
+        let count = 0;
+        for (const w of Services.wm.getEnumerator("Zen:Settings")) {
+          if (!w.closed) count++;
+        }
+        const selected = sw.document.querySelector('#zen-settings-categories [aria-selected="true"]');
+        return {
+          open: true,
+          window_count: count,
+          pane: selected?.getAttribute("data-pane") || selected?.dataset?.pane || pane || "general",
+        };
+      }
+
+      case "settings.state": {
+        let count = 0;
+        let sw = null;
+        for (const w of Services.wm.getEnumerator("Zen:Settings")) {
+          if (!w.closed) {
+            count++;
+            sw = w;
+          }
+        }
+        if (!sw) {
+          return {
+            open: false,
+            window_count: 0,
+            pane: null,
+            filtering: false,
+            visible_rows: 0,
+            shortcuts_in_filter: false,
+            width: 0,
+            height: 0,
+            sidebar_expanded: Services.prefs.getBoolPref("zen.view.sidebar-expanded", true),
+            use_single_toolbar: Services.prefs.getBoolPref("zen.view.use-single-toolbar", true),
+            recommended_perf: Services.prefs.getBoolPref("browser.preferences.defaultPerformanceSettings.enabled", true),
+            hw_accel_visible: false,
+          };
+        }
+        const doc = sw.document;
+        const selected = doc.querySelector('#zen-settings-categories [aria-selected="true"]');
+        const filtering = doc.documentElement.hasAttribute("data-filtering");
+        const visibleRows = Array.from(doc.querySelectorAll(".zen-settings-row, .zen-settings-toggle-row")).filter(
+          (el) => !el.hasAttribute("data-filter-miss") && isElementVisible(sw, el)
+        ).length;
+        const shortcutsPane = doc.querySelector('[data-pane="shortcuts"].zen-settings-pane, #pane-shortcuts');
+        const shortcutsInFilter = Boolean(
+          filtering && shortcutsPane && !shortcutsPane.hasAttribute("data-filter-miss") && isElementVisible(sw, shortcutsPane)
+        );
+        const hwEl = doc.querySelector('[data-pref="layers.acceleration.disabled"]');
+        const hwRow = hwEl?.closest(".zen-settings-row, .zen-settings-toggle-row") || hwEl;
+        return {
+          open: true,
+          window_count: count,
+          pane: selected?.getAttribute("data-pane") || selected?.dataset?.pane || null,
+          filtering,
+          visible_rows: visibleRows,
+          shortcuts_in_filter: shortcutsInFilter,
+          width: sw.outerWidth,
+          height: sw.outerHeight,
+          sidebar_expanded: Services.prefs.getBoolPref("zen.view.sidebar-expanded", true),
+          use_single_toolbar: Services.prefs.getBoolPref("zen.view.use-single-toolbar", true),
+          recommended_perf: Services.prefs.getBoolPref("browser.preferences.defaultPerformanceSettings.enabled", true),
+          hw_accel_visible: Boolean(hwRow && !hwRow.hidden && isElementVisible(sw, hwRow)),
+        };
+      }
+
+      case "settings.filter": {
+        const sw = Services.wm.getMostRecentWindow("Zen:Settings");
+        if (!sw || sw.closed) throw new ShimError("no_such_window", "Settings window is not open");
+        const input = sw.document.getElementById("zen-settings-filter");
+        if (!input) throw new ShimError("no_such_element", "#zen-settings-filter not found");
+        input.focus();
+        input.value = String(args.query ?? "");
+        input.dispatchEvent(new sw.Event("input", { bubbles: true }));
+        await waitFrames(sw, 4);
+        const st = await dispatch("settings.state", {});
+        return {
+          filtering: st.filtering,
+          visible_rows: st.visible_rows,
+          shortcuts_in_filter: st.shortcuts_in_filter,
+        };
+      }
+
+      case "settings.select_layout": {
+        const sw = Services.wm.getMostRecentWindow("Zen:Settings");
+        if (!sw || sw.closed) throw new ShimError("no_such_window", "Settings window is not open");
+        const layout = String(args.layout);
+        const card =
+          sw.document.querySelector(`[data-layout="${layout}"]`) ||
+          sw.document.querySelector(`input[name="zen-layout"][value="${layout}"]`) ||
+          sw.document.querySelector(`[value="${layout}"]`);
+        if (!card) throw new ShimError("no_such_element", `No layout card for ${layout}`);
+        card.click();
+        await waitFrames(sw, 4);
+        return {
+          sidebar_expanded: Services.prefs.getBoolPref("zen.view.sidebar-expanded", true),
+          use_single_toolbar: Services.prefs.getBoolPref("zen.view.use-single-toolbar", true),
+        };
+      }
+
+      case "settings.set_recommended_perf": {
+        const sw = Services.wm.getMostRecentWindow("Zen:Settings");
+        if (!sw || sw.closed) throw new ShimError("no_such_window", "Settings window is not open");
+        const want = Boolean(args.enabled);
+        const ctrl = sw.document.querySelector(
+          '[data-pref="browser.preferences.defaultPerformanceSettings.enabled"]'
+        );
+        if (!ctrl) throw new ShimError("no_such_element", "Recommended perf toggle not found");
+        const cur = Services.prefs.getBoolPref("browser.preferences.defaultPerformanceSettings.enabled", true);
+        if (cur !== want) {
+          ctrl.click();
+          await waitFrames(sw, 4);
+        }
+        const st = await dispatch("settings.state", {});
+        return {
+          recommended_perf: st.recommended_perf,
+          hw_accel_visible: st.hw_accel_visible,
+        };
+      }
+
+      case "settings.close": {
+        for (const w of Services.wm.getEnumerator("Zen:Settings")) {
+          if (!w.closed) w.close();
+        }
+        await waitFrames(window, 3);
+        return { open: false };
+      }
+
+      case "migration.import_bookmarks": {
+        const { ZenMigrationUtils } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenMigrationUtils.sys.mjs"
+        );
+        const { PlacesUtils } = ChromeUtils.importESModule(
+          "resource://gre/modules/PlacesUtils.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const convertNode = (node) => {
+          if (Array.isArray(node.children)) {
+            return {
+              type: PlacesUtils.bookmarks.TYPE_FOLDER,
+              title: node.title || "",
+              children: node.children.map(convertNode),
+            };
+          }
+          return {
+            type: PlacesUtils.bookmarks.TYPE_BOOKMARK,
+            title: node.title || "",
+            url: node.url || "",
+          };
+        };
+        const placesTree = (args.tree || []).map(convertNode);
+        const beforeFolders = new Set(
+          Array.from(win.document.querySelectorAll("zen-folder")).map((f) => f.id)
+        );
+        const beforeTabs = new Set(allTabsInWindow(win).map((t) => ensureTabId(t)));
+        await ZenMigrationUtils.onBookmarksImported(placesTree);
+        await waitFrames(win, 5);
+        const afterFolders = Array.from(win.document.querySelectorAll("zen-folder")).filter(
+          (f) => !beforeFolders.has(f.id)
+        );
+        const afterTabs = allTabsInWindow(win).filter((t) => !beforeTabs.has(ensureTabId(t)));
+        return {
+          folders_created: afterFolders.length,
+          tabs_created: afterTabs.length,
+        };
+      }
+
+      case "migration.import_arc_sidebar": {
+        const { ZenMigrationUtils } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenMigrationUtils.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const beforeEss = allTabsInWindow(win).filter((t) => t.hasAttribute("zen-essential")).length;
+        let plan = ZenMigrationUtils.parseArcSidebar(args.sidebar_json);
+        let totalImported = 0;
+        if (args.profile_id) {
+          const prof = String(args.profile_id);
+          const sub = ZenMigrationUtils.filterArcPlan(plan, prof);
+          const cid = prof === "Default" ? 0 : ZenMigrationUtils.containerIdForArcProfile({ id: prof, name: prof });
+          totalImported += await ZenMigrationUtils.applyArcSidebar(sub, win, { containerTabId: cid });
+        } else {
+          // Group by profile directory (Default first), mirroring ArcProfileMigrator
+          const profSet = new Set();
+          for (const f of plan.favorites) profSet.add(f.profile || "Default");
+          for (const s of plan.spaces) profSet.add(s.profile || "Default");
+          const profiles = [...profSet].sort((a, b) => (a === "Default" ? -1 : b === "Default" ? 1 : a.localeCompare(b)));
+          for (const prof of profiles) {
+            const sub = ZenMigrationUtils.filterArcPlan(plan, prof);
+            const cid = prof === "Default" ? 0 : ZenMigrationUtils.containerIdForArcProfile({ id: prof, name: prof });
+            totalImported += await ZenMigrationUtils.applyArcSidebar(sub, win, { containerTabId: cid });
+          }
+        }
+        await waitFrames(win, 5);
+        const afterEss = allTabsInWindow(win).filter((t) => t.hasAttribute("zen-essential")).length;
+        return {
+          spaces_imported: totalImported,
+          essentials_imported: Math.max(0, afterEss - beforeEss),
+        };
+      }
+
+      case "share.serialize_space": {
+        const { ZenShareClient } = ChromeUtils.importESModule(
+          "resource:///modules/zen/share/ZenShareClient.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const wsId = String(args.space);
+        const ws = win.gZenWorkspaces.getWorkspaceFromId(wsId);
+        const wsEl = win.gZenWorkspaces.workspaceElement(wsId);
+        if (!ws || !wsEl) throw new ShimError("no_such_space", `No space ${wsId}`);
+        // Build via the exact schema format ZenShareManager uses, then validate through ZenShareClient
+        const serializeTab = (tab, pinned) => {
+          const url = getTabUrl(tab, tab);
+          if (!/^https?:\/\//i.test(url)) return null;
+          return { type: "tab", url, label: tab.label || url, isPinned: Boolean(pinned) };
+        };
+        const serializeChildren = (container, pinned) => {
+          const items = [];
+          for (const el of Array.from(container?.children || [])) {
+            if (el.tagName === "zen-folder" || el.isZenFolder) {
+              items.push({
+                type: "folder",
+                name: el.label || "",
+                items: serializeChildren(el.groupContainer || el, true),
+              });
+            } else if (el.tagName === "tab" && isRealTab(el) && !el.hasAttribute("zen-glance-tab")) {
+              const t = serializeTab(el, pinned);
+              if (t) items.push(t);
+            }
+          }
+          return items;
+        };
+        const doc = {
+          version: "1",
+          shared: {
+            type: "space",
+            name: ws.name || "Space",
+            items: [
+              ...serializeChildren(wsEl.pinnedTabsContainer, true),
+              ...serializeChildren(wsEl.tabsContainer, false),
+            ],
+          },
+        };
+        const check = await ZenShareClient.validateDocument(doc);
+        return { document: doc, valid: Boolean(check?.valid) };
+      }
+
+      case "share.parse_url": {
+        const { ZenShareClient } = ChromeUtils.importESModule(
+          "resource:///modules/zen/share/ZenShareClient.sys.mjs"
+        );
+        return ZenShareClient.parseShareUrl(String(args.url)) || null;
+      }
+
+      case "share.validate_document": {
+        const { ZenShareClient } = ChromeUtils.importESModule(
+          "resource:///modules/zen/share/ZenShareClient.sys.mjs"
+        );
+        const res = await ZenShareClient.validateDocument(args.document);
+        return { valid: Boolean(res?.valid) };
+      }
+
+      case "share.overlay_state": {
+        const { win, tab } = findTab(args.tab, args.window ?? null);
+        const browser = tab.linkedBrowser;
+        const overlay = browser?._zenShareOverlay || null;
+        if (!overlay || !overlay.isConnected) {
+          return { visible: false, type: null, title: null, item_count: 0 };
+        }
+        const title = overlay.querySelector(".zen-share-overlay-badge-title")?.textContent?.trim() || "";
+        const rows = overlay.querySelectorAll(".zen-share-overlay-row").length;
+        const addBtn = overlay.querySelector(".zen-share-overlay-add");
+        const ready = Boolean(addBtn && !addBtn.hidden && !addBtn.disabled);
+        return {
+          visible: browser.getAttribute("zen-share-overlay-showing") === "true" && ready,
+          type: "space",
+          title,
+          item_count: rows,
+        };
+      }
+
+      case "share.overlay_accept": {
+        const { win, tab } = findTab(args.tab, args.window ?? null);
+        const overlay = tab.linkedBrowser?._zenShareOverlay;
+        if (!overlay) throw new ShimError("no_such_element", "No share overlay on tab");
+        const addBtn = overlay.querySelector(".zen-share-overlay-add");
+        if (!addBtn || addBtn.disabled) throw new ShimError("rejected", "Share Add button not ready");
+        addBtn.click();
+        await new Promise((r) => win.setTimeout(r, 500));
+        await waitFrames(win, 5);
+        return { imported: true };
+      }
+
+      case "popover.open": {
+        const win = findWindow(args.window);
+        const kind = String(args.kind || "site-control");
+        if (kind === "site-control") {
+          await dispatch("site_control.open", { window: args.window });
+        } else if (kind === "app-menu") {
+          const panel = win.document.getElementById("appMenu-popup");
+          const shown = new Promise((resolve) => {
+            panel.addEventListener("popupshown", () => resolve(), { once: true });
+          });
+          win.PanelUI.show();
+          await Promise.race([shown, new Promise((r) => win.setTimeout(r, 4000))]);
+          await waitFrames(win, 3);
+        } else {
+          throw new ShimError("invalid_args", `Unknown popover kind ${kind}`);
+        }
+        const st = await dispatch("popover.state", { window: args.window });
+        return { open: st.open, anchor_position: st.anchor_position };
+      }
+
+      case "popover.state": {
+        const win = findWindow(args.window);
+        const doc = win.document;
+        const sitePanel = doc.getElementById("zen-unified-site-data-panel");
+        const appPanel = doc.getElementById("appMenu-popup");
+        const openPanel =
+          sitePanel?.state === "open"
+            ? sitePanel
+            : appPanel?.state === "open"
+              ? appPanel
+              : null;
+        const toolbox = doc.getElementById("navigator-toolbox");
+        const sidebarPinned = Boolean(
+          toolbox?.hasAttribute("has-popup-menu") ||
+            toolbox?.hasAttribute("zen-compact-mode-active")
+        );
+        const anchorPos = win.gZenUIManager?.panelUIPosition?.(
+          sitePanel || appPanel,
+          doc.getElementById("zen-site-data-icon-button")
+        ) || null;
+        return {
+          open: Boolean(openPanel),
+          sidebar_pinned: sidebarPinned,
+          anchor_position: anchorPos,
+        };
+      }
+
+      case "about.open": {
+        const win = getBrowserWindows()[0];
+        win.openAboutDialog();
+        const deadline = Date.now() + 8000;
+        let aw = null;
+        while (Date.now() < deadline) {
+          aw = Services.wm.getMostRecentWindow("Browser:About");
+          if (aw && aw.document?.readyState === "complete" && aw.document.getElementById("zen-about-version")) {
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 50));
+        }
+        if (!aw) throw new ShimError("timeout", "About dialog did not open");
+        await waitFrames(aw, 4);
+        let count = 0;
+        for (const w of Services.wm.getEnumerator("Browser:About")) {
+          if (!w.closed) count++;
+        }
+        return { open: true, window_count: count };
+      }
+
+      case "about.state": {
+        let count = 0;
+        let aw = null;
+        for (const w of Services.wm.getEnumerator("Browser:About")) {
+          if (!w.closed) {
+            count++;
+            aw = w;
+          }
+        }
+        if (!aw) {
+          return {
+            open: false,
+            window_count: 0,
+            width: 0,
+            app_name: "",
+            version: "",
+            engine_version: "",
+            copied_hint_visible: false,
+          };
+        }
+        const doc = aw.document;
+        const nameEl = doc.getElementById("zen-about-name") || doc.querySelector("h1");
+        const verEl = doc.getElementById("zen-about-version");
+        const engEl = doc.getElementById("zen-about-firefox-version") || doc.getElementById("zen-about-engine");
+        const copiedEl = doc.getElementById("zen-about-copied");
+        return {
+          open: true,
+          window_count: count,
+          width: aw.innerWidth || aw.outerWidth,
+          app_name: nameEl?.textContent?.trim() || "",
+          version: verEl?.textContent?.trim() || "",
+          engine_version: engEl?.textContent?.trim() || "",
+          copied_hint_visible: Boolean(copiedEl && !copiedEl.hidden && isElementVisible(aw, copiedEl)),
+        };
+      }
+
+      case "about.copy_info": {
+        const aw = Services.wm.getMostRecentWindow("Browser:About");
+        if (!aw || aw.closed) throw new ShimError("no_such_window", "About dialog is not open");
+        const verEl = aw.document.getElementById("zen-about-version");
+        if (!verEl) throw new ShimError("no_such_element", "#zen-about-version not found");
+        verEl.click();
+        await waitFrames(aw, 4);
+        // Read system clipboard via nsIClipboard
+        let clipText = "";
+        try {
+          const trans = Cc["@mozilla.org/widget/transferable;1"].createInstance(Ci.nsITransferable);
+          trans.init(null);
+          trans.addDataFlavor("text/plain");
+          Services.clipboard.getData(trans, Services.clipboard.kGlobalClipboard);
+          const str = {};
+          trans.getTransferData("text/plain", str);
+          clipText = str.value.QueryInterface(Ci.nsISupportsString).data;
+        } catch {
+          clipText = "";
+        }
+        const copiedEl = aw.document.getElementById("zen-about-copied");
+        return {
+          clipboard_text: clipText,
+          copied_hint_visible: Boolean(copiedEl && !copiedEl.hidden && isElementVisible(aw, copiedEl)),
+        };
+      }
+
+      case "about.close": {
+        for (const w of Services.wm.getEnumerator("Browser:About")) {
+          if (!w.closed) {
+            const escKey = w.document.getElementById("zen-about-escape-key");
+            if (escKey) {
+              escKey.doCommand();
+            } else {
+              w.close();
+            }
+          }
+        }
+        await waitFrames(window, 4);
+        let count = 0;
+        for (const w of Services.wm.getEnumerator("Browser:About")) {
+          if (!w.closed) count++;
+        }
+        return { open: count > 0, window_count: count };
+      }
+
+      case "_meta.window_drag_arm": {
+        const { ZenWindowDragParent } = ChromeUtils.importESModule(
+          "resource:///actors/ZenWindowDragParent.sys.mjs"
+        );
+        STATE.windowDragStarted = false;
+        if (STATE.windowDragObs) {
+          try {
+            Services.obs.removeObserver(STATE.windowDragObs, "zen-window-drag-started");
+          } catch {}
+        }
+        STATE.windowDragObs = {
+          observe() {
+            STATE.windowDragStarted = true;
+          },
+        };
+        Services.obs.addObserver(STATE.windowDragObs, "zen-window-drag-started");
+        // Release Zen binaries have Cu.isInAutomation === false, so observe the
+        // real ZenWindowDrag:StartDrag message arriving at ZenWindowDragParent
+        // (after ZenWindowDragChild has done all hit-testing, strip, and threshold checks).
+        if (!STATE.origWindowDragReceive) {
+          STATE.origWindowDragReceive = ZenWindowDragParent.prototype.receiveMessage;
+          ZenWindowDragParent.prototype.receiveMessage = function (message) {
+            if (message?.name === "ZenWindowDrag:StartDrag") {
+              const w = this.browsingContext?.topChromeWindow;
+              if (w && !w.closed && w.windowState !== w.STATE_FULLSCREEN) {
+                STATE.windowDragStarted = true;
+                return undefined;
+              }
+            }
+            return STATE.origWindowDragReceive.call(this, message);
+          };
+        }
+        return { armed: true, in_automation: Boolean(Cu.isInAutomation) };
+      }
+
+      case "_meta.window_drag_check": {
+        if (STATE.windowDragObs) {
+          try {
+            Services.obs.removeObserver(STATE.windowDragObs, "zen-window-drag-started");
+          } catch {}
+          STATE.windowDragObs = null;
+        }
+        return { drag_started: Boolean(STATE.windowDragStarted) };
+      }
+
+      case "device_sync.project": {
+        const { ZenSpacesSyncModel, recordDigest } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs"
+        );
+        const { ZenSessionStore } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenSessionManager.sys.mjs"
+        );
+        const { TabStateFlusher } = ChromeUtils.importESModule(
+          "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs"
+        );
+        // Flush live tab session history so normal tabs have up-to-date entries before collection
+        for (const w of getBrowserWindows()) {
+          await TabStateFlusher.flushWindow(w);
+        }
+        ZenSessionStore.saveState(SessionStore.getCurrentState(true), true);
+        ZenSpacesSyncModel.invalidate();
+        const map = ZenSpacesSyncModel.projections();
+        const records = [];
+        for (const [id, entry] of map.entries()) {
+          records.push({
+            id,
+            kind: entry.kind,
+            digest: recordDigest(entry.kind, entry.data),
+            data: entry.data,
+          });
+        }
+        return { records };
+      }
+
+      case "device_sync.apply": {
+        const { ZenSpacesSyncApplier } = ChromeUtils.importESModule(
+          "resource:///modules/zen/ZenSpacesSyncApplier.sys.mjs"
+        );
+        const failed = await ZenSpacesSyncApplier.applyBatch(args.records || []);
+        await waitFrames(window, 5);
+        return { failed: Array.from(failed || []) };
+      }
+
+      case "essentials.list": {
+        const win = findWindow(args.window);
+        const allEss = allTabsInWindow(win).filter(
+          (t) => t.hasAttribute("zen-essential") && !t.hasAttribute("zen-glance-tab")
+        );
+        const visibleEss = allEss.filter((t) => {
+          const sec = t.closest(".zen-essentials-container");
+          return (!sec || !sec.hasAttribute("hidden")) && isTabVisibleInSidebar(win, t);
+        });
+        return {
+          visible: visibleEss.map((t) => ensureTabId(t)),
+          all: allEss.map((t) => ensureTabId(t)),
+        };
+      }
+
+      case "ui.rename_tab": {
+        const win = findWindow(args.window);
+        const { tab } = findTab(args.tab, args.window);
+        const text = String(args.text ?? "");
+        const commit = args.commit !== undefined ? Boolean(args.commit) : true;
+        // Start inline rename via Zen's real ZenTabRenamer
+        const fakeEv = {
+          target: tab.querySelector(".tab-label-container") || tab,
+          preventDefault() {},
+          stopPropagation() {},
+        };
+        win.gZenTabRenamer.start(fakeEv);
+        await waitFrames(win, 2);
+        const input = win.document.getElementById("tab-label-input");
+        if (!input) {
+          return {
+            title: tab.label || "",
+            static_label: tab.hasAttribute("zen-static-label") || Boolean(tab.zenStaticLabel),
+          };
+        }
+        input.value = text;
+        const keyName = commit ? "Enter" : "Escape";
+        input.dispatchEvent(new win.KeyboardEvent("keydown", { key: keyName, bubbles: true, cancelable: true }));
+        await waitFrames(win, 4);
+        return {
+          title: tab.label || "",
+          static_label: tab.hasAttribute("zen-static-label") || Boolean(tab.zenStaticLabel),
+        };
+      }
+
+      case "ui.loading_indicator": {
+        const win = findWindow(args.window);
+        const bar = win.document.getElementById("zen-loading-progress-bar");
+        return {
+          visible: Boolean(bar && bar.isConnected && isElementVisible(win, bar)),
+          long_load: Boolean(bar && bar.getAttribute("long-load") === "true"),
+        };
+      }
+
+      case "ui.show_toast": {
+        const win = findWindow(args.window);
+        const kind = String(args.kind || "test-toast");
+        await win.gZenUIManager.showToast(kind, { timeout: 5000 });
+        await waitFrames(win, 3);
+        const container = win.document.getElementById("zen-toast-container");
+        const matches = container
+          ? Array.from(container.children).filter((c) => c._messageId === kind && c.isConnected)
+          : [];
+        return { count: matches.length };
+      }
+
+      case "integrations.show_panel": {
+        const { ZenIntegrationsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/integrations/ZenIntegrationsManager.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const { tab } = findTab(args.tab, args.window);
+        const ui = win.gZenIntegrationsUI;
+        if (!ui) throw new ShimError("internal", "gZenIntegrationsUI not found");
+        const integration = ZenIntegrationsManager.integrationFor(tab);
+        if (!integration) {
+          return { open: false, state: "none", kind: null };
+        }
+        ui.show(tab);
+        await new Promise((r) => win.setTimeout(r, 300));
+        await waitFrames(win, 3);
+        const st = await dispatch("integrations.panel_state", { window: args.window });
+        return { open: st.open, state: st.state, kind: st.kind };
+      }
+
+      case "integrations.panel_state": {
+        const { ZenIntegrationsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/integrations/ZenIntegrationsManager.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const panel = win.document.getElementById("zen-integrations-panel");
+        const open = Boolean(panel && (panel.state === "open" || panel.state === "showing"));
+        const promptBtn = panel?.querySelector('[data-action="opt-in"], .zen-integrations-enable');
+        const state = !open
+          ? "closed"
+          : panel.getAttribute("state") || (promptBtn ? "prompt" : "ready");
+        const kind = panel?.getAttribute("kind") || null;
+        return {
+          open,
+          state,
+          kind,
+          prompted: ZenIntegrationsManager.isOptedIn("google-calendar"),
+          provider_enabled: ZenIntegrationsManager.isProviderEnabled("google-calendar"),
+          pill_enabled: ZenIntegrationsManager.isPillEnabled("google-calendar:0:0"),
+        };
+      }
+
+      case "integrations.panel_action": {
+        const { ZenIntegrationsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/integrations/ZenIntegrationsManager.sys.mjs"
+        );
+        const win = findWindow(args.window);
+        const action = String(args.action);
+        if (action === "dismiss") {
+          ZenIntegrationsManager.optOut("google-calendar");
+          win.gZenIntegrationsUI?.hide();
+        } else if (action === "enable") {
+          ZenIntegrationsManager.optIn("google-calendar");
+        } else if (action === "close") {
+          win.gZenIntegrationsUI?.hide();
+        } else {
+          throw new ShimError("invalid_args", `Unknown panel action ${action}`);
+        }
+        await waitFrames(win, 3);
+        const st = await dispatch("integrations.panel_state", { window: args.window });
+        return {
+          open: st.open,
+          prompted: st.prompted,
+          provider_enabled: st.provider_enabled,
+        };
+      }
+
+      case "integrations.set_pill": {
+        const { ZenIntegrationsManager } = ChromeUtils.importESModule(
+          "resource:///modules/zen/integrations/ZenIntegrationsManager.sys.mjs"
+        );
+        const { win, tab } = findTab(args.tab, args.window ?? null);
+        const integration = ZenIntegrationsManager.integrationFor(tab);
+        if (!integration) throw new ShimError("rejected", "Tab has no integration");
+        ZenIntegrationsManager.setPillEnabled(integration.contextKey, Boolean(args.enabled));
+        win.gZenIntegrationsUI?.updatePills();
+        await waitFrames(win, 2);
+        return { pill_enabled: ZenIntegrationsManager.isPillEnabled(integration.contextKey) };
+      }
+
+      case "perf.idle_state": {
+        return {
+          vsync_enabled: Boolean(ChromeUtils.vsyncEnabled()),
+        };
+      }
+
+      case "security.defaults": {
+        const { ClientEnvironmentBase } = ChromeUtils.importESModule(
+          "resource://gre/modules/components-utils/ClientEnvironment.sys.mjs"
+        );
+        return {
+          telemetry_enabled: Services.prefs.getBoolPref("toolkit.telemetry.enabled", false),
+          ai_chat_enabled: Services.prefs.getBoolPref("browser.ml.chat.enabled", false),
+          gpc_enabled: Services.prefs.getBoolPref("privacy.globalprivacycontrol.enabled", false),
+          engine_env_version: String(ClientEnvironmentBase.version || ""),
+          marketing_version: String(Services.appinfo.version || ""),
+        };
       }
 
       default:
