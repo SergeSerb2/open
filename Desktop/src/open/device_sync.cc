@@ -181,12 +181,17 @@ struct SpaceRemovals : base::SupportsUserData::Data {
                                const IdSet& removed,
                                bool incoming_space) {
     auto& spaces = WindowSpaces::From(window);
-    std::erase_if(requests, [&](const auto& item) {
-      // A Space upsert supersedes a deletion, even with the dialog open.
-      return (!dialog_owner && item.second.state == State::kAsking) ||
-             !spaces.Find(item.first) ||
-             (seen.contains(item.first) && !removed.contains(item.first));
-    });
+    // A closed dialog owner invalidates the answer, not the hold. Only a
+    // successfully applied Space record can supersede a pending deletion.
+    for (auto& [id, request] : requests) {
+      if (!dialog_owner && request.state == State::kAsking)
+        request.state = State::kWaiting;
+    }
+    // Record the hold before any early return, including the last-Space rule.
+    for (const auto& id : removed) {
+      if (spaces.Find(id))
+        requests.try_emplace(id);
+    }
     IdSet dependents;
     if (removed.empty())
       return dependents;
@@ -344,8 +349,10 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
   auto& spaces = WindowSpaces::From(window);
   for (auto [guid, name] :
        window->GetProfile()->GetPrefs()->GetDict(kContainersPref)) {
-    if (Builtin(guid) && name.GetString() == Builtin(guid))
+    if (Builtin(guid) && name.GetString() == Builtin(guid)) {
+      present.emplace(guid);
       continue;
+    }
     Record(records, guid, "container",
            Dict()
                .Set("guid", guid)
@@ -517,9 +524,13 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         locked.insert(WireId(*split));
     }
   }
+  auto& removals = SpaceRemovals::For(profile);
   for (const auto& raw : records) {
     auto* r = raw.GetIfDict();
     auto id = r ? Field(*r, "id") : "";
+    if (r && locked.contains(id) && spaces.Find(id) &&
+        r->FindBool("deleted").value_or(false))
+      removals.requests.try_emplace(id);
     if (id.empty() || !seen.insert(id).second || locked.contains(id)) {
       failed.Append(id);
       continue;
@@ -570,7 +581,6 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     return result;
   };
 
-  auto& removals = SpaceRemovals::For(profile);
   auto dependents =
       removals.Prepare(window, seen, removed, !batch["space"].empty());
   if (!dependents)
@@ -629,6 +639,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
                               ? base::WriteJson(*d.FindDict("theme")).value()
                               : "";
     spaces.UpdateSpace(window, *current);
+    removals.requests.erase(id);
   }
   auto folders = batch["folder"];
   for (size_t level = 0; level < kMaxFolderDepth && !folders.empty(); ++level) {
@@ -678,6 +689,17 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       failed.Append(id);
       continue;
     }
+    // An Essential demotion first adopts its owner's active Space. Check
+    // that intermediate destination before tearing down any split.
+    if (tab && !essential &&
+        OpenTabData::From(tab).kind() == TabKind::kEssential) {
+      const auto& owner_spaces =
+          WindowSpaces::From(tab->GetBrowserWindowInterface());
+      if (owner_spaces.Locked(owner_spaces.active())) {
+        failed.Append(id);
+        continue;
+      }
+    }
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
         (!essential && !spaces.Find(space)) ||
@@ -710,7 +732,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         failed.Append(id);
         continue;
       }
-      if (partition && (tab->IsActivated() || tab->IsVisible())) {
+      if (partition && (live || tab->IsActivated() || tab->IsVisible())) {
         // Never relabel a live document as belonging to a different cookie jar.
         failed.Append(id);
         continue;

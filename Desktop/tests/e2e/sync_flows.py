@@ -150,7 +150,10 @@ class Flows:
         assert projected[work]["data"]["containerGuid"] == "builtin-2"
         assert {jar, "builtin-2", invalid, missing}.isdisjoint(projected)
         self.apply(record("container", "builtin-2", guid="builtin-2", name="My Work"))
-        assert self.project()["builtin-2"]["data"]["name"] == "My Work"
+        renamed = self.project()
+        assert renamed["builtin-2"]["data"]["name"] == "My Work"
+        self.apply(record("container", "builtin-2", guid="builtin-2", name="Work"))
+        assert "builtin-2" not in self.project(snapshot(renamed))
 
     def check_container_removal(self):
         self.normal(True)
@@ -329,8 +332,17 @@ class Flows:
 
     def check_live_url(self):
         self.normal(True)
+        background = self.call("tab.open", window=self.window, foreground=False,
+                               url=self.fixtures.url("p/background"))["tab"]
+        self.browser.wait_for_load(background, expected_url=self.fixtures.url("p/background"))
+        marker = self.call("page.nonce.set", tab=background)
+        jar = self.call("container.create", name="Other")["container"]
         before = self.project()
         uploaded = snapshot(before)
+        change = dict(before[background]["data"], containerGuid=jar)
+        self.held(record("tab", background, **change), uploaded=uploaded)
+        assert self.call("page.nonce.get", tab=background) == marker
+        assert self.project(uploaded) == before
         incoming = self.tab(self.root, "remote", title="Remote page")
         incoming["cleartext"]["data"]["staticLabel"] = "From another device"
         if self.negative:
@@ -503,7 +515,12 @@ class Flows:
         )
 
     def check_space_removal(self):
-        self.held(remove(self.space), uploaded=snapshot(self.project()))
+        self.normal(True)
+        initial = self.project()
+        self.held(remove(self.space), uploaded=snapshot(initial))
+        self.held(remove(self.root), uploaded=snapshot(initial))
+        assert self.project() == initial
+        self.apply(record("space", self.space, **initial[self.space]["data"]))
         space, folder, child, moved, added = (new_id() for _ in range(5))
         parent = self.folder(folder, child, moved)
         victim = self.tab(child, "child", pinned=True, folder=folder)

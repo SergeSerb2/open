@@ -94,6 +94,9 @@ def exercise(client, mode):
 
     assert len(spaces()) == 1 and not state()["enabled"], "Use a fresh, disposable profile"
     home = current()["active_space"]
+    if mode == "sync-essential":
+        shared = call("tab.open", window=window, url="data:text/html,shared")["tab"]
+        call("tab.set_kind", tab=shared, kind="essential")
     protected = call("space.create", window=window, name="Protected")["space"]
     other = call("space.create", window=window, name="Other")["space"]
     call("space.activate", window=window, space=protected)
@@ -132,6 +135,19 @@ def exercise(client, mode):
     lock_menu("now")
     wait_for(lambda: state()["locked"], "Lock Now")
     concealed()
+    if mode == "sync-essential":
+        # Demotion would first put the Essential in the locked active Space.
+        prior = {shared: "shared-digest"}
+        change = {"id": shared, "cleartext": {"kind": "tab", "data": {
+            "tabId": shared, "workspaceUuid": home, "url": "https://example.test/shared",
+            "title": "shared", "pinned": True, "essential": False,
+        }}}
+        result = call("device_sync.apply", records=[change], uploaded=prior)
+        assert result["failed"] == [shared] and result["uploaded"] == prior, result
+        original = call("tab.get", tab=shared)
+        assert original["kind"] == "essential" and original["space"] is None, original
+        concealed()
+        return
     # An inbound pin move must leave the locked tab and its prior digest intact.
     prior = {tab: "prior-digest"}
     update = {"id": tab, "cleartext": {"kind": "tab", "data": {
@@ -211,7 +227,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--mode", default="basic", choices=(
-        "basic", "native", "idle", "system", "unavailable", "restart", "restored", "restored-unlock"))
+        "basic", "sync-essential", "native", "idle", "system", "unavailable", "restart", "restored", "restored-unlock"))
     args = parser.parse_args()
     client = OpenSocketClient.wait_for(args.socket)
     try:
