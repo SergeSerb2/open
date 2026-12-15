@@ -1,4 +1,5 @@
 #include "open/automation/commands.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
@@ -145,6 +146,7 @@ constexpr Command kCommands[] = {
     {"settings.capture", "path:s"},
     {"popover.open", "window:i kind:s"},
     {"popover.state", "window:i"},
+    {"about.stage_update", ""},
     {"about.open", ""},
     {"about.state", ""},
     {"about.copy_info", ""},
@@ -416,6 +418,8 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
                data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
           .Set("glance",
                data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
+  if (essential)
+    result.Set("icon", data.icon());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab));
   if (auto split = tab->GetSplit()) {
@@ -949,6 +953,16 @@ Dict SidebarTimeout(std::string_view what) {
                Dict().Set("what", what));
 }
 
+Panel* InputPanel(Window* window, std::string_view kind) {
+  if (kind == "about")
+    return FindDialog(window->GetProfile(), "about");
+  if (kind == "welcome" || kind == "app-menu" || kind == "little") {
+    auto* panels = GetPanels(window);
+    return panels ? panels->Find(std::string(kind)) : nullptr;
+  }
+  return nullptr;
+}
+
 void ClickAt(base::WeakPtr<Window> window,
              base::WeakPtr<ModelTab> tab,
              Dict args,
@@ -963,15 +977,21 @@ void ClickAt(base::WeakPtr<Window> window,
         Error("no_such_element", "No matching element"));
   }
   auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
-  const bool sidebar =
-      *args.FindDict("target")->FindString("surface") == "sidebar";
-  const bool site = *args.FindDict("target")->FindString("surface") == "site";
-  auto* controller = site_control::SiteControlController::From(window.get());
-  if (!view || (site && !controller))
+  const auto& surface = *args.FindDict("target")->FindString("surface");
+  const bool sidebar = surface == "sidebar";
+  if (!view)
     return std::move(reply).Run(Error("not_visible", "Target window closed"));
-  auto* target = site      ? controller->overlay()
-                 : sidebar ? VisibleSidebar(view)
-                           : PageTarget(view, tab.get());
+  auto* panel = InputPanel(window.get(), surface);
+  views::View* target = panel;
+  if (surface == "site") {
+    auto* site = site_control::SiteControlController::From(window.get());
+    if (site)
+      target = site->overlay();
+  } else if (sidebar) {
+    target = VisibleSidebar(view);
+  } else if (surface == "page") {
+    target = PageTarget(view, tab.get());
+  }
   if (geometry.is_string() && geometry.GetString() == "obscured") {
     return std::move(reply).Run(
         Error("not_visible", "Target element is obscured"));
@@ -979,13 +999,41 @@ void ClickAt(base::WeakPtr<Window> window,
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
-  auto bounds = ClientBounds(view, target);
+  const bool direct = panel && panel->kind() == "about";
+  auto bounds = direct ? panel->GetLocalBounds() : ClientBounds(view, target);
   gfx::Point point = bounds.origin();
   point.Offset(geometry.GetDict().FindInt("x").value(),
                geometry.GetDict().FindInt("y").value());
   if (!bounds.Contains(point)) {
     return std::move(reply).Run(
         Error("not_visible", "Center outside viewport"));
+  }
+  // A picker can be laid out before its next animation frame publishes the
+  // native input region. Do not click through it to the page underneath.
+  if (panel && !panel->HitTestPoint(point - bounds.OffsetFromOrigin()))
+    return std::move(reply).Run(
+        Error("not_visible", "Outside panel input region"));
+  if (direct) {
+    // About has its own widget. Embedded panels go through window hit testing.
+    if (!Live(panel->web_contents()))
+      return std::move(reply).Run(
+          Error("not_loaded", "Dialog renderer exited"));
+    // Send the same mouse sequence as the content-drag endpoint.
+    if (args.contains("modifiers") || args.contains("button") ||
+        args.contains("count"))
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected primary click"));
+    auto* host =
+        panel->web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
+    using Input = blink::WebInputEvent;
+    using Mouse = blink::WebMouseEvent;
+    for (auto type : {Input::Type::kMouseDown, Input::Type::kMouseUp})
+      host->ForwardMouseEvent(Mouse(
+          type, gfx::PointF(point), gfx::PointF(point), Mouse::Button::kLeft, 1,
+          type == Input::Type::kMouseUp ? 0 : Input::kLeftButtonDown,
+          base::TimeTicks::Now()));
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("x", point.x()).Set("y", point.y()))));
   }
   auto result = SendClick(window.get(), point, args);
   if (!sidebar || !result.FindBool("ok").value()) {
@@ -1091,6 +1139,11 @@ void Click(Window* window,
     }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
+  } else if (auto* input_panel = InputPanel(window, surface)) {
+    if (!input_panel->IsDrawn() || !target.FindString("selector"))
+      return std::move(reply).Run(Error("not_visible", "Panel not visible"));
+    contents = input_panel->web_contents();
+    selector = *target.FindString("selector");
   } else if (surface == "site-button") {
     auto* bar = view->GetLocationBarView();
     bar->OnOmniboxHovered(true);
@@ -2714,20 +2767,20 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return EvaluatePopup(*target->FindString("popup"), *args.FindString("js"),
                            std::move(reply));
     }
-    if (cmd == "page.eval" && target->FindString("surface") &&
-        *target->FindString("surface") == "sidebar") {
-      if (!Valid(*target, "surface:s window:i")) {
-        return std::move(reply).Run(Error("invalid_args", "Sidebar target"));
-      }
+    if (cmd == "page.eval" && target->FindString("surface")) {
+      if (!Valid(*target, "surface:s window:i"))
+        return std::move(reply).Run(Error("invalid_args", "Surface target"));
       auto* win = FindWindow(*target->FindInt("window"));
-      if (!win) {
-        return std::move(reply).Run(Error("no_such_window", "Sidebar target"));
-      }
-      auto* sidebar = VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win));
-      if (!sidebar || !sidebar->web_contents()) {
-        return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
-      }
-      return sidebar->web_contents()
+      if (!win)
+        return std::move(reply).Run(Error("no_such_window", "Surface target"));
+      const auto& surface = *target->FindString("surface");
+      views::WebView* web =
+          surface == "sidebar"
+              ? VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win))
+              : static_cast<views::WebView*>(InputPanel(win, surface));
+      if (!web || !web->web_contents())
+        return std::move(reply).Run(Error("not_visible", "Surface hidden"));
+      return web->web_contents()
           ->GetPrimaryMainFrame()
           ->ExecuteJavaScriptInIsolatedWorld(
               base::UTF8ToUTF16(*args.FindString("js")),

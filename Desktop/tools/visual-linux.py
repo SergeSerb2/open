@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2] / ".re/visual/linux"
 # Review annotations for the first Linux run. Open first throughout.
 STATES = {
+    "url-pill": ("Long address", "Unfocused URL field with a long subdomain."),
     "tabs": ("Two Essentials · two pins · three tabs",
              "Top strip and card frame differ. Compare the navigation buttons and address field."),
     "folder": ("Research expanded", "Child rows start at x23 / x21. First child label at x60.3 / x58.3."),
@@ -250,7 +251,7 @@ def section(theme, key, title, note, root=ROOT):
         images.append(image)
         data = json.loads((base / f"{key}.json").read_text())
         receipts.append(data)
-        if key in SITE or key in PANELS:
+        if key in SITE or key in PANELS or key == "url-pill":
             rect = tuple(round(v) for v in data["rect"])
             if len(rect) != 4 or rect[2] <= 0 or rect[3] <= 0:
                 raise ValueError(f"Missing or empty measured rect for {app} {key}: {rect!r}")
@@ -335,8 +336,8 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
         out_dir = root / theme / app
         out_dir.mkdir(parents=True, exist_ok=True)
         for key in selected:
-            if key not in ("media", "live-folder"):
-                raise ValueError(f"--capture supports media and live-folder, got {key}")
+            if key not in ("media", "live-folder", "url-pill"):
+                raise ValueError(f"--capture supports media, live-folder and url-pill, got {key}")
             fx = FixtureServer(port=43147)
             if app == "zen":
                 from backend_zen import ZenBackend
@@ -350,7 +351,8 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
                 from backend_open import OpenBackend
                 assert open_binary is not None
                 backend = OpenBackend(
-                    open_binary,
+                    open_binary.resolve(),
+                    extra_args=["--headless", "--screen-info={1440x900}"] if key == "url-pill" else [],
                     scale=1,
                     dark_mode=dark,
                     fixture_origin=fx.origin,
@@ -358,7 +360,17 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
             try:
                 backend.launch()
                 w1, s1, root_tab = bootstrap_start(backend, fx)
-                if key == "media":
+                if key == "url-pill":
+                    url = f"http://a-very-long-subdomain-for-the-address-field.localhost:{fx.port}/p/address-field"
+                    backend.call("tab.navigate", tab=root_tab, url=url)
+                    backend.wait_for_load(root_tab, expected_url=url)
+                    backend.call("input.click", window=w1, target={
+                        "surface": "page", "tab": root_tab, "selector": "h1",
+                    })
+                    wait_until(lambda: not backend.call("ui.state", window=w1)["urlbar"]["open"],
+                               what="unfocused address pill")
+                    time.sleep(.6)
+                elif key == "media":
                     url_a = fx.url("media?title=Track+One&artist=Tester")
                     a = backend.call("tab.open", window=w1, url=url_a, space=s1, foreground=True)["tab"]
                     backend.wait_for_load(a, expected_url=url_a)
@@ -388,6 +400,15 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
                 png_path = out_dir / f"{key}.png"
                 cap = backend.call("capture.window", window=w1, path=str(png_path))
                 layout = cap.get("layout") or backend.call("ui.layout", window=w1)
+                if key == "url-pill":
+                    rect = layout["regions"]["urlbar"]
+                    assert rect["visible"] and rect["width"] > 0 and rect["height"] > 0
+                    (out_dir / f"{key}.json").write_text(json.dumps({
+                        "rect": [rect[k] for k in ("x", "y", "width", "height")],
+                        "ui.layout": layout,
+                    }))
+                    print(png_path, rect, flush=True)
+                    continue
                 if app == "open":
                     css = backend.call(
                         "page.eval",
@@ -441,7 +462,7 @@ if __name__ == "__main__":
     parser.add_argument("--root", "--output", dest="root", type=Path, default=ROOT)
     parser.add_argument("--only", default="", help="Comma-separated state keys to process")
     parser.add_argument("--capture", choices=("zen", "open"), default=None,
-                        help="Capture media/live-folder states for zen or open instead of building diff")
+                        help="Capture media/live-folder/url-pill states for zen or open instead of building diff")
     parser.add_argument("--site-capture", choices=("open", "zen"))
     parser.add_argument("--site-only", action="store_true")
     parser.add_argument("--panels-capture", choices=("open", "zen"))

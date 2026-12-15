@@ -40,10 +40,14 @@ Window* RegularWindow(Profile* profile) {
 }
 
 namespace {
-void SizeWindow(Window* window, bool compact) {
+void SizeWindow(Window* window,
+                bool compact,
+                std::optional<gfx::Point> anchor = {}) {
   auto* screen = display::Screen::Get();
-  auto center = screen->GetCursorScreenPoint();
+  auto center = anchor.value_or(screen->GetCursorScreenPoint());
   auto area = screen->GetDisplayNearestPoint(center).work_area();
+  if (compact && !anchor)
+    center = area.CenterPoint();
   auto* prefs = window->GetProfile()->GetPrefs();
   gfx::Size size = compact ? gfx::Size(680, 66)
                            : gfx::Size(prefs->GetInteger("open.little.width"),
@@ -55,6 +59,7 @@ void SizeWindow(Window* window, bool compact) {
                    size.width(), size.height());
   bounds.AdjustToFit(area);
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  view->GetWidget()->OnSizeConstraintsChanged();
   view->InvalidateLayout();
   view->GetWidget()->SetBounds(bounds);
   view->GetWidget()->LayoutRootViewIfNecessary();
@@ -77,6 +82,7 @@ Window* OpenLittleWindow(Profile* profile,
                           ui::PAGE_TRANSITION_TYPED);
     params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.open_container = container;
+    params.open_skip_space_routing = true;
     Navigate(&params);
     if (!params.navigated_or_inserted_contents) {
       window->GetWindow()->Close();
@@ -86,25 +92,91 @@ Window* OpenLittleWindow(Profile* profile,
   }
   spaces.set_urlbar_only(url.is_empty());
   SizeWindow(window, url.is_empty());
+  window->GetWindow()->Show();
   if (url.is_empty()) {
     auto* field = BrowserView::GetBrowserViewForBrowser(window)
                       ->GetLocationBarView()
                       ->GetOmniboxView();
     field->SetFocus(false);
-    field->SetUserText(u"", false);
+    field->SetUserText(u"", true);
   } else {
     GetPanels(window)->Show("little");
   }
   return window;
 }
 
-void ExpandLittleWindow(Window* window) {
-  auto& spaces = WindowSpaces::From(window);
-  if (!spaces.urlbar_only())
+void OpenLittleLinkInBrowser(Window* source, const GURL& url) {
+  auto* profile = source->GetProfile();
+  auto* target = RegularWindow(profile);
+  if (!target)
+    target = chrome::OpenEmptyWindow(profile, false);
+  if (!target)
     return;
-  spaces.set_urlbar_only(false);
-  SizeWindow(window, false);
-  GetPanels(window)->Show("little");
+  NavigateParams params(target, url, ui::PAGE_TRANSITION_LINK);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.open_container =
+      OpenTabData::From(source->GetTabStripModel()->GetActiveTab()).container();
+  Navigate(&params);
+  target->GetWindow()->Activate();
+}
+
+void SwitchLittleContainer(Window* window, const std::string& container) {
+  auto& spaces = WindowSpaces::From(window);
+  auto* strip = window->GetTabStripModel();
+  auto* tab = strip->GetActiveTab();
+  if (!spaces.little() || !tab ||
+      (!container.empty() && !HasContainer(window->GetProfile(), container)) ||
+      OpenTabData::From(tab).container() == container)
+    return;
+  auto url = tab->GetContents()->GetVisibleURL();
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return;
+  NavigateParams params(window, url, ui::PAGE_TRANSITION_LINK);
+  params.open_container = container;
+  params.open_skip_space_routing = true;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.tabstrip_index = strip->active_index();
+  auto handle = tab->GetHandle();
+  Navigate(&params);
+  if (params.navigated_or_inserted_contents) {
+    spaces.Find(spaces.active())->container = container;
+    strip->CloseTab(handle, CLOSE_NONE);
+  }
+}
+
+void ExpandLittleWindow(Window* source) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(source);
+  auto anchor = view->GetWidget()->GetWindowBoundsInScreen().CenterPoint();
+  auto* target = source;
+#if BUILDFLAG(IS_LINUX)
+  target = OpenUnsyncedWindow(source->GetProfile(), true);
+  if (!target)
+    return;
+  auto* from = source->GetTabStripModel();
+  auto* to = target->GetTabStripModel();
+  auto* tab = from->GetActiveTab();
+  auto& spaces = WindowSpaces::From(target);
+  auto* space = spaces.Find(spaces.active());
+  space->container = OpenTabData::From(tab).container();
+  // UnloadController skips close requests during tab transfer.
+  // Release the guard before closing the old GTK window.
+  {
+    auto transfer = WindowSpaces::From(source).BeginTransfer();
+    chrome::NewTab(source, NewTabTypes::kNoUserAction);
+    auto blank = to->GetActiveTab()->GetHandle();
+    auto detached = from->DetachTabForInsertion(tab->GetHandle());
+    OpenTabData::From(tab).SetDetachedSpace(*space);
+    to->InsertDetachedTabAt(0, std::move(detached), AddTabTypes::ADD_ACTIVE);
+    to->CloseTab(blank, CLOSE_NONE);
+  }
+#endif
+  WindowSpaces::From(target).set_urlbar_only(false);
+  SizeWindow(target, false, anchor);
+  GetPanels(target)->Show("little");
+#if BUILDFLAG(IS_LINUX)
+  target->GetWindow()->Show();
+  source->GetWindow()->Close();
+#endif
 }
 
 Adoption AdoptLittleTabs(Window* source, const std::string& space) {
@@ -114,14 +186,15 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
     return result;
   auto* profile = source->GetProfile();
   auto* destination = RegularWindow(profile);
-  if (!destination && space.empty())
+  if (!destination)
     destination = chrome::OpenEmptyWindow(profile, false);
   if (!destination)
     return result;
   auto& spaces = WindowSpaces::From(destination);
-  auto* target = spaces.Find(space.empty() ? spaces.active() : space);
+  auto* target = spaces.Find(space);
+  // A Space can disappear while the picker is open.
   if (!target)
-    return result;
+    target = spaces.Find(spaces.active());
   auto* from = source->GetTabStripModel();
   auto* to = destination->GetTabStripModel();
   Panes tabs;
@@ -153,6 +226,7 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
   ActivateInWindow(destination, std::ranges::contains(tabs, selected)
                                     ? selected
                                     : tabs.front());
+  CancelLittleCaller(source);
   destination->GetWindow()->Activate();
   source->GetWindow()->Close();
   return result;

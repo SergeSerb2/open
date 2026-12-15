@@ -139,6 +139,13 @@ struct PanelModel {
   bool closed_tabs;
   bool copied;
   bool back_enabled;
+  string platform;
+  string accent;
+  string message;
+  bool busy;
+  bool intro;
+  int32 max_height;
+  array<PanelItem> downloads;
   array<PanelItem> navigation;
   array<PanelItem> items;
   string payload;

@@ -6,7 +6,7 @@ const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
 const root = document.querySelector('main')!;
 let current: PanelModel|undefined;
-watchSurface('main, .picker, .back-button', handler);
+watchSurface('main, .picker, .back-button, .intro, .download, .container', handler);
 
 function element<K extends keyof HTMLElementTagNameMap>(
     tag: K, text = '', className = ''): HTMLElementTagNameMap[K] {
@@ -190,11 +190,108 @@ function about(model: PanelModel) {
   const hint = element('p', model.copied ? 'Copied' : '', 'hint');
   hint.role = 'status';
   root.append(closeButton(), mark(), element('h1', model.title), copy,
-              element('small', info.detail), hint,
-              button('Licenses', () => handler.activate('credits'), 'link'));
+              element('small', info.detail), hint);
+  if (model.section) {
+    const status = element('div', model.message, 'update');
+    status.dataset['state'] = model.section;
+    status.role = 'status';
+    for (const action of model.navigation) {
+      const control = button(action.label, () => handler.activate(action.id),
+                             action.selected ? 'update-primary' : '');
+      status.append(control);
+      if (action.selected) {
+        requestAnimationFrame(() => control.focus());
+      }
+    }
+    root.append(status);
+  }
+  const links = element('footer');
+  for (const item of model.items.slice(1)) {
+    const link = element('a', item.label, 'link');
+    link.href = item.detail;
+    link.dataset['id'] = item.id;
+    link.onclick = event => {
+      event.preventDefault();
+      handler.activate(item.id);
+    };
+    links.append(link);
+  }
+  root.append(links);
+}
+
+function importChoices(model: PanelModel, content: HTMLElement) {
+  const groups = new Map<string, PanelModel['items']>();
+  for (const item of model.items) {
+    const profiles = groups.get(item.label) ?? [];
+    profiles.push(item);
+    groups.set(item.label, profiles);
+  }
+  for (const [label, profiles] of groups) {
+    const group = element('div', '', 'source');
+    const selected = profiles.find(item => item.selected);
+    const option = button(label, () => handler.activate((selected ?? profiles[0]!).id), 'choice');
+    option.dataset['source'] = label;
+    option.ariaPressed = String(!!selected);
+    option.disabled = model.busy;
+    group.append(option);
+    if (profiles.length > 1 && selected) {
+      for (const item of profiles) {
+        const profile = button(item.detail, () => handler.activate(item.id), 'profile');
+        profile.ariaPressed = String(item.selected);
+        profile.dataset['profile'] = item.detail;
+        profile.disabled = model.busy;
+        group.append(profile);
+      }
+    }
+    content.append(group);
+  }
+  if (model.message || model.busy) {
+    const status = element('p', model.busy ? 'Reading profiles…' : model.message);
+    status.role = 'status';
+    content.append(status);
+  }
+}
+
+function themePicker(model: PanelModel, content: HTMLElement) {
+  const picker = element('div', '', 'theme-picker');
+  const preview = element('div', '', 'space-preview');
+  const custom = element('input');
+  custom.type = 'color';
+  custom.ariaLabel = 'Custom Space color';
+  custom.value = model.accent || '#527966';
+  function apply(color: string) {
+    custom.value = color;
+    root.style.setProperty('--space-color', color);
+    handler.activate(color.slice(1));
+    for (const swatch of picker.querySelectorAll<HTMLElement>('.swatch')) {
+      swatch.ariaPressed = String(swatch.dataset['color'] === color);
+    }
+  }
+  custom.oninput = () => apply(custom.value);
+  picker.append(preview);
+  for (const [index, color] of ['#527966', '#556aac', '#996889', '#ad6745'].entries()) {
+    const swatch = button('', () => apply(color), 'swatch');
+    swatch.dataset['color'] = color;
+    swatch.ariaLabel = ['Forest', 'Sky', 'Heather', 'Clay'][index]!;
+    swatch.ariaPressed = String(model.accent === color);
+    swatch.style.background = color;
+    picker.append(swatch);
+  }
+  picker.append(custom);
+  content.append(picker);
 }
 
 function welcome(model: PanelModel) {
+  if (model.accent) {
+    root.style.setProperty('--space-color', model.accent);
+  }
+  if (['splash', 'import'].includes(model.section)) {
+    const sky = element('div', '', 'dawn');
+    sky.ariaHidden = 'true';
+    sky.append(element('div', '', 'sun'), element('div', '', 'ridge'),
+               element('div', '', 'ridge near'));
+    root.append(sky);
+  }
   if (model.section === 'splash') {
     const title = element('h1');
     for (const [index, char] of Array.from(model.title).entries()) {
@@ -202,7 +299,16 @@ function welcome(model: PanelModel) {
       span.style.animationDelay = (0.8 + index * 0.035) + 's';
       title.append(char === ' ' && index === 10 ? element('br') : span);
     }
-    root.append(mark(), title, button('Get started', () => handler.advance([]), 'primary'));
+    const start = button('Get started', async () => {
+      start.disabled = true;
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        await Promise.all([...title.querySelectorAll('span'), start].map((node, i) =>
+          node.animate([{opacity: 1}, {opacity: 0, translate: '0 -14px'}],
+                       {duration: 300, delay: i * 12, easing: 'ease-in', fill: 'forwards'}).finished));
+      }
+      handler.advance([]);
+    }, 'primary');
+    root.append(mark(), title, start);
     return;
   }
   const card = element('div', '', 'wizard');
@@ -213,6 +319,7 @@ function welcome(model: PanelModel) {
     import: 'Start fresh or bring over data from another browser.',
     colors: 'Pick a color to make your browser feel like yours.',
     search: 'Use this search engine from the address bar.',
+    'block-ads': 'Use built-in protection on sites that show intrusive or misleading ads.',
     essentials: 'Choose the sites you want at the top of every Space.',
     'default-browser': 'Make Open Desktop your default browser for links from other apps.',
     finish: 'Your Space is ready. You can change these choices in Settings.',
@@ -221,17 +328,15 @@ function welcome(model: PanelModel) {
   const content = element('section', '', model.section);
   const selected = new Set(model.items.filter(x => x.selected).map(x => Number(x.id)));
   if (model.section === 'import') {
-    content.append(button('Start fresh', () => handler.advance([]), 'choice'),
-                   button('Import browser data', () => handler.activate('import'), 'choice'));
+    importChoices(model, content);
   } else if (model.section === 'colors') {
-    for (const [index, color] of ['#527966', '#556aac', '#996889', '#ad6745'].entries()) {
-      const swatch = button('', () => {
-        handler.activate(String(index));
-        root.style.background = color;
-      }, 'swatch');
-      swatch.ariaLabel = ['Forest', 'Sky', 'Heather', 'Clay'][index]!;
-      swatch.style.background = color;
-      content.append(swatch);
+    themePicker(model, content);
+  } else if (model.section === 'block-ads') {
+    for (const item of model.items) {
+      const option = button(item.label, () => handler.activate(item.id), 'choice');
+      option.dataset['id'] = item.id;
+      option.ariaPressed = String(item.selected);
+      content.append(option);
     }
   } else if (model.section === 'essentials' || model.section === 'search') {
     for (const item of model.items) {
@@ -247,6 +352,7 @@ function welcome(model: PanelModel) {
           handler.activate(item.id);
         }
       }, 'choice');
+      option.dataset['id'] = item.id;
       option.ariaPressed = String(item.selected);
       content.append(option);
     }
@@ -263,8 +369,15 @@ function welcome(model: PanelModel) {
   }
   const next = model.section === 'finish' ? 'Start browsing' :
       model.section === 'default-browser' ? 'Not now' : 'Continue';
-  side.append(button(next, () => handler.advance(
-      model.section === 'essentials' ? Array.from(selected) : []), 'primary'));
+  const advance = button(next, async () => {
+    advance.disabled = true;
+    if (model.section === 'finish' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      await root.animate([{opacity: 1}, {opacity: 0}], {duration: 300, fill: 'forwards'}).finished;
+    }
+    handler.advance(model.section === 'essentials' ? Array.from(selected) : []);
+  }, 'primary');
+  advance.disabled = model.busy;
+  side.append(advance);
   card.append(side, content);
   root.append(card);
 }
@@ -275,6 +388,47 @@ function little(model: PanelModel) {
     back.ariaLabel = 'Back';
     root.append(back);
   }
+  const container = model.navigation.find(item => item.selected);
+  if (container) {
+    const list = element('div', '', 'picker containers');
+    list.popover = 'auto';
+    const pill = button(container.label, () => list.togglePopover(), 'container');
+    pill.ariaLabel = 'Container ' + container.label;
+    for (const item of model.navigation) {
+      const option = button(item.label, () => {
+        list.hidePopover();
+        handler.activate(item.id);
+      });
+      option.dataset['id'] = item.id;
+      option.ariaPressed = String(item.selected);
+      list.append(option);
+    }
+    root.append(pill, list);
+  }
+  if (model.intro) {
+    const intro = element('aside', '', 'intro');
+    const dismiss = button('×', () => handler.activate('dismiss-intro'));
+    dismiss.ariaLabel = 'Dismiss introduction';
+    const shortcut = model.platform === 'mac' ? '⌘W' : 'Ctrl+W';
+    intro.append(element('strong', 'Little Open'), dismiss,
+                 element('p', 'Open this page in a Space to keep it, or press ' + shortcut + ' to close it.'));
+    root.append(intro);
+  }
+  const downloads = element('div', '', 'downloads');
+  for (const item of model.downloads) {
+    const card = element('div', '', 'download');
+    const reveal = button(item.label, () => handler.activate('reveal:' + item.id));
+    reveal.disabled = !item.selected;
+    reveal.append(element('small', item.detail));
+    const ring = element('div', '', 'ring');
+    const progress = item.detail.match(/^(\d+)%/);
+    ring.style.setProperty('--progress', item.selected ? '100%' : progress ? progress[0] : '0%');
+    const close = button('×', () => handler.activate('dismiss:' + item.id));
+    close.ariaLabel = item.selected ? 'Dismiss download' : 'Cancel download';
+    card.append(ring, reveal, close);
+    downloads.append(card);
+  }
+  root.append(downloads);
   const active = model.items.find(item => item.selected);
   const name = active?.label || 'Open in Space';
   const segments = Array.from(new Intl.Segmenter().segment(name), part => part.segment);
@@ -292,7 +446,9 @@ function little(model: PanelModel) {
     toggle.ariaLabel = 'Choose Space';
     promote.title = active.label;
     for (const item of model.items) {
-      picker.append(button(item.label, () => handler.activate(item.id)));
+      const option = button(item.label, () => handler.activate(item.id));
+      option.dataset['space'] = item.id;
+      picker.append(option);
     }
     root.append(toggle, picker);
   }
@@ -310,6 +466,11 @@ function render(model: PanelModel) {
   current = undefined;
   root.dataset['open'] = model.kind;
   root.dataset['page'] = model.section;
+  root.dataset['platform'] = model.platform;
+  if (model.kind === 'app-menu') {
+    root.style.setProperty('--available', model.maxHeight + 'px');
+    root.dataset['layout'] = model.layout;
+  }
   root.classList.toggle('right', model.right);
   root.replaceChildren();
   switch (model.kind) {
@@ -324,7 +485,9 @@ function render(model: PanelModel) {
         root.append(element('strong', model.title));
       }
       for (const item of model.items) {
-        root.append(button(item.label, () => handler.activate(item.id)));
+        const command = button(item.label, () => handler.activate(item.id));
+        command.dataset['id'] = item.id;
+        root.append(command);
       }
   }
   if (cardFocus) {
@@ -393,7 +556,8 @@ page.readRendered.addListener(() => {
   let anchorPosition = '';
   if (rendered && root.matches('.popover')) {
     const bounds = root.getBoundingClientRect();
-    anchorPosition = bounds.left < innerWidth - bounds.right ?
+    anchorPosition = root.dataset['layout'] !== 'single' ? 'topleft topleft' :
+        bounds.left < innerWidth - bounds.right ?
         'bottomleft topleft' : 'bottomright topright';
   }
   return {rendered, anchorPosition};

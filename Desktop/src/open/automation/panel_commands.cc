@@ -8,6 +8,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -15,9 +16,17 @@
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/upgrade_detector/build_state.h"
+#include "chrome/browser/upgrade_detector/upgrade_detector_impl.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "open/little_window.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/themes/theme_service.h"
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/site_control.h"
@@ -108,6 +117,17 @@ void DialogCommand(std::string_view cmd,
                    Reply reply) {
   const std::string kind(cmd.substr(0, cmd.find('.')));
   auto* dialog = FindDialog(profile, kind);
+  if (cmd == "about.stage_update") {
+    if (dialog)
+      return std::move(reply).Run(Rejected("dialog-open"));
+    // Supply the installed-version event normally sent by the background
+    // poller. Opening About still runs the platform VersionUpdater.
+    BuildState installed;
+    installed.SetUpdate(BuildState::UpdateType::kNormalUpdate,
+                        base::Version("999.0.0.0"), std::nullopt);
+    UpgradeDetectorImpl::GetInstance()->OnUpdate(&installed);
+    return std::move(reply).Run(Success());
+  }
   if (cmd.ends_with(".open")) {
     auto* browser = RegularWindow(profile);
     if (!browser)
@@ -277,6 +297,7 @@ void PanelCommand(std::string_view cmd,
     auto& spaces = WindowSpaces::From(window);
     auto bounds = view->GetWidget()->GetWindowBoundsInScreen();
     result.Set("is_little", spaces.little());
+    result.Set("window_title", view->GetWindowTitle());
     result.Set("urlbar_only", spaces.urlbar_only());
     result.Set("sidebar_visible",
                view->vertical_tab_strip_region_view_for_testing()->IsDrawn());
@@ -331,6 +352,19 @@ void PanelCommand(std::string_view cmd,
                welcome && !splash ? Value(welcome->section()) : Value());
     result.Set("back_enabled", model && model->back_enabled);
     result.Set("seen_pref", prefs->GetBoolean("open.welcome.seen"));
+    if (const auto* provider = TemplateURLServiceFactory::GetForProfile(profile)
+                                   ->GetDefaultSearchProvider())
+      result.Set("search_provider", provider->sync_guid());
+    result.Set(
+        "ads_blocked",
+        HostContentSettingsMapFactory::GetForProfile(profile)
+                ->GetDefaultContentSetting(ContentSettingsType::ADS, nullptr) ==
+            CONTENT_SETTING_BLOCK);
+    auto color = ThemeServiceFactory::GetForProfile(profile)->GetUserColor();
+    if (color)
+      result.Set("user_color", static_cast<int>(*color & 0xffffff));
+    auto& spaces = WindowSpaces::From(window);
+    result.Set("space_theme", spaces.Find(spaces.active())->theme_json);
     result.Set(
         "chrome_hidden",
         !view->top_container()->IsDrawn() &&

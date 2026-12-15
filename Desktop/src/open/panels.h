@@ -19,8 +19,10 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/sessions/core/tab_restore_service_observer.h"
 #include "content/public/browser/download_manager.h"
+#include "chrome/browser/ui/webui/help/version_updater.h"
 #include "open/floating_view.h"
 #include "open/library_media.h"
+#include "open/welcome_import.h"
 
 class PrefService;
 class Profile;
@@ -30,6 +32,7 @@ class Widget;
 
 namespace open_desktop {
 
+class LittleDownloads;
 using PanelItems = std::vector<mojom::PanelItemPtr>;
 using PanelBase = FloatingPage<mojom::PanelHandler, mojom::PanelPage>;
 
@@ -63,6 +66,7 @@ class Panel : public PanelBase,
   ~Panel() override;
   void Start();
   void Update() override;
+  void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
   mojom::PanelModelPtr Model();
   const std::string& kind() const { return kind_; }
   const std::string& section() const { return section_; }
@@ -113,6 +117,16 @@ class Panel : public PanelBase,
   void HandleSettingsCommand(const std::string& action,
                              const base::DictValue& data,
                              CommandCallback callback);
+  void RestartChanged();
+  void CheckForUpdate();
+  void UpdateStatus(VersionUpdater::Status status,
+                    int progress,
+                    bool,
+                    bool,
+                    const std::string&,
+                    int64_t,
+                    const std::u16string&);
+  void FinishImport(std::optional<base::DictValue> data);
 
   // sessions::TabRestoreServiceObserver
   void TabRestoreServiceChanged(sessions::TabRestoreService* service) override;
@@ -141,6 +155,21 @@ class Panel : public PanelBase,
       const TabStripSelectionChange& selection) override;
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
+
+  std::unique_ptr<LittleDownloads> downloads_;
+  std::unique_ptr<VersionUpdater> updater_;
+  base::OneShotTimer update_hold_;
+  base::TimeTicks checking_since_;
+  std::string update_label_;
+  std::string update_action_;
+  std::vector<ImportSource> sources_;
+  std::optional<size_t> source_;
+  bool detecting_ = true;
+  bool importing_ = false;
+  bool imported_ = false;
+  std::string import_error_;
+  bool block_ads_ = true;
+  std::string accent_;
 
   raw_ptr<Profile> profile_;
   std::vector<RenderReply> awaiting_page_;

@@ -1,8 +1,17 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * Caller tracking adapted from Zen a9b6d24f,
+ * src/zen/toolkit/common/cocoa/ZenPreviousApplication.mm. */
+
 #include "open/overlays.h"
+#include "open/little_window.h"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
+#include "base/functional/bind.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/web_contents.h"
@@ -10,6 +19,39 @@
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop {
+
+namespace {
+NSRunningApplication* previous_application;
+
+void RememberApplication(NSRunningApplication* app) {
+  if (app && ![app isEqual:NSRunningApplication.currentApplication])
+    previous_application = app;
+}
+}  // namespace
+
+void ObserveLittleCaller() {
+  NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
+  RememberApplication(workspace.frontmostApplication);
+  // Launch Services can activate the browser before delivering the URL.
+  [workspace.notificationCenter
+      addObserverForName:NSWorkspaceDidDeactivateApplicationNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification* event) {
+                RememberApplication(event.userInfo[NSWorkspaceApplicationKey]);
+              }];
+}
+
+base::OnceClosure CaptureLittleCaller() {
+  RememberApplication(NSWorkspace.sharedWorkspace.frontmostApplication);
+  NSRunningApplication* caller = previous_application;
+  if (!caller || caller.terminated)
+    return {};
+  return base::BindOnce(^{
+    if (!caller.terminated)
+      [caller activateWithOptions:0];
+  });
+}
 
 bool HandleOverlayEvent(NSEvent* event) {
   if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeMouseMoved &&
@@ -39,6 +81,29 @@ bool HandleOverlayEvent(NSEvent* event) {
                  event.type == NSEventTypeLeftMouseDown ||
                      event.type == NSEventTypeRightMouseDown);
   return false;
+}
+
+// The native material lives inside the transparent WebContents and follows
+// its measured menu. AppKit composites the rest of the browser underneath.
+void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
+  NSView* web = contents->GetNativeView().GetNativeNSView();
+  NSVisualEffectView* material =
+      objc_getAssociatedObject(web, @selector(material));
+  if (!material) {
+    material = [[NSVisualEffectView alloc] init];
+    material.material = NSVisualEffectMaterialMenu;
+    material.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    material.state = NSVisualEffectStateActive;
+    material.wantsLayer = YES;
+    material.layer.cornerRadius = 12;
+    material.layer.masksToBounds = YES;
+    [web addSubview:material positioned:NSWindowBelow relativeTo:nil];
+    objc_setAssociatedObject(web, @selector(material), material,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+  const auto y =
+      web.isFlipped ? bounds.y() : NSHeight(web.bounds) - bounds.bottom();
+  material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
 void SetNativeRects(content::WebContents* contents,

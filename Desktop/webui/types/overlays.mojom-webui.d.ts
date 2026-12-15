@@ -199,6 +199,13 @@ export interface PanelModel {
   closedTabs: boolean;
   copied: boolean;
   backEnabled: boolean;
+  platform: string;
+  accent: string;
+  message: string;
+  busy: boolean;
+  intro: boolean;
+  maxHeight: number;
+  downloads: PanelItem[];
   navigation: PanelItem[];
   items: PanelItem[];
   payload: string;

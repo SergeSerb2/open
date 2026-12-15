@@ -1,0 +1,302 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1066,6 +1066,10 @@
+       "//open/chromium_revision.h",
+       "//open/little_window.cc",
+       "//open/little_window.h",
++      "//open/welcome_import.cc",
++      "//open/welcome_import.h",
++      "//open/little_downloads.cc",
++      "//open/little_downloads.h",
+       "//open/site_control.cc",
+       "//open/site_control.h",
+       "//open/site_features.cc",
+@@ -1091,6 +1095,7 @@
+       sources += [
+         "//open/automation/input_mac.mm",
+         "//open/overlays_mac.mm",
++        "//open/welcome_import_mac.mm",
+       ]
+     } else {
+       sources += [ "//open/automation/input_linux.cc" ]
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2335,6 +2335,9 @@
+   registry->RegisterBooleanPref("open.welcome.seen", false);
+   registry->RegisterIntegerPref("open.little.width", 1200);
+   registry->RegisterIntegerPref("open.little.height", 800);
++  registry->RegisterBooleanPref("open.little.intro_dismissed", false);
++  registry->RegisterBooleanPref("open.little.shortcut_notice_dismissed", false);
++  registry->RegisterBooleanPref("open.keyboard.global_shortcuts", true);
+   registry->RegisterBooleanPref("open.spaces.separate_essentials", true);
+   registry->RegisterDictionaryPref("open.space_routing");
+   registry->RegisterDictionaryPref("open.developer_mode");
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1047,7 +1047,8 @@
+     AddTabAt(browser, GURL(), -1, true);
+   }
+
+-  browser->GetWindow()->Show();
++  if (!open_desktop::CreatingLittleWindow())
++    browser->GetWindow()->Show();
+   return browser;
+ }
+
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3568,17 +3568,20 @@
+ // BrowserView, views::WidgetDelegate implementation:
+
+ bool BrowserView::CanResize() const {
+-  return WidgetDelegate::CanResize() &&
++  const auto frame = open_desktop::GetFrameMode(const_cast<BrowserView*>(this));
++  return !frame.welcome && !frame.urlbar_only && WidgetDelegate::CanResize() &&
+          GetWebApiWindowResizable().value_or(true);
+ }
+
+ bool BrowserView::CanFullscreen() const {
+-  return WidgetDelegate::CanFullscreen() &&
++  const auto frame = open_desktop::GetFrameMode(const_cast<BrowserView*>(this));
++  return !frame.welcome && !frame.urlbar_only && WidgetDelegate::CanFullscreen() &&
+          GetWebApiWindowResizable().value_or(true);
+ }
+
+ bool BrowserView::CanMaximize() const {
+-  return WidgetDelegate::CanMaximize() &&
++  const auto frame = open_desktop::GetFrameMode(const_cast<BrowserView*>(this));
++  return !frame.welcome && !frame.urlbar_only && WidgetDelegate::CanMaximize() &&
+          GetWebApiWindowResizable().value_or(true);
+ }
+
+@@ -3615,6 +3618,12 @@
+ }
+
+ std::u16string BrowserView::GetWindowTitle() const {
++  const auto* spaces = open_desktop::WindowSpaces::MaybeFrom(browser_.get());
++  if (spaces && spaces->little()) {
++    auto title = WindowMetadataController::From(browser_.get())
++                     ->GetWindowTitleForCurrentTab(false);
++    return title.empty() ? u"Little Open" : title + u" — Little Open";
++  }
+   std::u16string title =
+       WindowMetadataController::From(browser_.get())
+           ->GetWindowTitleForCurrentTab(true /* include_app_name */);
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -4,6 +4,8 @@
+
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ #include "open/overlays.h"
++#include "open/chrome_views.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -745,7 +747,53 @@
+     }
+     if (!location_bar_view_ || !location_bar_view_->browser() ||
+         !open_desktop::IsFloatingUrlbarOpen(location_bar_view_->browser())) {
+-      Textfield::OnPaint(canvas);
++      // Draw the collapsed single-toolbar URL independently of the
++      // editable string. Keep Chromium's URL formatting and IDN checks.
++      auto* browser = location_bar_view_ ? location_bar_view_->browser() : nullptr;
++      auto* view = browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
++      auto* contents = view ? location_bar_view_->GetWebContents() : nullptr;
++      const auto frame = view ? open_desktop::GetFrameMode(view)
++                              : open_desktop::FrameMode{};
++      if (contents && !frame.urlbar_only && (!frame.horizontal || frame.little) &&
++          !HasFocus() &&
++          !is_mouse_pressed_ && !controller()->edit_model()->has_focus() &&
++          !controller()->edit_model()->user_input_in_progress() &&
++          contents->GetVisibleURL().SchemeIsHTTPOrHTTPS()) {
++        const auto& url = contents->GetVisibleURL();
++        const auto bounds = GetContentsBounds();
++        auto text = gfx::RenderText::CreateRenderText();
++        text->SetCursorEnabled(false);
++        text->SetFontList(GetFontList());
++        text->set_subpixel_rendering_suppressed(true);
++        text->SetDisplayRect(bounds + gfx::Vector2d(0, -1));
++        text->SetDirectionalityMode(gfx::DIRECTIONALITY_AS_URL);
++        const bool secure = url.SchemeIs(url::kHttpsScheme);
++        text->SetText(url_formatter::FormatUrl(
++            secure ? url.DeprecatedGetOriginAsURL() : url,
++            url_formatter::kFormatUrlOmitUsernamePassword |
++                url_formatter::kFormatUrlOmitTrailingSlashOnBareHostname |
++                (secure ? url_formatter::kFormatUrlOmitHTTPS |
++                              url_formatter::kFormatUrlOmitTrivialSubdomains
++                        : url_formatter::kFormatUrlOmitNothing),
++            base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
++        text->SetColor(open_desktop::IsDarkTheme(GetNativeTheme())
++                           ? SkColorSetRGB(150, 153, 154)
++                           : SkColorSetRGB(102, 105, 108));
++        text->SetElideBehavior(gfx::FADE_TAIL);
++        const int overflow = text->GetContentWidth() - bounds.width();
++        // The normal field has a gutter on each side. Keep this much
++        // text beyond the right edge when scrolling the origin into view.
++        const int gutter = location_bar_view_->width() - bounds.width();
++        if (overflow > gutter) {
++          text->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++          text->SetDisplayOffset(gutter - overflow / 2);
++        } else {
++          text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++        }
++        text->Draw(canvas);
++      } else {
++        Textfield::OnPaint(canvas);
++      }
+     }
+   }
+
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "open/tab_actions.h"
+ #include "open/space_routing.h"
++#include "open/little_window.h"
+ #include "content/public/browser/security_principal.h"
+ #include "content/public/browser/site_instance.h"
+
+@@ -717,6 +718,10 @@
+     if (parent && parent->GetContents() == params->source_contents) {
+       auto& data = open_desktop::OpenTabData::From(parent);
+       if (data.ConsumeGlanceClick() && !data.parent() && !data.glance()) {
++        if (open_desktop::WindowSpaces::From(source_browser).little()) {
++          open_desktop::OpenLittleLinkInBrowser(source_browser, params->url);
++          return {};
++        }
+         glance_parent = parent->GetWeakPtr();
+         params->disposition = Disposition::kNewBackgroundTab;
+       } else if (params->disposition == Disposition::kNewSplitView &&
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
++#include "open/little_window.h"
++#include "open/space_routing.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -554,6 +556,20 @@
+       StartupTabProviderImpl(), process_startup, is_incognito_or_guest,
+       is_post_crash_launch, promotions_enabled, whats_new_enabled);
+   StartupTabs tabs = std::move(result.tabs);
++  if (result.launch_result == LaunchResult::kWithGivenUrls &&
++      !is_incognito_or_guest && !is_post_crash_launch &&
++      !command_line_->HasSwitch(switches::kOpenInNewWindow) &&
++      !command_line_->HasSwitch(switches::kSameTab)) {
++    std::erase_if(tabs, [this](const StartupTab& tab) {
++      if (!tab.url.SchemeIsHTTPOrHTTPS() ||
++          open_desktop::space_routing::MatchRoute(profile_, tab.url.spec(), true) !=
++              open_desktop::space_routing::kDefaultExternalRoute)
++        return false;
++      return open_desktop::OpenExternalLittleWindow(profile_, tab.url) != nullptr;
++    });
++    if (tabs.empty())
++      return;
++  }
+
+   // Return immediately if we start an async restore, since the remainder of
+   // that process is self-contained.
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_view_views.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "open/little_window.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_header_view.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_match_cell_view.h"
+@@ -348,6 +349,7 @@
+       // Drop stale metrics callbacks.
+       metrics_weak_factory_.InvalidateWeakPtrs();
+
++      open_desktop::ResizeLittleField(location_bar_view_->browser(), 0);
+       widget_->CloseAnimated();  // This will eventually delete the popup.
+       widget_->RemoveObserver(&widget_observer_helper_);
+       widget_.reset();
+@@ -763,6 +765,7 @@
+   content_rect.Inset(
+       -RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets());
+   content_rect.set_height(popup_height);
++  open_desktop::ResizeLittleField(location_bar_view_->browser(), popup_height);
+
+   if (omnibox::IsWebUIOmniboxPopupEnabled() &&
+       !location_bar_view_->is_full_webui_omnibox() &&
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1579,7 +1579,7 @@
+           child->SetVisible(false);
+       }
+       const int left = frame.urlbar_only ? 8 : 48;
+-      const int right = frame.urlbar_only ? 8 : 210;
++      const int right = frame.urlbar_only ? 46 : 210;
+       address->SetBounds(left, 7, width() - left - right, 38);
+       location_bar_view_->SetBounds(0, 0, address->width(), 38);
+       return;
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+
+ #import "chrome/browser/app_controller_mac.h"
++#include "open/little_window.h"
++#include "open/space_routing.h"
+
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
+@@ -928,6 +930,7 @@
+ // (NSApplicationDelegate protocol) This is the Apple-approved place to override
+ // the default handlers.
+ - (void)applicationWillFinishLaunching:(NSNotification*)notification {
++  open_desktop::ObserveLittleCaller();
+   [self initShareMenu];
+ }
+
+@@ -2668,6 +2671,18 @@
+     profile = ProfileManager::MaybeForceOffTheRecordMode(
+         profile->GetOriginalProfile());
+   }
++  StartupTabs remaining;
++  for (const auto& tab : tabs) {
++    if (!profile->IsOffTheRecord() && tab.url.SchemeIsHTTPOrHTTPS() &&
++        open_desktop::space_routing::MatchRoute(profile, tab.url.spec(), true) ==
++            open_desktop::space_routing::kDefaultExternalRoute &&
++        open_desktop::OpenExternalLittleWindow(profile, tab.url)) {
++      continue;
++    }
++    remaining.push_back(tab);
++  }
++  if (remaining.empty())
++    return;
+   // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser
+   // window, not in PWA/app windows which cannot accept new tabs.
+   BrowserWindowInterface* browser =
+@@ -2698,7 +2713,7 @@
+                                     : chrome::startup::IsFirstRun::kNo;
+   StartupBrowserCreatorImpl launch(base::FilePath(), dummy, first_run);
+   launch.OpenTabsInBrowser(browser, chrome::startup::IsProcessStartup::kNo,
+-                           tabs, StartupBrowserCreatorImpl::TabOverWrite::kNo);
++                           remaining, StartupBrowserCreatorImpl::TabOverWrite::kNo);
+
+   // This NTP check should be replaced once https://crbug.com/41261582 is fixed.
+   if (startupIndex != TabStripModel::kNoTab &&
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
+@@ -394,6 +394,12 @@
+   if (headless_info) {
+     const NSRect old_frame = [self frame];
+     headless_info->headless_frame = gfx::ScreenRectFromNSRect(frameRect);
++    // Headless setFrame: bypasses the normal AppKit content view resize. Keep
++    // the native hit-test tree in the same coordinate space as Views.
++    if (!NSEqualSizes(old_frame.size, frameRect.size)) {
++      const NSRect content = [self contentRectForFrameRect:frameRect];
++      [self.contentView setFrameSize:content.size];
++    }
+     NativeWidgetMacNSWindow* window = (NativeWidgetMacNSWindow*)self;
+     if (window.bridge) {
+       window.bridge->UpdateWindowGeometry();
