@@ -40,6 +40,7 @@ class SiteControlController {
   static SiteControlController* From(BrowserWindowInterface* window);
 
   bool Open();
+  bool OpenBoostEditor(const std::string& id);
   void ReadAnchor(base::OnceCallback<void(std::string)> reply);
   void OutsidePress(gfx::Point point);
   bool editing() const;

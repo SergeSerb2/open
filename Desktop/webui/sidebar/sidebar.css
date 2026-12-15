@@ -679,6 +679,10 @@ svg[filled] {
    the tab radius and padding, and the icon has 2px side margins
    (vertical-tabs.css:579-581, 621-655, 1162-1181). */
 
+[data-open='new-tab'][hidden] {
+  display: none;
+}
+
 [data-open='new-tab'] {
   display: flex;
   align-items: center;

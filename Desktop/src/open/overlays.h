@@ -38,6 +38,7 @@ struct FrameMode {
   bool little;
   bool welcome;
   bool urlbar_only;
+  int library_width = 0;
 };
 FrameMode GetFrameMode(views::View* view);
 class Panels;

@@ -45,6 +45,7 @@ P1_COMMANDS = frozenset(
         "space_routing.set_rules",
         "space_routing.list_rules",
         "space_routing.match",
+        "space_routing.open_external",
         "boosts.create",
         "boosts.update",
         "boosts.state",

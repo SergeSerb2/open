@@ -374,6 +374,8 @@ page.showSidebar.addListener(model => {
       barVisible: model.mediaBarVisible,
       cards: model.mediaCards.map(mediaCard),
     },
+    showNewTab: model.showNewTab,
+    newTabTop: model.newTabTop,
   });
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
@@ -386,13 +388,15 @@ page.showSidebar.addListener(model => {
 });
 page.getRowBounds.addListener(() => {
   const rows = Array.from(root.querySelectorAll<HTMLElement>(
-      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher]'), element => {
+      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher], [data-open=new-tab]'), element => {
     const folder = element.closest<HTMLElement>('[data-open=folder]');
     const id = element.matches('[data-open=tab]')
       ? 'tab:' + element.dataset['id']
       : element.matches('[data-open=space-switcher]')
         ? 'space_switcher'
-        : 'folder:' + folder!.dataset['id'];
+        : element.matches('[data-open=new-tab]')
+          ? 'new_tab'
+          : 'folder:' + folder!.dataset['id'];
     const {x, y, width, height} = element.getBoundingClientRect();
     return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
   });

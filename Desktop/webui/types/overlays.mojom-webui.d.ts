@@ -208,6 +208,7 @@ export interface PanelModel {
   downloads: PanelItem[];
   navigation: PanelItem[];
   items: PanelItem[];
+  payload: string;
 }
 
 export interface PanelPageRemote {}
@@ -232,6 +233,8 @@ export interface PanelHandlerRemote {
   selectLayout(layout: string): void;
   advance(essentials: number[]): void;
   back(): void;
+  command(action: string, payload: string): Promise<{ result: string }>;
+  readMediaData(path: string, maxDim: number): Promise<{ dataUrl: string | null }>;
 }
 
 export class PanelHandler {

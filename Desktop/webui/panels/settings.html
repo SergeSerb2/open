@@ -1,0 +1,170 @@
+<!doctype html>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+  Open Desktop Settings dialog.
+  Adapted from Zen 1.26b (a9b6d24f):
+    src/zen/settings/zen-settings-window.inc.xhtml
+    src/zen/settings/sidebar.inc.xhtml
+    src/zen/settings/panes/*.inc.xhtml
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Settings</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div id="settings-root">
+    <aside id="settings-sidebar" aria-label="Settings categories">
+      <div id="settings-filter-box">
+        <span id="settings-filter-icon"></span>
+        <input id="settings-filter" type="search" placeholder="Find in Settings" aria-label="Find in Settings">
+        <button id="settings-filter-clear" class="icon-btn-sm" type="button" hidden aria-label="Clear search"></button>
+      </div>
+
+      <nav id="settings-categories" role="tablist" aria-orientation="vertical"></nav>
+
+      <nav id="settings-deep-links" aria-label="Browser settings"></nav>
+
+      <nav id="settings-bottom-links" aria-label="About Open Desktop"></nav>
+    </aside>
+
+    <main id="settings-main">
+      <header id="settings-header">
+        <h1 id="settings-title">General</h1>
+        <button id="settings-close-btn" class="window-close-btn" type="button" aria-label="Close Settings" title="Close"></button>
+      </header>
+      <div id="settings-panes"></div>
+      <div id="settings-empty" class="empty-state" hidden>
+        <h3>No matching settings</h3>
+        <p class="muted">No settings matched your search in this window.</p>
+        <button id="settings-search-more" class="pill-btn primary-btn" type="button">Search more settings</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Sync modal -->
+  <dialog id="sync-dialog" class="modal-dialog">
+    <header class="dialog-header">
+      <h3>Account &amp; Sync</h3>
+    </header>
+    <div class="dialog-body">
+      <p class="muted">Choose which browser state stays synchronized across windows and devices.</p>
+      <div class="setting-row">
+        <div class="row-text">
+          <span class="row-label">Sync normal tabs</span>
+          <span class="row-desc">Include normal unpinned tabs in cross-window and device sync.</span>
+        </div>
+        <button id="sync-normal-tabs-toggle" class="switch" type="button" role="switch" aria-checked="false"></button>
+      </div>
+    </div>
+    <footer class="dialog-actions">
+      <button id="sync-dialog-close" class="pill-btn primary-btn" type="button">Done</button>
+    </footer>
+  </dialog>
+
+  <!-- Container create/edit modal -->
+  <dialog id="container-dialog" class="modal-dialog">
+    <form id="container-form">
+      <header class="dialog-header">
+        <h3 id="container-dialog-title">New Container</h3>
+      </header>
+      <div class="dialog-body">
+        <div class="form-field">
+          <label for="container-name">Name</label>
+          <input id="container-name" class="form-input" type="text" required maxlength="120" placeholder="e.g. Work">
+        </div>
+        <div class="form-field">
+          <label>Color</label>
+          <div id="container-colors" class="swatch-grid"></div>
+        </div>
+        <div class="form-field">
+          <label>Icon</label>
+          <div id="container-icons" class="icon-grid"></div>
+        </div>
+        <div id="container-error" class="form-error" hidden></div>
+      </div>
+      <footer class="dialog-actions">
+        <button id="container-cancel-btn" class="pill-btn" type="button">Cancel</button>
+        <button id="container-save-btn" class="pill-btn primary-btn" type="submit">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Container delete confirmation modal -->
+  <dialog id="container-delete-dialog" class="modal-dialog">
+    <header class="dialog-header">
+      <h3 id="container-delete-title">Delete Container</h3>
+    </header>
+    <div class="dialog-body">
+      <p id="container-delete-msg" class="muted"></p>
+    </div>
+    <footer class="dialog-actions">
+      <button id="container-delete-cancel" class="pill-btn" type="button">Cancel</button>
+      <button id="container-delete-confirm" class="pill-btn danger-btn" type="button">Delete</button>
+    </footer>
+  </dialog>
+
+  <!-- Add search engine modal -->
+  <dialog id="search-add-dialog" class="modal-dialog">
+    <form id="search-add-form">
+      <header class="dialog-header">
+        <h3>Add Search Engine</h3>
+      </header>
+      <div class="dialog-body">
+        <div class="form-field">
+          <label for="search-engine-name">Name</label>
+          <input id="search-engine-name" class="form-input" type="text" required placeholder="e.g. MDN Web Docs">
+        </div>
+        <div class="form-field">
+          <label for="search-engine-keyword">Keyword</label>
+          <input id="search-engine-keyword" class="form-input" type="text" required placeholder="e.g. mdn">
+        </div>
+        <div class="form-field">
+          <label for="search-engine-url">URL with %s in place of query</label>
+          <input id="search-engine-url" class="form-input" type="url" required placeholder="https://developer.mozilla.org/search?q=%s">
+        </div>
+        <div id="search-add-error" class="form-error" hidden></div>
+      </div>
+      <footer class="dialog-actions">
+        <button id="search-add-cancel" class="pill-btn" type="button">Cancel</button>
+        <button id="search-add-save" class="pill-btn primary-btn" type="submit">Add Engine</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Shortcut conflict confirmation modal -->
+  <dialog id="shortcut-conflict-dialog" class="modal-dialog">
+    <header class="dialog-header">
+      <h3>Shortcut Already in Use</h3>
+    </header>
+    <div class="dialog-body">
+      <p id="shortcut-conflict-msg" class="muted"></p>
+    </div>
+    <footer class="dialog-actions">
+      <button id="conflict-cancel-btn" class="pill-btn" type="button">Cancel</button>
+      <button id="conflict-reassign-btn" class="pill-btn primary-btn" type="button">Reassign</button>
+    </footer>
+  </dialog>
+
+  <!-- Reset all shortcuts confirmation modal -->
+  <dialog id="shortcuts-reset-all-dialog" class="modal-dialog">
+    <header class="dialog-header">
+      <h3>Reset All Shortcuts?</h3>
+    </header>
+    <div class="dialog-body">
+      <p class="muted">Restore every keyboard shortcut to its default binding?</p>
+    </div>
+    <footer class="dialog-actions">
+      <button id="reset-all-cancel-btn" class="pill-btn" type="button">Cancel</button>
+      <button id="reset-all-confirm-btn" class="pill-btn danger-btn" type="button">Reset All</button>
+    </footer>
+  </dialog>
+
+  <script type="module" src="settings.js"></script>
+</body>
+</html>

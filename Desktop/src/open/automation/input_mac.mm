@@ -9,6 +9,8 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "open/overlays.h"
+#include "open/panels.h"
+#include "open/site_control.h"
 #include "open/surfaces.h"
 #include "ui/base/base_window.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
@@ -37,10 +39,32 @@ bool AddModifier(std::string_view name, NSEventModifierFlags& flags) {
 ui::KeyboardCode Key(std::string_view name) {
   if (name == "*")
     return ui::VKEY_8;
+  if (name == "F1")
+    return ui::VKEY_F1;
+  if (name == "F2")
+    return ui::VKEY_F2;
   if (name == "F3")
     return ui::VKEY_F3;
+  if (name == "F4")
+    return ui::VKEY_F4;
   if (name == "F5")
     return ui::VKEY_F5;
+  if (name == "F6")
+    return ui::VKEY_F6;
+  if (name == "F7")
+    return ui::VKEY_F7;
+  if (name == "F8")
+    return ui::VKEY_F8;
+  if (name == "F9")
+    return ui::VKEY_F9;
+  if (name == "F10")
+    return ui::VKEY_F10;
+  if (name == "F11")
+    return ui::VKEY_F11;
+  if (name == "F12")
+    return ui::VKEY_F12;
+  if (name == "Space" || name == " ")
+    return ui::VKEY_SPACE;
   if (name.size() == 1) {
     return ui::KeyboardCodeFromCharCode(name.front());
   }
@@ -52,6 +76,8 @@ ui::KeyboardCode Key(std::string_view name) {
     return ui::VKEY_ESCAPE;
   if (name == "Backspace")
     return ui::VKEY_BACK;
+  if (name == "Delete")
+    return ui::VKEY_DELETE;
   if (name == "ArrowLeft")
     return ui::VKEY_LEFT;
   if (name == "ArrowRight")
@@ -63,10 +89,9 @@ ui::KeyboardCode Key(std::string_view name) {
   return ui::VKEY_UNKNOWN;
 }
 
-}  // namespace
-
-base::DictValue SendKey(BrowserWindowInterface* window,
-                        const base::DictValue& args) {
+base::DictValue DispatchMacKey(NSWindow* native,
+                               const base::DictValue& args,
+                               bool via_app) {
   auto chord =
       base::SplitStringPiece(*args.FindString("chord"), "+",
                              base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
@@ -88,7 +113,6 @@ base::DictValue SendKey(BrowserWindowInterface* window,
   if (code < 0) {
     return Error("invalid_args", "Unknown key");
   }
-  NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   for (int i = 0; i < repeat; ++i) {
     for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
       NSEvent* event = [NSEvent
@@ -104,10 +128,11 @@ base::DictValue SendKey(BrowserWindowInterface* window,
                                                               length:1]
                             isARepeat:NO
                               keyCode:code];
-      if (type == NSEventTypeKeyDown) {
+      if (via_app && type == NSEventTypeKeyDown) {
         [NSApp sendEvent:event];
       } else {
-        // AppKit drops key-up when there is no system key window.
+        // AppKit drops key-up when there is no system key window, and
+        // standalone dialogs receive direct window key events.
         [native sendEvent:event];
       }
     }
@@ -115,42 +140,10 @@ base::DictValue SendKey(BrowserWindowInterface* window,
   return Success();
 }
 
-base::DictValue SendText(BrowserWindowInterface* window,
-                         std::string_view text) {
-  if (text.empty()) {
-    return Success();
-  }
-  NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
-  NSResponder* responder = native.firstResponder;
-  if (auto* view = BrowserView::GetBrowserViewForBrowser(window)) {
-    auto* focused = view->GetFocusManager()->GetFocusedView();
-    auto* sidebar =
-        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-    auto* page = view->GetActiveContentsWebView();
-    auto* web = (sidebar && sidebar->Contains(focused)) ? sidebar
-                : (page && page->Contains(focused))     ? page
-                                                        : nullptr;
-    if (web && web->web_contents() &&
-        web->web_contents()->GetRenderWidgetHostView()) {
-      responder = web->web_contents()
-                      ->GetRenderWidgetHostView()
-                      ->GetNativeView()
-                      .GetNativeNSView();
-    }
-  }
-  if (![responder conformsToProtocol:@protocol(NSTextInputClient)]) {
-    return Error("not_visible", "No focused text input");
-  }
-  // Commit through the same AppKit responder entry point used by input
-  // methods. The whole string arrives before suggestions can move focus.
-  [(id<NSTextInputClient>)responder insertText:base::SysUTF8ToNSString(text)
-                              replacementRange:NSMakeRange(NSNotFound, 0)];
-  return Success();
-}
-
-base::DictValue SendClick(BrowserWindowInterface* window,
-                          gfx::Point point,
-                          const base::DictValue& args) {
+base::DictValue DispatchMacClick(NSWindow* native,
+                                 gfx::Point point,
+                                 const base::DictValue& args,
+                                 bool check_overlay) {
   NSEventModifierFlags flags = 0;
   if (auto* modifiers = args.FindList("modifiers")) {
     for (const auto& modifier : *modifiers) {
@@ -169,15 +162,11 @@ base::DictValue SendClick(BrowserWindowInterface* window,
     return Error("not_implemented", "Mouse button",
                  base::DictValue().Set("arg", "button").Set("value", *button));
   }
-  NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   NSView* content = native.contentView;
   NSPoint local = NSMakePoint(
       point.x(),
       content.isFlipped ? point.y() : NSHeight(content.bounds) - point.y());
   NSPoint location = [content convertPoint:local toView:nil];
-  // Headless NSWindows are never ordered onto the display. Resolve the
-  // responder through AppKit's window-wide hit test and deliver both halves
-  // to it, as NSWindow does for an ordinary mouse sequence.
   for (int i = 0; i < count; ++i) {
     NSView* hit = nil;
     const auto down =
@@ -195,9 +184,8 @@ base::DictValue SendClick(BrowserWindowInterface* window,
                            clickCount:i + 1
                              pressure:type == down ? 1 : 0];
       if (type == down) {
-        if (HandleOverlayEvent(event))
+        if (check_overlay && HandleOverlayEvent(event))
           break;
-        // Dismissal can destroy the old responder.
         hit = [content hitTest:[content.superview convertPoint:location
                                                       fromView:nil]];
         if (!hit)
@@ -215,6 +203,80 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   }
   return Success(
       base::Value(base::DictValue().Set("x", point.x()).Set("y", point.y())));
+}
+
+}  // namespace
+
+base::DictValue SendKeyNative(gfx::NativeWindow native,
+                              const base::DictValue& args) {
+  return DispatchMacKey(native.GetNativeNSWindow(), args, false);
+}
+
+base::DictValue SendKey(BrowserWindowInterface* window,
+                        const base::DictValue& args) {
+  return DispatchMacKey(
+      window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), args, true);
+}
+
+base::DictValue SendTextNative(gfx::NativeWindow native_win,
+                               views::WebView* web,
+                               std::string_view text) {
+  if (text.empty()) {
+    return Success();
+  }
+  NSWindow* native = native_win.GetNativeNSWindow();
+  NSResponder* responder = native.firstResponder;
+  if (web && web->web_contents() &&
+      web->web_contents()->GetRenderWidgetHostView()) {
+    responder = web->web_contents()
+                    ->GetRenderWidgetHostView()
+                    ->GetNativeView()
+                    .GetNativeNSView();
+  }
+  if (![responder conformsToProtocol:@protocol(NSTextInputClient)]) {
+    return Error("not_visible", "No focused text input");
+  }
+  [(id<NSTextInputClient>)responder insertText:base::SysUTF8ToNSString(text)
+                              replacementRange:NSMakeRange(NSNotFound, 0)];
+  return Success();
+}
+
+base::DictValue SendText(BrowserWindowInterface* window,
+                         std::string_view text) {
+  if (text.empty()) {
+    return Success();
+  }
+  views::WebView* web = nullptr;
+  if (auto* view = BrowserView::GetBrowserViewForBrowser(window)) {
+    auto* focused = view->GetFocusManager()->GetFocusedView();
+    auto* sidebar =
+        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* page = view->GetActiveContentsWebView();
+    auto* ctrl = site_control::SiteControlController::From(window);
+    auto* site = ctrl ? ctrl->overlay() : nullptr;
+    auto* panels = GetPanels(window);
+    auto* overlay = panels ? panels->overlay() : nullptr;
+    web = (overlay && overlay->Contains(focused))  ? overlay
+          : (site && site->Contains(focused))      ? site
+          : (sidebar && sidebar->Contains(focused)) ? sidebar
+          : (page && page->Contains(focused))       ? page
+                                                    : nullptr;
+  }
+  return SendTextNative(window->GetWindow()->GetNativeWindow(), web, text);
+}
+
+base::DictValue SendClickNative(gfx::NativeWindow native,
+                                gfx::Point point,
+                                const base::DictValue& args) {
+  return DispatchMacClick(native.GetNativeNSWindow(), point, args, false);
+}
+
+base::DictValue SendClick(BrowserWindowInterface* window,
+                          gfx::Point point,
+                          const base::DictValue& args) {
+  return DispatchMacClick(
+      window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), point, args,
+      true);
 }
 
 }  // namespace open_desktop::automation

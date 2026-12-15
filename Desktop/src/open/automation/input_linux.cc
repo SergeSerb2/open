@@ -34,8 +34,8 @@ bool AddModifier(std::string_view name, int& flags) {
 
 }  // namespace
 
-base::DictValue SendKey(BrowserWindowInterface* window,
-                        const base::DictValue& args) {
+base::DictValue SendKeyNative(gfx::NativeWindow native,
+                              const base::DictValue& args) {
   auto chord =
       base::SplitStringPiece(*args.FindString("chord"), "+",
                              base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
@@ -54,7 +54,7 @@ base::DictValue SendKey(BrowserWindowInterface* window,
       return Error("invalid_args", "Unknown modifier");
   }
 
-  auto* host = window->GetWindow()->GetNativeWindow()->GetHost();
+  auto* host = native->GetHost();
   for (int i = 0; i < repeat; ++i) {
     for (auto type : {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased}) {
       ui::KeyEvent event(type, ui::DomCodeToUsLayoutKeyboardCode(code), code,
@@ -66,8 +66,15 @@ base::DictValue SendKey(BrowserWindowInterface* window,
   return Success();
 }
 
-base::DictValue SendText(BrowserWindowInterface* window, std::string_view text) {
-  auto* host = window->GetWindow()->GetNativeWindow()->GetHost();
+base::DictValue SendKey(BrowserWindowInterface* window,
+                        const base::DictValue& args) {
+  return SendKeyNative(window->GetWindow()->GetNativeWindow(), args);
+}
+
+base::DictValue SendTextNative(gfx::NativeWindow native,
+                               views::WebView* /*web*/,
+                               std::string_view text) {
+  auto* host = native->GetHost();
   auto* client = host->GetInputMethod()->GetTextInputClient();
   if (!client)
     return Error("not_visible", "No focused text input");
@@ -77,9 +84,13 @@ base::DictValue SendText(BrowserWindowInterface* window, std::string_view text) 
   return Success();
 }
 
-base::DictValue SendClick(BrowserWindowInterface* window,
-                          gfx::Point point,
-                          const base::DictValue& args) {
+base::DictValue SendText(BrowserWindowInterface* window, std::string_view text) {
+  return SendTextNative(window->GetWindow()->GetNativeWindow(), nullptr, text);
+}
+
+base::DictValue SendClickNative(gfx::NativeWindow native,
+                                gfx::Point point,
+                                const base::DictValue& args) {
   int flags = 0;
   if (auto* modifiers = args.FindList("modifiers")) {
     for (const auto& modifier : *modifiers) {
@@ -98,7 +109,6 @@ base::DictValue SendClick(BrowserWindowInterface* window,
                                                    : ui::EF_LEFT_MOUSE_BUTTON;
 
   // Aura hit-tests host pixels. The socket addresses the client in DIPs.
-  auto* native = window->GetWindow()->GetNativeWindow();
   auto* host = native->GetHost();
   gfx::PointF location(point);
   aura::Window::ConvertPointToTarget(native, host->window(), &location);
@@ -119,6 +129,12 @@ base::DictValue SendClick(BrowserWindowInterface* window,
     native->ReleaseCapture();
   return Success(
       base::Value(base::DictValue().Set("x", point.x()).Set("y", point.y())));
+}
+
+base::DictValue SendClick(BrowserWindowInterface* window,
+                          gfx::Point point,
+                          const base::DictValue& args) {
+  return SendClickNative(window->GetWindow()->GetNativeWindow(), point, args);
 }
 
 }  // namespace open_desktop::automation

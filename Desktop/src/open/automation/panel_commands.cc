@@ -98,8 +98,10 @@ Dict DialogState(Panel* dialog, Profile* profile) {
         filtering && std::ranges::any_of(model->items, [](const auto& item) {
           return item->detail != "link" && item->detail != "toggle";
         }));
-    result.Set("sidebar_expanded", model->layout != "collapsed");
-    result.Set("use_single_toolbar", model->layout == "single");
+    result.Set("sidebar_expanded",
+               profile->GetPrefs()->GetBoolean("open.view.sidebar_expanded"));
+    result.Set("use_single_toolbar",
+               profile->GetPrefs()->GetBoolean("open.view.use_single_toolbar"));
     result.Set("recommended_perf",
                profile->GetPrefs()->GetBoolean("open.recommended_perf"));
     result.Set(

@@ -1,0 +1,25 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+import("//ui/webui/resources/tools/build_webui.gni")
+
+build_webui("build") {
+  grd_prefix = "open_panels"
+  webui_context_type = "trusted"
+  static_files = [
+    "library.html",
+    "library.css",
+    "settings.html",
+    "settings.css",
+  ]
+  ts_files = [
+    "common.ts",
+    "icons.ts",
+    "library.ts",
+    "settings.ts",
+  ]
+  mojo_files = [ "$root_gen_dir/open/overlays.mojom-webui.ts" ]
+  mojo_files_deps = [ "//open:mojom_ts__generator" ]
+  ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]
+}

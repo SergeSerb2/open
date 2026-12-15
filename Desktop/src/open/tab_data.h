@@ -42,13 +42,38 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kContainersMetaPref[] = "open.containers_meta";
+inline constexpr char kContainersEnabledPref[] = "open.containers_enabled";
 inline constexpr char kSeparateEssentialsPref[] =
     "open.spaces.separate_essentials";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
+struct ContainerInfo {
+  std::string id;
+  std::string name;
+  std::string color;
+  std::string icon;
+  int tab_count = 0;
+};
+
 bool HasContainer(Profile* profile, const std::string& id);
 std::string CreateContainer(Profile* profile, std::string name);
+std::string CreateContainer(Profile* profile,
+                            std::string name,
+                            std::string color,
+                            std::string icon);
+bool UpdateContainer(Profile* profile,
+                     const std::string& id,
+                     std::string name,
+                     std::string color,
+                     std::string icon);
+bool DeleteContainer(Profile* profile, const std::string& id);
+bool ReorderContainers(Profile* profile,
+                       const std::vector<std::string>& ordered_ids);
+int CountContainerTabs(Profile* profile, const std::string& id);
+void CloseContainerTabs(Profile* profile, const std::string& id);
+std::vector<ContainerInfo> ListContainers(Profile* profile);
 content::StoragePartitionConfig ContainerStoragePartitionConfig(
     content::BrowserContext* context,
     const std::string& container_id);
@@ -121,10 +146,14 @@ class WindowSpaces {
       std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString());
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
   void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
+  void ClearContainer(BrowserWindowInterface* window,
+                      const std::string& container_id);
   bool has_synced_order() const { return !synced_positions_.empty(); }
   size_t SyncedPosition(const std::string& id) const;
   void ApplyOrder(BrowserWindowInterface* window,
                   const std::map<std::string, size_t>& order);
+  void ReorderSpaces(BrowserWindowInterface* window,
+                     const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();

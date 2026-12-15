@@ -22,6 +22,7 @@ struct RouteRule {
   std::string reference;
   std::string open_in;
   std::string match_type;  // "contains", "equal-to", "regex"
+  std::string container;   // optional container override; empty inherits Space
 };
 
 struct RouteConfig {
@@ -33,7 +34,16 @@ struct ResolvedRoute {
   std::string target_space;
   std::string target_container;
   bool use_route_container = false;
+  bool open_in_little_window = false;
 };
+
+using LittleWindowOpener = BrowserWindowInterface* (*)(Profile*,
+                                                       const GURL&,
+                                                       const std::string&);
+void SetLittleWindowOpener(LittleWindowOpener opener);
+BrowserWindowInterface* OpenInLittleWindow(Profile* profile,
+                                           const GURL& url,
+                                           const std::string& container);
 
 bool IsValidMatchType(std::string_view match_type);
 RouteConfig LoadRules(Profile* profile);
@@ -52,7 +62,8 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
     BrowserWindowInterface* window,
     const GURL& url,
     const std::optional<std::string>& explicit_container,
-    bool from_external);
+    bool from_external,
+    std::string_view source_space_id = {});
 
 }  // namespace open_desktop::space_routing
 

@@ -474,6 +474,11 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
     place(pinnedList, grouped(model.pinned, pinnedItem));
     place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
+    newTab.hidden = model.showNewTab === false;
+    const desiredOrder = model.newTabTop === false ? [tabList, newTab] : [newTab, tabList];
+    if (tabs.firstElementChild !== desiredOrder[0]) {
+      tabs.replaceChildren(...desiredOrder);
+    }
     mediaControls.render(model.media);
 
     // Zen hides the separator when the Space has no normal tab

@@ -508,6 +508,73 @@ void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
   }
 }
 
+bool DeleteSpace(BrowserWindowInterface* window,
+                 const std::string& id,
+                 bool user_gesture) {
+  auto& spaces = WindowSpaces::From(window);
+  if (spaces.all().size() <= 1 || !spaces.Find(id))
+    return false;
+  std::string fallback_space;
+  for (const auto& s : spaces.all()) {
+    if (s.id != id) {
+      fallback_space = s.id;
+      break;
+    }
+  }
+  auto windows = spaces.Peers(window);
+  windows.push_back(window);
+  for (auto* w : windows) {
+    auto& local = WindowSpaces::From(w);
+    if (local.active() == id) {
+      const auto* next = local.Find(fallback_space);
+      CHECK(next);
+      ActivateSpace(w, *next);
+    }
+  }
+  std::vector<tabs::TabHandle> to_close;
+  for (auto* w : windows) {
+    for (auto* tab : *w->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.kind() == TabKind::kEssential)
+        continue;
+      if (data.space() == id)
+        to_close.push_back(tab->GetHandle());
+    }
+  }
+  const uint32_t close_types =
+      user_gesture ? (CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB)
+                   : CLOSE_NONE;
+  for (auto handle : to_close) {
+    auto* tab = handle.Get();
+    if (!tab)
+      continue;
+    auto* owner = tab->GetBrowserWindowInterface();
+    auto* strip = owner->GetTabStripModel();
+    if (strip->count() == 1)
+      chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+    strip->CloseTab(handle, close_types);
+  }
+  // A page can veto close in beforeunload. Retain the Space if any owned
+  // non-Essential tab survived.
+  for (auto* w : windows) {
+    for (auto* tab : *w->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.kind() != TabKind::kEssential && data.space() == id)
+        return false;
+    }
+  }
+  // Essentials survive Space deletion; clear any dangling Space reference.
+  for (auto* w : windows) {
+    for (auto* tab : *w->GetTabStripModel()) {
+      auto& data = OpenTabData::From(tab);
+      if (data.kind() == TabKind::kEssential && data.space() == id)
+        data.Move(tab, fallback_space);
+    }
+  }
+  spaces.RemoveSpace(window, id);
+  return true;
+}
+
 SpaceShortcutModifiers GetSpaceShortcutModifiers() {
 #if BUILDFLAG(IS_MAC)
   return {ui::EF_CONTROL_DOWN, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN};
@@ -607,6 +674,57 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
     if (preview) {
       OpenTabData::From(preview).Move(preview, space.id);
       Place(preview, false);
+    }
+  }
+}
+
+void MoveTabRelative(tabs::TabInterface* tab,
+                     const Space& space,
+                     tabs::TabInterface* anchor,
+                     bool before,
+                     const Folder* folder) {
+  auto& data = OpenTabData::From(tab);
+  if (data.kind() == TabKind::kEssential || tab->IsSplit())
+    return;
+  if (data.space() != space.id)
+    MoveTab(tab, space);
+  if (folder) {
+    if (data.kind() != TabKind::kPinned)
+      SetTabKind(tab, TabKind::kPinned);
+    MoveTabToFolder(tab, folder);
+    return;
+  }
+  if (!anchor || anchor == tab)
+    return;
+  const auto& anchor_data = OpenTabData::From(anchor);
+  if (anchor_data.kind() == TabKind::kEssential ||
+      anchor_data.space() != space.id) {
+    return;
+  }
+  if (data.kind() != anchor_data.kind())
+    SetTabKind(tab, anchor_data.kind());
+  auto* window = tab->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(window);
+  const Folder* anchor_folder =
+      anchor_data.folder() ? spaces.FindFolder(*anchor_data.folder()) : nullptr;
+  if (data.folder() != anchor_data.folder())
+    data.SetFolder(tab, anchor_folder);
+  if (window == anchor->GetBrowserWindowInterface()) {
+    auto* strip = window->GetTabStripModel();
+    const int from = strip->GetIndexOfTab(tab);
+    const int anchor_idx = strip->GetIndexOfTab(anchor);
+    if (from != TabStripModel::kNoTab && anchor_idx != TabStripModel::kNoTab &&
+        from != anchor_idx) {
+      int target = from < anchor_idx ? (before ? anchor_idx - 1 : anchor_idx)
+                                     : (before ? anchor_idx : anchor_idx + 1);
+      const int first_non_pinned = strip->IndexOfFirstNonPinnedTab();
+      if (tab->IsPinned()) {
+        target = std::clamp(target, 0, std::max(0, first_non_pinned - 1));
+      } else {
+        target = std::clamp(target, first_non_pinned, strip->count() - 1);
+      }
+      if (target != from)
+        strip->MoveWebContentsAt(from, target, /*select_after_move=*/false);
     }
   }
 }
@@ -805,7 +923,10 @@ std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
   return nest(nest, std::nullopt);
 }
 
-void ResetPin(tabs::TabInterface* tab, bool unload) {
+namespace {
+void ResetPinWithActivation(tabs::TabInterface* tab,
+                            bool unload,
+                            bool activate_loaded) {
   auto* window = tab->GetBrowserWindowInterface();
   if (auto* preview = OpenTabData::From(tab).glance()) {
     window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
@@ -837,9 +958,63 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
     service->TabRestored(tab->GetContents(), true);
   }
   if (!unload) {
-    ActivateTab(tab);
+    if (activate_loaded) {
+      ActivateTab(tab);
+    }
     tab->GetContents()->GetController().LoadIfNecessary();
   }
+}
+}  // namespace
+
+void ResetPin(tabs::TabInterface* tab, bool unload) {
+  ResetPinWithActivation(tab, unload, /*activate_loaded=*/!unload);
+}
+
+bool HandlePinnedClose(tabs::TabInterface* tab) {
+  auto* window = tab->GetBrowserWindowInterface();
+  const std::string behavior =
+      window->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior");
+  if (behavior == "close") {
+    return false;
+  }
+  const bool is_essential = OpenTabData::From(tab).kind() == TabKind::kEssential;
+  const bool already_unloaded =
+      tab->GetContents()->GetController().NeedsReload();
+  if (!tab->IsActivated() && !is_essential && already_unloaded &&
+      (behavior == "reset-unload-switch" || behavior == "unload-switch")) {
+    return false;
+  }
+  if (behavior == "reset-unload-switch") {
+    ResetPin(tab, /*unload=*/true);
+    return true;
+  }
+  if (behavior == "unload-switch") {
+    if (auto* preview = OpenTabData::From(tab).glance()) {
+      window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
+    }
+    UnloadTab(tab);
+    return true;
+  }
+  if (behavior == "reset-switch") {
+    if (tab->IsActivated()) {
+      SwitchAway(tab);
+    }
+    ResetPinWithActivation(tab, /*unload=*/false, /*activate_loaded=*/false);
+    return true;
+  }
+  if (behavior == "switch") {
+    if (tab->IsActivated()) {
+      SwitchAway(tab);
+    }
+    return true;
+  }
+  if (behavior == "reset") {
+    ResetPinWithActivation(tab, /*unload=*/false,
+                           /*activate_loaded=*/tab->IsActivated());
+    return true;
+  }
+  ResetPin(tab, /*unload=*/true);
+  return true;
 }
 
 void CloseTab(tabs::TabInterface* tab) {
@@ -851,12 +1026,8 @@ void CloseTab(tabs::TabInterface* tab) {
   }
   if (tab->IsActivated()) {
     chrome::CloseTab(window);
-  } else if (tab->IsPinned() &&
-             window->GetProfile()->GetPrefs()->GetString(
-                 "open.pinned.close_behavior") != "close" &&
-             (OpenTabData::From(tab).kind() == TabKind::kEssential ||
-              !tab->GetContents()->GetController().NeedsReload())) {
-    ResetPin(tab, true);
+  } else if (tab->IsPinned() && HandlePinnedClose(tab)) {
+    return;
   } else {
     window->GetTabStripModel()->CloseTab(
         tab->GetHandle(), CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);

@@ -230,32 +230,38 @@ DEFINE_USER_DATA(WindowSiteFeatures);
 void OpenRoutedTab(base::WeakPtr<BrowserWindowInterface> window,
                    base::WeakPtr<tabs::TabInterface> source,
                    GURL url,
-                   std::string target,
+                   space_routing::ResolvedRoute route,
                    bool initial,
                    bool foreground) {
   if (!window || !source || source->GetBrowserWindowInterface() != window.get())
     return;
   auto& spaces = WindowSpaces::From(window.get());
-  const auto& data = OpenTabData::From(source.get());
-  auto* from = spaces.Find(data.space());
-  auto* to = spaces.Find(target);
-  if (!from || !to || spaces.closing())
+  if (spaces.closing())
     return;
-
-  NavigateParams params(window.get(), url, ui::PAGE_TRANSITION_LINK);
-  params.disposition =
-      foreground && source->IsActivated()
-          ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
-          : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
-  params.open_container = space_routing::ShouldUseRouteContainer(
-                              data.container(), from->container, false)
-                              ? to->container
-                              : data.container();
-  // Once routed, the entire redirect chain belongs to the chosen Space.
-  params.open_skip_space_routing = true;
-  auto insertion = spaces.SetInsertionSpace(target);
-  Navigate(&params);
-  if (initial && params.navigated_or_inserted_contents && source && window &&
+  const auto& data = OpenTabData::From(source.get());
+  const std::string container =
+      route.use_route_container ? route.target_container : data.container();
+  bool opened = false;
+  if (route.open_in_little_window) {
+    opened = space_routing::OpenInLittleWindow(window->GetProfile(), url,
+                                               container) != nullptr;
+  } else {
+    auto* to = spaces.Find(route.target_space);
+    if (!to)
+      return;
+    NavigateParams params(window.get(), url, ui::PAGE_TRANSITION_LINK);
+    params.disposition =
+        foreground && source->IsActivated()
+            ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+            : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+    params.open_container = container;
+    // Once routed, the entire redirect chain belongs to the chosen Space.
+    params.open_skip_space_routing = true;
+    auto insertion = spaces.SetInsertionSpace(route.target_space);
+    Navigate(&params);
+    opened = params.navigated_or_inserted_contents != nullptr;
+  }
+  if (initial && opened && source && window &&
       source->GetBrowserWindowInterface() == window.get() &&
       source->GetContents()->GetController().IsInitialNavigation()) {
     window->GetTabStripModel()->CloseTab(source->GetHandle(), CLOSE_NONE);
@@ -315,16 +321,21 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
     if (!spaces) {
       return PROCEED;
     }
-    const std::string target = space_routing::MatchRoute(
-        window->GetProfile(), url.spec(), /*from_external=*/false);
-    if (!spaces->Find(target) || target == data.space()) {
+    auto route = space_routing::ResolveNewTabRoute(
+        window, url, data.container(), /*from_external=*/false, data.space());
+    if (!route) {
+      return PROCEED;
+    }
+    if (!route->open_in_little_window && route->target_space == data.space() &&
+        (!route->use_route_container ||
+         route->target_container == data.container())) {
       return PROCEED;
     }
 
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&OpenRoutedTab, window->GetWeakPtr(), tab->GetWeakPtr(),
-                       url, target,
+                       url, std::move(*route),
                        contents->GetController().IsInitialNavigation(),
                        tab->IsActivated()));
     return CANCEL_AND_IGNORE;

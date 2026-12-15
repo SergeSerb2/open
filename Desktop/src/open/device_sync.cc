@@ -116,28 +116,7 @@ void ConfirmRemoval(Window* window, const Space& space) {
              chrome::MessageBoxResult choice) {
             if (!owner || choice != chrome::MESSAGE_BOX_RESULT_YES)
               return;
-            auto& state = WindowSpaces::From(owner.get());
-            if (!state.Find(id) || state.all().size() <= 1)
-              return;
-            auto windows = state.Peers(owner.get());
-            windows.push_back(owner.get());
-            for (auto* w : windows) {
-              auto& local = WindowSpaces::From(w);
-              if (local.active() == id) {
-                const auto& next =
-                    local.all()[local.all().front().id == id ? 1 : 0];
-                ActivateSpace(w, next);
-              }
-            }
-            for (auto* tab : SidebarTabs(owner.get()))
-              if (OpenTabData::From(tab).space() == id)
-                CloseRemoteTab(tab);
-            // A page can veto close in beforeunload. Keep its Space in that
-            // case.
-            for (auto* tab : SidebarTabs(owner.get()))
-              if (OpenTabData::From(tab).space() == id)
-                return;
-            state.RemoveSpace(owner.get(), id);
+            DeleteSpace(owner.get(), id, /*user_gesture=*/false);
           },
           window->GetWeakPtr(), space.id));
 }

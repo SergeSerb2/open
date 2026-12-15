@@ -85,6 +85,7 @@
 #include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/tab_data.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -130,6 +131,7 @@ constexpr Command kCommands[] = {
     {"library.set_tab_hidden", "window:i tab:s hidden:b"},
     {"library.history_items", "window:i closed_tabs:b?"},
     {"library.history_restore", "window:i url:s"},
+    {"library.rendered", "window:i selector:s"},
     {"little_window.open", "url:s? container:s?"},
     {"little_window.state", "window:i"},
     {"little_window.open_in_space", "window:i space:s?"},
@@ -141,6 +143,8 @@ constexpr Command kCommands[] = {
     {"settings.select_layout", "layout:s"},
     {"settings.set_recommended_perf", "enabled:b"},
     {"settings.close", ""},
+    {"settings.rendered", "selector:s"},
+    {"settings.capture", "path:s"},
     {"popover.open", "window:i kind:s"},
     {"popover.state", "window:i"},
     {"about.stage_update", ""},
@@ -201,12 +205,13 @@ constexpr Command kCommands[] = {
     {"page.nonce.set", "tab:s"},
     {"page.nonce.get", "tab:s"},
     {"page.eval", "target:d js:s"},
-    {"input.key", "window:i chord:s repeat:i?"},
-    {"input.type", "window:i text:s"},
+    {"input.key", "window:i chord:s repeat:i? surface:s?"},
+    {"input.type", "window:i text:s surface:s?"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
     {"space_routing.match", "url:s from_external:b?"},
+    {"space_routing.open_external", "window:i url:s"},
     {"boosts.create",
      "domain:s name:s? custom_css:s? enable_color_boost:b? smart_invert:b? "
      "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
@@ -626,7 +631,7 @@ void Layout(Window* window, Reply reply) {
             for (const auto& row : *rows) {
               std::string_view id(row->id);
               const bool named = id == "space_switcher" || id == "sidebar" ||
-                                 id == "media_controls";
+                                 id == "media_controls" || id == "new_tab";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
                   base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
@@ -1358,6 +1363,239 @@ void ClickSidebarSelector(Window* window,
           ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
 
+Panel* FindPanelBySurface(Window* window, const std::string& kind) {
+  if (kind == "settings")
+    return FindDialog(ProfileManager::GetLastUsedProfile(), "settings");
+  if (kind == "library" && window) {
+    auto* panels = GetPanels(window);
+    return panels ? panels->Find("library") : nullptr;
+  }
+  return nullptr;
+}
+
+// The input may close the panel. Order the reply after event dispatch without
+// waiting for a new painted frame from a hidden or destroyed WebContents.
+void ReplyAfterPanelInput(content::WebContents* contents, Reply reply, Dict result) {
+  contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+      u"true",
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              [](Reply done, Dict res, Value) {
+                std::move(done).Run(std::move(res));
+              },
+              std::move(reply), std::move(result)),
+          Value()),
+      ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
+void ClickPanelSelectorAt(base::WeakPtr<Window> window,
+                          std::string kind,
+                          Dict args,
+                          Reply reply,
+                          Value geometry) {
+  if (kind == "library" && !window)
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
+  if (geometry.is_none())
+    return std::move(reply).Run(
+        Error("no_such_element", "No matching panel element"));
+  if (geometry.is_string() && geometry.GetString() == "obscured")
+    return std::move(reply).Run(
+        Error("not_visible", "Panel target element is obscured"));
+  auto* panel = FindPanelBySurface(window.get(), kind);
+  if (!panel || !panel->IsDrawn() || !geometry.is_dict())
+    return std::move(reply).Run(Error("not_visible", "Panel element hidden"));
+  gfx::Rect bounds;
+  if (kind == "settings") {
+    bounds = panel->GetBoundsInScreen();
+    bounds.Offset(-panel->GetWidget()
+                       ->GetClientAreaBoundsInScreen()
+                       .OffsetFromOrigin());
+  } else {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
+    bounds = ClientBounds(view, panel);
+  }
+  gfx::Point point = bounds.origin();
+  point.Offset(geometry.GetDict().FindInt("x").value(),
+               geometry.GetDict().FindInt("y").value());
+  if (!bounds.Contains(point))
+    return std::move(reply).Run(
+        Error("not_visible", "Center outside panel viewport"));
+  if (const auto* button = args.FindString("button");
+      !button || *button == "left") {
+    if (kind == "settings")
+      panel->GetWidget()->Activate();
+    panel->RequestFocus();
+  }
+  auto result =
+      kind == "settings"
+          ? SendClickNative(panel->GetWidget()->GetNativeWindow(), point, args)
+          : SendClick(window.get(), point, args);
+  if (!result.FindBool("ok").value())
+    return std::move(reply).Run(std::move(result));
+  auto* current = FindPanelBySurface(window.get(), kind);
+  if (!current || !current->web_contents() || !Live(current->web_contents()))
+    return std::move(reply).Run(std::move(result));
+  ReplyAfterPanelInput(current->web_contents(), std::move(reply),
+                       std::move(result));
+}
+
+void ClickPanelSelector(Window* window,
+                        const std::string& kind,
+                        const Dict& args,
+                        Reply reply,
+                        bool rendered = false) {
+  auto* panel = FindPanelBySurface(window, kind);
+  if (!panel || !panel->IsDrawn() || !panel->web_contents() ||
+      !Live(panel->web_contents()))
+    return std::move(reply).Run(Error("not_visible", "Panel closed"));
+  if (!rendered) {
+    panel->GetWidget()->LayoutRootViewIfNecessary();
+    return panel->web_contents()
+        ->GetPrimaryMainFrame()
+        ->InsertVisualStateCallback(base::BindOnce(
+            [](base::WeakPtr<Window> owner, std::string surface, Dict request,
+               Reply done, bool presented) {
+              auto* cur = FindPanelBySurface(owner.get(), surface);
+              if (!cur || !cur->IsDrawn() || !cur->web_contents() || !presented)
+                return std::move(done).Run(
+                    Error("not_visible", "Panel frame not presented"));
+              content::NotifyOpenReadyForInput(
+                  cur->web_contents()
+                      ->GetPrimaryMainFrame()
+                      ->GetRenderWidgetHost(),
+                  base::BindOnce(
+                      [](base::WeakPtr<Window> w, std::string surf, Dict req,
+                         Reply cb, bool ready) {
+                        if (!ready)
+                          return std::move(cb).Run(
+                              Error("not_visible", "Panel not ready for input"));
+                        ClickPanelSelector(w.get(), surf, req, std::move(cb),
+                                           true);
+                      },
+                      owner, std::move(surface), std::move(request),
+                      std::move(done)));
+            },
+            window ? window->GetWeakPtr() : base::WeakPtr<Window>(), kind,
+            args.Clone(), std::move(reply)));
+  }
+  const std::string& selector = *args.FindDict("target")->FindString("selector");
+  std::string script = base::StrCat(
+      {"(() => { const el = document.querySelector(",
+       base::GetQuotedJSONString(selector),
+       "); if (!el) return null;"
+       "el.scrollIntoView({block:'center',inline:'nearest'});"
+       "const r = el.getBoundingClientRect();"
+       "if (!r.width || !r.height || !el.checkVisibility()) return false;"
+       "const x = Math.floor(r.x + r.width / 2);"
+       "const y = Math.floor(r.y + r.height / 2);"
+       "const hit = document.elementFromPoint(x, y);"
+       "if (!hit || (hit !== el && !el.contains(hit))) return 'obscured';"
+       "return {x, y}; })()"});
+  panel->web_contents()
+      ->GetPrimaryMainFrame()
+      ->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(script),
+          base::BindOnce(&ClickPanelSelectorAt,
+                         window ? window->GetWeakPtr() : base::WeakPtr<Window>(),
+                         kind, args.Clone(), std::move(reply)),
+          ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
+void ReadPanelElement(Panel* panel, const std::string& selector, Reply reply) {
+  if (!panel || !panel->IsDrawn() || !panel->web_contents() ||
+      !Live(panel->web_contents()))
+    return std::move(reply).Run(Success(Value()));
+  std::string script = base::StrCat(
+      {"(() => { const all = document.querySelectorAll(",
+       base::GetQuotedJSONString(selector),
+       "); const el = all[0];"
+       "if (!el || !el.checkVisibility({opacityProperty:true,"
+       "visibilityProperty:true})) return null;"
+       "const {x,y,width,height} = el.getBoundingClientRect();"
+       "if (!width || !height) return null;"
+       "return {x,y,width,height,count:all.length,"
+       "text:(el.innerText||'').trim(),"
+       "value:'value' in el ? String(el.value ?? '') : '',"
+       "checked:Boolean(el.checked || el.getAttribute('aria-checked')==='true' "
+       "|| el.getAttribute('aria-pressed')==='true'),"
+       "disabled:Boolean(el.disabled)}; })()"});
+  panel->web_contents()
+      ->GetPrimaryMainFrame()
+      ->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(script),
+          base::BindOnce(
+              [](Reply done, Value result) {
+                std::move(done).Run(Success(std::move(result)));
+              },
+              std::move(reply)),
+          ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
+void CaptureSettingsWidget(Profile* profile, std::string path, Reply reply) {
+  auto* dialog = FindDialog(profile, "settings");
+  if (!dialog || !dialog->IsDrawn())
+    return std::move(reply).Run(Error("not_visible", "Settings closed"));
+  if (path.empty())
+    return std::move(reply).Run(Error("invalid_args", "Empty capture path"));
+  auto* widget = dialog->GetWidget();
+  widget->LayoutRootViewIfNecessary();
+  auto* layer = widget->GetLayer();
+  auto* compositor = widget->GetCompositor();
+  if (!layer || !compositor)
+    return std::move(reply).Run(Error("internal", "No compositor layer"));
+  const double scale = compositor->device_scale_factor();
+  const auto bounds = widget->GetWindowBoundsInScreen();
+  auto request = std::make_unique<viz::CopyOutputRequest>(
+      viz::CopyOutputRequest::ResultFormat::RGBA,
+      viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+      base::BindOnce(
+          [](std::string out_path, double dsf, gfx::Size size, Reply done,
+             std::unique_ptr<viz::CopyOutputResult> result) {
+            if (!result || result->IsEmpty())
+              return std::move(done).Run(
+                  Error("internal", "Empty compositor snapshot"));
+            auto scoped = result->ScopedAccessSkBitmap();
+            SkBitmap source = scoped.GetOutScopedBitmap();
+            if (!source.readyToDraw())
+              return std::move(done).Run(
+                  Error("internal", "Invalid snapshot bitmap"));
+            SkBitmap copy;
+            if (!copy.tryAllocPixels(source.info()) ||
+                !source.readPixels(copy.info(), copy.getPixels(),
+                                   copy.rowBytes(), 0, 0))
+              return std::move(done).Run(
+                  Error("internal", "Failed to copy snapshot bitmap"));
+            base::ThreadPool::PostTaskAndReplyWithResult(
+                FROM_HERE, {base::MayBlock()},
+                base::BindOnce(&WriteSnapshotPng,
+                               base::FilePath::FromUTF8Unsafe(out_path),
+                               std::move(copy)),
+                base::BindOnce(
+                    [](std::string written_path, double scale_val,
+                       gfx::Size dim, Reply rep, bool ok) {
+                      if (!ok)
+                        return std::move(rep).Run(
+                            Error("internal", "Failed to write PNG"));
+                      std::move(rep).Run(Success(
+                          Value(Dict()
+                                    .Set("path", std::move(written_path))
+                                    .Set("scale", scale_val)
+                                    .Set("width", dim.width())
+                                    .Set("height", dim.height()))));
+                    },
+                    std::move(out_path), dsf, size, std::move(done)));
+          },
+          path, scale, bounds.size(), std::move(reply)));
+#if defined(USE_AURA)
+  request->set_area(
+      gfx::Rect(gfx::ScaleToRoundedSize(layer->bounds().size(), scale)));
+#endif
+  request->set_result_task_runner(
+      base::SequencedTaskRunner::GetCurrentDefault());
+  layer->RequestCopyOfOutput(std::move(request));
+  compositor->ScheduleFullRedraw();
+}
+
 void SavedHistory(
     SessionID id,
     Reply reply,
@@ -1508,7 +1746,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(
             Error("invalid_args", "Invalid space routing rule"));
       }
-      rules.push_back({"", *ref, *open_in, *match_type});
+      const auto* container = dict ? dict->FindString("container") : nullptr;
+      rules.push_back(
+          {"", *ref, *open_in, *match_type, container ? *container : ""});
     }
     std::optional<std::string> default_ext;
     if (const auto* def = args.FindString("default_external")) {
@@ -1531,7 +1771,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                      .Set("id", r.id)
                      .Set("reference", r.reference)
                      .Set("open_in", r.open_in)
-                     .Set("match_type", r.match_type));
+                     .Set("match_type", r.match_type)
+                     .Set("container", r.container));
     }
     return std::move(reply).Run(
         Success(Value(Dict()
@@ -1544,6 +1785,30 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         profile, *args.FindString("url"),
         args.FindBool("from_external").value_or(false));
     return std::move(reply).Run(Success(Value(Dict().Set("target", target))));
+  }
+  if (cmd == "space_routing.open_external") {
+    auto* window = FindWindow(*args.FindInt("window"));
+    if (!window)
+      return std::move(reply).Run(Error("not_found", "Unknown window"));
+    const GURL url(*args.FindString("url"));
+    if (!url.is_valid())
+      return std::move(reply).Run(Error("invalid_args", "Invalid URL"));
+    NavigateParams params(window, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.open_from_external = true;
+    Navigate(&params);
+    auto* dest_win = params.browser.get();
+    auto* contents = params.navigated_or_inserted_contents.get();
+    auto* tab =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (!dest_win || !tab)
+      return std::move(reply).Run(Error("failed", "External navigation failed"));
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("window", dest_win->GetSessionID().id())
+            .Set("little", WindowSpaces::From(dest_win).little())
+            .Set("space", OpenTabData::From(tab).space())
+            .Set("tab", OpenTabData::Id(tab)))));
   }
   if (cmd == "boosts.create") {
     auto* profile = ProfileManager::GetLastUsedProfile();
@@ -1687,6 +1952,20 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(
           Error("no_such_window", cmd, Dict().Set("window", *id)));
     }
+  }
+  if (cmd == "library.rendered") {
+    auto* panels = GetPanels(window);
+    return ReadPanelElement(panels ? panels->Find("library") : nullptr,
+                            *args.FindString("selector"), std::move(reply));
+  }
+  if (cmd == "settings.rendered") {
+    return ReadPanelElement(
+        FindDialog(ProfileManager::GetLastUsedProfile(), "settings"),
+        *args.FindString("selector"), std::move(reply));
+  }
+  if (cmd == "settings.capture") {
+    return CaptureSettingsWidget(ProfileManager::GetLastUsedProfile(),
+                                 *args.FindString("path"), std::move(reply));
   }
   if (cmd.starts_with("library.") || cmd.starts_with("little_window.") ||
       cmd.starts_with("welcome.") || cmd.starts_with("settings.") ||
@@ -1850,7 +2129,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     constexpr std::string_view switches[] = {
         "library.enabled",
         "library.history.closed_tabs",
+        "library.media.enabled",
         "sidebar.on_right",
+        "view.sidebar_expanded",
+        "view.use_single_toolbar",
+        "containers.enabled",
         "spaces.wrap_around",
         "tabs.select_recently_used_on_close",
         "welcome.seen",
@@ -1867,10 +2150,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       auto value = args.FindBool("value");
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
-      prefs->SetBoolean(name == "privacy.global_privacy_control"
-                            ? universal_optout::prefs::kUniversalOptOutEnabled
-                            : "open." + name,
-                        *value);
+      std::string key = "open." + name;
+      if (name == "privacy.global_privacy_control")
+        key = universal_optout::prefs::kUniversalOptOutEnabled;
+      else if (name == "containers.enabled")
+        key = kContainersEnabledPref;
+      prefs->SetBoolean(key, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "window_drag.height_percentage") {
@@ -1886,6 +2171,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(
             Error("invalid_args", "Expected tab limit"));
       prefs->SetInteger("open." + name, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "library.media.folders") {
+      auto* value = args.FindString("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected string"));
+      prefs->SetString("open.library.media.folders", *value);
       return std::move(reply).Run(Success());
     }
     if (name == "share.base_url") {
@@ -2257,6 +2549,41 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         Dict().Set("visible", std::move(visible)).Set("all", std::move(all)))));
   }
   if (cmd == "input.key") {
+    if (const auto* surface = args.FindString("surface")) {
+      if (*surface == "settings") {
+        auto* dialog = FindDialog(window->GetProfile(), "settings");
+        if (!dialog || !dialog->IsDrawn() || !dialog->web_contents() ||
+            !Live(dialog->web_contents()))
+          return std::move(reply).Run(Error("not_visible", "Settings closed"));
+        dialog->GetWidget()->Activate();
+        dialog->RequestFocus();
+        auto weak_contents = dialog->web_contents()->GetWeakPtr();
+        auto result =
+            SendKeyNative(dialog->GetWidget()->GetNativeWindow(), args);
+        if (!result.FindBool("ok").value() || !weak_contents ||
+            !Live(weak_contents.get()))
+          return std::move(reply).Run(std::move(result));
+        return ReplyAfterPanelInput(weak_contents.get(), std::move(reply),
+                                    std::move(result));
+      }
+      if (*surface == "library") {
+        auto* panels = GetPanels(window);
+        auto* lib = panels ? panels->Find("library") : nullptr;
+        if (!lib || !lib->IsDrawn() || !lib->web_contents() ||
+            !Live(lib->web_contents()))
+          return std::move(reply).Run(Error("not_visible", "Library closed"));
+        lib->RequestFocus();
+        auto weak_contents = lib->web_contents()->GetWeakPtr();
+        auto result = SendKey(window, args);
+        if (!result.FindBool("ok").value() || !weak_contents ||
+            !Live(weak_contents.get()))
+          return std::move(reply).Run(std::move(result));
+        return ReplyAfterPanelInput(weak_contents.get(), std::move(reply),
+                                    std::move(result));
+      }
+      return std::move(reply).Run(
+          Error("invalid_args", "Unsupported input.key surface"));
+    }
     auto weak = window->GetWeakPtr();
     auto result = SendKey(window, args);
     if (!weak || !result.FindBool("ok").value())
@@ -2364,6 +2691,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return;
   }
   if (cmd == "input.type") {
+    if (const auto* surface = args.FindString("surface")) {
+      if (*surface != "settings")
+        return std::move(reply).Run(
+            Error("invalid_args", "Unsupported input.type surface"));
+      auto* dialog = FindDialog(window->GetProfile(), "settings");
+      if (!dialog || !dialog->IsDrawn() || !dialog->web_contents() ||
+          !dialog->web_contents()->IsFocusedElementEditable())
+        return std::move(reply).Run(
+            Error("not_visible", "No focused text input in Settings"));
+      auto contents = dialog->web_contents()->GetWeakPtr();
+      auto result = SendTextNative(dialog->GetWidget()->GetNativeWindow(),
+                                   dialog, *args.FindString("text"));
+      if (!result.FindBool("ok").value())
+        return std::move(reply).Run(std::move(result));
+      if (!contents || !contents->GetFocusedFrame())
+        return std::move(reply).Run(Error("not_visible", "Text target closed"));
+      return contents->GetFocusedFrame()->InsertVisualStateCallback(
+          base::BindOnce(
+              [](Reply done, bool presented) {
+                std::move(done).Run(
+                    presented ? Success()
+                              : Error("not_visible", "Text target closed"));
+              },
+              std::move(reply)));
+    }
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (view->GetLocationBarView()->IsFocusWithin()) {
       auto* editor = view->GetWidget()->GetInputMethod()->GetTextInputClient();
@@ -2380,7 +2732,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* page = view->GetActiveContentsWebView();
     auto* ctrl = site_control::SiteControlController::From(window);
     auto* panel = ctrl ? ctrl->overlay() : nullptr;
-    auto* web = panel && panel->Contains(focused)       ? panel
+    auto* panels = GetPanels(window);
+    auto* overlay = panels ? panels->overlay() : nullptr;
+    auto* web = overlay && overlay->Contains(focused)   ? overlay
+                : panel && panel->Contains(focused)     ? panel
                 : sidebar && sidebar->Contains(focused) ? sidebar
                 : page->Contains(focused)               ? page
                                                         : nullptr;
@@ -2428,7 +2783,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       views::WebView* web =
           surface == "sidebar"
               ? VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win))
-              : static_cast<views::WebView*>(InputPanel(win, surface));
+              : surface == "library" || surface == "settings"
+                    ? FindPanelBySurface(win, surface)
+                    : InputPanel(win, surface);
       if (!web || !web->web_contents())
         return std::move(reply).Run(Error("not_visible", "Surface hidden"));
       return web->web_contents()
@@ -2449,6 +2806,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(Error("invalid_args", "Sidebar selector"));
       }
       return ClickSidebarSelector(window, args, std::move(reply));
+    }
+    if (cmd == "input.click" && target->FindString("surface") &&
+        (*target->FindString("surface") == "library" ||
+         *target->FindString("surface") == "settings") &&
+        target->FindString("selector") && !target->FindString("tab")) {
+      if (!Valid(*target, "surface:s selector:s")) {
+        return std::move(reply).Run(Error("invalid_args", "Panel selector"));
+      }
+      return ClickPanelSelector(window, *target->FindString("surface"), args,
+                                std::move(reply));
     }
     if (!Valid(*target,
                cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {

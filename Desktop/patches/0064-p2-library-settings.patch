@@ -1,0 +1,253 @@
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1620,6 +1620,11 @@
+     "includes": [10140],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/open/webui/panels/resources.grd": {
++    "META": {"sizes": {"includes": [60]}},
++    "includes": [10300],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -289,6 +289,7 @@
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+         "$root_gen_dir/chrome/webnn_internals_resources.pak",
+         "$root_gen_dir/chrome/open_desktop_resources.pak",
++        "$root_gen_dir/chrome/open_panels_resources.pak",
+         "$root_gen_dir/chrome/webui_browser_resources.pak",
+         "$root_gen_dir/chrome/webui_gallery_resources.pak",
+         "$root_gen_dir/chrome/webui_toolbar_resources.pak",
+@@ -305,6 +306,7 @@
+         "//chrome/browser/resources/contextual_cueing/internals:resources",
+         "//components/headless/command_handler",
+         "//open/webui:resources",
++        "//open/webui/panels:resources",
+         "//content/browser/tracing:resources",
+       ]
+       if (is_chrome_branded) {
+--- a/tools/typescript/ts_library.gni
++++ b/tools/typescript/ts_library.gni
+@@ -8,7 +8,8 @@
+ template("ts_library") {
+   node(target_name) {
+     script = "//tools/typescript/ts_library.py"
+-    if (get_label_info(":$target_name", "dir") == "//open/webui") {
++    _open_ts_dir = get_label_info(":$target_name", "dir")
++    if (_open_ts_dir == "//open/webui" || _open_ts_dir == "//open/webui/panels") {
+       script = "//open/webui/compile.py"
+     }
+ 
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1061,6 +1061,8 @@
+       "//open/overlays.h",
+       "//open/panels.cc",
+       "//open/panels.h",
++      "//open/library_media.cc",
++      "//open/library_media.h",
+       "//open/chromium_revision.h",
+       "//open/little_window.cc",
+       "//open/little_window.h",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2359,6 +2359,22 @@
+   registry->RegisterBooleanPref("open.integrations.google_calendar.enabled", true);
+   registry->RegisterBooleanPref("open.integrations.google_calendar.prompted", false);
+   registry->RegisterDictionaryPref("open.integrations.pills");
++  registry->RegisterBooleanPref("open.library.media.enabled", false);
++  registry->RegisterStringPref("open.library.media.folders", "downloads,documents,pictures");
++  registry->RegisterBooleanPref("open.view.sidebar_expanded", true);
++  registry->RegisterBooleanPref("open.view.use_single_toolbar", true);
++  registry->RegisterDictionaryPref("open.shortcut_overrides");
++  registry->RegisterDictionaryPref("open.containers_meta");
++  registry->RegisterBooleanPref("open.containers_enabled", true);
++  registry->RegisterBooleanPref("open.spaces.continue_where_left_off", false);
++  registry->RegisterBooleanPref("open.check_default_browser", true);
++  registry->RegisterBooleanPref("open.warn_on_quit_shortcut", true);
++  registry->RegisterBooleanPref("open.tabs.show_newtab_vertical", true);
++  registry->RegisterBooleanPref("open.view.show_newtab_button_top", true);
++  registry->RegisterBooleanPref("open.glance.open_essential_external_links", false);
++  registry->RegisterDictionaryPref("open.search.cleared_aliases");
++  registry->RegisterIntegerPref("open.settings.window_x", -1);
++  registry->RegisterIntegerPref("open.settings.window_y", -1);
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+ 
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1536,10 +1536,7 @@
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+-  if (active_tab->IsPinned() &&
+-      browser->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior") !=
+-          "close") {
+-    open_desktop::ResetPin(active_tab, true);
++  if (active_tab->IsPinned() && open_desktop::HandlePinnedClose(active_tab)) {
+     return;
+   }
+
+@@ -2711,8 +2708,8 @@
+   }
+   bool collapse = controller->GetCollapseState() ==
+                   tabs::VerticalTabStripCollapseState::kExpanded;
+-  browser->GetProfile()->GetPrefs()->SetString(
+-      "open.layout", collapse ? "collapsed" : "multiple");
++  browser->GetProfile()->GetPrefs()->SetBoolean("open.view.sidebar_expanded",
++                                                !collapse);
+ }
+
+ bool CanCloseFind(BrowserWindowInterface* browser) {
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -421,6 +421,8 @@
+   std::optional<std::string> open_container;
+   // Skip Space Routing when the caller explicitly chose a target Space.
+   bool open_skip_space_routing = false;
++  // True when opening a URL delivered from another application.
++  bool open_from_external = false;
+
+  private:
+   NavigateParams();
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -731,6 +731,25 @@
+       }
+     }
+   }
++  if (!glance_parent && source_browser &&
++      source_browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !open_desktop::WindowSpaces::From(source_browser).little() &&
++      params->source_contents && params->url.SchemeIsHTTPOrHTTPS() &&
++      params->user_gesture &&
++      source_browser->GetProfile()->GetPrefs()->GetBoolean(
++          "open.glance.open_essential_external_links")) {
++    auto* parent = source_browser->GetTabStripModel()->GetActiveTab();
++    if (parent && parent->GetContents() == params->source_contents) {
++      auto& data = open_desktop::OpenTabData::From(parent);
++      if (data.kind() == open_desktop::TabKind::kEssential && !data.parent() &&
++          !data.glance() &&
++          !url::IsSameOriginWith(params->source_contents->GetLastCommittedURL(),
++                                 params->url)) {
++        glance_parent = parent->GetWeakPtr();
++        params->disposition = Disposition::kNewBackgroundTab;
++      }
++    }
++  }
+   if (source_browser) {
+     params->initiating_profile = source_browser->GetProfile();
+   }
+@@ -1154,14 +1173,28 @@
+                  ui::mojom::WindowOpenDisposition::kNewBackgroundTab)) {
+           if (auto route = open_desktop::space_routing::ResolveNewTabRoute(
+                   params->browser, params->url, params->open_container,
+-                  /*from_external=*/false)) {
++                  params->open_from_external)) {
+             params->open_skip_space_routing = true;
+-            if (route->use_route_container) {
+-              params->open_container = route->target_container;
++            if (route->open_in_little_window) {
++              const std::string container =
++                  route->use_route_container
++                      ? route->target_container
++                      : params->open_container.value_or("");
++              if (auto* little = open_desktop::space_routing::OpenInLittleWindow(
++                      params->browser->GetProfile(), params->url, container)) {
++                params->browser = little;
++                params->navigated_or_inserted_contents =
++                    little->GetTabStripModel()->GetActiveWebContents();
++                return {};
++              }
++            } else {
++              if (route->use_route_container) {
++                params->open_container = route->target_container;
++              }
++              routed_space.emplace(
++                  open_desktop::WindowSpaces::From(params->browser)
++                      .SetInsertionSpace(route->target_space));
+             }
+-            routed_space.emplace(
+-                open_desktop::WindowSpaces::From(params->browser)
+-                    .SetInsertionSpace(route->target_space));
+           }
+         }
+         tab_to_insert = std::make_unique<tabs::TabModel>(
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1418,6 +1418,13 @@
+         if (mode.urlbar_only)
+           contents_layout.bounds.set_y(client.bottom());
+       }
++      if (mode.library_width > 0 && !mode.little) {
++        const int drawer_offset = mode.library_width + kGap - sidebar;
++        if (drawer_offset > 0) {
++          contents_layout.bounds.Offset(
++              mode.right ? -drawer_offset : drawer_offset, 0);
++        }
++      }
+       if (infobar_visible) {
+         auto& banner = layout.children.at(views().infobar_container).bounds;
+         banner.set_origin(contents_layout.bounds.origin());
+--- a/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc
++++ b/chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.cc
+@@ -80,6 +80,10 @@
+
+ void ShowDefaultBrowserPrompt(Profile* profile,
+                               base::OnceCallback<void(bool)> done_callback) {
++  if (!profile->GetPrefs()->GetBoolean("open.check_default_browser")) {
++    std::move(done_callback).Run(false);
++    return;
++  }
+   // Do not check if Chrome is the default browser if there is a policy in
+   // control of this setting.
+   if (g_browser_process->local_state()->IsManagedPreference(
+--- a/chrome/browser/ui/startup/startup_tab.h
++++ b/chrome/browser/ui/startup/startup_tab.h
+@@ -31,6 +31,9 @@
+   // True if this tab was launched from an untrusted external custom protocol
+   // (e.g., google-chrome://) that was stripped on startup.
+   bool is_untrusted_launch = false;
++
++  // Apply the external-link destination only to URLs received from other apps.
++  bool open_from_external = false;
+ };
+
+ using StartupTabs = std::vector<StartupTab>;
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -443,6 +443,7 @@
+     }
+
+     NavigateParams params(browser, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++    params.open_from_external = tab.open_from_external;
+     if (tab.is_untrusted_launch) {
+       // Force an opaque initiator origin for custom scheme launches triggered
+       // externally (e.g., from another browser). This prevents downstream
+@@ -656,6 +656,12 @@
+             launch_result};
+   }
+
++  if (!command_line_->HasSwitch(switches::kOpenInNewWindow) &&
++      !command_line_->HasSwitch(switches::kSameTab)) {
++    for (auto& tab : tabs)
++      tab.open_from_external = tab.url.SchemeIsHTTPOrHTTPS();
++  }
++
+   // A trigger on a profile may indicate that we should show a tab which
+   // offers to reset the user's settings.  When this appears, it is first, and
+   // may be shown alongside command-line tabs.
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -432,6 +432,7 @@
+   std::vector<base::FilePath> shortcuts;
+
+   for (auto& tab : tabs) {
++    tab.open_from_external = tab.url.SchemeIsHTTPOrHTTPS();
+     base::FilePath path;
+     if (net::FileURLToFilePath(tab.url, &path) &&
+         path.Extension() == shortcuts::ChromeWeblocFile::kFileExtension) {

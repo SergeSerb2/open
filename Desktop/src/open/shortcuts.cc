@@ -1,8 +1,11 @@
 #include "open/shortcuts.h"
 
 #include <algorithm>
+#include <cctype>
 
 #include "base/check.h"
+#include "base/containers/flat_set.h"
+#include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -226,10 +229,44 @@ std::string Binding::Chord(bool display) const {
       return text + "PageUp";
     case ui::VKEY_NEXT:
       return text + "PageDown";
+    case ui::VKEY_HOME:
+      return text + "Home";
+    case ui::VKEY_END:
+      return text + "End";
+    case ui::VKEY_INSERT:
+      return text + "Insert";
+    case ui::VKEY_DELETE:
+      return text + "Delete";
+    case ui::VKEY_BACK:
+      return text + "Backspace";
+    case ui::VKEY_SPACE:
+      return text + "Space";
+    case ui::VKEY_RETURN:
+      return text + "Enter";
+    case ui::VKEY_F1:
+      return text + "F1";
+    case ui::VKEY_F2:
+      return text + "F2";
     case ui::VKEY_F3:
       return text + "F3";
+    case ui::VKEY_F4:
+      return text + "F4";
     case ui::VKEY_F5:
       return text + "F5";
+    case ui::VKEY_F6:
+      return text + "F6";
+    case ui::VKEY_F7:
+      return text + "F7";
+    case ui::VKEY_F8:
+      return text + "F8";
+    case ui::VKEY_F9:
+      return text + "F9";
+    case ui::VKEY_F10:
+      return text + "F10";
+    case ui::VKEY_F11:
+      return text + "F11";
+    case ui::VKEY_F12:
+      return text + "F12";
     case ui::VKEY_OEM_4:
       return text + "[";
     case ui::VKEY_OEM_6:
@@ -238,20 +275,260 @@ std::string Binding::Chord(bool display) const {
       return text + ",";
     case ui::VKEY_OEM_PERIOD:
       return text + ".";
+    case ui::VKEY_OEM_MINUS:
+      return text + "-";
+    case ui::VKEY_OEM_PLUS:
+      return text + "=";
+    case ui::VKEY_OEM_1:
+      return text + ";";
+    case ui::VKEY_OEM_2:
+      return text + "/";
+    case ui::VKEY_OEM_3:
+      return text + "`";
+    case ui::VKEY_OEM_5:
+      return text + "\\";
+    case ui::VKEY_OEM_7:
+      return text + "'";
     case ui::VKEY_8:
       if (modifiers & kShift)
         return text + "*";
       break;
   }
-  CHECK((code >= ui::VKEY_A && code <= ui::VKEY_Z) ||
-        (code >= ui::VKEY_0 && code <= ui::VKEY_9));
-  return text + static_cast<char>(code);
+  if ((code >= ui::VKEY_A && code <= ui::VKEY_Z) ||
+      (code >= ui::VKEY_0 && code <= ui::VKEY_9)) {
+    return text + static_cast<char>(code);
+  }
+  return {};
+}
+
+int ParseShortcutModifiers(bool ctrl, bool alt, bool shift, bool meta) {
+  int mods = 0;
+  if (ctrl) mods |= kCtrl;
+  if (alt) mods |= kAlt;
+  if (shift) mods |= kShift;
+  if (meta) mods |= Event::kMetaKey;
+  return mods;
+}
+
+int ParseShortcutKey(std::string_view key) {
+  if (key.size() == 1) {
+    unsigned char ch = static_cast<unsigned char>(key[0]);
+    if (std::isalpha(ch))
+      return ui::VKEY_A + (std::toupper(ch) - 'A');
+    if (std::isdigit(ch))
+      return ui::VKEY_0 + (ch - '0');
+    switch (ch) {
+      case '[': case '{': return ui::VKEY_OEM_4;
+      case ']': case '}': return ui::VKEY_OEM_6;
+      case ',': case '<': return ui::VKEY_OEM_COMMA;
+      case '.': case '>': return ui::VKEY_OEM_PERIOD;
+      case '-': case '_': return ui::VKEY_OEM_MINUS;
+      case '=': case '+': return ui::VKEY_OEM_PLUS;
+      case ';': case ':': return ui::VKEY_OEM_1;
+      case '/': case '?': return ui::VKEY_OEM_2;
+      case '`': case '~': return ui::VKEY_OEM_3;
+      case '\\': case '|': return ui::VKEY_OEM_5;
+      case '\'': case '"': return ui::VKEY_OEM_7;
+      case ' ': return ui::VKEY_SPACE;
+      case '*': return ui::VKEY_8;
+    }
+    return ui::VKEY_UNKNOWN;
+  }
+  if (key == "ArrowLeft") return ui::VKEY_LEFT;
+  if (key == "ArrowRight") return ui::VKEY_RIGHT;
+  if (key == "ArrowUp") return ui::VKEY_UP;
+  if (key == "ArrowDown") return ui::VKEY_DOWN;
+  if (key == "Tab") return ui::VKEY_TAB;
+  if (key == "PageUp") return ui::VKEY_PRIOR;
+  if (key == "PageDown") return ui::VKEY_NEXT;
+  if (key == "Home") return ui::VKEY_HOME;
+  if (key == "End") return ui::VKEY_END;
+  if (key == "Insert") return ui::VKEY_INSERT;
+  if (key == "Delete") return ui::VKEY_DELETE;
+  if (key == "Backspace") return ui::VKEY_BACK;
+  if (key == "Enter") return ui::VKEY_RETURN;
+  if (key == "Space") return ui::VKEY_SPACE;
+  if (key == "F1") return ui::VKEY_F1;
+  if (key == "F2") return ui::VKEY_F2;
+  if (key == "F3") return ui::VKEY_F3;
+  if (key == "F4") return ui::VKEY_F4;
+  if (key == "F5") return ui::VKEY_F5;
+  if (key == "F6") return ui::VKEY_F6;
+  if (key == "F7") return ui::VKEY_F7;
+  if (key == "F8") return ui::VKEY_F8;
+  if (key == "F9") return ui::VKEY_F9;
+  if (key == "F10") return ui::VKEY_F10;
+  if (key == "F11") return ui::VKEY_F11;
+  if (key == "F12") return ui::VKEY_F12;
+  return ui::VKEY_UNKNOWN;
+}
+
+std::vector<Binding> EffectiveShortcuts(Profile* profile) {
+  const auto* overrides =
+      profile ? &profile->GetPrefs()->GetDict(kShortcutOverridesPref) : nullptr;
+  std::vector<Binding> out;
+  out.reserve(std::size(kBindings));
+  base::flat_set<std::string_view> overridden_seen;
+  for (const auto& entry : kBindings) {
+    Binding copy = entry;
+    if (overrides && !entry.locked) {
+      if (const auto* custom = overrides->FindDict(entry.action)) {
+        if (overridden_seen.insert(entry.action).second) {
+          copy.code = custom->FindInt("code").value_or(ui::VKEY_UNKNOWN);
+          copy.modifiers = custom->FindInt("modifiers").value_or(0);
+          out.push_back(copy);
+        }
+        continue;
+      }
+    }
+    out.push_back(copy);
+  }
+  return out;
+}
+
+std::optional<Binding> FindEffectiveShortcut(Profile* profile,
+                                             std::string_view action) {
+  for (const auto& binding : EffectiveShortcuts(profile)) {
+    if (binding.action == action)
+      return binding;
+  }
+  return std::nullopt;
+}
+
+bool IsShortcutCustomized(Profile* profile, std::string_view action) {
+  return profile &&
+         profile->GetPrefs()->GetDict(kShortcutOverridesPref).contains(action);
+}
+
+namespace {
+bool IsReservedBrowserAccelerator(int code, int modifiers) {
+  // overlays.cc consumes Alt+F for the application menu before the binding table.
+  return code == ui::VKEY_F && modifiers == kAlt;
+}
+}  // namespace
+
+std::string SetShortcutBinding(Profile* profile,
+                               std::string_view action,
+                               int code,
+                               int modifiers,
+                               bool force) {
+  const auto* entry = FindShortcut(action);
+  if (!profile || !entry)
+    return "invalid";
+  if (entry->locked)
+    return "locked";
+  const bool is_f_key = code >= ui::VKEY_F1 && code <= ui::VKEY_F12;
+  const int mask = kCtrl | kAlt | kShift | Event::kMetaKey;
+  modifiers &= mask;
+  if (!code || (!is_f_key && (modifiers & (kCtrl | kAlt | Event::kMetaKey)) == 0))
+    return "invalid";
+  if (IsReservedBrowserAccelerator(code, modifiers))
+    return "locked-conflict:Application Menu";
+
+  // Check conflicts against current effective bindings.
+  std::vector<std::string> conflicting_user_actions;
+  for (const auto& other : EffectiveShortcuts(profile)) {
+    if (other.action == action || !other.code)
+      continue;
+    if (other.code == code && other.modifiers == modifiers) {
+      if (other.locked)
+        return "locked-conflict:" + std::string(other.title);
+      if (!force)
+        return "conflict:" + std::string(other.action) + ":" +
+               std::string(other.title);
+      conflicting_user_actions.emplace_back(other.action);
+    }
+  }
+
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kShortcutOverridesPref);
+    for (const auto& other_action : conflicting_user_actions) {
+      update->Set(other_action,
+                  base::DictValue().Set("code", 0).Set("modifiers", 0));
+    }
+    if (code == entry->code && modifiers == entry->modifiers) {
+      update->Remove(action);
+    } else {
+      update->Set(action,
+                  base::DictValue().Set("code", code).Set("modifiers", modifiers));
+    }
+  }
+  prefs->CommitPendingWrite();
+  return {};
+}
+
+bool ClearShortcutBinding(Profile* profile, std::string_view action) {
+  const auto* entry = FindShortcut(action);
+  if (!profile || !entry || entry->locked)
+    return false;
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kShortcutOverridesPref);
+    update->Set(action, base::DictValue().Set("code", 0).Set("modifiers", 0));
+  }
+  prefs->CommitPendingWrite();
+  return true;
+}
+
+std::string ResetShortcutBinding(Profile* profile,
+                                 std::string_view action,
+                                 bool force) {
+  const auto* entry = FindShortcut(action);
+  if (!profile || !entry)
+    return "invalid";
+  if (entry->locked)
+    return "locked";
+
+  // Removing the override restores EVERY default chord for `action` (both
+  // primary and secondary bindings such as F3 for Find Next). Check all of them.
+  std::vector<std::string> conflicting_user_actions;
+  const auto current = EffectiveShortcuts(profile);
+  for (const auto& def : RegisteredShortcuts()) {
+    if (def.action != action || !def.code)
+      continue;
+    if (IsReservedBrowserAccelerator(def.code, def.modifiers))
+      return "locked-conflict:Application Menu";
+    for (const auto& other : current) {
+      if (other.action == action || !other.code)
+        continue;
+      if (other.code == def.code && other.modifiers == def.modifiers) {
+        if (other.locked)
+          return "locked-conflict:" + std::string(other.title);
+        if (!force)
+          return "conflict:" + std::string(other.action) + ":" +
+                 std::string(other.title);
+        if (!std::ranges::contains(conflicting_user_actions, other.action))
+          conflicting_user_actions.emplace_back(other.action);
+      }
+    }
+  }
+
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kShortcutOverridesPref);
+    for (const auto& other_action : conflicting_user_actions) {
+      update->Set(other_action,
+                  base::DictValue().Set("code", 0).Set("modifiers", 0));
+    }
+    update->Remove(action);
+  }
+  prefs->CommitPendingWrite();
+  return {};
+}
+
+void ResetAllShortcuts(Profile* profile) {
+  if (!profile)
+    return;
+  auto* prefs = profile->GetPrefs();
+  prefs->ClearPref(kShortcutOverridesPref);
+  prefs->CommitPendingWrite();
 }
 
 std::vector<ShortcutInfo> ListShortcuts(Profile* profile) {
   const auto& policies = profile->GetPrefs()->GetDict(kShortcutConflictPref);
   std::vector<ShortcutInfo> result;
-  for (const auto& binding : RegisteredShortcuts()) {
+  for (const auto& binding : EffectiveShortcuts(profile)) {
     auto it = std::ranges::find(result, binding.action, &ShortcutInfo::action);
     if (it == result.end()) {
       auto* policy = policies.FindString(binding.action);

@@ -2,6 +2,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_util.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/url_util.h"
@@ -42,6 +43,7 @@
 #include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/grit/open_desktop_resources.h"
 #include "chrome/grit/open_desktop_resources_map.h"
+#include "chrome/grit/open_panels_resources_map.h"
 #include "components/browser_apis/tab_strip/observation/tab_strip_api_batched_observer.h"
 #include "components/favicon_base/favicon_url_parser.h"
 #include "components/tabs/public/tab_interface.h"
@@ -82,6 +84,7 @@ void Serve(content::WebUI* ui, const char* host, int html) {
   auto* source = content::WebUIDataSource::CreateAndAdd(
       ui->GetWebContents()->GetBrowserContext(), host);
   webui::SetupWebUIDataSource(source, kOpenDesktopResources, html);
+  source->AddResourcePaths(kOpenPanelsResources);
 }
 
 mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
@@ -225,6 +228,12 @@ class SidebarUI::Handler
       media_changes_ = media->Observe(base::BindRepeating(
           &Handler::ScheduleUpdate, base::Unretained(this)));
     }
+    pref_registrar_.Init(window_->GetProfile()->GetPrefs());
+    auto on_pref = base::BindRepeating(&Handler::ScheduleUpdate,
+                                       base::Unretained(this));
+    pref_registrar_.Add("open.tabs.show_newtab_vertical", on_pref);
+    pref_registrar_.Add("open.view.show_newtab_button_top", on_pref);
+    pref_registrar_.Add("open.tabs.rename_tabs", on_pref);
     SendModel();
   }
 
@@ -238,6 +247,7 @@ class SidebarUI::Handler
 
   void OnTabStripServiceDestroyed() override {
     observation_.Reset();
+    pref_registrar_.RemoveAll();
     changes_ = {};
     media_changes_ = {};
     weak_.InvalidateWeakPtrs();
@@ -266,6 +276,10 @@ class SidebarUI::Handler
     model->active_space_id = spaces().active();
     model->can_rename =
         window_->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
+    model->show_new_tab = window_->GetProfile()->GetPrefs()->GetBoolean(
+        "open.tabs.show_newtab_vertical");
+    model->new_tab_top = window_->GetProfile()->GetPrefs()->GetBoolean(
+        "open.view.show_newtab_button_top");
     auto panel = CalendarPanel(window_.get(), "");
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
@@ -903,6 +917,7 @@ class SidebarUI::Handler
   bool scheduled_ = false;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
+  PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>
       observation_{this};

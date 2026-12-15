@@ -148,6 +148,7 @@ struct PanelModel {
   array<PanelItem> downloads;
   array<PanelItem> navigation;
   array<PanelItem> items;
+  string payload;
 };
 interface PanelPage {
   Update(PanelModel model);
@@ -165,6 +166,8 @@ interface PanelHandler {
   SelectLayout(string layout);
   Advance(array<uint32> essentials);
   Back();
+  Command(string action, string payload) => (string result);
+  ReadMediaData(string path, uint32 max_dim) => (string? data_url);
 };
 
 enum MenuItemKind { kAction, kSubmenu, kSeparator };
