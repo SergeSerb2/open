@@ -360,10 +360,29 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   List failed;
   std::set<std::string> removed, seen;
   std::map<std::string, std::vector<const Dict*>> batch;
+  // Reject locked content before processing tombstones or changing order.
+  std::set<std::string> locked;
+  if (spaces.HasLockedSpace()) {
+    for (const auto& space : spaces.all()) {
+      if (spaces.Locked(space.id))
+        locked.insert(space.id);
+    }
+    for (const auto& folder : spaces.folders()) {
+      if (spaces.Locked(folder.space))
+        locked.insert(folder.id);
+    }
+    for (auto* tab : SidebarTabs(window)) {
+      if (!OpenTabData::From(tab).Locked(spaces))
+        continue;
+      locked.insert(OpenTabData::Id(tab));
+      if (auto split = tab->GetSplit())
+        locked.insert(WireId(*split));
+    }
+  }
   for (const auto& raw : records) {
     auto* r = raw.GetIfDict();
     auto id = r ? Field(*r, "id") : "";
-    if (id.empty() || !seen.insert(id).second) {
+    if (id.empty() || !seen.insert(id).second || locked.contains(id)) {
       failed.Append(id);
       continue;
     }
@@ -451,7 +470,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       if (!parent.empty() && (!f || f->is_live_folder || f->space != space ||
                               spaces.FolderLevel(*f) + 1 >= kMaxFolderDepth))
         return false;
-      if (!spaces.Find(space))
+      if (!spaces.Find(space) || spaces.Locked(space))
         return false;
       if (const auto* existing = spaces.FindFolder(id)) {
         if (existing->space != space || existing->parent.value_or("") != parent)
@@ -481,6 +500,14 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     if (essential)
       space.clear();
     auto* f = spaces.FindFolder(folder);
+    auto* tab = OpenTabData::Find(id);
+    // Validate both endpoints before changing a split, kind or Container.
+    if (spaces.Locked(space) ||
+        (tab && (!std::ranges::contains(SidebarTabs(window), tab) ||
+                 OpenTabData::From(tab).Locked(spaces)))) {
+      failed.Append(id);
+      continue;
+    }
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
         (!essential && !spaces.Find(space)) ||
@@ -495,13 +522,8 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
                              : TabKind::kNormal;
     ImportedTab item{url,    Field(d, "title"),       space, kind, jar,
                      folder, Field(d, "staticLabel"), id};
-    auto* tab = OpenTabData::Find(id);
     if (tab) {
       auto& state = OpenTabData::From(tab);
-      if (!std::ranges::contains(SidebarTabs(window), tab)) {
-        failed.Append(id);
-        continue;
-      }
       auto* owner = tab->GetBrowserWindowInterface();
       auto* strip = owner->GetTabStripModel();
       bool partition = state.container() != jar;
@@ -550,6 +572,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         auto* tab = member.is_string() ? OpenTabData::Find(member.GetString())
                                        : nullptr;
         if (!tab || !std::ranges::contains(SidebarTabs(window), tab) ||
+            OpenTabData::From(tab).Locked(spaces) ||
             tab->IsPinned() != *d.FindBool("pinned") ||
             std::ranges::contains(panes, tab))
           break;
@@ -633,6 +656,8 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   for (auto kind : {"space", "folder"}) {
     for (auto* r : batch[kind]) {
       const auto& id = *r->FindString("id");
+      if (std::ranges::contains(failed, Value(id)))
+        continue;
       const auto* children = data(r).FindList("children");
       arrange(pins[id], children);
       if (sync_normal)

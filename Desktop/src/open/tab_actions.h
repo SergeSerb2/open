@@ -43,7 +43,7 @@ void ActivateSpace(BrowserWindowInterface* window,
                    const Space& space,
                    bool cycling = false);
 bool DeleteSpace(BrowserWindowInterface* window,
-                 const std::string& id,
+                 std::string id,
                  bool user_gesture = true);
 struct SpaceShortcutModifiers {
   int select;

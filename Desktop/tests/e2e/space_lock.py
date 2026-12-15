@@ -81,9 +81,15 @@ def exercise(client, mode):
         return
 
     assert state()["supported"], state()
-    if mode == "restored":
+    if mode in ("restored", "restored-unlock"):
         assert current()["active_space"] == next(s["id"] for s in spaces() if s["name"] == "Protected")
         concealed()
+        if mode == "restored-unlock":
+            checkpoint("Select Unlock and approve the native prompt.")
+            wait_for(lambda: not state()["locked"] and not state()["blank"], "restored selection")
+            selected = current()["active_tab"]
+            wait_for(lambda: "restart-selected-marker" in call("tab.get", tab=selected)["url"],
+                     "last selected protected tab after restart")
         return
 
     assert len(spaces()) == 1 and not state()["enabled"], "Use a fresh, disposable profile"
@@ -115,11 +121,25 @@ def exercise(client, mode):
         assert not state()["locked"] and current()["active_tab"] == tab
         return
     if mode == "restart":
-        print("Quit normally now. Restore the same session and run --mode restored.")
+        selected = call("tab.open", window=window,
+                        url="data:text/html,<title>restart-selected-marker</title>")["tab"]
+        wait_for(lambda: current()["active_tab"] == selected and
+                 "restart-selected-marker" in call("tab.get", tab=selected)["url"],
+                 "second protected tab selected")
+        print("Quit normally now. Restore the same session and run --mode restored-unlock.")
         return
 
     lock_menu("now")
     wait_for(lambda: state()["locked"], "Lock Now")
+    concealed()
+    # An inbound pin move must leave the locked tab and its prior digest intact.
+    prior = {tab: "prior-digest"}
+    update = {"id": tab, "cleartext": {"kind": "tab", "data": {
+        "tabId": tab, "workspaceUuid": home, "url": "https://example.test/locked",
+        "title": "remote", "pinned": True, "essential": False,
+    }}}
+    applied = call("device_sync.apply", records=[update], uploaded=prior)
+    assert applied["failed"] == [tab] and applied["uploaded"] == prior, applied
     concealed()
     for command, args in [
         ("tab.activate", {"window": window, "tab": tab}),
@@ -191,7 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--mode", default="basic", choices=(
-        "basic", "native", "idle", "system", "unavailable", "restart", "restored"))
+        "basic", "native", "idle", "system", "unavailable", "restart", "restored", "restored-unlock"))
     args = parser.parse_args()
     client = OpenSocketClient.wait_for(args.socket)
     try:

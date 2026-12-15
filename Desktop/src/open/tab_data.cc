@@ -1033,7 +1033,9 @@ void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
   if (!window->GetProfile()->GetPrefs()->GetBoolean(
           "open.spaces.continue_where_left_off")) {
     for (auto& space : spaces_) {
-      space.last_tab.clear();
+      // The lock blank cannot repopulate the selection during restore.
+      if (!Locked(space.id))
+        space.last_tab.clear();
     }
   }
   if (auto* active = window->GetTabStripModel()->GetActiveTab()) {

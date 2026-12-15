@@ -528,18 +528,22 @@ void ActivateSpace(BrowserWindowInterface* window,
 }
 
 bool DeleteSpace(BrowserWindowInterface* window,
-                 const std::string& id,
+                 std::string id,
                  bool user_gesture) {
   auto& spaces = WindowSpaces::From(window);
-  if (spaces.all().size() <= 1 || !spaces.Find(id))
+  if (spaces.all().size() <= 1 || !spaces.Find(id) || spaces.Locked(id))
     return false;
   std::string fallback_space;
   for (const auto& s : spaces.all()) {
-    if (s.id != id) {
+    if (s.id != id && !spaces.Locked(s.id)) {
       fallback_space = s.id;
       break;
     }
   }
+  // A locked replacement would start asynchronous authentication while
+  // deleting the Space that cancellation would have to return to.
+  if (fallback_space.empty())
+    return false;
   auto windows = spaces.Peers(window);
   windows.push_back(window);
   for (auto* w : windows) {
@@ -591,7 +595,7 @@ bool DeleteSpace(BrowserWindowInterface* window,
     }
   }
   spaces.RemoveSpace(window, id);
-  return true;
+  return !spaces.Find(id);
 }
 
 SpaceShortcutModifiers GetSpaceShortcutModifiers() {
@@ -718,6 +722,10 @@ void MoveTabRelative(tabs::TabInterface* tab,
                      bool before,
                      const Folder* folder) {
   auto& data = OpenTabData::From(tab);
+  auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id) ||
+      (anchor && OpenTabData::From(anchor).Locked(spaces)))
+    return;
   if (data.kind() == TabKind::kEssential || tab->IsSplit())
     return;
   if (data.space() != space.id)
@@ -738,7 +746,6 @@ void MoveTabRelative(tabs::TabInterface* tab,
   if (data.kind() != anchor_data.kind())
     SetTabKind(tab, anchor_data.kind());
   auto* window = tab->GetBrowserWindowInterface();
-  auto& spaces = WindowSpaces::From(window);
   const Folder* anchor_folder =
       anchor_data.folder() ? spaces.FindFolder(*anchor_data.folder()) : nullptr;
   if (data.folder() != anchor_data.folder())
@@ -1010,6 +1017,9 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 
 bool HandlePinnedClose(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
+  const auto& data = OpenTabData::From(tab);
+  if (data.lock_tab() || data.Locked(WindowSpaces::From(window)))
+    return true;
   const std::string behavior =
       window->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior");
   if (behavior == "close") {
@@ -1057,7 +1067,10 @@ bool HandlePinnedClose(tabs::TabInterface* tab) {
 
 void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
-  if (OpenTabData::From(tab).live_folder_item_id().has_value()) {
+  const auto& data = OpenTabData::From(tab);
+  if (data.lock_tab() || data.Locked(WindowSpaces::From(window)))
+    return;
+  if (data.live_folder_item_id().has_value()) {
     window->GetTabStripModel()->CloseTab(
         tab->GetHandle(), CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
     return;
