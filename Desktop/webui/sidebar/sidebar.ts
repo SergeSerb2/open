@@ -1,4 +1,5 @@
 // Window-scoped Mojo adapter for the production sidebar.
+import {Calendar} from './calendar.js';
 import {mountDrawer} from '../overlays/compact/main.js';
 import type {Folder, Item, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
@@ -100,6 +101,7 @@ let calendarAnchor = '';
 let hover = 0;
 const panel = document.createElement('aside');
 panel.id = 'calendar-preview';
+const calendar = new Calendar(sidebar, panel, tabById);
 panel.hidden = true;
 document.body.append(panel);
 
@@ -110,11 +112,12 @@ function tabById(id: string) {
 function editTab(id: string) {
   const tab = tabById(id);
   const label = tab?.querySelector<HTMLElement>('[data-open=tab-label-container]');
-  if (!canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
+  if (document.getElementById('tab-label-input') || !canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
     return;
   }
   const input = document.createElement('input');
   input.id = 'tab-label-input';
+  input.maxLength = 256;
   input.setAttribute('aria-label', 'Rename tab');
   input.value = tab.getAttribute('aria-label')!;
   input.onclick = e => e.stopPropagation();
@@ -130,7 +133,7 @@ function editTab(id: string) {
           tab!.animate({scale: ['1', '.98', '1']}, 250);
         }
       } else {
-        resolve({accepted: false});
+        resolve({accepted: true});
       }
     }
     input.onblur = () => finish(false);
@@ -189,11 +192,11 @@ root.addEventListener('pointerout', e => {
 function updatePanel(prompt: boolean) {
   const anchor = tabById(calendarAnchor);
   panel.hidden = !anchor;
-  if (!anchor) {
+  if (!anchor || !prompt) {
     return;
   }
-  panel.textContent = prompt ? 'Show upcoming Google Calendar events here?' : 'No upcoming events';
-  for (const key of prompt ? ['Enable', 'Dismiss'] : ['Close']) {
+  panel.textContent = 'Show upcoming Google Calendar events here?';
+  for (const key of ['Enable', 'Dismiss']) {
     const button = document.createElement('button');
     button.textContent = key;
     button.onclick = () => calendarAction(key.toLowerCase());
@@ -210,6 +213,10 @@ function importFile(source: string) {
   file.onchange = async () => {
     const selected = file.files?.item(0);
     if (selected) {
+      if (selected.size > 25 * 1024 * 1024) {
+        window.alert('Import files must be 25 MiB or smaller.');
+        return;
+      }
       await sidebar.importFile(source, await selected.text());
     }
   };
@@ -222,7 +229,7 @@ async function exportSpace() {
     link.download = 'Space.json';
     link.href = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
     link.click();
-    URL.revokeObjectURL(link.href);
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 }
 
@@ -253,6 +260,7 @@ page.showSidebar.addListener(model => {
     tabs: model.tabs.map(row),
   });
   updatePanel(model.calendarPrompt);
+  calendar.update(model.calendarContexts, pills, calendarAnchor);
   library.hidden = !model.libraryOpen;
   if (model.libraryOpen) {
     library.replaceChildren();

@@ -7,3 +7,6 @@ CHROMIUM_TAG=160.0.8195.19
 CHROMIUM_COMMIT=5a8465c2f0d8a642643ed08b19b7070c354b5cad
 # git ls-remote https://chromium.googlesource.com/chromium/tools/depot_tools HEAD
 DEPOT_TOOLS_COMMIT=6cd960f098bf518beda9848c4fc0b75ca5124f82
+
+# Open Desktop product version, independent of Chromium's release cadence.
+OPEN_DESKTOP_VERSION=0.1.0

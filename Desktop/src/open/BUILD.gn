@@ -32,6 +32,9 @@ source_set("ui") {
     "//components/tabs:public",
     "//content/public/common",
     "//open/webui:resources",
+    "//net",
+    "//services/network/public/cpp",
+    "//third_party/re2",
   ]
 }
 
@@ -102,6 +105,7 @@ source_set("tab_actions") {
     "//chrome/browser/sessions",
     "//chrome/browser/profiles:profile",
     "//crypto",
+    "//chrome/browser/ui:simple_message_box_headers",
     "//chrome/browser/bookmarks",
     "//components/bookmarks/browser",
     "//chrome/browser/ui/browser_window",

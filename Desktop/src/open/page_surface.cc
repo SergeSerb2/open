@@ -1,8 +1,12 @@
 #include "open/page_surface.h"
 
+#include <algorithm>
 #include "base/json/json_reader.h"
+#include "base/strings/string_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -12,10 +16,12 @@
 #include "content/public/browser/web_contents.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/share.h"
+#include "open/sidebar_import.h"
 #include "open/urlbar.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "url/origin.h"
 
 namespace open_desktop {
 namespace {
@@ -47,7 +53,9 @@ void PageSurface::SetLoading(bool loading, base::TimeTicks start) {
   model_->long_load = false;
   timer_.Stop();
   if (loading) {
-    timer_.Start(FROM_HERE, base::Seconds(3) - (base::TimeTicks::Now() - start),
+    timer_.Start(FROM_HERE,
+                 std::max(base::TimeDelta(),
+                          base::Seconds(3) - (base::TimeTicks::Now() - start)),
                  base::BindOnce(
                      [](PageSurface* self) {
                        self->model_->long_load = true;
@@ -89,7 +97,8 @@ void PageSurface::Preview(const base::DictValue& link, const GURL& url) {
   model_->share_type = *link.FindString("type");
   Update();
   auto request = std::make_unique<network::ResourceRequest>();
-  request->url = url.Resolve("/api/shares/" + *link.FindString("id"));
+  request->url = url::Origin::Create(url).GetURL().Resolve(
+      "/api/shares/" + *link.FindString("id"));
   request->credentials_mode = network::mojom::CredentialsMode::kOmit;
   request->redirect_mode = network::mojom::RedirectMode::kError;
   constexpr auto annotation =
@@ -117,7 +126,7 @@ void PageSurface::Preview(const base::DictValue& link, const GURL& url) {
 }
 void PageSurface::OnDataReceived(std::string_view bytes,
                                  base::OnceClosure resume) {
-  if (body_.size() + bytes.size() > 25 * 1024 * 1024) {
+  if (body_.size() + bytes.size() > kMaxImportBytes) {
     loader_.reset();
     OnComplete(false);
     return;
@@ -135,12 +144,23 @@ void PageSurface::OnComplete(bool success) {
   body_.clear();
   body_.shrink_to_fit();
   auto* doc = envelope ? envelope->FindDict("data") : nullptr;
-  if (!doc || !ValidateShare(*doc) ||
-      *doc->FindStringByDottedPath("shared.type") != model_->share_type) {
+  const bool split = model_->share_type == "split-view";
+  if (!doc || !ValidateShare(*doc) || !FitsImportBudget(*doc) ||
+      *doc->FindStringByDottedPath("shared.type") !=
+          (split ? "splitView" : model_->share_type)) {
     model_->failed = true;
+    if (split)
+      ShowToast(owner(), "share-error", "Unable to open shared split");
+  } else if (split) {
+    doc_ = std::move(*doc);
+    ImportAndClose();
+    return;
   } else {
     doc_ = std::move(*doc);
     model_->title = *doc_.FindStringByDottedPath("shared.name");
+    base::TrimWhitespaceASCII(model_->title, base::TRIM_ALL, &model_->title);
+    if (model_->title.empty())
+      model_->title = model_->share_type == "space" ? "Space" : "Folder";
     if (auto* name = envelope->FindString("name"))
       model_->author = *name;
     AddRows(*model_, *doc_.FindListByDottedPath("shared.items"), 0);
@@ -155,17 +175,42 @@ void PageSurface::AcceptShare() {
   ConfirmShare();
 }
 bool PageSurface::ConfirmShare() {
+  return HasPreview() && ImportAndClose();
+}
+bool PageSurface::ImportAndClose() {
   auto* strip = window()->GetTabStripModel();
   auto* tab = strip->GetActiveTab();
 
-  if (!tab || tab->GetContents()->GetLastCommittedURL() != url_ ||
-      !HasPreview())
+  if (!tab || tab->GetContents()->GetLastCommittedURL() != url_ || doc_.empty())
     return false;
   auto handle = tab->GetHandle();
-  auto* view = owner();
   auto document = std::move(doc_);
-  if (ImportShare(window(), document)) {
-    ShowToast(view, "share-imported", "Import complete");
+  const bool only_tab = strip->count() == 1;
+  auto* source = window();
+  auto* target = source;
+  auto regular = [](BrowserWindowInterface* w) {
+    return w->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+           WindowSpaces::From(w).synced() && !WindowSpaces::From(w).little() &&
+           !WindowSpaces::From(w).closing();
+  };
+  if (!regular(source)) {
+    target = nullptr;
+    for (auto* candidate : GetAllBrowserWindowInterfaces()) {
+      if (candidate->GetProfile() == source->GetProfile() &&
+          regular(candidate)) {
+        target = candidate;
+        break;
+      }
+    }
+    if (!target)
+      target = chrome::OpenEmptyWindow(source->GetProfile(), false);
+  }
+  // Activating a standalone split can destroy the preview synchronously.
+  if (target && ImportShare(target, document)) {
+    ShowToast(BrowserView::GetBrowserViewForBrowser(target), "share-imported",
+              "Import complete");
+    if (target == source && only_tab && strip->GetActiveTab() == tab)
+      chrome::NewTab(source, NewTabTypes::kNoUserAction);
     strip->CloseTab(handle, CLOSE_NONE);
     return true;
   }

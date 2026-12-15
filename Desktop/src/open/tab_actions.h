@@ -6,6 +6,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/types/expected.h"
 #include "base/values.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "open/tab_data.h"
 
 namespace ui {
@@ -28,7 +29,10 @@ void RestorePreview(BrowserWindowInterface* window);
 void ReturnTabs(BrowserWindowInterface* window, bool transfer);
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
-std::string CreateSplit(Panes panes, std::string_view layout);
+std::string CreateSplit(
+    Panes panes,
+    std::string_view layout,
+    std::optional<split_tabs::SplitTabId> restore = std::nullopt);
 enum class GlanceCommand { kClose, kExpand, kSplit };
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 void ToggleSplit(tabs::TabInterface* tab);
@@ -64,6 +68,8 @@ void ResetPin(tabs::TabInterface* tab, bool unload);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);
 
+std::string CalendarSlot(tabs::TabInterface* tab);
+std::string CalendarContext(tabs::TabInterface* tab);
 bool CalendarAnchor(tabs::TabInterface* tab);
 bool CalendarPill(tabs::TabInterface* tab);
 void SetCalendarPill(tabs::TabInterface* tab, bool enabled);

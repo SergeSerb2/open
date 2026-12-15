@@ -17,6 +17,7 @@ build_webui("build") {
     "overlays/urlbar/urlbar.html",
   ]
   ts_files = [
+    "sidebar/calendar.ts",
     "sidebar/folder-icon.ts",
     "sidebar/model.ts",
     "overlay.ts",

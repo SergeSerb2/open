@@ -423,6 +423,15 @@ document.documentElement.dataset.gpc = String(Boolean(navigator.globalPrivacyCon
                     self._send_html(_html_doc("Headers", body))
                     return
 
+                if path == "/window-drag-plain":
+                    self._send_html(_html_doc(
+                        "Default selection",
+                        '<div style="position:fixed;left:310px;top:0;font:24px monospace">Selectable text</div>'
+                        '<div role="BUTTON" style="position:fixed;left:120px;top:0;width:60px;height:30px"></div>'
+                        '<div onmousedown="event.preventDefault()" style="position:fixed;left:210px;top:0;width:60px;height:30px"></div>',
+                    ))
+                    return
+
                 if path == "/window-drag":
                     head_extra = (
                         "<style>"
