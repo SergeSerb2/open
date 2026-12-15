@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import platform
 import sys
 import time
@@ -323,13 +322,13 @@ def p0_01_pinned_close(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     ctx.assert_eq(b.call("page.nonce.get", tab=a), None, "A has a fresh document (no old nonce)")
 
 
-def disable_open_restore(b: Any) -> None:
-    """Use Chromium's New Tab startup mode in the stopped disposable profile."""
-    path = b.profile_dir / "Default" / "Preferences"
-    prefs = json.loads(path.read_text(encoding="utf-8"))
-    # SessionStartupPref::kPrefValueNewTab, chrome/browser/prefs/session_startup_pref.h.
-    prefs.setdefault("session", {})["restore_on_startup"] = 5
-    path.write_text(json.dumps(prefs), encoding="utf-8")
+def withhold_open_session(b: Any) -> None:
+    """Simulate missing restore data in the stopped, disposable Open profile."""
+    # Chromium can write both stores and restore from the encrypted copy.
+    for name in ("Sessions", "Sessions_Encrypted"):
+        sessions = b.profile_dir / "Default" / name
+        if sessions.exists():
+            sessions.rename(b.profile_dir / name)
 
 
 def _run_history_restart(
@@ -359,7 +358,7 @@ def _run_history_restart(
         ctx.step("after_6")
         b.kill()
         if ctx.negative and not ctx.is_zen():
-            disable_open_restore(b)
+            withhold_open_session(b)
     else:
         ctx.step("after_5")
         if ctx.negative and not ctx.is_zen():
@@ -1492,7 +1491,7 @@ def p0_14_whole_tree_restart(b: Any, fx: FixtureServer, ctx: ScenarioContext) ->
     wait_durable(b, [m, n, n2], timeout=75.0)
     b.quit()
     if ctx.negative and not ctx.is_zen():
-        disable_open_restore(b)
+        withhold_open_session(b)
     b.relaunch()
     w1, cur_tabs, cur_spaces, cur_folders, t1_tree = rebind_after_restart(
         b,
@@ -1860,7 +1859,7 @@ def p0_19_three_pane_split_restore(b: Any, fx: FixtureServer, ctx: ScenarioConte
     wait_durable(b, [a, tb, c, o], timeout=75.0)
     b.quit()
     if ctx.negative and not ctx.is_zen():
-        disable_open_restore(b)
+        withhold_open_session(b)
     b.relaunch()
     w1, tabs2, _, _, tree2 = rebind_after_restart(
         b,
