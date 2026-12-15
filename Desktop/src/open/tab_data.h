@@ -182,7 +182,15 @@ class WindowSpaces {
   }
   void SidebarRendered(uint32_t revision);
   void SidebarActed(const std::string& id);
-  void SelectEmpty(const Space& space) { active_ = space.id; }
+  // The same transient contents can stand in for an ordinary empty Space or
+  // conceal a locked one. Only the former is a saved empty selection.
+  void SelectEmpty(const Space& space) {
+    active_ = space.id;
+    empty_selection_ = !Locked(active_);
+  }
+  bool empty_selection() const { return empty_selection_; }
+  void EnsureBlank(BrowserWindowInterface* window, bool select);
+  void DiscardUnusedBlank(BrowserWindowInterface* window);
   base::AutoReset<std::string> SetInsertionSpace(const std::string& id) {
     return base::AutoReset<std::string>(&insertion_space_, id);
   }
@@ -253,6 +261,7 @@ class WindowSpaces {
   std::string active_;
   std::string insertion_space_;
   bool restoring_ = false;
+  bool empty_selection_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
@@ -303,6 +312,7 @@ class OpenTabData {
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
+  // Shared non-session blank. Check WindowSpaces::Locked for lock policy.
   static std::unique_ptr<content::WebContents> CreateLockTab(Profile* profile);
   bool lock_tab() const { return lock_tab_; }
   bool Locked(const WindowSpaces& spaces) const;

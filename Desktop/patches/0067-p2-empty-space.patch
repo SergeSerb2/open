@@ -1,0 +1,89 @@
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -1116,7 +1116,7 @@
+
+   const auto& spaces =
+       open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface());
+-  if (spaces.lock() && (active_index || empty())) {
++  if ((spaces.lock() || spaces.restoring()) && (active_index || empty())) {
+     auto* candidate =
+         collection->GetTabAtIndexRecursive(active_index.value_or(0));
+     if (open_desktop::OpenTabData::From(candidate).BlocksSelection(spaces)) {
+@@ -4827,7 +4827,8 @@
+         delegate()->GetBrowserWindowInterface());
+     const auto& data = open_desktop::OpenTabData::From(tab);
+     const bool protected_tab =
+-        data.Locked(spaces) || (data.lock_tab() && spaces.HasLockedSpace());
++        data.Locked(spaces) ||
++        (data.lock_tab() && (tab->IsActivated() || spaces.HasLockedSpace()));
+     if ((closing_all_ || spaces.closing() || !protected_tab) &&
+         IsTabClosable(tab)) {
+       filtered_items.push_back(contents);
+@@ -5085,11 +5086,12 @@
+     bool triggered_by_other_operation) {
+   const auto& spaces =
+       open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface());
+-  if (spaces.lock() &&
++  if ((spaces.lock() || spaces.restoring()) &&
+       std::ranges::any_of(new_model.selected_tabs(), [&](const auto& tab) {
+         const auto& data = open_desktop::OpenTabData::From(tab.get());
+         return data.BlocksSelection(spaces) ||
+                (data.lock_tab() && GetActiveTab() &&
++                !spaces.empty_selection() &&
+                 !spaces.Locked(spaces.active()) &&
+                 !open_desktop::OpenTabData::From(GetActiveTab())
+                      .Locked(spaces));
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -872,6 +872,21 @@
+     }
+   }
+
++  // The shared blank has no navigation history or Container of its own.
++  // Open a real tab through the usual routing and insertion path.
++  if (params->browser && params->disposition == Disposition::kCurrentTab) {
++    auto* active = params->browser->GetTabStripModel()->GetActiveTab();
++    if (active && open_desktop::OpenTabData::From(active).lock_tab() &&
++        (!params->source_contents ||
++         params->source_contents == active->GetContents())) {
++      const auto& spaces = open_desktop::WindowSpaces::From(params->browser);
++      if (spaces.empty_selection() && !spaces.Locked(spaces.active())) {
++        params->disposition = Disposition::kNewForegroundTab;
++        params->source_contents = nullptr;
++      }
++    }
++  }
++
+   // Only an explicit source may supply an identity. The selected tab
+   // synthesized below for browser commands is not a navigation initiator.
+   if (!params->open_container && !params->opener) {
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1529,6 +1529,14 @@
+     return;
+   }
+
++  // Close Tab on an empty Space follows the regular window-close path.
++  if (open_desktop::OpenTabData::From(active_tab).lock_tab()) {
++    const auto& spaces = open_desktop::WindowSpaces::From(browser);
++    if (spaces.empty_selection() && !spaces.Locked(spaces.active())) {
++      CloseWindow(browser);
++    }
++    return;
++  }
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -2079,7 +2079,9 @@
+     const auto& space = target.kind() == open_desktop::TabKind::kEssential
+                             ? spaces.all().front().id
+                             : target.space();
+-    if (data.kind() != open_desktop::TabKind::kEssential &&
++    // The transient blank at the end of the strip has no Space to adopt.
++    if (!target.lock_tab() &&
++        data.kind() != open_desktop::TabKind::kEssential &&
+         data.space() != space && !tab->IsSplit() && !data.glance()) {
+       data.Move(tab, space);
+     }

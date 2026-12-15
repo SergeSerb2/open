@@ -523,7 +523,11 @@ void ActivateSpace(BrowserWindowInterface* window,
   } else {
     spaces.ClearPlaceholder(window);
     spaces.SelectEmpty(space);
-    chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+    spaces.calendar_anchor.clear();
+    spaces.EnsureBlank(window, /*select=*/true);
+    // Empty-to-empty switches reuse the selected contents. There may be no
+    // native activation notification to publish the new Space.
+    spaces.Save(window);
   }
 }
 

@@ -51,7 +51,6 @@ class SpaceLock final : public base::SupportsUserData::Data,
              const std::string& id,
              bool cycling);
   void Retry(BrowserWindowInterface* window);
-  void PrepareRestore(BrowserWindowInterface* window);
 
  private:
   explicit SpaceLock(Profile* profile);
