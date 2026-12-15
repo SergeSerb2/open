@@ -207,7 +207,19 @@
    }
 
    // What we have to do here is as follows:
-@@ -4836,9 +4844,7 @@
+@@ -4291,6 +4299,11 @@
+           multi_contents_view_->GetActiveContentsView());
+       restore_focus_on_activation_ = true;
+     } else {
++#if BUILDFLAG(IS_LINUX)
++      // A promoted Glance moves to a new pane. Aura drops keys sent to a
++      // hidden renderer, so lay out its native host before assigning focus.
++      GetWidget()->LayoutRootViewIfNecessary();
++#endif
+       multi_contents_view_->GetActiveContentsView()->RequestFocus();
+     }
+   }
+@@ -4836,9 +4849,7 @@
    }
 
    LayoutSuperclass<views::View>(this);
@@ -217,7 +229,7 @@
 
    // TODO(jamescook): Why was this in the middle of layout code?
    toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
-@@ -5115,9 +5121,7 @@
+@@ -5115,9 +5126,7 @@
    if (GetIsNormalType()) {
      open_desktop::InitializeWindow(browser_);
      open_desktop::InstallSyncPreview(browser_, multi_contents_view_);
