@@ -23,6 +23,7 @@
 #include "chrome/browser/ui/webui/help/version_updater.h"
 #include "open/floating_view.h"
 #include "open/library_media.h"
+#include "open/shortcuts.h"
 #include "open/welcome_import.h"
 
 class PrefService;
@@ -187,6 +188,11 @@ class Panel : public PanelBase,
     std::vector<std::string> tab_ids;
   };
   std::optional<ContainerDeletion> pending_deletion_;
+  struct ShortcutConfirmation {
+    std::string token;
+    ShortcutEdit edit;
+  };
+  std::optional<ShortcutConfirmation> pending_shortcut_;
   size_t step_ = 0;
   std::vector<uint32_t> essentials_;
   std::string history_sort_ = "date";

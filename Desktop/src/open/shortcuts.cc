@@ -1,6 +1,7 @@
 #include "open/shortcuts.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 
 #include "base/check.h"
@@ -400,63 +401,83 @@ bool IsShortcutCustomized(Profile* profile, std::string_view action) {
          profile->GetPrefs()->GetDict(kShortcutOverridesPref).contains(action);
 }
 
-namespace {
-bool IsReservedBrowserAccelerator(int code, int modifiers) {
-  // overlays.cc consumes Alt+F for the application menu before the binding table.
-  return code == ui::VKEY_F && modifiers == kAlt;
+bool IsAddressBarAccelerator(int code, int modifiers) {
+#if BUILDFLAG(IS_MAC)
+  if (code == ui::VKEY_K && modifiers == kAccel)
+    return true;
+#endif
+  return code == ui::VKEY_F6 && !modifiers;
 }
-}  // namespace
 
-std::string SetShortcutBinding(Profile* profile,
-                               std::string_view action,
-                               int code,
-                               int modifiers,
-                               bool force) {
+base::expected<ShortcutEdit, std::string> PrepareShortcutEdit(
+    Profile* profile,
+    std::string_view action,
+    std::optional<int> code,
+    int modifiers) {
   const auto* entry = FindShortcut(action);
   if (!profile || !entry)
-    return "invalid";
+    return base::unexpected("invalid");
   if (entry->locked)
-    return "locked";
-  const bool is_f_key = code >= ui::VKEY_F1 && code <= ui::VKEY_F12;
-  const int mask = kCtrl | kAlt | kShift | Event::kMetaKey;
-  modifiers &= mask;
-  if (!code || (!is_f_key && (modifiers & (kCtrl | kAlt | Event::kMetaKey)) == 0))
-    return "invalid";
-  if (IsReservedBrowserAccelerator(code, modifiers))
-    return "locked-conflict:Application Menu";
+    return base::unexpected("locked");
 
-  // Recording the primary default restores all alternate chords too.
-  if (code == entry->code && modifiers == entry->modifiers)
-    return ResetShortcutBinding(profile, action, force);
-
-  // Check conflicts against current effective bindings.
-  std::vector<std::string> conflicting_user_actions;
-  for (const auto& other : EffectiveShortcuts(profile)) {
-    if (other.action == action || !other.code)
-      continue;
-    if (other.code == code && other.modifiers == modifiers) {
-      if (other.locked)
-        return "locked-conflict:" + std::string(other.title);
-      if (!force)
-        return "conflict:" + std::string(other.action) + ":" +
-               std::string(other.title);
-      conflicting_user_actions.emplace_back(other.action);
+  ShortcutEdit edit{*entry, true, {}};
+  if (code) {
+    const bool is_f_key = *code >= ui::VKEY_F1 && *code <= ui::VKEY_F12;
+    const int required = kCtrl | kAlt | Event::kMetaKey;
+    modifiers &= required | kShift;
+    if (!*code || (!is_f_key && !(modifiers & required)))
+      return base::unexpected("invalid");
+    // Recording the primary default also restores all alternate chords.
+    if (*code != entry->code || modifiers != entry->modifiers) {
+      edit.restore_defaults = false;
+      edit.target.code = *code;
+      edit.target.modifiers = modifiers;
     }
   }
 
+  const auto current = EffectiveShortcuts(profile);
+  const std::array custom = {edit.target};
+  const auto desired = edit.restore_defaults ? RegisteredShortcuts()
+                                             : std::span<const Binding>(custom);
+  for (const auto& chord : desired) {
+    if (chord.action != action || !chord.code)
+      continue;
+    // These are consumed before the editable table in Host::Key.
+    if (chord.code == ui::VKEY_F && chord.modifiers == kAlt)
+      return base::unexpected("locked-conflict:Application Menu");
+    if (IsAddressBarAccelerator(chord.code, chord.modifiers))
+      return base::unexpected("locked-conflict:Focus Address Bar");
+    for (const auto& other : current) {
+      if (other.action == action || other.code != chord.code ||
+          other.modifiers != chord.modifiers)
+        continue;
+      if (other.locked)
+        return base::unexpected("locked-conflict:" + std::string(other.title));
+      if (!std::ranges::contains(edit.conflicts, other.action, &Binding::action))
+        edit.conflicts.push_back(other);
+    }
+  }
+  return edit;
+}
+
+void CommitShortcutEdit(Profile* profile, const ShortcutEdit& edit) {
   auto* prefs = profile->GetPrefs();
   {
     ScopedDictPrefUpdate update(prefs, kShortcutOverridesPref);
-    for (const auto& other_action : conflicting_user_actions) {
-      update->Set(other_action,
+    for (const auto& other : edit.conflicts) {
+      update->Set(other.action,
                   base::DictValue().Set("code", 0).Set("modifiers", 0));
     }
-    update->Set(action, base::DictValue()
-                            .Set("code", code)
-                            .Set("modifiers", modifiers));
+    if (edit.restore_defaults) {
+      update->Remove(edit.target.action);
+    } else {
+      update->Set(edit.target.action,
+                  base::DictValue()
+                      .Set("code", edit.target.code)
+                      .Set("modifiers", edit.target.modifiers));
+    }
   }
   prefs->CommitPendingWrite();
-  return {};
 }
 
 bool ClearShortcutBinding(Profile* profile, std::string_view action) {
@@ -470,52 +491,6 @@ bool ClearShortcutBinding(Profile* profile, std::string_view action) {
   }
   prefs->CommitPendingWrite();
   return true;
-}
-
-std::string ResetShortcutBinding(Profile* profile,
-                                 std::string_view action,
-                                 bool force) {
-  const auto* entry = FindShortcut(action);
-  if (!profile || !entry)
-    return "invalid";
-  if (entry->locked)
-    return "locked";
-
-  // Removing the override restores EVERY default chord for `action` (both
-  // primary and secondary bindings such as F3 for Find Next). Check all of them.
-  std::vector<std::string> conflicting_user_actions;
-  const auto current = EffectiveShortcuts(profile);
-  for (const auto& def : RegisteredShortcuts()) {
-    if (def.action != action || !def.code)
-      continue;
-    if (IsReservedBrowserAccelerator(def.code, def.modifiers))
-      return "locked-conflict:Application Menu";
-    for (const auto& other : current) {
-      if (other.action == action || !other.code)
-        continue;
-      if (other.code == def.code && other.modifiers == def.modifiers) {
-        if (other.locked)
-          return "locked-conflict:" + std::string(other.title);
-        if (!force)
-          return "conflict:" + std::string(other.action) + ":" +
-                 std::string(other.title);
-        if (!std::ranges::contains(conflicting_user_actions, other.action))
-          conflicting_user_actions.emplace_back(other.action);
-      }
-    }
-  }
-
-  auto* prefs = profile->GetPrefs();
-  {
-    ScopedDictPrefUpdate update(prefs, kShortcutOverridesPref);
-    for (const auto& other_action : conflicting_user_actions) {
-      update->Set(other_action,
-                  base::DictValue().Set("code", 0).Set("modifiers", 0));
-    }
-    update->Remove(action);
-  }
-  prefs->CommitPendingWrite();
-  return {};
 }
 
 void ResetAllShortcuts(Profile* profile) {

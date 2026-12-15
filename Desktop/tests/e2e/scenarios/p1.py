@@ -2910,62 +2910,116 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             what="Glance modifier pill switched to ctrl",
         )
 
-        # 4) Shortcuts pane: locked conflict alert (Accel+w & Alt+f), rebind library-toggle, send NEW chord, reset with confirmation.
+        # 4) Shortcuts pane. Give Find Next's two defaults to different actions.
+        ctx.step("open_shortcut_conflicts")
         set_click(b, w1, '.cat-btn[data-pane="shortcuts"]')
 
-        # Recording Find Next's primary default also restores its F3 alternate.
         def chords_for(action: str) -> list[str]:
             return next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == action)
 
+        def record(action: str, chord: str) -> None:
+            set_click(b, w1, f'.shortcut-keycap[data-action="{action}"]')
+            b.call("input.key", window=w1, chord=chord, surface="settings")
+
+        prompt = "#shortcut-conflict-dialog[open] #shortcut-conflict-msg"
+        reset_find = '.shortcut-row[data-action="key_findAgain"] .shortcut-reset'
         find_defaults = chords_for("key_findAgain")
-        ctx.assert_true("F3" in find_defaults, "Find Next starts with its alternate F3")
-        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
-        b.call("input.key", window=w1, chord="F3", surface="settings")
-        set_click(b, w1, "#conflict-reassign-btn")
-        wait_until(lambda: chords_for("library-toggle") == ["F3"] and not chords_for("key_findAgain"),
-                   what="Library owns F3 after confirmed reassignment")
-        set_click(b, w1, '.shortcut-keycap[data-action="key_findAgain"]')
-        b.call("input.key", window=w1, chord="Accel+g", surface="settings")
-        conflict = set_element(b, "#shortcut-conflict-dialog[open] #shortcut-conflict-msg")
-        ctx.assert_true("Library" in conflict["text"], "alternate conflict identifies Library", actual=conflict)
-        set_click(b, w1, "#conflict-cancel-btn")
-        ctx.assert_eq(chords_for("library-toggle"), ["F3"], "cancel preserved Library binding")
-        ctx.assert_eq(chords_for("key_findAgain"), [], "cancel kept Find Next disabled")
-        set_click(b, w1, '.shortcut-keycap[data-action="key_findAgain"]')
-        b.call("input.key", window=w1, chord="Accel+g", surface="settings")
+        ctx.assert_eq(find_defaults, ["Accel+G", "F3"], "Find Next starts with both defaults")
+
+        def reassign_f3() -> None:
+            record("library-toggle", "F3")
+            ctx.assert_true("Find Next" in set_element(b, prompt)["text"], "F3 identifies Find Next")
+            set_click(b, w1, "#conflict-reassign-btn")
+            wait_until(lambda: chords_for("library-toggle") == ["F3"] and not chords_for("key_findAgain"),
+                       what="Library owns F3 after confirmed reassignment")
+
+        # Even when the primary is free, recording it restores the alternate too.
+        reassign_f3()
+        record("key_findAgain", "Accel+g")
+        conflict = set_element(b, prompt)
+        ctx.assert_true("Library Toggle" in conflict["text"], "alternate conflict identifies Library", actual=conflict)
         set_click(b, w1, "#conflict-reassign-btn")
         wait_until(lambda: chords_for("key_findAgain") == find_defaults and not chords_for("library-toggle"),
-                   what="confirmed default restored both Find Next chords exclusively")
+                   what="confirmed primary default restored both Find Next chords exclusively")
+
+        reassign_f3()
+        record("duplicate-tab", "Accel+g")
+        wait_until(lambda: chords_for("duplicate-tab") == ["Accel+G"], what="Duplicate Tab owns Accel+G")
+
+        def check_prompt() -> None:
+            msg = set_element(b, prompt)["text"]
+            for label in ("Find Next", "Duplicate Tab", "Library Toggle", "F3", "+G"):
+                ctx.assert_true(label in msg, f"confirmation identifies {label}", actual=msg)
+
+        def check_unchanged() -> None:
+            wait_until(lambda: b.call("settings.rendered", selector=prompt) is None,
+                       what="shortcut confirmation closed")
+            ctx.assert_eq(chords_for("key_findAgain"), [], "Find Next stayed disabled")
+            ctx.assert_eq(chords_for("library-toggle"), ["F3"], "Library kept F3")
+            ctx.assert_eq(chords_for("duplicate-tab"), ["Accel+G"], "Duplicate Tab kept Accel+G")
+
+        set_click(b, w1, reset_find)
+        check_prompt()
+        set_click(b, w1, "#conflict-cancel-btn")
+        check_unchanged()
+        record("key_findAgain", "Accel+g")
+        check_prompt()
+        b.call("input.key", window=w1, chord="Escape", surface="settings")
+        check_unchanged()
+
+        # Change an owner's shortcut policy through the socket while the modal is open.
+        set_click(b, w1, reset_find)
+        check_prompt()
+        b.call("pref.set", name="shortcuts.conflict.library-toggle", value="browser")
+        set_click(b, w1, "#conflict-reassign-btn")
+        stale = set_element(b, "#shortcuts-alert")
+        ctx.assert_true("Shortcuts changed" in stale["text"], "stale confirmation rejected", actual=stale)
+        check_unchanged()
+        b.call("pref.set", name="shortcuts.conflict.library-toggle", value="website")
+
+        set_click(b, w1, reset_find)
+        check_prompt()
+        set_click(b, w1, "#conflict-reassign-btn")
+        wait_until(lambda: chords_for("key_findAgain") == find_defaults
+                   and not chords_for("library-toggle") and not chords_for("duplicate-tab"),
+                   what="confirmed reset restored both chords and cleared both owners")
         set_click(b, w1, "#shortcuts-reset-all")
         set_click(b, w1, "#reset-all-confirm-btn")
         wait_until(lambda: bool(chords_for("library-toggle")), what="Library default restored")
 
+        ctx.step("open_reserved_and_rebound_shortcuts")
         set_click(b, w1, "#shortcuts-search")
         b.call("input.type", window=w1, text="Library", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')
 
-        defaults = next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == "library-toggle")
+        defaults = chords_for("library-toggle")
         ctx.assert_non_empty(defaults, "Library has a default shortcut")
         set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
         set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="true"]')
         set_click(b, w1, "#settings-filter")
         b.call("input.key", window=w1, chord="Backspace", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="false"]')
-        ctx.assert_eq(next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == "library-toggle"),
-                      defaults, "Backspace outside the recorder kept the binding")
-        # Locked conflict check (Accel+w belongs to locked close-tab; Alt+f reserved by app menu).
-        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
-        b.call("input.key", window=w1, chord="Accel+w", surface="settings")
-        alert = set_element(b, "#shortcuts-alert")
-        ctx.assert_true("reserved" in alert["text"].lower(), "locked conflict alert shown", actual=alert)
-        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
-        b.call("input.key", window=w1, chord="Alt+f", surface="settings")
-        alert_altf = set_element(b, "#shortcuts-alert")
-        ctx.assert_true("reserved" in alert_altf["text"].lower(), "Alt+F reserved conflict alert shown", actual=alert_altf)
+        ctx.assert_eq(chords_for("library-toggle"), defaults, "Backspace outside the recorder kept the binding")
+        address_keys = ["F6"]
+        if sys.platform == "darwin":
+            address_keys.append("Accel+k")
+        reserved = {"Accel+w": "Close Tab", "Alt+f": "Application Menu"}
+        reserved.update(dict.fromkeys(address_keys, "Focus Address Bar"))
+        for chord, owner in reserved.items():
+            record("library-toggle", chord)
+            alert = set_element(b, "#shortcuts-alert")
+            ctx.assert_true("reserved" in alert["text"] and owner in alert["text"],
+                            f"{chord} reserved by {owner}", actual=alert)
+            ctx.assert_eq(chords_for("library-toggle"), defaults, f"{chord} left Library unchanged")
 
-        # Real rebind to Accel+Shift+y -> close Settings -> press Accel+Shift+y in browser -> Library opens!
-        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
-        b.call("input.key", window=w1, chord="Accel+Shift+y", surface="settings")
+        # A modified F6 and non-Mac Ctrl+K remain editable.
+        record("library-toggle", "Shift+F6")
+        wait_until(lambda: chords_for("library-toggle") == ["Shift+F6"], what="Shift+F6 is editable")
+        if sys.platform != "darwin":
+            record("library-toggle", "Accel+k")
+            wait_until(lambda: chords_for("library-toggle") == ["Accel+K"], what="Ctrl+K is editable")
+
+        record("library-toggle", "Accel+Shift+y")
         wait_until(
             lambda: any(
                 s["action"] == "library-toggle" and any("Y" in ch for ch in s["chords"])
@@ -2978,6 +3032,14 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("settings.close")
         ctx.assert_eq(b.call("library.state", window=w1)["open"], False, "Library closed before rebound chord")
         b.call("window.focus", window=w1)
+        for chord in address_keys:
+            ctx.assert_eq(b.call("ui.state", window=w1)["urlbar"]["open"], False, "address bar starts closed")
+            b.call("input.key", window=w1, chord=chord)
+            wait_until(lambda: b.call("ui.state", window=w1)["urlbar"]["open"],
+                       what=f"{chord} opened the address bar")
+            b.call("input.key", window=w1, chord="Escape")
+            wait_until(lambda: not b.call("ui.state", window=w1)["urlbar"]["open"],
+                       what="Escape closed the address bar")
         b.call("input.key", window=w1, chord="Accel+Shift+y")
         wait_until(
             lambda: b.call("library.state", window=w1)["open"] is True,

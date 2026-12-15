@@ -205,15 +205,7 @@ let deletePending = false;
 let shortcutsQuery = '';
 let recordingAction = '';
 let invalidTimer: number | null = null;
-let pendingConflictBind: {
-  action: string;
-  key: string;
-  ctrl: boolean;
-  alt: boolean;
-  shift: boolean;
-  meta: boolean;
-} | null = null;
-let pendingConflictReset = '';
+let pendingShortcutConfirmation = '';
 let shortcutAlertText = '';
 let shortcutAlertKind = '';
 let draggingContainerId = '';
@@ -426,23 +418,25 @@ searchAddForm.addEventListener('submit', async (ev) => {
 });
 
 // Shortcut conflict modal
-conflictCancelBtn.addEventListener('click', () => {
-  pendingConflictBind = null;
-  pendingConflictReset = '';
+function finishShortcutConflict(confirm: boolean): void {
+  const confirmation = pendingShortcutConfirmation;
+  pendingShortcutConfirmation = '';
   conflictDialog.close();
-});
-conflictReassignBtn.addEventListener('click', async () => {
-  const req = pendingConflictBind;
-  const resetAct = pendingConflictReset;
-  pendingConflictBind = null;
-  pendingConflictReset = '';
-  conflictDialog.close();
-  if (req) {
-    await runCommand(handler, 'settings.shortcuts.bind', {...req, force: true});
-  } else if (resetAct) {
-    await runCommand(handler, 'settings.shortcuts.reset', {action: resetAct, force: true});
+  if (!confirmation)
+    return;
+  if (confirm) {
+    void editShortcut('confirm', {confirmation});
+  } else {
+    void runCommand(handler, 'settings.shortcuts.cancel', {confirmation});
   }
+}
+
+conflictCancelBtn.addEventListener('click', () => finishShortcutConflict(false));
+conflictDialog.addEventListener('cancel', (ev) => {
+  ev.preventDefault();
+  finishShortcutConflict(false);
 });
+conflictReassignBtn.addEventListener('click', () => finishShortcutConflict(true));
 
 resetAllCancelBtn.addEventListener('click', () => resetAllDialog.close());
 resetAllConfirmBtn.addEventListener('click', () => {
@@ -1237,37 +1231,39 @@ document.addEventListener('keydown', (ev) => {
   if (art)
     art.textContent = key.toUpperCase();
 
-  void runCommand(handler, 'settings.shortcuts.bind', req).then((res) => {
-    if (res.ok) {
-      shortcutAlertText = '';
-      shortcutAlertKind = '';
-      return;
-    }
-    const err = res.error ?? '';
-    if (err.startsWith('locked-conflict:')) {
-      const other = err.slice('locked-conflict:'.length);
-      const otherTitle = currentPayload?.shortcuts.find(s => s.action === other)?.title ?? other;
-      shortcutAlertText = `That shortcut is reserved by "${otherTitle}" and cannot be reassigned.`;
-      shortcutAlertKind = 'locked';
-      updateShortcutsList();
-    } else if (err.startsWith('conflict:')) {
-      const parts = err.slice('conflict:'.length).split(':');
-      const otherAction = parts[0] ?? '';
-      const otherTitle = parts.slice(1).join(':') ||
-          currentPayload?.shortcuts.find(s => s.action === otherAction)?.title ||
-          otherAction;
-      pendingConflictBind = req;
-      pendingConflictReset = '';
-      conflictMsg.textContent = `This shortcut is already assigned to "${otherTitle}". Reassign it?`;
-      conflictDialog.showModal();
-      updateShortcutsList();
-    } else {
-      shortcutAlertText = `Could not bind shortcut (${err || 'invalid'}).`;
-      shortcutAlertKind = 'error';
-      updateShortcutsList();
-    }
-  });
+  void editShortcut('bind', req);
 }, true);
+
+async function editShortcut(
+    operation: 'bind' | 'reset' | 'confirm',
+    request: Record<string, unknown>): Promise<void> {
+  const res = await runCommand(handler, `settings.shortcuts.${operation}`, request);
+  shortcutAlertText = '';
+  shortcutAlertKind = '';
+  if (res.ok)
+    return;
+
+  const err = res.error ?? '';
+  if (err === 'conflict' && typeof res.confirmation === 'string' &&
+      Array.isArray(res.conflicts) && res.conflicts.length) {
+    const owners = res.conflicts.map(({title, chord}) => `"${title}" (${chord})`);
+    conflictMsg.textContent =
+        `Reassign to "${res.title}"? This will remove all shortcuts from ${owners.join(' and ')}.`;
+    pendingShortcutConfirmation = res.confirmation;
+    conflictDialog.showModal();
+  } else if (err.startsWith('locked-conflict:')) {
+    const other = err.slice('locked-conflict:'.length);
+    shortcutAlertText = `That shortcut is reserved by "${other}" and cannot be reassigned.`;
+    shortcutAlertKind = 'locked';
+  } else if (err === 'stale-confirmation') {
+    shortcutAlertText = 'Shortcuts changed. Review the current bindings and try again.';
+    shortcutAlertKind = 'error';
+  } else {
+    shortcutAlertText = `Could not change shortcut (${err || 'invalid'}).`;
+    shortcutAlertKind = 'error';
+  }
+  updateShortcutsList();
+}
 
 function updateShortcutsList(): void {
   if (!currentPayload)
@@ -1391,27 +1387,7 @@ function updateShortcutsList(): void {
         resetBtn.appendChild(svgIcon('retry', 13));
         resetBtn.addEventListener('click', () => {
           shortcutAlertText = '';
-          void runCommand(handler, 'settings.shortcuts.reset', {action: sc.action, force: false})
-              .then((res) => {
-                if (res.ok)
-                  return;
-                const err = res.error ?? '';
-                if (err.startsWith('locked-conflict:')) {
-                  const other = err.slice('locked-conflict:'.length);
-                  shortcutAlertText = `Default shortcut is reserved by "${other}" and cannot be restored.`;
-                  shortcutAlertKind = 'locked';
-                  updateShortcutsList();
-                } else if (err.startsWith('conflict:')) {
-                  const parts = err.slice('conflict:'.length).split(':');
-                  const otherTitle = parts.slice(1).join(':') || parts[0] || 'another action';
-                  pendingConflictBind = null;
-                  pendingConflictReset = sc.action;
-                  conflictMsg.textContent =
-                      `Restoring "${sc.title}" conflicts with "${otherTitle}". Reassign it?`;
-                  conflictDialog.showModal();
-                  updateShortcutsList();
-                }
-              });
+          void editShortcut('reset', {action: sc.action});
         });
         controls.appendChild(resetBtn);
       }
