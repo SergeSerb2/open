@@ -1,0 +1,746 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Adapted from Zen Browser:
+//   src/zen/live-folders/ZenLiveFoldersManager.sys.mjs (commit a9b6d24f)
+//   src/zen/live-folders/providers/RssLiveFolder.sys.mjs (commit a9b6d24f)
+
+#include "open/live_folders.h"
+
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "base/auto_reset.h"
+#include "base/containers/flat_set.h"
+#include "base/containers/span.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_writer.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/supports_user_data.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "base/uuid.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/restore_type.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
+#include "net/base/load_flags.h"
+#include "net/base/net_errors.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/tab_data.h"
+#include "services/data_decoder/public/cpp/data_decoder.h"
+#include "services/data_decoder/public/cpp/safe_xml_parser.h"
+#include "services/data_decoder/public/mojom/xml_parser.mojom.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/simple_url_loader.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
+#include "ui/base/page_transition_types.h"
+
+namespace open_desktop::live_folders {
+namespace {
+
+constexpr char kServiceKey[] = "open.live_folders.service";
+constexpr size_t kMaxResponseBytes = 5 * 1024 * 1024;
+constexpr int kDefaultMaxItems = 10;
+constexpr int64_t kDefaultIntervalMs = 30 * 60 * 1000;
+
+constexpr net::NetworkTrafficAnnotationTag kLiveFolderTrafficAnnotation =
+    net::DefineNetworkTrafficAnnotation("open_live_folder_fetch", R"(
+        semantics {
+          sender: "Open Desktop Live Folders"
+          description:
+            "Fetches RSS or Atom feeds configured by the user as Live Folders."
+          trigger:
+            "User creates a Live Folder, manually refreshes it, or the "
+            "periodic refresh interval elapses."
+          data: "Feed URL and container cookies for the folder's Space."
+          destination: OTHER
+          destination_other: "User-configured feed URL."
+          internal {
+            contacts {
+              owners: "//open/OWNERS"
+            }
+          }
+          user_data {
+            type: USER_CONTENT
+          }
+          last_reviewed: "2026-12-14"
+        }
+        policy {
+          cookies_allowed: YES
+          cookies_store: "Space container storage partition"
+          setting: "Users can delete the Live Folder to stop fetching."
+          policy_exception_justification: "Not enterprise managed."
+        })");
+
+struct FeedItem {
+  std::string id;
+  std::string title;
+  GURL url;
+};
+
+struct LiveFolderEntry {
+  std::string id;
+  std::string type;
+  std::string url;
+  int max_items = kDefaultMaxItems;
+  int64_t time_range_ms = 0;
+  int64_t interval_ms = kDefaultIntervalMs;
+  int64_t last_fetched_ms = 0;
+  std::optional<std::string> last_error;
+  std::unique_ptr<network::SimpleURLLoader> loader;
+  base::OneShotTimer timer;
+  std::vector<base::OnceCallback<void(bool)>> pending_callbacks;
+};
+
+std::string LocalTagName(const std::string& tag) {
+  const size_t colon = tag.rfind(':');
+  return colon == std::string::npos ? tag : tag.substr(colon + 1);
+}
+
+std::string ExtractText(const base::Value& element) {
+  std::string out;
+  const auto* children = data_decoder::GetXmlElementChildren(element);
+  if (!children) {
+    return out;
+  }
+  for (const auto& child : *children) {
+    if (!child.is_dict()) {
+      continue;
+    }
+    if (data_decoder::IsXmlElementOfType(
+            child, data_decoder::mojom::XmlParser::kTextNodeType) ||
+        data_decoder::IsXmlElementOfType(
+            child, data_decoder::mojom::XmlParser::kCDataNodeType)) {
+      if (const auto* text =
+              child.GetDict().FindString(data_decoder::mojom::XmlParser::kTextKey)) {
+        out.append(*text);
+      }
+    }
+  }
+  base::TrimWhitespaceASCII(out, base::TRIM_ALL, &out);
+  return out;
+}
+
+const base::Value* FindChildByLocalName(const base::Value& element,
+                                        std::string_view local_name) {
+  const auto* children = data_decoder::GetXmlElementChildren(element);
+  if (!children) {
+    return nullptr;
+  }
+  for (const auto& child : *children) {
+    std::string tag;
+    if (data_decoder::GetXmlElementTagName(child, &tag) &&
+        LocalTagName(tag) == local_name) {
+      return &child;
+    }
+  }
+  return nullptr;
+}
+
+std::vector<const base::Value*> FindChildrenByLocalName(
+    const base::Value& element,
+    std::string_view local_name) {
+  std::vector<const base::Value*> matches;
+  const auto* children = data_decoder::GetXmlElementChildren(element);
+  if (!children) {
+    return matches;
+  }
+  for (const auto& child : *children) {
+    std::string tag;
+    if (data_decoder::GetXmlElementTagName(child, &tag) &&
+        LocalTagName(tag) == local_name) {
+      matches.push_back(&child);
+    }
+  }
+  return matches;
+}
+
+bool ParseFeedXml(const base::Value& root,
+                  int max_items,
+                  int64_t time_range_ms,
+                  std::vector<FeedItem>* out_items) {
+  std::string raw_root;
+  if (!data_decoder::GetXmlElementTagName(root, &raw_root)) {
+    return false;
+  }
+  const std::string root_name = LocalTagName(raw_root);
+  if (root_name != "rss" && root_name != "feed" && root_name != "RDF") {
+    return false;
+  }
+
+  const bool is_atom = root_name == "feed";
+  std::vector<const base::Value*> nodes;
+  if (is_atom) {
+    nodes = FindChildrenByLocalName(root, "entry");
+  } else if (root_name == "rss") {
+    if (const auto* channel = FindChildByLocalName(root, "channel")) {
+      nodes = FindChildrenByLocalName(*channel, "item");
+    }
+  } else {
+    nodes = FindChildrenByLocalName(root, "item");
+  }
+
+  const base::Time now = base::Time::Now();
+  const base::Time cutoff = now - base::Milliseconds(time_range_ms);
+
+  for (const auto* node : nodes) {
+    std::string title;
+    if (const auto* title_el = FindChildByLocalName(*node, "title")) {
+      title = ExtractText(*title_el);
+    }
+
+    std::string raw_url;
+    if (is_atom) {
+      for (const auto* link_el : FindChildrenByLocalName(*node, "link")) {
+        std::string href = data_decoder::GetXmlElementAttribute(*link_el, "href");
+        base::TrimWhitespaceASCII(href, base::TRIM_ALL, &href);
+        if (!href.empty()) {
+          raw_url = std::move(href);
+          break;
+        }
+      }
+    } else if (const auto* link_el = FindChildByLocalName(*node, "link")) {
+      raw_url = ExtractText(*link_el);
+    }
+
+    std::string item_id;
+    if (const auto* id_el =
+            FindChildByLocalName(*node, is_atom ? "id" : "guid")) {
+      item_id = ExtractText(*id_el);
+    }
+    if (item_id.empty()) {
+      item_id = raw_url;
+    }
+
+    std::string date_str;
+    if (const auto* date_el =
+            FindChildByLocalName(*node, is_atom ? "updated" : "pubDate")) {
+      date_str = ExtractText(*date_el);
+    }
+
+    if (raw_url.empty() || date_str.empty()) {
+      continue;
+    }
+    GURL parsed(raw_url);
+    if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS()) {
+      continue;
+    }
+    base::Time item_time;
+    if (!base::Time::FromString(date_str.c_str(), &item_time)) {
+      continue;
+    }
+    if (time_range_ms > 0 && item_time < cutoff) {
+      continue;
+    }
+
+    out_items->push_back({std::move(item_id), std::move(title), std::move(parsed)});
+    if (static_cast<int>(out_items->size()) >= max_items) {
+      break;
+    }
+  }
+  return true;
+}
+
+BrowserWindowInterface* FindWindowForFolder(Profile* profile,
+                                            const std::string& folder_id) {
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile) {
+      continue;
+    }
+    auto* spaces = WindowSpaces::MaybeFrom(window);
+    if (spaces && spaces->FindFolder(folder_id)) {
+      return window;
+    }
+  }
+  return nullptr;
+}
+
+class LiveFoldersService : public base::SupportsUserData::Data {
+ public:
+  explicit LiveFoldersService(Profile* profile) : profile_(profile) {
+    Load();
+  }
+  ~LiveFoldersService() override = default;
+
+  static LiveFoldersService& From(Profile* profile) {
+    auto* existing =
+        static_cast<LiveFoldersService*>(profile->GetUserData(kServiceKey));
+    if (!existing) {
+      auto created = std::make_unique<LiveFoldersService>(profile);
+      existing = created.get();
+      profile->SetUserData(kServiceKey, std::move(created));
+    }
+    return *existing;
+  }
+
+  static LiveFoldersService* FindOwner(const std::string& folder_id,
+                                       BrowserWindowInterface** out_window) {
+    for (auto* window : GetAllBrowserWindowInterfaces()) {
+      auto* spaces = WindowSpaces::MaybeFrom(window);
+      if (!spaces || !spaces->FindFolder(folder_id)) {
+        continue;
+      }
+      auto& service = From(window->GetProfile());
+      if (service.entries_.contains(folder_id)) {
+        if (out_window) {
+          *out_window = window;
+        }
+        return &service;
+      }
+    }
+    return nullptr;
+  }
+
+  bool pruning() const { return pruning_; }
+
+  std::string CreateFolder(BrowserWindowInterface* window,
+                           const std::string& type,
+                           const GURL& url,
+                           std::string name) {
+    auto& spaces = WindowSpaces::From(window);
+    base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    if (name.empty()) {
+      name = "Live Feed";
+    }
+    std::string folder_id =
+        spaces.CreateLiveFolder(window, spaces.active(), std::move(name));
+    auto entry = std::make_unique<LiveFolderEntry>();
+    entry->id = folder_id;
+    entry->type = type;
+    entry->url = url.spec();
+    entries_.emplace(folder_id, std::move(entry));
+    Save();
+    RefreshFolder(folder_id, base::DoNothing());
+    return folder_id;
+  }
+
+  std::optional<base::DictValue> GetFolder(const std::string& folder_id,
+                                           BrowserWindowInterface* window) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return std::nullopt;
+    }
+    const auto& entry = *it->second;
+    const auto* folder = WindowSpaces::From(window).FindFolder(folder_id);
+    if (!folder) {
+      return std::nullopt;
+    }
+    base::ListValue items;
+    for (auto* tab : *window->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.folder() != folder_id || !data.live_folder_item_id().has_value()) {
+        continue;
+      }
+      auto* contents = tab->GetContents();
+      std::string tab_url = contents->GetLastCommittedURL().spec();
+      if (tab_url.empty() && data.pinned_entry().has_value()) {
+        tab_url = data.pinned_entry()->virtual_url().spec();
+      }
+      items.Append(
+          base::DictValue()
+              .Set("tab", OpenTabData::Id(tab))
+              .Set("item_id", *data.live_folder_item_id())
+              .Set("url", std::move(tab_url))
+              .Set("loaded",
+                   contents->GetPrimaryMainFrame()->IsRenderFrameLive()));
+    }
+    const int item_count = static_cast<int>(items.size());
+    return base::DictValue()
+        .Set("id", entry.id)
+        .Set("type", entry.type)
+        .Set("collapsed", folder->collapsed)
+        .Set("error", entry.last_error.has_value()
+                          ? base::Value(*entry.last_error)
+                          : base::Value())
+        .Set("item_count", item_count)
+        .Set("items", std::move(items));
+  }
+
+  bool RefreshFolder(const std::string& folder_id,
+                     base::OnceCallback<void(bool)> done) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return false;
+    }
+    auto* entry = it->second.get();
+    entry->pending_callbacks.push_back(std::move(done));
+    if (entry->loader) {
+      return true;
+    }
+    StartFetch(folder_id);
+    return true;
+  }
+
+  void RecordDismissal(const std::string& composite_item_id) {
+    if (pruning_ || composite_item_id.empty()) {
+      return;
+    }
+    dismissed_items_.insert(composite_item_id);
+    Save();
+  }
+
+  void DeleteFolder(const std::string& folder_id) {
+    entries_.erase(folder_id);
+    const std::string prefix = folder_id + ":";
+    std::erase_if(dismissed_items_, [&](const std::string& item) {
+      return item.starts_with(prefix);
+    });
+    Save();
+  }
+
+ private:
+  void StartFetch(const std::string& folder_id) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto* entry = it->second.get();
+    auto* window = FindWindowForFolder(profile_, folder_id);
+    if (!window) {
+      FinishFetch(folder_id, false);
+      return;
+    }
+    auto& spaces = WindowSpaces::From(window);
+    const auto* folder = spaces.FindFolder(folder_id);
+    const auto* space = folder ? spaces.Find(folder->space) : nullptr;
+    const std::string container = space ? space->container : std::string();
+
+    auto request = std::make_unique<network::ResourceRequest>();
+    request->url = GURL(entry->url);
+    request->method = "GET";
+    request->load_flags = net::LOAD_BYPASS_CACHE;
+    request->credentials_mode = network::mojom::CredentialsMode::kInclude;
+
+    auto* partition = profile_->GetStoragePartition(
+        ContainerStoragePartitionConfig(profile_, container));
+    auto loader_factory = partition->GetURLLoaderFactoryForBrowserProcess();
+    entry->loader = network::SimpleURLLoader::Create(
+        std::move(request), kLiveFolderTrafficAnnotation);
+    entry->loader->DownloadToString(
+        loader_factory.get(),
+        base::BindOnce(&LiveFoldersService::OnFetchComplete,
+                       weak_.GetWeakPtr(), folder_id),
+        kMaxResponseBytes);
+  }
+
+  void OnFetchComplete(const std::string& folder_id,
+                       std::optional<std::string> body) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto* entry = it->second.get();
+    auto loader = std::move(entry->loader);
+    int response_code = 0;
+    if (loader && loader->ResponseInfo() && loader->ResponseInfo()->headers) {
+      response_code = loader->ResponseInfo()->headers->response_code();
+    }
+    if (!loader || loader->NetError() != net::OK || response_code < 200 ||
+        response_code >= 300 || !body.has_value()) {
+      entry->last_error = "failed-fetch";
+      Save();
+      ScheduleNext(folder_id);
+      FinishFetch(folder_id, true);
+      return;
+    }
+    data_decoder::DataDecoder::ParseXmlIsolated(
+        *body, data_decoder::mojom::XmlParser::WhitespaceBehavior::kIgnore,
+        base::BindOnce(&LiveFoldersService::OnXmlParsed, weak_.GetWeakPtr(),
+                       folder_id));
+  }
+
+  void OnXmlParsed(const std::string& folder_id,
+                   data_decoder::DataDecoder::ValueOrError result) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto* entry = it->second.get();
+    std::vector<FeedItem> items;
+    if (!result.has_value() ||
+        !ParseFeedXml(*result, entry->max_items, entry->time_range_ms,
+                      &items)) {
+      entry->last_error = "failed-fetch";
+      Save();
+      ScheduleNext(folder_id);
+      FinishFetch(folder_id, true);
+      return;
+    }
+
+    entry->last_error.reset();
+    entry->last_fetched_ms =
+        base::Time::Now().InMillisecondsSinceUnixEpoch();
+    ReconcileItems(folder_id, items);
+    Save();
+    ScheduleNext(folder_id);
+    FinishFetch(folder_id, true);
+  }
+
+  void ReconcileItems(const std::string& folder_id,
+                      const std::vector<FeedItem>& items) {
+    auto* window = FindWindowForFolder(profile_, folder_id);
+    if (!window) {
+      return;
+    }
+    auto& spaces = WindowSpaces::From(window);
+    const auto* folder = spaces.FindFolder(folder_id);
+    if (!folder) {
+      return;
+    }
+    const std::string space_id = folder->space;
+    const auto* space = spaces.Find(space_id);
+    const std::string container = space ? space->container : std::string();
+
+    base::flat_set<std::string> fresh_ids;
+    for (const auto& item : items) {
+      fresh_ids.insert(folder_id + ":" + item.id);
+    }
+
+    // Prune dismissed items that are no longer in a non-empty feed.
+    if (!items.empty()) {
+      const std::string prefix = folder_id + ":";
+      std::erase_if(dismissed_items_, [&](const std::string& id) {
+        return id.starts_with(prefix) && !fresh_ids.contains(id);
+      });
+    }
+
+    auto* strip = window->GetTabStripModel();
+    std::vector<tabs::TabHandle> to_remove;
+    base::flat_set<std::string> existing_ids;
+    for (auto* tab : *strip) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.folder() != folder_id || !data.live_folder_item_id().has_value()) {
+        continue;
+      }
+      const std::string& comp_id = *data.live_folder_item_id();
+      if (!fresh_ids.contains(comp_id)) {
+        to_remove.push_back(tab->GetHandle());
+      } else {
+        existing_ids.insert(comp_id);
+      }
+    }
+
+    if (!to_remove.empty()) {
+      base::AutoReset<bool> pruning(&pruning_, true);
+      for (auto handle : to_remove) {
+        if (strip->ContainsTab(handle)) {
+          strip->CloseTab(handle, CLOSE_NONE);
+        }
+      }
+    }
+
+    for (const auto& item : items) {
+      const std::string comp_id = folder_id + ":" + item.id;
+      if (existing_ids.contains(comp_id) || dismissed_items_.contains(comp_id)) {
+        continue;
+      }
+      existing_ids.insert(comp_id);
+
+      content::WebContents::CreateParams params(
+          profile_,
+          CreateContainerSiteInstance(profile_, item.url, container));
+      params.initially_hidden = true;
+      params.desired_renderer_state =
+          content::WebContents::CreateParams::kNoRendererProcess;
+      auto contents = content::WebContents::Create(params);
+
+      sessions::SerializedNavigationEntry nav;
+      nav.set_index(0);
+      nav.set_virtual_url(item.url);
+      nav.set_title(base::UTF8ToUTF16(
+          item.title.empty() ? item.url.spec() : item.title));
+      auto nav_entries =
+          sessions::ContentSerializedNavigationBuilder::ToNavigationEntries(
+              base::span_from_ref(nav), profile_);
+      contents->GetController().Restore(0, content::RestoreType::kRestored,
+                                        &nav_entries);
+
+      auto staged = base::DictValue()
+                        .Set("id", base::Uuid::GenerateRandomV4().AsLowercaseString())
+                        .Set("space", space_id)
+                        .Set("pin", item.url.spec())
+                        .Set("title", item.title.empty() ? item.url.spec()
+                                                         : item.title)
+                        .Set("folder", folder_id)
+                        .Set("live_item", comp_id);
+      if (!container.empty()) {
+        staged.Set("container", container);
+      }
+      OpenTabData::StageRestore(contents.get(), base::WriteJson(staged).value());
+
+      auto tab_model =
+          std::make_unique<tabs::TabModel>(std::move(contents), strip);
+      const int index = spaces.ConstrainIndex(*strip, tab_model.get(),
+                                              strip->count(), -1, true);
+      strip->AddTab(std::move(tab_model), index, ui::PAGE_TRANSITION_LINK,
+                    AddTabTypes::ADD_PINNED);
+    }
+    spaces.NotifyChanged();
+  }
+
+  void ScheduleNext(const std::string& folder_id) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto* entry = it->second.get();
+    entry->timer.Start(
+        FROM_HERE, base::Milliseconds(entry->interval_ms),
+        base::BindOnce(&LiveFoldersService::StartFetch, weak_.GetWeakPtr(),
+                       folder_id));
+  }
+
+  void FinishFetch(const std::string& folder_id, bool ok) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto callbacks = std::move(it->second->pending_callbacks);
+    it->second->pending_callbacks.clear();
+    for (auto& cb : callbacks) {
+      if (cb) {
+        std::move(cb).Run(ok);
+      }
+    }
+  }
+
+  void Load() {
+    const auto& dict = profile_->GetPrefs()->GetDict(kLiveFoldersPref);
+    if (const auto* dismissed = dict.FindList("dismissed")) {
+      for (const auto& value : *dismissed) {
+        if (value.is_string()) {
+          dismissed_items_.insert(value.GetString());
+        }
+      }
+    }
+    if (const auto* folders = dict.FindDict("folders")) {
+      for (const auto [id, value] : *folders) {
+        const auto* item = value.GetIfDict();
+        if (!item) {
+          continue;
+        }
+        const auto* type = item->FindString("type");
+        const auto* url = item->FindString("url");
+        if (!type || !url) {
+          continue;
+        }
+        auto entry = std::make_unique<LiveFolderEntry>();
+        entry->id = id;
+        entry->type = *type;
+        entry->url = *url;
+        entry->max_items = item->FindInt("max_items").value_or(kDefaultMaxItems);
+        entry->time_range_ms = static_cast<int64_t>(
+            item->FindDouble("time_range_ms").value_or(0));
+        entry->interval_ms = static_cast<int64_t>(
+            item->FindDouble("interval_ms").value_or(kDefaultIntervalMs));
+        entry->last_fetched_ms = static_cast<int64_t>(
+            item->FindDouble("last_fetched_ms").value_or(0));
+        if (const auto* err = item->FindString("last_error")) {
+          entry->last_error = *err;
+        }
+        entries_.emplace(id, std::move(entry));
+      }
+    }
+  }
+
+  void Save() {
+    base::DictValue folders;
+    for (const auto& [id, entry] : entries_) {
+      auto item = base::DictValue()
+                      .Set("type", entry->type)
+                      .Set("url", entry->url)
+                      .Set("max_items", entry->max_items)
+                      .Set("time_range_ms",
+                           static_cast<double>(entry->time_range_ms))
+                      .Set("interval_ms",
+                           static_cast<double>(entry->interval_ms))
+                      .Set("last_fetched_ms",
+                           static_cast<double>(entry->last_fetched_ms));
+      if (entry->last_error.has_value()) {
+        item.Set("last_error", *entry->last_error);
+      }
+      folders.Set(id, std::move(item));
+    }
+    base::ListValue dismissed;
+    for (const auto& id : dismissed_items_) {
+      dismissed.Append(id);
+    }
+    auto* prefs = profile_->GetPrefs();
+    {
+      ScopedDictPrefUpdate update(prefs, kLiveFoldersPref);
+      update->Set("folders", std::move(folders));
+      update->Set("dismissed", std::move(dismissed));
+    }
+    prefs->CommitPendingWrite();
+  }
+
+  raw_ptr<Profile> profile_;
+  bool pruning_ = false;
+  std::map<std::string, std::unique_ptr<LiveFolderEntry>> entries_;
+  std::set<std::string> dismissed_items_;
+  base::WeakPtrFactory<LiveFoldersService> weak_{this};
+};
+
+}  // namespace
+
+std::string Create(BrowserWindowInterface* window,
+                   const std::string& type,
+                   const GURL& url,
+                   std::string name) {
+  return LiveFoldersService::From(window->GetProfile())
+      .CreateFolder(window, type, url, std::move(name));
+}
+
+std::optional<base::DictValue> Get(const std::string& folder_id) {
+  BrowserWindowInterface* window = nullptr;
+  auto* service = LiveFoldersService::FindOwner(folder_id, &window);
+  if (!service || !window) {
+    return std::nullopt;
+  }
+  return service->GetFolder(folder_id, window);
+}
+
+bool Refresh(const std::string& folder_id,
+             base::OnceCallback<void(bool)> done) {
+  auto* service = LiveFoldersService::FindOwner(folder_id, nullptr);
+  if (!service) {
+    return false;
+  }
+  return service->RefreshFolder(folder_id, std::move(done));
+}
+
+void RecordDismissal(Profile* profile, const std::string& composite_item_id) {
+  LiveFoldersService::From(profile).RecordDismissal(composite_item_id);
+}
+
+void OnFolderDeleted(Profile* profile, const std::string& folder_id) {
+  LiveFoldersService::From(profile).DeleteFolder(folder_id);
+}
+
+bool IsPruning(Profile* profile) {
+  return LiveFoldersService::From(profile).pruning();
+}
+
+}  // namespace open_desktop::live_folders

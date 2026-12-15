@@ -56,10 +56,15 @@
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/automation/extensions.h"
+#include "open/boosts.h"
 #include "open/chromium_revision.h"
+#include "open/live_folders.h"
+#include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/shortcuts.h"
 #include "open/sidebar_ui.h"
+#include "open/site_control.h"
+#include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -136,6 +141,28 @@ constexpr Command kCommands[] = {
     {"input.key", "window:i chord:s repeat:i?"},
     {"input.type", "window:i text:s"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
+    {"space_routing.set_rules", "rules:l default_external:s?"},
+    {"space_routing.list_rules", ""},
+    {"space_routing.match", "url:s from_external:b?"},
+    {"boosts.create",
+     "domain:s name:s? custom_css:s? enable_color_boost:b? smart_invert:b? "
+     "zap_selectors:l? active:b?"},
+    {"boosts.update",
+     "domain:s id:s custom_css:s? enable_color_boost:b? smart_invert:b? "
+     "zap_selectors:l? active:b?"},
+    {"boosts.state", "domain:s"},
+    {"boosts.import_shared", "domain:s custom_css:s zap_selectors:l?"},
+    {"live_folder.create", "window:i type:s url:s name:s?"},
+    {"live_folder.get", "folder:s"},
+    {"live_folder.refresh", "folder:s"},
+    {"site_control.open", "window:i"},
+    {"site_control.close", "window:i"},
+    {"site_control.state", "window:i"},
+    {"site_control.set_permission", "tab:s permission:s state:s"},
+    {"site_control.toggle_permission", "window:i permission:s"},
+    {"media.state", "window:i"},
+    {"media.action", "window:i tab:s action:s"},
+    {"essentials.list", "window:i"},
 };
 
 bool Valid(const Dict& args, std::string_view schema) {
@@ -765,7 +792,12 @@ Dict OpenTab(Window* window, const Dict& args) {
       args.FindBool("foreground").value_or(true)
           ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
           : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
-  params.open_container = container ? *container : target->container;
+  if (container) {
+    params.open_container = *container;
+  } else if (space) {
+    params.open_container = target->container;
+  }
+  params.open_skip_space_routing = (space != nullptr);
   auto insertion = spaces.SetInsertionSpace(target->id);
   Navigate(&params);
   if (!params.navigated_or_inserted_contents) {
@@ -1110,6 +1142,182 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "shortcuts.list") {
     return std::move(reply).Run(Success(Value(Shortcuts())));
   }
+  if (cmd == "space_routing.set_rules") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    std::vector<space_routing::RouteRule> rules;
+    for (const auto& entry : *args.FindList("rules")) {
+      const auto* dict = entry.GetIfDict();
+      const auto* ref = dict ? dict->FindString("reference") : nullptr;
+      const auto* open_in = dict ? dict->FindString("open_in") : nullptr;
+      const auto* match_type = dict ? dict->FindString("match_type") : nullptr;
+      if (!ref || !open_in || !match_type ||
+          !space_routing::IsValidMatchType(*match_type)) {
+        return std::move(reply).Run(
+            Error("invalid_args", "Invalid space routing rule"));
+      }
+      rules.push_back({"", *ref, *open_in, *match_type});
+    }
+    std::optional<std::string> default_ext;
+    if (const auto* def = args.FindString("default_external")) {
+      default_ext = *def;
+    }
+    const size_t count = space_routing::SaveRules(profile, std::move(rules),
+                                                  std::move(default_ext));
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("count", static_cast<int>(count)))));
+  }
+  if (cmd == "space_routing.list_rules") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    const auto cfg = space_routing::LoadRules(profile);
+    List out;
+    for (const auto& r : cfg.rules) {
+      out.Append(Dict()
+                     .Set("id", r.id)
+                     .Set("reference", r.reference)
+                     .Set("open_in", r.open_in)
+                     .Set("match_type", r.match_type));
+    }
+    return std::move(reply).Run(
+        Success(Value(Dict()
+                          .Set("rules", std::move(out))
+                          .Set("default_external", cfg.default_external))));
+  }
+  if (cmd == "space_routing.match") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    const std::string target = space_routing::MatchRoute(
+        profile, *args.FindString("url"),
+        args.FindBool("from_external").value_or(false));
+    return std::move(reply).Run(Success(Value(Dict().Set("target", target))));
+  }
+  if (cmd == "boosts.create") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    boosts::CreateParams params;
+    params.domain = *args.FindString("domain");
+    if (boosts::NormalizeDomain(params.domain).empty()) {
+      return std::move(reply).Run(Error("invalid_args", "Empty boost domain"));
+    }
+    if (const auto* name = args.FindString("name")) {
+      params.name = *name;
+    }
+    if (const auto* css = args.FindString("custom_css")) {
+      params.custom_css = *css;
+    }
+    params.enable_color_boost = args.FindBool("enable_color_boost");
+    params.smart_invert = args.FindBool("smart_invert");
+    if (const auto* zaps = args.FindList("zap_selectors")) {
+      std::vector<std::string> list;
+      for (const auto& item : *zaps) {
+        if (!item.is_string()) {
+          return std::move(reply).Run(
+              Error("invalid_args", "Expected string zap_selectors"));
+        }
+        list.push_back(item.GetString());
+      }
+      params.zap_selectors = std::move(list);
+    }
+    params.active = args.FindBool("active").value_or(true);
+    const auto created = boosts::Create(profile, params);
+    auto payload = Dict()
+                       .Set("id", created.id)
+                       .Set("domain", created.domain)
+                       .Set("active", created.active);
+    boosts::ApplyToProfileTabs(
+        profile, created.domain,
+        base::BindOnce(
+            [](Reply done, Dict result) {
+              std::move(done).Run(Success(Value(std::move(result))));
+            },
+            std::move(reply), std::move(payload)));
+    return;
+  }
+  if (cmd == "boosts.update") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    boosts::UpdateParams params;
+    params.domain = *args.FindString("domain");
+    params.id = *args.FindString("id");
+    if (const auto* css = args.FindString("custom_css")) {
+      params.custom_css = *css;
+    }
+    params.enable_color_boost = args.FindBool("enable_color_boost");
+    params.smart_invert = args.FindBool("smart_invert");
+    params.active = args.FindBool("active");
+    if (const auto* zaps = args.FindList("zap_selectors")) {
+      std::vector<std::string> list;
+      for (const auto& item : *zaps) {
+        if (!item.is_string()) {
+          return std::move(reply).Run(
+              Error("invalid_args", "Expected string zap_selectors"));
+        }
+        list.push_back(item.GetString());
+      }
+      params.zap_selectors = std::move(list);
+    }
+    auto updated = boosts::Update(profile, params);
+    if (!updated.has_value()) {
+      return std::move(reply).Run(Error("no_such_element", params.id));
+    }
+    auto payload = Dict()
+                       .Set("id", updated->id)
+                       .Set("domain", updated->domain)
+                       .Set("active", updated->active);
+    boosts::ApplyToProfileTabs(
+        profile, updated->domain,
+        base::BindOnce(
+            [](Reply done, Dict result) {
+              std::move(done).Run(Success(Value(std::move(result))));
+            },
+            std::move(reply), std::move(payload)));
+    return;
+  }
+  if (cmd == "boosts.state") {
+    auto* profile = ProfileManager::GetLastUsedProfile();
+    return std::move(reply).Run(
+        Success(Value(boosts::GetState(profile, *args.FindString("domain")))));
+  }
+  if (cmd == "boosts.import_shared") {
+    std::vector<std::string> zaps;
+    if (const auto* list = args.FindList("zap_selectors")) {
+      for (const auto& item : *list) {
+        if (!item.is_string()) {
+          return std::move(reply).Run(
+              Error("invalid_args", "Expected string zap_selectors"));
+        }
+        zaps.push_back(item.GetString());
+      }
+    }
+    auto sanitized = boosts::ImportShared(*args.FindString("domain"),
+                                          *args.FindString("custom_css"), zaps);
+    List out_zaps;
+    for (const auto& sel : sanitized.zap_selectors) {
+      out_zaps.Append(sel);
+    }
+    return std::move(reply).Run(Success(
+        Value(Dict()
+                  .Set("sanitized_css", std::move(sanitized.sanitized_css))
+                  .Set("zap_selectors", std::move(out_zaps)))));
+  }
+  if (cmd == "live_folder.get") {
+    const auto& folder_id = *args.FindString("folder");
+    auto state = live_folders::Get(folder_id);
+    if (!state.has_value()) {
+      return std::move(reply).Run(Error("no_such_folder", folder_id));
+    }
+    return std::move(reply).Run(Success(Value(std::move(*state))));
+  }
+  if (cmd == "live_folder.refresh") {
+    const auto& folder_id = *args.FindString("folder");
+    const bool found = live_folders::Refresh(
+        folder_id,
+        base::BindOnce(
+            [](Reply done, bool) {
+              std::move(done).Run(Success(Value(Dict().Set("ok", true))));
+            },
+            std::move(reply)));
+    if (!found) {
+      return std::move(reply).Run(Error("no_such_folder", folder_id));
+    }
+    return;
+  }
   if (cmd == "container.create") {
     std::string name = *args.FindString("name");
     base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
@@ -1181,10 +1389,33 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const auto& name = *args.FindString("name");
     auto* prefs = ProfileManager::GetLastUsedProfile()->GetPrefs();
     if (name == "urlbar.replace_newtab" ||
-        name == "privacy.query_stripping.strip_on_share.enabled") {
+        name == "privacy.query_stripping.strip_on_share.enabled" ||
+        name == "boosts.enabled" || name == "media.controls_enabled" ||
+        name == "spaces.separate_essentials") {
       auto value = args.FindBool("value");
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      if (name == "boosts.enabled") {
+        prefs->SetBoolean(boosts::kBoostsEnabledPref, *value);
+        boosts::ApplyToProfileTabs(
+            ProfileManager::GetLastUsedProfile(), std::nullopt,
+            base::BindOnce([](Reply done) { std::move(done).Run(Success()); },
+                           std::move(reply)));
+        return;
+      }
+      if (name == "media.controls_enabled") {
+        prefs->SetBoolean(media_controls::kMediaControlsEnabledPref, *value);
+        return std::move(reply).Run(Success());
+      }
+      if (name == "spaces.separate_essentials") {
+        prefs->SetBoolean(kSeparateEssentialsPref, *value);
+        for (auto* w : GetAllBrowserWindowInterfaces()) {
+          if (auto* spaces = WindowSpaces::MaybeFrom(w)) {
+            spaces->SetSeparateEssentials(*value);
+          }
+        }
+        return std::move(reply).Run(Success());
+      }
       prefs->SetBoolean(name == "urlbar.replace_newtab"
                             ? "open.urlbar.replace_newtab"
                             : "open.strip_on_share",
@@ -1338,6 +1569,91 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "tab.open") {
     return std::move(reply).Run(OpenTab(window, args));
   }
+  if (cmd == "live_folder.create") {
+    const auto& type = *args.FindString("type");
+    if (type != "rss") {
+      return std::move(reply).Run(
+          Error("invalid_args", "Unsupported live folder type"));
+    }
+    GURL url(*args.FindString("url"));
+    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+      return std::move(reply).Run(Error("invalid_args", "Invalid feed URL"));
+    }
+    if (window->GetProfile()->IsOffTheRecord()) {
+      return std::move(reply).Run(
+          Error("rejected", "Private window",
+                Dict().Set("reason", "private-window")));
+    }
+    const auto* name = args.FindString("name");
+    std::string id = live_folders::Create(window, type, url,
+                                          name ? *name : "Live Feed");
+    return std::move(reply).Run(Success(Value(Dict().Set("folder", id))));
+  }
+  if (cmd == "site_control.open") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable"));
+    }
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("open", ctrl->Open()))));
+  }
+  if (cmd == "site_control.close") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable"));
+    }
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("open", ctrl->Close()))));
+  }
+  if (cmd == "site_control.state") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable"));
+    }
+    return std::move(reply).Run(Success(Value(ctrl->GetState())));
+  }
+  if (cmd == "site_control.toggle_permission") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable"));
+    }
+    const auto& perm = *args.FindString("permission");
+    auto [err, state] = ctrl->TogglePermission(perm);
+    if (!err.empty()) {
+      return std::move(reply).Run(
+          Error(err, perm, Dict().Set("permission", perm)));
+    }
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("permission", perm).Set("state", state))));
+  }
+  if (cmd == "media.state") {
+    auto* ctrl = media_controls::MediaControlsController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+    }
+    return std::move(reply).Run(Success(Value(ctrl->GetState())));
+  }
+  if (cmd == "essentials.list") {
+    const auto& model = WindowSpaces::From(window);
+    List visible, all;
+    for (auto* tab : SidebarTabs(window)) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.parent() || data.kind() != TabKind::kEssential) {
+        continue;
+      }
+      const std::string id = OpenTabData::Id(tab);
+      all.Append(id);
+      if (data.Visible(model)) {
+        visible.Append(id);
+      }
+    }
+    return std::move(reply).Run(Success(Value(
+        Dict().Set("visible", std::move(visible)).Set("all", std::move(all)))));
+  }
   if (cmd == "input.key") {
     auto weak = window->GetWeakPtr();
     auto result = SendKey(window, args);
@@ -1418,6 +1734,29 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "input.click") {
     return Click(window, tab, args, std::move(reply));
+  }
+  if (cmd == "site_control.set_permission") {
+    const auto& perm = *args.FindString("permission");
+    const auto& state = *args.FindString("state");
+    const std::string err =
+        site_control::SiteControlController::SetPermission(tab, perm, state);
+    if (!err.empty()) {
+      return std::move(reply).Run(Error(err, perm));
+    }
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("permission", perm).Set("state", state))));
+  }
+  if (cmd == "media.action") {
+    auto* ctrl = media_controls::MediaControlsController::From(window);
+    if (!ctrl) {
+      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+    }
+    const auto& action = *args.FindString("action");
+    const std::string err = ctrl->RunAction(tab, action);
+    if (!err.empty()) {
+      return std::move(reply).Run(Error(err, action));
+    }
+    return std::move(reply).Run(Success(Value(Dict().Set("ok", true))));
   }
   if (cmd == "session.status") {
     auto* service = SessionServiceFactory::GetForProfileIfExisting(

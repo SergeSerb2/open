@@ -38,6 +38,8 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kSeparateEssentialsPref[] =
+    "open.spaces.separate_essentials";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
@@ -66,6 +68,7 @@ struct Folder {
   std::string name;
   std::optional<std::string> parent;
   bool collapsed = false;
+  bool is_live_folder = false;
   // Tabs revealed by selection stay under the collapsed header when focus
   // moves away. This is window presentation state.
   base::flat_set<std::string> revealed;
@@ -83,6 +86,8 @@ class WindowSpaces {
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
   bool synced() const { return synced_; }
+  bool separate_essentials() const { return separate_essentials_; }
+  void SetSeparateEssentials(bool separate);
   void Initialize(BrowserWindowInterface* window,
                   bool synced,
                   base::RepeatingCallback<void(BrowserWindowInterface*)> focus);
@@ -145,6 +150,9 @@ class WindowSpaces {
                            const std::string& space,
                            std::string name,
                            const Folder* parent);
+  std::string CreateLiveFolder(BrowserWindowInterface* window,
+                               const std::string& space,
+                               std::string name);
   void RenameFolder(BrowserWindowInterface* window,
                     const std::string& id,
                     std::string name);
@@ -162,6 +170,7 @@ class WindowSpaces {
   bool closing_ = false;
   bool transferring_ = false;
   bool synced_ = true;
+  bool separate_essentials_ = true;
   base::CallbackListSubscription focus_;
   std::string placeholder_tab_;
 
@@ -208,6 +217,9 @@ class OpenTabData {
   const std::string& space() const { return space_; }
   const std::string& container() const { return container_; }
   const std::optional<std::string>& folder() const { return folder_; }
+  const std::optional<std::string>& live_folder_item_id() const {
+    return live_folder_item_id_;
+  }
   const auto& pinned_entry() const { return pinned_entry_; }
   tabs::TabInterface* parent() const { return parent_.get(); }
   tabs::TabInterface* glance() const { return glance_.get(); }
@@ -226,6 +238,8 @@ class OpenTabData {
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
+  void SetLiveFolderItemId(tabs::TabInterface* tab,
+                           std::optional<std::string> item_id);
 
  private:
   void Save(tabs::TabInterface* tab);
@@ -246,6 +260,7 @@ class OpenTabData {
   std::string space_;
   std::string container_;
   std::optional<std::string> folder_;
+  std::optional<std::string> live_folder_item_id_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
   base::CallbackListSubscription pinned_;

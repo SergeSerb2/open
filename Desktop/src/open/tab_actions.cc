@@ -528,15 +528,18 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
   }
   if (kind == TabKind::kEssential) {
     auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
-    if (const auto* active_space = spaces.Find(spaces.active());
-        active_space && data.container() != active_space->container) {
-      return "container-mismatch";
+    if (spaces.separate_essentials()) {
+      if (const auto* active_space = spaces.Find(spaces.active());
+          active_space && data.container() != active_space->container) {
+        return "container-mismatch";
+      }
     }
     size_t count = 0;
     for (auto* other : SidebarTabs(tab->GetBrowserWindowInterface())) {
       const auto& candidate = OpenTabData::From(other);
       count += candidate.kind() == TabKind::kEssential &&
-               candidate.container() == data.container();
+               (!spaces.separate_essentials() ||
+                candidate.container() == data.container());
     }
     if (count >= 12) {
       return "essentials-limit";
@@ -721,6 +724,11 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 
 void CloseTab(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
+  if (OpenTabData::From(tab).live_folder_item_id().has_value()) {
+    window->GetTabStripModel()->CloseTab(
+        tab->GetHandle(), CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
+    return;
+  }
   if (tab->IsActivated()) {
     chrome::CloseTab(window);
   } else if (tab->IsPinned() &&
