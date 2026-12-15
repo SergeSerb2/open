@@ -199,7 +199,7 @@ The build log and exit file are `build-open-linux-7.log` and `build-open-linux-7
 | `Get-Item` under `C:\Program Files (x86)\Windows Kits\10` | Found `Include\10.0.28000.0\um\Windows.h` and `Lib\10.0.28000.0\um\x64\kernel32.lib`. Both `bin\10.0.28000.0\x64\rc.exe` and `Debuggers\x64\dbghelp.dll` reported 10.0.28000.2270. |
 | `git ls-remote --tags https://chromium.googlesource.com/chromium/src.git refs/tags/160.0.8195.19` | Returned the requested commit below at 19:50:52. |
 
-**BLOCKED · source fetch.** On 2026-12-14 from 19:44:25 to 19:52:42 UTC−07:00 (8 min 17 s), hidden PID 35108 ran the following from `E:\serge\open\chromium`. Git exited 128 and gclient exited 1. No job remains.
+**Initial source fetch failed.** On 2026-12-14 from 19:44:25 to 19:52:42 UTC−07:00 (8 min 17 s), hidden PID 35108 ran the following from `E:\serge\open\chromium`. Git exited 128 and gclient exited 1. No job remains.
 
 ```powershell
 Set-Location E:\serge\open\chromium
@@ -212,11 +212,19 @@ $p.ExitCode
 
 **VERIFIED · local staging check only.** On the Linux VM, `patch -p1 -F0 -t -N` applied 0001–0027 followed by 0060–0062 to the 81 affected upstream files at the pin, including the Windows changes. The staging script includes all three later patches. 0060 adds the page surface, window drag and frame activity sources to GN. 0062 supplies the header used by frame activity. All five standalone WebUI projects passed `tsrs --noEmit -p` and `tsrs -p` in a temporary copy.
 
-**NOT VERIFIED · Windows.** No checkout, hooks, patch staging, GN generation, build or P0 execution. No build time or artifact size. After sync succeeds, check `git -C src rev-parse HEAD`, run `gclient runhooks`, then stage as in `Desktop/tools/apply-p2.sh`. Use the Linux x64 GN arguments above and eight compile jobs. Planned commands from `E:\serge\open` with the build environment loaded and tsrs on PATH follow.
+**PAUSED by user · 2026-12-14 23:47:42 Vancouver · f03943aa.** The merge of 3882fc57 was clean. Resolved patch context overlaps with 0028, 0040 and 0050 in the earlier Windows patches. No renumbering.
+
+- VERIFIED. The WSL share returned error 67. Streamed regular files from Ubuntu `/home/serge/open-desktop/chromium/src` read-only through tar to E: in 42 min 11 s. `robocopy seed-16cd chromium\src /MIR /MT:8 /XD out` took 11 min 43 s. The mirror log reported 1,163,572 files, 110.401 GiB, zero failures and zero mismatches. Removed the temporary duplicate. Restored the Windows copy to the pin and moved untracked extras aside.
+- VERIFIED. From `E:\serge\open\chromium`, `gclient sync --no-history --nohooks` exited 0 in 5 min 9 s. Set Git's OpenSSL backend in the job environment only. Moved the Linux cache at `src\third_party\depot_tools\.cipd_bin` aside. Windows `cipd_bin_setup.bat` and `gclient runhooks` then passed in 53 s. No confirmed Bitdefender or certificate block.
+- VERIFIED. Git Bash ran `Desktop/tools/apply-p2.sh /e/serge/open/chromium/src` in 7 s, 35 patches without fuzz. Moved the Linux `third_party/cpython3/host/bin/python3` aside so GN selected python3.exe. With the Linux x64 args above, GN generated 37,903 targets in 77.932 s.
+- INTERRUPTED. First build stopped after 1 h 8 min 38 s at 8034/59354. The out exclusion omitted fast-glob/out. Restored nested out directories from the DEPS SHA-256 verified node_modules archive. The second build ran 22:28:28–23:47:42 and reached 4451/51321 before the requested stop. Logs are `build-win-1.log` and `build-win-2.log` under `E:\serge\open`. No job remains. Windows binary and P0-01 through P0-26 are NOT VERIFIED.
+
+The checkout is already staged. Resume from `E:\serge\open` with the existing output directory.
 
 ```bat
+call env.cmd
+set "PATH=E:\serge\open\toolchains\tsrs-7.1.0-beta.tsrs5\node_modules\@tsrs\win32-x64;%PATH%"
 cd /d E:\serge\open\chromium\src
-call gn gen out/Open
 third_party\ninja\ninja.exe -C out/Open -j 8 chrome
 cd /d E:\serge\open
 python Desktop\tests\e2e\runner.py --backend open --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --scenario all --open-headless
