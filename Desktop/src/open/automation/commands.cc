@@ -108,6 +108,7 @@ constexpr Command kCommands[] = {
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
     {"ui.state", "window:i"},
+    {"ui.context_menu", "window:i tab:s? action:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
     {"extensions.list", ""},
@@ -495,7 +496,9 @@ void Layout(Window* window, Reply reply) {
   add("content", view->multi_contents_view());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
-      add("pane:" + OpenTabData::Id(contents), pane);
+      views::View* container =
+          pane->parent() ? pane->parent() : static_cast<views::View*>(pane);
+      add("pane:" + OpenTabData::Id(contents), container);
     }
   }
   auto reply_layout =
@@ -706,11 +709,23 @@ Dict State(Window* window) {
                 .Set("area", area)
                 .Set("tab", page ? Value(OpenTabData::Id(active)) : Value()));
   List toasts;
-  if (WindowSpaces::From(window).split_limit()) {
-    toasts.Append(Dict().Set("kind", "split-limit"));
-  }
   state.Set("toasts", std::move(toasts));
   ReadOverlays(view, state);
+  if (WindowSpaces::From(window).split_limit()) {
+    auto* list = state.FindList("toasts");
+    bool has_split = false;
+    for (const auto& entry : *list) {
+      if (const auto* d = entry.GetIfDict()) {
+        if (const auto* k = d->FindString("kind"); k && *k == "split-limit") {
+          has_split = true;
+          break;
+        }
+      }
+    }
+    if (!has_split) {
+      list->Append(Dict().Set("kind", "split-limit"));
+    }
+  }
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -1352,6 +1367,71 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                      : Error("timeout", "No shortcut acknowledgement"));
             },
             std::move(reply)));
+  }
+  if (cmd == "ui.context_menu") {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    const std::string action =
+        args.FindString("action") ? *args.FindString("action") : "open";
+    if (action == "close") {
+      CloseTabContextMenu(view);
+      return std::move(reply).Run(Success(Value(Dict().Set("open", false))));
+    }
+    if (action != "open") {
+      return std::move(reply).Run(Error("invalid_args", "Expected open|close"));
+    }
+    const auto* tab_id = args.FindString("tab");
+    if (!tab_id) {
+      return std::move(reply).Run(Error("invalid_args", "Missing tab"));
+    }
+    auto* tab = FindTab(window, *tab_id);
+    if (!tab) {
+      return std::move(reply).Run(
+          Error("no_such_tab", cmd, Dict().Set("tab", *tab_id)));
+    }
+    auto* sidebar = VisibleSidebar(view);
+    if (!sidebar || !sidebar->IsDrawn()) {
+      return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
+    }
+    auto* ui = SidebarUI::ForContents(sidebar->web_contents());
+    if (!ui) {
+      return std::move(reply).Run(Error("not_visible", "Sidebar not ready"));
+    }
+    const auto sidebar_bounds = ClientBounds(view, sidebar);
+    const std::string wanted = "tab:" + OpenTabData::Id(tab);
+    using Rows = std::optional<std::vector<mojom::SidebarRegionPtr>>;
+    ui->GetRowBounds(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+        base::BindOnce(
+            [](base::WeakPtr<Window> owner, std::string tid, std::string wanted,
+               gfx::Rect sb, Reply done, Rows rows) {
+              if (!owner) {
+                return std::move(done).Run(
+                    Error("no_such_window", "Window closed"));
+              }
+              auto* bview = BrowserView::GetBrowserViewForBrowser(owner.get());
+              int cx = sb.x() + sb.width() / 2;
+              int cy = sb.y() + 260;
+              if (rows) {
+                for (const auto& row : *rows) {
+                  if (row->id == wanted && row->width > 0 && row->height > 0) {
+                    cx = std::round(sb.x() + row->x + row->width / 2.0);
+                    cy = std::round(sb.y() + row->y + row->height / 2.0);
+                    break;
+                  }
+                }
+              }
+              auto items = OpenTabContextMenu(bview, tid, cx, cy);
+              std::move(done).Run(Success(Value(
+                  Dict()
+                      .Set("open", true)
+                      .Set("tab", std::move(tid))
+                      .Set("x", cx)
+                      .Set("y", cy)
+                      .Set("items", std::move(items)))));
+            },
+            window->GetWeakPtr(), OpenTabData::Id(tab), wanted, sidebar_bounds,
+            std::move(reply)),
+        Rows()));
+    return;
   }
   if (cmd == "input.type") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);

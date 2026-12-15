@@ -49,6 +49,7 @@ class SidebarOverlayDelegate {
   virtual void NewTab() = 0;
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
+  virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;
@@ -69,6 +70,8 @@ class SidebarUI : public ui::MojoWebUIController {
   void BindInterface(
       mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<mojom::ContextMenuHandler> receiver);
 
  private:
   class Handler;

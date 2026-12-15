@@ -251,14 +251,11 @@
   }
 }
 
-/* Top toolbar slot (reserved for Views toolbar/URL stand-in when single-toolbar
-   mode places them inside the floating card; empty in WebUI-only host). */
+/* Top toolbar slot reserved for the real Views navigation row and address
+   field in single-toolbar Compact Mode (first Essential starts at y ≈ 90). */
 [data-open='compact-toolbar-slot'] {
   flex: none;
-
-  &:empty {
-    display: none;
-  }
+  height: 80px;
 }
 
 /* Sidebar body fills the remaining height of the floating card.

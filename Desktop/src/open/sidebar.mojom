@@ -93,6 +93,7 @@ interface Sidebar {
   CreateNew();
   CreateSpace(string name, string? icon);
   RenameSpace(string id, string name);
+  OpenTabMenu(string id, int32 x, int32 y);
 };
 
 // Bound only to the on-demand Glance controls in the owning window.

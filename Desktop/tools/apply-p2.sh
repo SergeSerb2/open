@@ -17,11 +17,12 @@ cp -R "$desktop/src/open/." open/
 printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HEAD)" > open/chromium_revision.h
 cp "$desktop/webui/prototype/compile.py" open/webui/
 cp "$desktop/webui/sidebar/"{BUILD.gn,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css} open/webui/
-mkdir -p open/webui/sidebar open/webui/overlays/{compact,toast,urlbar}
+mkdir -p open/webui/sidebar open/webui/overlays/{compact,menu,toast,urlbar}
 cp "$desktop/webui/sidebar/"{sidebar,model,render,folder-icon}.ts open/webui/sidebar/
 cp "$desktop/webui/overlays/surface.ts" open/webui/overlays/
 for name in compact toast urlbar; do
   cp "$desktop/webui/overlays/$name/"{main.ts,model.ts,render.ts,"$name.css"} "open/webui/overlays/$name/"
 done
+cp "$desktop/webui/overlays/menu/"{main.ts,menu.css,menu.html} open/webui/overlays/menu/
 cp "$desktop/webui/overlays/urlbar/urlbar.html" open/webui/overlays/urlbar/
 cp "$desktop/webui/overlays/toast/toast.html" open/webui/overlays/toast/

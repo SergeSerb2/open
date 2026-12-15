@@ -21,6 +21,7 @@
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
@@ -174,7 +175,6 @@ class GlanceFrame : public views::View, public views::ViewObserver {
     SetID(kGlanceFrameId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetCanProcessEventsWithinSubtree(false);
-    SetBackground(views::CreateRoundedRectBackground(SK_ColorWHITE, 12));
     subscription_ = WindowSpaces::From(window).Observe(
         base::BindRepeating(&GlanceFrame::CheckAttachment,
                             base::Unretained(this), window->GetWeakPtr()));
@@ -217,11 +217,11 @@ class Overlay : public views::View, public views::ViewObserver {
  public:
   Overlay(BrowserWindowInterface* window,
           views::View* contents,
-          views::View* foreground) {
+          views::View* foreground)
+      : window_(window->GetWeakPtr()) {
     foreground_.SetView(foreground);
     SetID(kGlanceViewId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
-    SetLayoutManager(std::make_unique<views::FillLayout>());
     observation_.Observe(contents);
     SetBoundsRect(contents->GetLocalBounds());
 
@@ -232,25 +232,27 @@ class Overlay : public views::View, public views::ViewObserver {
     backdrop_->SetCanProcessEventsWithinSubtree(false);
     backdrop_->SetEnabled(false);
     backdrop_->SetPaintToLayer();
+    backdrop_->layer()->SetFillsBoundsOpaquely(false);
     backdrop_->layer()->SetOpacity(.3f);
+    backdrop_->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(5.f));
     auto panes = owner->IsSplit() ? SplitPanes(owner) : Panes{owner};
     for (auto* pane : panes) {
       auto* page = backdrop_->AddChildView(
           std::make_unique<views::WebView>(window->GetProfile()));
       page->SetWebContents(pane->GetContents());
     }
-    LayoutBackdrop();
 
-    auto* controls =
+    controls_ =
         AddChildView(std::make_unique<Surface>(window->GetProfile()));
     const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
                        (owner->IsSplit() && SplitPanes(owner).size() == 4);
     const GURL url(limit ? "chrome://open-overlay/#limit"
                          : "chrome://open-overlay/");
-    auto* web = controls->GetWebContents(url);
+    auto* web = controls_->GetWebContents(url);
     web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
     SidebarUI::Attach(web, window);
-    controls->LoadInitialURL(url);
+    controls_->LoadInitialURL(url);
+    LayoutChildren();
 
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
         [](const std::string& id, views::View* host) {
@@ -262,44 +264,73 @@ class Overlay : public views::View, public views::ViewObserver {
         OpenTabData::Id(preview), base::Unretained(contents)));
   }
 
+  void AddedToWidget() override {
+    LayoutChildren();
+    ShowBackdropContents();
+  }
+
+  bool OnMousePressed(const ui::MouseEvent&) override {
+    if (window_) {
+      RunGlance(window_.get(), GlanceCommand::kClose);
+    }
+    return true;
+  }
+
   bool interactive() const { return backdrop_->GetEnabled(); }
 
   void ResetAnimation() {
     auto* foreground = foreground_.view();
     if (foreground && foreground->layer()) {
       foreground->layer()->GetAnimator()->StopAnimating();
-      foreground->SetTransform(gfx::Transform());
+      foreground->layer()->SetTransform(gfx::Transform());
       foreground->layer()->SetOpacity(1.f);
     }
   }
 
  private:
-  void LayoutBackdrop() {
+  void ShowBackdropContents() {
+    for (const auto& child : backdrop_->children()) {
+      auto* page = static_cast<views::WebView*>(child.get());
+      if (auto* web = page->web_contents()) {
+        web->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+      }
+    }
+  }
+
+  void LayoutChildren() {
+    const int inset_x = std::round(width() * .015f);
+    const int inset_y = std::round(height() * .015f);
+    const int bw = std::max(0, width() - 2 * inset_x);
+    const int bh = std::max(0, height() - 2 * inset_y);
+    backdrop_->SetBounds(inset_x, inset_y, bw, bh);
     const int count = backdrop_->children().size();
     int i = 0;
     for (const auto& page : backdrop_->children()) {
       page->SetBoundsRect(
           count > 1 && owner_ && owner_->IsSplit()
-              ? PaneBounds(owner_.get(), i++, count, width(), height())
-              : GetLocalBounds());
+              ? PaneBounds(owner_.get(), i++, count, bw, bh)
+              : gfx::Rect(bw, bh));
     }
-    gfx::Transform scale;
-    scale.Translate(width() * .015f, height() * .015f);
-    scale.Scale(.97f, .97f);
-    backdrop_->SetTransform(scale);
+    // Keep the WebUI controls strip strictly in the right margin beside the
+    // Glance card so it never occludes the visible dimmed parent page on Aura.
+    const int preview = std::round(width() * .8);
+    const int right_x = (width() + preview) / 2;
+    controls_->SetBounds(right_x, 0, std::max(0, width() - right_x), height());
   }
 
   void OnViewBoundsChanged(views::View* contents) override {
     SetBoundsRect(contents->GetLocalBounds());
-    LayoutBackdrop();
+    LayoutChildren();
   }
 
   void OnViewIsDeleting(views::View* contents) override {
     observation_.Reset();
   }
 
+  base::WeakPtr<BrowserWindowInterface> window_;
   base::WeakPtr<tabs::TabInterface> owner_;
   raw_ptr<views::View> backdrop_;
+  raw_ptr<Surface> controls_;
   views::ViewTracker foreground_;
   base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
@@ -366,14 +397,15 @@ void ShowGlance(BrowserWindowInterface* window,
                       ? 1
                       : 0));
   contents->InvalidateLayout();
-  if (gfx::Animation::ShouldRenderRichAnimation()) {
+  if (!gfx::Animation::PrefersReducedMotion() &&
+      gfx::Animation::ShouldRenderRichAnimation()) {
     if (!foreground->layer()) {
       foreground->SetPaintToLayer();
     }
     gfx::Transform start;
     start.Translate(contents->width() * .04f, contents->height() * .05f);
     start.Scale(.9f, .9f);
-    foreground->SetTransform(start);
+    foreground->layer()->SetTransform(start);
     foreground->layer()->SetOpacity(0.f);
     views::AnimationBuilder()
         .Once()
@@ -381,6 +413,9 @@ void ShowGlance(BrowserWindowInterface* window,
         .SetTransform(foreground->layer(), gfx::Transform(),
                       gfx::Tween::EASE_OUT)
         .SetOpacity(foreground->layer(), 1.f, gfx::Tween::EASE_OUT);
+  } else if (foreground->layer()) {
+    foreground->layer()->SetTransform(gfx::Transform());
+    foreground->layer()->SetOpacity(1.f);
   }
 }
 

@@ -3,6 +3,13 @@ import {watchSurface} from '../surface.js';
 import {mountToasts} from './render.js';
 import type {ToastItem} from './model.js';
 
+const theme = matchMedia('(prefers-color-scheme: dark)');
+function updateTheme() {
+  document.documentElement.setAttribute('scheme', theme.matches ? 'dark' : 'light');
+}
+theme.addEventListener('change', updateTheme);
+updateTheme();
+
 const handler = ToastHandler.getRemote();
 const page = new ToastPageCallbackRouter();
 const render = mountToasts(document.body, {

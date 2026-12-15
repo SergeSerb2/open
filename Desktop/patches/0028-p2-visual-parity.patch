@@ -1,0 +1,1046 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1046,6 +1046,8 @@
+ 
+   if (is_mac || is_linux || is_win) {
+     sources += [
++      "//open/chrome_views.cc",
++      "//open/chrome_views.h",
+       "//open/floating_view.h",
+       "//open/overlays.cc",
+       "//open/overlays.h",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -605,6 +605,7 @@
+       .Add<open_desktop::mojom::Sidebar>()
+       .Add<open_desktop::mojom::UrlbarHandler>()
+       .Add<open_desktop::mojom::CompactOverlayHandler>()
++      .Add<open_desktop::mojom::ContextMenuHandler>()
+       .Add<open_desktop::mojom::ToastHandler>();
+ 
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -913,7 +913,7 @@
+     "includes": [5230],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/open/webui/resources.grd": {
+-    "META": {"sizes": {"includes": [30]}},
++    "META": {"sizes": {"includes": [40]}},
+     "includes": [5240],
+   },
+   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/webui_browser/resources.grd": {
+--- a/chrome/browser/ui/views/frame/main_background_region_view.cc
++++ b/chrome/browser/ui/views/frame/main_background_region_view.cc
+@@ -4,15 +4,21 @@
+ 
+ #include "chrome/browser/ui/views/frame/main_background_region_view.h"
+ 
++#include "build/build_config.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
++#include "open/chrome_views.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ 
+ MainBackgroundRegionView::MainBackgroundRegionView(BrowserView& browser_view) {
+   SetCanProcessEventsWithinSubtree(false);
+   SetVisible(false);
++#if BUILDFLAG(IS_LINUX)
++  SetBackground(open_desktop::CreateWindowFrameBackground(&browser_view));
++#else
+   SetBackground(std::make_unique<CustomCornersBackground>(
+       *this, browser_view, CustomCornersBackground::ToolbarTheme(),
+       CustomCornersBackground::FrameTheme()));
++#endif
+ }
+ 
+ MainBackgroundRegionView::~MainBackgroundRegionView() = default;
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -4,7 +4,9 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
+ 
++#include "build/build_config.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
++#include "open/chrome_views.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/compositor/layer_solid_color.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -47,16 +49,26 @@
+ }
+ 
+ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
++#if BUILDFLAG(IS_LINUX)
++  return ui::LAYER_SOLID_COLOR;
++#else
+   const bool has_custom_image =
+       !ThemedBackground::GetBackgroundColor(this, browser_view_).has_value();
+   return has_custom_image ? ui::LAYER_TEXTURED : ui::LAYER_SOLID_COLOR;
++#endif
+ }
+ 
+ void MultiContentsBackgroundView::UpdateSolidLayerColor() {
+   CHECK(layer()->AsSolidColor());
++#if BUILDFLAG(IS_LINUX)
++  const SkColor color =
++      open_desktop::WindowBgColor(open_desktop::IsDarkTheme(GetNativeTheme()));
++  layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
++#else
+   if (auto color = ThemedBackground::GetBackgroundColor(this, browser_view_)) {
+     layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(*color));
+   }
++#endif
+ }
+ 
+ BEGIN_METADATA(MultiContentsBackgroundView)
+--- a/chrome/browser/ui/views/frame/contents_container_outline.cc
++++ b/chrome/browser/ui/views/frame/contents_container_outline.cc
+@@ -5,6 +5,8 @@
+ #include "chrome/browser/ui/views/frame/contents_container_outline.h"
+ 
+ #include "base/i18n/rtl.h"
++#include "build/build_config.h"
++#include "open/chrome_views.h"
+ #include "third_party/skia/include/core/SkMatrix.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
+@@ -118,6 +120,13 @@
+ 
+ void ContentsContainerOutline::UpdateState(bool is_active,
+                                            bool is_highlighted) {
++#if BUILDFLAG(IS_LINUX)
++  is_active_ = is_active;
++  is_highlighted_ = is_highlighted;
++  SetVisible(is_active);
++  SchedulePaint();
++  return;
++#else
+   const bool highlight_changed = is_highlighted_ != is_highlighted;
+   is_active_ = is_active;
+   is_highlighted_ = is_highlighted;
+@@ -126,9 +135,27 @@
+     SetClipPath();
+   }
+   SchedulePaint();
++#endif
+ }
+ 
+ void ContentsContainerOutline::OnPaint(gfx::Canvas* canvas) {
++#if BUILDFLAG(IS_LINUX)
++  if (!is_active_) {
++    return;
++  }
++  cc::PaintFlags flags;
++  constexpr float kStroke = 2.0f;
++  flags.setStrokeWidth(kStroke);
++  flags.setColor(open_desktop::SplitActiveOutlineColor(
++      open_desktop::IsDarkTheme(GetNativeTheme())));
++  flags.setStyle(cc::PaintFlags::kStroke_Style);
++  flags.setAntiAlias(true);
++  gfx::RectF local_bounds(GetLocalBounds());
++  const float half = kStroke / 2.0f;
++  local_bounds.Inset(half);
++  const float r = open_desktop::kContentCardRadius - half;
++  canvas->DrawRoundRect(local_bounds, r, flags);
++#else
+   // Draw the bordering stroke.
+   cc::PaintFlags flags;
+   flags.setStrokeWidth(GetThickness(is_highlighted_));
+@@ -154,6 +181,7 @@
+       GetPath(local_bounds, corner_radius, kCornerRadius, mini_toolbar_size);
+ 
+   canvas->DrawPath(path, flags);
++#endif
+ }
+ 
+ void ContentsContainerOutline::OnViewBoundsChanged(views::View* observed_view) {
+--- a/chrome/browser/ui/views/frame/contents_container_view.h
++++ b/chrome/browser/ui/views/frame/contents_container_view.h
+@@ -46,6 +46,10 @@
+ class DataProtectionOverlayView;
+ }  // namespace enterprise_data_protection
+ 
++namespace open_desktop {
++class SplitPaneHeader;
++}  // namespace open_desktop
++
+ // ContentsContainerView holds the ContentsWebView and the outlines and
+ // minitoolbar when in split view.
+ class ContentsContainerView : public views::View,
+@@ -219,6 +223,8 @@
+   // The glic browser view that renders around the web contents area.
+   raw_ptr<glic::ContextSharingBorderView> glic_border_ = nullptr;
+ 
++  raw_ptr<views::View> split_pane_header_ = nullptr;
++
+   raw_ptr<MultiContentsViewMiniToolbar> mini_toolbar_ = nullptr;
+ 
+   raw_ptr<ContentsContainerOutline> container_outline_ = nullptr;
+--- a/chrome/browser/ui/views/frame/contents_container_view.cc
++++ b/chrome/browser/ui/views/frame/contents_container_view.cc
+@@ -34,6 +34,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "components/search/ntp_features.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/chrome_views.h"
+ #include "ui/accessibility/accessibility_features.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/compositor/layer.h"
+@@ -155,6 +156,11 @@
+             .Build());
+   }
+ 
++#if BUILDFLAG(IS_LINUX)
++  split_pane_header_ = AddChildView(
++      open_desktop::CreateSplitPaneHeader(browser_view, contents_view_));
++#endif
++
+   mini_toolbar_ = AddChildView(std::make_unique<MultiContentsViewMiniToolbar>(
+       browser_view, contents_view_));
+ 
+@@ -172,6 +178,10 @@
+   // read_anything_immersive_overlay_view_ holds a raw_ptr to
+   // contents_view_. We need to make sure we destroy
+   // read_anything_immersive_overlay_view_ first to avoid a dangling pointer.
++  if (split_pane_header_) {
++    auto header = RemoveChildViewT(split_pane_header_);
++    split_pane_header_ = nullptr;
++  }
+   if (read_anything_immersive_overlay_view_) {
+     auto overlay_view = RemoveChildViewT(read_anything_immersive_overlay_view_);
+     read_anything_immersive_overlay_view_ = nullptr;
+@@ -198,6 +208,12 @@
+   const bool split_changed = is_in_split != is_in_split_;
+   is_in_split_ = is_in_split;
+ 
++#if BUILDFLAG(IS_LINUX)
++  open_desktop::UpdateSplitPaneHeader(
++      split_pane_header_, contents_view_->web_contents(), is_in_split,
++      is_active);
++  mini_toolbar_->SetVisible(false);
++#endif
+   if (!is_in_split) {
+     if (split_changed) {
+       SetBorder(nullptr);
+@@ -208,6 +224,9 @@
+       if (capture_contents_border_view_) {
+         capture_contents_border_view_->SetIsInSplit(false);
+       }
++#if BUILDFLAG(IS_LINUX)
++      InvalidateLayout();
++#endif
+     }
+   } else {
+     if (split_changed) {
+@@ -215,12 +234,19 @@
+     }
+ 
+     container_outline_->UpdateState(is_active, is_highlighted);
++#if !BUILDFLAG(IS_LINUX)
+     // Mini toolbar should only be visible for the inactive contents
+     // container view or both depending on configuration.
+     mini_toolbar_->UpdateState(is_active, is_highlighted);
++#endif
+     if (capture_contents_border_view_) {
+       capture_contents_border_view_->SetIsInSplit(true);
+     }
++#if BUILDFLAG(IS_LINUX)
++    if (split_changed) {
++      InvalidateLayout();
++    }
++#endif
+   }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -268,9 +294,21 @@
+       devtools_in_lower_right ? 0 : corner_radii.lower_right(),
+       devtools_in_lower_left ? 0 : corner_radii.lower_left()};
+ 
+-  auto radii = new_tab_footer_view_ && new_tab_footer_view_->GetVisible()
+-                   ? content_upper_rounded_corners
+-                   : content_rounded_corners;
++  const bool has_split_header =
++      split_pane_header_ && split_pane_header_->GetVisible();
++  if (split_pane_header_) {
++    open_desktop::SetSplitPaneHeaderTopCorners(
++        split_pane_header_,
++        has_split_header ? content_upper_rounded_corners
++                         : gfx::RoundedCornersF());
++  }
++  const bool has_footer =
++      new_tab_footer_view_ && new_tab_footer_view_->GetVisible();
++  auto radii = has_split_header
++                   ? (has_footer ? gfx::RoundedCornersF()
++                                 : content_lower_rounded_corners)
++                   : (has_footer ? content_upper_rounded_corners
++                                 : content_rounded_corners);
+ 
+   contents_view_->SetBackgroundRadii(radii);
+   contents_view_->holder()->SetNativeViewCornerRadii(radii);
+@@ -475,6 +513,18 @@
+   }
+ 
+   gfx::Rect full_contents_bounds = GetContentsBounds();
++  if (split_pane_header_) {
++    if (split_pane_header_->GetVisible()) {
++      const int header_h =
++          std::min(open_desktop::kSplitPaneHeaderHeight, height);
++      layouts.child_layouts.emplace_back(split_pane_header_.get(), true,
++                                         gfx::Rect(0, 0, width, header_h));
++      full_contents_bounds.Inset(gfx::Insets().set_top(header_h));
++    } else {
++      layouts.child_layouts.emplace_back(split_pane_header_.get(), false,
++                                         gfx::Rect());
++    }
++  }
+   gfx::Rect devtools_bounds;
+   // The area contents excluding devtools is drawn (ie |contents_view_|,
+   // |new_tab_footer_view_|, etc).
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "open/chrome_views.h"
+ #include "open/surfaces.h"
+ 
+ #include <algorithm>
+@@ -223,14 +225,22 @@
+ }
+ 
+ void MultiContentsView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+-  if (radii == GetBackgroundRadii()) {
++#if BUILDFLAG(IS_LINUX)
++  const gfx::RoundedCornersF effective =
++      (browser_view_->GetIsNormalType() && !browser_view_->IsFullscreen())
++          ? gfx::RoundedCornersF(open_desktop::kContentCardRadius)
++          : radii;
++#else
++  const gfx::RoundedCornersF& effective = radii;
++#endif
++  if (effective == GetBackgroundRadii()) {
+     return;
+   }
+ 
+-  background_view_->SetRoundedCorners(radii);
++  background_view_->SetRoundedCorners(effective);
+ 
+   if (!IsInSplitView()) {
+-    GetActiveContentsContainerView()->SetRoundedCorners(radii);
++    GetActiveContentsContainerView()->SetRoundedCorners(effective);
+     GetInactiveContentsContainerView()->SetRoundedCorners(
+         gfx::RoundedCornersF());
+   }
+@@ -721,7 +731,11 @@
+ gfx::Rect MultiContentsView::CalculateSeparatorLayouts(
+     const gfx::Rect& available_space,
+     views::ProposedLayout::ChildLayoutList& child_layouts) const {
++#if BUILDFLAG(IS_LINUX)
++  if (browser_view_->GetIsNormalType() || IsInSplitView()) {
++#else
+   if (IsInSplitView()) {
++#endif
+     child_layouts.emplace_back(contents_separators_.top_separator.get(), false,
+                                gfx::Rect());
+     child_layouts.emplace_back(contents_separators_.leading_separator.get(),
+@@ -858,16 +872,34 @@
+ 
+ void MultiContentsView::UpdateContentsBorderAndOverlay() {
+   const bool is_in_split = IsInSplitView();
++#if BUILDFLAG(IS_LINUX)
++  const gfx::RoundedCornersF card_radii =
++      (browser_view_->GetIsNormalType() && !browser_view_->IsFullscreen())
++          ? gfx::RoundedCornersF(open_desktop::kContentCardRadius)
++          : GetBackgroundRadii();
++#endif
+   for (auto& contents_container_view : contents_container_views_) {
+     const bool is_active =
+         contents_container_view->contents_view() == GetActiveContentsView();
++#if BUILDFLAG(IS_LINUX)
++    contents_container_view->SetRoundedCorners(
++        is_in_split ? card_radii
++                    : (is_active ? card_radii : gfx::RoundedCornersF()));
++#else
+     contents_container_view->SetRoundedCorners(
+         is_in_split
+             ? kSplitViewContentRoundedCorners
+             : (is_active ? GetBackgroundRadii() : gfx::RoundedCornersF()));
++#endif
+     contents_container_view->UpdateBorderAndOverlay(
+         is_in_split, is_active, is_active && active_contents_view_highlighted_);
+   }
++#if BUILDFLAG(IS_LINUX)
++  if (browser_view_->toolbar()) {
++    browser_view_->toolbar()->InvalidateLayout();
++  }
++  browser_view_->SchedulePaint();
++#endif
+ }
+ 
+ MultiContentsViewDropTargetController&
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -40,6 +40,7 @@
+ #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
+ #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "open/chrome_views.h"
+ #include "open/surfaces.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/frame_separator.h"
+@@ -301,10 +302,14 @@
+ 
+   SetProperty(views::kElementIdentifierKey, kTabStripRegionElementId);
+ 
++#if BUILDFLAG(IS_LINUX)
++  SetBackground(open_desktop::CreateSidebarHeaderBackground());
++#else
+   SetBackground(std::make_unique<CustomCornersBackground>(
+       *this, *browser_view,
+       /*primary_color=*/CustomCornersBackground::FrameTheme(),
+       /*corner_color=*/CustomCornersBackground::ToolbarTheme()));
++#endif
+ 
+   shadow_frame_ = AddChildView(std::make_unique<ShadowFrameView>(
+       kExpandOnHoverShadowElevation, kExpandOnHoverShadowAlpha));
+@@ -975,8 +980,11 @@
+ 
+ void VerticalTabStripRegionView::UpdatePanelClipAndOpacity() {
+   if (organizer_panel_view_) {
+-    auto* const bg = background()->AsA<CustomCornersBackground>();
+-    bg->ClipViewToBackground(organizer_panel_view_);
++    if (auto* const bg =
++            background() ? background()->AsA<CustomCornersBackground>()
++                         : nullptr) {
++      bg->ClipViewToBackground(organizer_panel_view_);
++    }
+     organizer_panel_view_->layer()->SetOpacity(organizer_panel_show_percent_);
+   }
+   content_area_view_->layer()->SetOpacity(1.0 - organizer_panel_show_percent_);
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1367,6 +1367,14 @@
+     constexpr int kPadding = 5;
+     const int width = vertical_tab_strip_bounds.width();
+     const gfx::Rect client = views().browser_view->GetLocalBounds();
++    if (auto it = layout.children.find(views().vertical_tab_strip_top_corner);
++        it != layout.children.end()) {
++      it->second.visibility = false;
++    }
++    if (auto it = layout.children.find(views().vertical_tab_strip_bottom_corner);
++        it != layout.children.end()) {
++      it->second.visibility = false;
++    }
+     auto& strip = layout.children.at(views().vertical_tab_strip_region_view);
+     strip.bounds = gfx::Rect(0, 0, width, client.height());
+     strip.visibility = !compact;
+@@ -1377,11 +1385,19 @@
+     }
+ 
+     auto& top = layout.children.at(views().top_container);
+-    const int inset = kPadding + (compact ? kGap : 0);
+-    top.bounds = gfx::Rect(strip.bounds.x() + inset,
+-                           strip.bounds.y() + (compact ? 2 : 0),
+-                           width - 2 * kPadding,
+-                           open_desktop::kSidebarHeaderHeight);
++    const bool drawer_shown =
++        compact && open_desktop::IsCompactDrawerShown(views().browser_view);
++    if (drawer_shown) {
++      top.bounds = gfx::Rect(kGap / 2 + kPadding, kGap / 2 + 3,
++                             width - 2 * kPadding,
++                             open_desktop::kSidebarHeaderHeight);
++    } else {
++      const int inset = kPadding + (compact ? kGap : 0);
++      top.bounds = gfx::Rect(strip.bounds.x() + inset,
++                             strip.bounds.y() + (compact ? 2 : 0),
++                             width - 2 * kPadding,
++                             open_desktop::kSidebarHeaderHeight);
++    }
+     top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
+ 
+     if (!horizontal_layout.has_side_panel()) {
+@@ -1580,6 +1596,12 @@
+     const BrowserLayoutParams& params,
+     CustomCornersBackground* background) {
+   CHECK(layout_data_);
++#if BUILDFLAG(IS_LINUX)
++  if (!is_fullscreen(layout_data_->window_state)) {
++    background->SetVisible(false);
++    return;
++  }
++#endif
+   // The top container always draws an opaque background in tabbed browser mode
+   // to avoid cracking between visual elements.
+   background->SetVisible(true);
+@@ -1701,11 +1723,13 @@
+     // collapsed or there are no caption buttons on the leading edge.
+     const VerticalTabStripAnimation& animation =
+         layout_data_->vertical_tab_strip_animation;
+-    vertical_tabs_background = views()
+-                                   .vertical_tab_strip_region_view->background()
+-                                   ->AsA<CustomCornersBackground>();
+-    CHECK(vertical_tabs_background)
+-        << "Expected vertical tab strip to have a CustomCornersBackground.";
++    vertical_tabs_background =
++        views().vertical_tab_strip_region_view->background()
++            ? views()
++                  .vertical_tab_strip_region_view->background()
++                  ->AsA<CustomCornersBackground>()
++            : nullptr;
++    if (vertical_tabs_background) {
+ 
+     auto vertical_tabs_background_color = frame_color;
+     if (in_glass_mode()) {
+@@ -1844,6 +1868,7 @@
+       }
+     }
+ 
++    }
+     views().vertical_tab_strip_region_view->UpdatePanelClipAndOpacity();
+ 
+   } else if (layout_data_->tab_strip_type == TabStripType::kHorizontal &&
+@@ -1928,9 +1953,10 @@
+   }
+ 
+   auto* const toolbar_background =
+-      views().toolbar->background()->AsA<CustomCornersBackground>();
+-  CHECK(toolbar_background)
+-      << "Expected toolbar to have a CustomCornersBackground.";
++      views().toolbar->background()
++          ? views().toolbar->background()->AsA<CustomCornersBackground>()
++          : nullptr;
++  if (toolbar_background) {
+ 
+   // Set toolbar corners.
+   CustomCornersBackground::Corners toolbar_corners;
+@@ -1973,6 +1999,7 @@
+       break;
+   }
+   toolbar_background->SetCorners(toolbar_corners);
++  }
+ 
+   auto* const top_container_background =
+       views().top_container->background()->AsA<CustomCornersBackground>();
+@@ -1981,7 +2008,7 @@
+ 
+   // Set up top container cutouts. These need to be updated whether or not glass
+   // is active for the current window.
+-  if (features::IsGlassFrameEnabled()) {
++  if (features::IsGlassFrameEnabled() && toolbar_background) {
+     if (!is_fullscreen(layout_data_->window_state)) {
+       toolbar_background->SetCutoutFrom(top_container_cutout_views);
+       // Cut the toolbar corners out of the top container itself.
+@@ -2058,11 +2085,13 @@
+ 
+   if (views().main_background_region &&
+       views().main_background_region->GetVisible()) {
+-    auto* const main_background = views()
+-                                      .main_background_region->background()
+-                                      ->AsA<CustomCornersBackground>();
+-    CHECK(main_background)
+-        << "Expected main background region to have a CustomCornersBackground.";
++    auto* const main_background =
++        views().main_background_region->background()
++            ? views()
++                  .main_background_region->background()
++                  ->AsA<CustomCornersBackground>()
++            : nullptr;
++    if (main_background) {
+ 
+     // Do the main area cutouts. These adjustments need to be made regardless of
+     // whether the current window is in glass mode.
+@@ -2102,6 +2131,7 @@
+     }
+ 
+     main_background->SetCorners(main_background_corners);
++    }
+   }
+ }
+ 
+--- a/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
++++ b/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+ 
++#include "build/build_config.h"
++#include "open/chrome_views.h"
++
+ #include <set>
+ 
+ #include "base/feature_list.h"
+@@ -151,6 +154,14 @@
+ }
+ 
+ void BrowserAppMenuButton::UpdateIcon() {
++#if BUILDFLAG(IS_LINUX)
++  const int icon_size = GetIconSize();
++  for (auto state : kButtonStates) {
++    SkColor icon_color = GetForegroundColor(state);
++    SetImageModel(state, open_desktop::CreateDotsMenuIcon(icon_color, icon_size));
++  }
++  return;
++#else
+   const gfx::VectorIcon& icon =
+       ui::TouchUiController::Get()->touch_ui()
+           ? features::IsRoundedIconsEnabled() ? kMoreVertIcon
+@@ -165,6 +176,7 @@
+         ui::ImageModel::FromVectorIcon(icon, icon_color, icon_size);
+     SetImageModel(state, model);
+   }
++#endif
+ }
+ 
+ void BrowserAppMenuButton::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -423,6 +423,7 @@
+   raw_ptr<AvatarToolbarButton> avatar_ = nullptr;
+   raw_ptr<MediaToolbarButton> media_button_ = nullptr;
+   raw_ptr<BrowserAppMenuButton> app_menu_button_ = nullptr;
++  raw_ptr<views::View> sidebar_toggle_ = nullptr;
+ 
+   // The control currently holding the lock to be shown/hidden.
+   std::optional<GlicNudgeTarget> locked_expansion_target_;
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -135,7 +135,10 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "open/chrome_views.h"
+ #include "open/surfaces.h"
++#include "ui/compositor/layer.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
+ #include "ui/accessibility/ax_node_data.h"
+@@ -366,10 +369,14 @@
+   }
+ 
+   if (display_mode_ == DisplayMode::kNormal) {
++#if BUILDFLAG(IS_LINUX)
++    SetBackground(nullptr);
++#else
+     SetBackground(std::make_unique<CustomCornersBackground>(
+         *this, *browser_view_,
+         /*primary_color=*/CustomCornersBackground::ToolbarTheme(),
+         /*corner_color=*/CustomCornersBackground::FrameTheme()));
++#endif
+   } else if (display_mode_ == DisplayMode::kCustomTab) {
+     custom_tab_bar_ =
+         AddChildView(std::make_unique<CustomTabBarView>(browser_view_, this));
+@@ -638,6 +645,15 @@
+     app_menu_button->SetID(VIEW_ID_APP_MENU);
+     app_menu_button_ = AddChildView(std::move(app_menu_button));
+   }
++#if BUILDFLAG(IS_LINUX)
++  sidebar_toggle_ =
++      AddChildView(open_desktop::CreateSidebarToggleButton(browser_));
++  if (extensions_container_) {
++    extensions_container_->SetPaintToLayer();
++    extensions_container_->layer()->SetOpacity(0.f);
++    extensions_container_->SetCanProcessEventsWithinSubtree(false);
++  }
++#endif
+ 
+   if (base::FeatureList::IsEnabled(contextual_tasks::kContextualTasks) &&
+       contextual_tasks::GetExpandButtonOption() ==
+@@ -1283,6 +1299,13 @@
+   if (location_bar_) {
+     location_bar_->Update(tab);
+   }
++#if BUILDFLAG(IS_LINUX)
++  if (sidebar_toggle_) {
++    const bool in_split = browser_view_->multi_contents_view() &&
++                          browser_view_->multi_contents_view()->IsInSplitView();
++    open_desktop::UpdateTopRowControls(sidebar_toggle_, in_split);
++  }
++#endif
+ 
+   if (custom_tab_bar_) {
+     custom_tab_bar_->UpdateContents();
+@@ -1563,16 +1586,42 @@
+   }
+ 
+   if (display_mode_ == DisplayMode::kNormal) {
++    LayoutCommon();
++  }
++
+ #if BUILDFLAG(IS_LINUX)
+-    if (location_bar_view_ && location_bar_view_->parent() != this) {
+-      constexpr int row_height = open_desktop::kAddressToolbarHeight;
+-      location_bar_view_->parent()->SetBounds(0, height() - row_height,
+-                                              width(), row_height);
+-      location_bar_view_->SetBounds(1, 0, width() - 2, row_height + 1);
++  if (display_mode_ == DisplayMode::kNormal && location_bar_view_ &&
++      location_bar_view_->parent() != this) {
++    views::View* addr_row = location_bar_view_->parent();
++    const bool in_split = browser_view_->multi_contents_view() &&
++                          browser_view_->multi_contents_view()->IsInSplitView();
++    for (views::View* child : children()) {
++      child->SetProperty(views::kViewIgnoredByLayoutKey, true);
++      if (child == addr_row || child == app_menu_button_ ||
++          child == sidebar_toggle_ || child == extensions_container_) {
++        continue;
++      }
++      child->SetVisible(false);
+     }
+-#endif
+-    LayoutCommon();
++    constexpr int row_height = open_desktop::kAddressToolbarHeight;
++    constexpr int btn = 28;
++    const int top_y = std::max(0, (height() - row_height - btn) / 2);
++    auto place = [&](views::View* v, int x, int y, int w, int h, bool vis) {
++      if (!v) return;
++      v->SetVisible(vis);
++      v->SetBounds(x, y, w, h);
++      v->DeprecatedLayoutImmediately();
++    };
++    place(app_menu_button_, 0, top_y, btn, btn, true);
++    place(sidebar_toggle_, btn, top_y, std::max(0, width() - btn), btn, true);
++    open_desktop::UpdateTopRowControls(sidebar_toggle_, in_split);
++    place(addr_row, 0, height() - row_height, width(), row_height, true);
++    place(location_bar_view_, 1, 0, width() - 2, row_height + 1, true);
++    place(extensions_container_, width() - 30, height() - row_height + 4, 24,
++          28, true);
++    return;
+   }
++#endif
+ 
+   if (toolbar_controller_) {
+     // Need to determine whether the overflow button should be visible, and only
+@@ -2176,6 +2225,12 @@
+ }
+ 
+ void ToolbarView::SetForwardButtonVisibility(bool visible) {
++#if BUILDFLAG(IS_LINUX)
++  if (display_mode_ == DisplayMode::kNormal) {
++    visible = !(browser_view_->multi_contents_view() &&
++                browser_view_->multi_contents_view()->IsInSplitView());
++  }
++#endif
+   if (features::IsWebUIBackForwardButtonEnabled()) {
+     toolbar_webview_->SetForwardVisible(visible);
+   } else {
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -638,6 +638,8 @@
+   // A label to show the AI Mode hint text.
+   raw_ptr<views::Label> ai_mode_hint_label_ = nullptr;
+ 
++  raw_ptr<views::View> open_trailing_controls_ = nullptr;
++
+   // Animation to change whole location bar background color on hover.
+   gfx::SlideAnimation hover_animation_{this};
+ 
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -82,6 +82,8 @@
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_content.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ #include "chrome/browser/ui/views/page_action/page_action_container_view.h"
++#include "open/chrome_views.h"
++#include "open/overlays.h"
+ #include "chrome/browser/ui/views/page_action/page_action_view_params.h"
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+@@ -259,6 +261,9 @@
+           // popup, the native ring only fills in until the popup's web content
+           // completes its first paint, since the popup is see-through until
+           // then. From then on the popup shows focus itself.
++#if BUILDFLAG(IS_LINUX)
++          return false;
++#else
+           const bool full_popup_completed_first_paint =
+               v->is_full_webui_omnibox_ &&
+               v->GetOmniboxController()->popup_state_manager()->popup_state() ==
+@@ -269,6 +274,7 @@
+           return v->GetOmniboxController()->edit_model()->is_caret_visible() &&
+                  !v->ShouldUsePopupOpenAppearance() &&
+                  !full_popup_completed_first_paint;
++#endif
+         }));
+     views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+     views::InstallPillHighlightPathGenerator(this);
+@@ -551,6 +557,13 @@
+   ai_mode_hint_label->SetVisible(false);
+   ai_mode_hint_label_ = AddChildView(std::move(ai_mode_hint_label));
+ 
++#if BUILDFLAG(IS_LINUX)
++  if (!is_popup_mode_) {
++    open_trailing_controls_ =
++        AddChildView(open_desktop::CreateUrlbarTrailingControls(browser_));
++  }
++#endif
++
+   // Initialize the location entry. We do this to avoid a black flash which is
+   // visible when the location entry has just been initialized.
+   Update(nullptr);
+@@ -570,8 +583,12 @@
+ 
+ // static
+ int LocationBarView::ComputeBorderRadius(gfx::Size size) {
++#if BUILDFLAG(IS_LINUX)
++  return 14;
++#else
+   return ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+       views::Emphasis::kMaximum, size);
++#endif
+ }
+ 
+ // static
+@@ -884,85 +901,112 @@
+   // label/chip.
+   const double kLeadingDecorationMaxFraction = 0.5;
+ 
+-  const bool show_overriding_permission_chip =
+-      permission_dashboard_view_->GetVisible() && !ShouldShowKeywordBubble();
+-  if (show_overriding_permission_chip) {
+-    leading_decorations.AddDecoration(vertical_padding, location_height, false,
+-                                      0, /*intra_item_padding=*/0, icon_left,
+-                                      permission_dashboard_view_);
+-  }
+-
+-  if (ShouldShowKeywordBubble()) {
+-    location_icon_view_->SetVisible(false);
+-    leading_decorations.AddDecoration(
+-        vertical_padding, location_height, false, kLeadingDecorationMaxFraction,
+-        /*intra_item_padding=*/0, icon_left, selected_keyword_view_);
+-    selected_keyword_view_->SetKeyword(keyword);
+-  } else if (location_icon_view_->GetShowText() &&
+-             !ShouldChipOverrideLocationIcon()) {
+-    location_icon_view_->SetVisible(true);
+-    leading_decorations.AddDecoration(
+-        vertical_padding, location_height, false, kLeadingDecorationMaxFraction,
+-        /*intra_item_padding=*/0, icon_left, location_icon_view_);
+-  } else if (!ShouldChipOverrideLocationIcon()) {
+-    location_icon_view_->SetVisible(true);
+-    leading_decorations.AddDecoration(vertical_padding, location_height, false,
+-                                      0, /*intra_item_padding=*/0, icon_left,
+-                                      location_icon_view_);
+-  } else {
+-    location_icon_view_->SetVisible(false);
+-  }
+-
+   auto add_trailing_decoration = [&](View* view, int intra_item_padding,
+                                      int edge_padding) {
+-    if (view->GetVisible()) {
++    if (view && view->GetVisible()) {
+       trailing_decorations.AddDecoration(
+           vertical_padding, location_height, /*auto_collapse=*/false,
+           /*max_fraction=*/0, intra_item_padding, edge_padding, view);
+     }
+   };
+ 
+-  if (features::IsPageActionsElevatedToolbarEnabled()) {
+-    if (page_action_container_ && page_action_container_->GetVisible()) {
+-      const bool is_capsule_active = page_action_container_->IsCapsuleActive();
+-      const int capsule_height =
+-          page_actions::PageActionContainerView::GetCapsuleHeight();
+-      const int edge_padding =
+-          is_capsule_active ? kPageActionCapsuleEdgePadding
+-                            : (page_action_container_->IsFirstVisibleViewChip()
+-                                   ? kPageActionDefaultChipEdgePadding
+-                                   : kPageActionDefaultIconEdgePadding);
+-      trailing_decorations.AddDecoration(
+-          is_capsule_active ? kPageActionCapsuleVerticalPadding
+-                            : vertical_padding,
+-          is_capsule_active ? capsule_height : location_height,
+-          /*auto_collapse=*/false, /*max_fraction=*/0,
+-          /*intra_item_padding=*/0, edge_padding, page_action_container_);
++#if BUILDFLAG(IS_LINUX)
++  if (!is_popup_mode_) {
++    location_icon_view_->SetVisible(false);
++    permission_dashboard_view_->SetVisible(false);
++    selected_keyword_view_->SetVisible(false);
++    if (page_action_container_) {
++      page_action_container_->SetVisible(false);
++    }
++    ai_mode_hint_label_->SetVisible(false);
++    clear_all_button_->SetVisible(false);
++    for (ContentSettingImageView* view : content_setting_views_) {
++      view->SetVisible(false);
++    }
++    open_desktop::UpdateUrlbarTrailingControls(
++        open_trailing_controls_, IsMouseHovered(),
++        open_desktop::IsFloatingUrlbarOpen(browser_));
++    add_trailing_decoration(open_trailing_controls_, /*intra_item_padding=*/0,
++                            /*edge_padding=*/6);
++  } else
++#endif
++  {
++    const bool show_overriding_permission_chip =
++        permission_dashboard_view_->GetVisible() && !ShouldShowKeywordBubble();
++    if (show_overriding_permission_chip) {
++      leading_decorations.AddDecoration(vertical_padding, location_height,
++                                        false, 0, /*intra_item_padding=*/0,
++                                        icon_left, permission_dashboard_view_);
++    }
++
++    if (ShouldShowKeywordBubble()) {
++      location_icon_view_->SetVisible(false);
++      leading_decorations.AddDecoration(
++          vertical_padding, location_height, false,
++          kLeadingDecorationMaxFraction, /*intra_item_padding=*/0, icon_left,
++          selected_keyword_view_);
++      selected_keyword_view_->SetKeyword(keyword);
++    } else if (location_icon_view_->GetShowText() &&
++               !ShouldChipOverrideLocationIcon()) {
++      location_icon_view_->SetVisible(true);
++      leading_decorations.AddDecoration(
++          vertical_padding, location_height, false,
++          kLeadingDecorationMaxFraction, /*intra_item_padding=*/0, icon_left,
++          location_icon_view_);
++    } else if (!ShouldChipOverrideLocationIcon()) {
++      location_icon_view_->SetVisible(true);
++      leading_decorations.AddDecoration(vertical_padding, location_height,
++                                        false, 0, /*intra_item_padding=*/0,
++                                        icon_left, location_icon_view_);
++    } else {
++      location_icon_view_->SetVisible(false);
+     }
+-  } else {
+-    // When the AIM page action is shown as the right-most page action in the
+-    // location bar, it should be positioned flush against the right edge of the
+-    // location bar.
+-    add_trailing_decoration(
+-        page_action_container_,
+-        /*intra_item_padding=*/0,
+-        /*edge_padding=*/
+-        GetPageActionInfo().is_aim_last_visible_page_action
+-            ? GetLayoutConstant(
+-                  LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
+-            : trailing_decorations_edge_padding);
+-  }
+-  add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
+-                          /*edge_padding=*/trailing_decorations_edge_padding);
+-  for (ContentSettingImageView* view :
+-       std::views::reverse(content_setting_views_)) {
+-    int intra_item_padding = kContentSettingIntraItemPadding;
+-    add_trailing_decoration(view, intra_item_padding,
++
++    if (features::IsPageActionsElevatedToolbarEnabled()) {
++      if (page_action_container_ && page_action_container_->GetVisible()) {
++        const bool is_capsule_active =
++            page_action_container_->IsCapsuleActive();
++        const int capsule_height =
++            page_actions::PageActionContainerView::GetCapsuleHeight();
++        const int edge_padding =
++            is_capsule_active
++                ? kPageActionCapsuleEdgePadding
++                : (page_action_container_->IsFirstVisibleViewChip()
++                       ? kPageActionDefaultChipEdgePadding
++                       : kPageActionDefaultIconEdgePadding);
++        trailing_decorations.AddDecoration(
++            is_capsule_active ? kPageActionCapsuleVerticalPadding
++                              : vertical_padding,
++            is_capsule_active ? capsule_height : location_height,
++            /*auto_collapse=*/false, /*max_fraction=*/0,
++            /*intra_item_padding=*/0, edge_padding, page_action_container_);
++      }
++    } else {
++      // When the AIM page action is shown as the right-most page action in the
++      // location bar, it should be positioned flush against the right edge of
++      // the location bar.
++      add_trailing_decoration(
++          page_action_container_,
++          /*intra_item_padding=*/0,
++          /*edge_padding=*/
++          GetPageActionInfo().is_aim_last_visible_page_action
++              ? GetLayoutConstant(
++                    LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
++              : trailing_decorations_edge_padding);
++    }
++    add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
+                             /*edge_padding=*/trailing_decorations_edge_padding);
+-  }
++    for (ContentSettingImageView* view :
++         std::views::reverse(content_setting_views_)) {
++      int intra_item_padding = kContentSettingIntraItemPadding;
++      add_trailing_decoration(
++          view, intra_item_padding,
++          /*edge_padding=*/trailing_decorations_edge_padding);
++    }
+ 
+-  add_trailing_decoration(clear_all_button_, /*intra_item_padding=*/0,
+-                          /*edge_padding=*/trailing_decorations_edge_padding);
++    add_trailing_decoration(clear_all_button_, /*intra_item_padding=*/0,
++                            /*edge_padding=*/trailing_decorations_edge_padding);
++  }
+ 
+   // Perform layout.
+   int entry_width = width();
+@@ -1498,13 +1542,38 @@
+ }
+ 
+ gfx::Rect LocationBarView::GetLocalBoundsWithoutEndcaps() const {
++#if BUILDFLAG(IS_LINUX)
++  const int inset = is_popup_mode_ ? height() / 2 : 10;
++  gfx::Rect bounds_without_endcaps(GetLocalBounds());
++  bounds_without_endcaps.Inset(gfx::Insets::VH(0, inset));
++  return bounds_without_endcaps;
++#else
+   const int border_radius = height() / 2;
+   gfx::Rect bounds_without_endcaps(GetLocalBounds());
+   bounds_without_endcaps.Inset(gfx::Insets::VH(0, border_radius));
+   return bounds_without_endcaps;
++#endif
+ }
+ 
+ void LocationBarView::RefreshBackground() {
++#if BUILDFLAG(IS_LINUX)
++  if (!is_popup_mode_) {
++    const bool dark = open_desktop::IsDarkTheme(GetNativeTheme());
++    const bool floating = open_desktop::IsFloatingUrlbarOpen(browser_);
++    const bool hovered = IsMouseHovered() && !floating;
++    background_color_ = open_desktop::UrlbarPillColor(dark, hovered);
++    SetBackground(CreateRoundRectBackground(
++        background_color_, SK_ColorTRANSPARENT, size(),
++        /*blend_mode=*/SkBlendMode::kSrcOver,
++        /*antialias=*/true, /*should_border_scale=*/true));
++    omnibox_view_->SetBackgroundColor(background_color_);
++    permission_dashboard_view_->SetDividerBackgroundColor(background_color_);
++    open_desktop::UpdateUrlbarTrailingControls(open_trailing_controls_, hovered,
++                                               floating);
++    SchedulePaint();
++    return;
++  }
++#endif
+   const double opacity = hover_animation_.GetCurrentValue();
+   const bool is_caret_visible =
+       GetOmniboxController()->edit_model()->is_caret_visible();
+@@ -2379,6 +2448,15 @@
+ }
+ 
+ void LocationBarView::OnOmniboxHovered(bool is_hovering) {
++#if BUILDFLAG(IS_LINUX)
++  if (!is_popup_mode_) {
++    open_desktop::UpdateUrlbarTrailingControls(
++        open_trailing_controls_, is_hovering,
++        open_desktop::IsFloatingUrlbarOpen(browser_));
++    RefreshBackground();
++    return;
++  }
++#endif
+   if (is_hovering) {
+     // Only show the hover animation when omnibox is in unfocused steady state.
+     if (!omnibox_view_->HasFocus()) {
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -745,7 +745,13 @@
+     if (IsFullWebUIOmnibox()) {
+       GetRenderText()->set_focused(HasFocus() || is_mouse_pressed_);
+     }
++#if BUILDFLAG(IS_LINUX)
++    if (!open_desktop::IsFloatingUrlbarOpen(location_bar_view_->browser())) {
++      Textfield::OnPaint(canvas);
++    }
++#else
+     Textfield::OnPaint(canvas);
++#endif
+   }
+ 
+   // Record an impression of the AIM hint text if it is being shown. With the
