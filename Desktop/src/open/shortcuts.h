@@ -1,6 +1,7 @@
 #ifndef OPEN_SHORTCUTS_H_
 #define OPEN_SHORTCUTS_H_
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@ class Profile;
 namespace open_desktop {
 
 inline constexpr char kShortcutConflictPref[] = "open.shortcut_conflicts";
+inline constexpr char kShortcutOverridesPref[] = "open.shortcut_overrides";
 
 struct ShortcutInfo {
   std::string_view action;
@@ -42,6 +44,22 @@ struct Binding {
 
 std::span<const Binding> RegisteredShortcuts();
 const Binding* FindShortcut(std::string_view action);
+std::vector<Binding> EffectiveShortcuts(Profile* profile);
+std::optional<Binding> FindEffectiveShortcut(Profile* profile,
+                                             std::string_view action);
+bool IsShortcutCustomized(Profile* profile, std::string_view action);
+std::string SetShortcutBinding(Profile* profile,
+                               std::string_view action,
+                               int code,
+                               int modifiers,
+                               bool force = false);
+bool ClearShortcutBinding(Profile* profile, std::string_view action);
+bool ResetShortcutBinding(Profile* profile,
+                          std::string_view action,
+                          bool force = false);
+void ResetAllShortcuts(Profile* profile);
+int ParseShortcutKey(std::string_view key);
+int ParseShortcutModifiers(bool ctrl, bool alt, bool shift, bool meta);
 
 }  // namespace open_desktop
 

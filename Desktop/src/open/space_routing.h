@@ -22,6 +22,7 @@ struct RouteRule {
   std::string reference;
   std::string open_in;
   std::string match_type;  // "contains", "equal-to", "regex"
+  std::string container;   // optional container override; empty inherits Space
 };
 
 struct RouteConfig {

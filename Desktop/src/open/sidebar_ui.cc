@@ -40,6 +40,7 @@
 #include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/grit/open_desktop_resources.h"
 #include "chrome/grit/open_desktop_resources_map.h"
+#include "chrome/grit/open_panels_resources_map.h"
 #include "components/browser_apis/tab_strip/observation/tab_strip_api_batched_observer.h"
 #include "components/favicon_base/favicon_url_parser.h"
 #include "components/tabs/public/tab_interface.h"
@@ -80,6 +81,7 @@ void Serve(content::WebUI* ui, const char* host, int html) {
   auto* source = content::WebUIDataSource::CreateAndAdd(
       ui->GetWebContents()->GetBrowserContext(), host);
   webui::SetupWebUIDataSource(source, kOpenDesktopResources, html);
+  source->AddResourcePaths(kOpenPanelsResources);
 }
 
 mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {

@@ -99,9 +99,17 @@ std::optional<SanitizedSharedBoost> ImportShared(
 MutationResult Create(Profile* profile, const CreateParams& params);
 std::optional<MutationResult> Update(Profile* profile,
                                      const UpdateParams& params);
+struct BoostSummary {
+  std::string id;
+  std::string domain;
+  std::string name;
+  bool active = false;
+};
+
 base::DictValue EditorDefaults();
 bool Remove(Profile* profile, const std::string& domain, const std::string& id);
 base::DictValue GetState(Profile* profile, std::string_view domain);
+std::vector<BoostSummary> ListAll(Profile* profile);
 
 std::string BuildBoostCSS(const BoostEntry& boost);
 void ApplyToWebContents(content::WebContents* contents,

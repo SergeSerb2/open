@@ -141,6 +141,7 @@ struct PanelModel {
   bool back_enabled;
   array<PanelItem> navigation;
   array<PanelItem> items;
+  string payload;
 };
 interface PanelPage {
   Update(PanelModel model);
@@ -158,6 +159,8 @@ interface PanelHandler {
   SelectLayout(string layout);
   Advance(array<uint32> essentials);
   Back();
+  Command(string action, string payload) => (string result);
+  ReadMediaData(string path) => (string? data_url);
 };
 
 enum MenuItemKind { kAction, kSubmenu, kSeparator };

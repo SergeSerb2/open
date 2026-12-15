@@ -66,11 +66,13 @@ RouteConfig LoadRules(Profile* profile) {
       const auto* ref = item->FindString("reference");
       const auto* open_in = item->FindString("open_in");
       const auto* match_type = item->FindString("match_type");
+      const auto* container = item->FindString("container");
       if (!id || !ref || !open_in || !match_type ||
           !IsValidMatchType(*match_type)) {
         continue;
       }
-      config.rules.push_back({*id, *ref, *open_in, *match_type});
+      config.rules.push_back(
+          {*id, *ref, *open_in, *match_type, container ? *container : ""});
     }
   }
   return config;
@@ -95,11 +97,15 @@ size_t SaveRules(Profile* profile,
     if (rule.id.empty()) {
       rule.id = base::Uuid::GenerateRandomV4().AsLowercaseString();
     }
-    stored.Append(base::DictValue()
-                      .Set("id", rule.id)
-                      .Set("reference", rule.reference)
-                      .Set("open_in", rule.open_in)
-                      .Set("match_type", rule.match_type));
+    base::DictValue entry = base::DictValue()
+                                .Set("id", rule.id)
+                                .Set("reference", rule.reference)
+                                .Set("open_in", rule.open_in)
+                                .Set("match_type", rule.match_type);
+    if (!rule.container.empty()) {
+      entry.Set("container", rule.container);
+    }
+    stored.Append(std::move(entry));
   }
   const size_t count = stored.size();
   {
@@ -179,17 +185,31 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
   if (!spaces) {
     return std::nullopt;
   }
-  const std::string target =
-      MatchRoute(window->GetProfile(), url.spec(), from_external);
+  const auto config = LoadRules(window->GetProfile());
+  std::string target =
+      from_external ? config.default_external : kMostRecentSpaceRoute;
+  std::string rule_container;
+  for (const auto& rule : config.rules) {
+    if (IsRouteMatching(url.spec(), rule)) {
+      target = rule.open_in;
+      rule_container = rule.container;
+      break;
+    }
+  }
   const auto* target_space = spaces->Find(target);
   if (!target_space) {
     return std::nullopt;
   }
   const auto* active_space = spaces->Find(spaces->active());
   CHECK(active_space);
+  const std::string resolved_container =
+      !rule_container.empty() &&
+              HasContainer(window->GetProfile(), rule_container)
+          ? rule_container
+          : target_space->container;
   return ResolvedRoute{
       target_space->id,
-      target_space->container,
+      resolved_container,
       ShouldUseRouteContainer(explicit_container, active_space->container,
                               from_external),
   };

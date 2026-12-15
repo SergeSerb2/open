@@ -811,11 +811,17 @@ class Host : public views::View,
     changes.Add("open.sidebar.on_right",
                 base::BindRepeating(&Host::SidebarSideChanged,
                                     base::Unretained(this)));
-    changes.Add("open.layout",
+    changes.Add("open.view.sidebar_expanded",
+                base::BindRepeating(&Host::SidebarSideChanged,
+                                    base::Unretained(this)));
+    changes.Add("open.view.use_single_toolbar",
                 base::BindRepeating(&Host::SidebarSideChanged,
                                     base::Unretained(this)));
     changes.Add(
         kShortcutConflictPref,
+        base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
+    changes.Add(
+        kShortcutOverridesPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     compact = prefs()->GetBoolean("open.compact") &&
               !WindowSpaces::From(window()).little();
@@ -1277,7 +1283,7 @@ class Host : public views::View,
     CancelKey();
   }
   void CancelOverride() {
-    blocked = nullptr;
+    blocked.reset();
     if (toasts())
       toasts()->Hide("shortcut-blocked");
   }
@@ -1304,8 +1310,14 @@ class Host : public views::View,
       CloseMenu();
       return true;
     }
-    if (code == ui::VKEY_ESCAPE && !mods && panels.Escape())
-      return true;
+    if (code == ui::VKEY_ESCAPE && !mods) {
+      if (auto* lib = panels.Find("library");
+          lib && lib->Contains(GetFocusManager()->GetFocusedView())) {
+        return false;
+      }
+      if (panels.Escape())
+        return true;
+    }
     if (panels.Find("welcome"))
       return false;
     if (code == ui::VKEY_F && mods == kAlt &&
@@ -1320,7 +1332,7 @@ class Host : public views::View,
     }
     if (bar() && bar()->Key(code, mods))
       return true;
-    for (const auto& binding : RegisteredShortcuts()) {
+    for (const auto& binding : EffectiveShortcuts(window()->GetProfile())) {
       if (!binding.code || binding.code != code || binding.modifiers != mods)
         continue;
       if (bar()) {
@@ -1342,7 +1354,7 @@ class Host : public views::View,
         queued.push_back(event);
         return true;
       }
-      if (policy == "ask" && blocked == &binding &&
+      if (policy == "ask" && blocked && blocked->action == binding.action &&
           base::TimeTicks::Now() < deadline) {
         CancelOverride();
         RunAction(window(), binding.action);
@@ -1360,7 +1372,7 @@ class Host : public views::View,
       target = web->GetFocusedFrame()->GetRenderWidgetHost();
       if (!target)
         return false;
-      pending = &binding;
+      pending = binding;
       timestamp = event.TimeStamp();
       target->AddObserver(this);
       target->AddInputEventObserver(this);
@@ -1380,7 +1392,7 @@ class Host : public views::View,
     if (event.GetType() != Event::Type::kRawKeyDown ||
         event.TimeStamp() != timestamp)
       return;
-    const auto& binding = *pending;
+    const Binding binding = *pending;
     // Detach the old widget before dispatch. An action can synchronously
     // switch tabs and cancel any outstanding acknowledgement.
     DetachKey();
@@ -1388,7 +1400,7 @@ class Host : public views::View,
       if (result != blink::mojom::InputEventResultState::kConsumed) {
         RunAction(window(), binding.action);
       } else if (Policy(binding) == "ask") {
-        blocked = &binding;
+        blocked = binding;
         deadline = base::TimeTicks::Now() + base::Seconds(3);
         Toast("shortcut-blocked", std::string(" again to ") + binding.title,
               binding.Chord(true));
@@ -1412,7 +1424,7 @@ class Host : public views::View,
     CompleteKeys(false);
   }
   void DetachKey() {
-    pending = nullptr;
+    pending.reset();
     timeout.Stop();
     target->RemoveInputEventObserver(this);
     target->RemoveObserver(this);
@@ -1450,8 +1462,8 @@ class Host : public views::View,
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
-  raw_ptr<const Binding> pending = nullptr;
-  raw_ptr<const Binding> blocked = nullptr;
+  std::optional<Binding> pending;
+  std::optional<Binding> blocked;
   base::TimeTicks deadline;
   base::TimeTicks timestamp;
   raw_ptr<content::RenderWidgetHost> target = nullptr;
@@ -1553,8 +1565,11 @@ FrameMode GetFrameMode(views::View* view) {
   if (!host)
     return {};
   auto* prefs = host->prefs();
+  const bool expanded = prefs->GetBoolean("open.view.sidebar_expanded");
+  const bool single =
+      expanded && prefs->GetBoolean("open.view.use_single_toolbar");
   return {prefs->GetBoolean("open.sidebar.on_right"),
-          prefs->GetString("open.layout") != "single",
+          !single,
           WindowSpaces::From(host->window()).little(),
           host->panels.Find("welcome") != nullptr,
           WindowSpaces::From(host->window()).urlbar_only()};

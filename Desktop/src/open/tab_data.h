@@ -42,13 +42,38 @@ inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
 inline constexpr char kWindowKey[] = "open.window";
 inline constexpr char kContainersPref[] = "open.containers";
+inline constexpr char kContainersMetaPref[] = "open.containers.meta";
+inline constexpr char kContainersEnabledPref[] = "open.containers.enabled";
 inline constexpr char kSeparateEssentialsPref[] =
     "open.spaces.separate_essentials";
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
+struct ContainerInfo {
+  std::string id;
+  std::string name;
+  std::string color;
+  std::string icon;
+  int tab_count = 0;
+};
+
 bool HasContainer(Profile* profile, const std::string& id);
 std::string CreateContainer(Profile* profile, std::string name);
+std::string CreateContainer(Profile* profile,
+                            std::string name,
+                            std::string color,
+                            std::string icon);
+bool UpdateContainer(Profile* profile,
+                     const std::string& id,
+                     std::string name,
+                     std::string color,
+                     std::string icon);
+bool DeleteContainer(Profile* profile, const std::string& id);
+bool ReorderContainers(Profile* profile,
+                       const std::vector<std::string>& ordered_ids);
+int CountContainerTabs(Profile* profile, const std::string& id);
+void CloseContainerTabs(Profile* profile, const std::string& id);
+std::vector<ContainerInfo> ListContainers(Profile* profile);
 content::StoragePartitionConfig ContainerStoragePartitionConfig(
     content::BrowserContext* context,
     const std::string& container_id);

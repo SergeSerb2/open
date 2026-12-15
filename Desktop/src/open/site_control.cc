@@ -305,6 +305,12 @@ class SiteView : public SiteBase,
     }
   }
   bool editing() const { return editing_; }
+  void OpenEditorFor(const std::string& id) {
+    editing_ = true;
+    editor_live_ = false;
+    id_ = id;
+    Update();
+  }
   void ReadAnchor(base::OnceCallback<void(std::string)> reply) {
     if (!anchor_.empty())
       return std::move(reply).Run(anchor_);
@@ -712,6 +718,13 @@ bool SiteControlController::Open() {
   surface()->Load(GURL("chrome://open-sidebar/overlays/site/site.html"));
   surface()->RequestFocus();
   surface()->CheckReader();
+  return true;
+}
+
+bool SiteControlController::OpenBoostEditor(const std::string& id) {
+  if (!Open())
+    return false;
+  surface()->OpenEditorFor(id);
   return true;
 }
 

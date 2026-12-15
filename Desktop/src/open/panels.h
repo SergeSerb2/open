@@ -2,15 +2,23 @@
 #define OPEN_PANELS_H_
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_multi_source_observation.h"
+#include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "components/download/public/common/download_item.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/sessions/core/tab_restore_service_observer.h"
+#include "content/public/browser/download_manager.h"
 #include "open/floating_view.h"
+#include "open/library_media.h"
 
 class PrefService;
 class Profile;
@@ -23,7 +31,22 @@ namespace open_desktop {
 using PanelItems = std::vector<mojom::PanelItemPtr>;
 using PanelBase = FloatingPage<mojom::PanelHandler, mojom::PanelPage>;
 
-class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
+struct HistoryRow {
+  std::string id;
+  std::string url;
+  std::string title;
+  std::string host;
+  int64_t timestamp_ms = 0;
+  int visit_count = 1;
+  bool is_closed = false;
+  uint32_t closed_id = 0;
+};
+
+class Panel : public PanelBase,
+              public sessions::TabRestoreServiceObserver,
+              public content::DownloadManager::Observer,
+              public download::DownloadItem::Observer,
+              public TabStripModelObserver {
   METADATA_HEADER(Panel, FloatingView)
  public:
   Panel(Profile* profile, BrowserView* view, std::string kind);
@@ -31,6 +54,7 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   void Observe(mojo::PendingRemote<mojom::PanelPage> page) override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
+  bool keep_open() const { return keep_open_; }
   ~Panel() override;
   void Start();
   void Update() override;
@@ -58,16 +82,53 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   void SelectLayout(const std::string& layout) override;
   void Advance(const std::vector<uint32_t>& essentials) override;
   void Back() override;
+  void Command(const std::string& action,
+               const std::string& payload,
+               CommandCallback callback) override;
+  void ReadMediaData(const std::string& path,
+                     ReadMediaDataCallback callback) override;
 
  private:
   PrefService* prefs() const;
   PanelItems Navigation() const;
+  std::string BuildLibraryPayload() const;
+  std::string BuildSettingsPayload() const;
   void QueryHistory();
+  void ScanMedia();
+  void AttachDownloads();
+  void CheckDefaultBrowser();
   void CopyInfo();
+  void HandleLibraryCommand(const std::string& action,
+                            const base::DictValue& data,
+                            CommandCallback callback);
+  void HandleSettingsCommand(const std::string& action,
+                             const base::DictValue& data,
+                             CommandCallback callback);
+
+  // sessions::TabRestoreServiceObserver
   void TabRestoreServiceChanged(sessions::TabRestoreService* service) override;
   void TabRestoreServiceDestroyed(
       sessions::TabRestoreService* service) override;
   void TabRestoreServiceLoaded(sessions::TabRestoreService* service) override;
+
+  // content::DownloadManager::Observer
+  void OnDownloadCreated(content::DownloadManager* manager,
+                         download::DownloadItem* item) override;
+  void ManagerGoingDown(content::DownloadManager* manager) override;
+
+  // download::DownloadItem::Observer
+  void OnDownloadUpdated(download::DownloadItem* download) override;
+  void OnDownloadRemoved(download::DownloadItem* download) override;
+  void OnDownloadDestroyed(download::DownloadItem* download) override;
+
+  // TabStripModelObserver
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override;
+  void OnTabChangedAt(tabs::TabInterface* tab,
+                      int index,
+                      TabChangeType change_type) override;
 
   raw_ptr<Profile> profile_;
   std::vector<RenderReply> awaiting_page_;
@@ -75,11 +136,23 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   std::string section_;
   std::string query_;
   bool customizing_ = false;
+  bool keep_open_ = false;
   size_t step_ = 0;
   std::vector<uint32_t> essentials_;
-  PanelItems history_;
+  std::string history_sort_ = "date";
+  int history_when_days_ = 0;  // 0 = default 120 days
+  std::vector<HistoryRow> history_rows_;
   base::CancelableTaskTracker history_tracker_;
   raw_ptr<sessions::TabRestoreService> restore_ = nullptr;
+  raw_ptr<content::DownloadManager> download_manager_ = nullptr;
+  base::ScopedMultiSourceObservation<download::DownloadItem,
+                                     download::DownloadItem::Observer>
+      download_items_{this};
+  bool media_scanning_ = false;
+  MediaScanResult media_scan_;
+  std::set<std::string> scanned_media_paths_;
+  bool is_default_browser_ = false;
+  base::CallbackListSubscription spaces_sub_;
   base::OneShotTimer copied_;
   PrefChangeRegistrar changes_;
   base::WeakPtrFactory<Panel> weak_{this};

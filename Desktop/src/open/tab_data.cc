@@ -66,15 +66,198 @@ bool HasContainer(Profile* profile, const std::string& id) {
 }
 
 std::string CreateContainer(Profile* profile, std::string name) {
+  return CreateContainer(profile, std::move(name), "blue", "fingerprint");
+}
+
+std::string CreateContainer(Profile* profile,
+                            std::string name,
+                            std::string color,
+                            std::string icon) {
   base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  if (name.empty()) {
+    return {};
+  }
+  if (color.empty()) {
+    color = "blue";
+  }
+  if (icon.empty()) {
+    icon = "fingerprint";
+  }
   std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
   auto* prefs = profile->GetPrefs();
   {
     ScopedDictPrefUpdate update(prefs, kContainersPref);
-    update->Set(id, std::move(name));
+    update->Set(id, name);
+  }
+  {
+    ScopedDictPrefUpdate meta(prefs, kContainersMetaPref);
+    auto* order = meta->EnsureList("order");
+    order->Append(id);
+    auto* styles = meta->EnsureDict("styles");
+    styles->Set(id, base::DictValue().Set("color", color).Set("icon", icon));
   }
   prefs->CommitPendingWrite();
   return id;
+}
+
+bool UpdateContainer(Profile* profile,
+                     const std::string& id,
+                     std::string name,
+                     std::string color,
+                     std::string icon) {
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  if (!HasContainer(profile, id) || name.empty()) {
+    return false;
+  }
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kContainersPref);
+    update->Set(id, name);
+  }
+  {
+    ScopedDictPrefUpdate meta(prefs, kContainersMetaPref);
+    auto* styles = meta->EnsureDict("styles");
+    styles->Set(id, base::DictValue()
+                        .Set("color", color.empty() ? "blue" : color)
+                        .Set("icon", icon.empty() ? "fingerprint" : icon));
+  }
+  prefs->CommitPendingWrite();
+  return true;
+}
+
+int CountContainerTabs(Profile* profile, const std::string& id) {
+  int count = 0;
+  if (!profile || id.empty()) {
+    return 0;
+  }
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile) {
+      continue;
+    }
+    for (auto* tab : *window->GetTabStripModel()) {
+      if (OpenTabData::From(tab).container() == id) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+void CloseContainerTabs(Profile* profile, const std::string& id) {
+  if (!profile || id.empty()) {
+    return;
+  }
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile) {
+      continue;
+    }
+    auto* strip = window->GetTabStripModel();
+    std::vector<tabs::TabInterface*> victims;
+    for (auto* tab : *strip) {
+      if (OpenTabData::From(tab).container() == id) {
+        victims.push_back(tab);
+      }
+    }
+    for (auto* tab : victims) {
+      int idx = strip->GetIndexOfTab(tab);
+      if (idx != TabStripModel::kNoTab) {
+        strip->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
+      }
+    }
+  }
+}
+
+bool DeleteContainer(Profile* profile, const std::string& id) {
+  if (!HasContainer(profile, id)) {
+    return false;
+  }
+  CloseContainerTabs(profile, id);
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs, kContainersPref);
+    update->Remove(id);
+  }
+  {
+    ScopedDictPrefUpdate meta(prefs, kContainersMetaPref);
+    if (auto* order = meta->FindList("order")) {
+      order->EraseValue(base::Value(id));
+    }
+    if (auto* styles = meta->FindDict("styles")) {
+      styles->Remove(id);
+    }
+  }
+  prefs->CommitPendingWrite();
+  return true;
+}
+
+bool ReorderContainers(Profile* profile,
+                       const std::vector<std::string>& ordered_ids) {
+  if (!profile) {
+    return false;
+  }
+  base::ListValue list;
+  base::flat_set<std::string> seen;
+  for (const auto& id : ordered_ids) {
+    if (HasContainer(profile, id) && seen.insert(id).second) {
+      list.Append(id);
+    }
+  }
+  for (const auto [id, value] : profile->GetPrefs()->GetDict(kContainersPref)) {
+    if (value.is_string() && seen.insert(id).second) {
+      list.Append(id);
+    }
+  }
+  auto* prefs = profile->GetPrefs();
+  {
+    ScopedDictPrefUpdate meta(prefs, kContainersMetaPref);
+    meta->Set("order", std::move(list));
+  }
+  prefs->CommitPendingWrite();
+  return true;
+}
+
+std::vector<ContainerInfo> ListContainers(Profile* profile) {
+  std::vector<ContainerInfo> out;
+  if (!profile) {
+    return out;
+  }
+  const auto& dict = profile->GetPrefs()->GetDict(kContainersPref);
+  const auto& meta = profile->GetPrefs()->GetDict(kContainersMetaPref);
+  const auto* styles = meta.FindDict("styles");
+  auto add = [&](const std::string& id) {
+    const auto* name = dict.FindString(id);
+    if (!name) {
+      return;
+    }
+    std::string color = "blue";
+    std::string icon = "fingerprint";
+    if (styles) {
+      if (const auto* s = styles->FindDict(id)) {
+        if (const auto* c = s->FindString("color"); c && !c->empty()) {
+          color = *c;
+        }
+        if (const auto* i = s->FindString("icon"); i && !i->empty()) {
+          icon = *i;
+        }
+      }
+    }
+    out.push_back({id, *name, std::move(color), std::move(icon),
+                   CountContainerTabs(profile, id)});
+  };
+  base::flat_set<std::string> seen;
+  if (const auto* order = meta.FindList("order")) {
+    for (const auto& item : *order) {
+      if (item.is_string() && seen.insert(item.GetString()).second) {
+        add(item.GetString());
+      }
+    }
+  }
+  for (const auto [id, value] : dict) {
+    if (value.is_string() && seen.insert(id).second) {
+      add(id);
+    }
+  }
+  return out;
 }
 
 content::StoragePartitionConfig ContainerStoragePartitionConfig(

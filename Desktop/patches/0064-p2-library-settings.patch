@@ -1,0 +1,92 @@
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1620,6 +1620,11 @@
+     "includes": [10140],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/open/webui/panels/resources.grd": {
++    "META": {"sizes": {"includes": [60]}},
++    "includes": [10300],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -289,6 +289,7 @@
+         "$root_gen_dir/chrome/web_app_internals_resources.pak",
+         "$root_gen_dir/chrome/webnn_internals_resources.pak",
+         "$root_gen_dir/chrome/open_desktop_resources.pak",
++        "$root_gen_dir/chrome/open_panels_resources.pak",
+         "$root_gen_dir/chrome/webui_browser_resources.pak",
+         "$root_gen_dir/chrome/webui_gallery_resources.pak",
+         "$root_gen_dir/chrome/webui_toolbar_resources.pak",
+@@ -305,6 +306,7 @@
+         "//chrome/browser/resources/contextual_cueing/internals:resources",
+         "//components/headless/command_handler",
+         "//open/webui:resources",
++        "//open/webui/panels:resources",
+         "//content/browser/tracing:resources",
+       ]
+       if (is_chrome_branded) {
+--- a/tools/typescript/ts_library.gni
++++ b/tools/typescript/ts_library.gni
+@@ -8,7 +8,8 @@
+ template("ts_library") {
+   node(target_name) {
+     script = "//tools/typescript/ts_library.py"
+-    if (get_label_info(":$target_name", "dir") == "//open/webui") {
++    _open_ts_dir = get_label_info(":$target_name", "dir")
++    if (_open_ts_dir == "//open/webui" || _open_ts_dir == "//open/webui/panels") {
+       script = "//open/webui/compile.py"
+     }
+ 
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1061,6 +1061,8 @@
+       "//open/overlays.h",
+       "//open/panels.cc",
+       "//open/panels.h",
++      "//open/library_media.cc",
++      "//open/library_media.h",
+       "//open/chromium_revision.h",
+       "//open/little_window.cc",
+       "//open/little_window.h",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2359,6 +2359,21 @@
+   registry->RegisterBooleanPref("open.integrations.google_calendar.enabled", true);
+   registry->RegisterBooleanPref("open.integrations.google_calendar.prompted", false);
+   registry->RegisterDictionaryPref("open.integrations.pills");
++  registry->RegisterBooleanPref("open.library.media.enabled", false);
++  registry->RegisterStringPref("open.library.media.folders", "downloads,documents,pictures");
++  registry->RegisterBooleanPref("open.view.sidebar_expanded", true);
++  registry->RegisterBooleanPref("open.view.use_single_toolbar", true);
++  registry->RegisterDictionaryPref("open.shortcut_overrides");
++  registry->RegisterDictionaryPref("open.containers.meta");
++  registry->RegisterBooleanPref("open.containers.enabled", true);
++  registry->RegisterBooleanPref("open.spaces.continue_where_left_off", false);
++  registry->RegisterBooleanPref("open.check_default_browser", true);
++  registry->RegisterBooleanPref("open.warn_on_quit_shortcut", true);
++  registry->RegisterBooleanPref("open.tabs.show_newtab_vertical", true);
++  registry->RegisterBooleanPref("open.view.show_newtab_button_top", false);
++  registry->RegisterBooleanPref("open.glance.open_essential_external_links", false);
++  registry->RegisterIntegerPref("open.settings.window_x", -1);
++  registry->RegisterIntegerPref("open.settings.window_y", -1);
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+ 
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -2711,8 +2711,8 @@
+   }
+   bool collapse = controller->GetCollapseState() ==
+                   tabs::VerticalTabStripCollapseState::kExpanded;
+-  browser->GetProfile()->GetPrefs()->SetString(
+-      "open.layout", collapse ? "collapsed" : "multiple");
++  browser->GetProfile()->GetPrefs()->SetBoolean("open.view.sidebar_expanded",
++                                                !collapse);
+ }
+ 
+ bool CanCloseFind(BrowserWindowInterface* browser) {

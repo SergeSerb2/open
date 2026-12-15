@@ -696,6 +696,35 @@ void ApplyAutoTheme(content::WebContents* contents) {
     ApplyToWebContents(contents);
 }
 
+std::vector<BoostSummary> ListAll(Profile* profile) {
+  std::vector<BoostSummary> out;
+  if (!profile) {
+    return out;
+  }
+  const auto& all = profile->GetPrefs()->GetDict(kBoostsDataPref);
+  for (const auto [domain, value] : all) {
+    if (!value.is_dict()) {
+      continue;
+    }
+    const auto store = LoadDomainStore(profile, domain);
+    for (const auto& entry : store.entries) {
+      if (!entry.change_was_made) {
+        continue;
+      }
+      out.push_back(
+          {entry.id, domain, entry.name, store.active_id == entry.id});
+    }
+  }
+  std::sort(out.begin(), out.end(),
+            [](const BoostSummary& a, const BoostSummary& b) {
+              int cmp = base::CompareCaseInsensitiveASCII(a.name, b.name);
+              if (cmp != 0)
+                return cmp < 0;
+              return base::CompareCaseInsensitiveASCII(a.domain, b.domain) < 0;
+            });
+  return out;
+}
+
 void ApplyToProfileTabs(Profile* profile,
                         std::optional<std::string> domain_filter,
                         base::OnceClosure done) {
