@@ -1,9 +1,9 @@
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2325,6 +2325,12 @@
-   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
-   registry->RegisterDictionaryPref("open.shortcut_conflicts");
-   registry->RegisterDictionaryPref("open.action_scores");
+@@ -2335,6 +2335,12 @@
+   registry->RegisterBooleanPref("open.welcome.seen", false);
+   registry->RegisterIntegerPref("open.little.width", 1200);
+   registry->RegisterIntegerPref("open.little.height", 800);
 +  registry->RegisterBooleanPref("open.spaces.separate_essentials", true);
 +  registry->RegisterDictionaryPref("open.space_routing");
 +  registry->RegisterBooleanPref("open.boosts.enabled", true);
@@ -25,10 +25,10 @@
    // Numbers for isolated worlds for extensions are set in
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1046,9 +1046,19 @@
- 
-   if (is_mac || is_linux || is_win) {
+@@ -1048,7 +1048,13 @@
      sources += [
+       "//open/chrome_views.cc",
+       "//open/chrome_views.h",
 +      "//open/boosts.cc",
 +      "//open/boosts.h",
        "//open/floating_view.h",
@@ -38,6 +38,11 @@
 +      "//open/media_controls.h",
        "//open/overlays.cc",
        "//open/overlays.h",
+       "//open/panels.cc",
+@@ -1056,6 +1062,10 @@
+       "//open/version.h",
+       "//open/little_window.cc",
+       "//open/little_window.h",
 +      "//open/site_control.cc",
 +      "//open/site_control.h",
 +      "//open/site_features.cc",
@@ -45,7 +50,7 @@
        "//open/urlbar.cc",
        "//open/urlbar.h",
      ]
-@@ -1506,6 +1516,8 @@
+@@ -1514,6 +1524,8 @@
        "//chrome/browser/ui/views/extensions:extension_install_dialog_view",
        "//components/devtools/simple_devtools_protocol_client",
        "//components/viz/common",
@@ -64,7 +69,7 @@
  
  #include <stdint.h>
  
-@@ -5125,6 +5126,7 @@
+@@ -5123,6 +5124,7 @@
  
    if (GetIsNormalType()) {
      open_desktop::InitializeWindow(browser_);

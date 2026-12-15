@@ -123,6 +123,9 @@ class WindowSpaces {
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();
+  void SetSplitLimitCallback(base::RepeatingClosure callback) {
+    split_limit_callback_ = std::move(callback);
+  }
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
@@ -191,6 +194,7 @@ class WindowSpaces {
 
   void CompleteSidebarWait(bool completed);
   base::OneShotTimer limit_timer_;
+  base::RepeatingClosure split_limit_callback_;
   base::OneShotTimer sidebar_timeout_;
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;

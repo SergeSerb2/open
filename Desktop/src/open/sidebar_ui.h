@@ -50,6 +50,7 @@ class SidebarOverlayDelegate {
   virtual void NewTab() = 0;
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
+  virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;
@@ -64,6 +65,7 @@ class SidebarUI : public ui::MojoWebUIController {
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
   void SetImplicitHover(bool hovered);
+  void BeginTabEdit(const std::string& id, bool new_folder);
   void EditTab(const std::string& id,
                const std::string& text,
                bool commit,
@@ -76,6 +78,8 @@ class SidebarUI : public ui::MojoWebUIController {
   void BindInterface(mojo::PendingReceiver<mojom::PanelHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<mojom::ContextMenuHandler> receiver);
 
  private:
   class Handler;

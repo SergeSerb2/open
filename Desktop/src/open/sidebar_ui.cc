@@ -43,7 +43,9 @@
 #include "components/browser_apis/tab_strip/observation/tab_strip_api_batched_observer.h"
 #include "components/favicon_base/favicon_url_parser.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_contents.h"
@@ -94,9 +96,13 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool local = tab->GetBrowserWindowInterface() == window;
   row->active = IsActiveInWindow(window, tab) ||
                 (data.glance() && IsActiveInWindow(window, data.glance()));
-  row->favicon_url = data.icon().starts_with("data:image/")
-                         ? std::make_optional(data.icon())
-                         : Favicon(tab->GetURL());
+  auto* entry = contents->GetController().GetVisibleEntry();
+  const bool has_favicon = entry && entry->GetFavicon().valid &&
+                           !entry->GetFavicon().url.is_empty();
+  if (data.icon().starts_with("data:image/"))
+    row->favicon_url = data.icon();
+  else if (has_favicon)
+    row->favicon_url = Favicon(tab->GetURL());
   row->unloaded =
       !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
   row->multiselected = local && tab->IsSelected() &&
@@ -104,10 +110,11 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->audible = contents->IsCurrentlyAudible();
   if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
+    const bool pin_favicon = !pin.favicon_url().is_empty();
     row->changed_url = mojom::ChangedUrl::New(
-        Favicon(pin.virtual_url()), pin.title().empty()
-                                        ? pin.virtual_url().spec()
-                                        : base::UTF16ToUTF8(pin.title()));
+        pin_favicon ? Favicon(pin.virtual_url()) : std::nullopt,
+        pin.title().empty() ? pin.virtual_url().spec()
+                            : base::UTF16ToUTF8(pin.title()));
   }
   return row;
 }
@@ -147,6 +154,11 @@ class SidebarUI::Handler
     if (page_.is_bound()) {
       page_->SetImplicitHover(hovered);
     }
+  }
+
+  void BeginTabEdit(const std::string& id, bool new_folder) {
+    if (page_.is_bound())
+      page_->BeginTabEdit(id, new_folder);
   }
 
   void EditTab(const std::string& id,
@@ -683,6 +695,15 @@ class SidebarUI::Handler
     }
   }
 
+  void OpenTabMenu(const std::string& id, int32_t x, int32_t y) override {
+    if (!window_ || !Find(id))
+      return;
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->OpenTabMenu(id, x, y);
+    }
+  }
+
   void DropLink(const std::string& id,
                 const std::string& url,
                 DropLinkCallback callback) override {
@@ -738,6 +759,11 @@ void SidebarUI::SetImplicitHover(bool hovered) {
   if (handler_) {
     handler_->SetImplicitHover(hovered);
   }
+}
+
+void SidebarUI::BeginTabEdit(const std::string& id, bool new_folder) {
+  if (handler_)
+    handler_->BeginTabEdit(id, new_folder);
 }
 
 void SidebarUI::EditTab(const std::string& id,
@@ -796,6 +822,12 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::PanelHandler> receiver) {
   OverlayPipe<mojom::PanelHandler>::Bind(web_ui()->GetWebContents(),
                                         std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::ContextMenuHandler> receiver) {
+  OverlayPipe<mojom::ContextMenuHandler>::Bind(web_ui()->GetWebContents(),
+                                               std::move(receiver));
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)

@@ -98,7 +98,7 @@ scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
 }
 
 WindowSpaces::WindowSpaces(ui::UnownedUserDataHost& host)
-    : spaces_({{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Default",
+    : spaces_({{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Space",
                 std::nullopt, "", ""}}),
       active_(spaces_.front().id),
       registration_(host, *this) {}
@@ -654,6 +654,9 @@ void WindowSpaces::ShowSplitLimit() {
       FROM_HERE, base::Seconds(3),
       base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
                      base::Unretained(this)));
+  if (split_limit_callback_) {
+    split_limit_callback_.Run();
+  }
   changed_.Notify();
 }
 

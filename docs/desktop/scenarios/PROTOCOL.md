@@ -217,6 +217,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `input.key` | `window, chord, [repeat=1]` | Key down and up to the window's focused element |
 | `input.type` | `window, text` | Text input to the focused element |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
+| `ui.context_menu` | `window, [tab], [action="open"]` | Opens (`action: "open"`, requires `tab`) or closes (`action: "close"`) the tab context menu overlay for `tab`. Result: `{open, tab?, x?, y?, items?}` |
 | `command.run` | `window, action` | Runs the command bound to `action` (§9.1) through the command table. Use it only for commands that have no default key or button in P0 |
 
 **Chords.** `Mod+…+Key`. Modifiers: `Accel` (Cmd on macOS, Ctrl elsewhere), `Ctrl`, `Alt` (Option on macOS), `Shift`, `Meta`. Keys use DOM `KeyboardEvent.key` names: `W`, `1`, `Tab`, `Enter`, `Escape`, `ArrowLeft`, `` ` ``.

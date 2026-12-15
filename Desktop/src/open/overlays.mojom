@@ -158,3 +158,27 @@ interface PanelHandler {
   Advance(array<uint32> essentials);
   Back();
 };
+
+enum MenuItemKind { kAction, kSubmenu, kSeparator };
+struct ContextMenuItem {
+  string id;
+  MenuItemKind kind;
+  string label;
+  string? badge;
+  bool enabled;
+  array<ContextMenuItem> children;
+};
+struct ContextMenuModel {
+  int32 x;
+  int32 y;
+  array<ContextMenuItem> items;
+};
+interface ContextMenuPage {
+  Update(ContextMenuModel model);
+};
+interface ContextMenuHandler {
+  Observe(pending_remote<ContextMenuPage> page);
+  RunItem(string id);
+  Dismiss();
+  SetSolidRects(array<SolidRect> rects);
+};

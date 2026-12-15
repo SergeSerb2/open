@@ -4,7 +4,7 @@ import {mountDrawer} from '../overlays/compact/main.js';
 import type {Folder, Item, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import type {Item as WireItem, Row, Space} from '../sidebar.mojom-webui.js';
-import {Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 
 const sidebar = Sidebar.getRemote();
 const page = new SidebarPageCallbackRouter();
@@ -138,6 +138,17 @@ function editTab(id: string) {
   input.select();
   return {input, result};
 }
+page.beginTabEdit.addListener((id, newFolder) => {
+  if (!newFolder) {
+    editTab(id);
+    return;
+  }
+  const selected = tabById(id)?.hasAttribute('multiselected') ?
+      Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]'),
+                 row => row.dataset['id']!) : [id];
+  editFolder('New Folder', 'New Folder',
+             value => sidebar.createFolder(selected, value, null));
+});
 page.editTab.addListener(async (id, text, commit) => {
   const editor = editTab(id);
   if (!editor) {
@@ -332,49 +343,10 @@ root.addEventListener('contextmenu', e => {
         value => sidebar.createFolder(tabs, value, parent));
   }
   if (tab) {
-    const id = tab.dataset['id']!;
-    const pinned = tab.hasAttribute('pinned');
-    if (canRename && !tab.hasAttribute('essential')) {
-      action('Rename Tab', () => editTab(id));
-    }
-    if (calendarTabs.includes(id) && tab.hasAttribute('essential')) {
-      const enabled = pills.includes(id);
-      action(enabled ? 'Hide Countdown' : 'Show Countdown', () => sidebar.setPill(id, !enabled));
-    }
-    if (tab.hasAttribute('essential')) {
-      action('Remove from Essentials', () => sidebar.setKind(id, Kind.kNormal));
-      action('Move to Pinned Tabs', () => sidebar.setKind(id, Kind.kPinned));
-    } else {
-      action(pinned ? 'Unpin Tab' : 'Pin Tab',
-             () => sidebar.setKind(id, pinned ? Kind.kNormal : Kind.kPinned));
-      action('Add to Essentials', () => sidebar.setKind(id, Kind.kEssential));
-      for (const space of spaces) {
-        if (space.id !== root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']) {
-          action('Move to ' + space.name, () => sidebar.move(id, space.id));
-        }
-      }
-      if (foldersAvailable) {
-        const selected = tab.hasAttribute('multiselected') ?
-          Array.from(root.querySelectorAll<HTMLElement>('[role=tab][multiselected]')) : [tab];
-        if (selected.every(row => !row.hasAttribute('essential') && !row.closest('[data-open=split]'))) {
-          action('New Folder from Tabs', () => create(selected.map(row => row.dataset['id']!), null));
-        }
-        const currentFolder = folders.find(({folder}) =>
-          folder.items.some(child => child.kind === 'tab' && child.id === id))?.folder;
-        for (const {folder} of folders) {
-          if (folder !== currentFolder) {
-            action('Move to Folder: ' + folder.name,
-                () => sidebar.moveToFolder(id, folder.id));
-          }
-        }
-        if (currentFolder) {
-          action('Remove from Folder', () => sidebar.moveToFolder(id, null));
-        }
-      }
-    }
-    if (pinned) {
-      action('Reset Pinned Tab', () => sidebar.resetPinnedTab(id));
-    }
+    e.preventDefault();
+    sidebar.openTabMenu(tab.dataset['id']!, Math.round(e.clientX),
+                        Math.round(e.clientY));
+    return;
   } else if (folderId) {
     const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
     action('Rename Folder', () => editFolder('Rename Folder', folder.name,
@@ -406,11 +378,3 @@ function updateTheme() {
 theme.addEventListener('change', updateTheme);
 updateTheme();
 sidebar.observe(page.$.bindNewPipeAndPassRemote());
-
-const limit = document.createElement('div');
-limit.setAttribute('role', 'status');
-limit.dataset['open'] = 'split-limit';
-limit.hidden = true;
-root.append(limit);
-limit.textContent = 'Split View can show up to four tabs.';
-page.showSidebar.addListener(model => limit.hidden = !model.splitLimit);

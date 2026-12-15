@@ -417,6 +417,7 @@ svg[filled] {
 
 [data-open='tab-label'] {
   white-space: nowrap;
+  line-height: 1.7;
   transition: transform 0.1s ease-in-out;
 }
 
@@ -712,7 +713,7 @@ svg[filled] {
   position: relative;
   display: flex;
   flex-direction: column;
-  margin: 0 0 0 var(--open-tab-margin);
+  margin: 0;
   transition: var(--open-indent-transition);
 
   & > [data-open='folder-items'] > * {

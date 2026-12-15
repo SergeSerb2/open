@@ -68,6 +68,7 @@ interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
   EditSpace(Space? space);
+  BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
 };
@@ -106,6 +107,7 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   UnloadOtherSpaces();
   ImportFile(string source, string json) => (bool accepted);
   ExportSpace() => (string json);
+  OpenTabMenu(string id, int32 x, int32 y);
 };
 
 // Bound only to the on-demand Glance controls in the owning window.
