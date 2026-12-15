@@ -1,6 +1,6 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1045,4 +1045,14 @@
+@@ -1045,5 +1045,15 @@
    defines = [ "ZLIB_CONST" ]
 
 +  if (is_mac || is_linux || is_win) {
@@ -13,8 +13,10 @@
 +    ]
 +  }
 +
-   if (is_mac || is_linux) {
+-  if (is_mac || is_linux) {
++  if (is_mac || is_linux || is_win) {
      sources += [
+       "//open/automation/commands.cc",
 @@ -1057,11 +1067,8 @@
        sources += [
          "//open/automation/input_mac.mm",
@@ -169,7 +171,7 @@
      }
      vertical_tab_strip_region_view_ =
          AddChildView(std::move(vertical_tab_strip_container));
-+#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 +    // The navigation and address rows paint above the sidebar background.
 +    top_container_->SetPaintToLayer();
 +    top_container_->layer()->SetFillsBoundsOpaquely(false);
@@ -211,7 +213,7 @@
            multi_contents_view_->GetActiveContentsView());
        restore_focus_on_activation_ = true;
      } else {
-+#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 +      // A promoted Glance moves to a new pane. Aura drops keys sent to a
 +      // hidden renderer, so lay out its native host before assigning focus.
 +      GetWidget()->LayoutRootViewIfNecessary();

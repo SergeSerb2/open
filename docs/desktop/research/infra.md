@@ -191,38 +191,33 @@ The build log and exit file are `build-open-linux-7.log` and `build-open-linux-7
 
 ## Windows x64 on serge-pc
 
-**BLOCKED · 2026-12-14 · Open 97bcf661.** The [pinned Windows instructions](https://chromium.googlesource.com/chromium/src/+/5a8465c2f0d8a642643ed08b19b7070c354b5cad/docs/windows_build_instructions.md) and [main](https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md) agree. The existing toolchain falls short. No source fetch, hooks, patches, GN or build ran. No job remains.
+**VERIFIED · 2026-12-14 19:44 Vancouver · Open 16cd48f6.** Native Windows over SSH. E: had 456.06 GiB free. The existing `E:\serge\open\env.cmd` selects depot_tools `6cd960f098bf518beda9848c4fc0b75ca5124f82` (514 MiB at bootstrap), the local toolchain and Git LF checkout. The unmanaged `chromium\.gclient` selects only `target_os = ["win"]`.
 
-| Windows inventory | Result over SSH |
+| Check | Result |
 | --- | --- |
-| VERIFIED · Get-CimInstance | Windows 11 Pro Insider Preview x64 10.0.26340, i7-12700K (12 cores, 20 threads), 63.8 GiB usable RAM. NTFS free space in GiB was C 365, D 419, E 458. |
-| VERIFIED · vswhere -all -products * and -requires | Only VS 2022 Build Tools 17.14.37516.0 with VCTools and x86/x64 tools. No 2026, NativeDesktop or VC.ATLMFC. |
-| VERIFIED · uninstall registry and Windows Kits\\10 | SDKs 10.0.22621.5040 and 10.0.26100.7705. Missing 10.0.28000.2270 and Debuggers\\x64\\dbghelp.dll. Chromium requires Debugging Tools ≥10.0.26100.3323. |
-| VERIFIED · where.exe, py -0p, Git and registry | Git 2.55.0.windows.2, Python 3.11.9 and 3.12. LongPathsEnabled=0, Git core.longpaths=true. No gclient on PATH or prior Windows checkout found in the build locations checked. |
-| INCONCLUSIVE · Defender exclusions | WinDefend stopped. Get-MpPreference failed with 0x800106ba. No settings changed. |
+| `vswhere.exe -products * -requires Microsoft.VisualStudio.Workload.NativeDesktop Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.ATLMFC` | Visual Studio Community 2026 18.13.12511.8, MSVC 14.52.37025 with `atlmfc\lib\x64\mfc140.lib` |
+| `Get-Item` under `C:\Program Files (x86)\Windows Kits\10` | Found `Include\10.0.28000.0\um\Windows.h` and `Lib\10.0.28000.0\um\x64\kernel32.lib`. Both `bin\10.0.28000.0\x64\rc.exe` and `Debuggers\x64\dbghelp.dll` reported 10.0.28000.2270. |
+| `git ls-remote --tags https://chromium.googlesource.com/chromium/src.git refs/tags/160.0.8195.19` | Returned the requested commit below at 19:50:52. |
 
-**VERIFIED · user files on E:** In `E:\serge\open`, hidden `stage.cmd` and `bootstrap.cmd` exited 0. See `stage.log` and `bootstrap.log` there. Git fetched depot_tools at `6cd960f098bf518beda9848c4fc0b75ca5124f82` (514 MiB after bootstrap). `bootstrap\win_tools.bat` installed Python 3.11.8. `gclient help sync` printed usage and `gclient root` returned `E:\serge\open\chromium`. Its separate `.gclient` uses unmanaged src and `target_os = ["win"]`. `env.cmd` sets PATH, DEPOT_TOOLS_WIN_TOOLCHAIN=0, DEPOT_TOOLS_UPDATE=0 and core.autocrlf=false for that shell only. WSL was read only.
-
-**Admin action · NOT RUN.** In elevated PowerShell install [VS 2026 Community](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history) if eligible, then the [exact SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads) with x64 Debugging Tools. The SDK installer manifest lists the feature IDs below. Restart if an installer returns 3010.
+**BLOCKED · source fetch.** On 2026-12-14 from 19:44:25 to 19:52:42 UTC−07:00 (8 min 17 s), hidden PID 35108 ran the following from `E:\serge\open\chromium`. Git exited 128 and gclient exited 1. No job remains.
 
 ```powershell
-Set-Location $env:TEMP
-curl.exe -fL https://aka.ms/vs/18/stable/vs_community.exe -o vs_community.exe
-if ($LASTEXITCODE) { throw 'VS download failed' }
-$p = Start-Process .\vs_community.exe -Wait -PassThru -ArgumentList '--wait --passive --norestart --add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.ATLMFC --includeRecommended'
-if ($p.ExitCode) { throw "VS exit $($p.ExitCode)" }
-curl.exe -fL 'https://go.microsoft.com/fwlink/?linkid=2370315' -o winsdksetup.exe
-if ($LASTEXITCODE) { throw 'SDK download failed' }
-$p = Start-Process .\winsdksetup.exe -Wait -PassThru -ArgumentList '/quiet /norestart /features OptionId.UWPCPP OptionId.DesktopCPPx86 OptionId.DesktopCPPx64 OptionId.WindowsDesktopDebuggers'
-if ($p.ExitCode) { throw "SDK exit $($p.ExitCode)" }
+Set-Location E:\serge\open\chromium
+$p = Start-Process cmd.exe -WindowStyle Hidden -PassThru -ArgumentList '/d /c call E:\serge\open\env.cmd && call gclient sync --no-history --nohooks --revision src@5a8465c2f0d8a642643ed08b19b7070c354b5cad > E:\serge\open\sync-16cd48f6.log 2>&1'
+$p.WaitForExit()
+$p.ExitCode
 ```
 
-**Resume after checking the installed versions.** Run this batch body hidden with Start-Process and log both streams to `E:\serge\open\sync.log`. Verify src HEAD before applying patches.
+`E:\serge\open\sync-16cd48f6.log` (4,379 bytes) records four failures in `E:\serge\open\chromium\src` at elapsed 02:01, 04:04, 06:08 and 08:11. Each depth-one fetch reported `curl 56 schannel: server closed abruptly (missing close_notify)` and `fatal: expected 'packfile'`. gclient moved its first empty checkout to `chromium\_bad_scm\srcq8hmko6u`. No source pack arrived. **INCONCLUSIVE** on cause. No Bitdefender block or quarantine path appeared in the log. No security settings changed.
+
+**VERIFIED · local staging check only.** On the Linux VM, `patch -p1 -F0 -t -N` applied 0001–0027 followed by 0060–0062 to the 81 affected upstream files at the pin, including the Windows changes. The staging script includes all three later patches. 0060 adds the page surface, window drag and frame activity sources to GN. 0062 supplies the header used by frame activity. All five standalone WebUI projects passed `tsrs --noEmit -p` and `tsrs -p` in a temporary copy.
+
+**NOT VERIFIED · Windows.** No checkout, hooks, patch staging, GN generation, build or P0 execution. No build time or artifact size. After sync succeeds, check `git -C src rev-parse HEAD`, run `gclient runhooks`, then stage as in `Desktop/tools/apply-p2.sh`. Use the Linux x64 GN arguments above and eight compile jobs. Planned commands from `E:\serge\open` with the build environment loaded and tsrs on PATH follow.
 
 ```bat
-call E:\serge\open\env.cmd
-cd /d E:\serge\open\chromium
-call gclient sync --no-history --nohooks --revision src@5a8465c2f0d8a642643ed08b19b7070c354b5cad || exit /b 1
-git -C src rev-parse HEAD
-call gclient runhooks || exit /b 1
+cd /d E:\serge\open\chromium\src
+call gn gen out/Open
+third_party\ninja\ninja.exe -C out/Open -j 8 chrome
+cd /d E:\serge\open
+python Desktop\tests\e2e\runner.py --backend open --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --scenario all --open-headless
 ```

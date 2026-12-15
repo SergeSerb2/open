@@ -1,9 +1,19 @@
 #include "open/automation/server.h"
 
+#include "build/build_config.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "open/automation/pipe_win.h"
+#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include "base/files/file_descriptor_watcher_posix.h"
+#include "base/posix/eintr_wrapper.h"
+#include "net/socket/unix_domain_server_socket_posix.h"
+#endif
 
 #include <array>
 #include <memory>
@@ -11,13 +21,11 @@
 #include <utility>
 
 #include "base/command_line.h"
-#include "base/files/file_descriptor_watcher_posix.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/weak_ptr.h"
-#include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_util.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
@@ -29,7 +37,6 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
-#include "net/socket/unix_domain_server_socket_posix.h"
 #include "open/automation/commands.h"
 #include "open/automation/extensions.h"
 #include "open/tab_data.h"
@@ -37,7 +44,12 @@
 namespace open_desktop::automation {
 namespace {
 
+#if BUILDFLAG(IS_WIN)
+using Endpoint = base::win::ScopedHandle;
+#else
+using Endpoint = base::ScopedFD;
 using Watcher = base::FileDescriptorWatcher;
+#endif
 using performance_manager::PageNode;
 using performance_manager::PerformanceManager;
 constexpr size_t kMaxLine = 16 * 1024 * 1024;
@@ -51,7 +63,7 @@ std::string Encode(base::DictValue message) {
 // us a reply or the peer has not drained its previous response.
 class Connection {
  public:
-  Connection(base::ScopedFD fd, bool ready)
+  Connection(Endpoint fd, bool ready)
       : fd_(std::move(fd)), ready_(ready) {
     ReadNext();
   }
@@ -76,9 +88,15 @@ class Connection {
   void Close() {
     prompts_ = {};
     weak_.InvalidateWeakPtrs();
+#if BUILDFLAG(IS_WIN)
+    read_.Cancel();
+    write_.Cancel();
+    fd_.Close();
+#else
     read_.reset();
     write_.reset();
     fd_.reset();
+#endif
   }
 
   void ReadNext() {
@@ -87,6 +105,22 @@ class Connection {
           FROM_HERE, base::BindOnce(&Connection::Process, weak_.GetWeakPtr()));
       return;
     }
+#if BUILDFLAG(IS_WIN)
+    auto* op = read_.Begin(fd_.get(), base::BindOnce(
+        &Connection::Read, base::Unretained(this)));
+    if (!::ReadFile(fd_.get(), buffer_.data(), buffer_.size(), nullptr, op) &&
+        ::GetLastError() != ERROR_IO_PENDING) {
+      return Close();
+    }
+    read_.Watch();
+  }
+
+  void Read(DWORD n) {
+    if (!n)
+      return Close();
+    Received(buffer_.data(), n);
+  }
+#else
     read_ = Watcher::WatchReadable(
         fd_.get(),
         base::BindRepeating(&Connection::Read, base::Unretained(this)));
@@ -101,11 +135,21 @@ class Connection {
     if (n <= 0) {
       return Close();
     }
-    input_.append(buffer.data(), n);
+    Received(buffer.data(), n);
+  }
+#endif
+
+  void Received(const char* data, size_t n) {
+    input_.append(data, n);
     if (input_.find('\n') == std::string::npos && input_.size() <= kMaxLine) {
+#if BUILDFLAG(IS_WIN)
+      ReadNext();
+#endif
       return;
     }
+#if !BUILDFLAG(IS_WIN)
     read_.reset();
+#endif
     Process();
   }
 
@@ -183,12 +227,29 @@ class Connection {
 
   void Send(base::DictValue message) {
     output_ += Encode(std::move(message));
-    if (!write_) {
+#if BUILDFLAG(IS_WIN)
+    if (!write_.pending())
+#else
+    if (!write_)
+#endif
       Write();
-    }
   }
 
   void Write() {
+#if BUILDFLAG(IS_WIN)
+    if (!output_.empty()) {
+      // Events may append to output_ while this write is outstanding.
+      sending_.swap(output_);
+      auto* op = write_.Begin(fd_.get(), base::BindOnce(
+          &Connection::Written, base::Unretained(this)));
+      if (!::WriteFile(fd_.get(), sending_.data(), sending_.size(), nullptr, op) &&
+          ::GetLastError() != ERROR_IO_PENDING) {
+        return Close();
+      }
+      write_.Watch();
+      return;
+    }
+#else
     while (!output_.empty()) {
       ssize_t n = HANDLE_EINTR(
           send(fd_.get(), output_.data(), output_.size(), MSG_NOSIGNAL));
@@ -206,6 +267,7 @@ class Connection {
       output_.erase(0, n);
     }
     write_.reset();
+#endif
     if (quit_) {
       content::GetUIThreadTaskRunner()->PostTask(
           FROM_HERE, base::BindOnce(&chrome::AttemptExit));
@@ -216,8 +278,22 @@ class Connection {
     }
   }
 
+#if BUILDFLAG(IS_WIN)
+  void Written(DWORD n) {
+    if (!n || n != sending_.size())
+      return Close();
+    sending_.clear();
+    Write();
+  }
+
+  Endpoint fd_;
+  std::array<char, 16384> buffer_;
+  std::string sending_;
+  PipeOperation read_, write_;
+#else
   base::ScopedFD fd_;
   std::unique_ptr<Watcher::Controller> read_, write_;
+#endif
   std::string input_, output_;
   base::CallbackListSubscription prompts_;
   bool ready_;
@@ -237,6 +313,9 @@ class Server : public ChromeBrowserMainExtraParts,
 
  private:
   void PreBrowserStart() override {
+#if BUILDFLAG(IS_WIN)
+    Listen(true);
+#else
     struct stat dir;
     PCHECK(stat(path_.DirName().value().c_str(), &dir) == 0);
     CHECK_EQ(dir.st_uid, geteuid());
@@ -255,6 +334,7 @@ class Server : public ChromeBrowserMainExtraParts,
     accept_ = Watcher::WatchReadable(
         listener_.get(),
         base::BindRepeating(&Server::Accept, base::Unretained(this)));
+#endif
     PerformanceManager::GetGraph()->AddPageNodeObserver(this);
   }
 
@@ -297,6 +377,29 @@ class Server : public ChromeBrowserMainExtraParts,
     }
   }
 
+#if BUILDFLAG(IS_WIN)
+  void Listen(bool first) {
+    listener_ = CreateAutomationPipe(path_.value(), first);
+    auto* op = accept_.Begin(listener_.get(), base::BindOnce(
+        &Server::Accept, base::Unretained(this)));
+    if (!::ConnectNamedPipe(listener_.get(), op)) {
+      const DWORD error = ::GetLastError();
+      if (error == ERROR_PIPE_CONNECTED) {
+        CHECK(::SetEvent(op->hEvent));
+      } else {
+        CHECK_EQ(error, static_cast<DWORD>(ERROR_IO_PENDING));
+      }
+    }
+    accept_.Watch();
+  }
+
+  void Accept(DWORD) {
+    auto fd = std::move(listener_);
+    if (!IsCurrentUser(fd.get())) {
+      fd.Close();
+      return Listen(false);
+    }
+#else
   void Accept() {
     base::ScopedFD fd(HANDLE_EINTR(accept(listener_.get(), nullptr, nullptr)));
     net::UnixDomainServerSocket::Credentials peer;
@@ -307,31 +410,57 @@ class Server : public ChromeBrowserMainExtraParts,
     }
     PCHECK(base::SetNonBlocking(fd.get()));
     PCHECK(base::SetCloseOnExec(fd.get()));
+#endif
     for (auto& client : clients_) {
       if (!client || !client->connected()) {
         client = std::make_unique<Connection>(std::move(fd), ready_);
+#if BUILDFLAG(IS_WIN)
+        Listen(false);
+#endif
         return;
       }
     }
     auto busy =
         Encode(Error("busy", "Two connections already open").Set("id", 0));
+#if BUILDFLAG(IS_WIN)
+    // The busy response fits in an empty pipe's outbound buffer.
+    OVERLAPPED op{};
+    DWORD written;
+    if (!::WriteFile(fd.get(), busy.data(), busy.size(), &written, &op) &&
+        ::GetLastError() == ERROR_IO_PENDING) {
+      ::GetOverlappedResult(fd.get(), &op, &written, TRUE);
+    }
+    fd.Close();
+    Listen(false);
+#else
     HANDLE_EINTR(send(fd.get(), busy.data(), busy.size(), MSG_NOSIGNAL));
+#endif
   }
 
   void PostMainMessageLoopRun() override {
     PerformanceManager::GetGraph()->RemovePageNodeObserver(this);
     restored_ = {};
     clients_ = {};
+#if BUILDFLAG(IS_WIN)
+    accept_.Cancel();
+    listener_.Close();
+#else
     accept_.reset();
     listener_.reset();
     unlink(path_.value().c_str());
+#endif
   }
 
   const base::FilePath path_;
   bool ready_ = false;
   base::CallbackListSubscription restored_;
+#if BUILDFLAG(IS_WIN)
+  Endpoint listener_;
+  PipeOperation accept_;
+#else
   base::ScopedFD listener_;
   std::unique_ptr<Watcher::Controller> accept_;
+#endif
   std::array<std::unique_ptr<Connection>, 2> clients_;
   base::WeakPtrFactory<Server> weak_{this};
 };

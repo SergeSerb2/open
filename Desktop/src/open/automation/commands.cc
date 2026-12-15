@@ -514,7 +514,7 @@ void Layout(Window* window, Reply reply) {
     add("sidebar", view->vertical_tab_strip_region_view_for_testing());
     sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
   }
-#if BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   // The address toolbar is the row containing the native URL field.
   if (auto* field = view->GetLocationBarView())
     add("toolbar", field->parent());
@@ -671,7 +671,7 @@ void CaptureLayout(base::WeakPtr<Window> owner,
           },
           window->GetWeakPtr(), path, scale, std::move(*layout.Find("result")),
           std::move(reply)));
-#if BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   // Aura's render pass also includes layers outside the window, such as the
   // offscreen address toolbar in Compact Mode.
   request->set_area(
