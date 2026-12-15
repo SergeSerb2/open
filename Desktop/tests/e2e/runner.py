@@ -154,9 +154,13 @@ def run_one(
         elif backend_name == "open":
             if open_binary is None:
                 raise ValueError("--open-binary is required for --backend open")
+            flags = ["--headless", "--screen-info={3200x2000}"] if open_headless else []
+            if spec.id in ("P1-06", "P1-07"):
+                flags.append("--host-resolver-rules=MAP fixture.test 127.0.0.1, MAP alt.test 127.0.0.1, "
+                             "MAP a.test 127.0.0.1, MAP b.test 127.0.0.1, MAP sub.fixture.test 127.0.0.1")
             backend = OpenBackend(
                 open_binary,
-                extra_args=["--headless", "--screen-info={3200x2000}"] if open_headless else [],
+                extra_args=flags,
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )

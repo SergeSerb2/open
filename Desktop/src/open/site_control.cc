@@ -85,7 +85,12 @@ std::optional<ContentSetting> UserSetting(content::RenderFrameHost* frame,
     return std::nullopt;
   if (auto* geo = std::get_if<GeolocationSetting>(&setting))
     return content_settings::ToContentSetting(geo->approximate);
-  return std::get<ContentSetting>(setting);
+  const auto value = std::get<ContentSetting>(setting);
+  // A device guard permits the chooser, never blanket device access.
+  if (container_permissions::IsDeviceGuard(type) &&
+      value == CONTENT_SETTING_ASK)
+    return CONTENT_SETTING_ALLOW;
+  return value;
 }
 
 std::optional<ContentSettingsType> LookupPermissionType(std::string_view id) {
@@ -310,10 +315,14 @@ std::string SiteControlController::SetPermission(tabs::TabInterface* tab,
       auto option = content_settings::ToPermissionOption(setting);
       value = GeolocationSetting{option, option};
     } else {
-      value = setting;
+      value = container_permissions::IsDeviceGuard(*type) &&
+                      setting == CONTENT_SETTING_ALLOW
+                  ? CONTENT_SETTING_ASK
+                  : setting;
     }
   }
-  if (!container_permissions::Write(frame, origin.GetURL(), *type, value))
+  if (!container_permissions::Write(map, frame, origin.GetURL(),
+                                    origin.GetURL(), *type, value))
     map->SetPermissionSettingDefaultScope(origin.GetURL(), origin.GetURL(),
                                           *type, value);
   return {};

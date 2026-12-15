@@ -20,24 +20,34 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "open/permission_scope.h"
 #include "url/gurl.h"
 
 namespace open_desktop::container_permissions {
 
 inline constexpr char kPref[] = "open.container_permissions";
 
-// HostContentSettingsMap has no partition dimension. Keep default storage
-// on its native path and isolate user exceptions for named containers.
-inline std::optional<std::string> Key(content::RenderFrameHost* frame,
+// Keep policy, extension rules and profile defaults in Chromium. Only the
+// user exception is partitioned. Normalize full page URLs at this boundary.
+inline std::optional<std::string> Key(content::RenderProcessHost* process,
                                       const GURL& origin,
+                                      const GURL& embedding_origin,
                                       ContentSettingsType type) {
-  if (!frame)
-    return std::nullopt;
-  const auto& config = frame->GetStoragePartition()->GetConfig();
+  if (!process)
+    return std::nullopt;  // Profile-only query without a document or worker.
+  const auto& config = process->GetStoragePartition()->GetConfig();
   if (config.partition_domain() != "opencontainer")
     return std::nullopt;
   return config.partition_name() + ":" +
-         base::NumberToString(static_cast<int>(type)) + ":" + origin.spec();
+         base::NumberToString(static_cast<int>(type)) + ":" +
+         origin.DeprecatedGetOriginAsURL().spec() + "|" +
+         embedding_origin.DeprecatedGetOriginAsURL().spec();
+}
+
+inline bool IsDeviceGuard(ContentSettingsType type) {
+  return type == ContentSettingsType::USB_GUARD ||
+         type == ContentSettingsType::SERIAL_GUARD ||
+         type == ContentSettingsType::HID_GUARD;
 }
 
 // A one-time choice belongs to the requesting page and must never be
@@ -55,7 +65,7 @@ class PageGrants : public content::PageUserData<PageGrants> {
 };
 
 inline PermissionSetting Read(
-    HostContentSettingsMap* map,
+    const HostContentSettingsMap* map,
     content::RenderFrameHost* frame,
     const GURL& origin,
     const GURL& embedding_origin,
@@ -65,34 +75,49 @@ inline PermissionSetting Read(
   auto& info = details ? *details : local;
   auto setting =
       map->GetPermissionSetting(origin, embedding_origin, type, &info);
-  auto key = Key(frame, origin, type);
+  auto* process = frame ? frame->GetProcess() : current_worker;
+  auto key = Key(process, origin, embedding_origin, type);
   if (!key || info.source != content_settings::SettingSource::kUser)
     return setting;
-  if (auto* page = PageGrants::GetForPage(frame->GetPage())) {
+  info.primary_pattern = ContentSettingsPattern::FromURLNoWildcard(origin);
+  info.secondary_pattern =
+      ContentSettingsPattern::FromURLNoWildcard(embedding_origin);
+  if (auto* page = frame ? PageGrants::GetForPage(frame->GetPage()) : nullptr) {
     auto it = page->grants.find(*key);
     if (it != page->grants.end() &&
         base::TimeTicks::Now() < it->second.expires) {
-      info.primary_pattern = ContentSettingsPattern::FromURLNoWildcard(origin);
       return it->second.setting;
     }
   }
-  auto* prefs = user_prefs::UserPrefs::Get(frame->GetBrowserContext());
+  auto* prefs = user_prefs::UserPrefs::Get(process->GetBrowserContext());
   if (const auto* value = prefs->GetDict(kPref).Find(*key)) {
-    info.primary_pattern = ContentSettingsPattern::FromURLNoWildcard(origin);
     return content_settings::ValueToPermissionSetting(
         content_settings::PermissionSettingsRegistry::GetInstance()->Get(type),
         *value);
   }
   info.primary_pattern = ContentSettingsPattern::Wildcard();
+  info.secondary_pattern = ContentSettingsPattern::Wildcard();
   return map->GetDefaultPermissionSetting(type);
 }
 
-inline bool Write(content::RenderFrameHost* frame,
+inline ContentSetting ReadContent(
+    const HostContentSettingsMap* map,
+    content::RenderFrameHost* frame,
+    const GURL& url,
+    ContentSettingsType type,
+    content_settings::SettingInfo* info = nullptr) {
+  return std::get<ContentSetting>(Read(map, frame, url, url, type, info));
+}
+
+inline bool Write(HostContentSettingsMap* map,
+                  content::RenderFrameHost* frame,
                   const GURL& origin,
+                  const GURL& embedding_origin,
                   ContentSettingsType type,
                   const std::optional<PermissionSetting>& setting,
                   std::optional<base::TimeDelta> lifetime = std::nullopt) {
-  auto key = Key(frame, origin, type);
+  auto* process = frame ? frame->GetProcess() : current_worker;
+  auto key = Key(process, origin, embedding_origin, type);
   if (!key)
     return false;
   if (lifetime) {
@@ -100,22 +125,27 @@ inline bool Write(content::RenderFrameHost* frame,
     page->grants.insert_or_assign(
         *key,
         PageGrants::Grant{setting.value(), base::TimeTicks::Now() + *lifetime});
-    return true;
-  }
-  if (auto* page = PageGrants::GetForPage(frame->GetPage()))
-    page->grants.erase(*key);
-  ScopedDictPrefUpdate update(
-      user_prefs::UserPrefs::Get(frame->GetBrowserContext()), kPref);
-  if (setting) {
-    update->Set(
-        *key,
-        content_settings::PermissionSettingToValue(
-            content_settings::PermissionSettingsRegistry::GetInstance()->Get(
-                type),
-            *setting));
   } else {
-    update->Remove(*key);
+    if (auto* page = frame ? PageGrants::GetForPage(frame->GetPage()) : nullptr)
+      page->grants.erase(*key);
+    ScopedDictPrefUpdate update(
+        user_prefs::UserPrefs::Get(process->GetBrowserContext()), kPref);
+    if (setting) {
+      update->Set(
+          *key,
+          content_settings::PermissionSettingToValue(
+              content_settings::PermissionSettingsRegistry::GetInstance()->Get(
+                  type),
+              *setting));
+    } else {
+      update->Remove(*key);
+    }
   }
+  // Listeners re-read through their own partition and compare the result.
+  map->OnContentSettingChanged(
+      ContentSettingsPattern::FromURLNoWildcard(origin),
+      ContentSettingsPattern::FromURLNoWildcard(embedding_origin),
+      ContentSettingsTypeSet(type));
   return true;
 }
 

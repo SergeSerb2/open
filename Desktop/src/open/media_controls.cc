@@ -53,7 +53,22 @@ class MediaControlsController::TabWatcher
         discarded_(tab->RegisterWillDiscardContents(
             base::BindRepeating(&TabWatcher::OnWillDiscard,
                                 base::Unretained(this)))) {
-    BindMediaSession(tab->GetContents());
+    auto* session = BindMediaSession(tab->GetContents());
+    // A move attaches after the original MediaStartedPlaying events. Seed
+    // only an audio session, then let player events own future transitions.
+    auto info = session->GetMediaSessionInfoSync();
+    using AudioVideo = media_session::mojom::MediaAudioVideoState;
+    if (web_contents()->IsCurrentlyAudible() ||
+        (info->playback_state ==
+             media_session::mojom::MediaPlaybackState::kPlaying &&
+         info->audio_video_states &&
+         std::ranges::any_of(*info->audio_video_states, [](AudioVideo state) {
+           return state == AudioVideo::kAudioOnly ||
+                  state == AudioVideo::kAudioVideo;
+         }))) {
+      attached_playing_ = true;
+      OnPlaybackChanged(true);
+    }
   }
 
   ~TabWatcher() override = default;
@@ -101,14 +116,11 @@ class MediaControlsController::TabWatcher
   }
 
  private:
-  void BindMediaSession(content::WebContents* contents) {
+  content::MediaSession* BindMediaSession(content::WebContents* contents) {
     receiver_.reset();
-    if (!contents) {
-      return;
-    }
-    if (auto* session = content::MediaSession::Get(contents)) {
-      session->AddObserver(receiver_.BindNewPipeAndPassRemote());
-    }
+    auto* session = content::MediaSession::Get(contents);
+    session->AddObserver(receiver_.BindNewPipeAndPassRemote());
+    return session;
   }
 
   void OnWillDiscard(tabs::TabInterface*,
@@ -123,6 +135,7 @@ class MediaControlsController::TabWatcher
     DismissCard();
     receiver_.reset();
     active_audio_players_.clear();
+    attached_playing_ = false;
     playing_ = false;
     metadata_title_.clear();
     metadata_artist_.clear();
@@ -144,10 +157,13 @@ class MediaControlsController::TabWatcher
       DismissCard();
     }
     if (now_playing && !was_playing) {
-      if (!has_card_) {
-        has_card_ = true;
-        order_seq_ = controller_->NextOrderSeq();
+      if (has_card_) {
+        if (!tab_->IsActivated())
+          OnTabBackgrounded();
+        return;
       }
+      has_card_ = true;
+      order_seq_ = controller_->NextOrderSeq();
       short_sound_timer_.Start(FROM_HERE, kShortSoundDelay,
                                base::BindOnce(&TabWatcher::OnShortSoundTimer,
                                               base::Unretained(this)));
@@ -182,8 +198,11 @@ class MediaControlsController::TabWatcher
     if (!info ||
         info->state ==
             media_session::mojom::MediaSessionInfo::SessionState::kInactive) {
-      if (active_audio_players_.empty())
+      if (active_audio_players_.empty()) {
+        attached_playing_ = false;
+        playing_ = false;
         DismissCard();
+      }
     }
   }
 
@@ -220,9 +239,10 @@ class MediaControlsController::TabWatcher
   void MediaStoppedPlaying(const MediaPlayerInfo& media_info,
                            const content::MediaPlayerId& id,
                            WebContentsObserver::MediaStoppedReason) override {
-    if (active_audio_players_.erase(id) && active_audio_players_.empty()) {
+    if (!active_audio_players_.erase(id) && media_info.has_audio)
+      attached_playing_ = false;
+    if (!attached_playing_ && active_audio_players_.empty())
       OnPlaybackChanged(false);
-    }
   }
 
   void WebContentsDestroyed() override { ResetSession(); }
@@ -232,6 +252,7 @@ class MediaControlsController::TabWatcher
   bool has_card_ = false;
   bool visible_ = false;
   bool playing_ = false;
+  bool attached_playing_ = false;
   uint64_t order_seq_ = 0;
   std::string metadata_title_;
   std::string metadata_artist_;

@@ -19,6 +19,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/uuid.h"
@@ -36,6 +37,7 @@
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "net/base/ip_address.h"
 #include "open/tab_data.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
@@ -228,6 +230,15 @@ class DocumentBoost : public content::DocumentUserData<DocumentBoost> {
     // outstanding callbacks now, so each wrapped completion runs exactly once.
     remote.reset_on_disconnect();
   }
+  ~DocumentBoost() override {
+    // HostZoomMap keys temporary levels by frame, not document. A live
+    // frame reused by another document won't run RenderFrameDeleted.
+    auto& frame = render_frame_host();
+    if (zoomed && frame.IsRenderFrameLive()) {
+      content::HostZoomMap::Get(frame.GetSiteInstance())
+          ->ClearTemporaryZoomLevel(frame.GetGlobalId());
+    }
+  }
   mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame> remote;
   bool zoomed = false;
   DOCUMENT_USER_DATA_KEY_DECL();
@@ -328,11 +339,46 @@ std::string SanitizeSharedCSS(std::string_view css) {
 
 bool IsSafeSharedSelector(std::string_view selector) {
   std::string_view trimmed = base::TrimWhitespaceASCII(selector, base::TRIM_ALL);
-  return !trimmed.empty() &&
-         trimmed.find_first_of("{};@/\\") == std::string_view::npos;
+  if (trimmed.empty() ||
+      trimmed.find_first_of("{};@/\\") != std::string_view::npos)
+    return false;
+  // Each entry is interpolated into :is(...) or suffixed with :not(...).
+  // Only a nested selector list may contain commas. Reject CSS escapes and
+  // comments above so they cannot change how the delimiters are tokenized.
+  std::string closers;
+  char quote = 0;
+  for (char c : trimmed) {
+    if (c == '\0')
+      return false;
+    if (quote) {
+      if (c == '\n' || c == '\r' || c == '\f')
+        return false;
+      if (c == quote)
+        quote = 0;
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+    } else if (c == '(' || c == '[') {
+      closers.push_back(c == '(' ? ')' : ']');
+    } else if (c == ')' || c == ']') {
+      if (closers.empty() || closers.back() != c)
+        return false;
+      closers.pop_back();
+    } else if (c == ',' && closers.empty()) {
+      return false;
+    }
+  }
+  return !quote && closers.empty();
 }
 
 bool ReadStyleChanges(const base::DictValue& args, StyleChanges& changes) {
+  for (const char* key : {"custom_css", "font_family", "text_case_override"}) {
+    if (args.contains(key) && !args.FindString(key))
+      return false;
+  }
+  for (const char* key : {"enable_color_boost", "smart_invert", "auto_theme"}) {
+    if (args.contains(key) && !args.FindBool(key).has_value())
+      return false;
+  }
   if (auto* css = args.FindString("custom_css"))
     changes.custom_css = SanitizeSharedCSS(*css);
   if (auto* font = args.FindString("font_family")) {
@@ -362,6 +408,8 @@ bool ReadStyleChanges(const base::DictValue& args, StyleChanges& changes) {
     return dest && std::isfinite(*dest) && *dest >= min && *dest <= max;
   };
   auto selectors = [&](const char* name, auto& dest) {
+    if (args.contains(name) && !args.FindList(name))
+      return false;
     if (const auto* list = args.FindList(name)) {
       dest.emplace();
       for (const auto& v : *list) {
@@ -390,14 +438,29 @@ std::optional<SanitizedSharedBoost> ImportShared(
     std::string_view domain,
     std::string_view custom_css,
     const std::vector<std::string>& zap_selectors) {
-  if (!re2::RE2::FullMatch(domain, "[a-z0-9.-]{1,253}"))
+  if (domain.empty() || domain.size() > 253)
     return std::nullopt;
+  net::IPAddress address;
+  if (!net::ParseURLHostnameToAddress(domain, &address)) {
+    const GURL parsed("http://" + std::string(domain));
+    if (!parsed.is_valid() || parsed.host() != base::ToLowerASCII(domain))
+      return std::nullopt;
+    for (auto label : base::SplitStringPiece(domain, ".", base::KEEP_WHITESPACE,
+                                             base::SPLIT_WANT_ALL)) {
+      if (label.empty() || label.size() > 63 || label.front() == '-' ||
+          label.back() == '-' || !std::ranges::all_of(label, [](char c) {
+            return base::IsAsciiAlphaNumeric(c) || c == '-';
+          })) {
+        return std::nullopt;
+      }
+    }
+  }
   SanitizedSharedBoost result;
   result.sanitized_css = SanitizeSharedCSS(custom_css);
   for (const auto& sel : zap_selectors) {
-    if (IsSafeSharedSelector(sel)) {
-      result.zap_selectors.push_back(sel);
-    }
+    if (!IsSafeSharedSelector(sel))
+      return std::nullopt;
+    result.zap_selectors.push_back(sel);
   }
   return result;
 }
@@ -516,29 +579,32 @@ std::string BuildBoostCSS(const BoostEntry& boost) {
   return css;
 }
 
-void ApplyToWebContents(content::WebContents* contents,
-                        base::OnceClosure done) {
+namespace {
+
+void ApplyToDocument(content::WebContents* contents,
+                     content::RenderFrameHost* frame,
+                     const BoostEntry* boost,
+                     base::OnceClosure done) {
   base::ScopedClosureRunner completion(std::move(done));
-  auto* frame = contents->GetPrimaryMainFrame();
-  const GURL& url = contents->GetLastCommittedURL();
-  if (!url.SchemeIsHTTPOrHTTPS() || !frame->IsRenderFrameLive())
-    return;
-  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  auto boost = FindActiveBoost(profile, url.host());
+  const bool main = frame == contents->GetPrimaryMainFrame();
+  if (!main && boost && !boost->enable_color_boost && !boost->smart_invert)
+    boost = nullptr;
   if (!boost && !DocumentBoost::GetForCurrentDocument(frame))
     return;
   auto* state = DocumentBoost::GetOrCreateForCurrentDocument(frame);
   if (!state->remote)
     return;
-  auto* zoom = content::HostZoomMap::GetForWebContents(contents);
-  if (boost && boost->size_override != 1) {
-    zoom->SetTemporaryZoomLevel(
-        frame->GetGlobalId(),
-        blink::ZoomFactorToZoomLevel(boost->size_override));
-    state->zoomed = true;
-  } else if (state->zoomed) {
-    zoom->ClearTemporaryZoomLevel(frame->GetGlobalId());
-    state->zoomed = false;
+  if (main) {
+    auto* zoom = content::HostZoomMap::GetForWebContents(contents);
+    if (boost && boost->size_override != 1) {
+      zoom->SetTemporaryZoomLevel(
+          frame->GetGlobalId(),
+          blink::ZoomFactorToZoomLevel(boost->size_override));
+      state->zoomed = true;
+    } else if (state->zoomed) {
+      zoom->ClearTemporaryZoomLevel(frame->GetGlobalId());
+      state->zoomed = false;
+    }
   }
   const bool tint = boost && boost->enable_color_boost;
   const float hue = tint && boost->auto_theme ? ThemeHue(contents)
@@ -548,11 +614,50 @@ void ApplyToWebContents(content::WebContents* contents,
   if (!callback)
     callback = base::DoNothing();
   state->remote->ApplyOpenBoost(
-      frame->GetDocumentToken(), boost ? BuildBoostCSS(*boost) : std::string(),
-      hue, tint ? boost->secondary_dot_angle_deg_delta : 0,
+      frame->GetDocumentToken(),
+      main && boost ? BuildBoostCSS(*boost) : std::string(), hue,
+      tint ? boost->secondary_dot_angle_deg_delta : 0,
       tint ? boost->brightness : 0, tint ? boost->saturation : 0,
       tint ? boost->contrast : 1, boost && boost->smart_invert,
       mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback)));
+}
+
+std::optional<BoostEntry> TopBoost(content::WebContents* contents) {
+  const GURL& url = contents->GetLastCommittedURL();
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return std::nullopt;
+  return FindActiveBoost(
+      Profile::FromBrowserContext(contents->GetBrowserContext()), url.host());
+}
+
+}  // namespace
+
+void ApplyToSubframe(content::RenderFrameHost* frame) {
+  auto* contents = content::WebContents::FromRenderFrameHost(frame);
+  auto boost = TopBoost(contents);
+  if (boost && (boost->enable_color_boost || boost->smart_invert))
+    ApplyToDocument(contents, frame, &*boost, {});
+}
+
+void ApplyToWebContents(content::WebContents* contents,
+                        base::OnceClosure done) {
+  base::ScopedClosureRunner completion(std::move(done));
+  auto* main = contents->GetPrimaryMainFrame();
+  if (!main->IsRenderFrameLive())
+    return;
+  auto boost = TopBoost(contents);
+  if (!boost && !DocumentBoost::GetForCurrentDocument(main))
+    return;
+  std::vector<content::RenderFrameHost*> targets;
+  main->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+    if (frame->GetMainFrame() == main && frame->IsRenderFrameLive())
+      targets.push_back(frame);
+  });
+  auto barrier =
+      completion ? base::BarrierClosure(targets.size(), completion.Release())
+                 : base::RepeatingClosure();
+  for (auto* frame : targets)
+    ApplyToDocument(contents, frame, boost ? &*boost : nullptr, barrier);
 }
 
 void ApplyAutoTheme(content::WebContents* contents) {

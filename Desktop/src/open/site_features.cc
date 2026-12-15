@@ -83,7 +83,14 @@ class BoostsTabObserver : public content::WebContentsObserver {
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
-    if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted()) {
+    if (!handle->HasCommitted())
+      return;
+    if (!handle->IsInPrimaryMainFrame()) {
+      if (!handle->IsSameDocument() &&
+          handle->GetRenderFrameHost()->GetMainFrame() ==
+              web_contents()->GetPrimaryMainFrame()) {
+        boosts::ApplyToSubframe(handle->GetRenderFrameHost());
+      }
       return;
     }
     if (window_->GetTabStripModel()->GetActiveWebContents() == web_contents())
@@ -114,6 +121,10 @@ class WindowSiteFeatures : public TabStripModelObserver,
         kSeparateEssentialsPref,
         base::BindRepeating(&WindowSiteFeatures::OnSeparateEssentialsChanged,
                             base::Unretained(this)));
+    pref_registrar_.Add(
+        boosts::kBoostsEnabledPref,
+        base::BindRepeating(&WindowSiteFeatures::OnBoostsEnabledChanged,
+                            base::Unretained(this)));
     live_folders::Initialize(window->GetProfile());
     theme_changed_ = WindowSpaces::From(window).Observe(base::BindRepeating(
         &WindowSiteFeatures::OnSpaceChanged, base::Unretained(this)));
@@ -130,6 +141,11 @@ class WindowSiteFeatures : public TabStripModelObserver,
   }
 
  private:
+  void OnBoostsEnabledChanged() {
+    for (auto* tab : *window_->GetTabStripModel())
+      boosts::ApplyToWebContents(tab->GetContents());
+  }
+
   void OnSpaceChanged() {
     auto& spaces = WindowSpaces::From(window_);
     const auto* active = spaces.Find(spaces.active());
@@ -163,6 +179,11 @@ class WindowSiteFeatures : public TabStripModelObserver,
       for (const auto& item : change.GetInsert()->contents) {
         AttachBoostObserver(item.tab);
       }
+    } else if (change.type() == TabStripModelChange::kReplaced) {
+      auto* tab = change.GetReplace()->tab.get();
+      boost_observers_.erase(tab);
+      AttachBoostObserver(tab);
+      boosts::ApplyToWebContents(tab->GetContents());
     } else if (change.type() == TabStripModelChange::kRemoved) {
       for (const auto& item : change.GetRemove()->contents) {
         // WillDetach can run before Chromium sets ClosedByUserGesture.

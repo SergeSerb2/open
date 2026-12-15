@@ -12,6 +12,7 @@
 class Profile;
 namespace content {
 class WebContents;
+class RenderFrameHost;
 }
 
 namespace open_desktop::boosts {
@@ -100,6 +101,7 @@ base::DictValue GetState(Profile* profile, std::string_view domain);
 std::string BuildBoostCSS(const BoostEntry& boost);
 void ApplyToWebContents(content::WebContents* contents,
                         base::OnceClosure done = {});
+void ApplyToSubframe(content::RenderFrameHost* frame);
 void ApplyAutoTheme(content::WebContents* contents);
 void ApplyToProfileTabs(Profile* profile,
                         std::optional<std::string> domain_filter = std::nullopt,
