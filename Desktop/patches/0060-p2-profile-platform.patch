@@ -77,9 +77,7 @@
  #include "components/sessions/core/session_id.h"
  #include "components/split_tabs/split_tab_id.h"
  #include "components/split_tabs/split_tab_visual_data.h"
-@@ -6778,19 +6779,22 @@
-     // Prefer the most recently used visible tab in this Space.
-     const auto& spaces = open_desktop::WindowSpaces::From(
+@@ -6780,17 +6781,20 @@
          delegate()->GetBrowserWindowInterface());
 -    int recent = kNoTab;
 -    for (int i = 0; i < count(); ++i) {
