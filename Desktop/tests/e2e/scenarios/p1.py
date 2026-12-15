@@ -2903,6 +2903,34 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
 
         # 4) Shortcuts pane: locked conflict alert (Accel+w & Alt+f), rebind library-toggle, send NEW chord, reset with confirmation.
         set_click(b, w1, '.cat-btn[data-pane="shortcuts"]')
+
+        # Recording Find Next's primary default also restores its F3 alternate.
+        def chords_for(action: str) -> list[str]:
+            return next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == action)
+
+        find_defaults = chords_for("key_findAgain")
+        ctx.assert_true("F3" in find_defaults, "Find Next starts with its alternate F3")
+        set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
+        b.call("input.key", window=w1, chord="F3", surface="settings")
+        set_click(b, w1, "#conflict-reassign-btn")
+        wait_until(lambda: chords_for("library-toggle") == ["F3"] and not chords_for("key_findAgain"),
+                   what="Library owns F3 after confirmed reassignment")
+        set_click(b, w1, '.shortcut-keycap[data-action="key_findAgain"]')
+        b.call("input.key", window=w1, chord="Accel+g", surface="settings")
+        conflict = set_element(b, "#shortcut-conflict-dialog[open] #shortcut-conflict-msg")
+        ctx.assert_true("Library" in conflict["text"], "alternate conflict identifies Library", actual=conflict)
+        set_click(b, w1, "#conflict-cancel-btn")
+        ctx.assert_eq(chords_for("library-toggle"), ["F3"], "cancel preserved Library binding")
+        ctx.assert_eq(chords_for("key_findAgain"), [], "cancel kept Find Next disabled")
+        set_click(b, w1, '.shortcut-keycap[data-action="key_findAgain"]')
+        b.call("input.key", window=w1, chord="Accel+g", surface="settings")
+        set_click(b, w1, "#conflict-reassign-btn")
+        wait_until(lambda: chords_for("key_findAgain") == find_defaults and not chords_for("library-toggle"),
+                   what="confirmed default restored both Find Next chords exclusively")
+        set_click(b, w1, "#shortcuts-reset-all")
+        set_click(b, w1, "#reset-all-confirm-btn")
+        wait_until(lambda: bool(chords_for("library-toggle")), what="Library default restored")
+
         set_click(b, w1, "#shortcuts-search")
         b.call("input.type", window=w1, text="Library", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')

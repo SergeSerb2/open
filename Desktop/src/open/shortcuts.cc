@@ -425,6 +425,10 @@ std::string SetShortcutBinding(Profile* profile,
   if (IsReservedBrowserAccelerator(code, modifiers))
     return "locked-conflict:Application Menu";
 
+  // Recording the primary default restores all alternate chords too.
+  if (code == entry->code && modifiers == entry->modifiers)
+    return ResetShortcutBinding(profile, action, force);
+
   // Check conflicts against current effective bindings.
   std::vector<std::string> conflicting_user_actions;
   for (const auto& other : EffectiveShortcuts(profile)) {
@@ -447,12 +451,9 @@ std::string SetShortcutBinding(Profile* profile,
       update->Set(other_action,
                   base::DictValue().Set("code", 0).Set("modifiers", 0));
     }
-    if (code == entry->code && modifiers == entry->modifiers) {
-      update->Remove(action);
-    } else {
-      update->Set(action,
-                  base::DictValue().Set("code", code).Set("modifiers", modifiers));
-    }
+    update->Set(action, base::DictValue()
+                            .Set("code", code)
+                            .Set("modifiers", modifiers));
   }
   prefs->CommitPendingWrite();
   return {};
