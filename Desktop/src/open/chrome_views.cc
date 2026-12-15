@@ -10,9 +10,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/extensions/extensions_container.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -24,6 +22,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/overlays.h"
+#include "open/site_control.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -313,9 +312,8 @@ class WindowFrameBackground : public views::Background {
     const SkColor shadow = SkColorSetARGB(0x3d, 0x00, 0x00, 0x00);
     if (auto* glance = multi->GetViewByID(kGlanceFrameId);
         glance && glance->GetVisible()) {
-      gfx::Rect bounds = glance->bounds();
-      bounds.Offset(multi->bounds().OffsetFromOrigin());
-      PaintSoftCardShadow(canvas, bounds, kContentCardRadius, shadow, 3.f, 8.f);
+      // GlanceShadow paints the preview card's shadow above the translucent
+      // parent backdrop; skip the full-card shadow fill that would darken it.
       return;
     }
 
@@ -359,14 +357,14 @@ class UrlbarTrailingControls : public views::View {
     site_button_ = AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(&UrlbarTrailingControls::OnSiteSettings,
                             base::Unretained(this)),
-        IconKind::kSliders, u"Site settings and extensions", 26, 15));
+        IconKind::kSliders, u"Site Control", 26, 15));
     SetVisible(false);
   }
 
-  void SetShown(bool show) {
+  void SetShown(bool show, bool invalidate) {
     if (GetVisible() != show) {
       SetVisible(show);
-      if (parent())
+      if (invalidate && parent())
         parent()->InvalidateLayout();
     }
   }
@@ -393,8 +391,12 @@ class UrlbarTrailingControls : public views::View {
   }
 
   void OnSiteSettings() {
-    if (auto* ext = ExtensionsContainer::From(*browser_)) {
-      ext->ToggleExtensionsMenu();
+    if (auto* ctrl = site_control::SiteControlController::From(browser_)) {
+      if (ctrl->IsOpen()) {
+        ctrl->Close();
+      } else {
+        ctrl->Open();
+      }
     }
   }
 
@@ -581,8 +583,13 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
   void OpenSiteMenu() {
     FocusPaneTab();
-    if (auto* ext = ExtensionsContainer::From(*browser_view_->browser())) {
-      ext->ToggleExtensionsMenu();
+    if (auto* ctrl = site_control::SiteControlController::From(
+            browser_view_->browser())) {
+      if (ctrl->IsOpen()) {
+        ctrl->Close();
+      } else {
+        ctrl->Open();
+      }
     }
   }
 
@@ -614,13 +621,14 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     const bool dark_theme = IsDarkTheme(GetNativeTheme());
     SkColor bg = dark_theme ? SkColorSetRGB(0x20, 0x20, 0x20)
                             : SkColorSetRGB(0xff, 0xff, 0xff);
-    if (auto* rwhv = contents->GetRenderWidgetHostView()) {
+    if (auto theme = contents->GetThemeColor();
+        theme && SkColorGetA(*theme) == 0xff) {
+      bg = *theme;
+    } else if (auto* rwhv = contents->GetRenderWidgetHostView()) {
       if (auto page_bg = rwhv->GetBackgroundColor();
           page_bg && SkColorGetA(*page_bg) == 0xff) {
         bg = *page_bg;
       }
-    } else if (auto theme = contents->GetThemeColor()) {
-      bg = *theme;
     }
 
     const bool light_surface = RelativeLuminance(bg) > 0.179;
@@ -794,11 +802,12 @@ std::unique_ptr<views::View> CreateUrlbarTrailingControls(
 
 void UpdateUrlbarTrailingControls(views::View* controls,
                                   bool hovered,
-                                  bool floating_open) {
+                                  bool floating_open,
+                                  bool invalidate) {
   if (!controls)
     return;
-  static_cast<UrlbarTrailingControls*>(controls)->SetShown(hovered &&
-                                                           !floating_open);
+  static_cast<UrlbarTrailingControls*>(controls)->SetShown(
+      hovered && !floating_open, invalidate);
 }
 
 std::unique_ptr<views::View> CreateSplitPaneHeader(

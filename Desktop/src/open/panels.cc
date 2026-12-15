@@ -864,6 +864,7 @@ Panel* Panels::Show(const std::string& kind) {
     owner_->InvalidateLayout();
     return little_;
   }
+  CloseTabContextMenu(owner_);
   Dismiss();
   if (kind == "library")
     chrome::UpdateCommandEnabled(owner_->browser(),
@@ -894,6 +895,7 @@ void Panels::Dismiss() {
 }
 
 bool Panels::ToggleLibrary(const std::string& section) {
+  CloseTabContextMenu(owner_);
   auto* browser = owner_->browser();
   auto* prefs = browser->GetProfile()->GetPrefs();
   if (!prefs->GetBoolean("open.library.enabled") ||

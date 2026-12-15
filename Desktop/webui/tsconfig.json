@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "rootDirs": [".", "./sidebar", "./types"]
+  },
+  "files": [
+    "sidebar/model.ts",
+    "sidebar/folder-icon.ts",
+    "sidebar/render.ts",
+    "sidebar/calendar.ts",
+    "sidebar/sidebar.ts",
+    "sidebar/overlay.ts",
+    "sidebar/page.ts",
+    "sidebar/panels.ts",
+    "overlays/surface.ts",
+    "overlays/compact/model.ts",
+    "overlays/compact/render.ts",
+    "overlays/compact/main.ts",
+    "overlays/menu/main.ts",
+    "overlays/toast/model.ts",
+    "overlays/toast/render.ts",
+    "overlays/toast/main.ts",
+    "overlays/urlbar/model.ts",
+    "overlays/urlbar/render.ts",
+    "overlays/urlbar/main.ts"
+  ]
+}

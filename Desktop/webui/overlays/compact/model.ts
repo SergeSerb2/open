@@ -33,6 +33,8 @@ export interface CompactOverlayModel {
   readonly acrylic: boolean;
   // Window no-padding mode adjusts float distance to 10px and inner radius.
   readonly noPadding: boolean;
+  // Reserve the top toolbar slot only when the toolbar lives inside the sidebar.
+  readonly singleToolbar: boolean;
   // Delay before hiding after pointer leaves the drawer (default 150ms).
   readonly keepHoverMs: number;
   readonly sidebar: SidebarModel;

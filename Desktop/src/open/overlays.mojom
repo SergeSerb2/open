@@ -52,6 +52,7 @@ struct CompactOverlayModel {
   uint32 width;
   bool collapsed;
   bool right;
+  bool single_toolbar;
   array<Hold> holds;
 };
 
@@ -178,6 +179,7 @@ interface ContextMenuPage {
 };
 interface ContextMenuHandler {
   Observe(pending_remote<ContextMenuPage> page);
+  Rendered();
   RunItem(string id);
   Dismiss();
   SetSolidRects(array<SolidRect> rects);

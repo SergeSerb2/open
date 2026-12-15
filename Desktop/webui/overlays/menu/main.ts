@@ -119,7 +119,7 @@ function populate(container: HTMLElement, items: readonly ContextMenuItem[], isR
           const sw = subMenu.offsetWidth;
           const sh = subMenu.offsetHeight;
           const x = rect.right + sw <= innerWidth - 4 ? rect.right - 2 : Math.max(4, rect.left - sw + 2);
-          const y = Math.min(rect.top - 5, Math.max(4, innerHeight - sh - 4));
+          const y = Math.max(4, Math.min(rect.top - 5, innerHeight - sh - 4));
           subMenu.style.left = x + 'px';
           subMenu.style.top = y + 'px';
           reportSolidRects();
@@ -152,6 +152,7 @@ page.update.addListener(model => {
   rootMenu.style.left = left + 'px';
   rootMenu.style.top = top + 'px';
   reportSolidRects();
+  requestAnimationFrame(() => handler.rendered());
 });
 
 handler.observe(page.$.bindNewPipeAndPassRemote());

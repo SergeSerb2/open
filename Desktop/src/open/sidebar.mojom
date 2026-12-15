@@ -75,7 +75,6 @@ struct Space {
 
 struct SidebarModel {
   uint32 revision;
-  bool split_limit;
   array<Row> essentials;
   array<Space> spaces;
   string active_space_id;

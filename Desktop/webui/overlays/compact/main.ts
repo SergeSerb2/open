@@ -20,7 +20,10 @@ export function mountDrawer(root: HTMLElement, sidebar: SidebarActions) {
     toggleHeld: () => handler.toggleHeld(), dismiss: () => handler.dismiss(),
   }, root);
   const panel = host.querySelector<HTMLElement>('[data-open=compact-drawer]')!;
-  const solids = '[data-open=compact-card], dialog[open], :popover-open';
+  const solids =
+      '[data-open=compact-drawer]:not([single-toolbar]) [data-open=compact-card], ' +
+      '[data-open=compact-drawer][single-toolbar] [data-open=compact-sidebar-slot], ' +
+      'dialog[open], :popover-open';
   watchSurface(solids, handler);
   const editor = new MutationObserver(() =>
     handler.setHold(Hold.kRenaming, !!document.querySelector('dialog[open], [renaming-tab]')));
@@ -47,7 +50,8 @@ export function mountDrawer(root: HTMLElement, sidebar: SidebarActions) {
     update = model => {
       const values = {
         enabled: true, side, width: state.width, collapsed: state.collapsed,
-        holdReasons, acrylic: false, noPadding: false, keepHoverMs: 150, sidebar: model,
+        holdReasons, acrylic: false, noPadding: false,
+        singleToolbar: state.singleToolbar, keepHoverMs: 150, sidebar: model,
       };
       if (first) {
         first = false;

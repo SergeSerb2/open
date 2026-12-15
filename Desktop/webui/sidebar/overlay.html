@@ -24,18 +24,20 @@ body {
 [data-open='glance-actions'] {
   position: absolute;
   inset-block-start: 15px;
-  inset-inline-start: 0;
+  inset-inline-start: 90%;
+  max-width: 10vw;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
+  gap: min(12px, 2vw);
+  padding: min(12px, 2vw);
 }
 
 button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: min(32px, 6vw);
+  height: min(32px, 6vw);
   aspect-ratio: 1;
   border-radius: 50%;
   padding: 0;
@@ -57,14 +59,15 @@ button {
   color: white;
   display: flex;
   justify-content: space-evenly;
-  width: min(80px, 9vw);
-  height: 32px;
+  width: min(80px, calc(10vw - 2 * min(12px, 2vw)));
+  height: min(32px, 6vw);
   border-radius: 16px;
 }
 #close[waitconfirmation]::after { content: 'Esc'; }
 
 svg {
-  width: 16px;
+  width: 50%;
+  height: 50%;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;

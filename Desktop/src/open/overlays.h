@@ -4,7 +4,7 @@
 #include <string_view>
 #include <vector>
 
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -55,10 +55,12 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys);
-base::ListValue OpenTabContextMenu(BrowserView* view,
-                                   const std::string& tab_id,
-                                   int x,
-                                   int y);
+base::ListValue OpenTabContextMenu(
+    BrowserView* view,
+    const std::string& tab_id,
+    int x,
+    int y,
+    base::OnceCallback<void(bool)> on_rendered = {});
 void CloseTabContextMenu(BrowserView* view);
 enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
 void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
@@ -74,6 +76,7 @@ bool HandleOverlayEvent(NSEvent* event);
 #endif
 void SetNativeRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects);
+void RaiseNativeView(content::WebContents* contents);
 #endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key);
 void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed);
