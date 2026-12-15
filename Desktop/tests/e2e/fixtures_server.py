@@ -7,10 +7,12 @@ and provides the RFC 6455 WebSocket channel (/ext) used by the MV3 test extensio
 from __future__ import annotations
 
 import base64
+import email.utils
 import hashlib
 import html
 import http.server
 import json
+import math
 import queue
 import shutil
 import socket
@@ -105,6 +107,36 @@ def _ws_send_pong(sock: socket.socket, payload: bytes) -> None:
     sock.sendall(header + payload)
 
 
+def _make_sine_wav_bytes(duration_s: float = 5.0, freq_hz: float = 440.0, rate: int = 8000) -> bytes:
+    """Build a valid uncompressed 16-bit mono PCM WAV tone for media tests."""
+    num_samples = int(duration_s * rate)
+    samples = bytearray()
+    for i in range(num_samples):
+        val = int(12000 * math.sin(2.0 * math.pi * freq_hz * i / rate))
+        samples.extend(struct.pack("<h", val))
+    data_size = len(samples)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,  # PCM
+        1,  # mono
+        rate,
+        rate * 2,
+        2,
+        16,
+        b"data",
+        data_size,
+    )
+    return header + bytes(samples)
+
+
+_SINE_WAV_BYTES = _make_sine_wav_bytes()
+
+
 class FixtureServer:
     """Loopback HTTP fixture server + /ext WebSocket bridge for the test extension."""
 
@@ -115,6 +147,9 @@ class FixtureServer:
         self._ws_next_id = 1
         self._pending: dict[int, queue.Queue[dict[str, Any]]] = {}
         self._temp_dirs: list[Path] = []
+        self.rss_drop_ids: set[str] = set()
+        self.rss_flaky_fail: bool = False
+        self.share_store: dict[str, dict[str, Any]] = {}
 
         server_ref = self
 
@@ -285,6 +320,212 @@ class FixtureServer:
                         '<a id="g" href="/p/glance-target">Open Preview</a>'
                     )
                     self._send_html(_html_doc("Preview Source 2", body))
+                    return
+
+                if path == "/boost-zap":
+                    body = (
+                        "<h1>Boost Zap Fixture</h1>"
+                        '<div id="ad-banner" style="padding:12px;background:#e11d48;color:#fff">Promo Banner</div>'
+                        '<div id="keep-me">Main Content</div>'
+                    )
+                    self._send_html(_html_doc("Boost Zap Fixture", body))
+                    return
+
+                if path == "/route-origin":
+                    alt_dest = f"http://alt.test:{server_ref.port}/p/route-dest"
+                    body = (
+                        "<h1>Route Origin</h1>"
+                        f'<a id="ext-alt" href="{html.escape(alt_dest)}">Go Alt</a>'
+                    )
+                    self._send_html(_html_doc("Route Origin", body))
+                    return
+
+                if path == "/tone.wav":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(_SINE_WAV_BYTES)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(_SINE_WAV_BYTES)
+                    return
+
+                if path == "/media":
+                    title = (qs.get("title") or ["Fixture Track"])[0]
+                    artist = (qs.get("artist") or ["Fixture Artist"])[0]
+                    body = f"""<h1>{html.escape(title)}</h1>
+<audio id="player" src="/tone.wav" loop controls></audio>
+<button id="play" type="button">Play</button>
+<div id="next-count">0</div>
+<script>
+(function() {{
+  const player = document.getElementById("player");
+  let nextCount = 0;
+  document.getElementById("play").addEventListener("click", async () => {{
+    await player.play();
+    if ("mediaSession" in navigator) {{
+      navigator.mediaSession.metadata = new MediaMetadata({{
+        title: {json.dumps(title)},
+        artist: {json.dumps(artist)},
+      }});
+      navigator.mediaSession.setActionHandler("play", () => player.play());
+      navigator.mediaSession.setActionHandler("pause", () => player.pause());
+      navigator.mediaSession.setActionHandler("nexttrack", () => {{
+        nextCount += 1;
+        document.getElementById("next-count").textContent = String(nextCount);
+      }});
+      navigator.mediaSession.setActionHandler("previoustrack", () => {{}});
+    }}
+  }});
+}})();
+</script>"""
+                    self._send_html(_html_doc(title, body))
+                    return
+
+                if path == "/slow":
+                    delay_ms = min(10000, max(100, int((qs.get("ms") or ["3600"])[0])))
+                    head_chunk = b"<!doctype html><html><head><title>Slow Page</title></head><body><h1>Loading...</h1>"
+                    tail_chunk = b"<p id='done'>Finished</p></body></html>"
+                    total_len = len(head_chunk) + len(tail_chunk)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(total_len))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(head_chunk)
+                    self.wfile.flush()
+                    time.sleep(delay_ms / 1000.0)
+                    try:
+                        self.wfile.write(tail_chunk)
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
+
+                if path == "/anim":
+                    head_extra = (
+                        "<style>"
+                        "@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }"
+                        "#spinner { width: 48px; height: 48px; background: #2563eb; animation: spin 0.5s linear infinite; }"
+                        "</style>"
+                    )
+                    self._send_html(_html_doc("Animated Page", '<div id="spinner"></div>', head_extra=head_extra))
+                    return
+
+                if path == "/headers":
+                    hdrs = {k.lower(): v for k, v in self.headers.items()}
+                    hdrs_json = json.dumps(hdrs)
+                    body = f"""<h1>Headers</h1>
+<pre id="headers">{html.escape(hdrs_json)}</pre>
+<script>
+document.documentElement.dataset.headers = {json.dumps(hdrs_json)};
+document.documentElement.dataset.gpc = String(Boolean(navigator.globalPrivacyControl));
+</script>"""
+                    self._send_html(_html_doc("Headers", body))
+                    return
+
+                if path == "/window-drag":
+                    head_extra = (
+                        "<style>"
+                        "html, body { margin: 0; padding: 0; width: 100%; height: 100%; user-select: none; }"
+                        "#top-link { position: fixed; left: 320px; top: 4px; padding: 4px 10px; margin: 0; }"
+                        "</style>"
+                    )
+                    body = '<a id="top-link" href="/p/drag-link-clicked">Top Link</a>'
+                    self._send_html(_html_doc("Window Drag Fixture", body, head_extra=head_extra))
+                    return
+
+                if path == "/rss.xml":
+                    pub = email.utils.formatdate(usegmt=True)
+                    base = f"http://fixture.test:{server_ref.port}"
+                    entries = [
+                        ("rss-1", "RSS Item 1", f"{base}/p/rss-1"),
+                        ("rss-2", "RSS Item 2", f"{base}/p/rss-2"),
+                        ("rss-3", "RSS Item 3", f"{base}/p/rss-3"),
+                        ("rss-bad", "Unsafe Item", "javascript:alert(1)"),
+                    ]
+                    items_xml = []
+                    for guid, title, link in entries:
+                        if guid in server_ref.rss_drop_ids:
+                            continue
+                        items_xml.append(
+                            f"<item><title>{html.escape(title)}</title>"
+                            f"<link>{html.escape(link)}</link>"
+                            f"<guid>{html.escape(guid)}</guid>"
+                            f"<pubDate>{pub}</pubDate></item>"
+                        )
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<rss version="2.0"><channel>'
+                        "<title>Fixture Feed</title>"
+                        f"<link>{base}/</link>"
+                        "<description>Local fixture feed</description>"
+                        + "".join(items_xml)
+                        + "</channel></rss>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+
+                if path == "/rss-flaky":
+                    if server_ref.rss_flaky_fail:
+                        err_body = b"<!doctype html><html><body><h1>503 Service Unavailable</h1></body></html>"
+                        self.send_response(503)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(err_body)))
+                        self.end_headers()
+                        self.wfile.write(err_body)
+                        return
+                    pub = email.utils.formatdate(usegmt=True)
+                    base = f"http://fixture.test:{server_ref.port}"
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<rss version="2.0"><channel>'
+                        "<title>Flaky Feed</title>"
+                        f"<link>{base}/</link>"
+                        f"<item><title>Flaky 1</title><link>{base}/p/flaky-1</link><guid>flaky-1</guid><pubDate>{pub}</pubDate></item>"
+                        f"<item><title>Flaky 2</title><link>{base}/p/flaky-2</link><guid>flaky-2</guid><pubDate>{pub}</pubDate></item>"
+                        "</channel></rss>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+
+                if path == "/rss-error":
+                    err_body = b"<!doctype html><html><body>Not an RSS feed</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(err_body)))
+                    self.end_headers()
+                    self.wfile.write(err_body)
+                    return
+
+                if path.startswith("/api/shares/"):
+                    share_id = path[len("/api/shares/"):].strip("/").upper()
+                    rec = server_ref.share_store.get(share_id)
+                    if rec is None:
+                        self.send_response(404)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    payload = json.dumps(rec).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
+                if path.startswith("/space/") or path.startswith("/folder/") or path.startswith("/split/"):
+                    self._send_html(_html_doc("Share Page", "<h1>Shared Item</h1>"))
                     return
 
                 self.send_response(404)

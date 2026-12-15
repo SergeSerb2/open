@@ -311,3 +311,189 @@ The runner joins replies to the socket model through `Tab.chrome_tab_id`.
 ## 11. Versioning
 
 `hello.protocol` is `1`. Adding a command, field, event or pref is a v1 change and the new name goes into `implemented` when built. Changing or removing a name, or adding an error code, needs protocol `2`.
+
+## 12. P1 commands (P1, not implemented)
+
+Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1.md)). Until a feature lane implements each command and lists it in `hello.implemented`, the Open backend returns `not_implemented`, which is the declared red-for-the-right-reason verdict.
+
+### 12.1 Library
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `library.toggle` | `window, [tab]` | `{open, active_tab}`. Toggles the Library drawer or switches to `tab` |
+| `library.state` | `window` | `{open, active_tab, sections: [string], hidden_tabs: [string], customizing, sidebar_toggle_disabled}` |
+| `library.customize` | `window, enabled` | `{customizing}`. Enters or exits Library rail customize mode |
+| `library.set_tab_hidden` | `window, tab, hidden` | `{hidden_tabs: [string]}`. Hides or restores a rail section; hiding the last visible section → `rejected` |
+| `library.history_items` | `window, [closed_tabs=false]` | `[{title, url}]`. Reads History or Recently Closed Tabs entries |
+| `library.history_restore` | `window, url` | `{tab}`. Restores a recently closed tab entry from Library History |
+
+### 12.2 Little Open
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `little_window.open` | `[url], [container]` | `{window}`. Opens a Little Open window (URL-bar-only when `url` is omitted) |
+| `little_window.state` | `window` | `{is_little, urlbar_only, sidebar_visible, width, height, open_in_space_visible}` |
+| `little_window.open_in_space` | `window, [space]` | `{window, space, tabs: [OpenTabId]}`. Moves Little Open tabs into the target Space of the regular synced window and closes Little Open |
+
+### 12.3 Space routing
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `space_routing.set_rules` | `rules: [{reference, open_in, match_type}], [default_external]` | `{count}`. Replaces and persists Space routing rules (`contains`, `equal-to`, `regex`) |
+| `space_routing.list_rules` | — | `{rules: [{id, reference, open_in, match_type}], default_external}` |
+| `space_routing.match` | `url, [from_external=false]` | `{target}`. Resolves the routing target for `url` without opening a tab |
+
+### 12.4 Boosts
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `boosts.create` | `domain, [name], [custom_css], [enable_color_boost], [smart_invert], [zap_selectors], [active=true]` | `{id, domain, active}`. Creates a boost for `domain` and applies it live when `active` is true |
+| `boosts.update` | `domain, id, [custom_css], [enable_color_boost], [smart_invert], [zap_selectors], [active]` | `{id, domain, active}`. Updates boost fields live on open tabs for `domain` |
+| `boosts.state` | `domain` | `{enabled, active_id, boosts: [{id, name, active, custom_css, zap_selectors}]}` |
+| `boosts.import_shared` | `domain, custom_css, [zap_selectors]` | `{sanitized_css, zap_selectors}`. Sanitizes a shared boost payload (strips `@import`, `url()`, unsafe selectors) |
+
+### 12.5 Live Folders
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `live_folder.create` | `window, type, url, [name]` | `{folder}`. Creates a Live Folder (`type`: `"rss"`) and starts its initial fetch |
+| `live_folder.get` | `folder` | `{id, type, collapsed, error, item_count, items: [{tab, item_id, url, loaded}]}` |
+| `live_folder.refresh` | `folder` | `{ok: true}`. Triggers an immediate refresh of the Live Folder |
+
+### 12.6 Site Control
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `site_control.open` | `window` | `{open}`. Opens the unified Site Control panel |
+| `site_control.close` | `window` | `{open}`. Closes the Site Control panel |
+| `site_control.state` | `window` | `{open, security_identity, share_enabled, boost_enabled, boosting, addons: [{id, name}], permissions: [{id, state}]}` |
+| `site_control.set_permission` | `tab, permission, state` | `{permission, state}`. Sets an origin permission (`allow`, `block`, `default`) for `tab` |
+| `site_control.toggle_permission` | `window, permission` | `{permission, state}`. Toggles a permission row in the open Site Control panel |
+
+### 12.7 Media
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `media.state` | `window` | `{bar_visible, cards: [{tab, title, artist, playing, muted, visible, index, sharing}]}` |
+| `media.action` | `window, tab, action` | `{ok: true}`. Triggers a media card button (`toggle`, `mute`, `next`, `prev`, `focus`, `close`) |
+
+### 12.8 Welcome
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `welcome.state` | `window` | `{active, stage, page_id, back_enabled, seen_pref, chrome_hidden, title_text}` |
+| `welcome.advance` | `window, [select_essentials]` | `{stage, page_id, active}`. Advances the onboarding splash or wizard step (optionally selecting starter Essentials by index) |
+
+### 12.9 Settings
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `settings.open` | `[pane]` | `{open, window_count, pane}`. Opens or focuses the singleton Settings window |
+| `settings.state` | — | `{open, window_count, pane, filtering, visible_rows, shortcuts_in_filter, width, height, sidebar_expanded, use_single_toolbar, recommended_perf, hw_accel_visible}` |
+| `settings.filter` | `query` | `{filtering, visible_rows, shortcuts_in_filter}`. Updates or clears the Settings filter input |
+| `settings.select_layout` | `layout` | `{sidebar_expanded, use_single_toolbar}`. Selects `"single"`, `"multiple"`, or `"collapsed"` in Appearance |
+| `settings.set_recommended_perf` | `enabled` | `{recommended_perf, hw_accel_visible}`. Toggles recommended performance settings in Advanced |
+| `settings.close` | — | `{open: false}`. Closes the Settings window |
+
+### 12.10 Migration
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `migration.import_bookmarks` | `window, tree` | `{folders_created, tabs_created}`. Imports a bookmark tree through the bookmarks-as-pinned-folders converter |
+| `migration.import_arc_sidebar` | `window, sidebar_json, [profile_id]` | `{spaces_imported, essentials_imported}`. Parses and imports an Arc `StorableSidebar.json` payload |
+
+### 12.11 Share
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `share.serialize_space` | `window, space` | `{document, valid}`. Serializes a Space to the v1 share schema and validates it |
+| `share.parse_url` | `url` | `{type, id}` or `null`. Parses and normalizes a share URL against `share.base_url` |
+| `share.validate_document` | `document` | `{valid}`. Validates a share document against the schema and URL scheme guard |
+| `share.overlay_state` | `tab` | `{visible, type, title, item_count}`. Reports the share import overlay on `tab` |
+| `share.overlay_accept` | `tab` | `{imported: true}`. Confirms import on the share overlay |
+
+### 12.12 Popover
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `popover.open` | `window, kind` | `{open, anchor_position}`. Opens an anchored popover (`"site-control"`, `"app-menu"`) |
+| `popover.state` | `window` | `{open, sidebar_pinned, anchor_position}`. Reports popover visibility, Compact Mode sidebar pin state, and anchor alignment |
+
+### 12.13 About
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `about.open` | — | `{open, window_count}`. Opens or focuses the singleton About dialog |
+| `about.state` | — | `{open, window_count, width, app_name, version, engine_version, copied_hint_visible}` |
+| `about.copy_info` | — | `{clipboard_text, copied_hint_visible}`. Clicks build info to copy it and returns clipboard text |
+| `about.close` | — | `{open: false, window_count}`. Closes the About dialog via Escape |
+
+### 12.14 Window dragging
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `window_drag.drag_content` | `window, tab, x, y, dx, dy` | `{drag_started}`. Synthesizes a primary pointer drag in content coordinates and reports whether a native window move started |
+
+### 12.15 Device sync
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `device_sync.project` | — | `{records: [{id, kind, digest, data}]}`. Projects current sidebar and container state into canonical sync records |
+| `device_sync.apply` | `records: [...]` | `{failed: [string]}`. Applies an incoming batch of sync records |
+
+### 12.16 Container-specific Essentials
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `essentials.list` | `window` | `{visible: [OpenTabId], all: [OpenTabId]}`. Lists visible (active Space container) and total Essential tab IDs |
+
+### 12.17 Browser UI
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `ui.rename_tab` | `window, tab, text, [commit=true]` | `{title, static_label}`. Triggers inline tab rename, enters `text`, and commits (`Enter`) or cancels (`Escape`) |
+| `ui.loading_indicator` | `window` | `{visible, long_load}`. Reports the top loading progress bar state |
+| `ui.show_toast` | `window, kind` | `{count}`. Displays a toast notification and returns the number of visible toasts of that kind |
+
+### 12.18 Integrations
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `integrations.show_panel` | `window, tab` | `{open, state, kind}`. Opens the integration hover panel anchored to `tab` |
+| `integrations.panel_state` | `window` | `{open, state, kind, prompted, provider_enabled, pill_enabled}` |
+| `integrations.panel_action` | `window, action` | `{open, prompted, provider_enabled}`. Executes `"dismiss"`, `"enable"`, or `"close"` on the panel |
+| `integrations.set_pill` | `tab, enabled` | `{pill_enabled}`. Toggles the countdown pill on an Essential integration tab |
+
+### 12.19 Performance and Security
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `perf.idle_state` | `window` | `{vsync_enabled}`. Reports whether the compositor/refresh driver vsync is currently active |
+| `security.defaults` | — | `{telemetry_enabled, ai_chat_enabled, gpc_enabled, engine_env_version, marketing_version}` |
+
+### 12.20 P1 actions and prefs (P1, not implemented)
+
+| Action | Zen command |
+| --- | --- |
+| `unload-all-other-spaces` | `cmd_zenUnloadAllOtherWorkspace` |
+
+| Pref | Default | Zen pref |
+| --- | --- | --- |
+| `library.enabled` | `true` | `zen.library.enabled` |
+| `library.history.closed_tabs` | `false` | `zen.library.history.closed-tabs` |
+| `boosts.enabled` | `true` | `zen.boosts.enabled` |
+| `media.controls_enabled` | `true` | `zen.mediacontrols.enabled` |
+| `migration.bookmarks_as_pinned_folders` | `true` | `zen.migration.bookmarks-as-pinned-folders` |
+| `migration.bookmarks_max_tabs` | `250` | `zen.migration.bookmarks-as-pinned-folders.max-tabs` |
+| `share.base_url` | *(configured)* | `zen.share.base-url` |
+| `sidebar.on_right` | `false` | `zen.tabs.vertical.right-side` |
+| `window_drag.enabled` | `true` | `zen.view.drag-window-from-content` |
+| `device_sync.normal_tabs` | `false` | `zen.spaces-sync.normal-tabs` |
+| `spaces.separate_essentials` | `true` | `zen.workspaces.separate-essentials` |
+| `tabs.rename_tabs` | `true` | `zen.tabs.rename-tabs` |
+| `view.enable_loading_indicator` | `true` | `zen.view.enable-loading-indicator` |
+| `integrations.enabled` | `false` (release) / `true` (dev) | `zen.integrations.enabled` |
+| `integrations.google_calendar.enabled` | `true` | `zen.integrations.google-calendar.enabled` |
+| `integrations.google_calendar.prompted` | `false` | `zen.integrations.google-calendar.prompted` |
+| `privacy.global_privacy_control` | `true` | `privacy.globalprivacycontrol.enabled` |
+| `welcome.seen` | `false` | `zen.welcome-screen.seen` |

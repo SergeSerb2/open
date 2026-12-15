@@ -290,7 +290,17 @@ class ZenBackend:
     def _shim_call(self, cmd: str, args: dict[str, Any] | None = None, timeout_ms: int = 30000) -> Any:
         assert self._client is not None
         self._client.set_context(self._client.CONTEXT_CHROME)
-        if not self._client.execute_script("return Boolean(window.__openZenShim);"):
+        try:
+            has_shim = bool(self._client.execute_script("return Boolean(window.__openZenShim);"))
+        except Exception:
+            # Current chrome window may have closed (e.g. Escape dismissing Little Open);
+            # switch Marionette to a surviving chrome window.
+            handles = self._client.chrome_window_handles
+            if not handles:
+                raise
+            self._client.switch_to_window(handles[0], focus=False)
+            has_shim = bool(self._client.execute_script("return Boolean(window.__openZenShim);"))
+        if not has_shim:
             self._client.execute_script(_SHIM_JS)
         res = self._client.execute_async_script(
             """
@@ -337,9 +347,10 @@ class ZenBackend:
         except Exception:
             pass
         for handle in self._client.chrome_window_handles:
-            self._client.switch_to_window(handle, focus=True)
+            self._client.switch_to_window(handle, focus=False)
             cur_id = self._client.execute_script("return window.docShell.outerWindowID;")
             if cur_id == win_id:
+                self._client.switch_to_window(handle, focus=True)
                 return handle
         raise ProtocolError("window", "no_such_window", f"No chrome window {win_id}", {"window": win_id})
 
@@ -401,6 +412,7 @@ class ZenBackend:
         assert self._client is not None
         self._switch_chrome_window(win_id)
         mods, main_key = _parse_chord(chord)
+        closed_mid_key = False
         for _ in range(repeat):
             seq = self._client.actions.sequence("key", "keyboard")
             for m in mods:
@@ -409,11 +421,30 @@ class ZenBackend:
             seq.key_up(main_key)
             for m in reversed(mods):
                 seq.key_up(m)
-            self._client.actions.perform([seq.dict])
+            try:
+                self._client.actions.perform([seq.dict])
+            except Exception:
+                # Key press (e.g. Escape on urlbar-only Little Open) may close win_id mid-action.
+                handles = self._client.chrome_window_handles
+                if handles:
+                    self._client.switch_to_window(handles[0], focus=True)
+                    closed_mid_key = True
+                    break
+                raise
             time.sleep(0.05)
-        self._client.actions.release()
-        zen_capture.settle_ui(self._client, delay_ms=150)
-        return {"window": win_id, "chord": chord, "repeat": repeat}
+        try:
+            self._client.actions.release()
+        except Exception:
+            pass
+        # The key press may also have closed win_id right after perform() returned.
+        try:
+            zen_capture.settle_ui(self._client, delay_ms=150)
+        except Exception:
+            handles = self._client.chrome_window_handles
+            if handles:
+                self._client.switch_to_window(handles[0], focus=True)
+                zen_capture.settle_ui(self._client, delay_ms=150)
+        return {"window": win_id, "chord": chord, "repeat": repeat, "window_closed": closed_mid_key}
 
     def _input_type(self, win_id: int, text: str) -> dict[str, Any]:
         assert self._client is not None
@@ -544,6 +575,48 @@ class ZenBackend:
 
         raise ProtocolError("input.click", "invalid_args", f"Unknown surface: {surface!r}")
 
+    def _window_drag_content(
+        self, win_id: int, tab_id: str, x: int, y: int, dx: int, dy: int
+    ) -> dict[str, Any]:
+        assert self._client is not None
+        info = self._shim_call("_meta.get_tab_browser_info", {"tab": tab_id, "window": win_id})
+        target_url = info["url"]
+        self._switch_chrome_window(info["window_id"])
+        self._shim_call("_meta.window_drag_arm", {"window": info["window_id"]})
+        self._client.set_context(self._client.CONTEXT_CONTENT)
+        try:
+            found_handle = None
+            for h in self._client.window_handles:
+                self._client.switch_to_window(h, focus=False)
+                href = self._client.execute_script("return window.location.href;")
+                if href == target_url:
+                    found_handle = h
+                    break
+            if found_handle is None:
+                raise ProtocolError(
+                    "window_drag.drag_content",
+                    "no_such_tab",
+                    f"Could not find content window handle for {target_url}",
+                )
+            self._client.switch_to_window(found_handle, focus=True)
+            mouse = self._client.actions.sequence("pointer", "mouse", {"pointerType": "mouse"})
+            mouse.pointer_move(x, y, origin="viewport")
+            mouse.pointer_down(button=0)
+            # Wait for ZenWindowDragChild's async ZenWindowDrag:IsSnapped query to resolve.
+            mouse.pause(200)
+            steps = 5
+            for s in range(1, steps + 1):
+                mx = x + round(dx * s / steps)
+                my = y + round(dy * s / steps)
+                mouse.pointer_move(mx, my, origin="viewport", duration=30)
+            mouse.pointer_up(button=0)
+            self._client.actions.perform([mouse.dict])
+            self._client.actions.release()
+        finally:
+            self._client.set_context(self._client.CONTEXT_CHROME)
+        zen_capture.settle_ui(self._client, delay_ms=200)
+        return self._shim_call("_meta.window_drag_check", {"window": info["window_id"]})
+
     def _capture_window(self, win_id: int, out_path: str) -> dict[str, Any]:
         assert self._client is not None
         self._switch_chrome_window(win_id)
@@ -637,6 +710,16 @@ class ZenBackend:
 
         if cmd == "capture.window":
             return self._capture_window(args["window"], args["path"])
+
+        if cmd == "window_drag.drag_content":
+            return self._window_drag_content(
+                args["window"],
+                args["tab"],
+                int(args["x"]),
+                int(args["y"]),
+                int(args["dx"]),
+                int(args["dy"]),
+            )
 
         if cmd == "window.focus":
             self._switch_chrome_window(args["window"])

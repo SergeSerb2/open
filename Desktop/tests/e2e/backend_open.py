@@ -28,6 +28,97 @@ from protocol import (
 
 MAX_LINE_BYTES = 16 * 1024 * 1024
 
+# P1 protocol commands (PROTOCOL.md §12). When the connected Open Desktop binary
+# does not advertise one of these in hello.implemented, OpenBackend.call fails
+# with `not_implemented` (the declared red-for-the-right-reason verdict).
+P1_COMMANDS = frozenset(
+    {
+        "library.toggle",
+        "library.state",
+        "library.customize",
+        "library.set_tab_hidden",
+        "library.history_items",
+        "library.history_restore",
+        "little_window.open",
+        "little_window.state",
+        "little_window.open_in_space",
+        "space_routing.set_rules",
+        "space_routing.list_rules",
+        "space_routing.match",
+        "boosts.create",
+        "boosts.update",
+        "boosts.state",
+        "boosts.import_shared",
+        "live_folder.create",
+        "live_folder.get",
+        "live_folder.refresh",
+        "site_control.open",
+        "site_control.close",
+        "site_control.state",
+        "site_control.set_permission",
+        "site_control.toggle_permission",
+        "media.state",
+        "media.action",
+        "welcome.state",
+        "welcome.advance",
+        "settings.open",
+        "settings.state",
+        "settings.filter",
+        "settings.select_layout",
+        "settings.set_recommended_perf",
+        "settings.close",
+        "migration.import_bookmarks",
+        "migration.import_arc_sidebar",
+        "share.serialize_space",
+        "share.parse_url",
+        "share.validate_document",
+        "share.overlay_state",
+        "share.overlay_accept",
+        "popover.open",
+        "popover.state",
+        "about.open",
+        "about.state",
+        "about.copy_info",
+        "about.close",
+        "window_drag.drag_content",
+        "device_sync.project",
+        "device_sync.apply",
+        "essentials.list",
+        "ui.rename_tab",
+        "ui.loading_indicator",
+        "ui.show_toast",
+        "integrations.show_panel",
+        "integrations.panel_state",
+        "integrations.panel_action",
+        "integrations.set_pill",
+        "perf.idle_state",
+        "security.defaults",
+    }
+)
+
+P1_PREFS = frozenset(
+    {
+        "library.enabled",
+        "library.history.closed_tabs",
+        "boosts.enabled",
+        "media.controls_enabled",
+        "migration.bookmarks_as_pinned_folders",
+        "migration.bookmarks_max_tabs",
+        "share.base_url",
+        "sidebar.on_right",
+        "window_drag.enabled",
+        "device_sync.normal_tabs",
+        "spaces.separate_essentials",
+        "tabs.rename_tabs",
+        "view.enable_loading_indicator",
+        "integrations.enabled",
+        "integrations.google_calendar.enabled",
+        "integrations.google_calendar.prompted",
+        "privacy.global_privacy_control",
+        "welcome.seen",
+    }
+)
+
 
 class OpenSocketClient:
     """Persistent Protocol v1 NDJSON connection over AF_UNIX stream socket."""
@@ -268,6 +359,26 @@ class OpenBackend:
     def call(self, cmd: str, _timeout: float | None = None, **args: Any) -> Any:
         if self._client is None:
             raise RuntimeError("OpenBackend is not launched")
+        implemented = set((self._hello_cache or {}).get("implemented") or [])
+        if cmd in P1_COMMANDS and cmd not in implemented:
+            raise ProtocolError(
+                cmd,
+                "not_implemented",
+                f"P1 command {cmd!r} is not implemented in this Open Desktop build",
+                {"cmd": cmd},
+            )
+        if cmd == "pref.set" and args.get("name") in P1_PREFS:
+            try:
+                return self._client.call(cmd, _timeout=_timeout, **args)
+            except ProtocolError as pe:
+                if pe.code == "invalid_args":
+                    raise ProtocolError(
+                        cmd,
+                        "not_implemented",
+                        f"P1 pref {args.get('name')!r} is not implemented in this Open Desktop build",
+                        {"arg": "name", "value": args.get("name")},
+                    ) from pe
+                raise
         result = self._client.call(cmd, _timeout=_timeout, **args)
         if cmd in ("tab.get", "sidebar.tree", "ui.state", "ui.layout") and result.get("missing"):
             return PartialRead(cmd, result, result["missing"])

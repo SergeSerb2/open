@@ -32,15 +32,18 @@ from protocol import (
     ScenarioSkip,
 )
 from scenarios.p0 import P0_SCENARIOS, SCENARIOS_BY_ID, ScenarioSpec
+from scenarios.p1 import P1_SCENARIOS, P1_SCENARIOS_BY_ID
 
 _REPO_ROOT = _E2E_DIR.parents[2]
 DEFAULT_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b.json"
+DEFAULT_P1_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b-p1.json"
 DEFAULT_LOG_ROOT = _REPO_ROOT / ".re" / "e2e"
 
 
-def _p0_source_hash() -> str:
-    p0_path = _E2E_DIR / "scenarios" / "p0.py"
-    return hashlib.sha256(p0_path.read_bytes()).hexdigest()[:16]
+def _suite_source_hash(suite: str) -> str:
+    fname = "p1.py" if suite == "p1" else "p0.py"
+    path = _E2E_DIR / "scenarios" / fname
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
 def load_refs(refs_path: Path) -> dict[str, Any]:
@@ -85,6 +88,24 @@ def run_one(
             "duration_s": 0.0,
         }
 
+    not_testable = getattr(spec, "not_testable_on_zen", None)
+    if not_testable and backend_name == "zen":
+        return {
+            "id": spec.id,
+            "title": spec.title,
+            "negative": negative,
+            "status": "SKIP(not-testable-on-zen)",
+            "step": None,
+            "kind": None,
+            "message": not_testable,
+            "expected_neg_step": spec.neg_expected_step if negative else None,
+            "neg_matched_step": None,
+            "refs": {},
+            "skipped_open_checks": [],
+            "info": {"not_testable_on_zen": not_testable},
+            "duration_s": 0.0,
+        }
+
     fx = FixtureServer()
     ctx = ScenarioContext(
         scenario_id=spec.id,
@@ -101,7 +122,9 @@ def run_one(
         if backend_name == "zen":
             from backend_zen import ZenBackend
 
-            startup_prefs = dict(spec.neg_startup_zen_prefs) if negative else {}
+            startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
+            if negative:
+                startup_prefs.update(dict(spec.neg_startup_zen_prefs))
             backend = ZenBackend(
                 fixture_origin=fx.origin,
                 alt_origin=fx.alt_origin,
@@ -191,12 +214,13 @@ def render_markdown_table(
     normal_results: dict[str, dict[str, Any]],
     neg_results: dict[str, dict[str, Any]],
     backend_name: str,
+    suite_scenarios: list[Any] | None = None,
 ) -> str:
     lines = [
         f"| Scenario | Title | {backend_name.title()} Result | Neg Control (declared step) | Recorded [ref] keys |",
         "| --- | --- | --- | --- | --- |",
     ]
-    for spec in P0_SCENARIOS:
+    for spec in (suite_scenarios if suite_scenarios is not None else P0_SCENARIOS):
         sid = spec.id
         if sid not in normal_results and sid not in neg_results:
             continue
@@ -237,9 +261,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=["zen", "open"], default="zen")
     parser.add_argument(
+        "--suite",
+        choices=["p0", "p1"],
+        default="p0",
+        help="Scenario suite to run ('p0' default; 'p1' for M4 full-parity scenarios)",
+    )
+    parser.add_argument(
         "--scenario",
         default="all",
-        help="Comma-separated scenario IDs (e.g. P0-01,P0-02) or 'all'",
+        help="Comma-separated scenario IDs (e.g. P0-01,P0-02 or P1-01) or 'all'",
     )
     parser.add_argument("--lane", choices=["all", "loopback", "network"], default="all")
     parser.add_argument("--negative", action="store_true", help="Run only negative control(s)")
@@ -250,25 +280,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--open-headless", action="store_true", help="Run Open without a display")
     parser.add_argument("--open-binary", type=Path, default=None)
-    parser.add_argument("--refs-file", type=Path, default=DEFAULT_REFS_FILE)
+    parser.add_argument("--refs-file", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_LOG_ROOT)
     args = parser.parse_args(argv)
 
+    suite_scenarios: list[Any] = list(P1_SCENARIOS) if args.suite == "p1" else list(P0_SCENARIOS)
+    all_by_id: dict[str, Any] = {**SCENARIOS_BY_ID, **P1_SCENARIOS_BY_ID}
+    if args.refs_file is None:
+        args.refs_file = DEFAULT_P1_REFS_FILE if args.suite == "p1" else DEFAULT_REFS_FILE
+
     if args.scenario == "all":
-        selected = list(P0_SCENARIOS)
+        selected = list(suite_scenarios)
     else:
         ids = [s.strip() for s in args.scenario.split(",") if s.strip()]
         selected = []
         for sid in ids:
-            if sid not in SCENARIOS_BY_ID:
+            if sid not in all_by_id:
                 parser.error(f"Unknown scenario ID: {sid!r}")
-            selected.append(SCENARIOS_BY_ID[sid])
+            selected.append(all_by_id[sid])
 
     if args.lane != "all":
         selected = [s for s in selected if s.lane == args.lane]
 
     refs_doc = load_refs(args.refs_file)
-    refs_doc["scenario_source_hash"] = _p0_source_hash()
+    refs_doc["scenario_source_hash"] = _suite_source_hash(args.suite)
     refs_doc["pinned_extension"] = PINNED_EXTENSION
 
     normal_results: dict[str, dict[str, Any]] = {}
@@ -281,12 +316,13 @@ def main(argv: list[str] | None = None) -> int:
     def _flush_results() -> str:
         payload = {
             "backend": args.backend,
+            "suite": args.suite,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "normal": normal_results,
             "negative": neg_results,
         }
         results_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        md_table = render_markdown_table(normal_results, neg_results, args.backend)
+        md_table = render_markdown_table(normal_results, neg_results, args.backend, suite_scenarios=selected)
         results_md.write_text(md_table, encoding="utf-8")
         return md_table
 
@@ -346,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Wrote {results_json} and {results_md}", flush=True)
 
     any_bad = any(
-        r["status"] not in ("PASS", "SKIP(open-only)") for r in normal_results.values()
+        r["status"] not in ("PASS", "SKIP(open-only)", "SKIP(not-testable-on-zen)")
+        for r in normal_results.values()
     ) or any(
         (not r["status"].startswith("SKIP")) and (not r["neg_matched_step"])
         for r in neg_results.values()
