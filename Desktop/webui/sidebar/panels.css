@@ -4,7 +4,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  * Adapted from Zen a9b6d24f, src/zen/library/zen-library.css,
  * src/zen/settings/zen-settings-window.css, src/zen/about/zen-about.css,
- * src/zen/welcome/zen-welcome.css and src/zen/little-window/zen-little-window.css.
+ * src/zen/welcome/zen-welcome.css, src/zen/little-window/zen-little-window.css
+ * and src/zen/common/styles/zen-panel-ui.css.
  */
 :root {
   color-scheme: light dark;

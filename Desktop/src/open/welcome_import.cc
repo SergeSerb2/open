@@ -2,14 +2,16 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/path_service.h"
-#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "open/sidebar_import.h"
 #include "sql/database.h"
 #include "sql/statement.h"
@@ -21,45 +23,102 @@ using Dict = base::DictValue;
 using List = base::ListValue;
 
 std::optional<List> ReadPlaces(const Path& path) {
+  bool failed = false;
   sql::Database places(
       sql::DatabaseOptions().set_read_only(true).set_exclusive_locking(false),
       "FirefoxImporter");
-  if (!places.Open(path))
+  // The schema and contents belong to another browser. Fail this import on
+  // any read error, including errors reported while opening the database.
+  places.set_error_callback(base::BindRepeating(
+      [](bool* error, int, sql::Statement*) { *error = true; }, &failed));
+  if (!places.Open(path) || failed)
     return std::nullopt;
   // Keep folder order, exclude separators and start at the Places root.
-  sql::Statement rows(places.GetUniqueStatement(
-      "SELECT b.id,b.parent,b.title,p.url FROM moz_bookmarks b "
-      "LEFT JOIN moz_places p ON p.id=b.fk WHERE b.type IN (1,2) "
+  sql::Statement rows(places.GetReadonlyStatement(
+      "SELECT b.id,b.parent,b.title,p.url,b.type FROM moz_bookmarks b "
+      "LEFT JOIN moz_places p ON p.id=b.fk WHERE b.type != 3 OR b.type IS NULL "
       "ORDER BY b.parent,b.position"));
+  if (!rows.is_valid())
+    return std::nullopt;
   struct Entry {
     int64_t id;
     std::string title;
     std::string url;
   };
   std::map<int64_t, std::vector<Entry>> children;
-  size_t count = 0;
+  std::set<int64_t> ids;
+  size_t remaining = kMaxImportBytes;
+  using Type = sql::ColumnType;
   while (rows.Step()) {
-    if (++count > 2500)
+    const auto title_type = rows.GetColumnType(2);
+    if (ids.size() == kMaxBookmarkNodes ||
+        rows.GetColumnType(0) != Type::kInteger ||
+        rows.GetColumnType(1) != Type::kInteger ||
+        (title_type != Type::kText && title_type != Type::kNull) ||
+        rows.GetColumnType(4) != Type::kInteger)
       return std::nullopt;
+    const auto id = rows.ColumnInt64(0);
+    const auto type = rows.ColumnInt64(4);
+    if (id <= 0 || !ids.insert(id).second || (type != 1 && type != 2) ||
+        rows.GetColumnType(3) != (type == 1 ? Type::kText : Type::kNull))
+      return std::nullopt;
+    auto title = rows.ColumnString(2);
+    auto url = rows.ColumnString(3);
+    if (title.size() + url.size() > remaining || !base::IsStringUTF8(title) ||
+        (type == 1 && (!base::IsStringUTF8(url) || !GURL(url).is_valid())))
+      return std::nullopt;
+    remaining -= title.size() + url.size();
     children[rows.ColumnInt64(1)].push_back(
-        {rows.ColumnInt64(0), rows.ColumnString(2), rows.ColumnString(3)});
+        {id, std::move(title), std::move(url)});
   }
-  if (!rows.Succeeded() || children[0].size() != 1)
+  if (failed || !rows.Succeeded() || children[0].size() != 1 ||
+      !children[0][0].url.empty())
     return std::nullopt;
-  auto collect = [&](auto& self, int64_t parent, int depth) -> List {
+  auto collect = [&](auto& self, int64_t parent,
+                     int depth) -> std::optional<List> {
+    ids.erase(parent);
     List items;
     for (const auto& entry : children[parent]) {
       Dict node;
       node.Set("title", entry.title);
-      if (!entry.url.empty())
+      if (!entry.url.empty()) {
+        ids.erase(entry.id);
         node.Set("url", entry.url);
-      else if (depth < 32)
-        node.Set("children", self(self, entry.id, depth + 1));
+      } else {
+        if (depth >= 32)
+          return std::nullopt;
+        auto nested = self(self, entry.id, depth + 1);
+        if (!nested)
+          return std::nullopt;
+        node.Set("children", std::move(*nested));
+      }
       items.Append(std::move(node));
     }
     return items;
   };
-  return collect(collect, children[0][0].id, 0);
+  auto tree = collect(collect, children[0][0].id, 0);
+  // Unreachable records include cycles, orphans and children of URL nodes.
+  if (!ids.empty())
+    return std::nullopt;
+  return tree;
+}
+
+bool ValidChromeNode(const Dict& node, int depth) {
+  const auto* type = node.FindString("type");
+  if (!type || !node.FindString("name"))
+    return false;
+  if (*type == "url") {
+    const auto* url = node.FindString("url");
+    return url && GURL(*url).is_valid() && !node.contains("children");
+  }
+  const auto* children = node.FindList("children");
+  return *type == "folder" && depth < 32 && children && !node.contains("url") &&
+         std::ranges::all_of(
+             *children,
+             [depth](const base::Value& child) {
+               return child.is_dict() &&
+                      ValidChromeNode(child.GetDict(), depth + 1);
+             });
 }
 }  // namespace
 
@@ -86,8 +145,15 @@ std::vector<ImportSource> FindImportSources() {
   const auto* command = base::CommandLine::ForCurrentProcess();
   if (command->HasSwitch("automation-socket")) {
     // Automated onboarding must never enumerate the host's personal data.
-    profiles(command->GetSwitchValuePath("user-data-dir").AppendASCII("Chrome"),
-             "Import from Chrome", ImportSource::kChrome);
+    auto root = command->GetSwitchValuePath("user-data-dir");
+    profiles(root.AppendASCII("Chrome"), "Import from Chrome",
+             ImportSource::kChrome);
+    profiles(root.AppendASCII("Firefox"), "Import from Firefox",
+             ImportSource::kPlaces);
+#if BUILDFLAG(IS_MAC)
+    add(ImportSource::kSafari, "Import from Safari",
+        root.AppendASCII("Safari/Bookmarks.plist"));
+#endif
   } else {
 #if BUILDFLAG(IS_WIN)
     auto local = base::PathService::CheckedGet(base::DIR_LOCAL_APP_DATA);
@@ -149,8 +215,10 @@ std::optional<Dict> ReadImportSource(const ImportSource& source) {
       return std::nullopt;
     bookmarks.emplace();
     for (auto [key, root] : *roots) {
-      if (root.is_dict() && root.GetDict().FindList("children"))
-        bookmarks->Append(std::move(root));
+      if (!root.is_dict() || !root.GetDict().FindList("children") ||
+          !ValidChromeNode(root.GetDict(), 0))
+        return std::nullopt;
+      bookmarks->Append(std::move(root));
     }
   }
   if (!bookmarks || bookmarks->empty())

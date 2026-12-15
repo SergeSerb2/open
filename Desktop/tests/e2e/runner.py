@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import plistlib
+import sqlite3
 import sys
 import time
 import traceback
@@ -181,6 +183,16 @@ def run_one(
                             {"type": "url", "name": name, "url": fx.url(f"p/import-{name}")},
                         ]},
                     }}), encoding="utf-8")
+                broken = backend.profile_dir / "Firefox" / "Incomplete"
+                broken.mkdir(parents=True)
+                with sqlite3.connect(broken / "places.sqlite") as db:
+                    db.execute("CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY)")
+                if sys.platform == "darwin":
+                    safari = backend.profile_dir / "Safari"
+                    safari.mkdir()
+                    (safari / "Bookmarks.plist").write_bytes(plistlib.dumps({"Children": [
+                        {"URLString": fx.url("p/broken"), "URIDictionary": {"title": 42}},
+                    ]}))
             # Onboarding and media observers can already have run by hello.
             if negative and spec.id in _OPEN_SESSION_CONTROLS:
                 if startup_prefs != _OPEN_SESSION_CONTROLS[spec.id]:

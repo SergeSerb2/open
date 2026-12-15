@@ -68,6 +68,7 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   PanelItems Navigation() const;
   void QueryHistory();
   void CopyInfo();
+  void RestartChanged();
   void CheckForUpdate();
   void UpdateStatus(VersionUpdater::Status status,
                     int progress,

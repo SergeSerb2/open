@@ -11,6 +11,8 @@
 #include "build/build_config.h"
 
 namespace open_desktop {
+inline constexpr size_t kMaxBookmarkNodes = 2500;
+
 // Only the index of a detected source crosses the renderer boundary.
 struct ImportSource {
   enum Format { kChrome, kPlaces, kSafari, kSidebar };

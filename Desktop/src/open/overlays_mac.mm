@@ -1,4 +1,11 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * Caller tracking adapted from Zen a9b6d24f,
+ * src/zen/toolkit/common/cocoa/ZenPreviousApplication.mm. */
+
 #include "open/overlays.h"
+#include "open/little_window.h"
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -13,10 +20,32 @@
 
 namespace open_desktop {
 
+namespace {
+NSRunningApplication* previous_application;
+
+void RememberApplication(NSRunningApplication* app) {
+  if (app && ![app isEqual:NSRunningApplication.currentApplication])
+    previous_application = app;
+}
+}  // namespace
+
+void ObserveLittleCaller() {
+  NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
+  RememberApplication(workspace.frontmostApplication);
+  // Launch Services can activate the browser before delivering the URL.
+  [workspace.notificationCenter
+      addObserverForName:NSWorkspaceDidDeactivateApplicationNotification
+                  object:nil
+                   queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification* event) {
+                RememberApplication(event.userInfo[NSWorkspaceApplicationKey]);
+              }];
+}
+
 base::OnceClosure CaptureLittleCaller() {
-  NSRunningApplication* caller =
-      NSWorkspace.sharedWorkspace.frontmostApplication;
-  if (!caller || [caller isEqual:NSRunningApplication.currentApplication])
+  RememberApplication(NSWorkspace.sharedWorkspace.frontmostApplication);
+  NSRunningApplication* caller = previous_application;
+  if (!caller || caller.terminated)
     return {};
   return base::BindOnce(^{
     if (!caller.terminated)

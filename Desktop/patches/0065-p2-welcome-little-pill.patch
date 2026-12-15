@@ -93,7 +93,7 @@
 
  #include <algorithm>
  #include <memory>
-@@ -745,7 +747,50 @@
+@@ -745,7 +747,53 @@
      }
      if (!location_bar_view_ || !location_bar_view_->browser() ||
          !open_desktop::IsFloatingUrlbarOpen(location_bar_view_->browser())) {
@@ -105,7 +105,8 @@
 +      auto* contents = view ? location_bar_view_->GetWebContents() : nullptr;
 +      const auto frame = view ? open_desktop::GetFrameMode(view)
 +                              : open_desktop::FrameMode{};
-+      if (contents && !frame.horizontal && !frame.little && !HasFocus() &&
++      if (contents && !frame.urlbar_only && (!frame.horizontal || frame.little) &&
++          !HasFocus() &&
 +          !is_mouse_pressed_ && !controller()->edit_model()->has_focus() &&
 +          !controller()->edit_model()->user_input_in_progress() &&
 +          contents->GetVisibleURL().SchemeIsHTTPOrHTTPS()) {
@@ -120,9 +121,11 @@
 +        const bool secure = url.SchemeIs(url::kHttpsScheme);
 +        text->SetText(url_formatter::FormatUrl(
 +            secure ? url.DeprecatedGetOriginAsURL() : url,
-+            url_formatter::kFormatUrlOmitDefaults |
-+                url_formatter::kFormatUrlOmitHTTPS |
-+                url_formatter::kFormatUrlOmitTrivialSubdomains,
++            url_formatter::kFormatUrlOmitUsernamePassword |
++                url_formatter::kFormatUrlOmitTrailingSlashOnBareHostname |
++                (secure ? url_formatter::kFormatUrlOmitHTTPS |
++                              url_formatter::kFormatUrlOmitTrivialSubdomains
++                        : url_formatter::kFormatUrlOmitNothing),
 +            base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
 +        text->SetColor(open_desktop::IsDarkTheme(GetNativeTheme())
 +                           ? SkColorSetRGB(150, 153, 154)
@@ -166,16 +169,6 @@
          glance_parent = parent->GetWeakPtr();
          params->disposition = Disposition::kNewBackgroundTab;
        } else if (params->disposition == Disposition::kNewSplitView &&
-@@ -1146,7 +1151,8 @@
-       if (params->disposition !=
-           ui::mojom::WindowOpenDisposition::kCurrentTab) {
-         std::optional<base::AutoReset<std::string>> routed_space;
--        if (!params->open_skip_space_routing && !params->post_data &&
-+        if (!open_desktop::WindowSpaces::From(params->browser).little() &&
-+            !params->open_skip_space_routing && !params->post_data &&
-             !params->opener &&
-             !(params->tabstrip_add_types & AddTabTypes::ADD_PINNED) &&
-             (params->disposition ==
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 @@ -3,6 +3,8 @@
@@ -256,7 +249,15 @@
 
  #include <AppKit/AppKit.h>
  #include <dispatch/dispatch.h>
-@@ -2668,6 +2670,18 @@
+@@ -928,6 +930,7 @@
+ // (NSApplicationDelegate protocol) This is the Apple-approved place to override
+ // the default handlers.
+ - (void)applicationWillFinishLaunching:(NSNotification*)notification {
++  open_desktop::ObserveLittleCaller();
+   [self initShareMenu];
+ }
+
+@@ -2668,6 +2671,18 @@
      profile = ProfileManager::MaybeForceOffTheRecordMode(
          profile->GetOriginalProfile());
    }
@@ -275,7 +276,7 @@
    // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser
    // window, not in PWA/app windows which cannot accept new tabs.
    BrowserWindowInterface* browser =
-@@ -2698,7 +2712,7 @@
+@@ -2698,7 +2713,7 @@
                                      : chrome::startup::IsFirstRun::kNo;
    StartupBrowserCreatorImpl launch(base::FilePath(), dummy, first_run);
    launch.OpenTabsInBrowser(browser, chrome::startup::IsProcessStartup::kNo,
@@ -284,3 +285,18 @@
 
    // This NTP check should be replaced once https://crbug.com/41261582 is fixed.
    if (startupIndex != TabStripModel::kNoTab &&
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow_headless.mm
+@@ -394,6 +394,12 @@
+   if (headless_info) {
+     const NSRect old_frame = [self frame];
+     headless_info->headless_frame = gfx::ScreenRectFromNSRect(frameRect);
++    // Headless setFrame: bypasses the normal AppKit content view resize. Keep
++    // the native hit-test tree in the same coordinate space as Views.
++    if (!NSEqualSizes(old_frame.size, frameRect.size)) {
++      const NSRect content = [self contentRectForFrameRect:frameRect];
++      [self.contentView setFrameSize:content.size];
++    }
+     NativeWidgetMacNSWindow* window = (NativeWidgetMacNSWindow*)self;
+     if (window.bridge) {
+       window.bridge->UpdateWindowGeometry();

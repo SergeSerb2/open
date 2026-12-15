@@ -143,6 +143,7 @@ constexpr Command kCommands[] = {
     {"settings.close", ""},
     {"popover.open", "window:i kind:s"},
     {"popover.state", "window:i"},
+    {"about.stage_update", ""},
     {"about.open", ""},
     {"about.state", ""},
     {"about.copy_info", ""},
@@ -413,6 +414,8 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
                data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
           .Set("glance",
                data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
+  if (essential)
+    result.Set("icon", data.icon());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab));
   if (auto split = tab->GetSplit()) {
@@ -992,8 +995,7 @@ void ClickAt(base::WeakPtr<Window> window,
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
-  const bool direct =
-      panel && (panel->kind() == "about" || panel->kind() == "little");
+  const bool direct = panel && panel->kind() == "about";
   auto bounds = direct ? panel->GetLocalBounds() : ClientBounds(view, target);
   gfx::Point point = bounds.origin();
   point.Offset(geometry.GetDict().FindInt("x").value(),
@@ -1002,12 +1004,16 @@ void ClickAt(base::WeakPtr<Window> window,
     return std::move(reply).Run(
         Error("not_visible", "Center outside viewport"));
   }
+  // A picker can be laid out before its next animation frame publishes the
+  // native input region. Do not click through it to the page underneath.
+  if (panel && !panel->HitTestPoint(point - bounds.OffsetFromOrigin()))
+    return std::move(reply).Run(
+        Error("not_visible", "Outside panel input region"));
   if (direct) {
-    // Standalone dialogs and floating Little Open controls own their own
-    // renderers. Require the measured input region as well as DOM hit testing.
-    if (!panel->HitTestPoint(point))
+    // About has its own widget. Embedded panels go through window hit testing.
+    if (!Live(panel->web_contents()))
       return std::move(reply).Run(
-          Error("not_visible", "Outside panel input region"));
+          Error("not_loaded", "Dialog renderer exited"));
     // Send the same mouse sequence as the content-drag endpoint.
     if (args.contains("modifiers") || args.contains("button") ||
         args.contains("count"))

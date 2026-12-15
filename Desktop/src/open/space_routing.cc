@@ -176,7 +176,7 @@ std::optional<ResolvedRoute> ResolveNewTabRoute(
     return std::nullopt;
   }
   auto* spaces = WindowSpaces::MaybeFrom(window);
-  if (!spaces) {
+  if (!spaces || spaces->little()) {
     return std::nullopt;
   }
   const std::string target =

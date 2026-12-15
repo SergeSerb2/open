@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import sqlite3
+import sys
 import time
 from pathlib import Path
 from dataclasses import dataclass
@@ -2282,6 +2285,17 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         if page == "import":
             ctx.assert_true(panel_read(b, w1, "welcome", """document.querySelector(
                 '[data-source="Start fresh"]').ariaPressed === 'true'"""), "import starts opt-in")
+            broken = ["Firefox"]
+            if sys.platform == "darwin":
+                broken.append("Safari")
+            for browser in broken:
+                click(f'[data-source="Import from {browser}"]:enabled')
+                click(".primary:enabled")
+                wait_until(lambda: panel_read(b, w1, "welcome", """document.querySelector(
+                    '.import [role=status]')?.textContent.startsWith('Could not import this profile.')"""),
+                    what=f"visible {browser} import error")
+                ctx.assert_eq(b.call("welcome.state", window=w1)["page_id"], "import",
+                              "failed import stays on source selection")
             click('[data-source="Import from Chrome"]:enabled')
             click('[data-profile="Work"]')
             cur = change(".primary", page)
@@ -2295,7 +2309,24 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
                                == 0x556AAC else None, what="theme service applied color")
             ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],
                           "Space stores the chosen color")
+        if page == "search":
+            provider = panel_read(b, w1, "welcome", """document.querySelector(
+                '.search .choice[aria-pressed=false]').dataset.id""")
+            ctx.assert_ne(provider, cur["search_provider"], "choose a different provider")
+            click(f'.search [data-id="{provider}"]')
+            wait_until(lambda: b.call("welcome.state", window=w1)["search_provider"] == provider,
+                       what="browser search service changed default")
         if page == "essentials":
+            click('.choice[data-id="2"]')
+            wait_until(lambda: panel_read(b, w1, "welcome",
+                       """document.querySelector('.choice[data-id="2"]').ariaPressed === 'true'"""),
+                       what="Essential selected before Skip")
+            skipped = change("aside button:nth-last-child(2)", page)
+            ctx.assert_eq(skipped["page_id"], "default-browser", "Skip advances past Essentials")
+            change("aside button:first-child", "default-browser")
+            ctx.assert_eq(panel_read(b, w1, "welcome",
+                          "document.querySelectorAll('.essentials [aria-pressed=true]').length"),
+                          0, "Skip clears the previous selection")
             for index in (0, 1):
                 click(f'.choice[data-id="{index}"]')
         if page == "finish":
@@ -2332,6 +2363,20 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
                       ["https://discord.com/", "https://obsidian.md/"], "two real Essentials")
         ctx.assert_true(any(node.get("name") == "Open basics" for space in tree["spaces"]
                             for node in space["pinned"]), "starter folder created")
+        ctx.assert_eq(cur["search_provider"], provider, "selected search provider survives completion")
+        for tab in tree["essentials"]:
+            prefix, encoded = tab["icon"].split(",", 1)
+            ctx.assert_eq(prefix, "data:image/svg+xml;base64", "Essential has a local SVG favicon")
+            ctx.assert_true(base64.b64decode(encoded, validate=True).startswith(b"<svg "),
+                            "favicon contains SVG artwork")
+        # Quit to flush the history backend before reading this disposable profile.
+        b.quit()
+        history = (b.profile_dir / "Default" / "History").as_uri() + "?mode=ro"
+        with sqlite3.connect(history, uri=True) as db:
+            for tab in tree["essentials"]:
+                visits = db.execute("SELECT visits.transition & 255 FROM visits "
+                                    "JOIN urls ON visits.url=urls.id WHERE urls.url=?", (tab["url"],))
+                ctx.assert_eq(visits.fetchall(), [(1,)], "one typed history visit per Essential")
     ctx.ref("pages_count", len(pages_seen))
 
 
@@ -2739,7 +2784,13 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
 
     if ctx.is_open():
         b.call("site_control.close", window=w1)
-        for right, expected in ((True, "bottomright topright"), (False, "bottomleft topleft")):
+        for layout, right, expected in (("single", True, "bottomright topright"),
+                                        ("single", False, "bottomleft topleft"),
+                                        ("multiple", True, "topleft topleft")):
+            if layout == "multiple":
+                b.call("settings.open")
+                b.call("settings.select_layout", layout=layout)
+                b.call("settings.close")
             b.call("pref.set", name="sidebar.on_right", value=right)
             b.call("input.key", window=w1, chord="Alt+F")
             menu = wait_until(lambda: st if (st := b.call("popover.state", window=w1))["open"]
@@ -2753,10 +2804,32 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
                     parseFloat(getComputedStyle(m).getPropertyValue('--available')) === screen.availHeight - reserve &&
                     getComputedStyle(m).overflowY === 'auto';
             })()"""), "menu fits work area and scrolls")
+            if layout == "multiple":
+                ctx.assert_true(panel_read(b, w1, "app-menu", """(() => {
+                    const r = document.querySelector('main').getBoundingClientRect();
+                    return r.top === 8 && r.left === 8;
+                })()"""), "multiple toolbar menu uses the top left corner")
             panel_click(b, w1, "app-menu", '[data-id="about"]')
             wait_until(lambda: b.call("about.state")["rendered"], what="menu opened About")
             b.call("about.close")
             ctx.assert_eq(b.call("popover.state", window=w1)["open"], False, "menu released after click")
+
+        # Keep the same menu and constrain its real display work area.
+        b.quit()
+        b.extra_args = [arg for arg in b.extra_args if not arg.startswith("--screen-info=")]
+        b.extra_args.append("--screen-info={1440x130}")
+        b.relaunch()
+        small = b.call("window.list")[0]["id"]
+        b.call("popover.open", window=small, kind="app-menu")
+        ctx.assert_true(panel_read(b, small, "app-menu", """(() => {
+            const m = document.querySelector('main');
+            const reserve = m.dataset.platform === 'mac' ? 26 : 0;
+            const max = Math.min(screen.availHeight - reserve, innerHeight - 16);
+            if (m.offsetHeight !== max || m.scrollHeight <= m.clientHeight) return false;
+            m.scrollTop = m.scrollHeight;
+            return m.scrollTop > 0 && m.lastElementChild.getBoundingClientRect().bottom <=
+                m.getBoundingClientRect().bottom;
+        })()"""), "constrained menu clamps and scrolls to its last command")
 
 
 # =============================================================================
@@ -2769,6 +2842,8 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
 
     ctx.step("after_1")
     if not ctx.negative:
+        if ctx.is_open() and sys.platform != "darwin":
+            b.call("about.stage_update")
         b.call("about.open")
     st1 = b.call("about.state")
     ctx.assert_eq(st1["open"], True, "About dialog open")
@@ -2804,11 +2879,27 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
                             what="license opened in browser tab")
         b.wait_for_load(opened, expected_url="chrome://credits/")
         ctx.assert_true(b.call("about.state")["rendered"], "link preserved dialog")
-        ctx.assert_true(panel_read(b, w1, "about", """(() => {
+        update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
             const state = document.querySelector('main').dataset.page;
             const update = document.querySelector('.update');
-            return state ? update?.dataset.state === state && !!update.textContent : !update;
-        })()"""), "updater state controls visibility")
+            if (!state || update?.dataset.state !== state || !update.textContent) return null;
+            return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
+        })()"""), timeout=12, what="platform updater returned a visible state")
+        if sys.platform == "darwin":
+            labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
+                      "ready": "Update ready", "blocked": "Updates blocked by policy",
+                      "failed": "Update failed", "available": "Update available",
+                      "applying": "Applying update…"}
+            if update[0] == "downloading":
+                ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
+                                "updater shows download progress", actual=update)
+            else:
+                ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
+            if update[0] == "failed":
+                ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+        else:
+            ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
+                          "installed update reaches About through the platform updater")
 
     ctx.step("after_4")
     cl = b.call("about.close")

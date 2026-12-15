@@ -280,6 +280,12 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     changes_.Init(prefs());
     changes_.Add(kClosed, base::BindRepeating(&Panel::QueryHistory,
                                               base::Unretained(this)));
+  } else if (kind_ == "about") {
+    // SetTryingToQuit(false) clears this pref when a close is vetoed.
+    changes_.Init(g_browser_process->local_state());
+    changes_.Add(
+        prefs::kWasRestarted,
+        base::BindRepeating(&Panel::RestartChanged, weak_.GetWeakPtr()));
   } else if (kind_ == "welcome") {
     section_ = kWelcome[0].id;
     base::ThreadPool::PostTaskAndReplyWithResult(
@@ -521,6 +527,12 @@ void Panel::CopyInfo() {
       base::SysInfo::OperatingSystemVersion()));
   copied_.Start(FROM_HERE, base::Milliseconds(1500), this, &Panel::Update);
   Update();
+}
+
+void Panel::RestartChanged() {
+  if (section_ == "restarting" &&
+      !g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+    UpdateStatus(VersionUpdater::NEARLY_UPDATED, 0, false, false, {}, 0, {});
 }
 
 void Panel::CheckForUpdate() {
@@ -807,11 +819,13 @@ void Panel::Activate(const std::string& id) {
         update_action_.clear();
         Update();
         chrome::AttemptRestart();
-      } else if (update_action_ == "Download")
-        NavigateTo(DialogTarget(profile),
-                   GURL("https://github.com/SergeSerb2/open/releases"));
-      else
+      } else if (update_action_ == "Download") {
+        if (auto* target = DialogTarget(profile))
+          NavigateTo(target,
+                     GURL("https://github.com/SergeSerb2/open/releases"));
+      } else {
         CheckForUpdate();
+      }
     } else {
       for (const auto& link : kAboutLinks) {
         if (id == link.id) {
@@ -1179,6 +1193,8 @@ Panel* Panels::Show(const std::string& kind) {
   overlay_->SetBoundsRect(host_->GetLocalBounds());
   if (kind == "app-menu")
     PinPopover(owner_, PopoverOwner::kAppMenu, true);
+  if (kind == "welcome")
+    owner_->GetWidget()->OnSizeConstraintsChanged();
   overlay_->Start();
   owner_->InvalidateLayout();
   return overlay_;
@@ -1193,6 +1209,8 @@ void Panels::Dismiss() {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, true);
   auto removed =
       host_->RemoveChildViewT(std::exchange(overlay_, nullptr).get());
+  if (kind == "welcome")
+    owner_->GetWidget()->OnSizeConstraintsChanged();
   if (kind == "app-menu")
     PinPopover(owner_, PopoverOwner::kAppMenu, false);
   owner_->InvalidateLayout();
