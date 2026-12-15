@@ -41,6 +41,7 @@
 namespace open_desktop {
 namespace {
 
+constexpr char kLockTab[] = "open.lock-tab";
 constexpr char kFoldersPref[] = "open.folders";
 
 using OpenTabIndex = std::map<OpenTabId, tabs::TabHandle>;
@@ -160,6 +161,7 @@ void WindowSpaces::Initialize(
   synced_ = synced && !window->GetProfile()->IsOffTheRecord();
   separate_essentials_ =
       window->GetProfile()->GetPrefs()->GetBoolean(kSeparateEssentialsPref);
+  lock_ = SpaceLock::Attach(window);
   focus_ = window->RegisterDidBecomeActive(std::move(focus));
   const auto peers = Peers(window);
   if (!peers.empty()) {
@@ -169,6 +171,12 @@ void WindowSpaces::Initialize(
     active_ = original.active_;
     RestoreFolders(window);
   }
+}
+
+bool WindowSpaces::HasLockedSpace() const {
+  return lock_ && std::ranges::any_of(spaces_, [this](const Space& space) {
+           return Locked(space.id);
+         });
 }
 
 void WindowSpaces::SetSeparateEssentials(bool separate) {
@@ -551,6 +559,8 @@ void WindowSpaces::UngroupFolder(BrowserWindowInterface* window,
 
 void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
                                const std::string& id) {
+  if (Locked(id))
+    return;
   for (const auto& folder : folders_) {
     if (folder.space == id && folder.is_live_folder)
       live_folders::OnFolderDeleted(window->GetProfile(), folder.id);
@@ -566,6 +576,8 @@ void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
       state.active_ = state.spaces_.front().id;
     state.Save(owner);
   }
+  if (lock_)
+    lock_->Forget(id);
   ScopedDictPrefUpdate(window->GetProfile()->GetPrefs(), kFoldersPref)
       ->Remove(id);
 }
@@ -674,7 +686,8 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     tab = parent;
   }
   auto& data = OpenTabData::From(tab);
-  if (restoring_ || transferring_) {
+  if (restoring_ || transferring_ || closing_ || data.lock_tab() ||
+      data.Locked(*this)) {
     return;
   }
   placeholder_tab_.clear();
@@ -690,6 +703,8 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     Save(tab->GetBrowserWindowInterface());
     return;
   }
+  lock_state.settle.Stop();
+  lock_state.waiting_for.clear();
   active_ = data.space();
   Find(active_)->last_tab = OpenTabData::Id(tab);
   RevealSelectedTab(tab, true);
@@ -751,6 +766,8 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
   restoring_ = true;
   Restore(data);
   RestoreFolders(window);
+  if (lock_)
+    lock_->PrepareRestore(window);
 }
 
 void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
@@ -936,6 +953,9 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       space_(WindowSpaces::From(tab.GetBrowserWindowInterface())
                  .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
+  lock_tab_ = tab.GetContents()->GetUserData(kLockTab) != nullptr;
+  if (lock_tab_)
+    space_.clear();
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
   if (!restored) {
     id_ = base::Uuid::GenerateRandomV4();
@@ -1061,7 +1081,7 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   const auto& data = From(tabs::TabInterface::GetFromContents(contents));
   // Shutdown can snapshot the window before its tabs close. A preview
   // has no independent session identity until it is promoted.
-  if (data.parent_) {
+  if (data.parent_ || data.lock_tab_) {
     return kPreview;
   }
   auto row = base::DictValue()
@@ -1095,7 +1115,8 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
 
 void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
   // A tab detached into a different window can leave its Space behind.
-  if (kind_ != TabKind::kEssential && !spaces.Find(space_)) {
+  if (!lock_tab_ && kind_ != TabKind::kEssential && !spaces.Find(space_) &&
+      !spaces.Locked(space_)) {
     space_ = spaces.active();
   }
   if (folder_) {
@@ -1106,7 +1127,35 @@ void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
   }
 }
 
+std::unique_ptr<content::WebContents> OpenTabData::CreateLockTab(
+    Profile* profile) {
+  content::WebContents::CreateParams params(profile);
+  params.initially_hidden = true;
+  params.desired_renderer_state =
+      content::WebContents::CreateParams::kNoRendererProcess;
+  auto blank = content::WebContents::Create(params);
+  blank->SetUserData(kLockTab,
+                     std::make_unique<base::SupportsUserData::Data>());
+  return blank;
+}
+
+bool OpenTabData::Locked(const WindowSpaces& spaces) const {
+  const auto& owner = parent_ ? From(parent_.get()) : *this;
+  return !owner.lock_tab_ && owner.kind_ != TabKind::kEssential &&
+         spaces.Locked(owner.space_);
+}
+
+bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
+  // The saved active tab may have been a transient blank omitted by session
+  // restore. Chromium's replacement selection can be from a different Space.
+  return Locked(spaces) ||
+         (spaces.restoring() && spaces.Locked(spaces.active()) && !lock_tab_ &&
+          kind_ != TabKind::kEssential);
+}
+
 bool OpenTabData::Visible(const WindowSpaces& spaces) const {
+  if (lock_tab_ || Locked(spaces))
+    return false;
   if (kind_ != TabKind::kEssential)
     return space_ == spaces.active();
   if (!spaces.separate_essentials()) {
@@ -1200,7 +1249,10 @@ void OpenTabData::ApplyIdentity(tabs::TabInterface* tab,
 }
 
 void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
-  if (kind == kind_) {
+  const auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  if (lock_tab_ || Locked(spaces) ||
+      (kind_ == TabKind::kEssential && spaces.Locked(spaces.active())) ||
+      kind == kind_) {
     return;
   }
   if (kind_ == TabKind::kNormal) {
@@ -1243,6 +1295,9 @@ void OpenTabData::OnPinned(tabs::TabInterface* tab, bool pinned) {
 }
 
 void OpenTabData::Move(tabs::TabInterface* tab, const std::string& space) {
+  auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  if (lock_tab_ || Locked(spaces) || spaces.Locked(space))
+    return;
   if (folder_) {
     WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
     LeaveLiveFolder(tab);

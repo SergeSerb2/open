@@ -800,6 +800,8 @@ std::vector<CardSnapshot> MediaControlsController::GetCards(
   std::vector<Entry> active_entries;
   if (controls_enabled_) {
     for (const auto& [tab, watcher] : watchers_) {
+      if (OpenTabData::From(watcher->tab()).Locked(WindowSpaces::From(window_)))
+        continue;
       if (watcher->has_sharing_card()) {
         active_entries.push_back(
             {watcher.get(), true, watcher->sharing_order_seq()});

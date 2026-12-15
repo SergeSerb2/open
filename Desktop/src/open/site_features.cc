@@ -269,15 +269,28 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
   ~SpaceRoutingThrottle() override = default;
 
   ThrottleCheckResult WillStartRequest() override {
+    if (IsLockTab())
+      return CANCEL_AND_IGNORE;
     // A server can turn POST into GET on redirect. Keep the original
     // submission and its entire redirect chain in the source tab.
     skip_chain_ = navigation_handle()->GetRequestMethod() != "GET";
     return CheckRoute();
   }
   ThrottleCheckResult WillRedirectRequest() override { return CheckRoute(); }
+  ThrottleCheckResult WillCommitWithoutUrlLoader() override {
+    return IsLockTab() ? CANCEL_AND_IGNORE : PROCEED;
+  }
   const char* GetNameForLogging() override { return "OpenSpaceRoutingThrottle"; }
 
  private:
+  // The transient selection must stay empty even for navigations initiated
+  // by browser commands, bookmark clicks and renderer-less internal URLs.
+  bool IsLockTab() {
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(
+        navigation_handle()->GetWebContents());
+    return tab && OpenTabData::From(tab).lock_tab();
+  }
+
   bool skip_chain_ = false;
 
   ThrottleCheckResult CheckRoute() {

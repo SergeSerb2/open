@@ -1739,3 +1739,35 @@ svg[filled] {
     transform: translate(4px, -14px) scale(1);
   }
 }
+
+/* zen-workspaces.css:544–548. The Space header and Essentials stay usable. */
+[data-open='space'][locked] > [data-open='space-scroll'] {
+  filter: blur(6px);
+  opacity: 0.6;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-open='space-lock-status']:not([hidden]) {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin: 12px 8px;
+  text-align: center;
+  font-size: small;
+  color: var(--open-contrast-80);
+}
+
+[data-open='space-unlock'] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+  font-weight: 500;
+
+  svg { width: 15px; height: 15px; }
+  &:hover:enabled { background: var(--open-hover-bg); }
+  &:disabled { opacity: 0.6; }
+}

@@ -4,6 +4,7 @@
 //
 // Adapted from Zen Browser:
 //   src/zen/live-folders/ZenLiveFoldersUI.sys.mjs (commit a9b6d24f)
+//   src/zen/spaces/ZenSpaceLock.sys.mjs and ZenSpacesSwipe.mjs (commit a9b6d24f)
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
@@ -23,6 +24,10 @@ const icon = editor.querySelector<HTMLInputElement>('[name=icon]')!;
 let editing: Space|null = null;
 let spaces: Space[] = [];
 let foldersAvailable = false;
+let lockSupported = false;
+let canLock = false;
+let authPending = false;
+let activeSpace = '';
 let folders: Array<{folder: Folder, level: number}> = [];
 
 const folderEditor = document.querySelector<HTMLDialogElement>('#folder-editor')!;
@@ -184,7 +189,16 @@ const actions: SidebarActions = {
   toggleFolder: id => sidebar.toggleFolder(id),
   unloadFolder: id => sidebar.unloadFolder(id),
   switchSpace: id => sidebar.switchSpace(id),
-  openSpaceMenu: id => sidebar.openSpaceMenu(id),
+  openSpaceMenu: id => {
+    if (!lockSupported) {
+      sidebar.openSpaceMenu(id);
+      return;
+    }
+    const button = root.querySelector<HTMLElement>('[data-open=space-actions]')!;
+    const {left, bottom} = button.getBoundingClientRect();
+    showMenu(button, left, bottom);
+  },
+  requestSpaceUnlock: () => sidebar.requestSpaceUnlock(),
   openLibrary: () => sidebar.openLibrary(),
   createNew: () => sidebar.createNew(),
   toggleMute: id => sidebar.toggleMute(id),
@@ -350,6 +364,21 @@ page.showSidebar.addListener(model => {
   calendarTabs = model.calendarTabs;
   pills = model.calendarPills;
   calendarAnchor = model.calendarAnchor;
+  lockSupported = model.lockSupported;
+  canLock = model.canLock;
+  authPending = model.authPending;
+  activeSpace = model.activeSpaceId;
+  const changed = model.spaces.some(space => {
+    const old = spaces.find(entry => entry.id === space.id);
+    return !!old?.locked !== space.locked || !!old?.lockEnabled !== space.lockEnabled;
+  });
+  if (changed) {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    document.getElementById('tab-label-input')?.blur();
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
+      dialog.close();
+    }
+  }
   spaces = model.spaces;
   foldersAvailable = model.foldersAvailable;
   const pinned = model.pinned.map(item);
@@ -366,7 +395,9 @@ page.showSidebar.addListener(model => {
   const focused = document.activeElement?.matches('[role=tab]');
   render({
     spaces,
-    activeSpaceId: model.activeSpaceId,
+    activeSpaceId: activeSpace,
+    authPending,
+    authError: model.authError,
     essentials: model.essentials.map(row),
     pinned,
     tabs: model.tabs.map(row),
@@ -375,6 +406,7 @@ page.showSidebar.addListener(model => {
       cards: model.mediaCards.map(mediaCard),
     },
   });
+  if (changed) window.dispatchEvent(new Event('OpenSpaceLockChanged'));
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
   if (model.revision) {
@@ -448,8 +480,32 @@ root.addEventListener('dblclick', e => {
   }
 });
 
+// Keep the browser's settle timer aware of the whole horizontal gesture,
+// including momentum events after the Space has changed.
+let distance = 0;
+let lastWheel = 0;
+let switched = false;
+root.addEventListener('wheel', event => {
+  if (!lockSupported || event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) ||
+      (event.target as Element).closest('[data-open=space-switcher]')) return;
+  event.preventDefault();
+  if (event.timeStamp - lastWheel > 180) {
+    distance = 0;
+    switched = false;
+  }
+  lastWheel = event.timeStamp;
+  distance += event.deltaX;
+  const move = !switched && Math.abs(distance) >= root.clientWidth / 4;
+  sidebar.swipeSpace(move ? Math.sign(distance) : 0);
+  switched ||= move;
+}, {passive: false});
+
 root.addEventListener('contextmenu', e => {
-  const target = e.target as Element;
+  e.preventDefault();
+  showMenu(e.target as Element, e.clientX, e.clientY);
+});
+
+function showMenu(target: Element, x: number, y: number) {
   const tab = target.closest<HTMLElement>('[role=tab]');
   const folderId = target.closest('[data-open=folder-label]')
     ?.closest<HTMLElement>('[data-open=folder]')?.dataset['id'];
@@ -500,9 +556,7 @@ root.addEventListener('contextmenu', e => {
         value => sidebar.createFolder(tabs, value, parent));
   }
   if (tab) {
-    e.preventDefault();
-    sidebar.openTabMenu(tab.dataset['id']!, Math.round(e.clientX),
-                        Math.round(e.clientY));
+    sidebar.openTabMenu(tab.dataset['id']!, Math.round(x), Math.round(y));
     return;
   } else if (folderId) {
     const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
@@ -594,26 +648,48 @@ root.addEventListener('contextmenu', e => {
           {'data-open': 'folder-menu-delete'});
     }
   } else if (foldersAvailable) {
-    action('New Folder', () => create([], null), {'data-open': 'menu-new-folder'});
-    const liveMenu = submenu('Live Folder', 'menu-live-folder', true);
-    subAction(liveMenu, 'RSS Feed', () => editLiveFolderUrl('RSS Feed', '',
-        value => {
-          void sidebar.createLiveFolder('rss', value, '');
-        }), {'data-open': 'menu-new-rss-live-folder'});
-    separator();
-    action('Unload All Other Spaces', () => sidebar.unloadOtherSpaces());
-    action('Share Space as File…', exportSpace);
+    const button = target.closest<HTMLElement>('[data-open=space-button]');
+    const id = lockSupported ? button?.dataset['id'] ?? activeSpace : activeSpace;
+    const space = spaces.find(entry => entry.id === id);
+    if (!space) return;
+    if (lockSupported) {
+      if (id === activeSpace) action('Rename Space', () => sidebar.openSpaceMenu(id));
+      const lock = submenu('Lock Space', 'space-lock-menu');
+      subAction(lock, 'Hides this space until you confirm it’s you', () => {}).disabled = true;
+      subAction(lock, 'Lock This Space', () => sidebar.toggleSpaceLock(id), {
+        'data-open': 'space-lock-toggle',
+        'role': 'menuitemcheckbox',
+        'aria-checked': String(space.lockEnabled),
+      }).disabled = authPending;
+      if (canLock) {
+        subAction(lock, 'Lock Now', () => sidebar.lockSpacesNow(),
+                  {'data-open': 'space-lock-now'});
+      }
+      separator();
+    }
+    if (id === activeSpace && !space.locked) {
+      action('New Folder', () => create([], null), {'data-open': 'menu-new-folder'});
+      const liveMenu = submenu('Live Folder', 'menu-live-folder', true);
+      subAction(liveMenu, 'RSS Feed', () => editLiveFolderUrl('RSS Feed', '',
+          value => {
+            void sidebar.createLiveFolder('rss', value, '');
+          }), {'data-open': 'menu-new-rss-live-folder'});
+      separator();
+      action('Unload All Other Spaces', () => sidebar.unloadOtherSpaces());
+    }
+    if (id === activeSpace) {
+      action('Share Space as File…', exportSpace).disabled = space.locked;
+    }
     action('Import Space…', () => importFile('space'));
     action('Import Bookmarks…', () => importFile('bookmarks'));
     action('Import from Arc', () => importFile('arc'));
   } else {
     return;
   }
-  e.preventDefault();
   menu.showPopover();
-  menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
-  menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
-});
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+}
 
 const theme = matchMedia('(prefers-color-scheme: dark)');
 function updateTheme() {

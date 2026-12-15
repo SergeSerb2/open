@@ -1,0 +1,507 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2353,6 +2353,10 @@
+   registry->RegisterBooleanPref("open.device_sync.normal_tabs", false);
+   registry->RegisterStringPref("open.pinned.close_behavior", "reset-unload-switch");
+   registry->RegisterBooleanPref("open.spaces.wrap_around", true);
++  registry->RegisterBooleanPref("open.spaces.lock.enabled", true);
++  registry->RegisterIntegerPref("open.spaces.lock.idle_minutes", 5);
++  registry->RegisterIntegerPref("open.spaces.lock.settle_delay_ms", 800);
++  registry->RegisterDictionaryPref("open.spaces.lock.protected");
+   registry->RegisterBooleanPref("open.tabs.select_recently_used_on_close", true);
+   registry->RegisterBooleanPref("open.tabs.rename_tabs", true);
+   registry->RegisterBooleanPref("open.view.enable_loading_indicator", true);
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5933,6 +5933,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(registry);
++  open_desktop::MaybeAddSpaceRoutingThrottle(registry);
+ }
+
+ std::vector<std::unique_ptr<content::CommitDeferringCondition>>
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -1114,6 +1114,17 @@
+     delegate()->WillAddWebContents(tab->GetContents());
+   }
+
++  const auto& spaces =
++      open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface());
++  if (spaces.lock() && (active_index || empty())) {
++    auto* candidate =
++        collection->GetTabAtIndexRecursive(active_index.value_or(0));
++    if (open_desktop::OpenTabData::From(candidate).BlocksSelection(spaces)) {
++      active_index.reset();
++      EnsureSpaceLockTabIfEmpty();
++    }
++  }
++
+   tabs::TabInterface* old_active_tab = GetActiveTab();
+   const bool tab_strip_empty_initially = empty();
+
+@@ -4679,6 +4690,18 @@
+   return result;
+ }
+
++// A newly synced window can already be in a locked Space. The first
++// insertion must select a real tab, even when ADD_ACTIVE is absent.
++void TabStripModel::EnsureSpaceLockTabIfEmpty() {
++  if (!empty()) {
++    return;
++  }
++  auto blank = std::make_unique<tabs::TabModel>(
++      open_desktop::OpenTabData::CreateLockTab(profile()), this);
++  blank->OnAddedToModel(this);
++  InsertTabAtImpl(0, std::move(blank), ADD_ACTIVE, std::nullopt);
++}
++
+ int TabStripModel::InsertTabAtImpl(
+     int index,
+     std::unique_ptr<tabs::TabModel> tab,
+@@ -4695,7 +4718,6 @@
+
+   delegate()->WillAddWebContents(tab->GetContents());
+
+-  const bool active = (add_types & ADD_ACTIVE) != 0 || empty();
+   const bool pin = (add_types & ADD_PINNED) != 0;
+   if (pin && selection_model_.focused_group().has_value()) {
+     had_pinned_tabs_in_focus_session_ = true;
+@@ -4704,6 +4726,11 @@
+       delegate()->GetBrowserWindowInterface());
+   auto& data = open_desktop::OpenTabData::From(tab.get());
+   data.PrepareForInsertion(spaces);
++  const bool blocked = data.BlocksSelection(spaces);
++  if (blocked) {
++    EnsureSpaceLockTabIfEmpty();
++  }
++  const bool active = !blocked && ((add_types & ADD_ACTIVE) != 0 || empty());
+   // ADD_PINNED is known before the native collection notifies OnPinned.
+   if (!group) {
+     index = spaces.ConstrainIndex(*this, tab.get(), index, kNoTab, pin);
+@@ -4796,7 +4823,13 @@
+   std::vector<content::WebContents*> filtered_items;
+   for (content::WebContents* contents : items) {
+     tabs::TabInterface* tab = GetTabForWebContents(contents);
+-    if (IsTabClosable(tab)) {
++    const auto& spaces = open_desktop::WindowSpaces::From(
++        delegate()->GetBrowserWindowInterface());
++    const auto& data = open_desktop::OpenTabData::From(tab);
++    const bool protected_tab =
++        data.Locked(spaces) || (data.lock_tab() && spaces.HasLockedSpace());
++    if ((closing_all_ || spaces.closing() || !protected_tab) &&
++        IsTabClosable(tab)) {
+       filtered_items.push_back(contents);
+     } else {
+       for (auto& observer : observers_) {
+@@ -5050,6 +5083,20 @@
+     const tabs::TabStripModelSelectionState& new_model,
+     TabStripModelObserver::ChangeReason reason,
+     bool triggered_by_other_operation) {
++  const auto& spaces =
++      open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface());
++  if (spaces.lock() &&
++      std::ranges::any_of(new_model.selected_tabs(), [&](const auto& tab) {
++        const auto& data = open_desktop::OpenTabData::From(tab.get());
++        return data.BlocksSelection(spaces) ||
++               (data.lock_tab() && GetActiveTab() &&
++                !spaces.Locked(spaces.active()) &&
++                !open_desktop::OpenTabData::From(GetActiveTab())
++                     .Locked(spaces));
++      })) {
++    return TabStripSelectionChange(GetActiveTab(),
++                                   selection_model().GetListSelectionModel());
++  }
+   bool exited_focus = false;
+   if (std::optional<tab_groups::TabGroupId> focused_group = GetFocusedGroup();
+       focused_group.has_value()) {
+@@ -6386,7 +6433,12 @@
+   }
+
+   auto* tab = GetTabAtIndex(index);
+-  if (open_desktop::OpenTabData::From(tab).parent()) {
++  const auto& data = open_desktop::OpenTabData::From(tab);
++  const auto& spaces =
++      open_desktop::WindowSpaces::From(delegate()->GetBrowserWindowInterface());
++  if (data.parent() || data.lock_tab() || data.Locked(spaces) ||
++      (data.kind() == open_desktop::TabKind::kEssential &&
++       spaces.Locked(spaces.active()))) {
+     return index;
+   }
+   const int boundary = IndexOfFirstNonPinnedTab() - (pinned ? 0 : 1);
+@@ -6763,8 +6815,14 @@
+     // Focus mode is the only restriction that applies to a tab which is
+     // otherwise a legitimate selection, so it is kept separate from the
+     // visibility check below.
+-    auto is_valid_for_focus = [this, &focused_group](int index) {
++    const auto& spaces = open_desktop::WindowSpaces::From(
++        delegate()->GetBrowserWindowInterface());
++    auto is_valid_for_focus = [this, &focused_group, &spaces](int index) {
+       if (!ContainsIndex(index)) {
++        return false;
++      }
++      const auto& data = open_desktop::OpenTabData::From(GetTabAtIndex(index));
++      if (data.lock_tab() || data.Locked(spaces)) {
+         return false;
+       }
+       return !focused_group.has_value() ||
+@@ -6777,8 +6835,6 @@
+     };
+
+     // Prefer the most recently used visible tab in this Space.
+-    const auto& spaces = open_desktop::WindowSpaces::From(
+-        delegate()->GetBrowserWindowInterface());
+     if (profile()->GetPrefs()->GetBoolean(
+             "open.tabs.select_recently_used_on_close")) {
+       int recent = kNoTab;
+@@ -6888,6 +6944,14 @@
+     return new_selected_index;
+   }
+
++  // No selectable tab remains. Never expose a locked page on close.
++  for (int i = 0; i < count(); ++i) {
++    if ((i < start_index || i >= start_index + block_size) &&
++        open_desktop::OpenTabData::From(GetTabAtIndex(i)).lock_tab()) {
++      return GetTabIndexAfterClosing(i, block_tabs);
++    }
++  }
++
+   // Otherwise, prefer picking the tab after the last tab in the block.
+   const int first_tab_in_block = static_cast<int>(block_tabs.start());
+   const int last_tab_in_block = static_cast<int>(block_tabs.end() - 1);
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -1227,6 +1227,8 @@
+   // something related to their current activity.
+   bool IsNewTabAtEndOfTabStrip(content::WebContents* contents) const;
+
++  void EnsureSpaceLockTabIfEmpty();
++
+   // Adds the specified TabModel at the specified location.
+   // `add_types` is a bitmask of AddTabTypes; see it for details.
+   //
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1512,7 +1512,13 @@
+       TabListInterface::From(window->GetBrowserWindowInterface());
+   CHECK(tab_list);
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+-  if (open_desktop::OpenTabData::From(tab_list->GetTab(tab_index)).parent()) {
++  const auto& open_tab =
++      open_desktop::OpenTabData::From(tab_list->GetTab(tab_index));
++  if (open_tab.lock_tab() || open_tab.Locked(open_desktop::WindowSpaces::From(
++                                 window->GetBrowserWindowInterface()))) {
++    return RespondNow(Error("Cannot update a locked tab."));
++  }
++  if (open_tab.parent()) {
+     return RespondNow(Error("Cannot update an attached Glance preview."));
+   }
+ #endif
+@@ -1945,9 +1951,17 @@
+
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   if (auto* model = ::tabs::TabInterface::MaybeGetFromContents(contents);
+-      model && open_desktop::OpenTabData::From(model).parent()) {
+-    *error = "Cannot move an attached Glance preview.";
+-    return false;
++      model) {
++    const auto& data = open_desktop::OpenTabData::From(model);
++    if (data.lock_tab() || data.Locked(open_desktop::WindowSpaces::From(
++                               model->GetBrowserWindowInterface()))) {
++      *error = "Cannot move a locked tab.";
++      return false;
++    }
++    if (data.parent()) {
++      *error = "Cannot move an attached Glance preview.";
++      return false;
++    }
+   }
+ #endif
+
+--- a/chrome/browser/device_reauth/win/authenticator_win.h
++++ b/chrome/browser/device_reauth/win/authenticator_win.h
+@@ -70,6 +70,12 @@
+ // Implementation of the interface that handles communication with the OS.
+ class AuthenticatorWin : public AuthenticatorWinInterface {
+  public:
++  // Require an explicit Windows Hello result. The legacy password API
++  // treats an account without device authentication as already verified.
++  static void VerifyWithWindowsHello(
++      const std::u16string& message,
++      base::OnceCallback<void(AuthenticationResultStatusWin)> callback);
++
+   AuthenticatorWin();
+   ~AuthenticatorWin() override;
+
+--- a/chrome/browser/device_reauth/win/authenticator_win.cc
++++ b/chrome/browser/device_reauth/win/authenticator_win.cc
+@@ -14,8 +14,8 @@
+ #include <string>
+ #include <utility>
+
+-#include "base/barrier_callback.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -130,11 +130,6 @@
+                                   BiometricAuthenticationStatusWin::kUnknown));
+ }
+
+-bool VectorToFirstElement(std::vector<bool> result) {
+-  CHECK_EQ(result.size(), 1u);
+-  return result[0];
+-}
+-
+ // Asks operating system if user has configured and enabled Windows Hello on
+ // their machine. Runs `callback` on `thread`.
+ void GetBiometricAvailabilityFromWindows(
+@@ -184,11 +179,10 @@
+       std::move(result_callback));
+ }
+
+-void OnAuthenticationReceived(base::OnceCallback<void(bool)> callback,
+-                              const std::u16string& message,
+-                              UserConsentVerificationResult result) {
+-  AuthenticationResultStatusWin authentication_result =
+-      ConvertUserConsentVerificationResult(result);
++void OnAuthenticationReceived(
++    base::OnceCallback<void(bool)> callback,
++    const std::u16string& message,
++    AuthenticationResultStatusWin authentication_result) {
+   RecordWindowsHelloAuthenticationResult(authentication_result);
+
+   switch (authentication_result) {
+@@ -204,43 +198,56 @@
+     case AuthenticationResultStatusWin::kDisabledByPolicy:
+     case AuthenticationResultStatusWin::kDeviceBusy:
+     case AuthenticationResultStatusWin::kUnknown:
+-      // Windows Hello is not available so there should be a fallback to the old
+-      // API.
+-      AuthenticateWithLegacyApi(message, std::move(callback));
+-      return;
+     case AuthenticationResultStatusWin::kFailedToCallAPI:
+     case AuthenticationResultStatusWin::kFailedToCreateFactory:
+     case AuthenticationResultStatusWin::kFailedToPostTask:
+     case AuthenticationResultStatusWin::kAsyncOperationFailed:
+     case AuthenticationResultStatusWin::kFailedToFindBrowser:
+     case AuthenticationResultStatusWin::kFailedToFindHWNDForNativeWindow:
+-      // These values are not returned by UserConsentVerifier API.
+-      NOTREACHED();
+-  }
+-}
+-
+-void OnAuthenticationAsyncOpFail(base::OnceCallback<void(bool)> callback,
+-                                 const std::u16string& message,
+-                                 HRESULT hr) {
+-  RecordWindowsHelloAuthenticationResult(
+-      AuthenticationResultStatusWin::kAsyncOperationFailed);
+-  RecordAuthenticationAsyncOpFailureReson(hr);
+-
+-  AuthenticateWithLegacyApi(message, std::move(callback));
+-}
+-
+-void PerformWindowsHelloAuthenticationAsync(
+-    base::OnceCallback<void(bool)> callback,
+-    const std::u16string& message) {
++      AuthenticateWithLegacyApi(message, std::move(callback));
++      return;
++  }
++}
++
++using VerificationCallback =
++    base::OnceCallback<void(AuthenticationResultStatusWin)>;
++
++void ObserveVerification(
++    ComPtr<IAsyncOperation<UserConsentVerificationResult>> operation,
++    VerificationCallback callback) {
++  // Keep the WinRT operation alive through completion on the calling sequence.
++  auto [posted, failed] = base::SplitOnceCallback(base::BindOnce(
++      [](ComPtr<IAsyncOperation<UserConsentVerificationResult>>,
++         VerificationCallback done,
++         AuthenticationResultStatusWin status) { std::move(done).Run(status); },
++      operation, std::move(callback)));
++  auto [result, error] = base::SplitOnceCallback(std::move(posted));
++  HRESULT hr = base::win::PostAsyncHandlers(
++      operation.Get(),
++      base::BindOnce(&ConvertUserConsentVerificationResult)
++          .Then(std::move(result)),
++      base::BindOnce(
++          [](VerificationCallback done, HRESULT status) {
++            RecordAuthenticationAsyncOpFailureReson(status);
++            std::move(done).Run(
++                AuthenticationResultStatusWin::kAsyncOperationFailed);
++          },
++          std::move(error)));
++  if (FAILED(hr)) {
++    std::move(failed).Run(AuthenticationResultStatusWin::kFailedToPostTask);
++  }
++}
++
++void PerformWindowsHelloAuthenticationAsync(VerificationCallback callback,
++                                            const std::u16string& message) {
+   ComPtr<IUserConsentVerifierStatics> factory;
+   HRESULT hr = base::win::GetActivationFactory<
+       IUserConsentVerifierStatics,
+       RuntimeClass_Windows_Security_Credentials_UI_UserConsentVerifier>(
+       &factory);
+   if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
++    std::move(callback).Run(
+         AuthenticationResultStatusWin::kFailedToCreateFactory);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+     return;
+   }
+   ComPtr<IAsyncOperation<UserConsentVerificationResult>> async_op;
+@@ -248,33 +255,15 @@
+       base::win::HStringReference(base::UTF16ToWide(message).c_str()).Get(),
+       &async_op);
+   if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
+-        AuthenticationResultStatusWin::kFailedToCallAPI);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+-    return;
+-  }
+-
+-  // In order to pass the callback to both the PostAsyncHandlers call and
+-  // to the AuthenticateWithLegacyApi (if the former fails to post the task) a
+-  // RepeatingCallback is needed. The callback will be executed at most once.
+-  auto barrier_callback = base::BarrierCallback<bool>(
+-      1, base::BindOnce(&VectorToFirstElement).Then(std::move(callback)));
+-
+-  hr = base::win::PostAsyncHandlers(
+-      async_op.Get(),
+-      base::BindOnce(&OnAuthenticationReceived, barrier_callback, message),
+-      base::BindOnce(&OnAuthenticationAsyncOpFail, barrier_callback, message));
+-
+-  if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
+-        AuthenticationResultStatusWin::kFailedToPostTask);
+-    AuthenticateWithLegacyApi(message, barrier_callback);
+-    return;
+-  }
++    std::move(callback).Run(AuthenticationResultStatusWin::kFailedToCallAPI);
++    return;
++  }
++
++  ObserveVerification(std::move(async_op), std::move(callback));
+ }
+
+ void PerformInteropWindowsHelloAuthenticationAsync(
+-    base::OnceCallback<void(bool)> callback,
++    VerificationCallback callback,
+     const std::u16string& message) {
+   ComPtr<IUserConsentVerifierInterop> factory;
+   HRESULT hr = base::win::GetActivationFactory<
+@@ -282,9 +271,8 @@
+       RuntimeClass_Windows_Security_Credentials_UI_UserConsentVerifier>(
+       &factory);
+   if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
++    std::move(callback).Run(
+         AuthenticationResultStatusWin::kFailedToCreateFactory);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+     return;
+   }
+   ComPtr<IAsyncOperation<UserConsentVerificationResult>> async_op;
+@@ -292,18 +280,16 @@
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
+   if (!browser) {
+-    RecordWindowsHelloAuthenticationResult(
++    std::move(callback).Run(
+         AuthenticationResultStatusWin::kFailedToFindBrowser);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+     return;
+   }
+
+   HWND hwnd =
+       views::HWNDForNativeWindow(browser->GetWindow()->GetNativeWindow());
+   if (!hwnd) {
+-    RecordWindowsHelloAuthenticationResult(
++    std::move(callback).Run(
+         AuthenticationResultStatusWin::kFailedToFindHWNDForNativeWindow);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+     return;
+   }
+
+@@ -313,29 +299,11 @@
+       __uuidof(IAsyncOperation<UserConsentVerificationResult>), &async_op);
+
+   if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
+-        AuthenticationResultStatusWin::kFailedToCallAPI);
+-    AuthenticateWithLegacyApi(message, std::move(callback));
+-    return;
+-  }
+-
+-  // In order to pass the callback to both the PostAsyncHandlers call and
+-  // to the AuthenticateWithLegacyApi (if the former fails to post the task) a
+-  // RepeatingCallback is needed. The callback will be executed at most once.
+-  auto barrier_callback = base::BarrierCallback<bool>(
+-      1, base::BindOnce(&VectorToFirstElement).Then(std::move(callback)));
+-
+-  hr = base::win::PostAsyncHandlers(
+-      async_op.Get(),
+-      base::BindOnce(&OnAuthenticationReceived, barrier_callback, message),
+-      base::BindOnce(&OnAuthenticationAsyncOpFail, barrier_callback, message));
+-
+-  if (FAILED(hr)) {
+-    RecordWindowsHelloAuthenticationResult(
+-        AuthenticationResultStatusWin::kFailedToPostTask);
+-    AuthenticateWithLegacyApi(message, barrier_callback);
+-    return;
+-  }
++    std::move(callback).Run(AuthenticationResultStatusWin::kFailedToCallAPI);
++    return;
++  }
++
++  ObserveVerification(std::move(async_op), std::move(callback));
+ }
+
+ }  // namespace
+@@ -349,25 +317,24 @@
+     base::OnceCallback<void(bool)> result_callback) {
+   RecordAuthenticationState(AuthenticationStateWin::kStarted);
+
++  VerifyWithWindowsHello(
++      message, base::BindOnce(
++                   &OnAuthenticationReceived,
++                   std::move(result_callback)
++                       .Then(base::BindOnce(RecordAuthenticationState,
++                                            AuthenticationStateWin::kFinished)),
++                   message));
++}
++
++// static
++void AuthenticatorWin::VerifyWithWindowsHello(const std::u16string& message,
++                                              VerificationCallback callback) {
+   if (base::win::GetVersion() >= base::win::Version::WIN11) {
+-    PerformInteropWindowsHelloAuthenticationAsync(
+-        std::move(result_callback)
+-            .Then(base::BindOnce(RecordAuthenticationState,
+-                                 AuthenticationStateWin::kFinished)),
+-        message);
+-    return;
+-  }
+-
+-  // Posting authentication using the new API on a background thread causes
+-  // Windows Hello dialog not to attach to Chrome's UI and instead it is
+-  // visible behind it. Running it on the default thread isn't that bad
+-  // because the thread itself is not blocked and there are operations
+-  // happening while the win hello dialog is visible.
+-  PerformWindowsHelloAuthenticationAsync(
+-      std::move(result_callback)
+-          .Then(base::BindOnce(RecordAuthenticationState,
+-                               AuthenticationStateWin::kFinished)),
+-      message);
++    PerformInteropWindowsHelloAuthenticationAsync(std::move(callback), message);
++    return;
++  }
++  // Keep the Win10 prompt on the UI thread so it attaches to the browser.
++  PerformWindowsHelloAuthenticationAsync(std::move(callback), message);
+ }
+
+ void AuthenticatorWin::CheckIfBiometricsAvailable(

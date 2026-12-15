@@ -18,6 +18,7 @@
 #include "base/uuid.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "open/space_lock.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "url/gurl.h"
 
@@ -90,6 +91,13 @@ class WindowSpaces {
 
   const std::vector<Space>& all() const { return spaces_; }
   const std::string& active() const { return active_; }
+  SpaceLock* lock() const { return lock_.get(); }
+  bool Locked(const std::string& id) const {
+    return lock_ && lock_->Locked(id);
+  }
+  bool HasLockedSpace() const;
+  WindowLockState lock_state;
+  bool restoring() const { return restoring_; }
   bool synced() const { return synced_; }
   bool separate_essentials() const { return separate_essentials_; }
   void SetSeparateEssentials(bool separate);
@@ -186,6 +194,7 @@ class WindowSpaces {
   base::CallbackListSubscription Observe(base::RepeatingClosure callback);
 
  private:
+  base::WeakPtr<SpaceLock> lock_;
   bool little_ = false;
   bool urlbar_only_ = false;
   bool closing_ = false;
@@ -259,6 +268,10 @@ class OpenTabData {
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
+  static std::unique_ptr<content::WebContents> CreateLockTab(Profile* profile);
+  bool lock_tab() const { return lock_tab_; }
+  bool Locked(const WindowSpaces& spaces) const;
+  bool BlocksSelection(const WindowSpaces& spaces) const;
   bool Visible(const WindowSpaces& spaces) const;
   const std::string& icon() const { return icon_; }
   void ApplyIdentity(tabs::TabInterface* tab,
@@ -288,6 +301,7 @@ class OpenTabData {
   bool single_left_ = false;
   bool grid_ = false;
 
+  bool lock_tab_ = false;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

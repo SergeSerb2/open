@@ -232,7 +232,7 @@ bool ValidateShare(const Dict& document) {
 
 Dict SerializeSpace(Window* window, const std::string& id) {
   auto* space = WindowSpaces::From(window).Find(id);
-  if (!space)
+  if (!space || WindowSpaces::From(window).Locked(id))
     return {};
   List items = SerializeItems(PinnedItems(window, id));
   for (auto* tab : SidebarTabs(window)) {
