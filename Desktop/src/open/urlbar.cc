@@ -126,8 +126,9 @@ bool Available(Window* window, const Action& action) {
   auto& spaces = WindowSpaces::From(window);
   const auto& data = OpenTabData::From(tab);
   auto* profile = window->GetProfile();
-  bool editable =
-      !profile->IsOffTheRecord() && !tab->IsSplit() && !data.parent();
+  bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
+                  !data.parent() && !data.lock_tab() &&
+                  !spaces.Locked(spaces.active());
   if (id == "expand-view")
     return tab->IsSplit();
   if (id == "pin-tab")

@@ -100,6 +100,12 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   auto* contents = tab->GetContents();
   auto row = mojom::Row::New();
   row->id = OpenTabData::Id(tab);
+  if (data.Locked(WindowSpaces::From(window))) {
+    // Preserve the blurred row layout without disclosing labels, icons or
+    // URLs to the renderer, even if a Mod removes the filter.
+    row->name = "••••••••••••";
+    return row;
+  }
   auto title = data.Title(tab);
   row->name = title.empty() ? contents->GetVisibleURL().spec()
                             : base::UTF16ToUTF8(title);
@@ -144,11 +150,12 @@ mojom::ItemPtr MakeItem(BrowserWindowInterface* window,
   const auto& folder = *item.folder;
   auto node = mojom::Folder::New();
   node->id = folder.id;
-  node->name = folder.name;
+  const bool locked = WindowSpaces::From(window).Locked(folder.space);
+  node->name = locked ? "••••••••" : folder.name;
   node->collapsed = folder.collapsed;
   node->revealed.assign(folder.revealed.begin(), folder.revealed.end());
   node->is_live_folder = false;
-  if (folder.is_live_folder) {
+  if (!locked && folder.is_live_folder) {
     if (auto meta =
             live_folders::GetMetadata(window->GetProfile(), folder.id)) {
       node->is_live_folder = true;
@@ -291,6 +298,11 @@ class SidebarUI::Handler
       model->urlbar_newtab = delegate->IsNewTabOpen();
     model->reveal_folder = std::exchange(reveal_folder_, std::nullopt);
     model->active_space_id = spaces().active();
+    auto* lock = spaces().lock();
+    model->lock_supported = lock != nullptr;
+    model->can_lock = lock && lock->can_lock();
+    model->auth_pending = lock && lock->pending();
+    model->auth_error = lock && lock->auth_error();
     model->can_rename =
         window_->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
     model->show_new_tab = window_->GetProfile()->GetPrefs()->GetBoolean(
@@ -303,12 +315,15 @@ class SidebarUI::Handler
         panel.FindBool("open").value() && !panel.FindBool("prompted").value();
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
-      model->spaces.push_back(
-          mojom::Space::New(space.id, space.name, space.icon));
+      model->spaces.push_back(mojom::Space::New(
+          space.id, space.name, space.icon, lock && lock->Enabled(space.id),
+          spaces().Locked(space.id)));
     }
     for (auto* tab : SidebarTabs(window_.get())) {
       auto& data = OpenTabData::From(tab);
-      if (data.parent() || !data.Visible(spaces())) {
+      const bool concealed =
+          data.space() == spaces().active() && data.Locked(spaces());
+      if (data.parent() || (!concealed && !data.Visible(spaces()))) {
         continue;
       }
       switch (data.kind()) {
@@ -664,7 +679,7 @@ class SidebarUI::Handler
   }
 
   void NewTab() override {
-    if (window_) {
+    if (window_ && !spaces().Locked(spaces().active())) {
       if (auto* delegate =
               SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
         delegate->NewTab();
@@ -713,7 +728,10 @@ class SidebarUI::Handler
 
   const Folder* FindFolder(const std::string& id) {
     const auto* folder = window_ ? spaces().FindFolder(id) : nullptr;
-    return folder && folder->space == spaces().active() ? folder : nullptr;
+    return folder && folder->space == spaces().active() &&
+                   !spaces().Locked(folder->space)
+               ? folder
+               : nullptr;
   }
 
   void CreateFolder(const std::vector<std::string>& ids,
@@ -756,10 +774,37 @@ class SidebarUI::Handler
     }
   }
 
+  void SwipeSpace(int32_t direction) override {
+    if (!window_ || !spaces().lock() || direction < -1 || direction > 1)
+      return;
+    spaces().lock_state.swipe_until =
+        base::TimeTicks::Now() + base::Milliseconds(180);
+    if (direction)
+      CycleSpace(window_.get(), direction > 0);
+  }
+
+  void ToggleSpaceLock(const std::string& id) override {
+    if (window_ && spaces().lock())
+      spaces().lock()->Toggle(window_.get(), id);
+  }
+
+  void LockSpacesNow() override {
+    if (window_ && spaces().lock() && spaces().lock()->can_lock())
+      spaces().lock()->LockNow();
+  }
+
+  void RequestSpaceUnlock() override {
+    if (window_ && spaces().lock())
+      spaces().lock()->Retry(window_.get());
+  }
+
   void OpenSpaceMenu(const std::string& id) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr;
         page_.is_bound() && space && id == spaces().active()) {
-      page_->EditSpace(mojom::Space::New(id, space->name, space->icon));
+      page_->EditSpace(
+          mojom::Space::New(id, space->name, space->icon,
+                            spaces().lock() && spaces().lock()->Enabled(id),
+                            spaces().Locked(id)));
     }
   }
 
@@ -832,8 +877,11 @@ class SidebarUI::Handler
       return nullptr;
     }
     auto* tab = OpenTabData::Find(id);
-    return tab && tab->GetBrowserWindowInterface() == window_.get() ? tab
-                                                                    : nullptr;
+    return tab && tab->GetBrowserWindowInterface() == window_.get() &&
+                   !OpenTabData::From(tab).Locked(spaces()) &&
+                   !OpenTabData::From(tab).lock_tab()
+               ? tab
+               : nullptr;
   }
 
   void MediaAction(const std::string& tab_id,

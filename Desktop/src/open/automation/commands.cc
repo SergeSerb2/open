@@ -326,6 +326,10 @@ ModelTab* FindTab(Window* scope, const std::string& id) {
     return nullptr;
   }
   auto* owner = tab->GetBrowserWindowInterface();
+  if (owner && (OpenTabData::From(tab).lock_tab() ||
+                OpenTabData::From(tab).Locked(WindowSpaces::From(owner)))) {
+    return nullptr;
+  }
   return owner &&
                  (!scope || owner == scope ||
                   std::ranges::contains(SidebarTabs(scope), tab)) &&
@@ -518,7 +522,8 @@ Dict Tree(Window* window) {
         if (space.id == model.active() && data.Visible(model)) {
           essentials.Append(Describe(tab, window, false));
         }
-      } else if (data.kind() == TabKind::kNormal && data.space() == space.id) {
+      } else if (data.kind() == TabKind::kNormal && data.space() == space.id &&
+                 !data.Locked(model)) {
         auto& section = normal;
         if (auto split = tab->GetSplit()) {
           auto panes = SplitPanes(tab);
@@ -541,16 +546,21 @@ Dict Tree(Window* window) {
         }
       }
     }
-    for (const auto& item : PinnedItems(window, space.id)) {
-      if (!item.tab || !item.tab->IsSplit() ||
-          SplitPanes(item.tab).front() == item.tab) {
-        pinned.Append(PinnedNode(window, item, 0, nullptr));
+    if (!model.Locked(space.id)) {
+      for (const auto& item : PinnedItems(window, space.id)) {
+        if (!item.tab || !item.tab->IsSplit() ||
+            SplitPanes(item.tab).front() == item.tab) {
+          pinned.Append(PinnedNode(window, item, 0, nullptr));
+        }
       }
     }
     spaces.Append(Dict()
                       .Set("id", space.id)
                       .Set("name", space.name)
                       .Set("active", space.id == model.active())
+                      .Set("lock_enabled",
+                           model.lock() && model.lock()->Enabled(space.id))
+                      .Set("locked", model.Locked(space.id))
                       .Set("icon", space.icon ? Value(*space.icon) : Value())
                       .Set("container", space.container)
                       .Set("pinned", std::move(pinned))
@@ -771,10 +781,28 @@ Dict State(Window* window) {
   const int sidebar_width = sidebar_visible ? sidebar->width()
                             : vertical      ? vertical->GetUncollapsedWidth()
                                             : 0;
+  // Read-only observations for real OS prompt checkpoints. Authentication
+  // and lock state transitions have no socket command.
+  auto* lock = spaces.lock();
   auto state =
       Dict()
           .Set("window", Id(window))
           .Set("active_space", spaces.active())
+          .Set("space_lock",
+               Dict()
+                   .Set("supported", lock != nullptr)
+                   .Set("enabled", lock && lock->Enabled(spaces.active()))
+                   .Set("locked", spaces.Locked(spaces.active()))
+                   .Set("blank", active &&
+                                     OpenTabData::From(active).lock_tab() &&
+                                     active->GetContents()
+                                         ->GetLastCommittedURL()
+                                         .is_empty() &&
+                                     spaces.placeholder_tab().empty())
+                   .Set("pending", lock && lock->pending())
+                   .Set("settling", spaces.lock_state.settle.IsRunning())
+                   .Set("auth_error", lock && lock->auth_error())
+                   .Set("requests", lock ? lock->requests() : 0))
           .Set("sidebar",
                Dict()
                    .Set("visible", sidebar_visible)
@@ -854,6 +882,9 @@ Dict OpenTab(Window* window, const Dict& args) {
   if (!target) {
     return Error("no_such_space", space ? *space : spaces.active());
   }
+  if (spaces.Locked(target->id))
+    return Error("rejected", "Space locked",
+                 Dict().Set("reason", "space-locked"));
   const auto* container = args.FindString("container");
   if (container && !container->empty() &&
       !HasContainer(window->GetProfile(), *container)) {

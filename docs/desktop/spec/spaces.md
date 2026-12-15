@@ -82,7 +82,7 @@ B15. Space-specific bookmarks storage (`ZenWorkspaceBookmarksStorage`) → adds 
 ## Firefox dependencies
 
 - `MozSwipeGesture*` events & C++ `SwipeTracker` threshold overrides (`src/zen/spaces/ZenSpacesSwipe.mjs:32-38`, `src/zen/spaces/nsZenSwipeOverrides.cpp:14-54`) → Chromium equivalent (guess): Chromium `OverscrollController` / `ui::ScrollEvent` horizontal two-finger gesture tracker on the sidebar view with configurable commit thresholds (`0.25` for Spaces, `0.8` for Add Space).
-- `nsIOSReauthenticator`, `nsIUserIdleService`, and `screen_lock_notification` / `sleep_notification` observers (`src/zen/spaces/ZenSpaceLock.sys.mjs:15-19`, `src/zen/spaces/ZenSpaceLock.sys.mjs:99-101`, `src/zen/spaces/ZenSpaceLock.sys.mjs:184-188`) → Chromium equivalent (guess): `device_reauth::DeviceAuthenticator` (Touch ID / Windows Hello), `ui::CalculateIdleTime()` / `IdlePollingService`, and `base::PowerMonitor` / OS screen-lock observers.
+- `nsIOSReauthenticator`, `nsIUserIdleService`, and `screen_lock_notification` / `sleep_notification` observers (`src/zen/spaces/ZenSpaceLock.sys.mjs:15-19`, `src/zen/spaces/ZenSpaceLock.sys.mjs:99-101`, `src/zen/spaces/ZenSpaceLock.sys.mjs:184-188`) → Open Desktop uses Chromium’s `TouchIdContext` with device-owner policy on macOS and `AuthenticatorWin::VerifyWithWindowsHello` on Windows. The profile listens to `base::PowerMonitor` and `ui::AddScreenLockCallback`. It checks `ui::CheckIdleStateIsLocked()` and `ui::CalculateIdleTime()` once per second while any Space is protected.
 - `PlacesUtils.promiseDBConnection()` custom SQLite tables `zen_bookmarks_workspaces` (`src/zen/spaces/ZenSpaceBookmarksStorage.js:20-128`) → Chromium equivalent (guess): bookmark metadata or profile SQLite/JSON map keyed by Chromium `BookmarkNode::uuid()` (with `BookmarkModelObserver::BookmarkNodeRemoved` cleanup).
 - `ContextualIdentityService` (`src/zen/tests/spaces/browser_default_containers.js:6-9`, `src/zen/spaces/ZenSpaceManager.mjs:3489-3533`) → Chromium equivalent (guess): Open Desktop Container store backed by `StoragePartitionConfig`.
 - `BrowserContentHandler` `--space` CLI flag (`src/zen/spaces/ZenSpaceManager.mjs:447-461`) → Chromium equivalent (guess): custom `--space=<name|uuid>` switch handled in `StartupBrowserCreator` and `ProcessSingleton`.
@@ -97,3 +97,31 @@ B15. Space-specific bookmarks storage (`ZenWorkspaceBookmarksStorage`) → adds 
 - `SPACES-S6`: Launch/signal `--space="Work"` (case-insensitive) alongside a URL → target Space activates immediately and the initial tab is created inside Work's container.
 - `SPACES-S7`: Copy `"https://example.com/pasted"` to clipboard, hold `Accel` over New Tab button → button switches to Paste & Search with single-line preview; `Accel+click` opens that URL; plain click opens a blank new tab.
 - `SPACES-S8`: Open a private window → Space creation, folders, and container menus are hidden/disabled, and the private window does not consume `--space`.
+
+## Open Desktop Space Lock verification
+
+[SpaceLock](../../../Desktop/src/open/space_lock.cc) owns the profile’s unlocked IDs and pending native request. The profile stores opt-ins in `open.spaces.lock.protected`, keyed by Space UUID. The defaults for `open.spaces.lock.enabled`, `open.spaces.lock.idle_minutes` and `open.spaces.lock.settle_delay_ms` are true on supported platforms, 5 and 800. Zero idle minutes disables the idle trigger. A restart drops all unlocks. The transient blank has no independent session entry. Essentials remain accessible. Locking hides pages in the browser UI. It does not encrypt session files or clear history.
+
+The [macOS prompt](../../../Desktop/src/open/space_lock_mac.mm) uses a fresh Chromium context to distinguish user cancellation from an OS error. The [Chromium patch](../../../Desktop/patches/0066-p2-space-lock.patch) exposes the Windows Hello result before Chromium’s legacy password fallback. Space Lock accepts only an explicit verified result. An unavailable verifier leaves the Space locked. The OS owns all prompts and input.
+
+Build with the normal Desktop patch stack including 0066. For each run of [space_lock.py](../../../Desktop/tests/e2e/space_lock.py), use a disposable profile with one normal window, the expanded sidebar and onboarding complete. Set `OPEN_DESKTOP` to the built executable. In separate terminals, use the same socket path.
+
+```sh
+profile=$(mktemp -d)
+"$OPEN_DESKTOP" --user-data-dir="$profile" --automation-socket="$profile/open.sock" --no-first-run --no-default-browser-check
+```
+
+```sh
+python3 Desktop/tests/e2e/space_lock.py --socket "$profile/open.sock" --mode basic
+```
+
+| Mode | Check |
+| --- | --- |
+| `basic` | On Linux the Space menu has no lock command. On macOS verify opt-in, Lock Now, empty selection, inert blur, blocked access and cycling past a protected Space with zero requests. |
+| `native` | Follow the terminal instructions to cancel a direct switch, approve after cycling settles and check two synced windows. In Other, cancel Unlock, cancel disabling the lock, then approve disabling it. The script checks both original tabs return after one success. |
+| `idle` | Leave the browser active without input for five minutes. The script checks the blank and zero requests. Return and approve one prompt. |
+| `system` | Lock the OS session, return and cancel. The script checks that the blank stays selected and that approval on retry restores the original page. |
+| `unavailable` | On a test device without an available verifier, choose Unlock. Check the error, blank and retry control. |
+| `restart`, then `restored` | Quit after opt-in. Relaunch the same profile with `--restore-last-session`, then run `restored` against that socket. Check that Protected starts locked. |
+
+The current socket client uses AF_UNIX and lacks Windows transport. On Windows run these steps manually with Windows Hello. On both supported systems also check a real screen lock, screensaver and sleep with a protected Space active. After each return, cancel and check the page stays blank. Approve a retry and check the original tab returns. Start another lock while a prompt is open and confirm that the earlier result cannot reveal a page. Swipe across the sidebar, keeping horizontal motion active for more than 800 ms. Passing through a protected Space must stay silent. Stopping there must prompt once. Check the same flow in Compact Mode and with a Glance open.

@@ -191,7 +191,8 @@ function createSpaceButton(id: string): HTMLElement {
 function updateSpaceButton(button: HTMLElement, space: Space, active: boolean): void {
   toggle(button, "active", active);
   toggle(button, "no-icon", space.icon === null);
-  button.setAttribute("aria-label", space.name);
+  toggle(button, "locked", !!space.locked);
+  button.setAttribute("aria-label", space.locked ? space.name + ", locked" : space.name);
   button.setAttribute("aria-pressed", String(active));
   button.textContent = space.icon ?? "";
 }
@@ -248,6 +249,12 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   const scroll = el("div", "space-scroll");
   scroll.append(pinned, tabs);
   const space = el("div", "space", { active: "" });
+  const status = el("div", "space-lock-status");
+  const message = el("span", "space-lock-message", { role: "status" });
+  const unlock = el("button", "space-unlock");
+  unlock.append(glyph(["M5 7V5a3 3 0 0 1 6 0v2", "M3 7h10v7H3Z", "M8 10v1"]));
+  unlock.append("Unlock");
+  status.append(message, unlock);
   space.append(header, scroll);
 
   const mediaControls = mountMediaControls(actions);
@@ -296,6 +303,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "folder-label": return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
       case "new-tab": return actions.newTab();
       case "clear-tabs": return actions.closeUnpinned();
+      case "space-unlock": return actions.requestSpaceUnlock?.();
       case "space-actions": return actions.openSpaceMenu(current!.activeSpaceId);
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
       case "library": return actions.openLibrary();
@@ -490,6 +498,17 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
     const active = model.spaces.find(item => item.id === model.activeSpaceId)!;
     space.dataset["id"] = active.id;
+    toggle(space, "locked", !!active.locked);
+    scroll.inert = !!active.locked;
+    if (active.locked) {
+      if (!status.parentElement) scroll.before(status);
+    } else {
+      status.remove();
+    }
+    message.textContent = !active.locked ? "" : model.authError
+        ? "Couldn’t verify your identity. Try again."
+        : model.authPending ? "Waiting for verification…" : "This Space is locked";
+    toggle(unlock, "disabled", !!model.authPending);
     spaceName.textContent = active.name;
     spaceIcon.textContent = active.icon ?? "";
     toggle(spaceIcon, "no-icon", active.icon === null);

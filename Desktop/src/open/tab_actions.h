@@ -39,7 +39,9 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);
-void ActivateSpace(BrowserWindowInterface* window, const Space& space);
+void ActivateSpace(BrowserWindowInterface* window,
+                   const Space& space,
+                   bool cycling = false);
 bool DeleteSpace(BrowserWindowInterface* window,
                  const std::string& id,
                  bool user_gesture = true);
@@ -48,6 +50,7 @@ struct SpaceShortcutModifiers {
   int cycle;
 };
 SpaceShortcutModifiers GetSpaceShortcutModifiers();
+void CycleSpace(BrowserWindowInterface* window, bool next);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);

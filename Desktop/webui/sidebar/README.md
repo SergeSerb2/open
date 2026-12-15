@@ -39,6 +39,13 @@ subfolder creation and unloading its tabs. Click the header to toggle it.
 The switcher selects the last active tab in the chosen Space. Selecting
 an empty Space opens a new tab there.
 
+On macOS and Windows, open **Lock Space** from a Space header or its
+switcher context menu. **Lock This Space** protects the Space at the next
+lock event. **Lock Now** locks all protected Spaces in the profile. The
+browser sends anonymized rows while locked. The sidebar makes the list
+inert, shows the verification status and offers **Unlock** for a native
+retry. See [SPACES-S5](../../../docs/desktop/spec/spaces.md#open-desktop-space-lock-verification).
+
 The Chromium build stages this directory via `Desktop/tools/apply-p2.sh`.
 It runs the shared `tsrs` wrapper with the generated Mojo types. The demo
 uses only the renderer and its plain data model.
@@ -223,7 +230,7 @@ The browser checks each ID against the owning window and active Space.
 
 - Collapsed sidebar, Compact Mode, tab drag and reorder with its indicator
   (link drop onto a tab works), tab rename, Glance child on a tab or
-  Essential, scroll edge hairlines, locked Space, Space header chevron
+  Essential, scroll edge hairlines, Space header chevron
   (collapse pinned), Essentials unread dot (off in release), arrow-key
   movement between rows (Enter and Space activate the focused row).
 - Fonts and sizes for macOS (6px padding, 1.25rem tabs, 17/18px icons) and

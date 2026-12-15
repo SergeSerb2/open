@@ -61,6 +61,7 @@ export interface Folder {
 export type Item = Tab | Folder;
 
 export interface Space {
+  readonly locked?: boolean;
   readonly id: string;
   readonly name: string;
   // An emoji or a single character; null draws the dot in the switcher and
@@ -106,6 +107,8 @@ export interface SidebarModel {
   // Every Space of the window, in switcher order.
   readonly spaces: readonly Space[];
   readonly activeSpaceId: string;
+  readonly authPending?: boolean;
+  readonly authError?: boolean;
   // The active Space's pinned items (tabs and folders) and normal tabs, in
   // order. Folders hold pinned tabs only.
   readonly pinned: readonly Item[];
@@ -131,6 +134,7 @@ export interface SidebarActions {
   toggleFolder(folderId: string): void;
   unloadFolder(folderId: string): void;
   switchSpace(spaceId: string): void;
+  requestSpaceUnlock?(): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
   createNew(): void;

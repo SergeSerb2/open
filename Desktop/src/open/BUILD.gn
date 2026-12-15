@@ -66,6 +66,7 @@ source_set("surfaces") {
 
 source_set("tab_data") {
   sources = [
+    "space_lock.h",
     "tab_data.cc",
     "tab_data.h",
   ]
@@ -98,6 +99,7 @@ source_set("tab_actions") {
     "share.h",
     "shortcuts.cc",
     "shortcuts.h",
+    "space_lock.cc",
     "space_routing.cc",
     "space_routing.h",
     "tab_actions.cc",
@@ -123,5 +125,14 @@ source_set("tab_actions") {
     "//chrome/app:command_ids",
     "//third_party/blink/public/common",
     "//ui/events:events_base",
+    "//ui/base/idle",
   ]
+  if (is_mac) {
+    sources += [ "space_lock_mac.mm" ]
+    deps += [ "//device/fido" ]
+    frameworks = [ "LocalAuthentication.framework" ]
+  }
+  if (is_win) {
+    deps += [ "//chrome/browser/device_reauth" ]
+  }
 }

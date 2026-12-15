@@ -74,6 +74,8 @@ export interface Space {
   id: string;
   name: string;
   icon: string | null;
+  lockEnabled: boolean;
+  locked: boolean;
 }
 
 export interface SidebarModel {
@@ -83,6 +85,10 @@ export interface SidebarModel {
   essentials: Row[];
   spaces: Space[];
   activeSpaceId: string;
+  lockSupported: boolean;
+  canLock: boolean;
+  authPending: boolean;
+  authError: boolean;
   pinned: Item[];
   tabs: Row[];
   foldersAvailable: boolean;
@@ -151,6 +157,10 @@ export interface SidebarRemote {
   renameFolder(id: string, name: string): void;
   moveToFolder(tab: string, folder: string | null): void;
   switchSpace(id: string): void;
+  swipeSpace(direction: number): void;
+  toggleSpaceLock(id: string): void;
+  lockSpacesNow(): void;
+  requestSpaceUnlock(): void;
   openSpaceMenu(id: string): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;

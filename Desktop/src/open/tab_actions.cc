@@ -108,8 +108,8 @@ void RestorePreview(BrowserWindowInterface* window) {
   if (!spaces.closing() && !spaces.transferring() &&
       !spaces.placeholder_tab().empty()) {
     auto* tab = OpenTabData::Find(spaces.placeholder_tab());
-    CHECK(tab);
-    ActivateInWindow(window, tab);
+    if (tab && !OpenTabData::From(tab).Locked(spaces))
+      ActivateInWindow(window, tab);
   }
 }
 
@@ -125,7 +125,7 @@ Panes SidebarTabs(BrowserWindowInterface* window) {
   for (auto* owner : owners) {
     for (auto* tab : *owner->GetTabStripModel()) {
       const auto& data = OpenTabData::From(tab);
-      if (!data.parent() &&
+      if (!data.parent() && !data.lock_tab() &&
           (data.kind() == TabKind::kEssential || spaces.Find(data.space())))
         tabs.push_back(tab);
     }
@@ -141,6 +141,10 @@ void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active) {
   auto* source = tab->GetBrowserWindowInterface();
+  const auto& data = OpenTabData::From(tab);
+  if (data.lock_tab() || data.Locked(WindowSpaces::From(source)) ||
+      data.Locked(WindowSpaces::From(window)))
+    return;
   if (source != window) {
     auto* from = source->GetTabStripModel();
     auto* to = window->GetTabStripModel();
@@ -173,6 +177,7 @@ void ActivateInWindow(BrowserWindowInterface* window,
     if (static_cast<size_t>(from->count()) == panes.size() + previews.size()) {
       auto* outgoing = to->GetActiveTab();
       if (exchange_active && outgoing && !outgoing->IsSplit() &&
+          !OpenTabData::From(outgoing).lock_tab() &&
           !OpenTabData::From(outgoing).parent() &&
           !OpenTabData::From(outgoing).glance())
         exchange = outgoing;
@@ -247,7 +252,7 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer) {
   Panes singles;
   for (auto* tab : *from) {
     const auto& data = OpenTabData::From(tab);
-    if (data.parent()) {
+    if (data.parent() || data.lock_tab()) {
       continue;
     }
     if (data.kind() != TabKind::kEssential && !peer_spaces.Find(data.space())) {
@@ -286,7 +291,8 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer) {
         index, std::move(detached),
         pinned ? AddTabTypes::ADD_PINNED : AddTabTypes::ADD_NONE);
   }
-  if (restore_active) {
+  if (restore_active &&
+      !OpenTabData::From(restore_active).Locked(peer_spaces)) {
     peer_spaces.ClearPlaceholder(peer);
     ActivateTab(restore_active);
   }
@@ -472,6 +478,10 @@ void ToggleSplit(tabs::TabInterface* tab) {
 }
 
 void ActivateTab(tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  if (data.lock_tab() ||
+      data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())))
+    return;
   if (auto* preview = OpenTabData::From(tab).glance()) {
     tab = preview;
   }
@@ -480,11 +490,20 @@ void ActivateTab(tabs::TabInterface* tab) {
   tab->GetContents()->Focus();
 }
 
-void ActivateSpace(BrowserWindowInterface* window, const Space& space) {
+void ActivateSpace(BrowserWindowInterface* window,
+                   const Space& space,
+                   bool cycling) {
   auto& spaces = WindowSpaces::From(window);
-  if (space.id == spaces.active()) {
+  if (spaces.Locked(space.id)) {
+    spaces.lock()->Enter(window, space.id, cycling);
     return;
   }
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  if (space.id == spaces.active() && active &&
+      !OpenTabData::From(active).lock_tab())
+    return;
+  spaces.lock_state.settle.Stop();
+  spaces.lock_state.waiting_for.clear();
   tabs::TabInterface* recent = nullptr;
   for (auto* tab : SidebarTabs(window)) {
     if (!OpenTabData::From(tab).parent() &&
@@ -603,24 +622,36 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
     if (index >= list.size()) {
       return false;
     }
-  } else if (key.modifiers() == cycle && (key.key_code() == ui::VKEY_LEFT ||
-                                          key.key_code() == ui::VKEY_RIGHT)) {
-    index = std::ranges::find(list, spaces.active(), &Space::id) - list.begin();
-    const bool next = key.key_code() == ui::VKEY_RIGHT;
-    if ((next ? index + 1 == list.size() : index == 0) &&
-        !window->GetProfile()->GetPrefs()->GetBoolean("open.spaces.wrap_around")) {
-      return true;
-    }
-    index = (index + (next ? 1 : list.size() - 1)) % list.size();
-  } else {
-    return false;
+    ActivateSpace(window, list[index]);
+    return true;
   }
-  ActivateSpace(window, list[index]);
-  return true;
+  if (key.modifiers() == cycle &&
+      (key.key_code() == ui::VKEY_LEFT || key.key_code() == ui::VKEY_RIGHT)) {
+    CycleSpace(window, key.key_code() == ui::VKEY_RIGHT);
+    return true;
+  }
+  return false;
+}
+
+void CycleSpace(BrowserWindowInterface* window, bool next) {
+  auto& spaces = WindowSpaces::From(window);
+  const auto& list = spaces.all();
+  size_t index =
+      std::ranges::find(list, spaces.active(), &Space::id) - list.begin();
+  if (list.size() <= 1 || ((next ? index + 1 == list.size() : index == 0) &&
+                           !window->GetProfile()->GetPrefs()->GetBoolean(
+                               "open.spaces.wrap_around")))
+    return;
+  index = (index + (next ? 1 : list.size() - 1)) % list.size();
+  ActivateSpace(window, list[index], /*cycling=*/true);
 }
 
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
   auto& data = OpenTabData::From(tab);
+  const auto& state = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  if (data.lock_tab() || data.Locked(state) ||
+      (data.kind() == TabKind::kEssential && state.Locked(state.active())))
+    return "space-locked";
   if (data.kind() == kind) {
     return {};
   }
@@ -663,6 +694,9 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
 
 void MoveTab(tabs::TabInterface* tab, const Space& space) {
   auto& data = OpenTabData::From(tab);
+  auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id))
+    return;
   if (space.id != data.space()) {
     // Moving a tab leaves the user in the source Space.
     auto* preview = data.glance();
@@ -746,9 +780,11 @@ base::expected<std::string, std::string_view> CreateFolder(
   std::string space = parent         ? parent->space
                       : tabs.empty() ? spaces.active()
                                      : OpenTabData::From(tabs.front()).space();
+  if (spaces.Locked(space))
+    return base::unexpected("space-locked");
   for (auto* tab : tabs) {
     const auto& data = OpenTabData::From(tab);
-    if (data.parent()) {
+    if (data.lock_tab() || data.parent()) {
       return base::unexpected("glance");
     }
     if (data.kind() == TabKind::kEssential) {
@@ -774,7 +810,9 @@ base::expected<std::string, std::string_view> CreateFolder(
 
 bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
   auto& data = OpenTabData::From(tab);
-  if (data.parent() || tab->IsSplit() || data.kind() == TabKind::kEssential ||
+  if (data.lock_tab() ||
+      data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())) ||
+      data.parent() || tab->IsSplit() || data.kind() == TabKind::kEssential ||
       (folder && (folder->is_live_folder || folder->space != data.space()))) {
     return false;
   }
@@ -799,7 +837,7 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
 
 void UnloadTab(tabs::TabInterface* tab) {
   auto* owner = tab->GetBrowserWindowInterface();
-  if (OpenTabData::From(tab).parent()) {
+  if (OpenTabData::From(tab).parent() || OpenTabData::From(tab).lock_tab()) {
     return;
   }
   Panes targets = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
@@ -1035,13 +1073,16 @@ void CloseTab(tabs::TabInterface* tab) {
 }
 
 void CloseUnpinned(BrowserWindowInterface* window) {
-  const auto& active = WindowSpaces::From(window).active();
+  const auto& spaces = WindowSpaces::From(window);
+  const auto& active = spaces.active();
+  if (spaces.Locked(active))
+    return;
   std::vector<tabs::TabHandle> closable;
   for (auto* tab : *window->GetTabStripModel()) {
     auto& data = OpenTabData::From(tab);
-    if (!data.parent() && !(data.glance() && data.glance()->IsActivated()) &&
-        !tab->IsPinned() && !tab->IsSelected() &&
-        !tab->GetContents()->IsCurrentlyAudible() &&
+    if (!data.lock_tab() && !data.parent() &&
+        !(data.glance() && data.glance()->IsActivated()) && !tab->IsPinned() &&
+        !tab->IsSelected() && !tab->GetContents()->IsCurrentlyAudible() &&
         OpenTabData::From(tab).space() == active) {
       closable.push_back(tab->GetHandle());
     }
