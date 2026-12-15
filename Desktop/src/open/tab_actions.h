@@ -78,6 +78,10 @@ struct PinnedItem {
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
 void ResetPin(tabs::TabInterface* tab, bool unload);
+void ResetPinFromSidebar(BrowserWindowInterface* window,
+                         tabs::TabInterface* tab,
+                         bool duplicate);
+bool ValidPinnedCloseBehavior(std::string_view behavior);
 bool HandlePinnedClose(tabs::TabInterface* tab);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);

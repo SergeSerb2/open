@@ -700,16 +700,20 @@ class SidebarUI::Handler
     }
   }
 
-  void ResetPinnedTab(const std::string& id) override {
-    if (auto* tab = Find(id); tab && tab->IsPinned()) {
-      ResetPin(tab, false);
+  void ResetPinnedTab(const std::string& id, bool duplicate) override {
+    if (auto* tab = Find(id)) {
+      ResetPinFromSidebar(window_.get(), tab, duplicate);
     }
   }
 
   void UnloadTab(const std::string& id) override {
-    if (auto* tab = Find(id); tab && tab->IsPinned()) {
-      ResetPin(tab, true);
-    }
+    // The trailing pin button follows Accel+W, including for Live Folder
+    // items where an explicit Close would dismiss the item from the feed.
+    auto* tab = Find(id);
+    if (!tab || !tab->IsPinned() || HandlePinnedClose(tab))
+      return;
+    tab->GetBrowserWindowInterface()->GetTabStripModel()->CloseTab(
+        tab->GetHandle(), CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
   }
 
   void ToggleFolder(const std::string& id, ToggleFolderCallback done) override {

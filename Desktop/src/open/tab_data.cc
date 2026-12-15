@@ -1479,10 +1479,7 @@ void OpenTabData::Rename(tabs::TabInterface* tab, std::string title) {
 }
 
 bool OpenTabData::Changed(const tabs::TabInterface* tab) const {
-  auto* contents = tab->GetContents();
-  if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
-    return false;
-  }
+  // Unload without reset retains the committed entry, even with no renderer.
   const GURL& url = tab->GetURL();
   return kind_ == TabKind::kPinned && !url.is_empty() && !url.IsAboutBlank() &&
          !pinned_entry_->virtual_url().EqualsIgnoringRef(url);

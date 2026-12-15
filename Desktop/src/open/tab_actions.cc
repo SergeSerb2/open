@@ -940,6 +940,26 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
   return true;
 }
 
+namespace {
+
+// Copy the navigation stack in the source Container. The new contents have
+// no renderer until selected or explicitly loaded by the caller.
+std::unique_ptr<content::WebContents> CopyTabHistory(tabs::TabInterface* tab) {
+  auto* old = tab->GetContents();
+  content::WebContents::CreateParams params(
+      old->GetBrowserContext(),
+      CreateContainerSiteInstance(old->GetBrowserContext(), old->GetVisibleURL(),
+                                  OpenTabData::From(tab).container()));
+  params.initially_hidden = true;
+  params.desired_renderer_state =
+      content::WebContents::CreateParams::kNoRendererProcess;
+  auto copy = content::WebContents::Create(params);
+  copy->GetController().CopyStateFrom(&old->GetController(), true);
+  return copy;
+}
+
+}  // namespace
+
 void UnloadTab(tabs::TabInterface* tab) {
   auto* owner = tab->GetBrowserWindowInterface();
   if (OpenTabData::From(tab).parent() || OpenTabData::From(tab).lock_tab()) {
@@ -967,16 +987,7 @@ void UnloadTab(tabs::TabInterface* tab) {
     if (!old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
       continue;
     }
-    const auto& data = OpenTabData::From(target);
-    content::WebContents::CreateParams params(
-        old->GetBrowserContext(),
-        CreateContainerSiteInstance(old->GetBrowserContext(),
-                                    old->GetVisibleURL(), data.container()));
-    params.initially_hidden = true;
-    params.desired_renderer_state =
-        content::WebContents::CreateParams::kNoRendererProcess;
-    auto replacement = content::WebContents::Create(params);
-    replacement->GetController().CopyStateFrom(&old->GetController(), true);
+    auto replacement = CopyTabHistory(target);
     WindowSpaces::From(owner).ForgetRevealedTab(target);
     owner->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
     if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
@@ -997,15 +1008,7 @@ void UnloadOtherSpaces(BrowserWindowInterface* window) {
         tab->IsVisible() || !old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
       continue;
     }
-    content::WebContents::CreateParams params(
-        old->GetBrowserContext(),
-        CreateContainerSiteInstance(old->GetBrowserContext(),
-                                    old->GetVisibleURL(), data.container()));
-    params.initially_hidden = true;
-    params.desired_renderer_state =
-        content::WebContents::CreateParams::kNoRendererProcess;
-    auto replacement = content::WebContents::Create(params);
-    replacement->GetController().CopyStateFrom(&old->GetController(), true);
+    auto replacement = CopyTabHistory(tab);
     WindowSpaces::From(owner).ForgetRevealedTab(tab);
     owner->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
     if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
@@ -1054,7 +1057,10 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
                             bool unload,
                             bool activate_loaded) {
   auto* window = tab->GetBrowserWindowInterface();
-  if (auto* preview = OpenTabData::From(tab).glance()) {
+  const auto& data = OpenTabData::From(tab);
+  if (!data.pinned_entry() || data.Locked(WindowSpaces::From(window)))
+    return;
+  if (auto* preview = data.glance()) {
     window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
   }
   auto* old = tab->GetContents();
@@ -1064,11 +1070,11 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
   if (unload) {
     WindowSpaces::From(window).ForgetRevealedTab(tab);
   }
-  const auto& pin = *OpenTabData::From(tab).pinned_entry();
+  const auto& pin = *data.pinned_entry();
   content::WebContents::CreateParams params(
       old->GetBrowserContext(),
       CreateContainerSiteInstance(old->GetBrowserContext(), pin.virtual_url(),
-                                  OpenTabData::From(tab).container()));
+                                  data.container()));
   params.initially_hidden = true;
   params.desired_renderer_state =
       content::WebContents::CreateParams::kNoRendererProcess;
@@ -1094,6 +1100,37 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
 
 void ResetPin(tabs::TabInterface* tab, bool unload) {
   ResetPinWithActivation(tab, unload, /*activate_loaded=*/!unload);
+}
+
+void ResetPinFromSidebar(BrowserWindowInterface* window,
+                         tabs::TabInterface* tab,
+                         bool duplicate) {
+  const auto& data = OpenTabData::From(tab);
+  auto& spaces = WindowSpaces::From(window);
+  if (!tab->IsPinned() || !data.Changed(tab) || !data.Visible(spaces))
+    return;
+  if (tab->GetBrowserWindowInterface() != window) {
+    ActivateInWindow(window, tab);
+    if (tab->GetBrowserWindowInterface() != window)
+      return;
+  }
+  spaces.ClearPlaceholder(window);
+  if (duplicate) {
+    // Snapshot before resetting. A normal background insertion gives the copy
+    // its own identity, without copying the pin or its Folder membership.
+    auto copy = CopyTabHistory(tab);
+    auto* contents = copy.get();
+    auto insertion = spaces.SetInsertionSpace(data.space());
+    window->GetTabStripModel()->AppendWebContents(std::move(copy), false);
+    contents->GetController().LoadIfNecessary();
+  }
+  ResetPin(tab, false);
+}
+
+bool ValidPinnedCloseBehavior(std::string_view behavior) {
+  return behavior == "reset-unload-switch" || behavior == "unload-switch" ||
+         behavior == "reset-switch" || behavior == "switch" ||
+         behavior == "reset" || behavior == "close";
 }
 
 bool HandlePinnedClose(tabs::TabInterface* tab) {

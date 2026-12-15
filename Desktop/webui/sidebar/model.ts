@@ -21,7 +21,7 @@ export interface Tab {
   // Discarded or not yet loaded: drawn at half opacity.
   readonly unloaded: boolean;
   // Pinned tab that navigated away from its pinned URL. Shows the reset-pin
-  // box, whose hover shows the pinned page's icon and title.
+  // box, whose hover shows the pinned page's icon and reset action.
   readonly changedUrl: { readonly favicon: string | null; readonly title: string } | null;
   // Part of the multi-selection.
   readonly multiselected: boolean;
@@ -129,7 +129,7 @@ export interface SidebarActions {
   dropLink(tabId: string, url: string): Promise<boolean>;
   newTab(): void;
   closeUnpinned(): void;
-  resetPinnedTab(tabId: string): void; // back to the pinned URL
+  resetPinnedTab(tabId: string, duplicate: boolean): void;
   unloadTab(tabId: string): void; // pinned tab reset button
   toggleFolder(folderId: string): void;
   unloadFolder(folderId: string): void;

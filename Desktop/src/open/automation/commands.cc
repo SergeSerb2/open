@@ -2314,7 +2314,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     if (name == "pinned.close_behavior") {
       const auto* value = args.FindString("value");
-      if (!value || (*value != "close" && *value != "reset-unload-switch"))
+      if (!value || !ValidPinnedCloseBehavior(*value))
         return std::move(reply).Run(
             Error("invalid_args", "Unsupported pinned close behavior"));
       prefs->SetString("open.pinned.close_behavior", *value);

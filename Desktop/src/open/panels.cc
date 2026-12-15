@@ -2652,8 +2652,7 @@ void Panel::HandleSettingsCommand(const std::string& action,
       prefs()->SetBoolean("open.spaces.wrap_around", val->GetBool());
     } else if (*key == "pinned_close_behavior" && val->is_string()) {
       const auto& v = val->GetString();
-      if (v != "reset-unload-switch" && v != "unload-switch" &&
-          v != "reset-switch" && v != "switch" && v != "reset" && v != "close")
+      if (!ValidPinnedCloseBehavior(v))
         return std::move(callback).Run(JsonError("invalid-value"));
       prefs()->SetString("open.pinned.close_behavior", v);
     } else if (*key == "integrations_enabled" && val->is_bool()) {

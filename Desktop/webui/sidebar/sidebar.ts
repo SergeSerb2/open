@@ -184,7 +184,7 @@ const actions: SidebarActions = {
   dropLink: async (id, url) => (await sidebar.dropLink(id, url)).accepted,
   newTab: () => sidebar.newTab(),
   closeUnpinned: () => sidebar.closeUnpinned(),
-  resetPinnedTab: id => sidebar.resetPinnedTab(id),
+  resetPinnedTab: sidebar.resetPinnedTab.bind(sidebar),
   unloadTab: id => sidebar.unloadTab(id),
   toggleFolder: id => sidebar.toggleFolder(id),
   unloadFolder: id => sidebar.unloadFolder(id),
