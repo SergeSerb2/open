@@ -1,0 +1,1868 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Open Desktop Library drawer controller.
+ * Adapted from Zen 1.26b (a9b6d24f):
+ *   src/zen/library/ZenLibrary.mjs
+ *   src/zen/library/sections/ZenLibraryHistorySection.mjs
+ *   src/zen/library/sections/ZenLibraryDownloadsSection.mjs
+ *   src/zen/library/sections/ZenLibraryMediaSection.mjs
+ *   src/zen/library/sections/ZenLibraryBoostsSection.mjs
+ *   src/zen/library/sections/ZenLibrarySpacesSection.mjs
+ *   src/zen/library/sections/ZenLibrarySpaceRoutingSection.mjs
+ */
+
+import {
+  el,
+  formatBytes,
+  formatRelativeDate,
+  formatSpeed,
+  formatTime,
+  runCommand,
+  watchSurface,
+} from './common.js';
+import {svgIcon} from './icons.js';
+import type {PanelModel} from './overlays.mojom-webui.js';
+import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
+
+interface HistoryEntry {
+  id: string;
+  url: string;
+  title: string;
+  host: string;
+  timestamp_ms: number;
+  visit_count: number;
+  is_closed: boolean;
+  closed_id?: number;
+}
+
+interface DownloadEntry {
+  guid: string;
+  id: number;
+  filename: string;
+  url: string;
+  host: string;
+  state: 'in_progress' | 'paused' | 'complete' | 'cancelled' | 'interrupted';
+  paused: boolean;
+  received_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed: number;
+  start_time_ms: number;
+  end_time_ms: number;
+  file_exists: boolean;
+  open_when_complete: boolean;
+  can_resume: boolean;
+  file_group: string;
+}
+
+interface MediaItem {
+  path: string;
+  root: string;
+  name: string;
+  extension: string;
+  kind: 'image' | 'video' | 'other';
+  modified_ms: number;
+  size: number;
+  cloud_placeholder: boolean;
+}
+
+interface BoostEntry {
+  id: string;
+  domain: string;
+  name: string;
+  active: boolean;
+}
+
+interface SpaceTabNode {
+  type?: 'tab';
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+  unloaded?: boolean;
+}
+
+interface SpaceFolderNode {
+  type: 'folder';
+  id: string;
+  name: string;
+  collapsed: boolean;
+  children: Array<SpaceTabNode | SpaceFolderNode>;
+}
+
+interface SpaceCard {
+  id: string;
+  name: string;
+  icon: string;
+  container: string;
+  active: boolean;
+  pinned: Array<SpaceTabNode | SpaceFolderNode>;
+  tabs: SpaceTabNode[];
+}
+
+interface ContainerSummary {
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+}
+
+interface RoutingRule {
+  id: string;
+  reference: string;
+  open_in: string;
+  match_type: 'contains' | 'equal-to' | 'regex';
+  container: string;
+}
+
+interface LibraryPayload {
+  mac: boolean;
+  otr: boolean;
+  section: string;
+  history: {
+    sort: string;
+    when: number;
+    closed_tabs: boolean;
+    entries: HistoryEntry[];
+  };
+  downloads: {
+    items: DownloadEntry[];
+  };
+  media: {
+    enabled: boolean;
+    folders_pref: string;
+    loading: boolean;
+    roots: string[];
+    items: MediaItem[];
+  };
+  boosts: {
+    enabled: boolean;
+    items: BoostEntry[];
+  };
+  spaces?: {
+    active_space: string;
+    spaces: SpaceCard[];
+    containers: ContainerSummary[];
+  };
+  space_routing: {
+    default_external: string;
+    rules: RoutingRule[];
+    spaces: Array<{id: string; name: string; icon: string; container: string}>;
+    containers: ContainerSummary[];
+  };
+}
+
+const handler = PanelHandler.getRemote();
+const page = new PanelPageCallbackRouter();
+
+const rootEl = document.getElementById('library-root') as HTMLElement;
+const tabsEl = document.getElementById('library-tabs') as HTMLElement;
+const sectionHost = document.getElementById('library-section-host') as HTMLElement;
+const closeBtn = document.getElementById('library-close-btn') as HTMLButtonElement;
+const customizeBtn = document.getElementById('library-customize-btn') as HTMLButtonElement;
+const contextMenuEl = document.getElementById('library-context-menu') as HTMLElement;
+const lightboxEl = document.getElementById('media-preview') as HTMLElement;
+const lightboxTitle = document.getElementById('lightbox-title') as HTMLElement;
+const lightboxStage = document.getElementById('lightbox-stage') as HTMLElement;
+const lightboxCounter = document.getElementById('lightbox-counter') as HTMLElement;
+const lightboxOpenBtn = document.getElementById('lightbox-open-btn') as HTMLButtonElement;
+const lightboxShowBtn = document.getElementById('lightbox-show-btn') as HTMLButtonElement;
+const lightboxCloseBtn = document.getElementById('lightbox-close-btn') as HTMLButtonElement;
+const lightboxPrevBtn = document.getElementById('lightbox-prev-btn') as HTMLButtonElement;
+const lightboxNextBtn = document.getElementById('lightbox-next-btn') as HTMLButtonElement;
+const confirmDialog = document.getElementById('library-confirm-dialog') as HTMLDialogElement;
+const confirmTitle = document.getElementById('confirm-title') as HTMLElement;
+const confirmMessage = document.getElementById('confirm-message') as HTMLElement;
+const confirmCancelBtn = document.getElementById('confirm-cancel') as HTMLButtonElement;
+const confirmOkBtn = document.getElementById('confirm-ok') as HTMLButtonElement;
+
+closeBtn.appendChild(svgIcon('chevron-left', 16));
+customizeBtn.appendChild(svgIcon('customize', 16));
+lightboxCloseBtn.appendChild(svgIcon('close', 16));
+
+watchSurface('#library-root, dialog[open], #media-preview:not([hidden]), #library-context-menu:not([hidden])', handler);
+
+let currentModel: PanelModel | null = null;
+let currentPayload: LibraryPayload | null = null;
+let activeRenderedSection = '';
+
+// Local section UI state preserved across model updates.
+let clearMenuOpen = false;
+let downloadsQuery = '';
+let downloadsType = 'all';
+let downloadsWhen = 'all';
+let mediaQuery = '';
+let mediaFolder = 'all';
+let mediaLightboxIndex = -1;
+let mediaVisibleList: MediaItem[] = [];
+const mediaDataCache = new Map<string, string | null>();
+const mediaInFlight = new Set<string>();
+let boostsQuery = '';
+const localCollapsedFolders = new Map<string, boolean>();
+let routingQuery = '';
+let routingFormOpen = false;
+let routingEditingId = '';
+let routingDraftMatch: 'contains' | 'equal-to' | 'regex' = 'contains';
+let routingDraftPattern = '';
+let routingDraftSpace = '';
+let routingDraftContainer = '';
+let confirmAction: (() => void) | null = null;
+let creatingSpaceOpen = false;
+let renamingSpaceId = '';
+
+function closeContextMenu(): void {
+  contextMenuEl.hidden = true;
+  contextMenuEl.replaceChildren();
+}
+
+function showConfirm(title: string, message: string, onConfirm: () => void): void {
+  confirmTitle.textContent = title;
+  confirmMessage.textContent = message;
+  confirmAction = onConfirm;
+  if (!confirmDialog.open)
+    confirmDialog.showModal();
+}
+
+confirmCancelBtn.addEventListener('click', () => {
+  confirmAction = null;
+  confirmDialog.close();
+});
+
+confirmOkBtn.addEventListener('click', () => {
+  const fn = confirmAction;
+  confirmAction = null;
+  confirmDialog.close();
+  fn?.();
+});
+
+closeBtn.addEventListener('click', () => handler.dismiss());
+customizeBtn.addEventListener('click', () => {
+  if (currentModel)
+    handler.customize(!currentModel.customizing);
+});
+
+document.addEventListener('click', (ev) => {
+  if (!contextMenuEl.hidden && !contextMenuEl.contains(ev.target as Node))
+    closeContextMenu();
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape')
+    return;
+  if (confirmDialog.open) {
+    ev.preventDefault();
+    confirmDialog.close();
+    return;
+  }
+  if (!lightboxEl.hidden) {
+    ev.preventDefault();
+    closeLightbox();
+    return;
+  }
+  if (!contextMenuEl.hidden) {
+    ev.preventDefault();
+    closeContextMenu();
+    return;
+  }
+  if (clearMenuOpen) {
+    ev.preventDefault();
+    clearMenuOpen = false;
+    renderSectionBody();
+    return;
+  }
+  if (routingFormOpen) {
+    ev.preventDefault();
+    routingFormOpen = false;
+    routingEditingId = '';
+    renderSection(true);
+    return;
+  }
+  if (creatingSpaceOpen || renamingSpaceId) {
+    ev.preventDefault();
+    creatingSpaceOpen = false;
+    renamingSpaceId = '';
+    renderSection(true);
+    return;
+  }
+  if (currentModel?.query) {
+    ev.preventDefault();
+    handler.filter('');
+    return;
+  }
+  if (currentModel?.customizing) {
+    ev.preventDefault();
+    handler.customize(false);
+    return;
+  }
+  ev.preventDefault();
+  handler.dismiss();
+});
+
+function closeLightbox(): void {
+  mediaLightboxIndex = -1;
+  lightboxEl.hidden = true;
+  lightboxStage.replaceChildren();
+}
+
+function loadMediaData(path: string, onReady: (dataUrl: string | null) => void): void {
+  if (mediaDataCache.has(path)) {
+    onReady(mediaDataCache.get(path) ?? null);
+    return;
+  }
+  if (mediaInFlight.has(path))
+    return;
+  mediaInFlight.add(path);
+  handler.readMediaData(path).then(({dataUrl}) => {
+    mediaInFlight.delete(path);
+    mediaDataCache.set(path, dataUrl);
+    onReady(dataUrl);
+  }).catch(() => {
+    mediaInFlight.delete(path);
+    mediaDataCache.set(path, null);
+    onReady(null);
+  });
+}
+
+function showLightbox(index: number): void {
+  if (index < 0 || index >= mediaVisibleList.length)
+    return;
+  const item = mediaVisibleList[index];
+  if (!item)
+    return;
+  mediaLightboxIndex = index;
+  lightboxTitle.textContent = item.name;
+  lightboxCounter.textContent = `${index + 1} / ${mediaVisibleList.length}`;
+  lightboxPrevBtn.disabled = index === 0;
+  lightboxNextBtn.disabled = index === mediaVisibleList.length - 1;
+  lightboxStage.replaceChildren(el('span', 'muted', 'Loading...'));
+  lightboxEl.hidden = false;
+
+  loadMediaData(item.path, (url) => {
+    if (mediaLightboxIndex !== index)
+      return;
+    lightboxStage.replaceChildren();
+    if (!url) {
+      lightboxStage.appendChild(el('span', 'muted', item.name));
+      return;
+    }
+    if (item.kind === 'video') {
+      const video = document.createElement('video');
+      video.src = url;
+      video.controls = true;
+      lightboxStage.appendChild(video);
+    } else {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = item.name;
+      lightboxStage.appendChild(img);
+    }
+  });
+}
+
+lightboxCloseBtn.addEventListener('click', closeLightbox);
+lightboxEl.querySelector('.lightbox-backdrop')?.addEventListener('click', closeLightbox);
+lightboxPrevBtn.addEventListener('click', () => showLightbox(mediaLightboxIndex - 1));
+lightboxNextBtn.addEventListener('click', () => showLightbox(mediaLightboxIndex + 1));
+lightboxOpenBtn.addEventListener('click', () => {
+  const item = mediaVisibleList[mediaLightboxIndex];
+  if (item)
+    void runCommand(handler, 'media.open', {path: item.path});
+});
+lightboxShowBtn.addEventListener('click', () => {
+  const item = mediaVisibleList[mediaLightboxIndex];
+  if (item)
+    void runCommand(handler, 'media.show', {path: item.path});
+});
+
+function renderRail(): void {
+  if (!currentModel || !currentPayload)
+    return;
+  rootEl.dataset['right'] = String(currentModel.right);
+  rootEl.dataset['section'] = currentModel.section;
+  rootEl.dataset['mac'] = String(currentPayload.mac);
+  rootEl.dataset['customizing'] = String(currentModel.customizing);
+  const hasActiveDl = currentPayload.downloads.items.some(
+      d => d.state === 'in_progress' || d.state === 'paused');
+  rootEl.dataset['downloading'] = String(hasActiveDl);
+  customizeBtn.setAttribute('aria-pressed', String(currentModel.customizing));
+
+  const visibleCount = currentModel.navigation.filter(n => !n.selected).length;
+  tabsEl.replaceChildren();
+  for (const nav of currentModel.navigation) {
+    const isHidden = nav.selected;
+    const isActive = nav.id === currentModel.section;
+    const btn = el('button', 'rail-tab');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.dataset['section'] = nav.id;
+    btn.setAttribute('aria-selected', String(isActive));
+    btn.dataset['hiddenTab'] = String(isHidden);
+
+    const iconWrap = el('span', 'rail-tab-icon');
+    iconWrap.appendChild(svgIcon(nav.id, 22));
+    btn.appendChild(iconWrap);
+    btn.appendChild(el('span', 'rail-tab-label', nav.label));
+
+    if (currentModel.customizing) {
+      const toggle = el('button', 'rail-tab-toggle');
+      toggle.type = 'button';
+      toggle.title = isHidden ? `Show ${nav.label}` : `Hide ${nav.label}`;
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.disabled = !isHidden && visibleCount <= 1;
+      toggle.appendChild(svgIcon(isHidden ? 'plus' : 'minus', 10));
+      toggle.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handler.setHidden(nav.id, !isHidden);
+      });
+      btn.appendChild(toggle);
+    }
+
+    btn.addEventListener('click', () => {
+      if (currentModel?.customizing) {
+        if (isHidden || visibleCount > 1)
+          handler.setHidden(nav.id, !isHidden);
+      } else {
+        handler.selectSection(nav.id);
+      }
+    });
+
+    btn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      openRailContextMenu(ev.clientX, ev.clientY, nav.id, nav.label, isHidden, visibleCount);
+    });
+
+    tabsEl.appendChild(btn);
+  }
+}
+
+function openRailContextMenu(
+    x: number,
+    y: number,
+    sectionId: string,
+    label: string,
+    isHidden: boolean,
+    visibleCount: number): void {
+  contextMenuEl.replaceChildren();
+  const customizeItem = el('button', '', currentModel?.customizing ? 'Done Customizing' : 'Customize Library');
+  customizeItem.type = 'button';
+  customizeItem.addEventListener('click', () => {
+    closeContextMenu();
+    handler.customize(!currentModel?.customizing);
+  });
+  contextMenuEl.appendChild(customizeItem);
+
+  if (isHidden || visibleCount > 1) {
+    const toggleItem = el('button', '', isHidden ? `Show ${label}` : `Hide ${label}`);
+    toggleItem.type = 'button';
+    toggleItem.addEventListener('click', () => {
+      closeContextMenu();
+      handler.setHidden(sectionId, !isHidden);
+    });
+    contextMenuEl.appendChild(toggleItem);
+  }
+
+  contextMenuEl.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
+  contextMenuEl.style.top = `${Math.min(y, window.innerHeight - 90)}px`;
+  contextMenuEl.hidden = false;
+}
+
+// --- History section ---------------------------------------------------------
+
+function buildHistoryShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'history';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'History'));
+
+  const clearWrap = el('div', 'clear-menu-wrap');
+  const clearBtn = el('button', 'pill-btn', 'Clear History');
+  clearBtn.id = 'history-clear-btn';
+  clearBtn.type = 'button';
+  clearBtn.addEventListener('click', () => {
+    clearMenuOpen = !clearMenuOpen;
+    updateHistoryView();
+  });
+  const clearMenu = el('div', 'clear-menu');
+  clearMenu.id = 'history-clear-menu';
+  clearMenu.hidden = true;
+  const ranges: Array<{id: string; label: string}> = [
+    {id: 'hour', label: 'Last hour'},
+    {id: '12hours', label: 'Last 12 hours'},
+    {id: 'today', label: 'Today'},
+    {id: 'week', label: 'Last 7 days'},
+    {id: 'month', label: 'Last 30 days'},
+    {id: 'all', label: 'Everything'},
+  ];
+  for (const r of ranges) {
+    const item = el('button', '', r.label);
+    item.type = 'button';
+    item.dataset['clearRange'] = r.id;
+    item.addEventListener('click', () => {
+      clearMenuOpen = false;
+      updateHistoryView();
+      showConfirm(
+          'Clear History',
+          `Remove browsing history for "${r.label}"?`,
+          () => {
+            void runCommand(handler, 'history.clear', {range: r.id});
+          });
+    });
+    clearMenu.appendChild(item);
+  }
+  clearWrap.append(clearBtn, clearMenu);
+  titleRow.appendChild(clearWrap);
+
+  const searchRow = el('div', 'search-row');
+  const searchBox = el('div', 'search-box');
+  searchBox.appendChild(svgIcon('search', 14));
+  const searchInput = document.createElement('input');
+  searchInput.id = 'history-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Search history';
+  searchInput.addEventListener('input', () => {
+    handler.filter(searchInput.value);
+  });
+  searchBox.appendChild(searchInput);
+  searchRow.appendChild(searchBox);
+
+  const controls = el('div', 'controls-row');
+  const seg = el('div', 'segmented');
+  const modeAll = el('button', 'seg-btn', 'All History');
+  modeAll.id = 'history-mode-all';
+  modeAll.type = 'button';
+  modeAll.addEventListener('click', () => {
+    void runCommand(handler, 'history.set_query', {closed_tabs: false});
+  });
+  const modeClosed = el('button', 'seg-btn', 'Recently Closed');
+  modeClosed.id = 'history-mode-closed';
+  modeClosed.type = 'button';
+  modeClosed.addEventListener('click', () => {
+    void runCommand(handler, 'history.set_query', {closed_tabs: true});
+  });
+  seg.append(modeAll, modeClosed);
+
+  const whenSelect = el('select', 'pill-select');
+  whenSelect.id = 'history-when';
+  whenSelect.setAttribute('aria-label', 'Filter history by date');
+  for (const [val, label] of [['0', 'All dates'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']]) {
+    const opt = document.createElement('option');
+    opt.value = val ?? '0';
+    opt.textContent = label ?? '';
+    whenSelect.appendChild(opt);
+  }
+  whenSelect.addEventListener('change', () => {
+    void runCommand(handler, 'history.set_query', {when: Number(whenSelect.value)});
+  });
+
+  const sortGroup = el('div', 'segmented');
+  sortGroup.id = 'history-sort';
+  sortGroup.setAttribute('role', 'group');
+  sortGroup.setAttribute('aria-label', 'Sort history');
+  for (const [val, label] of [
+    ['date', 'Date'],
+    ['site', 'Site'],
+    ['mostvisited', 'Most Visited'],
+    ['lastvisited', 'Last Visited'],
+  ] as const) {
+    const btn = el('button', 'seg-btn', label);
+    btn.type = 'button';
+    btn.dataset['historySort'] = val;
+    btn.addEventListener('click', () => {
+      void runCommand(handler, 'history.set_query', {sort: val});
+    });
+    sortGroup.appendChild(btn);
+  }
+
+  controls.append(seg, whenSelect, sortGroup);
+  header.append(titleRow, searchRow, controls);
+
+  const body = el('div', 'section-body');
+  body.id = 'history-list';
+
+  const footer = el('div', 'section-footer');
+  const openAllBtn = el('button', 'pill-btn', 'Open All History');
+  openAllBtn.id = 'history-open-all';
+  openAllBtn.type = 'button';
+  openAllBtn.addEventListener('click', () => {
+    void runCommand(handler, 'history.open_legacy');
+  });
+  footer.appendChild(openAllBtn);
+
+  view.append(header, body, footer);
+  sectionHost.replaceChildren(view);
+}
+
+function updateHistoryView(): void {
+  if (!currentModel || !currentPayload)
+    return;
+  const hist = currentPayload.history;
+  const searchInput = document.getElementById('history-search') as HTMLInputElement | null;
+  if (searchInput && document.activeElement !== searchInput)
+    searchInput.value = currentModel.query;
+  const modeAll = document.getElementById('history-mode-all');
+  const modeClosed = document.getElementById('history-mode-closed');
+  modeAll?.setAttribute('aria-pressed', String(!hist.closed_tabs));
+  modeClosed?.setAttribute('aria-pressed', String(hist.closed_tabs));
+
+  const whenSelect = document.getElementById('history-when') as HTMLSelectElement | null;
+  if (whenSelect) {
+    whenSelect.value = String(hist.when);
+    whenSelect.hidden = hist.closed_tabs;
+  }
+  const sortGroup = document.getElementById('history-sort');
+  if (sortGroup) {
+    for (const btn of sortGroup.querySelectorAll<HTMLButtonElement>('[data-history-sort]')) {
+      const val = btn.dataset['historySort'];
+      if (val === 'mostvisited')
+        btn.hidden = hist.closed_tabs;
+      btn.setAttribute('aria-pressed', String(val === hist.sort));
+    }
+  }
+  const clearMenu = document.getElementById('history-clear-menu');
+  if (clearMenu)
+    clearMenu.hidden = !clearMenuOpen;
+
+  const list = document.getElementById('history-list');
+  if (!list)
+    return;
+  list.replaceChildren();
+  if (hist.entries.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('h3', '', hist.closed_tabs ? 'No recently closed tabs' : 'No history entries'));
+    empty.appendChild(el('p', 'muted', currentModel.query ? 'Try a different search query.' : 'Pages you visit will appear here.'));
+    list.appendChild(empty);
+    return;
+  }
+
+  let lastGroup = '';
+  for (const entry of hist.entries) {
+    let group = '';
+    if (hist.sort === 'date')
+      group = entry.is_closed ? 'Recently Closed' : formatRelativeDate(entry.timestamp_ms);
+    else if (hist.sort === 'site')
+      group = entry.host || 'Other';
+
+    if (group && group !== lastGroup) {
+      lastGroup = group;
+      list.appendChild(el('div', 'group-heading', group));
+    }
+
+    const row = el('div', 'list-row history-row');
+    row.dataset['url'] = entry.url;
+    row.dataset['host'] = entry.host;
+
+    const main = el('button', 'row-main');
+    main.type = 'button';
+    main.appendChild(el('span', 'row-title', entry.title));
+    const subParts: string[] = [];
+    if (entry.host)
+      subParts.push(entry.host);
+    if (!entry.is_closed && entry.visit_count > 1 && hist.sort === 'mostvisited')
+      subParts.push(`${entry.visit_count} visits`);
+    if (entry.timestamp_ms)
+      subParts.push(formatTime(entry.timestamp_ms));
+    main.appendChild(el('span', 'row-sub', subParts.join(' · ')));
+
+    main.addEventListener('click', (ev) => {
+      void runCommand(handler, 'history.open', {
+        url: entry.url,
+        background: ev.metaKey || ev.ctrlKey,
+        closed: entry.is_closed,
+      });
+    });
+    main.addEventListener('auxclick', (ev) => {
+      if (ev.button === 1) {
+        void runCommand(handler, 'history.open', {
+          url: entry.url,
+          background: true,
+          closed: entry.is_closed,
+        });
+      }
+    });
+
+    const actions = el('div', 'row-actions');
+    const forgetBtn = el('button', 'icon-btn history-forget-btn');
+    forgetBtn.type = 'button';
+    forgetBtn.title = 'Forget this entry';
+    forgetBtn.setAttribute('aria-label', `Forget ${entry.title}`);
+    forgetBtn.appendChild(svgIcon('close', 13));
+    forgetBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void runCommand(handler, 'history.forget', {
+        url: entry.url,
+        closed: entry.is_closed,
+        closed_id: entry.closed_id ?? 0,
+      });
+    });
+    actions.appendChild(forgetBtn);
+
+    if (!entry.is_closed && entry.host) {
+      const forgetSiteBtn = el('button', 'pill-btn history-forget-site-btn', 'Forget site');
+      forgetSiteBtn.type = 'button';
+      forgetSiteBtn.title = `Forget all history and data for ${entry.host}`;
+      forgetSiteBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        showConfirm(
+            `Forget ${entry.host}`,
+            `Remove all history, cookies, and site data for ${entry.host}?`,
+            () => {
+              void runCommand(handler, 'history.forget_site', {host: entry.host});
+            });
+      });
+      actions.appendChild(forgetSiteBtn);
+    }
+
+    row.append(main, actions);
+    list.appendChild(row);
+  }
+}
+
+// --- Downloads section -------------------------------------------------------
+
+function buildDownloadsShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'downloads';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'Downloads'));
+  const clearBtn = el('button', 'pill-btn', 'Clear Completed');
+  clearBtn.id = 'downloads-clear-all';
+  clearBtn.type = 'button';
+  clearBtn.addEventListener('click', () => {
+    void runCommand(handler, 'downloads.clear_all');
+  });
+  titleRow.appendChild(clearBtn);
+
+  const searchRow = el('div', 'search-row');
+  const searchBox = el('div', 'search-box');
+  searchBox.appendChild(svgIcon('search', 14));
+  const searchInput = document.createElement('input');
+  searchInput.id = 'downloads-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Search downloads';
+  searchInput.value = downloadsQuery;
+  searchInput.addEventListener('input', () => {
+    downloadsQuery = searchInput.value;
+    updateDownloadsView();
+  });
+  searchBox.appendChild(searchInput);
+  searchRow.appendChild(searchBox);
+
+  const controls = el('div', 'controls-row');
+  const typeSelect = el('select', 'pill-select');
+  typeSelect.id = 'downloads-type';
+  typeSelect.setAttribute('aria-label', 'Filter downloads by type');
+  for (const [val, label] of [
+    ['all', 'All types'],
+    ['images', 'Images'],
+    ['videos', 'Videos'],
+    ['audio', 'Audio'],
+    ['documents', 'Documents'],
+    ['archives', 'Archives'],
+    ['other', 'Other'],
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val ?? 'all';
+    opt.textContent = label ?? '';
+    typeSelect.appendChild(opt);
+  }
+  typeSelect.value = downloadsType;
+  typeSelect.addEventListener('change', () => {
+    downloadsType = typeSelect.value;
+    updateDownloadsView();
+  });
+
+  const whenSelect = el('select', 'pill-select');
+  whenSelect.id = 'downloads-when';
+  whenSelect.setAttribute('aria-label', 'Filter downloads by date');
+  for (const [val, label] of [['all', 'All dates'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']]) {
+    const opt = document.createElement('option');
+    opt.value = val ?? 'all';
+    opt.textContent = label ?? '';
+    whenSelect.appendChild(opt);
+  }
+  whenSelect.value = downloadsWhen;
+  whenSelect.addEventListener('change', () => {
+    downloadsWhen = whenSelect.value;
+    updateDownloadsView();
+  });
+
+  controls.append(typeSelect, whenSelect);
+  header.append(titleRow, searchRow, controls);
+
+  const body = el('div', 'section-body');
+  body.id = 'downloads-list';
+
+  const footer = el('div', 'section-footer');
+  const openLegacyBtn = el('button', 'pill-btn', 'All Downloads');
+  openLegacyBtn.id = 'downloads-open-legacy';
+  openLegacyBtn.type = 'button';
+  openLegacyBtn.addEventListener('click', () => {
+    void runCommand(handler, 'downloads.open_legacy');
+  });
+  footer.appendChild(openLegacyBtn);
+
+  view.append(header, body, footer);
+  sectionHost.replaceChildren(view);
+}
+
+function makeProgressRing(percent: number): HTMLElement {
+  const wrap = el('div', 'dl-ring');
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '28');
+  svg.setAttribute('height', '28');
+  svg.setAttribute('viewBox', '0 0 28 28');
+  const r = 11;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, percent >= 0 ? percent : 25));
+
+  const track = document.createElementNS(ns, 'circle');
+  track.setAttribute('cx', '14');
+  track.setAttribute('cy', '14');
+  track.setAttribute('r', String(r));
+  track.setAttribute('class', 'dl-ring-track');
+  svg.appendChild(track);
+
+  const fill = document.createElementNS(ns, 'circle');
+  fill.setAttribute('cx', '14');
+  fill.setAttribute('cy', '14');
+  fill.setAttribute('r', String(r));
+  fill.setAttribute('class', 'dl-ring-fill');
+  fill.setAttribute('stroke-dasharray', String(c));
+  fill.setAttribute('stroke-dashoffset', String(c * (1 - clamped / 100)));
+  svg.appendChild(fill);
+
+  wrap.appendChild(svg);
+  return wrap;
+}
+
+function updateDownloadsView(): void {
+  if (!currentPayload)
+    return;
+  const list = document.getElementById('downloads-list');
+  if (!list)
+    return;
+  const q = downloadsQuery.trim().toLowerCase();
+  const cutoff = downloadsWhen === 'all' ? 0 : Date.now() - Number(downloadsWhen) * 86400000;
+  const items = currentPayload.downloads.items.filter((d) => {
+    if (downloadsType !== 'all' && d.file_group !== downloadsType)
+      return false;
+    if (cutoff > 0 && d.start_time_ms < cutoff)
+      return false;
+    if (q && !`${d.filename} ${d.url}`.toLowerCase().includes(q))
+      return false;
+    return true;
+  });
+
+  list.replaceChildren();
+  if (items.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('h3', '', 'No downloads'));
+    empty.appendChild(el('p', 'muted', 'Files you download will appear here with live progress.'));
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const row = el('div', 'list-row download-row');
+    row.dataset['guid'] = item.guid;
+    row.dataset['state'] = item.state;
+
+    if (item.state === 'in_progress' || item.state === 'paused') {
+      row.appendChild(makeProgressRing(item.percent));
+    } else {
+      const iconWrap = el('div', 'dl-ring');
+      iconWrap.appendChild(svgIcon('downloads', 18));
+      row.appendChild(iconWrap);
+    }
+
+    const main = el('button', 'row-main');
+    main.type = 'button';
+    main.appendChild(el('span', 'row-title', item.filename));
+
+    const sub = el('span', 'row-sub');
+    const badge = el('span', 'dl-badge', item.state.replace('_', ' '));
+    badge.dataset['state'] = item.state;
+    sub.appendChild(badge);
+    const metaParts: string[] = [];
+    if (item.total_bytes > 0)
+      metaParts.push(`${formatBytes(item.received_bytes)} / ${formatBytes(item.total_bytes)}`);
+    else if (item.received_bytes > 0)
+      metaParts.push(formatBytes(item.received_bytes));
+    if (item.state === 'in_progress' && !item.paused && item.speed > 0)
+      metaParts.push(formatSpeed(item.speed));
+    if (item.host)
+      metaParts.push(item.host);
+    sub.appendChild(document.createTextNode(metaParts.join(' · ')));
+    main.appendChild(sub);
+
+    main.addEventListener('click', () => {
+      void runCommand(handler, 'downloads.open', {guid: item.guid});
+    });
+
+    const actions = el('div', 'row-actions');
+    if (item.state === 'in_progress') {
+      const pauseBtn = el('button', 'icon-btn dl-pause');
+      pauseBtn.type = 'button';
+      pauseBtn.title = 'Pause';
+      pauseBtn.setAttribute('aria-label', `Pause ${item.filename}`);
+      pauseBtn.appendChild(svgIcon('pause', 14));
+      pauseBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.pause', {guid: item.guid});
+      });
+      actions.appendChild(pauseBtn);
+    }
+    if (item.state === 'paused') {
+      const resumeBtn = el('button', 'icon-btn dl-resume');
+      resumeBtn.type = 'button';
+      resumeBtn.title = 'Resume';
+      resumeBtn.setAttribute('aria-label', `Resume ${item.filename}`);
+      resumeBtn.appendChild(svgIcon('play', 14));
+      resumeBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.resume', {guid: item.guid});
+      });
+      actions.appendChild(resumeBtn);
+    }
+    if (item.state === 'in_progress' || item.state === 'paused') {
+      const cancelBtn = el('button', 'icon-btn dl-cancel');
+      cancelBtn.type = 'button';
+      cancelBtn.title = 'Cancel';
+      cancelBtn.setAttribute('aria-label', `Cancel ${item.filename}`);
+      cancelBtn.appendChild(svgIcon('close', 14));
+      cancelBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.cancel', {guid: item.guid});
+      });
+      actions.appendChild(cancelBtn);
+    }
+    if (item.state === 'cancelled' || item.state === 'interrupted') {
+      const retryBtn = el('button', 'icon-btn dl-retry');
+      retryBtn.type = 'button';
+      retryBtn.title = 'Retry';
+      retryBtn.setAttribute('aria-label', `Retry ${item.filename}`);
+      retryBtn.appendChild(svgIcon('retry', 14));
+      retryBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.retry', {guid: item.guid});
+      });
+      actions.appendChild(retryBtn);
+    }
+    if (item.state === 'complete' && item.file_exists) {
+      const showBtn = el('button', 'icon-btn dl-show');
+      showBtn.type = 'button';
+      showBtn.title = 'Show in Folder';
+      showBtn.setAttribute('aria-label', `Show ${item.filename} in folder`);
+      showBtn.appendChild(svgIcon('folder', 14));
+      showBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.show', {guid: item.guid});
+      });
+      actions.appendChild(showBtn);
+    }
+    if (item.state !== 'in_progress' && item.state !== 'paused') {
+      const removeBtn = el('button', 'icon-btn dl-remove');
+      removeBtn.type = 'button';
+      removeBtn.title = 'Remove from list';
+      removeBtn.setAttribute('aria-label', `Remove ${item.filename}`);
+      removeBtn.appendChild(svgIcon('trash', 14));
+      removeBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.remove', {guid: item.guid});
+      });
+      actions.appendChild(removeBtn);
+    }
+
+    row.append(main, actions);
+    list.appendChild(row);
+  }
+}
+
+// --- Media section -----------------------------------------------------------
+
+function buildMediaShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'media';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'Media'));
+  const refreshBtn = el('button', 'pill-btn', 'Refresh');
+  refreshBtn.id = 'media-refresh-btn';
+  refreshBtn.type = 'button';
+  refreshBtn.addEventListener('click', () => {
+    void runCommand(handler, 'media.rescan');
+  });
+  titleRow.appendChild(refreshBtn);
+
+  const searchRow = el('div', 'search-row');
+  searchRow.id = 'media-search-row';
+  const searchBox = el('div', 'search-box');
+  searchBox.appendChild(svgIcon('search', 14));
+  const searchInput = document.createElement('input');
+  searchInput.id = 'media-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Search media files';
+  searchInput.value = mediaQuery;
+  searchInput.addEventListener('input', () => {
+    mediaQuery = searchInput.value;
+    updateMediaView();
+  });
+  searchBox.appendChild(searchInput);
+  searchRow.appendChild(searchBox);
+
+  const chips = el('div', 'media-chips');
+  chips.id = 'media-folders';
+
+  header.append(titleRow, searchRow, chips);
+
+  const body = el('div', 'section-body');
+  body.id = 'media-body';
+
+  view.append(header, body);
+  sectionHost.replaceChildren(view);
+}
+
+function baseName(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function updateMediaView(): void {
+  if (!currentPayload)
+    return;
+  const media = currentPayload.media;
+  const refreshBtn = document.getElementById('media-refresh-btn') as HTMLButtonElement | null;
+  const searchRow = document.getElementById('media-search-row');
+  const chipsEl = document.getElementById('media-folders');
+  const body = document.getElementById('media-body');
+  if (!body || !chipsEl)
+    return;
+
+  if (!media.enabled) {
+    if (refreshBtn)
+      refreshBtn.hidden = true;
+    if (searchRow)
+      searchRow.hidden = true;
+    chipsEl.hidden = true;
+    const optin = el('div', 'empty-state');
+    optin.id = 'media-optin';
+    optin.appendChild(svgIcon('media', 36));
+    optin.appendChild(el('h3', '', 'Browse local images and videos'));
+    optin.appendChild(el('p', 'muted', 'Media scans your Downloads, Pictures, and Desktop folders locally.'));
+    const enableBtn = el('button', 'pill-btn primary-btn', 'Enable Media Library');
+    enableBtn.id = 'media-enable-btn';
+    enableBtn.type = 'button';
+    enableBtn.addEventListener('click', () => {
+      void runCommand(handler, 'media.set_enabled', {enabled: true});
+    });
+    optin.appendChild(enableBtn);
+    body.replaceChildren(optin);
+    return;
+  }
+
+  if (refreshBtn)
+    refreshBtn.hidden = false;
+  if (searchRow)
+    searchRow.hidden = false;
+  chipsEl.hidden = false;
+
+  chipsEl.replaceChildren();
+  const folderOptions = ['all', ...media.roots];
+  for (const folder of folderOptions) {
+    const chip = el('button', 'pill-btn', folder === 'all' ? 'All Folders' : baseName(folder));
+    chip.type = 'button';
+    chip.dataset['folder'] = folder;
+    chip.setAttribute('aria-pressed', String(mediaFolder === folder));
+    chip.addEventListener('click', () => {
+      mediaFolder = folder;
+      updateMediaView();
+    });
+    chipsEl.appendChild(chip);
+  }
+
+  const q = mediaQuery.trim().toLowerCase();
+  const visible = media.items.filter((item) => {
+    if (mediaFolder !== 'all' && item.root !== mediaFolder)
+      return false;
+    if (q && !item.name.toLowerCase().includes(q))
+      return false;
+    return true;
+  });
+  mediaVisibleList = visible;
+
+  body.replaceChildren();
+  if (media.loading && visible.length === 0) {
+    const loading = el('div', 'empty-state');
+    loading.appendChild(el('p', 'muted', 'Scanning media folders...'));
+    body.appendChild(loading);
+    return;
+  }
+  if (visible.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('h3', '', 'No media files found'));
+    empty.appendChild(el('p', 'muted', 'Images and videos from your configured folders will appear here.'));
+    body.appendChild(empty);
+    return;
+  }
+
+  const grid = el('div', 'media-grid');
+  visible.forEach((item, index) => {
+    const card = el('button', 'media-card');
+    card.type = 'button';
+    card.dataset['path'] = item.path;
+    card.dataset['name'] = item.name;
+    card.dataset['kind'] = item.kind;
+
+    const thumb = el('div', 'media-thumb');
+    thumb.appendChild(svgIcon('media', 22));
+    if (item.kind === 'image' && !item.cloud_placeholder) {
+      loadMediaData(item.path, (url) => {
+        if (!url || !card.isConnected)
+          return;
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = item.name;
+        thumb.replaceChildren(img);
+      });
+    }
+
+    const meta = el('div', 'media-meta');
+    meta.appendChild(el('span', 'media-name', item.name));
+    meta.appendChild(el('span', 'muted', formatBytes(item.size)));
+
+    card.append(thumb, meta);
+    card.addEventListener('click', () => showLightbox(index));
+    grid.appendChild(card);
+  });
+  body.appendChild(grid);
+}
+
+// --- Boosts section ----------------------------------------------------------
+
+function buildBoostsShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'boosts';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'Boosts'));
+
+  const searchRow = el('div', 'search-row');
+  const searchBox = el('div', 'search-box');
+  searchBox.appendChild(svgIcon('search', 14));
+  const searchInput = document.createElement('input');
+  searchInput.id = 'boosts-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Search boosts';
+  searchInput.value = boostsQuery;
+  searchInput.addEventListener('input', () => {
+    boostsQuery = searchInput.value;
+    updateBoostsView();
+  });
+  searchBox.appendChild(searchInput);
+  searchRow.appendChild(searchBox);
+
+  header.append(titleRow, searchRow);
+
+  const body = el('div', 'section-body');
+  body.id = 'boosts-list';
+
+  view.append(header, body);
+  sectionHost.replaceChildren(view);
+}
+
+function updateBoostsView(): void {
+  if (!currentPayload)
+    return;
+  const list = document.getElementById('boosts-list');
+  if (!list)
+    return;
+  const q = boostsQuery.trim().toLowerCase();
+  const items = currentPayload.boosts.items.filter(
+      b => !q || `${b.domain} ${b.name}`.toLowerCase().includes(q));
+
+  list.replaceChildren();
+  if (items.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(svgIcon('boosts', 32));
+    empty.appendChild(el('h3', '', 'No Boosts yet'));
+    empty.appendChild(el('p', 'muted', 'Create a Boost from Site Control to customize any website.'));
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const boost of items) {
+    const row = el('div', 'list-row boost-row');
+    row.dataset['id'] = boost.id;
+    row.dataset['domain'] = boost.domain;
+
+    const main = el('button', 'row-main');
+    main.type = 'button';
+    main.appendChild(el('span', 'row-title', boost.name || boost.domain));
+    main.appendChild(el('span', 'row-sub', boost.domain));
+    main.addEventListener('click', () => {
+      void runCommand(handler, 'boosts.edit', {domain: boost.domain, id: boost.id});
+    });
+
+    const actions = el('div', 'row-actions');
+    const toggle = el('button', 'switch boost-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', String(boost.active));
+    toggle.setAttribute('aria-label', `Toggle Boost ${boost.name || boost.domain}`);
+    toggle.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void runCommand(handler, 'boosts.toggle', {domain: boost.domain, id: boost.id});
+    });
+
+    const editBtn = el('button', 'pill-btn boost-edit', 'Edit');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void runCommand(handler, 'boosts.edit', {domain: boost.domain, id: boost.id});
+    });
+
+    const deleteBtn = el('button', 'icon-btn boost-delete');
+    deleteBtn.type = 'button';
+    deleteBtn.title = 'Delete Boost';
+    deleteBtn.setAttribute('aria-label', `Delete Boost ${boost.name || boost.domain}`);
+    deleteBtn.appendChild(svgIcon('trash', 14));
+    deleteBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void runCommand(handler, 'boosts.delete', {domain: boost.domain, id: boost.id});
+    });
+
+    actions.append(toggle, editBtn, deleteBtn);
+    row.append(main, actions);
+    list.appendChild(row);
+  }
+}
+
+// --- Spaces section ----------------------------------------------------------
+
+function buildSpacesShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'spaces';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'Spaces'));
+  const newBtn = el('button', 'pill-btn primary-btn', '+ New Space');
+  newBtn.id = 'spaces-new-btn';
+  newBtn.type = 'button';
+  newBtn.addEventListener('click', () => {
+    creatingSpaceOpen = !creatingSpaceOpen;
+    updateSpacesView();
+  });
+  titleRow.appendChild(newBtn);
+
+  const createRow = el('form', 'search-row');
+  createRow.id = 'spaces-create-form';
+  createRow.hidden = true;
+  const createInput = document.createElement('input');
+  createInput.id = 'spaces-create-input';
+  createInput.className = 'form-input';
+  createInput.placeholder = 'New Space name';
+  const createSave = el('button', 'pill-btn primary-btn', 'Create');
+  createSave.id = 'spaces-create-save';
+  createSave.type = 'submit';
+  createRow.append(createInput, createSave);
+  createRow.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const name = createInput.value.trim();
+    if (!name)
+      return;
+    creatingSpaceOpen = false;
+    createInput.value = '';
+    void runCommand(handler, 'spaces.create', {name});
+  });
+
+  header.append(titleRow, createRow);
+
+  const board = el('div', 'spaces-board');
+  board.id = 'spaces-board';
+  board.addEventListener('dragover', (ev) => {
+    const rect = board.getBoundingClientRect();
+    if (ev.clientX - rect.left < 48)
+      board.scrollLeft -= 12;
+    else if (rect.right - ev.clientX < 48)
+      board.scrollLeft += 12;
+  });
+
+  view.append(header, board);
+  sectionHost.replaceChildren(view);
+}
+
+function renderSpaceTabRow(tab: SpaceTabNode): HTMLElement {
+  const row = el('div', 'space-tab-row');
+  row.dataset['tabId'] = tab.id;
+  row.dataset['active'] = String(tab.active);
+  row.dataset['unloaded'] = String(Boolean(tab.unloaded));
+  row.draggable = true;
+
+  row.addEventListener('dragstart', (ev) => {
+    ev.dataTransfer?.setData('text/plain', tab.id);
+    if (ev.dataTransfer)
+      ev.dataTransfer.effectAllowed = 'move';
+  });
+
+  const label = el('span', 'space-tab-label', tab.title || tab.url);
+  row.appendChild(label);
+  row.addEventListener('click', () => {
+    void runCommand(handler, 'spaces.activate_tab', {tab_id: tab.id});
+  });
+
+  const close = el('button', 'icon-btn space-tab-close');
+  close.type = 'button';
+  close.title = 'Close tab';
+  close.setAttribute('aria-label', `Close ${tab.title}`);
+  close.appendChild(svgIcon('close', 12));
+  close.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void runCommand(handler, 'spaces.close_tab', {tab_id: tab.id});
+  });
+  row.appendChild(close);
+  return row;
+}
+
+function renderSpacePinnedNode(node: SpaceTabNode | SpaceFolderNode): HTMLElement {
+  if (node.type === 'folder') {
+    const wrap = el('div', 'space-folder');
+    wrap.dataset['folderId'] = node.id;
+    const collapsed = localCollapsedFolders.has(node.id)
+        ? Boolean(localCollapsedFolders.get(node.id))
+        : node.collapsed;
+    const head = el('button', 'space-folder-head');
+    head.type = 'button';
+    head.appendChild(svgIcon(collapsed ? 'chevron-right' : 'chevron-down', 12));
+    head.appendChild(svgIcon('folder', 13));
+    head.appendChild(el('span', '', node.name));
+    head.addEventListener('click', () => {
+      localCollapsedFolders.set(node.id, !collapsed);
+      updateSpacesView();
+    });
+    wrap.appendChild(head);
+    if (!collapsed) {
+      const children = el('div', 'space-folder-children');
+      for (const child of node.children)
+        children.appendChild(renderSpacePinnedNode(child));
+      wrap.appendChild(children);
+    }
+    return wrap;
+  }
+  return renderSpaceTabRow(node);
+}
+
+function updateSpacesView(): void {
+  if (!currentPayload?.spaces)
+    return;
+  const createForm = document.getElementById('spaces-create-form');
+  if (createForm)
+    createForm.hidden = !creatingSpaceOpen;
+
+  const board = document.getElementById('spaces-board');
+  if (!board)
+    return;
+  const spacesData = currentPayload.spaces.spaces;
+  board.replaceChildren();
+
+  for (const space of spacesData) {
+    const card = el('div', 'space-card');
+    card.dataset['spaceId'] = space.id;
+    card.dataset['active'] = String(space.active);
+
+    card.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => {
+      card.classList.remove('drag-over');
+    });
+    card.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      card.classList.remove('drag-over');
+      const tabId = ev.dataTransfer?.getData('text/plain');
+      if (tabId)
+        void runCommand(handler, 'spaces.move_tab', {tab_id: tabId, space_id: space.id});
+    });
+
+    const head = el('div', 'space-card-header');
+    if (renamingSpaceId === space.id) {
+      const form = document.createElement('form');
+      form.style.display = 'flex';
+      form.style.flex = '1';
+      form.style.gap = '4px';
+      const input = document.createElement('input');
+      input.className = 'form-input space-rename-input';
+      input.value = space.name;
+      form.appendChild(input);
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const next = input.value.trim();
+        renamingSpaceId = '';
+        if (next && next !== space.name)
+          void runCommand(handler, 'spaces.rename', {id: space.id, name: next});
+        else
+          updateSpacesView();
+      });
+      head.appendChild(form);
+      queueMicrotask(() => input.focus());
+    } else {
+      const titleBtn = el('button', 'space-card-title', `${space.icon ? `${space.icon} ` : ''}${space.name}`);
+      titleBtn.type = 'button';
+      titleBtn.addEventListener('click', () => {
+        void runCommand(handler, 'spaces.activate', {id: space.id});
+      });
+      head.appendChild(titleBtn);
+
+      const renameBtn = el('button', 'icon-btn space-rename');
+      renameBtn.type = 'button';
+      renameBtn.title = 'Rename Space';
+      renameBtn.setAttribute('aria-label', `Rename ${space.name}`);
+      renameBtn.appendChild(svgIcon('edit', 13));
+      renameBtn.addEventListener('click', () => {
+        renamingSpaceId = space.id;
+        updateSpacesView();
+      });
+      head.appendChild(renameBtn);
+
+      if (spacesData.length > 1) {
+        const delBtn = el('button', 'icon-btn space-delete');
+        delBtn.type = 'button';
+        delBtn.title = 'Delete Space';
+        delBtn.setAttribute('aria-label', `Delete ${space.name}`);
+        delBtn.appendChild(svgIcon('trash', 13));
+        delBtn.addEventListener('click', () => {
+          showConfirm(
+              `Delete "${space.name}"`,
+              'Close all tabs in this Space and remove it?',
+              () => {
+                void runCommand(handler, 'spaces.remove', {id: space.id});
+              });
+        });
+        head.appendChild(delBtn);
+      }
+    }
+
+    const body = el('div', 'space-card-body');
+    if (space.pinned.length > 0) {
+      for (const node of space.pinned)
+        body.appendChild(renderSpacePinnedNode(node));
+      if (space.tabs.length > 0)
+        body.appendChild(el('div', 'space-divider'));
+    }
+    for (const tab of space.tabs)
+      body.appendChild(renderSpaceTabRow(tab));
+
+    if (space.pinned.length === 0 && space.tabs.length === 0)
+      body.appendChild(el('span', 'muted', 'No open tabs'));
+
+    card.append(head, body);
+    board.appendChild(card);
+  }
+}
+
+// --- Space Routing section ---------------------------------------------------
+
+function validateRoutingPattern(): string {
+  const val = routingDraftPattern.trim();
+  if (!val)
+    return 'Enter a URL or pattern.';
+  if (routingDraftMatch === 'regex') {
+    try {
+      new RegExp(val);
+    } catch (err) {
+      return `Invalid regular expression: ${(err as Error).message}`;
+    }
+  }
+  return '';
+}
+
+function buildRoutingShell(): void {
+  const view = el('div', 'section-view');
+  view.dataset['sectionView'] = 'space-routing';
+
+  const header = el('div', 'section-header');
+  const titleRow = el('div', 'section-title-row');
+  titleRow.appendChild(el('h2', 'section-title', 'Space Routing'));
+  const addBtn = el('button', 'pill-btn primary-btn', '+ New Rule');
+  addBtn.id = 'routing-add-btn';
+  addBtn.type = 'button';
+  addBtn.addEventListener('click', () => {
+    routingFormOpen = true;
+    routingEditingId = '';
+    routingDraftMatch = 'contains';
+    routingDraftPattern = '';
+    routingDraftSpace = currentPayload?.space_routing.spaces[0]?.id ?? 'little';
+    routingDraftContainer = '';
+    updateRoutingView(true);
+  });
+  titleRow.appendChild(addBtn);
+
+  const searchRow = el('div', 'search-row');
+  const searchBox = el('div', 'search-box');
+  searchBox.appendChild(svgIcon('search', 14));
+  const searchInput = document.createElement('input');
+  searchInput.id = 'routing-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = 'Search routing rules';
+  searchInput.value = routingQuery;
+  searchInput.addEventListener('input', () => {
+    routingQuery = searchInput.value;
+    updateRoutingView(false);
+  });
+  searchBox.appendChild(searchInput);
+  searchRow.appendChild(searchBox);
+
+  header.append(titleRow, searchRow);
+
+  const body = el('div', 'section-body');
+  body.id = 'routing-body';
+
+  // Form (kept in DOM and shown/hidden without destroying focused input)
+  const form = el('form', 'routing-form');
+  form.id = 'routing-form';
+  form.hidden = true;
+
+  const matchField = el('div', 'form-field');
+  matchField.appendChild(el('label', '', 'Match type'));
+  const matchRow = el('div', 'controls-row');
+  matchRow.id = 'routing-match-chips';
+  for (const [mt, label] of [
+    ['contains', 'Contains'],
+    ['equal-to', 'Equal to'],
+    ['regex', 'Regex'],
+  ] as const) {
+    const chip = el('button', 'pill-btn routing-match-chip', label);
+    chip.type = 'button';
+    chip.dataset['matchType'] = mt;
+    chip.addEventListener('click', () => {
+      routingDraftMatch = mt;
+      syncRoutingForm();
+    });
+    matchRow.appendChild(chip);
+  }
+  matchField.appendChild(matchRow);
+
+  const patternField = el('div', 'form-field');
+  const patternLabel = el('label', '', 'URL or pattern');
+  patternLabel.htmlFor = 'routing-pattern';
+  const patternInput = el('input', 'form-input');
+  patternInput.id = 'routing-pattern';
+  patternInput.type = 'text';
+  patternInput.placeholder = 'e.g. docs.example.com';
+  patternInput.addEventListener('input', () => {
+    routingDraftPattern = patternInput.value;
+    const errEl = document.getElementById('routing-error');
+    const err = validateRoutingPattern();
+    if (errEl) {
+      errEl.textContent = err;
+      errEl.hidden = !err;
+    }
+  });
+  const errEl = el('div', 'form-error');
+  errEl.id = 'routing-error';
+  errEl.hidden = true;
+  patternField.append(patternLabel, patternInput, errEl);
+
+  const spaceField = el('div', 'form-field');
+  spaceField.appendChild(el('label', '', 'Open in Space'));
+  const spaceChips = el('div', 'controls-row');
+  spaceChips.id = 'routing-space-chips';
+  spaceField.appendChild(spaceChips);
+
+  const containerField = el('div', 'form-field');
+  const containerLabel = el('label', '', 'Container (optional)');
+  containerLabel.htmlFor = 'routing-container';
+  const containerSelect = el('select', 'form-select');
+  containerSelect.id = 'routing-container';
+  containerSelect.addEventListener('change', () => {
+    routingDraftContainer = containerSelect.value;
+  });
+  containerField.append(containerLabel, containerSelect);
+
+  const formActions = el('div', 'form-actions');
+  const cancelBtn = el('button', 'pill-btn', 'Cancel');
+  cancelBtn.id = 'routing-cancel-btn';
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', () => {
+    routingFormOpen = false;
+    routingEditingId = '';
+    syncRoutingForm();
+  });
+  const saveBtn = el('button', 'pill-btn primary-btn', 'Save Rule');
+  saveBtn.id = 'routing-save-btn';
+  saveBtn.type = 'submit';
+  formActions.append(cancelBtn, saveBtn);
+
+  form.append(matchField, patternField, spaceField, containerField, formActions);
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    routingDraftPattern = patternInput.value;
+    routingDraftContainer = containerSelect.value;
+    const err = validateRoutingPattern();
+    if (err) {
+      errEl.textContent = err;
+      errEl.hidden = false;
+      return;
+    }
+    const payload: Record<string, unknown> = {
+      reference: routingDraftPattern.trim(),
+      open_in: routingDraftSpace,
+      match_type: routingDraftMatch,
+      container: routingDraftContainer,
+    };
+    if (routingEditingId)
+      payload['id'] = routingEditingId;
+    routingFormOpen = false;
+    routingEditingId = '';
+    syncRoutingForm();
+    void runCommand(handler, 'routing.save_rule', payload);
+  });
+
+  const listWrap = el('div');
+  listWrap.id = 'routing-rules-list';
+  body.append(form, listWrap);
+
+  const footer = el('div', 'section-footer');
+  const defLabel = el('label', 'muted', 'External links');
+  defLabel.htmlFor = 'routing-default-external';
+  const defSelect = el('select', 'pill-select');
+  defSelect.id = 'routing-default-external';
+  defSelect.addEventListener('change', () => {
+    void runCommand(handler, 'routing.set_default_external', {target: defSelect.value});
+  });
+  footer.append(defLabel, defSelect);
+
+  view.append(header, body, footer);
+  sectionHost.replaceChildren(view);
+}
+
+function syncRoutingForm(): void {
+  const form = document.getElementById('routing-form');
+  if (!form || !currentPayload)
+    return;
+  form.hidden = !routingFormOpen;
+  if (!routingFormOpen)
+    return;
+
+  for (const chip of form.querySelectorAll<HTMLButtonElement>('.routing-match-chip')) {
+    chip.setAttribute('aria-pressed', String(chip.dataset['matchType'] === routingDraftMatch));
+  }
+  const patternInput = document.getElementById('routing-pattern') as HTMLInputElement;
+  if (document.activeElement !== patternInput)
+    patternInput.value = routingDraftPattern;
+
+  const spaceChips = document.getElementById('routing-space-chips');
+  if (spaceChips) {
+    spaceChips.replaceChildren();
+    const targets: Array<[string, string]> = [
+      ...currentPayload.space_routing.spaces.map((s): [string, string] => [s.id, s.name]),
+      ['little', 'Little Open'],
+      ['none', 'Do not route'],
+    ];
+    if (!targets.some(([id]) => id === routingDraftSpace))
+      routingDraftSpace = targets[0]?.[0] ?? 'little';
+    for (const [id, label] of targets) {
+      const chip = el('button', 'pill-btn routing-space-chip', label);
+      chip.type = 'button';
+      chip.dataset['spaceId'] = id;
+      chip.setAttribute('aria-pressed', String(routingDraftSpace === id));
+      chip.addEventListener('click', () => {
+        routingDraftSpace = id;
+        syncRoutingForm();
+      });
+      spaceChips.appendChild(chip);
+    }
+  }
+
+  const containerSelect = document.getElementById('routing-container') as HTMLSelectElement;
+  containerSelect.replaceChildren();
+  const defOpt = document.createElement('option');
+  defOpt.value = '';
+  defOpt.textContent = 'Space default';
+  containerSelect.appendChild(defOpt);
+  for (const c of currentPayload.space_routing.containers) {
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = c.name;
+    containerSelect.appendChild(opt);
+  }
+  containerSelect.value = routingDraftContainer;
+}
+
+function updateRoutingView(focusPattern = false): void {
+  if (!currentPayload)
+    return;
+  const routing = currentPayload.space_routing;
+  syncRoutingForm();
+  if (focusPattern && routingFormOpen) {
+    const input = document.getElementById('routing-pattern') as HTMLInputElement | null;
+    input?.focus();
+  }
+
+  const defSelect = document.getElementById('routing-default-external') as HTMLSelectElement | null;
+  if (defSelect) {
+    defSelect.replaceChildren();
+    const extOptions: Array<[string, string]> = [
+      ['current', 'Current Space'],
+      ['little', 'Little Open'],
+      ...routing.spaces.map((s): [string, string] => [s.id, s.name]),
+    ];
+    for (const [val, label] of extOptions) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      defSelect.appendChild(opt);
+    }
+    defSelect.value = routing.default_external;
+  }
+
+  const list = document.getElementById('routing-rules-list');
+  if (!list)
+    return;
+  const q = routingQuery.trim().toLowerCase();
+  const spaceName = (id: string): string => {
+    if (id === 'little')
+      return 'Little Open';
+    if (id === 'none')
+      return 'Do not route';
+    return routing.spaces.find(s => s.id === id)?.name ?? id;
+  };
+  const containerName = (id: string): string =>
+      routing.containers.find(c => c.id === id)?.name ?? id;
+
+  const visible = routing.rules.filter(
+      r => !q || `${r.reference} ${spaceName(r.open_in)}`.toLowerCase().includes(q));
+
+  list.replaceChildren();
+  if (visible.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(svgIcon('space-routing', 32));
+    empty.appendChild(el('h3', '', 'No routing rules'));
+    empty.appendChild(el('p', 'muted', 'Automatically open matching URLs in a specific Space or Little Open.'));
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const rule of visible) {
+    const row = el('div', 'list-row routing-rule');
+    row.dataset['ruleId'] = rule.id;
+    row.dataset['reference'] = rule.reference;
+    row.dataset['openIn'] = rule.open_in;
+
+    const main = el('div', 'row-main');
+    main.appendChild(el('span', 'row-title', rule.reference));
+    const details = [`${rule.match_type}`, `→ ${spaceName(rule.open_in)}`];
+    if (rule.container)
+      details.push(`Container: ${containerName(rule.container)}`);
+    main.appendChild(el('span', 'row-sub', details.join(' · ')));
+
+    const actions = el('div', 'row-actions');
+    const editBtn = el('button', 'icon-btn routing-edit');
+    editBtn.type = 'button';
+    editBtn.title = 'Edit rule';
+    editBtn.setAttribute('aria-label', `Edit rule ${rule.reference}`);
+    editBtn.appendChild(svgIcon('edit', 14));
+    editBtn.addEventListener('click', () => {
+      routingFormOpen = true;
+      routingEditingId = rule.id;
+      routingDraftMatch = rule.match_type;
+      routingDraftPattern = rule.reference;
+      routingDraftSpace = rule.open_in;
+      routingDraftContainer = rule.container;
+      updateRoutingView(true);
+    });
+
+    const delBtn = el('button', 'icon-btn routing-delete');
+    delBtn.type = 'button';
+    delBtn.title = 'Delete rule';
+    delBtn.setAttribute('aria-label', `Delete rule ${rule.reference}`);
+    delBtn.appendChild(svgIcon('trash', 14));
+    delBtn.addEventListener('click', () => {
+      void runCommand(handler, 'routing.delete_rule', {id: rule.id});
+    });
+
+    actions.append(editBtn, delBtn);
+    row.append(main, actions);
+    list.appendChild(row);
+  }
+}
+
+// --- Section dispatch --------------------------------------------------------
+
+function renderSectionBody(): void {
+  if (!currentModel)
+    return;
+  switch (currentModel.section) {
+    case 'history':
+      updateHistoryView();
+      break;
+    case 'downloads':
+      updateDownloadsView();
+      break;
+    case 'media':
+      updateMediaView();
+      break;
+    case 'boosts':
+      updateBoostsView();
+      break;
+    case 'spaces':
+      updateSpacesView();
+      break;
+    case 'space-routing':
+      updateRoutingView(false);
+      break;
+  }
+}
+
+function renderSection(forceRebuild = false): void {
+  if (!currentModel)
+    return;
+  if (forceRebuild || activeRenderedSection !== currentModel.section) {
+    activeRenderedSection = currentModel.section;
+    switch (currentModel.section) {
+      case 'history':
+        buildHistoryShell();
+        break;
+      case 'downloads':
+        buildDownloadsShell();
+        break;
+      case 'media':
+        buildMediaShell();
+        break;
+      case 'boosts':
+        buildBoostsShell();
+        break;
+      case 'spaces':
+        buildSpacesShell();
+        break;
+      case 'space-routing':
+        buildRoutingShell();
+        break;
+    }
+  }
+  renderSectionBody();
+}
+
+page.update.addListener((model: PanelModel) => {
+  currentModel = model;
+  currentPayload = JSON.parse(model.payload || '{}') as LibraryPayload;
+  renderRail();
+  renderSection(false);
+});
+
+page.readRendered.addListener(() => {
+  const activeTab = tabsEl.querySelector<HTMLElement>(
+      `.rail-tab[data-section="${currentModel?.section ?? ''}"]`);
+  const view = sectionHost.querySelector<HTMLElement>('.section-view');
+  const ok = Boolean(
+      activeTab?.checkVisibility({visibilityProperty: true}) &&
+      view?.checkVisibility({visibilityProperty: true}));
+  return {rendered: ok, anchorPosition: ''};
+});
+
+handler.observe(page.$.bindNewPipeAndPassRemote());

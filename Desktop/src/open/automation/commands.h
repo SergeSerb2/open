@@ -6,8 +6,12 @@
 #include "base/functional/callback.h"
 #include "base/values.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/native_ui_types.h"
 
 class BrowserWindowInterface;
+namespace views {
+class WebView;
+}
 
 namespace open_desktop::automation {
 
@@ -33,6 +37,14 @@ base::DictValue SendText(BrowserWindowInterface* window, std::string_view text);
 base::DictValue SendClick(BrowserWindowInterface* window,
                           gfx::Point point,
                           const base::DictValue& args);
+base::DictValue SendKeyNative(gfx::NativeWindow native,
+                              const base::DictValue& args);
+base::DictValue SendTextNative(gfx::NativeWindow native,
+                               views::WebView* web,
+                               std::string_view text);
+base::DictValue SendClickNative(gfx::NativeWindow native,
+                                gfx::Point point,
+                                const base::DictValue& args);
 
 }  // namespace open_desktop::automation
 #endif  // OPEN_AUTOMATION_COMMANDS_H_

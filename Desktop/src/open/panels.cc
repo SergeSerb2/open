@@ -54,6 +54,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -496,6 +497,10 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch("open.pinned.close_behavior");
     watch(universal_optout::prefs::kUniversalOptOutEnabled);
     CheckDefaultBrowser();
+    for (auto* browser : GetAllBrowserWindowInterfaces()) {
+      if (browser->GetProfile() == profile_)
+        browser->GetTabStripModel()->AddObserver(this);
+    }
   } else if (kind_ == "library") {
     restore_ = TabRestoreServiceFactory::GetForProfile(profile_);
     if (restore_) {
@@ -568,7 +573,7 @@ void Panel::AttachDownloads() {
   download_manager_->AddObserver(this);
   content::DownloadManager::DownloadVector items;
   download_manager_->GetAllDownloads(&items);
-  for (auto* item : items) {
+  for (download::DownloadItem* item : items) {
     if (!download_items_.IsObservingSource(item))
       download_items_.AddObservation(item);
   }
@@ -877,11 +882,13 @@ void Panel::OnDownloadDestroyed(download::DownloadItem* download) {
 void Panel::OnTabStripModelChanged(TabStripModel*,
                                    const TabStripModelChange&,
                                    const TabStripSelectionChange&) {
-  if (section_ == "spaces")
+  if ((kind_ == "library" && section_ == "spaces") ||
+      (kind_ == "settings" && section_ == "containers")) {
     Update();
+  }
 }
 
-void Panel::OnTabChangedAt(tabs::TabInterface*, int, TabChangeType) {
+void Panel::OnTabChangedAt(tabs::TabInterface*, TabChangeType) {
   if (section_ == "spaces")
     Update();
 }
@@ -1010,7 +1017,7 @@ std::string Panel::BuildLibraryPayload() const {
                    const download::DownloadItem* b) {
                   return a->GetStartTime() > b->GetStartTime();
                 });
-      for (const auto* item : all) {
+      for (const download::DownloadItem* item : all) {
         if (item->IsTransient())
           continue;
         std::string filename =
@@ -1401,7 +1408,7 @@ mojom::PanelModelPtr Panel::Model() {
     } else if (section_ == "downloads" && download_manager_) {
       content::DownloadManager::DownloadVector all;
       download_manager_->GetAllDownloads(&all);
-      for (const auto* item : all) {
+      for (const download::DownloadItem* item : all) {
         if (!item->IsTransient())
           add(item->GetGuid(),
               item->GetFileNameToReportUser().BaseName().AsUTF8Unsafe(),
@@ -1491,7 +1498,13 @@ void Panel::ReadMediaData(const std::string& path,
     std::move(callback).Run(std::nullopt);
     return;
   }
-  ReadMediaDataUrl(base::FilePath::FromUTF8Unsafe(path), std::move(callback));
+  ReadMediaDataUrl(
+      base::FilePath::FromUTF8Unsafe(path),
+      base::BindOnce(
+          [](ReadMediaDataCallback done, std::optional<std::string> url) {
+            std::move(done).Run(url);
+          },
+          std::move(callback)));
 }
 
 void Panel::Command(const std::string& action,
@@ -1695,7 +1708,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
     if (action == "downloads.clear_all") {
       content::DownloadManager::DownloadVector all;
       download_manager_->GetAllDownloads(&all);
-      for (auto* item : all) {
+      for (download::DownloadItem* item : all) {
         if (item->GetState() != download::DownloadItem::IN_PROGRESS)
           item->Remove();
       }
@@ -2172,7 +2185,7 @@ void Panel::HandleSettingsCommand(const std::string& action,
       return std::move(callback).Run(JsonError("no-search-service"));
     if (action == "settings.search.set_default") {
       const auto* id = data.FindString("id");
-      for (auto* engine : service->GetTemplateURLs()) {
+      for (TemplateURL* engine : service->GetTemplateURLs()) {
         if (id && engine->sync_guid() == *id) {
           service->SetUserSelectedDefaultSearchProvider(engine);
           Update();
@@ -2190,7 +2203,7 @@ void Panel::HandleSettingsCommand(const std::string& action,
       base::TrimWhitespaceASCII(*kw, base::TRIM_ALL, &trimmed);
       std::u16string kw16 = base::UTF8ToUTF16(trimmed);
       TemplateURL* target = nullptr;
-      for (auto* engine : service->GetTemplateURLs()) {
+      for (TemplateURL* engine : service->GetTemplateURLs()) {
         if (engine->sync_guid() == *id) {
           target = engine;
         } else if (!kw16.empty() && engine->keyword() == kw16) {
@@ -2224,7 +2237,7 @@ void Panel::HandleSettingsCommand(const std::string& action,
     }
     if (action == "settings.search.remove") {
       const auto* id = data.FindString("id");
-      for (auto* engine : service->GetTemplateURLs()) {
+      for (TemplateURL* engine : service->GetTemplateURLs()) {
         if (id && engine->sync_guid() == *id && engine->prepopulate_id() == 0 &&
             engine != service->GetDefaultSearchProvider()) {
           service->Remove(engine);

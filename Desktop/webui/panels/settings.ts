@@ -1,0 +1,1702 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Open Desktop Settings window controller.
+ * Adapted from Zen 1.26b (a9b6d24f):
+ *   src/zen/settings/ZenSettings.mjs
+ *   src/zen/settings/panes/ZenSettingsGeneralPane.mjs
+ *   src/zen/settings/panes/ZenSettingsAppearancePane.mjs
+ *   src/zen/settings/panes/ZenSettingsContainersPane.mjs
+ *   src/zen/settings/panes/ZenSettingsLinksPane.mjs
+ *   src/zen/settings/panes/ZenSettingsShortcutsPane.mjs
+ */
+
+import {el, isMacPlatform, runCommand, watchSurface} from './common.js';
+import {
+  CONTAINER_COLORS,
+  CONTAINER_ICONS,
+  containerColorHex,
+  layoutThumbnail,
+  svgIcon,
+} from './icons.js';
+import type {PanelModel} from './overlays.mojom-webui.js';
+import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
+
+interface SettingsPrefs {
+  restore_session: boolean;
+  continue_where_left_off: boolean;
+  check_default_browser: boolean;
+  warn_on_quit: boolean;
+  library_enabled: boolean;
+  download_dir: string;
+  download_dir_name: string;
+  download_prompt: boolean;
+  sync_normal_tabs: boolean;
+  sidebar_on_right: boolean;
+  compact: boolean;
+  compact_flash: boolean;
+  show_newtab_vertical: boolean;
+  show_newtab_button_top: boolean;
+  replace_newtab: boolean;
+  open_pinned_in_new_tab: boolean;
+  select_recently_used: boolean;
+  rename_tabs: boolean;
+  separate_essentials: boolean;
+  wrap_around: boolean;
+  pinned_close_behavior: string;
+  integrations_enabled: boolean;
+  calendar_enabled: boolean;
+  default_external_route: string;
+  little_shortcut: string;
+  glance_modifier: string;
+  glance_essential_links: boolean;
+  window_drag_enabled: boolean;
+  loading_indicator: boolean;
+  gpc_enabled: boolean;
+  recommended_perf: boolean;
+  hw_accel_enabled: boolean;
+  app_locale: string;
+}
+
+interface ContainerItem {
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+  tab_count: number;
+}
+
+interface SearchEngineItem {
+  id: string;
+  name: string;
+  keyword: string;
+  url: string;
+  is_default: boolean;
+  is_builtin: boolean;
+  active: boolean;
+}
+
+interface LocaleItem {
+  code: string;
+  name: string;
+}
+
+interface ShortcutItem {
+  action: string;
+  title: string;
+  category: string;
+  chord: string;
+  display_chord: string;
+  default_chord: string;
+  conflict: string;
+  locked: boolean;
+  customized: boolean;
+}
+
+interface SettingsPayload {
+  mac: boolean;
+  linux: boolean;
+  win: boolean;
+  app_version: string;
+  engine_version: string;
+  is_default_browser: boolean;
+  containers_enabled: boolean;
+  sidebar_expanded: boolean;
+  use_single_toolbar: boolean;
+  layout: 'single' | 'multiple' | 'collapsed';
+  prefs: SettingsPrefs;
+  containers: ContainerItem[];
+  search_engines: SearchEngineItem[];
+  locales: LocaleItem[];
+  shortcuts: ShortcutItem[];
+}
+
+const handler = PanelHandler.getRemote();
+const page = new PanelPageCallbackRouter();
+
+watchSurface('#settings-root', handler);
+
+const filterInput = document.getElementById('settings-filter') as HTMLInputElement;
+const filterClearBtn = document.getElementById('settings-filter-clear') as HTMLButtonElement;
+const filterIcon = document.getElementById('settings-filter-icon') as HTMLElement;
+const categoriesNav = document.getElementById('settings-categories') as HTMLElement;
+const deepLinksNav = document.getElementById('settings-deep-links') as HTMLElement;
+const bottomLinksNav = document.getElementById('settings-bottom-links') as HTMLElement;
+const panesRoot = document.getElementById('settings-panes') as HTMLElement;
+const emptyStateEl = document.getElementById('settings-empty') as HTMLElement;
+const searchMoreBtn = document.getElementById('settings-search-more') as HTMLButtonElement;
+
+// Modals
+const syncDialog = document.getElementById('sync-dialog') as HTMLDialogElement;
+const syncNormalToggle = document.getElementById('sync-normal-tabs-toggle') as HTMLButtonElement;
+const syncCloseBtn = document.getElementById('sync-dialog-close') as HTMLButtonElement;
+
+const containerDialog = document.getElementById('container-dialog') as HTMLDialogElement;
+const containerForm = document.getElementById('container-form') as HTMLFormElement;
+const containerDialogTitle = document.getElementById('container-dialog-title') as HTMLElement;
+const containerNameInput = document.getElementById('container-name') as HTMLInputElement;
+const containerColorsEl = document.getElementById('container-colors') as HTMLElement;
+const containerIconsEl = document.getElementById('container-icons') as HTMLElement;
+const containerErrorEl = document.getElementById('container-error') as HTMLElement;
+const containerCancelBtn = document.getElementById('container-cancel-btn') as HTMLButtonElement;
+
+const containerDelDialog = document.getElementById('container-delete-dialog') as HTMLDialogElement;
+const containerDelTitle = document.getElementById('container-delete-title') as HTMLElement;
+const containerDelMsg = document.getElementById('container-delete-msg') as HTMLElement;
+const containerDelCancel = document.getElementById('container-delete-cancel') as HTMLButtonElement;
+const containerDelConfirm = document.getElementById('container-delete-confirm') as HTMLButtonElement;
+
+const searchAddDialog = document.getElementById('search-add-dialog') as HTMLDialogElement;
+const searchAddForm = document.getElementById('search-add-form') as HTMLFormElement;
+const searchEngineName = document.getElementById('search-engine-name') as HTMLInputElement;
+const searchEngineKeyword = document.getElementById('search-engine-keyword') as HTMLInputElement;
+const searchEngineUrl = document.getElementById('search-engine-url') as HTMLInputElement;
+const searchAddError = document.getElementById('search-add-error') as HTMLElement;
+const searchAddCancel = document.getElementById('search-add-cancel') as HTMLButtonElement;
+
+const conflictDialog = document.getElementById('shortcut-conflict-dialog') as HTMLDialogElement;
+const conflictMsg = document.getElementById('shortcut-conflict-msg') as HTMLElement;
+const conflictCancelBtn = document.getElementById('conflict-cancel-btn') as HTMLButtonElement;
+const conflictReassignBtn = document.getElementById('conflict-reassign-btn') as HTMLButtonElement;
+
+filterIcon.appendChild(svgIcon('search', 14));
+filterClearBtn.appendChild(svgIcon('close', 12));
+
+let currentModel: PanelModel | null = null;
+let currentPayload: SettingsPayload | null = null;
+let panesBuilt = false;
+
+// Local UI state
+let editingContainerId = '';
+let draftContainerColor = 'blue';
+let draftContainerIcon = 'fingerprint';
+let deletingContainerId = '';
+let shortcutsQuery = '';
+let recordingAction = '';
+let invalidTimer: number | null = null;
+let pendingConflictBind: {
+  action: string;
+  key: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+} | null = null;
+let shortcutAlertText = '';
+let shortcutAlertKind = '';
+let draggingContainerId = '';
+
+const DEEP_LINKS: Array<{id: string; label: string; icon: string; url: string}> = [
+  {id: 'privacy', label: 'Privacy & Security', icon: 'privacy', url: 'chrome://settings/privacy'},
+  {id: 'passwords', label: 'Passwords', icon: 'passwords', url: 'chrome://password-manager/'},
+  {id: 'permissions', label: 'Site Permissions', icon: 'permissions', url: 'chrome://settings/content'},
+  {id: 'accessibility', label: 'Accessibility', icon: 'accessibility', url: 'chrome://settings/accessibility'},
+];
+
+function setPref(key: string, value: unknown): void {
+  void runCommand(handler, 'settings.set_pref', {key, value});
+}
+
+// Sidebar static deep links & bottom links
+for (const link of DEEP_LINKS) {
+  const btn = el('button', 'cat-btn');
+  btn.type = 'button';
+  btn.dataset['deepLink'] = link.id;
+  btn.appendChild(svgIcon(link.icon, 15));
+  btn.appendChild(el('span', '', link.label));
+  const ext = el('span', 'cat-ext');
+  ext.appendChild(svgIcon('external', 12));
+  btn.appendChild(ext);
+  btn.addEventListener('click', () => {
+    void runCommand(handler, 'settings.open_url', {url: link.url});
+  });
+  deepLinksNav.appendChild(btn);
+}
+
+{
+  const aboutBtn = el('button', 'cat-btn');
+  aboutBtn.id = 'sidebar-about-btn';
+  aboutBtn.type = 'button';
+  aboutBtn.appendChild(svgIcon('general', 15));
+  aboutBtn.appendChild(el('span', '', 'About Open Desktop'));
+  aboutBtn.addEventListener('click', () => {
+    void runCommand(handler, 'settings.open_about');
+  });
+  bottomLinksNav.appendChild(aboutBtn);
+
+  const creditsBtn = el('button', 'cat-btn');
+  creditsBtn.type = 'button';
+  creditsBtn.appendChild(svgIcon('external', 14));
+  creditsBtn.appendChild(el('span', '', 'Credits'));
+  creditsBtn.addEventListener('click', () => {
+    void runCommand(handler, 'settings.open_url', {url: 'chrome://credits/'});
+  });
+  bottomLinksNav.appendChild(creditsBtn);
+}
+
+filterInput.addEventListener('input', () => {
+  filterClearBtn.hidden = !filterInput.value;
+  handler.filter(filterInput.value);
+});
+
+filterClearBtn.addEventListener('click', () => {
+  filterInput.value = '';
+  filterClearBtn.hidden = true;
+  handler.filter('');
+  filterInput.focus();
+});
+
+searchMoreBtn.addEventListener('click', () => {
+  void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/'});
+});
+
+// Sync modal
+syncNormalToggle.addEventListener('click', () => {
+  if (currentPayload)
+    setPref('sync_normal_tabs', !currentPayload.prefs.sync_normal_tabs);
+});
+syncCloseBtn.addEventListener('click', () => syncDialog.close());
+
+// Container modal
+function openContainerDialog(existing?: ContainerItem): void {
+  editingContainerId = existing?.id ?? '';
+  containerDialogTitle.textContent = existing ? 'Edit Container' : 'New Container';
+  containerNameInput.value = existing?.name ?? '';
+  draftContainerColor = existing?.color ?? 'blue';
+  draftContainerIcon = existing?.icon ?? 'fingerprint';
+  containerErrorEl.hidden = true;
+  renderContainerPickers();
+  containerDialog.showModal();
+  containerNameInput.focus();
+}
+
+function renderContainerPickers(): void {
+  containerColorsEl.replaceChildren();
+  for (const c of CONTAINER_COLORS) {
+    const swatch = el('button', 'color-swatch');
+    swatch.type = 'button';
+    swatch.dataset['color'] = c.id;
+    swatch.style.background = c.hex;
+    swatch.title = c.label;
+    swatch.setAttribute('aria-label', c.label);
+    swatch.setAttribute('role', 'radio');
+    swatch.setAttribute('aria-checked', String(draftContainerColor === c.id));
+    swatch.addEventListener('click', () => {
+      draftContainerColor = c.id;
+      renderContainerPickers();
+    });
+    containerColorsEl.appendChild(swatch);
+  }
+
+  containerIconsEl.replaceChildren();
+  for (const ic of CONTAINER_ICONS) {
+    const btn = el('button', 'icon-choice');
+    btn.type = 'button';
+    btn.dataset['icon'] = ic;
+    btn.title = ic;
+    btn.setAttribute('aria-label', ic);
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(draftContainerIcon === ic));
+    btn.appendChild(svgIcon(ic, 16));
+    btn.addEventListener('click', () => {
+      draftContainerIcon = ic;
+      renderContainerPickers();
+    });
+    containerIconsEl.appendChild(btn);
+  }
+}
+
+containerCancelBtn.addEventListener('click', () => containerDialog.close());
+containerForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const name = containerNameInput.value.trim();
+  if (!name) {
+    containerErrorEl.textContent = 'Enter a container name.';
+    containerErrorEl.hidden = false;
+    return;
+  }
+  const res = editingContainerId
+      ? await runCommand(handler, 'settings.containers.update', {
+          id: editingContainerId,
+          name,
+          color: draftContainerColor,
+          icon: draftContainerIcon,
+        })
+      : await runCommand(handler, 'settings.containers.create', {
+          name,
+          color: draftContainerColor,
+          icon: draftContainerIcon,
+        });
+  if (!res.ok) {
+    containerErrorEl.textContent = res.error ?? 'Failed to save container.';
+    containerErrorEl.hidden = false;
+    return;
+  }
+  containerDialog.close();
+});
+
+containerDelCancel.addEventListener('click', () => {
+  deletingContainerId = '';
+  containerDelDialog.close();
+});
+containerDelConfirm.addEventListener('click', () => {
+  const id = deletingContainerId;
+  deletingContainerId = '';
+  containerDelDialog.close();
+  if (id)
+    void runCommand(handler, 'settings.containers.delete', {id});
+});
+
+// Search engine add modal
+searchAddCancel.addEventListener('click', () => searchAddDialog.close());
+searchAddForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const res = await runCommand(handler, 'settings.search.add', {
+    name: searchEngineName.value.trim(),
+    keyword: searchEngineKeyword.value.trim(),
+    url: searchEngineUrl.value.trim(),
+  });
+  if (!res.ok) {
+    searchAddError.textContent = 'Provide a name, keyword, and URL containing %s.';
+    searchAddError.hidden = false;
+    return;
+  }
+  searchEngineName.value = '';
+  searchEngineKeyword.value = '';
+  searchEngineUrl.value = '';
+  searchAddError.hidden = true;
+  searchAddDialog.close();
+});
+
+// Shortcut conflict modal
+conflictCancelBtn.addEventListener('click', () => {
+  pendingConflictBind = null;
+  conflictDialog.close();
+});
+conflictReassignBtn.addEventListener('click', async () => {
+  const req = pendingConflictBind;
+  pendingConflictBind = null;
+  conflictDialog.close();
+  if (!req)
+    return;
+  await runCommand(handler, 'settings.shortcuts.bind', {...req, force: true});
+});
+
+// --- Toggle / row builders ---------------------------------------------------
+
+function makeToggleRow(
+    id: string,
+    label: string,
+    desc: string,
+    prefKey: keyof SettingsPrefs,
+    dependsOn?: keyof SettingsPrefs): HTMLElement {
+  const row = el('div', 'setting-row');
+  row.dataset['settingId'] = id;
+  row.dataset['searchText'] = `${label} ${desc}`.toLowerCase();
+  if (dependsOn)
+    row.dataset['dependsOn'] = dependsOn;
+
+  const text = el('div', 'row-text');
+  text.appendChild(el('span', 'row-label', label));
+  if (desc)
+    text.appendChild(el('span', 'row-desc', desc));
+
+  const sw = el('button', 'switch');
+  sw.id = `pref-${id}`;
+  sw.type = 'button';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-label', label);
+  sw.dataset['prefKey'] = prefKey;
+  sw.addEventListener('click', () => {
+    if (!currentPayload)
+      return;
+    const cur = Boolean(currentPayload.prefs[prefKey]);
+    setPref(prefKey, !cur);
+  });
+
+  row.append(text, sw);
+  return row;
+}
+
+function buildPanesOnce(): void {
+  if (panesBuilt)
+    return;
+  panesBuilt = true;
+  panesRoot.replaceChildren();
+
+  // 1. General
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-general';
+    pane.dataset['pane'] = 'general';
+    pane.dataset['filterTitle'] = 'General';
+    pane.appendChild(el('h2', 'pane-heading', 'General'));
+
+    const banner = el('div', 'default-banner');
+    banner.id = 'default-browser-banner';
+    banner.dataset['searchText'] = 'default browser make open desktop default';
+    const bText = el('div', 'row-text');
+    bText.appendChild(el('span', 'row-label', 'Open Desktop is not your default browser'));
+    bText.appendChild(el('span', 'row-desc', 'Set Open Desktop as your default web browser.'));
+    const bBtn = el('button', 'pill-btn primary-btn', 'Set as Default');
+    bBtn.id = 'set-default-browser-btn';
+    bBtn.type = 'button';
+    bBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.set_default_browser');
+    });
+    banner.append(bText, bBtn);
+    pane.appendChild(banner);
+
+    const startupCard = el('div', 'card');
+    startupCard.appendChild(el('div', 'card-title', 'Startup & Workspace'));
+    startupCard.appendChild(makeToggleRow(
+        'restore-session',
+        'Open previous windows and tabs',
+        'Restore your previous session when launching Open Desktop.',
+        'restore_session'));
+    startupCard.appendChild(makeToggleRow(
+        'continue-left-off',
+        'Continue where you left off in each Space',
+        'Remember the last active tab in every Space across restarts.',
+        'continue_where_left_off',
+        'restore_session'));
+    startupCard.appendChild(makeToggleRow(
+        'check-default',
+        'Always check if Open Desktop is your default browser',
+        '',
+        'check_default_browser'));
+    startupCard.appendChild(makeToggleRow(
+        'warn-quit',
+        'Confirm before quitting with shortcut',
+        'Prevent accidental quit when pressing the quit shortcut.',
+        'warn_on_quit'));
+    startupCard.appendChild(makeToggleRow(
+        'library-enabled',
+        'Enable Library',
+        'Show the Library drawer for History, Downloads, Media, Boosts, Spaces, and Space Routing.',
+        'library_enabled'));
+    pane.appendChild(startupCard);
+
+    const dlCard = el('div', 'card');
+    dlCard.appendChild(el('div', 'card-title', 'Downloads'));
+    const dlLocRow = el('div', 'setting-row');
+    dlLocRow.dataset['searchText'] = 'download location save files folder';
+    const dlText = el('div', 'row-text');
+    dlText.appendChild(el('span', 'row-label', 'Save files to'));
+    const dlPath = el('span', 'row-desc');
+    dlPath.id = 'general-download-path';
+    dlText.appendChild(dlPath);
+    const dlBtn = el('button', 'pill-btn', 'Change...');
+    dlBtn.id = 'general-download-change';
+    dlBtn.type = 'button';
+    dlBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/downloads'});
+    });
+    dlLocRow.append(dlText, dlBtn);
+    dlCard.appendChild(dlLocRow);
+    dlCard.appendChild(makeToggleRow(
+        'download-prompt',
+        'Always ask where to save files',
+        'Prompt for a destination folder before saving downloads.',
+        'download_prompt'));
+    pane.appendChild(dlCard);
+
+    const syncCard = el('div', 'card');
+    syncCard.appendChild(el('div', 'card-title', 'Account & Sync'));
+    const syncRow = el('div', 'setting-row');
+    syncRow.dataset['searchText'] = 'account sync normal tabs devices';
+    const syncText = el('div', 'row-text');
+    syncText.appendChild(el('span', 'row-label', 'Synchronization'));
+    const syncDesc = el('span', 'row-desc');
+    syncDesc.id = 'general-sync-desc';
+    syncText.appendChild(syncDesc);
+    const syncBtn = el('button', 'pill-btn', 'Configure Sync...');
+    syncBtn.id = 'general-sync-btn';
+    syncBtn.type = 'button';
+    syncBtn.addEventListener('click', () => syncDialog.showModal());
+    syncRow.append(syncText, syncBtn);
+    syncCard.appendChild(syncRow);
+    pane.appendChild(syncCard);
+
+    const updCard = el('div', 'card');
+    updCard.appendChild(el('div', 'card-title', 'Updates'));
+    const updRow = el('div', 'setting-row');
+    updRow.dataset['searchText'] = 'updates version about chromium';
+    const updText = el('div', 'row-text');
+    updText.appendChild(el('span', 'row-label', 'Open Desktop'));
+    const updVer = el('span', 'row-desc');
+    updVer.id = 'general-version-text';
+    updText.appendChild(updVer);
+    const updBtn = el('button', 'pill-btn', 'About');
+    updBtn.type = 'button';
+    updBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_about');
+    });
+    updRow.append(updText, updBtn);
+    updCard.appendChild(updRow);
+    pane.appendChild(updCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 2. Appearance
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-appearance';
+    pane.dataset['pane'] = 'appearance';
+    pane.dataset['filterTitle'] = 'Appearance';
+    pane.appendChild(el('h2', 'pane-heading', 'Appearance'));
+
+    const layoutCard = el('div', 'card');
+    layoutCard.dataset['searchText'] = 'browser layout single toolbar multiple toolbars collapsed sidebar';
+    layoutCard.appendChild(el('div', 'card-title', 'Browser Layout'));
+    const grid = el('div', 'layout-grid');
+    grid.setAttribute('role', 'radiogroup');
+    grid.setAttribute('aria-label', 'Browser layout');
+    for (const [id, title] of [
+      ['single', 'Single toolbar'],
+      ['multiple', 'Multiple toolbars'],
+      ['collapsed', 'Collapsed toolbar'],
+    ] as const) {
+      const opt = el('button', 'layout-option');
+      opt.type = 'button';
+      opt.setAttribute('role', 'radio');
+      opt.dataset['layout'] = id;
+      opt.appendChild(layoutThumbnail(id));
+      opt.appendChild(el('span', '', title));
+      opt.addEventListener('click', () => {
+        handler.selectLayout(id);
+      });
+      grid.appendChild(opt);
+    }
+    layoutCard.appendChild(grid);
+    pane.appendChild(layoutCard);
+
+    const sbCard = el('div', 'card');
+    sbCard.appendChild(el('div', 'card-title', 'Sidebar & Compact Mode'));
+    sbCard.appendChild(makeToggleRow(
+        'sidebar-right',
+        'Show sidebar on the right',
+        'Dock the vertical tab strip and Library on the right edge.',
+        'sidebar_on_right'));
+    sbCard.appendChild(makeToggleRow(
+        'compact',
+        'Compact Mode',
+        'Auto-hide the sidebar and toolbar until hovered.',
+        'compact'));
+    sbCard.appendChild(makeToggleRow(
+        'compact-flash',
+        'Show sidebar after exiting fullscreen',
+        'Briefly reveal the sidebar when leaving fullscreen in Compact Mode.',
+        'compact_flash',
+        'compact'));
+    sbCard.appendChild(makeToggleRow(
+        'newtab-vertical',
+        'Show New Tab button in sidebar',
+        '',
+        'show_newtab_vertical'));
+    sbCard.appendChild(makeToggleRow(
+        'newtab-top',
+        'Show New Tab button at top of tab list',
+        '',
+        'show_newtab_button_top'));
+    pane.appendChild(sbCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 3. Tabs
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-tabs';
+    pane.dataset['pane'] = 'tabs';
+    pane.dataset['filterTitle'] = 'Tabs';
+    pane.appendChild(el('h2', 'pane-heading', 'Tabs'));
+
+    const navCard = el('div', 'card');
+    navCard.appendChild(el('div', 'card-title', 'New & Pinned Tabs'));
+    navCard.appendChild(makeToggleRow(
+        'replace-newtab',
+        'Use the command bar for new tabs',
+        'Open the floating URL command bar instead of a blank tab.',
+        'replace_newtab'));
+    navCard.appendChild(makeToggleRow(
+        'open-pinned-newtab',
+        'Open other sites from pinned tabs in a new tab',
+        '',
+        'open_pinned_in_new_tab'));
+
+    const closeRow = el('div', 'setting-row');
+    closeRow.dataset['searchText'] = 'when closing pinned tab reset unload switch';
+    const closeText = el('div', 'row-text');
+    closeText.appendChild(el('span', 'row-label', 'When closing a pinned tab'));
+    closeText.appendChild(el('span', 'row-desc', 'Choose what happens when you close a pinned tab.'));
+    const closeSel = el('select', 'pill-select');
+    closeSel.id = 'pref-pinned-close';
+    for (const [val, label] of [
+      ['reset-unload-switch', 'Reset, unload & switch'],
+      ['unload-switch', 'Unload & switch'],
+      ['reset-switch', 'Reset & switch'],
+      ['switch', 'Switch to next tab'],
+      ['reset', 'Reset to pinned URL'],
+      ['close', 'Close tab'],
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val ?? 'reset-unload-switch';
+      opt.textContent = label ?? '';
+      closeSel.appendChild(opt);
+    }
+    closeSel.addEventListener('change', () => setPref('pinned_close_behavior', closeSel.value));
+    closeRow.append(closeText, closeSel);
+    navCard.appendChild(closeRow);
+    pane.appendChild(navCard);
+
+    const behCard = el('div', 'card');
+    behCard.appendChild(el('div', 'card-title', 'Behavior & Spaces'));
+    behCard.appendChild(makeToggleRow(
+        'select-recent',
+        'Switch to recently used tab on close',
+        '',
+        'select_recently_used'));
+    behCard.appendChild(makeToggleRow(
+        'rename-tabs',
+        'Allow renaming tabs',
+        'Double-click a tab in the sidebar to assign a custom title.',
+        'rename_tabs'));
+    behCard.appendChild(makeToggleRow(
+        'separate-essentials',
+        'Container-specific Essentials',
+        'Keep Essentials separate per Space container.',
+        'separate_essentials'));
+    behCard.appendChild(makeToggleRow(
+        'wrap-around',
+        'Wrap around when switching Spaces',
+        '',
+        'wrap_around'));
+    pane.appendChild(behCard);
+
+    const intCard = el('div', 'card');
+    intCard.appendChild(el('div', 'card-title', 'Sidebar Integrations'));
+    intCard.appendChild(makeToggleRow(
+        'integrations',
+        'Enable sidebar integrations',
+        'Show live integrations such as upcoming calendar events.',
+        'integrations_enabled'));
+    intCard.appendChild(makeToggleRow(
+        'integrations-calendar',
+        'Google Calendar integration',
+        '',
+        'calendar_enabled',
+        'integrations_enabled'));
+    pane.appendChild(intCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 4. Containers
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-containers';
+    pane.dataset['pane'] = 'containers';
+    pane.dataset['filterTitle'] = 'Containers';
+    const headRow = el('div', 'setting-row');
+    headRow.style.padding = '0';
+    headRow.style.borderTop = 'none';
+    const headText = el('div', 'row-text');
+    headText.appendChild(el('h2', 'pane-heading', 'Containers'));
+    headText.appendChild(el('span', 'row-desc', 'Isolate cookies and sessions across tabs and Spaces. Drag or press Alt+Up/Down to reorder.'));
+    const addBtn = el('button', 'pill-btn primary-btn', '+ Add Container');
+    addBtn.id = 'containers-add-btn';
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => openContainerDialog());
+    headRow.append(headText, addBtn);
+    pane.appendChild(headRow);
+
+    const listCard = el('div', 'card');
+    listCard.id = 'containers-list';
+    listCard.dataset['searchText'] = 'containers isolate cookies personal work banking shopping';
+    pane.appendChild(listCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 5. Links
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-links';
+    pane.dataset['pane'] = 'links';
+    pane.dataset['filterTitle'] = 'Links';
+    pane.appendChild(el('h2', 'pane-heading', 'Links'));
+
+    const littleCard = el('div', 'card');
+    littleCard.appendChild(el('div', 'card-title', 'Little Open'));
+    const extRow = el('div', 'setting-row');
+    extRow.dataset['searchText'] = 'open external links in little open window';
+    const extText = el('div', 'row-text');
+    extText.appendChild(el('span', 'row-label', 'Open external links in Little Open'));
+    extText.appendChild(el('span', 'row-desc', 'Links clicked in other apps open in a lightweight floating window.'));
+    const extSw = el('button', 'switch');
+    extSw.id = 'pref-little-external';
+    extSw.type = 'button';
+    extSw.setAttribute('role', 'switch');
+    extSw.setAttribute('aria-label', 'Open external links in Little Open');
+    extSw.addEventListener('click', () => {
+      if (!currentPayload)
+        return;
+      const on = currentPayload.prefs.default_external_route === 'little';
+      setPref('default_external_route', on ? 'current' : 'little');
+    });
+    extRow.append(extText, extSw);
+    littleCard.appendChild(extRow);
+
+    const scRow = el('div', 'setting-row');
+    scRow.dataset['searchText'] = 'new little open window shortcut';
+    const scText = el('div', 'row-text');
+    scText.appendChild(el('span', 'row-label', 'New Little Open Window'));
+    const scDesc = el('span', 'row-desc');
+    scDesc.append('Shortcut: ');
+    const scPill = el('span', 'kbd-pill');
+    scPill.id = 'links-little-shortcut';
+    scDesc.appendChild(scPill);
+    scText.appendChild(scDesc);
+    const openLittleBtn = el('button', 'pill-btn', 'Open Window');
+    openLittleBtn.id = 'links-open-little-btn';
+    openLittleBtn.type = 'button';
+    openLittleBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_little');
+    });
+    scRow.append(scText, openLittleBtn);
+    littleCard.appendChild(scRow);
+    pane.appendChild(littleCard);
+
+    const glanceCard = el('div', 'card');
+    glanceCard.appendChild(el('div', 'card-title', 'Glance'));
+    const modRow = el('div', 'setting-row');
+    modRow.dataset['searchText'] = 'glance activation modifier click link preview';
+    const modText = el('div', 'row-text');
+    modText.appendChild(el('span', 'row-label', 'Activation modifier'));
+    modText.appendChild(el('span', 'row-desc', 'Hold this modifier key while clicking a link to open it in Glance.'));
+    const modGroup = el('div', 'controls-row');
+    modGroup.id = 'pref-glance-modifier';
+    const mac = isMacPlatform();
+    for (const [val, label] of [
+      ['alt', mac ? 'Option' : 'Alt'],
+      ['ctrl', 'Ctrl'],
+      ['shift', 'Shift'],
+      ['meta', mac ? 'Cmd' : 'Super'],
+      ['none', 'Off'],
+    ] as const) {
+      const btn = el('button', 'pill-btn', label);
+      btn.type = 'button';
+      btn.dataset['glanceMod'] = val;
+      btn.addEventListener('click', () => setPref('glance_modifier', val));
+      modGroup.appendChild(btn);
+    }
+    modRow.append(modText, modGroup);
+    glanceCard.appendChild(modRow);
+
+    glanceCard.appendChild(makeToggleRow(
+        'glance-essential',
+        'Open external links from Essentials in Glance',
+        'Keep Essential tabs focused while previewing outbound links.',
+        'glance_essential_links'));
+    pane.appendChild(glanceCard);
+
+    const routeCard = el('div', 'card');
+    routeCard.appendChild(el('div', 'card-title', 'Space Routing'));
+    const routeRow = el('div', 'setting-row');
+    routeRow.dataset['searchText'] = 'space routing rules urls air traffic';
+    const routeText = el('div', 'row-text');
+    routeText.appendChild(el('span', 'row-label', 'Route URLs to Spaces'));
+    routeText.appendChild(el('span', 'row-desc', 'Automatically send matching URLs to a specific Space or container.'));
+    const routeBtn = el('button', 'pill-btn', 'Configure Space Routing');
+    routeBtn.id = 'links-space-routing-btn';
+    routeBtn.type = 'button';
+    routeBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_space_routing');
+    });
+    routeRow.append(routeText, routeBtn);
+    routeCard.appendChild(routeRow);
+    pane.appendChild(routeCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 6. Search
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-search';
+    pane.dataset['pane'] = 'search';
+    pane.dataset['filterTitle'] = 'Search';
+    pane.appendChild(el('h2', 'pane-heading', 'Search'));
+
+    const defCard = el('div', 'card');
+    defCard.appendChild(el('div', 'card-title', 'Default Search Engine'));
+    const defRow = el('div', 'setting-row');
+    defRow.dataset['searchText'] = 'default search engine provider';
+    const defText = el('div', 'row-text');
+    defText.appendChild(el('span', 'row-label', 'Default engine'));
+    defText.appendChild(el('span', 'row-desc', 'Used when searching from the command bar or address bar.'));
+    const defSel = el('select', 'pill-select');
+    defSel.id = 'search-default-select';
+    defSel.addEventListener('change', () => {
+      void runCommand(handler, 'settings.search.set_default', {id: defSel.value});
+    });
+    defRow.append(defText, defSel);
+    defCard.appendChild(defRow);
+    pane.appendChild(defCard);
+
+    const engCard = el('div', 'card');
+    const engHead = el('div', 'setting-row');
+    engHead.style.borderTop = 'none';
+    engHead.dataset['searchText'] = 'search engines shortcuts keywords';
+    engHead.appendChild(el('span', 'card-title', 'Search Shortcuts'));
+    const addEngBtn = el('button', 'pill-btn', '+ Add Engine');
+    addEngBtn.id = 'search-add-btn';
+    addEngBtn.type = 'button';
+    addEngBtn.addEventListener('click', () => {
+      searchAddError.hidden = true;
+      searchAddDialog.showModal();
+      searchEngineName.focus();
+    });
+    engHead.appendChild(addEngBtn);
+    engCard.appendChild(engHead);
+
+    const engError = el('div', 'form-error');
+    engError.id = 'search-keyword-error';
+    engError.hidden = true;
+    engCard.appendChild(engError);
+
+    const engList = el('div');
+    engList.id = 'search-engines-list';
+    engCard.appendChild(engList);
+    pane.appendChild(engCard);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 7. Language
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-language';
+    pane.dataset['pane'] = 'language';
+    pane.dataset['filterTitle'] = 'Language';
+    pane.appendChild(el('h2', 'pane-heading', 'Language'));
+
+    const card = el('div', 'card');
+    card.appendChild(el('div', 'card-title', 'Display Language'));
+    const row = el('div', 'setting-row');
+    row.dataset['searchText'] = 'browser language locale display';
+    const text = el('div', 'row-text');
+    text.appendChild(el('span', 'row-label', 'Application language'));
+    text.appendChild(el('span', 'row-desc', 'Changes apply after restarting Open Desktop.'));
+    const sel = el('select', 'pill-select');
+    sel.id = 'language-select';
+    sel.addEventListener('change', () => setPref('app_locale', sel.value));
+    row.append(text, sel);
+    card.appendChild(row);
+
+    const webRow = el('div', 'setting-row');
+    webRow.dataset['searchText'] = 'website languages spellcheck';
+    const webText = el('div', 'row-text');
+    webText.appendChild(el('span', 'row-label', 'Website languages'));
+    webText.appendChild(el('span', 'row-desc', 'Manage preferred languages for web pages.'));
+    const webBtn = el('button', 'pill-btn', 'Manage...');
+    webBtn.type = 'button';
+    webBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/languages'});
+    });
+    webRow.append(webText, webBtn);
+    card.appendChild(webRow);
+    pane.appendChild(card);
+
+    panesRoot.appendChild(pane);
+  }
+
+  // 8. Shortcuts (excluded from global Settings filter!)
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-shortcuts';
+    pane.dataset['pane'] = 'shortcuts';
+    pane.dataset['filterExclude'] = 'true';
+    pane.dataset['filterTitle'] = 'Keyboard Shortcuts';
+    pane.appendChild(el('h2', 'pane-heading', 'Keyboard Shortcuts'));
+    pane.appendChild(el('p', 'pane-subtitle', 'Click any shortcut to rebind it. Press Escape to cancel or Backspace to clear.'));
+
+    const layout = el('div', 'shortcuts-layout');
+    const main = el('div', 'shortcuts-main');
+
+    const toolbar = el('div', 'shortcuts-toolbar');
+    const searchBox = el('div', 'shortcuts-search-box');
+    searchBox.appendChild(svgIcon('search', 14));
+    const searchIn = document.createElement('input');
+    searchIn.id = 'shortcuts-search';
+    searchIn.type = 'search';
+    searchIn.placeholder = 'Search shortcuts';
+    searchIn.addEventListener('input', () => {
+      shortcutsQuery = searchIn.value;
+      updateShortcutsList();
+    });
+    searchBox.appendChild(searchIn);
+    toolbar.appendChild(searchBox);
+
+    const alertEl = el('div', 'shortcuts-alert');
+    alertEl.id = 'shortcuts-alert';
+    alertEl.setAttribute('role', 'alert');
+    alertEl.hidden = true;
+
+    const groups = el('div');
+    groups.id = 'shortcuts-groups';
+
+    main.append(toolbar, alertEl, groups);
+
+    // Pointer-following keycap aside with Reset All & Extensions actions
+    const aside = el('aside', 'shortcuts-aside');
+    aside.id = 'shortcuts-aside';
+    const art = el('div', 'art-keycap', isMacPlatform() ? '⌘' : 'Ctrl');
+    art.id = 'shortcuts-art-keycap';
+    const artHint = el('span', 'muted', 'Click a keycap to record a new chord.');
+    artHint.id = 'shortcuts-art-hint';
+
+    const resetAllBtn = el('button', 'pill-btn aside-btn', 'Reset All');
+    resetAllBtn.id = 'shortcuts-reset-all';
+    resetAllBtn.type = 'button';
+    resetAllBtn.addEventListener('click', () => {
+      shortcutAlertText = '';
+      void runCommand(handler, 'settings.shortcuts.reset_all');
+    });
+
+    const extBtn = el('button', 'pill-btn aside-btn', 'Extension Shortcuts');
+    extBtn.id = 'shortcuts-extensions-btn';
+    extBtn.type = 'button';
+    extBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_url', {url: 'chrome://extensions/shortcuts'});
+    });
+
+    aside.append(art, artHint, resetAllBtn, extBtn);
+
+    pane.addEventListener('pointermove', (ev) => {
+      const rect = aside.getBoundingClientRect();
+      if (!rect.width || !rect.height)
+        return;
+      const dx = Math.max(-1, Math.min(1, (ev.clientX - (rect.left + rect.width / 2)) / 240));
+      const dy = Math.max(-1, Math.min(1, (ev.clientY - (rect.top + rect.height / 2)) / 240));
+      art.style.transform = `perspective(360px) rotateY(${dx * 14}deg) rotateX(${-dy * 14}deg)`;
+    });
+
+    layout.append(main, aside);
+    pane.appendChild(layout);
+    panesRoot.appendChild(pane);
+  }
+
+  // 9. Advanced
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-advanced';
+    pane.dataset['pane'] = 'advanced';
+    pane.dataset['filterTitle'] = 'Advanced';
+    pane.appendChild(el('h2', 'pane-heading', 'Advanced'));
+
+    const behCard = el('div', 'card');
+    behCard.appendChild(el('div', 'card-title', 'Window & Privacy'));
+    behCard.appendChild(makeToggleRow(
+        'window-drag',
+        'Drag window from top content area',
+        '',
+        'window_drag_enabled'));
+    behCard.appendChild(makeToggleRow(
+        'loading-indicator',
+        'Show top loading progress indicator',
+        '',
+        'loading_indicator'));
+    behCard.appendChild(makeToggleRow(
+        'gpc',
+        'Send Global Privacy Control signal',
+        'Tell websites not to sell or share your personal data.',
+        'gpc_enabled'));
+    pane.appendChild(behCard);
+
+    const perfCard = el('div', 'card');
+    perfCard.appendChild(el('div', 'card-title', 'Performance'));
+    perfCard.appendChild(makeToggleRow(
+        'recommended-perf',
+        'Use recommended performance settings',
+        'These settings are tailored to your computer hardware and operating system.',
+        'recommended_perf'));
+    const hwRow = makeToggleRow(
+        'hw-accel',
+        'Use hardware acceleration when available',
+        'Uses GPU compositing for smoother rendering.',
+        'hw_accel_enabled');
+    hwRow.id = 'row-hw-accel';
+    perfCard.appendChild(hwRow);
+    pane.appendChild(perfCard);
+
+    const moreCard = el('div', 'card');
+    moreCard.appendChild(el('div', 'card-title', 'Chromium Settings'));
+    const moreRow = el('div', 'setting-row');
+    moreRow.dataset['searchText'] = 'more settings chromium advanced';
+    const moreText = el('div', 'row-text');
+    moreText.appendChild(el('span', 'row-label', 'More Settings'));
+    moreText.appendChild(el('span', 'row-desc', 'Open full Chromium preferences in a browser tab.'));
+    const moreBtn = el('button', 'pill-btn', 'Open');
+    moreBtn.type = 'button';
+    moreBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/'});
+    });
+    moreRow.append(moreText, moreBtn);
+    moreCard.appendChild(moreRow);
+    pane.appendChild(moreCard);
+
+    panesRoot.appendChild(pane);
+  }
+}
+
+// --- Shortcuts recording & rendering -----------------------------------------
+
+function normalizeRecordedKey(ev: KeyboardEvent): string | null {
+  const k = ev.key;
+  if (k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Meta' || k === 'OS')
+    return null;
+  if (/^F([1-9]|1[0-2])$/.test(k))
+    return k;
+  if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' ||
+      k === 'Tab' || k === 'Enter' || k === 'Home' || k === 'End' ||
+      k === 'PageUp' || k === 'PageDown' || k === 'Space' || k === ' ')
+    return k === ' ' ? 'Space' : k;
+  if (k.length === 1 && /[a-zA-Z0-9,\.\-\/\[\]\\;='`]/.test(k))
+    return k.toLowerCase();
+  if (ev.code.startsWith('Key') && ev.code.length === 4)
+    return ev.code.slice(3).toLowerCase();
+  if (ev.code.startsWith('Digit') && ev.code.length === 6)
+    return ev.code.slice(5);
+  return null;
+}
+
+document.addEventListener('keydown', (ev) => {
+  if (!recordingAction)
+    return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const action = recordingAction;
+
+  if (ev.key === 'Escape') {
+    recordingAction = '';
+    updateShortcutsList();
+    return;
+  }
+  if ((ev.key === 'Backspace' || ev.key === 'Delete') &&
+      !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
+    recordingAction = '';
+    shortcutAlertText = '';
+    void runCommand(handler, 'settings.shortcuts.clear', {action});
+    return;
+  }
+
+  const key = normalizeRecordedKey(ev);
+  const hasModifier = ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey;
+  const isFnKey = key !== null && /^F\d+$/.test(key);
+  if (!key || (!hasModifier && !isFnKey)) {
+    if (key !== null) {
+      // Bare non-function key is invalid -> 900ms invalid visual feedback.
+      const btn = document.querySelector<HTMLButtonElement>(
+          `.shortcut-keycap[data-action="${action}"]`);
+      if (btn) {
+        btn.dataset['invalid'] = 'true';
+        btn.textContent = 'Add modifier';
+        if (invalidTimer !== null)
+          window.clearTimeout(invalidTimer);
+        invalidTimer = window.setTimeout(() => {
+          invalidTimer = null;
+          if (btn.isConnected) {
+            delete btn.dataset['invalid'];
+            updateShortcutsList();
+          }
+        }, 900);
+      }
+    }
+    return;
+  }
+
+  const req = {
+    action,
+    key,
+    ctrl: ev.ctrlKey,
+    alt: ev.altKey,
+    shift: ev.shiftKey,
+    meta: ev.metaKey,
+  };
+  recordingAction = '';
+  const art = document.getElementById('shortcuts-art-keycap');
+  if (art)
+    art.textContent = key.toUpperCase();
+
+  void runCommand(handler, 'settings.shortcuts.bind', req).then((res) => {
+    if (res.ok) {
+      shortcutAlertText = '';
+      shortcutAlertKind = '';
+      return;
+    }
+    const err = res.error ?? '';
+    if (err.startsWith('locked-conflict:')) {
+      const other = err.slice('locked-conflict:'.length);
+      const otherTitle = currentPayload?.shortcuts.find(s => s.action === other)?.title ?? other;
+      shortcutAlertText = `That shortcut is reserved by "${otherTitle}" and cannot be reassigned.`;
+      shortcutAlertKind = 'locked';
+      updateShortcutsList();
+    } else if (err.startsWith('conflict:')) {
+      const other = err.slice('conflict:'.length);
+      const otherTitle = currentPayload?.shortcuts.find(s => s.action === other)?.title ?? other;
+      pendingConflictBind = req;
+      conflictMsg.textContent = `This shortcut is already assigned to "${otherTitle}". Reassign it?`;
+      conflictDialog.showModal();
+      updateShortcutsList();
+    } else {
+      shortcutAlertText = `Could not bind shortcut (${err || 'invalid'}).`;
+      shortcutAlertKind = 'error';
+      updateShortcutsList();
+    }
+  });
+}, true);
+
+function updateShortcutsList(): void {
+  if (!currentPayload)
+    return;
+  const groupsEl = document.getElementById('shortcuts-groups');
+  const alertEl = document.getElementById('shortcuts-alert');
+  if (!groupsEl || !alertEl)
+    return;
+
+  if (shortcutAlertText) {
+    alertEl.textContent = shortcutAlertText;
+    alertEl.dataset['kind'] = shortcutAlertKind;
+    alertEl.hidden = false;
+  } else {
+    alertEl.hidden = true;
+  }
+
+  const q = shortcutsQuery.trim().toLowerCase();
+  const filtered = currentPayload.shortcuts.filter(
+      s => !q || `${s.title} ${s.action} ${s.display_chord} ${s.category}`.toLowerCase().includes(q));
+
+  groupsEl.replaceChildren();
+  const orderedGroups: Array<{name: string; items: ShortcutItem[]}> = [];
+  const customized = filtered.filter(s => s.customized);
+  if (customized.length > 0)
+    orderedGroups.push({name: 'Customized', items: customized});
+
+  const byCat = new Map<string, ShortcutItem[]>();
+  for (const s of filtered) {
+    let arr = byCat.get(s.category);
+    if (!arr) {
+      arr = [];
+      byCat.set(s.category, arr);
+    }
+    arr.push(s);
+  }
+  for (const [name, items] of byCat)
+    orderedGroups.push({name, items});
+
+  if (orderedGroups.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('p', 'muted', 'No shortcuts match your search.'));
+    groupsEl.appendChild(empty);
+    return;
+  }
+
+  for (const group of orderedGroups) {
+    const card = el('div', 'card');
+    card.appendChild(el('div', 'card-title', group.name));
+    for (const sc of group.items) {
+      const row = el('div', 'shortcut-row');
+      row.dataset['action'] = sc.action;
+      row.dataset['customized'] = String(sc.customized);
+
+      const text = el('div', 'row-text');
+      text.appendChild(el('span', 'row-label', sc.title));
+      if (sc.locked)
+        text.appendChild(el('span', 'row-desc', 'Reserved browser shortcut'));
+
+      const controls = el('div', 'shortcut-controls');
+
+      const keyBtn = el('button', 'shortcut-keycap');
+      keyBtn.type = 'button';
+      keyBtn.dataset['action'] = sc.action;
+      const isRec = recordingAction === sc.action;
+      keyBtn.dataset['recording'] = String(isRec);
+      keyBtn.textContent = isRec ? 'Press keys...' : (sc.display_chord || 'Not set');
+      keyBtn.disabled = sc.locked;
+      keyBtn.addEventListener('click', () => {
+        if (sc.locked)
+          return;
+        shortcutAlertText = '';
+        recordingAction = recordingAction === sc.action ? '' : sc.action;
+        const hint = document.getElementById('shortcuts-art-hint');
+        if (hint)
+          hint.textContent = recordingAction
+              ? `Recording shortcut for "${sc.title}"...`
+              : 'Click a keycap to record a new chord.';
+        updateShortcutsList();
+        if (recordingAction) {
+          const fresh = document.querySelector<HTMLButtonElement>(
+              `.shortcut-keycap[data-action="${sc.action}"]`);
+          fresh?.focus();
+        }
+      });
+      controls.appendChild(keyBtn);
+
+      const polSel = el('select', 'shortcut-conflict');
+      polSel.setAttribute('aria-label', `Website conflict policy for ${sc.title}`);
+      polSel.disabled = sc.locked;
+      for (const [val, label] of [
+        ['browser', 'Browser'],
+        ['ask', 'Ask'],
+        ['website', 'Website'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val ?? 'browser';
+        opt.textContent = label ?? '';
+        polSel.appendChild(opt);
+      }
+      polSel.value = sc.conflict;
+      polSel.addEventListener('change', () => {
+        void runCommand(handler, 'settings.shortcuts.set_conflict', {
+          action: sc.action,
+          policy: polSel.value,
+        });
+      });
+      controls.appendChild(polSel);
+
+      if (sc.customized) {
+        const resetBtn = el('button', 'icon-btn shortcut-reset');
+        resetBtn.type = 'button';
+        resetBtn.title = `Reset to ${sc.default_chord || 'default'}`;
+        resetBtn.setAttribute('aria-label', `Reset ${sc.title}`);
+        resetBtn.appendChild(svgIcon('retry', 13));
+        resetBtn.addEventListener('click', () => {
+          void runCommand(handler, 'settings.shortcuts.reset', {action: sc.action, force: true});
+        });
+        controls.appendChild(resetBtn);
+      }
+
+      row.append(text, controls);
+      card.appendChild(row);
+    }
+    groupsEl.appendChild(card);
+  }
+}
+
+// --- Containers list rendering -----------------------------------------------
+
+function reorderContainerByOffset(id: string, delta: number): void {
+  if (!currentPayload)
+    return;
+  const ids = currentPayload.containers.map(c => c.id);
+  const idx = ids.indexOf(id);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length)
+    return;
+  const moved = ids.splice(idx, 1)[0]!;
+  ids.splice(nextIdx, 0, moved);
+  void runCommand(handler, 'settings.containers.reorder', {order: ids});
+}
+
+function updateContainersList(): void {
+  if (!currentPayload)
+    return;
+  const list = document.getElementById('containers-list');
+  if (!list)
+    return;
+  list.replaceChildren();
+  if (currentPayload.containers.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('p', 'muted', 'No containers configured.'));
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const c of currentPayload.containers) {
+    const row = el('div', 'container-row');
+    row.dataset['containerId'] = c.id;
+    row.dataset['containerName'] = c.name;
+    row.dataset['color'] = c.color;
+    row.dataset['icon'] = c.icon;
+    row.tabIndex = 0;
+    row.draggable = true;
+
+    row.addEventListener('keydown', (ev) => {
+      if (ev.altKey && ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        reorderContainerByOffset(c.id, -1);
+      } else if (ev.altKey && ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        reorderContainerByOffset(c.id, 1);
+      }
+    });
+
+    row.addEventListener('dragstart', (ev) => {
+      draggingContainerId = c.id;
+      ev.dataTransfer?.setData('text/plain', c.id);
+    });
+    row.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const before = ev.clientY < rect.top + rect.height / 2;
+      row.classList.toggle('drop-before', before);
+      row.classList.toggle('drop-after', !before);
+    });
+    row.addEventListener('dragleave', () => {
+      row.classList.remove('drop-before', 'drop-after');
+    });
+    row.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const before = ev.clientY < rect.top + rect.height / 2;
+      row.classList.remove('drop-before', 'drop-after');
+      const src = draggingContainerId || ev.dataTransfer?.getData('text/plain') || '';
+      draggingContainerId = '';
+      if (!src || src === c.id || !currentPayload)
+        return;
+      const ids = currentPayload.containers.map(x => x.id).filter(x => x !== src);
+      const targetIdx = ids.indexOf(c.id);
+      if (targetIdx < 0)
+        return;
+      ids.splice(before ? targetIdx : targetIdx + 1, 0, src);
+      void runCommand(handler, 'settings.containers.reorder', {order: ids});
+    });
+
+    const badge = el('div', 'container-badge');
+    badge.style.background = containerColorHex(c.color);
+    badge.appendChild(svgIcon(c.icon, 15));
+
+    const text = el('div', 'row-text');
+    text.appendChild(el('span', 'row-label', c.name));
+    text.appendChild(el('span', 'row-desc', c.tab_count === 1 ? '1 open tab' : `${c.tab_count} open tabs`));
+
+    const editBtn = el('button', 'pill-btn container-edit', 'Edit');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', () => openContainerDialog(c));
+
+    const delBtn = el('button', 'icon-btn container-delete');
+    delBtn.type = 'button';
+    delBtn.title = `Delete ${c.name}`;
+    delBtn.setAttribute('aria-label', `Delete ${c.name}`);
+    delBtn.appendChild(svgIcon('trash', 14));
+    delBtn.addEventListener('click', () => {
+      if (c.tab_count > 0) {
+        deletingContainerId = c.id;
+        containerDelTitle.textContent = `Delete "${c.name}"?`;
+        containerDelMsg.textContent =
+            `This container currently has ${c.tab_count} open tab${c.tab_count === 1 ? '' : 's'}. Deleting it will close those tabs.`;
+        containerDelDialog.showModal();
+      } else {
+        void runCommand(handler, 'settings.containers.delete', {id: c.id});
+      }
+    });
+
+    row.append(badge, text, editBtn, delBtn);
+    list.appendChild(row);
+  }
+}
+
+// --- Search engines rendering ------------------------------------------------
+
+function updateSearchEngines(): void {
+  if (!currentPayload)
+    return;
+  const defSel = document.getElementById('search-default-select') as HTMLSelectElement | null;
+  if (defSel) {
+    defSel.replaceChildren();
+    let defId = '';
+    for (const eng of currentPayload.search_engines) {
+      const opt = document.createElement('option');
+      opt.value = eng.id;
+      opt.textContent = eng.name;
+      defSel.appendChild(opt);
+      if (eng.is_default)
+        defId = eng.id;
+    }
+    defSel.value = defId;
+  }
+
+  const list = document.getElementById('search-engines-list');
+  const errEl = document.getElementById('search-keyword-error');
+  if (!list)
+    return;
+  list.replaceChildren();
+  for (const eng of currentPayload.search_engines) {
+    const row = el('div', 'setting-row');
+    row.dataset['engineId'] = eng.id;
+    const text = el('div', 'row-text');
+    text.appendChild(el('span', 'row-label', eng.name));
+    text.appendChild(el('span', 'row-desc', eng.url));
+
+    const controls = el('div', 'shortcut-controls');
+    const kwInput = el('input', 'keyword-input');
+    kwInput.type = 'text';
+    kwInput.value = eng.keyword;
+    kwInput.setAttribute('aria-label', `Keyword for ${eng.name}`);
+    const commitKeyword = async () => {
+      const next = kwInput.value.trim();
+      if (next === eng.keyword)
+        return;
+      const res = await runCommand(handler, 'settings.search.set_keyword', {
+        id: eng.id,
+        keyword: next,
+      });
+      if (!res.ok) {
+        if (errEl) {
+          errEl.textContent = res.error === 'duplicate-keyword'
+              ? `Keyword "${next}" is already used by another search engine.`
+              : 'Keyword cannot be empty.';
+          errEl.hidden = false;
+        }
+        kwInput.value = eng.keyword;
+      } else if (errEl) {
+        errEl.hidden = true;
+      }
+    };
+    kwInput.addEventListener('change', () => void commitKeyword());
+    controls.appendChild(kwInput);
+
+    if (!eng.is_builtin && !eng.is_default) {
+      const rmBtn = el('button', 'icon-btn');
+      rmBtn.type = 'button';
+      rmBtn.title = `Remove ${eng.name}`;
+      rmBtn.appendChild(svgIcon('trash', 14));
+      rmBtn.addEventListener('click', () => {
+        void runCommand(handler, 'settings.search.remove', {id: eng.id});
+      });
+      controls.appendChild(rmBtn);
+    }
+
+    row.append(text, controls);
+    list.appendChild(row);
+  }
+}
+
+// --- Full sync from model ----------------------------------------------------
+
+function renderSidebar(): void {
+  if (!currentModel || !currentPayload)
+    return;
+  categoriesNav.replaceChildren();
+  const visibleCats = currentModel.navigation.filter(
+      n => n.id !== 'containers' || currentPayload?.containers_enabled);
+
+  for (const nav of visibleCats) {
+    const btn = el('button', 'cat-btn');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    btn.dataset['pane'] = nav.id;
+    btn.setAttribute('aria-selected', String(nav.id === currentModel.section));
+    btn.appendChild(svgIcon(nav.id, 15));
+    btn.appendChild(el('span', '', nav.label));
+    btn.addEventListener('click', () => {
+      if (currentModel?.query) {
+        filterInput.value = '';
+        filterClearBtn.hidden = true;
+        handler.filter('');
+      }
+      handler.selectSection(nav.id);
+    });
+    btn.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')
+        return;
+      ev.preventDefault();
+      const buttons = Array.from(categoriesNav.querySelectorAll<HTMLButtonElement>('.cat-btn'));
+      const idx = buttons.indexOf(btn);
+      const next = buttons[(idx + (ev.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length];
+      if (next?.dataset['pane']) {
+        next.focus();
+        handler.selectSection(next.dataset['pane']);
+      }
+    });
+    categoriesNav.appendChild(btn);
+  }
+}
+
+function syncControls(): void {
+  if (!currentModel || !currentPayload)
+    return;
+  const p = currentPayload.prefs;
+
+  // Filter input
+  if (document.activeElement !== filterInput)
+    filterInput.value = currentModel.query;
+  filterClearBtn.hidden = !currentModel.query;
+
+  // All generic boolean toggles
+  for (const sw of panesRoot.querySelectorAll<HTMLButtonElement>('button.switch[data-pref-key]')) {
+    const key = sw.dataset['prefKey'] as keyof SettingsPrefs;
+    sw.setAttribute('aria-checked', String(Boolean(p[key])));
+  }
+
+  // Dependent rows
+  for (const row of panesRoot.querySelectorAll<HTMLElement>('[data-depends-on]')) {
+    const dep = row.dataset['dependsOn'] as keyof SettingsPrefs;
+    row.dataset['disabled'] = String(!p[dep]);
+  }
+
+  // General specifics
+  const defaultBanner = document.getElementById('default-browser-banner');
+  if (defaultBanner)
+    defaultBanner.hidden = currentPayload.is_default_browser;
+  const dlPath = document.getElementById('general-download-path');
+  if (dlPath)
+    dlPath.textContent = p.download_dir;
+  const syncDesc = document.getElementById('general-sync-desc');
+  if (syncDesc)
+    syncDesc.textContent = p.sync_normal_tabs ? 'Syncing Spaces, pinned tabs, and normal tabs.' : 'Syncing Spaces and pinned tabs.';
+  syncNormalToggle.setAttribute('aria-checked', String(p.sync_normal_tabs));
+  const verEl = document.getElementById('general-version-text');
+  if (verEl)
+    verEl.textContent = `Version ${currentPayload.app_version} · ${currentPayload.engine_version}`;
+
+  // Appearance layout radios
+  for (const opt of panesRoot.querySelectorAll<HTMLButtonElement>('.layout-option')) {
+    opt.setAttribute('aria-checked', String(opt.dataset['layout'] === currentPayload.layout));
+  }
+
+  // Tabs select
+  const pinnedClose = document.getElementById('pref-pinned-close') as HTMLSelectElement | null;
+  if (pinnedClose)
+    pinnedClose.value = p.pinned_close_behavior;
+
+  // Links specifics
+  const littleExt = document.getElementById('pref-little-external');
+  littleExt?.setAttribute('aria-checked', String(p.default_external_route === 'little'));
+  const littleSc = document.getElementById('links-little-shortcut');
+  if (littleSc)
+    littleSc.textContent = p.little_shortcut || 'Not set';
+  const glanceGroup = document.getElementById('pref-glance-modifier');
+  if (glanceGroup) {
+    for (const btn of glanceGroup.querySelectorAll<HTMLButtonElement>('[data-glance-mod]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset['glanceMod'] === p.glance_modifier));
+    }
+  }
+
+  // Language select
+  const langSel = document.getElementById('language-select') as HTMLSelectElement | null;
+  if (langSel) {
+    langSel.replaceChildren();
+    for (const loc of currentPayload.locales) {
+      const opt = document.createElement('option');
+      opt.value = loc.code;
+      opt.textContent = loc.name;
+      langSel.appendChild(opt);
+    }
+    langSel.value = p.app_locale;
+  }
+
+  // Advanced hardware acceleration visibility
+  const hwRow = document.getElementById('row-hw-accel');
+  if (hwRow)
+    hwRow.hidden = p.recommended_perf;
+
+  // Dynamic lists
+  updateContainersList();
+  updateSearchEngines();
+  updateShortcutsList();
+}
+
+function applyPaneVisibilityAndFilter(): void {
+  if (!currentModel || !currentPayload)
+    return;
+  const query = currentModel.query.trim().toLowerCase();
+  const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
+  const filtering = tokens.length > 0;
+  document.documentElement.dataset['filtering'] = String(filtering);
+
+  let anyMatch = false;
+  for (const pane of panesRoot.querySelectorAll<HTMLElement>('.settings-pane')) {
+    const paneId = pane.dataset['pane'] ?? '';
+    const excluded = pane.dataset['filterExclude'] === 'true';
+    const catBtn = categoriesNav.querySelector<HTMLElement>(`.cat-btn[data-pane="${paneId}"]`);
+
+    if (!filtering) {
+      pane.hidden = paneId !== currentModel.section;
+      catBtn?.removeAttribute('data-filter-miss');
+      for (const item of pane.querySelectorAll<HTMLElement>('[data-filter-hidden]'))
+        item.removeAttribute('data-filter-hidden');
+      for (const card of pane.querySelectorAll<HTMLElement>('.card'))
+        card.hidden = false;
+      continue;
+    }
+
+    if (excluded || (paneId === 'containers' && !currentPayload.containers_enabled)) {
+      pane.hidden = true;
+      catBtn?.setAttribute('data-filter-miss', 'true');
+      continue;
+    }
+
+    let paneMatched = false;
+    for (const card of pane.querySelectorAll<HTMLElement>('.card, .default-banner')) {
+      const rows = Array.from(card.querySelectorAll<HTMLElement>('[data-search-text]'));
+      if (rows.length > 0) {
+        let cardMatched = false;
+        for (const row of rows) {
+          if (row.id === 'row-hw-accel' && currentPayload.prefs.recommended_perf) {
+            row.setAttribute('data-filter-hidden', 'true');
+            continue;
+          }
+          const hay = (row.dataset['searchText'] ?? '') + ' ' + (pane.dataset['filterTitle'] ?? '').toLowerCase();
+          const hit = tokens.every(t => hay.includes(t));
+          if (hit) {
+            row.removeAttribute('data-filter-hidden');
+            cardMatched = true;
+          } else {
+            row.setAttribute('data-filter-hidden', 'true');
+          }
+        }
+        card.hidden = !cardMatched;
+        if (cardMatched)
+          paneMatched = true;
+      } else {
+        const hay = (card.dataset['searchText'] ?? card.textContent ?? '').toLowerCase();
+        const hit = tokens.every(t => hay.includes(t));
+        card.hidden = !hit;
+        if (hit)
+          paneMatched = true;
+      }
+    }
+    pane.hidden = !paneMatched;
+    if (paneMatched) {
+      anyMatch = true;
+      catBtn?.removeAttribute('data-filter-miss');
+    } else {
+      catBtn?.setAttribute('data-filter-miss', 'true');
+    }
+  }
+
+  for (const row of panesRoot.querySelectorAll<HTMLElement>('[data-search-text]')) {
+    if (row.hasAttribute('data-filter-hidden'))
+      row.style.display = 'none';
+    else
+      row.style.display = '';
+  }
+
+  emptyStateEl.hidden = !filtering || anyMatch;
+}
+
+page.update.addListener((model: PanelModel) => {
+  currentModel = model;
+  currentPayload = JSON.parse(model.payload || '{}') as SettingsPayload;
+  buildPanesOnce();
+  renderSidebar();
+  syncControls();
+  applyPaneVisibilityAndFilter();
+});
+
+page.readRendered.addListener(() => {
+  const sidebarOk = categoriesNav.querySelectorAll('.cat-btn').length > 0;
+  const visiblePane = panesRoot.querySelector<HTMLElement>('.settings-pane:not([hidden])');
+  const contentOk =
+      Boolean(visiblePane?.checkVisibility({visibilityProperty: true})) ||
+      emptyStateEl.checkVisibility({visibilityProperty: true});
+  return {rendered: sidebarOk && contentOk, anchorPosition: ''};
+});
+
+handler.observe(page.$.bindNewPipeAndPassRemote());

@@ -502,6 +502,52 @@ self.onmessage = event => event.source.postMessage(Notification.permission);
                     self._send_html(_html_doc(title, body))
                     return
 
+                if path == "/download-trigger":
+                    body = (
+                        "<h1>Download Fixture</h1>"
+                        '<a id="start-download" href="/download-slow" download="slow-fixture.bin">Start Download</a>'
+                    )
+                    self._send_html(_html_doc("Download Fixture", body))
+                    return
+
+                if path == "/download-slow":
+                    chunk_size = 16384
+                    chunks = min(100, max(5, int((qs.get("chunks") or ["40"])[0])))
+                    delay_ms = min(1000, max(20, int((qs.get("delay_ms") or ["150"])[0])))
+                    total_size = chunk_size * chunks
+                    start = 0
+                    range_hdr = self.headers.get("Range")
+                    if range_hdr and range_hdr.startswith("bytes="):
+                        try:
+                            start = int(range_hdr[len("bytes="):].split("-")[0] or "0")
+                        except ValueError:
+                            start = 0
+                    start = max(0, min(start, total_size))
+                    remaining = total_size - start
+                    if start > 0:
+                        self.send_response(206)
+                        self.send_header("Content-Range", f"bytes {start}-{total_size - 1}/{total_size}")
+                    else:
+                        self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Disposition", 'attachment; filename="slow-fixture.bin"')
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(remaining))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    payload_chunk = b"O" * chunk_size
+                    sent = 0
+                    try:
+                        while sent < remaining:
+                            n = min(chunk_size, remaining - sent)
+                            self.wfile.write(payload_chunk[:n])
+                            self.wfile.flush()
+                            sent += n
+                            time.sleep(delay_ms / 1000.0)
+                    except OSError:
+                        pass
+                    return
+
                 if path == "/slow":
                     delay_ms = min(10000, max(100, int((qs.get("ms") or ["3600"])[0])))
                     head_chunk = b"<!doctype html><html><head><title>Slow Page</title></head><body><h1>Loading...</h1>"

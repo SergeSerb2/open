@@ -7,9 +7,13 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
-    "rootDirs": [".", "./sidebar", "./types"]
+    "rootDirs": [".", "./sidebar", "./panels", "./types"]
   },
   "files": [
+    "panels/common.ts",
+    "panels/icons.ts",
+    "panels/library.ts",
+    "panels/settings.ts",
     "sidebar/model.ts",
     "sidebar/folder-icon.ts",
     "sidebar/media.ts",

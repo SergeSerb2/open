@@ -27,7 +27,14 @@ SITE = {
     "site-control": ("Site Control", "Opened from the URL pill on the start fixture."),
     "boost-editor": ("Boost editor", "New Boost before any changes."),
 }
+PANELS = {
+    "library-history": ("Library · History", "Library drawer opened to History section."),
+    "library-routing": ("Library · Space Routing", "Library drawer opened to Space Routing section."),
+    "settings-general": ("Settings · General", "Standalone Settings dialog on General pane."),
+    "settings-shortcuts": ("Settings · Shortcuts", "Standalone Settings dialog on Keyboard Shortcuts pane."),
+}
 STATES.update(SITE)
+STATES.update(PANELS)
 STYLE = """
 body{background:#111519;color:#e6edf1;font:16px/1.5 system-ui;margin:3vw}
 a{color:#8cded2} nav{position:sticky;top:0;background:#111519;padding:12px 0}
@@ -98,6 +105,91 @@ def capture_site(app, binary):
             fixture.close()
 
 
+def capture_panels(app, binary):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/e2e"))
+    from fixtures_server import FixtureServer
+    from scenarios.p0 import bootstrap_start
+
+    for theme in ("light", "dark"):
+        dest = ROOT / theme / app
+        dest.mkdir(parents=True, exist_ok=True)
+        fixture = FixtureServer()
+        opts = dict(fixture_origin=fixture.origin, scale=1, dark_mode=theme == "dark", log_dir=dest)
+        if app == "open":
+            from backend_open import OpenBackend
+            args = ["--headless", "--screen-info={1440x900}"]
+            browser = OpenBackend(binary.resolve(), extra_args=args, **opts)
+            prefs = browser.profile_dir / "Default" / "Preferences"
+            prefs.parent.mkdir()
+            prefs.write_text(json.dumps({"browser": {"theme": {"color_scheme2": 1 if theme == "light" else 2}}}))
+        else:
+            from backend_zen import ZenBackend
+            from PIL import ImageGrab
+            browser = ZenBackend(alt_origin=fixture.alt_origin, **opts)
+        try:
+            browser.launch()
+            w, s1, _ = bootstrap_start(browser, fixture)
+            # Visit a deterministic page so History is populated identically.
+            visit_url = fixture.url("p/visual-history")
+            t = browser.call("tab.open", window=w, url=visit_url, space=s1, foreground=True)["tab"]
+            browser.wait_for_load(t, expected_url=visit_url)
+            for key in PANELS:
+                png = dest / f"{key}.png"
+                if key.startswith("library-"):
+                    tab_name = "history" if key == "library-history" else "space-routing"
+                    if not browser.call("library.state", window=w)["open"]:
+                        browser.call("library.toggle", window=w, tab=tab_name)
+                    else:
+                        browser.call("library.toggle", window=w, tab=tab_name)
+                    time.sleep(0.7)
+                    if app == "open":
+                        box = browser.call("library.rendered", window=w, selector="#library-root")
+                        browser.call("capture.window", window=w, path=str(png))
+                        rect = [0, 0, int(round(box["width"])), int(round(box["height"]))] if box else [0, 0, 418, 900]
+                    else:
+                        browser.call("capture.window", window=w, path=str(png))
+                        rect = browser._client.execute_script("""
+                            const lib = document.querySelector('zen-library');
+                            if (!lib) return [0, 0, 418, 900];
+                            const r = lib.getBoundingClientRect();
+                            return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+                        """)
+                else:
+                    if browser.call("library.state", window=w)["open"]:
+                        browser.call("library.toggle", window=w)
+                    pane = "general" if key == "settings-general" else "shortcuts"
+                    browser.call("settings.open", pane=pane)
+                    time.sleep(0.8)
+                    if app == "open":
+                        cap = browser.call("settings.capture", path=str(png))
+                        rect = [0, 0, int(cap["width"]), int(cap["height"])]
+                    else:
+                        full = ImageGrab.grab(xdisplay=browser.display)
+                        raw = browser._client.execute_script("""
+                            const win = Services.wm.getMostRecentWindow('Zen:Settings');
+                            if (!win) return null;
+                            return [Math.round(win.screenX), Math.round(win.screenY),
+                                    Math.round(win.outerWidth), Math.round(win.outerHeight)];
+                        """)
+                        if raw:
+                            x, y, rw, rh = raw
+                            x0, y0 = max(0, x), max(0, y)
+                            x1, y1 = min(full.width, x + rw), min(full.height, y + rh)
+                            cropped = full.crop((x0, y0, x1, y1))
+                            cropped.save(png)
+                            rect = [0, 0, cropped.width, cropped.height]
+                        else:
+                            full.save(png)
+                            rect = [0, 0, full.width, full.height]
+                (dest / f"{key}.json").write_text(json.dumps({"rect": rect}))
+                print(png, rect, flush=True)
+            if browser.call("settings.state")["open"]:
+                browser.call("settings.close")
+        finally:
+            browser.close()
+            fixture.close()
+
+
 def changed(diff):
     from PIL import ImageChops
 
@@ -145,19 +237,25 @@ def section(theme, key, title, note, root=ROOT):
         name = "menu-root" if (app, key) == ("zen", "menu") else key
         path = base / f"{name}.png"
         image = Image.open(path).convert("RGB")
-        if image.size != (1440, 900):
+        if key not in PANELS and image.size != (1440, 900):
             raise ValueError(path)
         files.append(path)
         images.append(image)
         data = json.loads((base / f"{key}.json").read_text())
         receipts.append(data)
-        if key in SITE:
+        if key in SITE or key in PANELS:
             rect = tuple(round(v) for v in data["rect"])
             boxes.append(rect)
-            details.append(f"<li>{app.title()} · x, y, width, height {rect}</li>")
+            details.append(f"<li>{app.title()} · size {image.size}, rect {rect}</li>")
         else:
             details.append(f"<li>{app.title()} · {metrics(data, key=key)}</li>")
-    diff = ImageChops.difference(*images)
+    if images[0].size != images[1].size:
+        w_min = min(images[0].width, images[1].width)
+        h_min = min(images[0].height, images[1].height)
+        aligned = [im.crop((0, 0, w_min, h_min)) for im in images]
+        diff = ImageChops.difference(*aligned)
+    else:
+        diff = ImageChops.difference(*images)
     out = root / theme / f"{key}-diff.png"
     diff.point(lambda v: min(255, v * 4)).save(out)
     files.append(out)
@@ -167,21 +265,27 @@ def section(theme, key, title, note, root=ROOT):
     if boxes:
         # Align by measured origins. Include the background around a smaller panel.
         width, height = (max(box[i] for box in boxes) for i in (2, 3))
+        if key in PANELS and key.startswith("settings-"):
+            width = min(im.width for im in images)
+            height = min(im.height for im in images)
         crops = [im.crop((x, y, x + width, y + height))
                  for im, (x, y, _, _) in zip(images, boxes)]
         panel = ImageChops.difference(*crops)
         panel.point(lambda v: min(255, v * 4)).save(root / theme / f"{key}-panel-diff.png")
-        note += f" Aligned {width} × {height} panel difference {changed(panel):.2%}."
-        print(theme, key, boxes, f"panel {changed(panel):.2%}, window {share:.2%}")
+        panel_share = changed(panel)
+        note += f" Aligned {width} × {height} panel difference {panel_share:.2%}."
+        print(theme, key, boxes, f"panel {panel_share:.2%}, window {share:.2%}")
+        sidebar_share = panel_share
     else:
         sb_w = int(round(receipts[0]["ui.layout"]["regions"]["sidebar"]["width"]))
         if sb_w <= 0:
             raise ValueError(f"Invalid measured sidebar width: {sb_w}")
         sidebar_share = changed(diff.crop((0, 0, sb_w, 900)))
         sb_note = f" ({sidebar_share:.2%} in sidebar 0..{sb_w}px)"
-    for point in [(50, 20), (600, 2), (250, 400), (800, 400), (50, 804), (1250, 25)]:
-        colors = " / ".join("#" + bytes(im.getpixel(point)).hex() for im in images)
-        details.append(f"<li>{point} &nbsp; {colors}</li>")
+    if all(im.width >= 1260 and im.height >= 810 for im in images):
+        for point in [(50, 20), (600, 2), (250, 400), (800, 400), (50, 804), (1250, 25)]:
+            colors = " / ".join("#" + bytes(im.getpixel(point)).hex() for im in images)
+            details.append(f"<li>{point} &nbsp; {colors}</li>")
     cards = ""
     for label, path in zip(("Open", "Zen", "Absolute RGB difference ×4"), files):
         url = path.relative_to(root)
@@ -317,6 +421,8 @@ if __name__ == "__main__":
                         help="Capture media/live-folder states for zen or open instead of building diff")
     parser.add_argument("--site-capture", choices=("open", "zen"))
     parser.add_argument("--site-only", action="store_true")
+    parser.add_argument("--panels-capture", choices=("open", "zen"))
+    parser.add_argument("--panels-only", action="store_true")
     parser.add_argument("--open-binary", type=Path, default=None)
     args = parser.parse_args()
     ROOT = args.root.resolve()
@@ -325,8 +431,15 @@ if __name__ == "__main__":
             parser.error("Open captures require --open-binary")
         capture_site(args.site_capture, args.open_binary)
         raise SystemExit(0)
+    if args.panels_capture:
+        if args.panels_capture == "open" and not args.open_binary:
+            parser.error("Open captures require --open-binary")
+        capture_panels(args.panels_capture, args.open_binary)
+        raise SystemExit(0)
     if args.site_only:
         selected = list(SITE.keys())
+    elif args.panels_only:
+        selected = list(PANELS.keys())
     elif args.only:
         selected = [k.strip() for k in args.only.split(",") if k.strip()]
     else:
@@ -342,10 +455,10 @@ if __name__ == "__main__":
             html_block, share, sb_share = section(theme, key, title, note, root=ROOT)
             blocks.append(html_block)
             rows.append((theme, key, share, sb_share))
-    index = ROOT / ("site.html" if args.site_only else "index.html")
+    index = ROOT / ("site.html" if args.site_only else "panels.html" if args.panels_only else "index.html")
     nav = (
         f'<a href="#light-{selected[0]}">Light</a> · <a href="#dark-{selected[0]}">Dark</a>'
-        if (args.site_only or args.only)
+        if (args.site_only or args.panels_only or args.only)
         else '<a href="#light-tabs">Light</a> · <a href="#dark-tabs">Dark</a> · '
         '<a href="light/open/env.txt">Open fonts</a> · <a href="light/zen/env.txt">Zen fonts</a>'
     )
