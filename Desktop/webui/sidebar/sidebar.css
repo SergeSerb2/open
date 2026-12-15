@@ -1777,7 +1777,10 @@ svg[filled] {
   background: var(--open-element-bg);
   font-weight: 500;
 
-  svg { width: 15px; height: 15px; }
+  svg {
+    width: 15px;
+    height: 15px;
+  }
   &:hover:enabled { background: var(--open-hover-bg); }
   &:disabled { opacity: 0.6; }
 }
