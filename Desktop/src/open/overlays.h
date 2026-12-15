@@ -1,6 +1,7 @@
 #ifndef OPEN_OVERLAYS_H_
 #define OPEN_OVERLAYS_H_
 
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -41,7 +42,10 @@ struct FrameMode {
 FrameMode GetFrameMode(views::View* view);
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
-void PinPopover(BrowserView* view, bool pinned);
+enum class PopoverOwner { kAppMenu, kSiteControl };
+void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned);
+class FloatingView;
+void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay);
 void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);

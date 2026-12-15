@@ -270,3 +270,32 @@ export interface ContextMenuHandlerRemote {
 export class ContextMenuHandler {
   static getRemote(): ContextMenuHandlerRemote;
 }
+
+export interface SiteModel {
+  x: number;
+  y: number;
+  right: boolean;
+  mac: boolean;
+  domain: string;
+  state: string;
+  defaults: string;
+}
+export interface SitePageRemote {}
+export class SitePageCallbackRouter {
+  $: {bindNewPipeAndPassRemote(): SitePageRemote};
+  update: {addListener(cb: (model: SiteModel) => void): number};
+}
+export interface SiteHandlerRemote {
+  observe(page: SitePageRemote): void;
+  setSolidRects(rects: SolidRect[]): void;
+  dismiss(): void;
+  action(action: string, id: string): void;
+  edit(id: string): Promise<{accepted: boolean}>;
+  save(style: string, shared: boolean): Promise<{saved: string|null}>;
+  pick(x: number, y: number, level: number): Promise<{selection: string|null}>;
+  preview(selector: string, visible: boolean): void;
+  capture(): Promise<{image: string|null}>;
+}
+export class SiteHandler {
+  static getRemote(): SiteHandlerRemote;
+}

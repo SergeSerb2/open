@@ -1,13 +1,23 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// Developer toolbar adapted from src/zen/browser-toolbar/ at a9b6d24f:
+// ZenBrowserToolbar.sys.mjs, zen-browser-toolbar.css,
+// zen-browser-toolbar.inc.xhtml and ZenPortraitCapture.sys.mjs.
+
 #include "open/chrome_views.h"
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string>
 
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -16,7 +26,12 @@
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_change_registrar.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/url_formatter/url_formatter.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -25,12 +40,18 @@
 #include "open/site_control.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkPathBuilder.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/compositor/layer.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/color_conversions.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
@@ -44,8 +65,12 @@
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/button.h"
+#include "ui/views/controls/button/checkbox.h"
+#include "ui/views/controls/image_view.h"
 #include "ui/views/controls/label.h"
+#include "ui/views/controls/slider.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/view.h"
@@ -56,6 +81,12 @@ namespace open_desktop {
 namespace {
 
 enum class IconKind {
+  kDeveloper,
+  kPortrait,
+  kScreenshot,
+  kConsole,
+  kNetwork,
+  kInspector,
   kDots,
   kSidebar,
   kBack,
@@ -93,6 +124,69 @@ void PaintGlyph(gfx::Canvas* canvas,
   fill.setColor(color);
 
   switch (kind) {
+    case IconKind::kDeveloper: {
+      SkPathBuilder p;
+      p.moveTo(pt(5, 4)).lineTo(pt(1, 8)).lineTo(pt(5, 12));
+      p.moveTo(pt(11, 4)).lineTo(pt(15, 8)).lineTo(pt(11, 12));
+      p.moveTo(pt(9, 2)).lineTo(pt(7, 14));
+      canvas->DrawPath(p.detach(), stroke);
+      break;
+    }
+    case IconKind::kPortrait: {
+      canvas->DrawRoundRect(gfx::RectF(ox + sc(2), oy + sc(2), sc(12), sc(12)),
+                            sc(2), stroke);
+      SkPathBuilder p;
+      p.moveTo(pt(2, 11)).lineTo(pt(6, 7)).lineTo(pt(10, 11)).lineTo(pt(14, 8));
+      canvas->DrawPath(p.detach(), stroke);
+      canvas->DrawCircle(gfx::PointF(ox + sc(11), oy + sc(5)), sc(1.3f), fill);
+      break;
+    }
+    case IconKind::kScreenshot: {
+      SkPathBuilder p;
+      p.moveTo(pt(1, 5))
+          .lineTo(pt(5, 5))
+          .lineTo(pt(6, 3))
+          .lineTo(pt(10, 3))
+          .lineTo(pt(11, 5))
+          .lineTo(pt(15, 5))
+          .lineTo(pt(15, 14))
+          .lineTo(pt(1, 14))
+          .close();
+      canvas->DrawPath(p.detach(), stroke);
+      canvas->DrawCircle(gfx::PointF(ox + sc(8), oy + sc(9)), sc(2.5f), stroke);
+      break;
+    }
+    case IconKind::kConsole: {
+      SkPathBuilder p;
+      p.moveTo(pt(2, 4)).lineTo(pt(6, 8)).lineTo(pt(2, 12));
+      p.moveTo(pt(8, 12)).lineTo(pt(14, 12));
+      canvas->DrawPath(p.detach(), stroke);
+      break;
+    }
+    case IconKind::kNetwork: {
+      SkPathBuilder p;
+      p.moveTo(pt(1, 8))
+          .lineTo(pt(4, 8))
+          .lineTo(pt(6, 2))
+          .lineTo(pt(9, 14))
+          .lineTo(pt(12, 8))
+          .lineTo(pt(15, 8));
+      canvas->DrawPath(p.detach(), stroke);
+      break;
+    }
+    case IconKind::kInspector: {
+      SkPathBuilder p;
+      p.moveTo(pt(3, 1))
+          .lineTo(pt(14, 8))
+          .lineTo(pt(9, 9))
+          .lineTo(pt(12, 14))
+          .lineTo(pt(9, 15))
+          .lineTo(pt(6, 10))
+          .lineTo(pt(3, 13))
+          .close();
+      canvas->DrawPath(p.detach(), stroke);
+      break;
+    }
     case IconKind::kDots: {
       const float r = sc(1.15f);
       for (float cx : {3.f, 8.f, 13.f}) {
@@ -358,6 +452,7 @@ class UrlbarTrailingControls : public views::View {
         base::BindRepeating(&UrlbarTrailingControls::OnSiteSettings,
                             base::Unretained(this)),
         IconKind::kSliders, u"Site Control", 26, 15));
+    site_button_->SetID(kSiteButtonId);
     SetVisible(false);
   }
 
@@ -422,6 +517,158 @@ std::u16string FormatCompactHost(const GURL& url) {
 
 }  // namespace
 
+namespace {
+constexpr int kPaneSiteId = 819517;
+constexpr int kDeveloperHeight = 40;
+
+// Render a small preview while dragging the hue slider. Only allocate a
+// display-resolution bitmap when Copy is pressed.
+class PortraitDialog : public views::BubbleDialogDelegate,
+                       public views::SliderListener {
+ public:
+  PortraitDialog(views::View* anchor, const SkBitmap& capture)
+      : BubbleDialogDelegate(anchor, views::BubbleBorder::TOP_RIGHT),
+        capture_(capture.asImage()),
+        size_(display::Screen::Get()
+                  ->GetDisplayNearestWindow(
+                      anchor->GetWidget()->GetNativeWindow())
+                  .GetSizeInPixel()) {
+    SetTitle(u"Frame screenshot");
+    SetButtonLabel(ui::mojom::DialogButton::kOk, u"Copy");
+    SetAcceptCallback(
+        base::BindOnce(&PortraitDialog::Copy, base::Unretained(this)));
+    auto* body = SetContentsView(std::make_unique<views::View>());
+    body->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 10));
+    preview_ = body->AddChildView(std::make_unique<views::ImageView>());
+    preview_->GetViewAccessibility().SetName(u"Screenshot preview");
+    plain_ = body->AddChildView(std::make_unique<views::Checkbox>(
+        u"Plain background",
+        base::BindRepeating(&PortraitDialog::Refresh, base::Unretained(this))));
+    hue_ = body->AddChildView(std::make_unique<views::Slider>(this));
+    hue_->GetViewAccessibility().SetName(u"Background hue");
+    hue_->SetValue(48.f / 360);
+    Refresh();
+  }
+
+ private:
+  void SliderValueChanged(views::Slider*,
+                          float value,
+                          float,
+                          views::SliderChangeReason) override {
+    hue_degrees_ = 360 * value;
+    Refresh();
+  }
+
+  SkColor Corner(float l, float chroma, float shift) const {
+    const float radians =
+        (hue_degrees_ + shift) * std::numbers::pi_v<float> / 180;
+    auto [x, y, z] = gfx::OklabToXYZD50(l, chroma * std::cos(radians),
+                                        chroma * std::sin(radians));
+    auto [r, g, b] = gfx::XYZD50ToSRGB(x, y, z);
+    return SkColor4f{r, g, b, 1}.toSkColor();
+  }
+
+  SkBitmap Render(int width, int height) const {
+    SkBitmap image;
+    image.allocN32Pixels(width, height);
+    SkCanvas canvas(image);
+    const SkSamplingOptions linear(SkFilterMode::kLinear);
+    if (plain_->GetChecked()) {
+      canvas.clear(0xff1c1c1e);
+    } else {
+      // Map the four texel centers to the corners of the output.
+      SkBitmap gradient;
+      gradient.allocN32Pixels(2, 2);
+      gradient.erase(Corner(.80f, .14f, -30), SkIRect::MakeXYWH(0, 0, 1, 1));
+      gradient.erase(Corner(.86f, .12f, 45), SkIRect::MakeXYWH(1, 0, 1, 1));
+      gradient.erase(Corner(.88f, .10f, -5), SkIRect::MakeXYWH(0, 1, 1, 1));
+      gradient.erase(Corner(.91f, .08f, 20), SkIRect::MakeXYWH(1, 1, 1, 1));
+      canvas.drawImageRect(
+          gradient.asImage(),
+          SkRect::MakeXYWH(-width * .5f, -height * .5f, width * 2, height * 2),
+          linear, nullptr);
+    }
+    float scale = std::min(width * .8f / capture_->width(),
+                           height * .76f / capture_->height());
+    auto card =
+        SkRect::MakeWH(capture_->width() * scale, capture_->height() * scale);
+    card.offset((width - card.width()) / 2, (height - card.height()) / 2);
+    float radius = card.height() * .018f;
+    canvas.clipRRect(SkRRect::MakeRectXY(card, radius, radius), true);
+    canvas.drawImageRect(capture_, card, linear, nullptr);
+    return image;
+  }
+
+  void Refresh() {
+    hue_->SetEnabled(!plain_->GetChecked());
+    auto image = Render(320, 320 * size_.height() / size_.width());
+    preview_->SetImage(ui::ImageModel::FromImageSkia(
+        gfx::ImageSkia::CreateFrom1xBitmap(image)));
+  }
+
+  void Copy() {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteImage(Render(size_.width(), size_.height()));
+  }
+
+  const sk_sp<SkImage> capture_;
+  const gfx::Size size_;
+  float hue_degrees_ = 48;
+  raw_ptr<views::ImageView> preview_;
+  raw_ptr<views::Checkbox> plain_;
+  raw_ptr<views::Slider> hue_;
+};
+
+class DeveloperAddress : public views::Label {
+  METADATA_HEADER(DeveloperAddress, views::Label)
+ public:
+  explicit DeveloperAddress(base::RepeatingClosure open)
+      : open_(std::move(open)) {
+    SetSelectable(true);
+    SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    SetAutoColorReadabilityEnabled(false);
+    SetEnabledColor(0xffdedce8);
+    SetFontList(gfx::FontList("Monospace, 12px"));
+    SetFocusBehavior(FocusBehavior::ALWAYS);
+  }
+
+ private:
+  void OnMouseReleased(const ui::MouseEvent& event) override {
+    views::Label::OnMouseReleased(event);
+    if (event.IsLeftMouseButton() && !HasSelection())
+      open_.Run();
+  }
+  bool OnKeyPressed(const ui::KeyEvent& event) override {
+    if (event.key_code() == ui::VKEY_RETURN ||
+        (!event.IsControlDown() && !event.IsAltDown() &&
+         !event.IsCommandDown() && event.GetCharacter() >= ' ')) {
+      open_.Run();
+      return true;
+    }
+    return views::Label::OnKeyPressed(event);
+  }
+  base::RepeatingClosure open_;
+};
+BEGIN_METADATA(DeveloperAddress)
+END_METADATA
+}  // namespace
+
+bool IsPaneSiteButton(BrowserView* owner, gfx::Point point) {
+  auto* pane = owner->GetActiveContentsContainerView();
+  if (!pane)
+    return false;
+  for (int id : {kPaneSiteId, kDeveloperMarkId}) {
+    auto* button = pane->GetViewByID(id);
+    if (button && button->IsDrawn() &&
+        views::View::ConvertRectToTarget(button, owner,
+                                         button->GetLocalBounds())
+            .Contains(point))
+      return true;
+  }
+  return false;
+}
+
 class SplitPaneHeader : public views::View, public content::WebContentsObserver {
   METADATA_HEADER(SplitPaneHeader, views::View)
  public:
@@ -445,8 +692,36 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
         base::BindRepeating(&SplitPaneHeader::Reload, base::Unretained(this)),
         IconKind::kReload, u"Reload", 26, 15));
 
+    mark_ = AddChildView(std::make_unique<IconButton>(
+        base::BindRepeating(&SplitPaneHeader::OpenSiteMenu,
+                            base::Unretained(this)),
+        IconKind::kDeveloper, u"Site settings", 28, 18));
+    mark_->SetID(kDeveloperMarkId);
+    address_ =
+        AddChildView(std::make_unique<DeveloperAddress>(base::BindRepeating(
+            &SplitPaneHeader::OpenAddress, base::Unretained(this))));
+    address_->SetProperty(
+        views::kFlexBehaviorKey,
+        views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
+                                 views::MaximumFlexSizeRule::kUnbounded));
+    auto add_tool = [&](IconKind kind, std::u16string name) {
+      auto* button = AddChildView(std::make_unique<IconButton>(
+          base::BindRepeating(&SplitPaneHeader::Tool, base::Unretained(this),
+                              kind),
+          kind, std::move(name), 28, 18));
+      button->SetIconColor(0xffdedce8);
+      return button;
+    };
+    copy_ = add_tool(IconKind::kLink, u"Copy URL");
+    portrait_ = add_tool(IconKind::kPortrait, u"Frame screenshot");
+    screenshot_ = add_tool(IconKind::kScreenshot, u"Take a screenshot");
+    console_ = add_tool(IconKind::kConsole, u"Console");
+    network_ = add_tool(IconKind::kNetwork, u"Network");
+    inspector_ = add_tool(IconKind::kInspector, u"Inspector");
+
     // Centered host box with link icon + compact host text.
     auto* center = AddChildView(std::make_unique<views::View>());
+    center_ = center;
     auto* center_layout = center->SetLayoutManager(
         std::make_unique<views::BoxLayout>(
             views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 4));
@@ -473,6 +748,7 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
         base::BindRepeating(&SplitPaneHeader::OpenSiteMenu,
                             base::Unretained(this)),
         IconKind::kSliders, u"Site settings", 26, 15));
+    site_->SetID(kPaneSiteId);
     split_layout_ = AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(&SplitPaneHeader::ToggleLayout,
                             base::Unretained(this)),
@@ -481,6 +757,45 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
         base::BindRepeating(&SplitPaneHeader::ClosePane,
                             base::Unretained(this)),
         IconKind::kClose, u"Close pane", 26, 15));
+
+    attached_ =
+        contents_view->AddWebContentsAttachedCallback(base::BindRepeating(
+            &SplitPaneHeader::Attached, base::Unretained(this)));
+    detached_ =
+        contents_view->AddWebContentsDetachedCallback(base::BindRepeating(
+            &SplitPaneHeader::Detached, base::Unretained(this)));
+    prefs_.Init(browser_view_->GetProfile()->GetPrefs());
+    prefs_.Add(
+        prefs::kDevToolsAvailability,
+        base::BindRepeating(&SplitPaneHeader::Refresh, base::Unretained(this)));
+    prefs_.Add(
+        "open.developer_mode",
+        base::BindRepeating(&SplitPaneHeader::Refresh, base::Unretained(this)));
+  }
+
+  void Attached(views::WebView* view) {
+    Observe(view->web_contents());
+    Refresh();
+  }
+  void Detached(views::WebView*) {
+    ClosePortrait();
+    Observe(nullptr);
+    SetVisible(false);
+  }
+
+  void OnBoundsChanged(const gfx::Rect&) override { SizeTools(); }
+
+  void OnPaintBackground(gfx::Canvas* canvas) override {
+    views::View::OnPaintBackground(canvas);
+    if (!developer_)
+      return;
+    cc::PaintFlags stripes;
+    stripes.setColor(0x0affffff);
+    stripes.setStrokeWidth(16);
+    for (int x = -height(); x < width() + height(); x += 45)
+      canvas->DrawLine(gfx::PointF(x, height()), gfx::PointF(x + height(), 0),
+                       stripes);
+    canvas->FillRect(gfx::Rect(0, height() - 1, width(), 1), 0x20ffffff);
   }
 
   void SetTopRoundedCorners(const gfx::RoundedCornersF& radii) {
@@ -504,9 +819,6 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     if (web_contents() != contents) {
       Observe(contents);
     }
-    SetVisible(is_in_split && contents != nullptr);
-    if (!GetVisible())
-      return;
     Refresh();
   }
 
@@ -522,13 +834,12 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   }
 
   // content::WebContentsObserver:
-  void DidFinishNavigation(content::NavigationHandle*) override {
-    if (GetVisible())
-      Refresh();
+  void PrimaryPageChanged(content::Page&) override {
+    ClosePortrait();
+    Refresh();
   }
   void NavigationEntryCommitted(const content::LoadCommittedDetails&) override {
-    if (GetVisible())
-      Refresh();
+    Refresh();
   }
   void DidChangeThemeColor() override {
     if (GetVisible())
@@ -547,6 +858,74 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     if (auto* tab = tabs::TabInterface::MaybeGetFromContents(contents)) {
       ActivateTab(tab);
     }
+  }
+
+  void SizeTools() {
+    copy_->SetVisible(developer_ && width() >= 400);
+    portrait_->SetVisible(developer_ && width() >= 480);
+    screenshot_->SetVisible(developer_ && width() >= 480);
+    console_->SetVisible(developer_ && width() >= 320);
+    network_->SetVisible(developer_ && width() >= 400);
+    inspector_->SetVisible(developer_ && width() >= 400);
+    split_layout_->SetVisible(is_in_split_ && (developer_ || is_active_) &&
+                              width() >= 320);
+  }
+
+  void OpenAddress() {
+    FocusPaneTab();
+    RunAction(browser_view_->browser(), "focusURLBar");
+  }
+
+  void Tool(IconKind kind) {
+    FocusPaneTab();
+    auto* page = web_contents();
+    if (kind == IconKind::kLink)
+      return CopyHostUrl();
+    if (kind == IconKind::kScreenshot) {
+      chrome::ScreenshotCapture(browser_view_->browser());
+      return;
+    }
+    if (kind == IconKind::kPortrait) {
+      auto* view = page->GetRenderWidgetHostView();
+      if (!view)
+        return ShowToast(browser_view_, "capture-error", "Capture unavailable",
+                         "");
+      view->CopyFromSurface(
+          {}, {}, base::Seconds(2),
+          base::BindOnce(&SplitPaneHeader::ShowPortrait, weak_.GetWeakPtr()));
+      return;
+    }
+    const char* panel = kind == IconKind::kConsole   ? "console"
+                        : kind == IconKind::kNetwork ? "network"
+                                                     : "elements";
+    DevToolsWindow::OpenDevToolsWindow(
+        page, browser_view_->GetProfile(),
+        DevToolsOpenedByAction::kPinnedToolbarButton,
+        content::DevToolsManagerDelegate::DevToolsOptions(std::string(panel)));
+  }
+
+  void ClosePortrait() {
+    weak_.InvalidateWeakPtrs();
+    capture_widget_.reset();
+    capture_dialog_.reset();
+  }
+
+  void ShowPortrait(const content::CopyFromSurfaceResult& result) {
+    if (!result.has_value())
+      return ShowToast(browser_view_, "capture-error", "Capture unavailable",
+                       "");
+    ClosePortrait();
+    capture_dialog_ =
+        std::make_unique<PortraitDialog>(portrait_, result->bitmap);
+    capture_widget_ = views::BubbleDialogDelegate::CreateBubble(
+        capture_dialog_.get(), base::BindOnce(
+                                   [](base::WeakPtr<SplitPaneHeader> header,
+                                      views::Widget::ClosedReason) {
+                                     if (header)
+                                       header->ClosePortrait();
+                                   },
+                                   weak_.GetWeakPtr()));
+    capture_widget_->Show();
   }
 
   void GoBack() {
@@ -614,9 +993,30 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   }
 
   void Refresh() {
-    auto* contents = contents_view_->web_contents();
-    if (!contents)
+    auto* contents = web_contents();
+    auto* profile = browser_view_->GetProfile();
+    developer_ = contents && site_control::DeveloperMode(profile, contents);
+    if (!developer_)
+      ClosePortrait();
+    SetVisible(contents && (is_in_split_ || developer_));
+    if (!GetVisible())
       return;
+    SetPreferredSize(
+        gfx::Size(0, developer_ ? kDeveloperHeight : kSplitPaneHeaderHeight));
+    if (developer_) {
+      auto* prefs = profile->GetPrefs();
+      if (!prefs->GetBoolean("open.developer_mode_unlocked"))
+        prefs->SetBoolean("open.developer_mode_unlocked", true);
+      address_->SetText(url_formatter::FormatUrl(contents->GetVisibleURL()));
+      mark_->SetIconColor(0xffdedce8);
+    }
+    mark_->SetVisible(developer_);
+    address_->SetVisible(developer_);
+    center_->SetVisible(!developer_);
+    back_->SetVisible(!developer_);
+    forward_->SetVisible(!developer_);
+    close_->SetVisible(is_in_split_);
+    SizeTools();
 
     const bool dark_theme = IsDarkTheme(GetNativeTheme());
     SkColor bg = dark_theme ? SkColorSetRGB(0x20, 0x20, 0x20)
@@ -631,6 +1031,8 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
       }
     }
 
+    if (developer_)
+      bg = 0xff323040;
     const bool light_surface = RelativeLuminance(bg) > 0.179;
     const SkColor fg = light_surface ? SkColorSetRGB(0x15, 0x14, 0x1a)
                                      : SkColorSetRGB(0xf7, 0xf6, 0xfb);
@@ -651,9 +1053,8 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
     // Match Zen zen-browser-toolbar.css:68-73: hide reload, site-info, and
     // layout buttons on inactive panes while keeping back/forward/host/close.
-    reload_->SetVisible(is_active_);
-    site_->SetVisible(is_active_);
-    split_layout_->SetVisible(is_active_);
+    reload_->SetVisible(!developer_ && is_active_);
+    site_->SetVisible(!developer_ && is_active_);
 
     InvalidateLayout();
     SchedulePaint();
@@ -661,6 +1062,19 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
   raw_ptr<BrowserView> browser_view_;
   raw_ptr<ContentsWebView> contents_view_;
+  bool developer_ = false;
+  base::CallbackListSubscription attached_;
+  base::CallbackListSubscription detached_;
+  PrefChangeRegistrar prefs_;
+  raw_ptr<views::View> center_ = nullptr;
+  raw_ptr<DeveloperAddress> address_ = nullptr;
+  raw_ptr<IconButton> mark_ = nullptr;
+  raw_ptr<IconButton> copy_ = nullptr;
+  raw_ptr<IconButton> portrait_ = nullptr;
+  raw_ptr<IconButton> screenshot_ = nullptr;
+  raw_ptr<IconButton> console_ = nullptr;
+  raw_ptr<IconButton> network_ = nullptr;
+  raw_ptr<IconButton> inspector_ = nullptr;
   bool is_in_split_ = false;
   bool is_active_ = false;
   raw_ptr<IconButton> back_ = nullptr;
@@ -671,6 +1085,9 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   raw_ptr<IconButton> site_ = nullptr;
   raw_ptr<IconButton> split_layout_ = nullptr;
   raw_ptr<IconButton> close_ = nullptr;
+  std::unique_ptr<PortraitDialog> capture_dialog_;
+  std::unique_ptr<views::Widget> capture_widget_;
+  base::WeakPtrFactory<SplitPaneHeader> weak_{this};
 };
 BEGIN_METADATA(SplitPaneHeader)
 END_METADATA

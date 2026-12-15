@@ -93,10 +93,21 @@ class BoostsTabObserver : public content::WebContentsObserver {
       }
       return;
     }
-    if (window_->GetTabStripModel()->GetActiveWebContents() == web_contents())
-      site_control::SiteControlController::From(window_)->Close();
-    if (!handle->IsSameDocument())
-      boosts::ApplyToWebContents(web_contents());
+    if (handle->IsSameDocument())
+      return;
+    CloseActivePanel();
+    boosts::ApplyToWebContents(web_contents());
+  }
+
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    CloseActivePanel();
+  }
+
+  void CloseActivePanel() {
+    if (window_->GetTabStripModel()->GetActiveWebContents() == web_contents()) {
+      if (auto* site = site_control::SiteControlController::From(window_))
+        site->Close();
+    }
   }
 
   std::optional<std::string> closing_item_;

@@ -184,3 +184,28 @@ interface ContextMenuHandler {
   Dismiss();
   SetSolidRects(array<SolidRect> rects);
 };
+
+// The overlay and its editor share one pipe tied to the current document.
+struct SiteModel {
+  int32 x;
+  int32 y;
+  bool right;
+  bool mac;
+  string domain;
+  string state;
+  string defaults;
+};
+interface SitePage {
+  Update(SiteModel model);
+};
+interface SiteHandler {
+  Observe(pending_remote<SitePage> page);
+  SetSolidRects(array<SolidRect> rects);
+  Dismiss();
+  Action(string action, string id);
+  Edit(string id) => (bool accepted);
+  Save(string style, bool shared) => (string? saved);
+  Pick(float x, float y, uint32 level) => (string? selection);
+  Preview(string selector, bool visible);
+  Capture() => (string? image);
+};

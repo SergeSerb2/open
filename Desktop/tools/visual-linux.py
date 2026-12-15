@@ -23,6 +23,11 @@ STATES = {
     "media": ("Media bar", "Background playing tab displays the bottom sidebar media control bar."),
     "live-folder": ("Live Folder", "RSS Live Folder row with icon, collapsed/expanded feed items, and error/retry styling."),
 }
+SITE = {
+    "site-control": ("Site Control", "Opened from the URL pill on the start fixture."),
+    "boost-editor": ("Boost editor", "New Boost before any changes."),
+}
+STATES.update(SITE)
 STYLE = """
 body{background:#111519;color:#e6edf1;font:16px/1.5 system-ui;margin:3vw}
 a{color:#8cded2} nav{position:sticky;top:0;background:#111519;padding:12px 0}
@@ -31,6 +36,74 @@ section{scroll-margin-top:52px;border-top:1px solid #495057;padding-bottom:28px}
 img{display:block;width:100%;margin-top:6px} p,li{color:#c1cad1} h2{margin-bottom:0}
 @media(max-width:760px){.grid{grid-template-columns:1fr}}
 """
+
+
+def capture_site(app, binary):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/e2e"))
+    from fixtures_server import FixtureServer
+    from scenarios.p0 import bootstrap_start
+    from scenarios.p1 import open_site, site_click, site_element
+
+    for theme in ("light", "dark"):
+        dest = ROOT / theme / app
+        dest.mkdir(parents=True, exist_ok=True)
+        fixture = FixtureServer()
+        opts = dict(fixture_origin=fixture.origin, scale=1, dark_mode=theme == "dark", log_dir=dest)
+        if app == "open":
+            from backend_open import OpenBackend
+            args = ["--headless", "--screen-info={1440x900}"]
+            browser = OpenBackend(binary.resolve(), extra_args=args, **opts)
+            # Keep the capture independent of the host's macOS appearance.
+            prefs = browser.profile_dir / "Default" / "Preferences"
+            prefs.parent.mkdir()
+            prefs.write_text(json.dumps({"browser": {"theme": {"color_scheme2": 1 if theme == "light" else 2}}}))
+        else:
+            from backend_zen import ZenBackend
+            from PIL import ImageGrab
+            browser = ZenBackend(alt_origin=fixture.alt_origin, **opts)
+        try:
+            browser.launch()
+            w, _, tab = bootstrap_start(browser, fixture)
+            for key in SITE:
+                png = dest / f"{key}.png"
+                if app == "open":
+                    if key == "site-control":
+                        box = open_site(browser, w, tab)
+                    else:
+                        site_click(browser, w, tab, "#boost")
+                        box = site_element(browser, w, "#boost-editor")
+                    time.sleep(.6)  # settle fonts and the compositor after layout
+                    browser.call("capture.window", window=w, path=str(png))
+                    rect = [box[k] for k in ("x", "y", "width", "height")]
+                else:
+                    if key == "site-control":
+                        browser.call("site_control.open", window=w)
+                    else:
+                        browser._client.execute_script('document.getElementById("zen-site-data-header-boost").click()')
+                    time.sleep(1)
+                    # Both native popups are separate from the browser's content snapshot.
+                    rect = browser._client.execute_script("""
+                        const editor = arguments[0];
+                        const win = editor ? Services.wm.getMostRecentWindow("Zen:BoostEditor") : window;
+                        const root = win.document.getElementById(
+                            editor ? "zen-boost-editor-root" : "zen-unified-site-data-panel");
+                        const {width, height} = root.getBoundingClientRect();
+                        return [root.screenX, root.screenY, width, height];
+                    """, script_args=[key == "boost-editor"])
+                    ImageGrab.grab(xdisplay=browser.display).save(png)
+                (dest / f"{key}.json").write_text(json.dumps({"rect": rect}))
+                print(png, rect, flush=True)
+        finally:
+            browser.close()
+            fixture.close()
+
+
+def changed(diff):
+    from PIL import ImageChops
+
+    peak = ImageChops.lighter(*diff.split()[:2])
+    peak = ImageChops.lighter(peak, diff.getchannel("B"))
+    return sum(peak.histogram()[33:]) / (peak.width * peak.height)
 
 
 def metrics(receipt, key=None):
@@ -63,10 +136,10 @@ def metrics(receipt, key=None):
     return " · ".join(parts)
 
 
-def compare_pair(theme, key, root=ROOT):
+def section(theme, key, title, note, root=ROOT):
     from PIL import Image, ImageChops
 
-    files, images, receipts = [], [], []
+    files, images, details, boxes, receipts = [], [], [], [], []
     for app in ("open", "zen"):
         base = root / theme / app
         name = "menu-root" if (app, key) == ("zen", "menu") else key
@@ -76,27 +149,36 @@ def compare_pair(theme, key, root=ROOT):
             raise ValueError(path)
         files.append(path)
         images.append(image)
-        receipts.append(json.loads((base / f"{key}.json").read_text()))
+        data = json.loads((base / f"{key}.json").read_text())
+        receipts.append(data)
+        if key in SITE:
+            rect = tuple(round(v) for v in data["rect"])
+            boxes.append(rect)
+            details.append(f"<li>{app.title()} · x, y, width, height {rect}</li>")
+        else:
+            details.append(f"<li>{app.title()} · {metrics(data, key=key)}</li>")
     diff = ImageChops.difference(*images)
     out = root / theme / f"{key}-diff.png"
     diff.point(lambda v: min(255, v * 4)).save(out)
-    peak = ImageChops.lighter(*diff.split()[:2])
-    peak = ImageChops.lighter(peak, diff.getchannel("B"))
-    total_share = sum(peak.histogram()[33:]) / (peak.width * peak.height)
-    sb_w = int(round(receipts[0]["ui.layout"]["regions"]["sidebar"]["width"]))
-    if sb_w <= 0:
-        raise ValueError(f"Invalid measured sidebar width: {sb_w}")
-    sb_crop = peak.crop((0, 0, sb_w, 900))
-    sidebar_share = sum(sb_crop.histogram()[33:]) / (sb_crop.width * sb_crop.height)
-    return files, images, receipts, out, total_share, sidebar_share, sb_w
-
-
-def section(theme, key, title, note, root=ROOT):
-    files, images, receipts, out, share, sidebar_share, sb_w = compare_pair(theme, key, root=root)
-    details = []
-    for app, data in zip(("open", "zen"), receipts):
-        details.append(f"<li>{app.title()} · {metrics(data, key=key)}</li>")
     files.append(out)
+    share = changed(diff)
+    sidebar_share = None
+    sb_note = ""
+    if boxes:
+        # Align by measured origins. Include the background around a smaller panel.
+        width, height = (max(box[i] for box in boxes) for i in (2, 3))
+        crops = [im.crop((x, y, x + width, y + height))
+                 for im, (x, y, _, _) in zip(images, boxes)]
+        panel = ImageChops.difference(*crops)
+        panel.point(lambda v: min(255, v * 4)).save(root / theme / f"{key}-panel-diff.png")
+        note += f" Aligned {width} × {height} panel difference {changed(panel):.2%}."
+        print(theme, key, boxes, f"panel {changed(panel):.2%}, window {share:.2%}")
+    else:
+        sb_w = int(round(receipts[0]["ui.layout"]["regions"]["sidebar"]["width"]))
+        if sb_w <= 0:
+            raise ValueError(f"Invalid measured sidebar width: {sb_w}")
+        sidebar_share = changed(diff.crop((0, 0, sb_w, 900)))
+        sb_note = f" ({sidebar_share:.2%} in sidebar 0..{sb_w}px)"
     for point in [(50, 20), (600, 2), (250, 400), (800, 400), (50, 804), (1250, 25)]:
         colors = " / ".join("#" + bytes(im.getpixel(point)).hex() for im in images)
         details.append(f"<li>{point} &nbsp; {colors}</li>")
@@ -106,7 +188,7 @@ def section(theme, key, title, note, root=ROOT):
         cards += f'<a href="{url}">{label}<img loading="lazy" alt="{title} {label}" src="{url}"></a>'
     return (
         f"""<section id="{theme}-{key}"><h2>{theme.title()} · {title}</h2>
-    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel ({sidebar_share:.2%} in sidebar 0..{sb_w}px).</p>
+    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel{sb_note}.</p>
     <div class="grid">{cards}</div><ul>{''.join(details)}</ul></section>""",
         share,
         sidebar_share,
@@ -229,33 +311,54 @@ def capture_states(app: str, root: Path, open_binary: Path | None, selected: lis
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--root", "--output", dest="root", type=Path, default=ROOT)
     parser.add_argument("--only", default="", help="Comma-separated state keys to process")
     parser.add_argument("--capture", choices=("zen", "open"), default=None,
                         help="Capture media/live-folder states for zen or open instead of building diff")
+    parser.add_argument("--site-capture", choices=("open", "zen"))
+    parser.add_argument("--site-only", action="store_true")
     parser.add_argument("--open-binary", type=Path, default=None)
     args = parser.parse_args()
-    selected = [k.strip() for k in args.only.split(",") if k.strip()] if args.only else list(STATES.keys())
+    ROOT = args.root.resolve()
+    if args.site_capture:
+        if args.site_capture == "open" and not args.open_binary:
+            parser.error("Open captures require --open-binary")
+        capture_site(args.site_capture, args.open_binary)
+        raise SystemExit(0)
+    if args.site_only:
+        selected = list(SITE.keys())
+    elif args.only:
+        selected = [k.strip() for k in args.only.split(",") if k.strip()]
+    else:
+        selected = list(STATES.keys())
     if args.capture:
-        capture_states(args.capture, args.root, args.open_binary, selected)
+        capture_states(args.capture, ROOT, args.open_binary, selected)
         raise SystemExit(0)
     blocks = []
     rows = []
     for theme in ("light", "dark"):
         for key in selected:
             title, note = STATES[key]
-            html_block, share, sb_share = section(theme, key, title, note, root=args.root)
+            html_block, share, sb_share = section(theme, key, title, note, root=ROOT)
             blocks.append(html_block)
             rows.append((theme, key, share, sb_share))
-    (args.root / "index.html").write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
+    index = ROOT / ("site.html" if args.site_only else "index.html")
+    nav = (
+        f'<a href="#light-{selected[0]}">Light</a> · <a href="#dark-{selected[0]}">Dark</a>'
+        if (args.site_only or args.only)
+        else '<a href="#light-tabs">Light</a> · <a href="#dark-tabs">Dark</a> · '
+        '<a href="light/open/env.txt">Open fonts</a> · <a href="light/zen/env.txt">Zen fonts</a>'
+    )
+    index.write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Linux · M3 design review</title><style>{STYLE}</style>
     <h1>Open Desktop &amp; Zen 1.26b</h1>
     <p>Linux · 1440 × 900 · 1× · 96 dpi · Adwaita · DejaVu Sans. Select an image for full size.
-    Measurements use the first full-width regular row, including offscreen rows in Compact Mode.
-    Samples use window coordinates and list Open first. No registration or masks.</p>
-    <nav><a href="#light-{selected[0]}">Light</a> &nbsp; <a href="#dark-{selected[0]}">Dark</a></nav>
+    Full-window differences use the original captures. Panel comparisons align measured origins.
+    Samples use window coordinates and list Open first. No masks.</p>
+    <nav>{nav}</nav>
     {''.join(blocks)}</html>""", encoding="utf-8")
     for theme, key, share, sb_share in rows:
-        print(f"{theme:5s} {key:12s} full={share:.2%} sidebar={sb_share:.2%}")
-    print(f"{len(blocks)} pairs at {args.root / 'index.html'}")
+        if sb_share is not None:
+            print(f"{theme:5s} {key:12s} full={share:.2%} sidebar={sb_share:.2%}")
+    print(f"{len(blocks)} pairs at {index}")

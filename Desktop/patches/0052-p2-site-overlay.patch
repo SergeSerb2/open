@@ -1,0 +1,94 @@
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -604,6 +604,7 @@
+   registry.ForWebUI<open_desktop::SidebarUI>()
+       .Add<open_desktop::mojom::Sidebar>()
++      .Add<open_desktop::mojom::SiteHandler>()
+       .Add<open_desktop::mojom::UrlbarHandler>()
+       .Add<open_desktop::mojom::CompactOverlayHandler>()
+       .Add<open_desktop::mojom::ContextMenuHandler>()
+       .Add<open_desktop::mojom::PanelHandler>()
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2337,6 +2337,9 @@
+   registry->RegisterIntegerPref("open.little.height", 800);
+   registry->RegisterBooleanPref("open.spaces.separate_essentials", true);
+   registry->RegisterDictionaryPref("open.space_routing");
++  registry->RegisterDictionaryPref("open.developer_mode");
++  registry->RegisterBooleanPref("open.developer_mode_unlocked", false);
++  registry->RegisterDictionaryPref("open.container_cookie_exceptions");
+   registry->RegisterDictionaryPref("open.container_permissions");
+   registry->RegisterBooleanPref("open.boosts.enabled", true);
+   registry->RegisterDictionaryPref("open.boosts");
+--- a/chrome/common/chrome_isolated_world_ids.h
++++ b/chrome/common/chrome_isolated_world_ids.h
+@@ -30,3 +30,4 @@
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  ISOLATED_WORLD_ID_OPEN_BOOST_PICKER,
+   ISOLATED_WORLD_ID_OPEN_AUTOMATION,
+ #endif
+--- a/components/content_settings/core/browser/cookie_settings.cc
++++ b/components/content_settings/core/browser/cookie_settings.cc
+@@ -78,7 +78,7 @@
+     user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterIntegerPref(
+       prefs::kCookieControlsMode,
+-      static_cast<int>(CookieControlsMode::kIncognitoOnly),
++      static_cast<int>(CookieControlsMode::kBlockThirdParty),
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ }
+
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -79,6 +79,7 @@
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/shared_cors_origin_access_list.h"
+ #include "content/public/browser/storage_partition.h"
++#include "open/container_cookies.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/url_constants.h"
+ #include "crypto/crypto_buildflags.h"
+@@ -313,8 +314,17 @@
+   }
+   profile->ForEachLoadedStoragePartition(
+       [&](content::StoragePartition* storage_partition) {
+-        storage_partition->GetCookieManagerForBrowserProcess()
+-            ->SetContentSettings(type, settings, base::NullCallback());
++        auto* manager = storage_partition->GetCookieManagerForBrowserProcess();
++        const auto& path = storage_partition->GetPath();
++        if (type == ContentSettingsType::COOKIES &&
++            open_desktop::container_cookies::IsContainer(path)) {
++          auto scoped = settings;
++          open_desktop::container_cookies::Apply(profile->GetPrefs(), path,
++                                                 scoped);
++          manager->SetContentSettings(type, scoped, base::NullCallback());
++        } else {
++          manager->SetContentSettings(type, settings, base::NullCallback());
++        }
+       });
+ }
+
+@@ -1377,6 +1387,12 @@
+
+   network_context_params->cookie_manager_params =
+       CreateCookieManagerParams(profile_, *cookie_settings_);
++  if (open_desktop::container_cookies::IsContainer(relative_partition_path)) {
++    open_desktop::container_cookies::Apply(
++        profile_->GetPrefs(), relative_partition_path,
++        network_context_params->cookie_manager_params->content_settings.at(
++            ContentSettingsType::COOKIES));
++  }
+
+   // Configure on-disk storage for non-OTR profiles. OTR profiles just use
+   // default behavior (in memory storage, default sizes).
+--- a/chrome/browser/ui/views/frame/contents_container_view.cc
++++ b/chrome/browser/ui/views/frame/contents_container_view.cc
+@@ -504,7 +504,7 @@
+   if (split_pane_header_) {
+     if (split_pane_header_->GetVisible()) {
+       const int header_h =
+-          std::min(open_desktop::kSplitPaneHeaderHeight, height);
++          std::min(split_pane_header_->GetPreferredSize().height(), height);
+       layouts.child_layouts.emplace_back(split_pane_header_.get(), true,
+                                          gfx::Rect(0, 0, width, header_h));
+       full_contents_bounds.Inset(gfx::Insets().set_top(header_h));

@@ -1,6 +1,7 @@
 #include "open/overlays.h"
 #include "open/page_surface.h"
 #include "open/share.h"
+#include "open/site_control.h"
 #include "open/window_drag.h"
 
 #include <algorithm>
@@ -949,7 +950,7 @@ class Host : public views::View,
   TabMenu* menu() { return Find<TabMenu>(kHost + 5); }
   void SyncPopupHold() {
     HoldDrawer(Hold::kPopup,
-               menu_hold_ || popover_hold_ || webui_popup_hold_);
+               menu_hold_ || !popover_holds_.empty() || webui_popup_hold_);
   }
   void SyncZOrder() {
     if (!view_)
@@ -983,6 +984,7 @@ class Host : public views::View,
                            int x,
                            int y,
                            base::OnceCallback<void(bool)> on_rendered = {}) {
+    CloseSiteControl();
     DismissUrlbar();
     if (auto* existing = menu()) {
       auto removed = RemoveChildViewT(existing);
@@ -1053,11 +1055,16 @@ class Host : public views::View,
     SyncZOrder();
     view_->InvalidateLayout();
   }
+  void CloseSiteControl() {
+    if (auto* site = site_control::SiteControlController::From(window()))
+      site->Close();
+  }
   void CompactChanged() {
     bool value = prefs()->GetBoolean("open.compact") &&
                  !WindowSpaces::From(window()).little();
     if (compact == value)
       return;
+    CloseSiteControl();
     CloseMenu();
     if (value)
       width_saved = strip()->uncollapsed_width();
@@ -1065,7 +1072,7 @@ class Host : public views::View,
     compact = value;
     if (!value) {
       menu_hold_ = false;
-      popover_hold_ = false;
+      popover_holds_.clear();
       webui_popup_hold_ = false;
       holds.clear();
       flash.Stop();
@@ -1141,6 +1148,7 @@ class Host : public views::View,
                                  Hold::kHover, false));
   }
   void Open(bool newtab) {
+    CloseSiteControl();
     CloseMenu();
     if (panels.Find("library"))
       panels.Dismiss();
@@ -1282,6 +1290,16 @@ class Host : public views::View,
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (code == ui::VKEY_ESCAPE && !mods) {
+      auto* ctrl = site_control::SiteControlController::From(window());
+      if (ctrl && ctrl->IsOpen()) {
+        // The focused WebUI gets first refusal for popovers and editing.
+        if (ctrl->overlay()->Contains(GetFocusManager()->GetFocusedView()))
+          return false;
+        ctrl->Close();
+        return true;
+      }
+    }
     if (menu() && !mods && code == ui::VKEY_ESCAPE) {
       CloseMenu();
       return true;
@@ -1422,7 +1440,7 @@ class Host : public views::View,
   bool compact;
   bool toolbar_hover = false;
   bool menu_hold_ = false;
-  bool popover_hold_ = false;
+  base::flat_set<PopoverOwner> popover_holds_;
   bool webui_popup_hold_ = false;
   base::flat_set<Hold> holds;
   std::optional<gfx::Point> last_pointer_;
@@ -1521,9 +1539,12 @@ Panels* GetPanels(Window* window) {
   return host ? &host->panels : nullptr;
 }
 
-void PinPopover(BrowserView* view, bool pinned) {
+void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   auto* host = Get(view);
-  host->popover_hold_ = pinned;
+  if (pinned)
+    host->popover_holds_.insert(owner);
+  else
+    host->popover_holds_.erase(owner);
   host->SyncPopupHold();
 }
 
@@ -1543,6 +1564,14 @@ void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
 }
+void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
+  auto* host = Get(view);
+  host->DismissUrlbar();
+  host->CloseMenu();
+  host->AddChildView(std::move(overlay))->SetBoundsRect(host->GetLocalBounds());
+  host->SyncZOrder();
+}
+
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
@@ -1775,6 +1804,10 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
+  if (pressed) {
+    if (auto* ctrl = site_control::SiteControlController::From(view->browser()))
+      ctrl->OutsidePress(point);
+  }
   if (pressed && host->panels.overlay() &&
       !host->panels.overlay()->HitTestPoint(point) &&
       !host->panels.Find("welcome"))
