@@ -115,12 +115,49 @@
   }
 }
 
+[data-open='urlbar']:not([floating]) {
+  --inline-width: var(--anchor-width);
+  min-width: 0;
+  width: var(--inline-width);
+  left: clamp(0px, var(--anchor-left), 100% - var(--inline-width));
+  top: max(0px, var(--anchor-top) - 5px);
+  translate: none;
+  border-radius: 10px;
+  font-size: 1em;
+
+  & > [data-open='urlbar-input-container'] {
+    height: 48px;
+  }
+
+  &[single-toolbar] {
+    --inline-width: min(90%, 40rem);
+
+    & > [data-open='urlbar-input-container'] {
+      height: 52px;
+    }
+  }
+}
+
+[data-open='urlbar-spaces'] {
+  margin: 0 12px 12px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--open-urlbar-dialog-bg);
+  color: inherit;
+}
+
+/* The opaque backing follows the same border box through layout and resize. */
+[data-open='urlbar'][acrylic] {
+  background: light-dark(white, #1a1a1a);
+}
+
 /* Backdrop surface (.urlbar-background, zen-omnibox.css:264-288) */
 [data-open='urlbar-background'] {
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: 15px;
+  border-radius: inherit;
   background-color: light-dark(rgb(255 255 255), rgb(26 26 26));
   box-shadow: var(--open-urlbar-floating-shadow);
   outline: 0.5px solid var(--open-urlbar-floating-outline-color);
@@ -299,7 +336,7 @@
   color: var(--open-urlbar-contrast-70);
   cursor: default;
 
-  &:is([kind='action'], [kind='space'], [kind='extension']) {
+  &:is([kind='action'], [kind='space'], [kind='extension'], [kind='folder']) {
     min-height: 44px;
   }
 
@@ -441,6 +478,24 @@
     width: var(--open-size-item-small);
     height: var(--open-size-item-small);
     object-fit: contain;
+  }
+}
+
+[data-open='urlbar-row'][kind='folder'] {
+  & [data-open='urlbar-title'] {
+    flex: none;
+    font-weight: 700;
+  }
+
+  & [data-open='urlbar-badge'] {
+    flex: 0 1 auto;
+    min-width: 0;
+    direction: ltr;
+
+    & > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
 }
 

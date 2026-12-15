@@ -48,6 +48,7 @@ class SidebarOverlayDelegate {
   DECLARE_USER_DATA(SidebarOverlayDelegate);
   virtual void Toast(std::string id, std::string text, std::string keys) = 0;
   virtual void NewTab() = 0;
+  virtual bool IsNewTabOpen() = 0;
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
   virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;
@@ -61,9 +62,11 @@ class SidebarUI : public ui::MojoWebUIController {
   explicit SidebarUI(content::WebUI* web_ui);
   ~SidebarUI() override;
 
+  static bool IsLabelUrlCurrent(content::WebContents* contents);
   static SidebarUI* ForContents(content::WebContents* contents);
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
+  void RevealFolder(const std::string& id);
   void SetImplicitHover(bool hovered);
   void BeginTabEdit(const std::string& id, bool new_folder);
   void EditTab(const std::string& id,

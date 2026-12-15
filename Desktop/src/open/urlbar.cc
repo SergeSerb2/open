@@ -1,7 +1,9 @@
 #include "open/urlbar.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "base/i18n/case_conversion.h"
@@ -27,6 +29,8 @@
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/common/webui_url_constants.h"
+#include "components/ntp_tiles/custom_links_store.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
 #include "components/omnibox/browser/autocomplete_input.h"
@@ -241,7 +245,9 @@ std::vector<Row> Actions(Window* window,
                          const std::u16string& text) {
   auto query = base::i18n::ToLower(text);
   const bool global = mode == Mode::kNone;
-  if (global && (query.size() < 3 || query.size() >= 2048 ||
+  if (global && (!window->GetProfile()->GetPrefs()->GetBoolean(
+                     "open.urlbar.quick_actions") ||
+                 query.size() < 3 || query.size() >= 2048 ||
                  url::FindAndCompareScheme(query, "http", nullptr) ||
                  url::FindAndCompareScheme(query, "https", nullptr) ||
                  query.contains(u"://")))
@@ -312,14 +318,155 @@ std::vector<Row> Actions(Window* window,
         add(Kind::kSpace, space.id, "Focus on", space.name, space.icon);
   }
   std::ranges::stable_sort(choices, std::greater<>(), &Candidate::score);
-  if (global && choices.size() > 5)
-    choices.resize(5);
+  const size_t limit = global ? 5 : 99;
+  if (choices.size() > limit)
+    choices.resize(limit);
   std::ranges::stable_sort(choices, std::greater<>(), &Candidate::priority);
   std::vector<Row> rows;
   for (auto& c : choices) {
     rows.push_back(std::move(c.row));
   }
   return rows;
+}
+
+// Sidebar suggestions have their own matching rules. A custom label replaces
+// the document title, and every token must occur in that one label.
+bool CanSwitch(Window* window, tabs::TabInterface* tab) {
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  const auto& url = tab->GetContents()->GetLastCommittedURL();
+  const auto& data = OpenTabData::From(tab);
+  return active && !IsActiveInWindow(window, tab) && url.is_valid() &&
+         url == tab->GetContents()->GetVisibleURL() &&
+         url != active->GetContents()->GetLastCommittedURL() &&
+         !data.parent() && data.Visible(WindowSpaces::From(window)) &&
+         (data.custom_title().empty() ||
+          SidebarUI::IsLabelUrlCurrent(tab->GetContents()));
+}
+
+std::string FolderPath(WindowSpaces& spaces, const Folder& folder) {
+  std::vector<std::string> path;
+  for (auto* f = &folder; f;
+       f = f->parent ? spaces.FindFolder(*f->parent) : nullptr) {
+    path.push_back(f->name);
+  }
+  path.push_back(spaces.Find(folder.space)->name);
+  std::ranges::reverse(path);
+  return base::JoinString(path, " / ");
+}
+
+void RevealFolder(Window* window, const std::string& id) {
+  auto& spaces = WindowSpaces::From(window);
+  const auto* folder = spaces.FindFolder(id);
+  if (!folder)
+    return;
+  std::vector<std::string> ancestors;
+  for (auto* f = folder; f;
+       f = f->parent ? spaces.FindFolder(*f->parent) : nullptr) {
+    ancestors.push_back(f->id);
+  }
+  ActivateSpace(window, *spaces.Find(folder->space));
+  std::ranges::reverse(ancestors);
+  for (const auto& ancestor : ancestors) {
+    if (spaces.FindFolder(ancestor))
+      spaces.SetFolderCollapsed(window, ancestor, false);
+  }
+  auto* sidebar = VisibleSidebar(BrowserView::GetBrowserViewForBrowser(window));
+  if (sidebar) {
+    if (auto* ui = SidebarUI::ForContents(sidebar->web_contents()))
+      ui->RevealFolder(id);
+  }
+}
+
+void AddSidebarResults(Window* window,
+                       const std::u16string& text,
+                       const std::set<GURL>& open_urls,
+                       std::vector<Row>& rows) {
+  auto* profile = window->GetProfile();
+  if (profile->IsOffTheRecord() ||
+      !profile->GetPrefs()->GetBoolean("open.urlbar.suggest_openpage"))
+    return;
+
+  const auto lower = base::i18n::ToLower(text);
+  const auto tokens =
+      base::SplitStringPiece(lower, base::kWhitespaceUTF16,
+                             base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  if (tokens.empty())
+    return;
+  size_t length = 0;
+  for (auto token : tokens)
+    length += token.size();
+  auto score = [&](std::u16string_view title) {
+    auto label = base::i18n::ToLower(title);
+    for (auto token : tokens) {
+      if (!label.contains(token))
+        return 0.0;
+    }
+    return static_cast<double>(length) / label.size();
+  };
+
+  const size_t limit = AutocompleteResult::GetMaxMatches();
+  if (limit < 2)
+    return;
+  size_t next = std::min<size_t>(1, rows.size());
+  for (auto* tab : SidebarTabs(window)) {
+    if (!CanSwitch(window, tab))
+      continue;
+    const auto& data = OpenTabData::From(tab);
+    const auto title = data.Title(tab);
+    const auto& url = tab->GetURL();
+    if (!score(title) &&
+        !(open_urls.contains(url) && score(base::UTF8ToUTF16(url.spec()))))
+      continue;
+    auto row = mojom::UrlbarResult::New();
+    row->kind = Kind::kSwitchTab;
+    row->tab_id = OpenTabData::Id(tab);
+    row->id = "tab:" + *row->tab_id + ":" + url.spec();
+    row->title = base::UTF16ToUTF8(title);
+    row->url = url.spec();
+    if (url.SchemeIsHTTPOrHTTPS())
+      row->favicon = "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
+                     base::EscapeQueryParamValue(url.spec(), false);
+    // Keep the heuristic, but do not repeat a matching history suggestion.
+    auto duplicates = std::remove_if(
+        rows.begin() + next, rows.end(),
+        [&](const Row& existing) { return existing->url == row->url; });
+    rows.erase(duplicates, rows.end());
+    rows.insert(rows.begin() + next++, std::move(row));
+    if (next >= limit)
+      break;
+  }
+
+  auto& spaces = WindowSpaces::From(window);
+  struct Match {
+    double score;
+    raw_ptr<const Folder> folder;
+  };
+  std::vector<Match> folders;
+  for (const auto& folder : spaces.folders()) {
+    if (double value = score(base::UTF8ToUTF16(folder.name)))
+      folders.push_back({value, &folder});
+  }
+  std::ranges::stable_sort(folders, std::greater<>(), &Match::score);
+  if (folders.empty() && next <= 1)
+    return;
+  next = 0;
+  for (const auto& match : folders) {
+    // Full matches follow the heuristic. Weaker matches occupy progressively
+    // later slots. Resolve ties in sidebar order, including a short popup.
+    size_t slot =
+        1 + std::lround((1 - std::min(1.0, match.score)) * (limit - 2));
+    next = std::min(rows.size(), std::max(next, slot));
+    if (next >= limit)
+      break;
+    auto row = mojom::UrlbarResult::New();
+    row->kind = Kind::kFolder;
+    row->id = match.folder->id;
+    row->title = "Open";
+    row->badge = FolderPath(spaces, *match.folder);
+    rows.insert(rows.begin() + next++, std::move(row));
+  }
+  if (rows.size() > limit)
+    rows.resize(limit);
 }
 
 bool IsAction(Kind kind) {
@@ -334,10 +481,14 @@ const char* Type(Kind kind) {
     case Kind::kAction:
     case Kind::kExtension:
       return "action";
+    case Kind::kTopSite:
+      return "top-site";
     case Kind::kSearch:
       return "search";
     case Kind::kSwitchTab:
       return "tab";
+    case Kind::kFolder:
+      return "folder";
     default:
       return "url";
   }
@@ -400,6 +551,11 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
 
 Urlbar::Urlbar(BrowserView* owner, bool newtab) : UrlbarBase(owner) {
   model_->newtab = newtab;
+  auto* prefs = window()->GetProfile()->GetPrefs();
+  model_->acrylic = prefs->GetBoolean("open.theme.acrylic_urlbar");
+  model_->show_spaces = !window()->GetProfile()->IsOffTheRecord() &&
+                        !prefs->GetBoolean("open.urlbar.hide_one_offs") &&
+                        prefs->GetBoolean("open.urlbar.shortcuts.spaces");
   auto* client = owner->GetLocationBarView()->GetOmniboxController()->client();
   autocomplete_ = std::make_unique<AutocompleteController>(
       client->CreateAutocompleteProviderClient(),
@@ -423,7 +579,9 @@ void Urlbar::Open(const std::u16string& value) {
 }
 void Urlbar::Edit() {
   std::u16string value = field()->GetText();
-  if (model_->mode == Mode::kNone && value.starts_with(u"` ")) {
+  if (model_->mode == Mode::kNone && value.starts_with(u"` ") &&
+      window()->GetProfile()->GetPrefs()->GetBoolean(
+          "open.urlbar.shortcuts.spaces")) {
     model_->mode = Mode::kSpaces;
     value.erase(0, 2);
     field()->SetUserText(value, false);
@@ -453,13 +611,39 @@ void Urlbar::OnResultChanged(AutocompleteController*, bool) {
 }
 
 void Urlbar::Refresh() {
-  auto rows = Actions(window(), model_->mode, base::UTF8ToUTF16(model_->value));
+  const auto text = base::UTF8ToUTF16(model_->value);
+  auto rows = Actions(window(), model_->mode, text);
   if (model_->mode == Mode::kNone) {
     std::vector<Row> suggestions;
     std::map<std::string, int> occurrences;
+    std::set<GURL> open_urls;
+    std::set<GURL> pinned;
+    auto* profile = window()->GetProfile();
+    if (text.empty() && !profile->IsOffTheRecord()) {
+      auto* prefs = profile->GetPrefs();
+      ntp_tiles::CustomLinksStore store(prefs);
+      for (const auto& link : store.RetrieveLinks()) {
+        if (link.is_most_visited || !link.url.SchemeIsHTTPOrHTTPS() ||
+            !pinned.insert(link.url).second ||
+            !prefs->GetBoolean("open.urlbar.show_pinned"))
+          continue;
+        auto row = mojom::UrlbarResult::New();
+        row->kind = Kind::kTopSite;
+        row->id = "site:" + link.url.spec();
+        row->title = base::UTF16ToUTF8(link.title);
+        row->url = link.url.spec();
+        suggestions.push_back(std::move(row));
+      }
+    }
     for (const auto& match : autocomplete_->result()) {
       const auto& url = match.destination_url;
-      if (!url.is_valid() || url.SchemeIs("javascript"))
+      if (!url.is_valid() || url.SchemeIs("javascript") || pinned.contains(url))
+        continue;
+      const bool open = match.type == omnibox::AutocompleteMatchType::kOpenTab;
+      if (open || match.has_tab_match.value_or(false))
+        open_urls.insert(url);
+      // Rebuild open-tab results from the active Space below.
+      if (open)
         continue;
       auto row = mojom::UrlbarResult::New();
       // Different providers can emit the same URL. Keep distinct DOM keys
@@ -480,18 +664,6 @@ void Urlbar::Refresh() {
       if (!search && url.SchemeIsHTTPOrHTTPS())
         row->favicon = "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
                        base::EscapeQueryParamValue(url.spec(), false);
-      if (match.has_tab_match.value_or(false)) {
-        for (auto* tab : SidebarTabs(window())) {
-          auto& data = OpenTabData::From(tab);
-          if (!tab->IsActivated() && tab->GetURL() == url && !data.parent() &&
-              data.Visible(WindowSpaces::From(window()))) {
-            row->kind = Kind::kSwitchTab;
-            row->id = "tab:" + OpenTabData::Id(tab) + ":" + row->id;
-            row->tab_id = OpenTabData::Id(tab);
-            break;
-          }
-        }
-      }
       suggestions.push_back(std::move(row));
     }
     const auto& learned =
@@ -503,6 +675,10 @@ void Urlbar::Refresh() {
       next = std::min(suggestions.size(), std::max(next, slot));
       suggestions.insert(suggestions.begin() + next++, std::move(row));
     }
+    if (text.empty() &&
+        suggestions.size() > AutocompleteResult::GetMaxMatches(true))
+      suggestions.resize(AutocompleteResult::GetMaxMatches(true));
+    AddSidebarResults(window(), text, open_urls, suggestions);
     rows = std::move(suggestions);
   }
   model_->results = std::move(rows);
@@ -515,15 +691,32 @@ void Urlbar::Refresh() {
   Update();
 }
 
+void Urlbar::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+  UrlbarBase::OnBoundsChanged(previous_bounds);
+  if (page_)
+    Update();
+}
+
 void Urlbar::Update() {
-  if (!page_)
-    return;
+  auto* location = owner()->GetLocationBarView();
+  const auto frame = GetFrameMode(owner());
+  const auto& behavior =
+      window()->GetProfile()->GetPrefs()->GetString("open.urlbar.behavior");
+  model_->single_toolbar = !frame.horizontal;
+  model_->anchor.reset();
+  if (behavior == "default" && !frame.little && !owner()->IsFullscreen()) {
+    auto bounds = location->GetBoundsInScreen();
+    bounds.Offset(-GetBoundsInScreen().OffsetFromOrigin());
+    model_->anchor = mojom::SolidRect::New(bounds.x(), bounds.y(),
+                                           bounds.width(), bounds.height());
+  }
   auto range = field()->GetSelectionBounds();
   model_->start = range.GetMin();
   model_->end = range.GetMax();
   for (auto& row : model_->results)
     row->selected = row->id == selected_;
-  page_->Update(model_.Clone());
+  if (page_)
+    page_->Update(model_.Clone());
 }
 void Urlbar::FocusField(uint32_t start, uint32_t end) {
   if (start > end || end > field()->GetText().size())
@@ -543,6 +736,38 @@ void Urlbar::ClearSearchMode() {
   model_->mode = Mode::kNone;
   Edit();
 }
+void Urlbar::SearchSpaces() {
+  if (!model_->show_spaces)
+    return;
+  field()->SetFocus(false);
+  model_->mode = Mode::kSpaces;
+  Edit();
+}
+
+void Urlbar::ShowNotification(std::string title,
+                              std::string description,
+                              std::vector<Button> buttons) {
+  buttons_ = std::move(buttons);
+  std::vector<std::string> labels;
+  for (const auto& button : buttons_)
+    labels.push_back(button.label);
+  model_->notification = mojom::UrlbarNotification::New(
+      ++revision_, std::move(title), std::move(description), std::move(labels));
+  Update();
+}
+
+void Urlbar::ClickNotification(uint32_t revision, uint32_t index) {
+  if (revision != revision_ || index >= buttons_.size())
+    return;
+  auto callback = std::move(buttons_[index].callback);
+  buttons_.clear();
+  model_->notification.reset();
+  field()->SetFocus(false);
+  Update();
+  // The callback may close this address bar or its window.
+  std::move(callback).Run();
+}
+
 void Urlbar::Dismiss() {
   CloseUrlbar(owner(), true);
 }
@@ -585,15 +810,21 @@ bool Urlbar::Key(int code, int mods) {
     }
     return true;
   }
-  if (!mods && code == ui::VKEY_RETURN) {
+  if (code == ui::VKEY_RETURN) {
     if (!selected_.empty())
-      PickResult(selected_);
+      Accept(selected_, mods);
+    else if (model_->mode == Mode::kSpaces && !model_->results.empty())
+      PickResult(model_->results.front()->id);
     return true;
   }
   return false;
 }
 
 void Urlbar::PickResult(const std::string& id) {
+  Accept(id, 0);
+}
+
+void Urlbar::Accept(const std::string& id, int mods) {
   auto it = std::ranges::find_if(model_->results,
                                  [&](const Row& row) { return row->id == id; });
   if (it == model_->results.end())
@@ -605,14 +836,37 @@ void Urlbar::PickResult(const std::string& id) {
     return;
   bool newtab = model_->newtab;
   auto* prefs = browser->GetProfile()->GetPrefs();
+  if ((picked->kind == Kind::kFolder || picked->kind == Kind::kSwitchTab) &&
+      !prefs->GetBoolean("open.urlbar.suggest_openpage"))
+    return;
+  if (picked->kind == Kind::kSwitchTab) {
+    auto* tab = OpenTabData::Find(*picked->tab_id);
+    if (!tab || !std::ranges::contains(SidebarTabs(browser), tab) ||
+        !CanSwitch(browser, tab) || tab->GetURL().spec() != picked->url) {
+      CloseUrlbar(view, false);
+      return;
+    }
+  }
+  if (mods && prefs->GetBoolean("open.urlbar.enable_overrides")) {
+    if (picked->kind == Kind::kSwitchTab) {
+      picked->kind = Kind::kHistory;
+    } else if (IsAction(picked->kind)) {
+      auto destination = std::ranges::find_if(
+          model_->results,
+          [](const Row& r) { return r->url && r->kind != Kind::kSwitchTab; });
+      if (destination == model_->results.end())
+        return;
+      picked = (*destination).Clone();
+    }
+  }
   if (model_->mode == Mode::kNone || field()->GetText().size() > 1) {
     ScopedDictPrefUpdate learned(prefs, "open.action_scores");
     for (const auto& row : model_->results) {
       if (!IsAction(row->kind))
         continue;
-      int value = std::clamp(
-          learned->FindInt(row->id).value_or(0) + (row->id == id ? 1 : -1), -5,
-          5);
+      int value = std::clamp(learned->FindInt(row->id).value_or(0) +
+                                 (row->id == picked->id ? 1 : -1),
+                             -5, 5);
       if (value)
         learned->Set(row->id, value);
       else
@@ -635,10 +889,11 @@ void Urlbar::PickResult(const std::string& id) {
         action->IsEnabled(browser->GetTabStripModel()->GetActiveWebContents()))
       action->ExecuteUserAction(
           ToolbarActionViewModel::InvocationSource::kCommand);
+  } else if (picked->kind == Kind::kFolder) {
+    RevealFolder(browser, picked->id);
   } else if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
-    if (tab && std::ranges::contains(SidebarTabs(browser), tab) &&
-        OpenTabData::From(tab).Visible(spaces))
+    if (tab && CanSwitch(browser, tab) && tab->GetURL().spec() == picked->url)
       ActivateInWindow(browser, tab);
   } else {
     GURL url(*picked->url);
@@ -648,9 +903,11 @@ void Urlbar::PickResult(const std::string& id) {
     bool other_host = active->IsPinned() &&
                       active->GetURL().host() != url.host() &&
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");
+    const bool empty = active->GetURL() == chrome::kChromeUINewTabURL ||
+                       active->GetURL() == chrome::kChromeUINewTabPageURL;
     NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);
     params.disposition =
-        newtab || other_host
+        (newtab && !empty) || other_host
             ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
             : ui::mojom::WindowOpenDisposition::kCurrentTab;
     Navigate(&params);
@@ -664,6 +921,13 @@ base::DictValue Urlbar::State() const {
         base::DictValue()
             .Set("title", row->title)
             .Set("type", Type(row->kind))
+            .Set("selected", row->selected)
+            .Set("url", row->url ? base::Value(*row->url) : base::Value())
+            .Set("tab", row->tab_id ? base::Value(*row->tab_id) : base::Value())
+            .Set("folder", row->kind == Kind::kFolder ? base::Value(row->id)
+                                                      : base::Value())
+            .Set("path", row->kind == Kind::kFolder ? base::Value(*row->badge)
+                                                    : base::Value())
             .Set("action", row->kind == Kind::kAction ? base::Value(row->id)
                                                       : base::Value())
             .Set("space", row->kind == Kind::kSpace ? base::Value(row->id)
@@ -672,8 +936,11 @@ base::DictValue Urlbar::State() const {
   return base::DictValue()
       .Set("open", true)
       .Set("newtab", newtab())
-      .Set("floating", true)
+      .Set("floating", !model_->anchor)
       .Set("query", model_->value)
+      .Set("complete", model_->mode != Mode::kNone || autocomplete_->done())
+      .Set("selection_start", static_cast<int>(model_->start))
+      .Set("selection_end", static_cast<int>(model_->end))
       .Set("search_mode",
            model_->mode == Mode::kNone
                ? base::Value()

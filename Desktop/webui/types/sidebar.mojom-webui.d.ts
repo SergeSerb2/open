@@ -77,6 +77,8 @@ export interface Space {
 }
 
 export interface SidebarModel {
+  urlbarNewtab: boolean;
+  revealFolder: string | null;
   revision: number;
   essentials: Row[];
   spaces: Space[];

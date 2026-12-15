@@ -680,6 +680,12 @@ svg[filled] {
    (vertical-tabs.css:579-581, 621-655, 1162-1181). */
 
 [data-open='new-tab'] {
+  &[in-urlbar] {
+    color: var(--open-text);
+    background: var(--open-selected-bg);
+    box-shadow: var(--open-selected-shadow);
+  }
+
   display: flex;
   align-items: center;
   flex: none;

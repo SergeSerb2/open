@@ -14,13 +14,22 @@
      registry.ForWebUI<WebUIBrowserUI>()
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2317,6 +2317,12 @@
+@@ -2317,6 +2317,21 @@
  #if BUILDFLAG(ENABLE_SESSION_SERVICE)
    RegisterSessionServiceLogProfilePrefs(registry);
    registry->RegisterDictionaryPref("open.folders");
 +  registry->RegisterBooleanPref("open.compact", false);
 +  registry->RegisterBooleanPref("open.compact.flash", false);
 +  registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);
++  registry->RegisterBooleanPref("open.urlbar.suggest_openpage", true);
++  registry->RegisterBooleanPref("open.urlbar.quick_actions", true);
++  registry->RegisterBooleanPref("open.urlbar.show_pinned", true);
++  registry->RegisterBooleanPref("open.urlbar.hide_one_offs", true);
++  registry->RegisterBooleanPref("open.urlbar.shortcuts.spaces", true);
++  registry->RegisterBooleanPref("open.urlbar.enable_overrides", false);
++  registry->RegisterBooleanPref("open.theme.acrylic_urlbar", true);
++  registry->RegisterStringPref("open.urlbar.behavior", "floating-on-type");
++  registry->RegisterIntegerPref("open.urlbar.wait_to_clear", 45000);
 +  registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
 +  registry->RegisterDictionaryPref("open.shortcut_conflicts");
 +  registry->RegisterDictionaryPref("open.action_scores");

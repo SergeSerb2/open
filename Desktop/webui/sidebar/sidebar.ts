@@ -375,6 +375,19 @@ page.showSidebar.addListener(model => {
       cards: model.mediaCards.map(mediaCard),
     },
   });
+  // New Tab borrows the visual selection without changing tab identity.
+  root.querySelector('[data-open=new-tab]')?.toggleAttribute('in-urlbar', model.urlbarNewtab);
+  if (model.urlbarNewtab)
+    root.querySelector('[role=tab][selected]')?.removeAttribute('selected');
+  if (model.revealFolder) {
+    const label = root.querySelector(
+        `[data-open=folder][data-id="${CSS.escape(model.revealFolder)}"] > [data-open=folder-label]`);
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    label?.scrollIntoView({block: 'nearest', behavior: reduced ? 'instant' : 'smooth'});
+    if (!reduced)
+      label?.animate({translate: ['0', '-12px', '8px', '-4px', '2px', '0']},
+                     {duration: 600, easing: 'ease-out'});
+  }
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
   if (model.revision) {

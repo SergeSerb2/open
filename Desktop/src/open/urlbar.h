@@ -20,6 +20,16 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   bool Key(int code, int modifiers);
   void Dismiss() override;
   bool newtab() const { return model_->newtab; }
+  bool in_search_mode() const {
+    return model_->mode != mojom::SearchMode::kNone;
+  }
+  struct Button {
+    std::string label;
+    base::OnceClosure callback;
+  };
+  void ShowNotification(std::string title,
+                        std::string description,
+                        std::vector<Button> buttons);
   base::DictValue State() const;
   static bool Implements(std::string_view id);
   static bool Run(BrowserView* owner, std::string_view id);
@@ -30,15 +40,21 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void Refresh();
   void SelectResult(const std::string& id) override;
   void PickResult(const std::string& id) override;
+  void Accept(const std::string& id, int modifiers);
   void FocusField(uint32_t start, uint32_t end) override;
   void ClearSearchMode() override;
+  void SearchSpaces() override;
+  void ClickNotification(uint32_t revision, uint32_t index) override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
 
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;
   std::string selected_;
+  uint32_t revision_ = 0;
+  std::vector<Button> buttons_;
 };
 
-void CloseUrlbar(BrowserView* owner, bool save);
+void CloseUrlbar(BrowserView* owner, bool save, bool blur = false);
 void ShowToast(BrowserView* owner,
                std::string id,
                std::string message,

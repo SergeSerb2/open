@@ -8,7 +8,7 @@ struct SolidRect {
   float height;
 };
 
-enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kTopSite, kExtension };
+enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kTopSite, kExtension, kFolder };
 enum SearchMode { kNone, kCommands, kSpaces };
 struct UrlbarResult {
   string id;
@@ -22,7 +22,18 @@ struct UrlbarResult {
   string? favicon;
   bool selected;
 };
+struct UrlbarNotification {
+  uint32 revision;
+  string title;
+  string description;
+  array<string> buttons;
+};
 struct UrlbarModel {
+  UrlbarNotification? notification;
+  SolidRect? anchor;
+  bool single_toolbar;
+  bool acrylic;
+  bool show_spaces;
   bool newtab;
   string value;
   uint32 start;
@@ -43,6 +54,8 @@ interface UrlbarHandler {
   SelectResult(string id);
   FocusField(uint32 start, uint32 end);
   ClearSearchMode();
+  SearchSpaces();
+  ClickNotification(uint32 revision, uint32 index);
   Dismiss();
   SetSolidRects(array<SolidRect> rects);
 };
