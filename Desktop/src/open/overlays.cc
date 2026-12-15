@@ -55,6 +55,7 @@
 #include "open/little_window.h"
 #include "open/panels.h"
 #include "open/shortcuts.h"
+#include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/urlbar.h"
@@ -1831,6 +1832,15 @@ base::OnceClosure CaptureLittleCaller();
 #endif
 
 Window* OpenExternalLittleWindow(Profile* profile, const GURL& url) {
+  // The global shortcut opens an empty field without routing a URL.
+  std::string container;
+  if (!url.is_empty()) {
+    auto route = space_routing::ResolveExternalRoute(
+        profile, RegularWindow(profile), url);
+    if (!route || !route->open_in_little_window)
+      return nullptr;
+    container = std::move(route->target_container);
+  }
   base::OnceClosure restore;
 #if BUILDFLAG(IS_MAC)
   restore = CaptureLittleCaller();
@@ -1849,7 +1859,7 @@ Window* OpenExternalLittleWindow(Profile* profile, const GURL& url) {
         previous, process);
   }
 #endif
-  auto* child = OpenLittleWindow(profile, url, "");
+  auto* child = OpenLittleWindow(profile, url, container);
   if (child) {
     auto* host = Get(BrowserView::GetBrowserViewForBrowser(child));
     host->caller_activation_ = browser_activation;

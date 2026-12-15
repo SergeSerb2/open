@@ -2524,32 +2524,47 @@ void Panel::HandleLibraryCommand(const std::string& action,
     const auto* ref = data.FindString("reference");
     const auto* open_in = data.FindString("open_in");
     const auto* match_type = data.FindString("match_type");
-    const auto* id = data.FindString("id");
     const auto* container = data.FindString("container");
     if (!ref || !open_in || !match_type ||
+        (data.contains("container") && !container) ||
         !space_routing::IsValidMatchType(*match_type))
       return std::move(callback).Run(JsonError("invalid-rule"));
     std::string trimmed;
     base::TrimWhitespaceASCII(*ref, base::TRIM_ALL, &trimmed);
     if (trimmed.empty())
       return std::move(callback).Run(JsonError("empty-reference"));
+
+    if ((*open_in != space_routing::kDefaultExternalRoute &&
+         *open_in != space_routing::kMostRecentSpaceRoute &&
+         (!browser || !WindowSpaces::From(browser).Find(*open_in))) ||
+        (container && !container->empty() && !HasContainer(profile_, *container)))
+      return std::move(callback).Run(JsonError("missing-destination"));
+
     auto cfg = space_routing::LoadRules(profile_);
-    bool updated = false;
-    if (id && !id->empty()) {
-      for (auto& r : cfg.rules) {
-        if (r.id == *id) {
-          r.reference = trimmed;
-          r.open_in = *open_in;
-          r.match_type = *match_type;
-          r.container = container ? *container : "";
-          updated = true;
-          break;
-        }
-      }
-    }
-    if (!updated) {
-      cfg.rules.push_back(
-          {"", trimmed, *open_in, *match_type, container ? *container : ""});
+    space_routing::RouteRule replacement{
+        "", trimmed, *open_in, *match_type, container ? *container : ""};
+    // A preference update can replace the rule while the editor is open.
+    // Only a new draft omits both the ID and the original snapshot.
+    if (data.contains("id") || data.contains("original")) {
+      const auto* id = data.FindString("id");
+      const auto* original = data.FindDict("original");
+      if (!id || id->empty() || !original)
+        return std::move(callback).Run(JsonError("invalid-rule"));
+      auto it = std::ranges::find(cfg.rules, *id, &space_routing::RouteRule::id);
+      if (it == cfg.rules.end())
+        return std::move(callback).Run(JsonError("missing-rule"));
+      const auto current = Dict()
+                               .Set("id", it->id)
+                               .Set("reference", it->reference)
+                               .Set("open_in", it->open_in)
+                               .Set("match_type", it->match_type)
+                               .Set("container", it->container);
+      if (*original != current)
+        return std::move(callback).Run(JsonError("stale-rule"));
+      replacement.id = *id;
+      *it = std::move(replacement);
+    } else {
+      cfg.rules.push_back(std::move(replacement));
     }
     space_routing::SaveRules(profile_, std::move(cfg.rules),
                              cfg.default_external);
