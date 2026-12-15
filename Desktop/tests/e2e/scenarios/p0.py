@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import platform
 import sys
 import time
@@ -322,6 +323,15 @@ def p0_01_pinned_close(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     ctx.assert_eq(b.call("page.nonce.get", tab=a), None, "A has a fresh document (no old nonce)")
 
 
+def disable_open_restore(b: Any) -> None:
+    """Use Chromium's New Tab startup mode in the stopped disposable profile."""
+    path = b.profile_dir / "Default" / "Preferences"
+    prefs = json.loads(path.read_text(encoding="utf-8"))
+    # SessionStartupPref::kPrefValueNewTab, chrome/browser/prefs/session_startup_pref.h.
+    prefs.setdefault("session", {})["restore_on_startup"] = 5
+    path.write_text(json.dumps(prefs), encoding="utf-8")
+
+
 def _run_history_restart(
     b: Any, fx: FixtureServer, ctx: ScenarioContext, *, kill: bool
 ) -> None:
@@ -348,8 +358,22 @@ def _run_history_restart(
         ctx.info["time_to_durable_s"] = elapsed
         ctx.step("after_6")
         b.kill()
+        if ctx.negative and not ctx.is_zen():
+            disable_open_restore(b)
     else:
         ctx.step("after_5")
+        if ctx.negative and not ctx.is_zen():
+            # Chromium lacks max_serialize_back. Branch the real history at
+            # its first entry so only one back entry survives for h/10.
+            b.call("page.eval", target={"tab": h}, js="history.go(-9)")
+            b.wait_for_load(h, expected_url=fx.url("h/1"))
+            b.call("tab.navigate", tab=h, url=fx.url("h/10"))
+            b.wait_for_load(h, expected_url=fx.url("h/10"))
+            for n in (11, 12):
+                follow_link(b, w1, h, fx.url(f"h/{n}"))
+            for n in (11, 10):
+                b.call("input.key", window=w1, chord=BACK_CHORD)
+                b.wait_for_load(h, expected_url=fx.url(f"h/{n}"))
         b.quit()
 
     b.relaunch()
@@ -404,7 +428,7 @@ def p0_03_back_history_kill(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> 
 def p0_04_essentials_and_split_selection(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
-    if ctx.negative:
+    if ctx.negative and ctx.is_zen():
         b.set_perturbation("reject_essential_and_split_activation", True)
 
     ctx.step("step_1")
@@ -431,7 +455,9 @@ def p0_04_essentials_and_split_selection(b: Any, fx: FixtureServer, ctx: Scenari
     b.call("split.create", tabs=[a, tb], layout="vsep")
 
     ctx.step("step_3")
-    b.call("input.click", window=w1, target={"surface": "pane", "tab": tb})
+    # Exercise a wrong-pane selection without the reference backend's shim.
+    pane = a if ctx.negative and not ctx.is_zen() else tb
+    b.call("input.click", window=w1, target={"surface": "pane", "tab": pane})
     ui3 = b.call("ui.state", window=w1)
     ctx.assert_eq(ui3["content"]["tab"], tb, "after 3: B active")
     ctx.assert_true(ui3["split"] is not None, "after 3: split active")
@@ -660,6 +686,13 @@ def p0_06_identity_through_journey(b: Any, fx: FixtureServer, ctx: ScenarioConte
         # Set after W2 closes so step 7 still syncs unpinned tabs T and G; on quit
         # restore, Zen then uses Firefox SessionStore where max_serialize_back=0 applies.
         b.set_raw_zen_pref("zen.window-sync.sync-only-pinned-tabs", True)
+    elif ctx.negative:
+        # Keep the same document URL and split, with no back entry.
+        b.call("page.eval", target={"tab": t}, js="history.back()")
+        b.wait_for_load(t, expected_url=fx.url("glance-src"))
+        b.call("page.eval", target={"tab": t}, js="location.replace('/glance-src-2')")
+        b.wait_for_load(t, expected_url=fx.url("glance-src-2"))
+        wait_durable(b, [t, g])
     b.quit()
     b.relaunch()
     w1, tabs8, spaces8, _, tree8 = rebind_after_restart(
@@ -969,7 +1002,12 @@ def p0_10_window_geometry(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> No
                     )
 
     if ctx.negative:
-        b.set_raw_zen_pref("zen.view.sidebar-expanded", False)
+        if ctx.is_zen():
+            b.set_raw_zen_pref("zen.view.sidebar-expanded", False)
+        else:
+            b.call("settings.open", pane="appearance")
+            b.call("settings.select_layout", layout="collapsed")
+            b.call("settings.close")
 
     # 1. default
     ctx.step("state_default")
@@ -979,6 +1017,8 @@ def p0_10_window_geometry(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> No
     b.wait_for_load(t_notes, expected_url=fx.url("p/notes"))
     cap_def = b.call("capture.window", window=w1, path=str(shot_dir / "default.png"))
     default_sidebar_w = b.call("ui.state", window=w1)["sidebar"]["width"]
+    ctx.check_open(lambda: b.call("ui.state", window=w1)["sidebar"]["expanded"],
+                   "the default sidebar is expanded")
     _check_regions("default", cap_def["layout"])
 
     # 2. default-dark (relaunch in dark mode per P0.md §3.3)
@@ -1306,7 +1346,7 @@ def p0_13_spaces_separate_runs(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
     b.call("extensions.load_unpacked", path=str(ext_dir))
     fx.wait_for_ext(timeout=20.0)
 
-    if ctx.negative:
+    if ctx.negative and ctx.is_zen():
         b.set_perturbation("flat_sidebar_order", True)
 
     ctx.step("step_1")
@@ -1330,6 +1370,9 @@ def p0_13_spaces_separate_runs(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
         return u1, u2
 
     ctx.step("after_2")
+    if ctx.negative and not ctx.is_zen():
+        # Break Space isolation through a real cross-Space move.
+        b.call("tab.move", tab=b1, space=s1)
     b.call("input.key", window=w1, chord="Ctrl+Tab")
     u1_2, u2_2 = space_urls()
     ctx.ref("step2_s1_urls", u1_2)
@@ -1371,7 +1414,7 @@ def p0_13_spaces_separate_runs(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
 def p0_14_whole_tree_restart(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
-    if ctx.negative:
+    if ctx.negative and ctx.is_zen():
         b.set_raw_zen_pref("browser.startup.page", 0)
 
     ctx.step("step_1")
@@ -1448,6 +1491,8 @@ def p0_14_whole_tree_restart(b: Any, fx: FixtureServer, ctx: ScenarioContext) ->
     ctx.step("after_T1")
     wait_durable(b, [m, n, n2], timeout=75.0)
     b.quit()
+    if ctx.negative and not ctx.is_zen():
+        disable_open_restore(b)
     b.relaunch()
     w1, cur_tabs, cur_spaces, cur_folders, t1_tree = rebind_after_restart(
         b,
@@ -1792,7 +1837,7 @@ def p0_18_split_view_limit_and_dissolve(b: Any, fx: FixtureServer, ctx: Scenario
 def p0_19_three_pane_split_restore(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
-    if ctx.negative:
+    if ctx.negative and ctx.is_zen():
         b.set_raw_zen_pref("browser.startup.page", 0)
 
     ctx.step("step_1")
@@ -1814,6 +1859,8 @@ def p0_19_three_pane_split_restore(b: Any, fx: FixtureServer, ctx: ScenarioConte
     ctx.step("after_2")
     wait_durable(b, [a, tb, c, o], timeout=75.0)
     b.quit()
+    if ctx.negative and not ctx.is_zen():
+        disable_open_restore(b)
     b.relaunch()
     w1, tabs2, _, _, tree2 = rebind_after_restart(
         b,
@@ -2221,9 +2268,14 @@ def p0_26_mru_selection_after_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
             b.set_raw_zen_pref("zen.view.show-newtab-button-top", False)
 
     ctx.step("step_1_2")
-    t1 = b.call("tab.open", window=w1, url=fx.url("p/t1"), space=s1, foreground=True)["tab"]
-    t2 = b.call("tab.open", window=w1, url=fx.url("p/t2"), space=s1, foreground=True)["tab"]
-    t3 = b.call("tab.open", window=w1, url=fx.url("p/t3"), space=s1, foreground=True)["tab"]
+    # Open also inserts newest first. Reverse creation for the negative
+    # control to put t3 after t2, as the reference preference does.
+    order = (3, 2, 1) if ctx.negative and not ctx.is_zen() else (1, 2, 3)
+    opened = {
+        n: b.call("tab.open", window=w1, url=fx.url(f"p/t{n}"), space=s1, foreground=True)["tab"]
+        for n in order
+    }
+    t1, t2, t3 = opened[1], opened[2], opened[3]
     for tid, u in [(t1, "p/t1"), (t2, "p/t2"), (t3, "p/t3")]:
         b.wait_for_load(tid, expected_url=fx.url(u))
 
