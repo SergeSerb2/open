@@ -1,9 +1,22 @@
 #include "open/sidebar_ui.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/strings/string_util.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/storage_partition.h"
+#include "net/base/url_util.h"
+#include "net/cookies/site_for_cookies.h"
+#include "net/http/http_response_headers.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/redirect_info.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "services/network/public/cpp/simple_url_loader.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
+#include "third_party/re2/src/re2/re2.h"
+#include "url/origin.h"
 
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -81,7 +94,9 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool local = tab->GetBrowserWindowInterface() == window;
   row->active = IsActiveInWindow(window, tab) ||
                 (data.glance() && IsActiveInWindow(window, data.glance()));
-  row->favicon_url = Favicon(tab->GetURL());
+  row->favicon_url = data.icon().starts_with("data:image/")
+                         ? std::make_optional(data.icon())
+                         : Favicon(tab->GetURL());
   row->unloaded =
       !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
   row->multiselected = local && tab->IsSelected() &&
@@ -243,7 +258,11 @@ class SidebarUI::Handler
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
     for (auto* tab : SidebarTabs(window_.get())) {
-      if (CalendarAnchor(tab) && OpenTabData::From(tab).Visible(spaces())) {
+      if (tab->GetBrowserWindowInterface() == window_.get() &&
+          CalendarAnchor(tab) && OpenTabData::From(tab).Visible(spaces())) {
+        if (panel.FindBool("prompted").value())
+          model->calendar_contexts.emplace(OpenTabData::Id(tab),
+                                           CalendarContext(tab));
         model->calendar_tabs.push_back(OpenTabData::Id(tab));
         if (CalendarPill(tab))
           model->calendar_pills.push_back(OpenTabData::Id(tab));
@@ -271,6 +290,11 @@ class SidebarUI::Handler
       return std::move(callback).Run(false);
     }
     auto& data = OpenTabData::From(tab);
+    const auto label = base::UTF8ToUTF16(text);
+    if (label.size() > 256)
+      return std::move(callback).Run(false);
+    if (text == MakeRow(window_.get(), tab)->name)
+      return std::move(callback).Run(true);
     auto previous = data.custom_title();
     data.Rename(tab, text);
     if (!data.custom_title().empty() && data.custom_title() != previous) {
@@ -283,12 +307,150 @@ class SidebarUI::Handler
   void Calendar(const std::string& id, const std::string& action) override {
     if (!window_)
       return;
-    if (action == "show" || action == "close" || action == "dismiss" ||
-        action == "enable")
-      CalendarPanel(window_.get(), action, Find(id));
+    auto* tab = Find(id);
+    if (tab && tab->GetBrowserWindowInterface() == window_.get() &&
+        (action == "show" || action == "close" || action == "dismiss" ||
+         action == "enable"))
+      CalendarPanel(window_.get(), action, tab);
   }
+  // Fetch only the signed-in account and agenda for this exact anchor.
+  // Never pass the account page or its credentials to the WebUI.
+  struct Agenda {
+    std::string id, context, dates, zone;
+    FetchAgendaCallback reply;
+    std::unique_ptr<network::SimpleURLLoader> loader;
+  };
+  std::map<std::string, std::unique_ptr<Agenda>> agendas_;
+
+  tabs::TabInterface* EnabledAnchor(const std::string& id) {
+    auto* tab = Find(id);
+    if (!tab || tab->GetBrowserWindowInterface() != window_.get() ||
+        !CalendarAnchor(tab) ||
+        !window_->GetProfile()->GetPrefs()->GetBoolean(
+            "open.integrations.google_calendar.prompted"))
+      return nullptr;
+    return tab;
+  }
+  GURL CalendarURL(tabs::TabInterface* tab, const std::string& suffix) {
+    return GURL("https://calendar.google.com/calendar/u/" + CalendarSlot(tab) +
+                suffix);
+  }
+  void OpenEvent(const std::string& id, const std::string& event_id) override {
+    auto* tab = EnabledAnchor(id);
+    if (!tab || spaces().calendar_anchor != id ||
+        !base::ContainsOnlyChars(event_id,
+                                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS"
+                                 "TUVWXYZ0123456789_=-"))
+      return;
+    auto url =
+        CalendarURL(tab, event_id == "home" ? "/r/day"
+                         : event_id.empty() ? "/r/eventedit"
+                                            : "/r/eventedit/" + event_id);
+    ActivateTab(tab);
+    tab->GetContents()->GetController().LoadURL(
+        url, content::Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+  }
+
+  void FetchAgenda(const std::string& id,
+                   const std::string& dates,
+                   const std::string& zone,
+                   FetchAgendaCallback reply) override {
+    auto* tab = EnabledAnchor(id);
+    if (!tab || !RE2::FullMatch(dates, "[0-9]{8}/[0-9]{8}") ||
+        !RE2::FullMatch(zone, "[A-Za-z0-9_+/-]{1,80}") ||
+        agendas_.contains(CalendarContext(tab)))
+      return std::move(reply).Run("failed", "");
+    auto context = CalendarContext(tab);
+    auto& pending = agendas_[context];
+    pending = std::make_unique<Agenda>(
+        Agenda{id, context, dates, zone, std::move(reply), nullptr});
+    spaces().calendar_states[context] = "loading";
+    Request(pending.get(), tab, CalendarURL(tab, "/r"), true);
+  }
+
+  void Finish(Agenda* pending, std::string status, std::string html = {}) {
+    auto completed = agendas_.extract(pending->context);
+    if (window_)
+      spaces().calendar_states[pending->context] = status;
+    std::move(pending->reply).Run(status, html);
+  }
+
+  void Request(Agenda* pending,
+               tabs::TabInterface* tab,
+               const GURL& url,
+               bool lookup) {
+    auto request = std::make_unique<network::ResourceRequest>();
+    request->url = url;
+    request->credentials_mode = network::mojom::CredentialsMode::kInclude;
+    request->site_for_cookies = net::SiteForCookies::FromUrl(url);
+    constexpr auto annotation =
+        net::DefineNetworkTrafficAnnotation("open_calendar_agenda", R"(
+      semantics {
+        sender: "Open Desktop Calendar"
+        description: "Shows today's agenda and countdown on a pinned Calendar tab."
+        trigger: "User enables Google Calendar integration for a pinned tab."
+        data: "Account, time zone and dates for the selected calendar."
+        destination: GOOGLE_OWNED_SERVICE
+      }
+      policy {
+        cookies_allowed: YES
+        cookies_store: "Calendar tab storage partition"
+        setting: "Off until the user enables Calendar integration."
+        policy_exception_justification: "Optional user-enabled integration."
+      })");
+    pending->loader =
+        network::SimpleURLLoader::Create(std::move(request), annotation);
+    pending->loader->SetTimeoutDuration(base::Seconds(15));
+    pending->loader->SetOnRedirectCallback(base::BindRepeating(
+        [](Handler* self, Agenda* job, const GURL& from,
+           const net::RedirectInfo& info,
+           const network::mojom::URLResponseHead&, std::vector<std::string>*) {
+          if (!url::Origin::Create(from).IsSameOriginWith(info.new_url))
+            self->Finish(job, info.new_url.host() == "accounts.google.com"
+                                  ? "sign-in"
+                                  : "failed");
+        },
+        base::Unretained(this), base::Unretained(pending)));
+    auto* partition =
+        tab->GetContents()->GetPrimaryMainFrame()->GetStoragePartition();
+    pending->loader->DownloadToString(
+        partition->GetURLLoaderFactoryForBrowserProcess().get(),
+        base::BindOnce(&Handler::Received, base::Unretained(this),
+                       base::Unretained(pending), lookup),
+        lookup ? network::SimpleURLLoader::kMaxBoundedStringDownloadSize
+               : 2 * 1024 * 1024);
+  }
+
+  void Received(Agenda* pending, bool lookup, std::optional<std::string> html) {
+    auto* tab = EnabledAnchor(pending->id);
+    if (!tab || CalendarContext(tab) != pending->context)
+      return Finish(pending, "failed");
+    auto* head = pending->loader->ResponseInfo();
+    if (!head || !head->headers)
+      return Finish(pending, "failed");
+    int status = head->headers->response_code();
+    if (status == 401 || status == 403)
+      return Finish(pending, "sign-in");
+    if (!html || status != 200 || !base::IsStringUTF8(*html))
+      return Finish(pending, "failed");
+    if (!lookup)
+      return Finish(pending, "events", std::move(*html));
+    std::string email;
+    if (!RE2::PartialMatch(
+            *html, R"EMAIL(aria-label="[^"]*\(([^)"@\s]+@[^)"\s]+)\))EMAIL",
+            &email))
+      return Finish(pending, "failed");
+    auto url = CalendarURL(
+        tab, "/htmlembed?mode=AGENDA&hl=en&dates=" + pending->dates);
+    url = net::AppendQueryParameter(url, "ctz", pending->zone);
+    Request(pending, tab, net::AppendQueryParameter(url, "src", email), false);
+  }
+
   void SetPill(const std::string& id, bool enabled) override {
-    if (auto* tab = Find(id); tab && CalendarAnchor(tab))
+    if (auto* tab = Find(id);
+        tab && tab->GetBrowserWindowInterface() == window_.get() &&
+        OpenTabData::From(tab).kind() == TabKind::kEssential &&
+        CalendarAnchor(tab))
       SetCalendarPill(tab, enabled);
   }
   void UnloadOtherSpaces() override {
@@ -300,12 +462,14 @@ class SidebarUI::Handler
                   ImportFileCallback callback) override {
     if (!window_ || window_->GetProfile()->IsOffTheRecord())
       return std::move(callback).Run(false);
-    auto doc = base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+    auto doc = json.size() <= kMaxImportBytes
+                   ? base::JSONReader::Read(json, base::JSON_PARSE_RFC)
+                   : std::nullopt;
     bool accepted = false;
     if (doc && source == "arc" && doc->is_dict()) {
       auto imported = ImportArcSidebar(window_.get(), doc->GetDict(), nullptr);
-      accepted = imported.FindInt("spaces_imported").value_or(0) > 0 ||
-                 imported.FindInt("essentials_imported").value_or(0) > 0;
+      accepted = imported && (*imported->FindInt("spaces_imported") > 0 ||
+                              *imported->FindInt("essentials_imported") > 0);
     } else if (doc && source == "bookmarks" && doc->is_list()) {
       accepted = ImportBookmarks(window_.get(), doc->GetList()).has_value();
     } else if (doc && source == "space" && doc->is_dict()) {

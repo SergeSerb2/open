@@ -23,7 +23,8 @@ export function mountDrawer(root: HTMLElement, sidebar: SidebarActions) {
   const solids = '[data-open=compact-card], dialog[open], :popover-open';
   watchSurface(solids, handler);
   const editor = new MutationObserver(() =>
-    handler.setHold(Hold.kRenaming, !!document.querySelector('dialog[open]')));
+    handler.setHold(Hold.kRenaming, !!document.querySelector('dialog[open], [renaming-tab]')));
+  editor.observe(document.documentElement, {attributes: true, attributeFilter: ['renaming-tab']});
   for (const dialog of document.querySelectorAll('dialog')) {
     editor.observe(dialog, {attributes: true, attributeFilter: ['open']});
   }

@@ -120,6 +120,10 @@ Panes SidebarTabs(BrowserWindowInterface* window) {
         tabs.push_back(tab);
     }
   }
+  if (spaces.has_synced_order())
+    std::ranges::stable_sort(tabs, {}, [&](auto* tab) {
+      return spaces.SyncedPosition(OpenTabData::Id(tab));
+    });
   return tabs;
 }
 
@@ -296,12 +300,18 @@ std::string SplitLayout(tabs::TabInterface* tab) {
              : "vsep";
 }
 
-std::string CreateSplit(Panes panes, std::string_view layout) {
+std::string CreateSplit(Panes panes,
+                        std::string_view layout,
+                        std::optional<split_tabs::SplitTabId> restore) {
+  if (panes.size() < 2 ||
+      (layout != "grid" && layout != "vsep" && layout != "hsep"))
+    return "invalid-split";
   auto* window = panes.front()->GetBrowserWindowInterface();
   auto* strip = window->GetTabStripModel();
   auto& spaces = WindowSpaces::From(window);
   if (panes.size() > 4) {
-    spaces.ShowSplitLimit();
+    if (!restore)
+      spaces.ShowSplitLimit();
     return "split-limit";
   }
   if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
@@ -311,7 +321,8 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
   for (auto* pane : panes) {
     const auto& data = OpenTabData::From(pane);
     if (pane->GetBrowserWindowInterface() != window || data.parent() ||
-        !data.Visible(spaces) ||
+        (!restore && !data.Visible(spaces)) ||
+        data.space() != OpenTabData::From(panes.front()).space() ||
         pane->IsPinned() != panes.front()->IsPinned() ||
         data.folder() != OpenTabData::From(panes.front()).folder() ||
         data.kind() == TabKind::kEssential) {
@@ -347,6 +358,14 @@ std::string CreateSplit(Panes panes, std::string_view layout) {
   const auto orientation = layout == "hsep"
                                ? split_tabs::SplitTabLayout::kStacked
                                : split_tabs::SplitTabLayout::kSideBySide;
+  if (restore) {
+    std::vector<int> indices;
+    for (auto* pane : panes)
+      indices.push_back(strip->GetIndexOfTab(pane));
+    strip->RestoreSplit(*restore, indices,
+                        split_tabs::SplitTabVisualData(orientation));
+    return {};
+  }
   strip->AddToNewSplit(handles, split_tabs::SplitTabVisualData(orientation),
                        split_tabs::SplitTabCreatedSource::kTabContextMenu);
   if (!std::ranges::contains(panes, strip->GetActiveTab())) {
@@ -641,13 +660,13 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
 
 void UnloadOtherSpaces(BrowserWindowInterface* window) {
   const auto& spaces = WindowSpaces::From(window);
-  for (auto* tab : *window->GetTabStripModel()) {
+  for (auto* tab : SidebarTabs(window)) {
+    auto* owner = tab->GetBrowserWindowInterface();
     const auto& data = OpenTabData::From(tab);
     auto* old = tab->GetContents();
     if (data.kind() == TabKind::kEssential || data.space() == spaces.active() ||
         data.parent() || data.glance() || tab->IsActivated() ||
-        OpenTabData::Id(tab) == spaces.placeholder_tab() ||
-        !old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+        tab->IsVisible() || !old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
       continue;
     }
     content::WebContents::CreateParams params(
@@ -659,7 +678,8 @@ void UnloadOtherSpaces(BrowserWindowInterface* window) {
         content::WebContents::CreateParams::kNoRendererProcess;
     auto replacement = content::WebContents::Create(params);
     replacement->GetController().CopyStateFrom(&old->GetController(), true);
-    window->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
+    WindowSpaces::From(owner).ForgetRevealedTab(tab);
+    owner->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
     if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
             window->GetProfile()))
       service->TabRestored(tab->GetContents(), tab->IsPinned());
@@ -702,6 +722,12 @@ std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
       [&](auto&& self,
           const std::optional<std::string>& parent) -> std::vector<PinnedItem> {
     auto items = std::move(siblings[parent]);
+    const auto& state = WindowSpaces::From(window);
+    if (state.has_synced_order())
+      std::ranges::stable_sort(items, {}, [&](const PinnedItem& item) {
+        return state.SyncedPosition(
+            item.folder ? item.folder->id : OpenTabData::Id(item.tab.get()));
+      });
     for (auto& item : items) {
       if (item.folder) {
         item.children = self(self, item.folder->id);
@@ -787,17 +813,24 @@ constexpr char kCalendarPrompted[] =
     "open.integrations.google_calendar.prompted";
 constexpr char kPills[] = "open.integrations.pills";
 
-std::string CalendarContext(tabs::TabInterface* tab) {
-  const auto& data = OpenTabData::From(tab);
-  std::string_view path = data.pinned_entry()->virtual_url().path();
-  std::string_view account = "0";
-  if (path.starts_with("/calendar/u/")) {
-    path.remove_prefix(12);
-    account = path.substr(0, path.find('/'));
-  }
-  return data.container() + ":" + std::string(account);
-}
 }  // namespace
+
+std::string CalendarSlot(tabs::TabInterface* tab) {
+  std::string_view path =
+      OpenTabData::From(tab).pinned_entry()->virtual_url().path();
+  auto prefix = path.find("/u/");
+  if (prefix != std::string_view::npos) {
+    path.remove_prefix(prefix + 3);
+    auto slot = path.substr(0, path.find('/'));
+    if (!slot.empty() && base::ContainsOnlyChars(slot, "0123456789"))
+      return std::string(slot);
+  }
+  return "0";
+}
+
+std::string CalendarContext(tabs::TabInterface* tab) {
+  return OpenTabData::From(tab).container() + ":" + CalendarSlot(tab);
+}
 
 bool CalendarAnchor(tabs::TabInterface* tab) {
   const auto& data = OpenTabData::From(tab);
@@ -806,7 +839,8 @@ bool CalendarAnchor(tabs::TabInterface* tab) {
     return false;
   const auto& url = data.pinned_entry()->virtual_url();
   auto* prefs = profile->GetPrefs();
-  return url.SchemeIs("https") && url.host() == "calendar.google.com" &&
+  return !url.has_username() && !url.has_password() && url.SchemeIs("https") &&
+         url.host() == "calendar.google.com" &&
          prefs->GetBoolean("open.integrations.enabled") &&
          prefs->GetBoolean(kCalendarEnabled);
 }
@@ -830,30 +864,47 @@ base::DictValue CalendarPanel(BrowserWindowInterface* window,
   auto& spaces = WindowSpaces::From(window);
   auto& anchor = spaces.calendar_anchor;
   auto* prefs = window->GetProfile()->GetPrefs();
-  if (action == "show" && tab && CalendarAnchor(tab))
-    anchor = OpenTabData::Id(tab);
-  auto* current = anchor.empty() ? nullptr : OpenTabData::Find(anchor);
-  bool open = current && CalendarAnchor(current) &&
-              OpenTabData::From(current).Visible(spaces);
-  if (open && (action == "enable" || action == "dismiss")) {
-    prefs->SetBoolean(kCalendarPrompted, true);
-    prefs->SetBoolean(kCalendarEnabled, action == "enable");
-    open = false;
+  auto eligible = [&](auto* candidate) {
+    return candidate && candidate->GetBrowserWindowInterface() == window &&
+           CalendarAnchor(candidate) &&
+           OpenTabData::From(candidate).Visible(spaces);
+  };
+  if (action == "show") {
+    anchor = eligible(tab) ? OpenTabData::Id(tab) : "";
+    if (!anchor.empty())
+      spaces.last_calendar_tab = anchor;
   }
-  if (action == "close")
-    open = false;
+  auto* current = anchor.empty() ? nullptr : OpenTabData::Find(anchor);
+  bool open = eligible(current);
+  if (open && (!tab || current == tab)) {
+    if ((action == "enable" || action == "dismiss") &&
+        !prefs->GetBoolean(kCalendarPrompted)) {
+      prefs->SetBoolean(kCalendarPrompted, true);
+      open = action == "enable";
+      prefs->SetBoolean(kCalendarEnabled, open);
+    } else if (action == "close") {
+      open = false;
+    }
+  }
   if (!open)
     anchor.clear();
   bool prompted = prefs->GetBoolean(kCalendarPrompted);
+  auto* last = OpenTabData::Find(spaces.last_calendar_tab);
   if (!action.empty())
     spaces.NotifyChanged();
   return base::DictValue()
       .Set("open", open)
-      .Set("state", open ? (prompted ? "empty" : "prompt") : "closed")
+      .Set("state", !open       ? "closed"
+                    : !prompted ? "prompt"
+                    : spaces.calendar_states.contains(CalendarContext(current))
+                        ? spaces.calendar_states.at(CalendarContext(current))
+                        : "loading")
       .Set("kind", "events")
       .Set("prompted", prompted)
       .Set("provider_enabled", prefs->GetBoolean(kCalendarEnabled))
-      .Set("pill_enabled", open && CalendarPill(current));
+      .Set("pill_enabled",
+           last && last->GetBrowserWindowInterface() == window &&
+               OpenTabData::From(last).pinned_entry() && CalendarPill(last));
 }
 
 }  // namespace open_desktop

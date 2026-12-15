@@ -60,7 +60,7 @@
     "chrome_store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
     "name": "Dark Reader"
   },
-  "scenario_source_hash": "376475baf2b1121e",
+  "scenario_source_hash": "b6cafb7b9b1c1c01",
   "scenarios": {
     "P1-01": {
       "info": {},
@@ -201,6 +201,7 @@
     "P1-19": {
       "info": {},
       "refs": {
+        "space_icon": "\ud83c\udf3f",
         "spaces_imported": 2
       },
       "skipped_open_checks": [],
@@ -208,13 +209,20 @@
     },
     "P1-20": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "userinfo_rejected": true
+      },
       "skipped_open_checks": [],
       "title": "Share serialization, URL parsing, scheme security guard"
     },
     "P1-21": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "shared_split_loaded": [
+          false,
+          false
+        ]
+      },
       "skipped_open_checks": [],
       "title": "Share Space import overlay and confirmation"
     },
@@ -239,7 +247,12 @@
     },
     "P1-24": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "default_selection_button_role": false,
+        "default_selection_empty": true,
+        "default_selection_prevented": false,
+        "default_selection_text": false
+      },
       "skipped_open_checks": [],
       "title": "Window drag from top content strip with interactive exclusions"
     },
@@ -259,7 +272,12 @@
     },
     "P1-26": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "remote_split_loaded": [
+          false,
+          false
+        ]
+      },
       "skipped_open_checks": [],
       "title": "Device sync apply with builtin container synthesis and tombstones"
     },
@@ -271,7 +289,9 @@
     },
     "P1-28": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "unchanged_static": false
+      },
       "skipped_open_checks": [],
       "title": "Inline tab renamer persist, cancel, clear"
     },

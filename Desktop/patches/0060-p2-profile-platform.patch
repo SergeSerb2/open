@@ -1,6 +1,6 @@
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2325,6 +2325,17 @@
+@@ -2325,6 +2325,18 @@
    registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
    registry->RegisterDictionaryPref("open.shortcut_conflicts");
    registry->RegisterDictionaryPref("open.action_scores");
@@ -8,6 +8,7 @@
 +  registry->RegisterIntegerPref("open.migration.bookmarks_max_tabs", 250);
 +  registry->RegisterStringPref("open.share.base_url", "");
 +  registry->RegisterBooleanPref("open.window_drag.enabled", true);
++  registry->RegisterIntegerPref("open.window_drag.height_percentage", 5);
 +  registry->RegisterBooleanPref("open.device_sync.normal_tabs", false);
 +  registry->RegisterBooleanPref("open.tabs.rename_tabs", true);
 +  registry->RegisterBooleanPref("open.view.enable_loading_indicator", true);

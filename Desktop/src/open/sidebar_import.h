@@ -6,6 +6,9 @@
 
 namespace open_desktop {
 
+inline constexpr size_t kMaxImportBytes = 25 * 1024 * 1024;
+bool FitsImportBudget(const base::DictValue& document);
+
 // Input to the same unloaded navigation path for migration, shares and sync.
 struct ImportedTab {
   GURL url;
@@ -18,12 +21,15 @@ struct ImportedTab {
   std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
 };
 
+std::unique_ptr<content::WebContents> MakeUnloaded(
+    BrowserWindowInterface* window,
+    const ImportedTab& item);
 tabs::TabInterface* InsertUnloaded(BrowserWindowInterface* window,
                                    const ImportedTab& item);
 std::optional<base::DictValue> ImportBookmarks(BrowserWindowInterface* window,
                                                const base::ListValue& tree);
-base::DictValue ImportArcSidebar(BrowserWindowInterface* window,
-                                 const base::DictValue& document,
-                                 const std::string* profile);
+std::optional<base::DictValue> ImportArcSidebar(BrowserWindowInterface* window,
+                                                const base::DictValue& document,
+                                                const std::string* profile);
 }  // namespace open_desktop
 #endif

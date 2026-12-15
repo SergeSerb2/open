@@ -51,6 +51,7 @@ struct SidebarModel {
   array<string> calendar_pills;
   string calendar_anchor;
   bool calendar_prompt;
+  map<string, string> calendar_contexts;
 };
 
 struct SidebarRegion {
@@ -101,6 +102,8 @@ interface Sidebar {
   RenameSpace(string id, string name);
   RenameTab(string id, string text) => (bool accepted);
   Calendar(string id, string action);
+FetchAgenda(string id, string dates, string zone) => (string status, string html);
+  OpenEvent(string id, string event_id);
   SetPill(string id, bool enabled);
   UnloadOtherSpaces();
   ImportFile(string source, string json) => (bool accepted);

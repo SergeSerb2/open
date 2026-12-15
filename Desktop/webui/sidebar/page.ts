@@ -18,8 +18,8 @@ page.update.addListener(model => {
   });
   progress.classList.toggle('loading', loading);
   progress.toggleAttribute('long-load', longLoad);
-  preview.hidden = !shareType;
-  if (!shareType) {
+  preview.hidden = !shareType || shareType === 'split-view';
+  if (preview.hidden) {
     return;
   }
   const type = shareType === 'space' ? 'Space' : 'Folder';

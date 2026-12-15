@@ -1,6 +1,7 @@
 #ifndef OPEN_TAB_DATA_H_
 #define OPEN_TAB_DATA_H_
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@ struct Space {
   std::optional<std::string> icon;
   std::string last_tab;
   std::string container;
+  std::string theme_json = {};
 };
 
 inline constexpr size_t kMaxFolderDepth = 5;
@@ -92,6 +94,8 @@ class WindowSpaces {
   bool little() const { return little_; }
   void MarkLittle() { little_ = true; }
   std::string calendar_anchor;
+  std::string last_calendar_tab;
+  std::map<std::string, std::string> calendar_states;
   bool library_open() const { return library_open_; }
   void ToggleLibrary() {
     library_open_ = !library_open_;
@@ -109,6 +113,13 @@ class WindowSpaces {
       std::string container = {},
       std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString());
   void Rename(BrowserWindowInterface* window, Space& space, std::string name);
+  void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
+  bool has_synced_order() const { return !synced_positions_.empty(); }
+  size_t SyncedPosition(const std::string& id) const;
+  void ApplyOrder(BrowserWindowInterface* window,
+                  const std::map<std::string, size_t>& order);
+  void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
+  void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
@@ -184,6 +195,7 @@ class WindowSpaces {
   void SaveFolders(BrowserWindowInterface* window, const std::string& space);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
+  std::map<std::string, size_t> synced_positions_;
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
@@ -229,6 +241,12 @@ class OpenTabData {
                              tabs::TabInterface* removed);
   void SetGrid(tabs::TabInterface* tab, bool grid);
   bool Visible(const WindowSpaces& spaces) const;
+  const std::string& icon() const { return icon_; }
+  void ApplyIdentity(tabs::TabInterface* tab,
+                     const GURL& url,
+                     const std::string& title,
+                     const std::string& container,
+                     const std::string& icon);
   const std::string& custom_title() const { return custom_title_; }
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
@@ -256,6 +274,7 @@ class OpenTabData {
   std::string space_;
   std::string container_;
   std::string custom_title_;
+  std::string icon_;
   std::optional<std::string> folder_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;

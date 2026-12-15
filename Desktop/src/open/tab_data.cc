@@ -1,5 +1,4 @@
 #include "open/tab_data.h"
-#include "net/base/url_util.h"
 
 #include <algorithm>
 #include <array>
@@ -162,6 +161,7 @@ void WindowSpaces::Initialize(
   if (!peers.empty()) {
     auto& original = From(peers.front());
     spaces_ = original.spaces_;
+    synced_positions_ = original.synced_positions_;
     active_ = original.active_;
     RestoreFolders(window);
   }
@@ -307,6 +307,7 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
         continue;
       if (auto* copy = peer.FindMutableFolder(folder.id)) {
         copy->name = folder.name;
+        copy->parent = folder.parent;
         if (copy->collapsed != folder.collapsed) {
           copy->collapsed = folder.collapsed;
           copy->revealed.clear();
@@ -340,6 +341,9 @@ std::string WindowSpaces::CreateFolder(BrowserWindowInterface* window,
                                        const Folder* parent,
                                        std::string folder_id,
                                        bool collapsed) {
+  base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+  if (name.empty())
+    name = "Folder";
   Folder folder{std::move(folder_id),
                 space,
                 std::move(name),
@@ -486,10 +490,77 @@ void WindowSpaces::Rename(BrowserWindowInterface* window,
                           Space& space,
                           std::string name) {
   space.name = std::move(name);
+  UpdateSpace(window, space);
+}
+
+void WindowSpaces::UngroupFolder(BrowserWindowInterface* window,
+                                 const std::string& id) {
+  const auto* folder = FindFolder(id);
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    for (auto* tab : *owner->GetTabStripModel()) {
+      auto& data = OpenTabData::From(tab);
+      if (data.folder() == id)
+        data.SetFolder(
+            tab, folder->parent ? state.FindFolder(*folder->parent) : nullptr);
+    }
+    for (auto& child : state.folders_)
+      if (child.parent == id)
+        child.parent = folder->parent;
+  }
+  DeleteEmptyFolder(window, id);
+}
+
+void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
+                               const std::string& id) {
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    std::erase_if(state.folders_,
+                  [&](const Folder& f) { return f.space == id; });
+    std::erase_if(state.spaces_, [&](const Space& s) { return s.id == id; });
+    if (state.active_ == id)
+      state.active_ = state.spaces_.front().id;
+    state.Save(owner);
+  }
+  ScopedDictPrefUpdate(window->GetProfile()->GetPrefs(), kFoldersPref)
+      ->Remove(id);
+}
+
+size_t WindowSpaces::SyncedPosition(const std::string& id) const {
+  auto it = synced_positions_.find(id);
+  return it == synced_positions_.end() ? SIZE_MAX : it->second;
+}
+
+void WindowSpaces::ApplyOrder(BrowserWindowInterface* window,
+                              const std::map<std::string, size_t>& order) {
+  // Logical order spans multiple native strips. A transfer between windows
+  // must not regroup an incoming split or move a live WebContents.
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    for (const auto& [id, position] : order)
+      state.synced_positions_[id] = position;
+    std::ranges::stable_sort(state.spaces_, {}, [&](const Space& space) {
+      return state.SyncedPosition(space.id);
+    });
+    state.Save(owner);
+  }
+}
+
+void WindowSpaces::UpdateSpace(BrowserWindowInterface* window,
+                               const Space& space) {
   for (auto* peer : Peers(window)) {
     auto& other = From(peer);
     if (auto* match = other.Find(space.id)) {
       match->name = space.name;
+      match->icon = space.icon;
+      match->container = space.container;
+      match->theme_json = space.theme_json;
       other.Save(peer);
     }
   }
@@ -588,6 +659,8 @@ std::string WindowSpaces::Serialize() const {
                     .Set("id", space.id)
                     .Set("name", space.name)
                     .Set("last", space.last_tab);
+    if (!space.theme_json.empty())
+      item.Set("theme", space.theme_json);
     if (space.icon) {
       item.Set("icon", *space.icon);
     }
@@ -596,7 +669,11 @@ std::string WindowSpaces::Serialize() const {
     }
     list.Append(std::move(item));
   }
+  base::DictValue positions;
+  for (const auto& [id, position] : synced_positions_)
+    positions.Set(id, static_cast<int>(position));
   return base::WriteJson(base::DictValue()
+                             .Set("positions", std::move(positions))
                              .Set("synced", synced_)
                              .Set("active", active_)
                              .Set("spaces", std::move(list)))
@@ -608,14 +685,20 @@ void WindowSpaces::Restore(const std::string& data) {
   // Sessions predating window sync contain only normal synced windows.
   synced_ = state.FindBool("synced").value_or(true);
   active_ = *state.FindString("active");
+  synced_positions_.clear();
+  if (auto* positions = state.FindDict("positions"))
+    for (auto [key, value] : *positions)
+      synced_positions_[key] = value.GetInt();
   spaces_.clear();
   for (const auto& value : *state.FindList("spaces")) {
     const auto& item = value.GetDict();
     const auto* icon = item.FindString("icon");
     const auto* container = item.FindString("container");
+    const auto* theme = item.FindString("theme");
     spaces_.push_back({*item.FindString("id"), *item.FindString("name"),
                        icon ? std::make_optional(*icon) : std::nullopt,
-                       *item.FindString("last"), container ? *container : ""});
+                       *item.FindString("last"), container ? *container : "",
+                       theme ? *theme : ""});
   }
 }
 
@@ -831,6 +914,8 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       if (const auto* container = data.FindString("container")) {
         container_ = *container;
       }
+      if (const auto* icon = data.FindString("icon"))
+        icon_ = *icon;
       if (const auto* label = data.FindString("custom_title"))
         custom_title_ = *label;
       single_left_ = data.FindBool("single_left").value_or(false);
@@ -852,6 +937,8 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
   CHECK(Index().emplace(id_, tab.GetHandle()).second);
   activated_ = tab.RegisterDidActivate(
       base::BindRepeating([](tabs::TabInterface* active) {
+        WindowSpaces::From(active->GetBrowserWindowInterface())
+            .calendar_anchor.clear();
         auto now = base::TimeTicks::Now();
         From(active).last_selected_ = now;
         if (auto* parent = From(active).parent()) {
@@ -936,6 +1023,8 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   if (!data.container_.empty()) {
     row.Set("container", data.container_);
   }
+  if (!data.icon_.empty())
+    row.Set("icon", data.icon_);
   if (!data.custom_title_.empty())
     row.Set("custom_title", data.custom_title_);
   if (data.grid_) {
@@ -1043,6 +1132,20 @@ bool OpenTabData::RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
   return panes.size() == 3 && remaining_left != 1;
 }
 
+void OpenTabData::ApplyIdentity(tabs::TabInterface* tab,
+                                const GURL& url,
+                                const std::string& title,
+                                const std::string& container,
+                                const std::string& icon) {
+  container_ = container;
+  icon_ = icon;
+  if (pinned_entry_) {
+    pinned_entry_->set_virtual_url(url);
+    pinned_entry_->set_title(base::UTF8ToUTF16(title));
+  }
+  Save(tab);
+}
+
 void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
   if (kind == kind_) {
     return;
@@ -1051,18 +1154,6 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
     pinned_entry_.emplace();
     pinned_entry_->set_index(0);
     GURL url = tab->GetContents()->GetVisibleURL();
-    // A signed-out Calendar navigation redirects before the user can pin it.
-    // Retain the provider URL, never the transient sign-in challenge.
-    if (url.SchemeIs("https") && url.host() == "accounts.google.com") {
-      std::string destination;
-      if (net::GetValueForKeyInQuery(url, "continue", &destination)) {
-        const GURL calendar(destination);
-        if (calendar.SchemeIs("https") &&
-            calendar.host() == "calendar.google.com" &&
-            !calendar.has_username() && !calendar.has_password())
-          url = calendar;
-      }
-    }
     pinned_entry_->set_virtual_url(url);
     pinned_entry_->set_title(tab->GetTitle());
   }

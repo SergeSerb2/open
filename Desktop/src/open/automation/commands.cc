@@ -23,6 +23,7 @@
 #include "base/functional/bind.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -1229,8 +1230,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                  ProfileManager::GetLastUsedProfile()->GetPrefs()->GetBoolean(
                      universal_optout::prefs::kUniversalOptOutEnabled))
             .Set("engine_env_version", version_info::GetVersionNumber())
-            .Set("marketing_version",
-                 chrome::GetVersionString(chrome::WithExtendedStable(true))))));
+            .Set("marketing_version", kOpenDesktopVersion))));
   }
   if (cmd == "device_sync.project" || cmd == "device_sync.apply") {
     for (auto* candidate : GetAllBrowserWindowInterfaces()) {
@@ -1259,10 +1259,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             Error("rejected", "Invalid tree or bookmarks unavailable"));
       return std::move(reply).Run(Success(Value(std::move(*result))));
     }
-    if (cmd == "migration.import_arc_sidebar")
-      return std::move(reply).Run(
-          Success(Value(ImportArcSidebar(window, *args.FindDict("sidebar_json"),
-                                         args.FindString("profile_id")))));
+    if (cmd == "migration.import_arc_sidebar") {
+      auto result = ImportArcSidebar(window, *args.FindDict("sidebar_json"),
+                                     args.FindString("profile_id"));
+      if (!result)
+        return std::move(reply).Run(Error("rejected", "Import limit exceeded"));
+      return std::move(reply).Run(Success(Value(std::move(*result))));
+    }
     auto doc = SerializeSpace(window, *args.FindString("space"));
     if (doc.empty())
       return std::move(reply).Run(Error("no_such_space", cmd));
@@ -1281,10 +1284,23 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.show_toast") {
     const auto& kind = *args.FindString("kind");
-    if (kind != "zen-tabs-renamed")
-      return std::move(reply).Run(Error("invalid_args", "Unknown toast"));
-    ShowToast(BrowserView::GetBrowserViewForBrowser(window), kind,
-              "Tab renamed");
+    auto* delegate = SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
+    if (!delegate || kind.empty())
+      return std::move(reply).Run(Error("rejected", "Toast unavailable"));
+    std::string message = kind.starts_with("zen-") ? kind.substr(4) : kind;
+    if (message.ends_with("-toast"))
+      message.resize(message.size() - 6);
+    if (message.empty())
+      return std::move(reply).Run(Error("invalid_args", "Missing toast name"));
+    std::ranges::replace(message, '-', ' ');
+    message.front() = base::ToUpperASCII(message.front());
+    if (kind == "zen-tabs-renamed")
+      message = "Tab renamed";
+    else if (kind == "zen-share-imported-toast")
+      message = "Import complete";
+    else if (kind == "zen-share-error-toast")
+      message = "Could not import this share";
+    delegate->Toast(kind, message, {});
     auto state = State(window);
     int count = 0;
     for (const auto& toast : *state.FindList("toasts")) {
@@ -1324,6 +1340,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                             ? universal_optout::prefs::kUniversalOptOutEnabled
                             : "open." + name,
                         *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "window_drag.height_percentage") {
+      auto value = args.FindInt("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected percentage"));
+      prefs->SetInteger("open." + name, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "migration.bookmarks_max_tabs") {
@@ -1594,6 +1617,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
             base::BindOnce(
                 [](std::string tab_id, Reply done, bool accepted) {
+                  if (!accepted)
+                    return std::move(done).Run(Error("rejected", "Rename rejected"));
                   auto* current = FindTab(nullptr, tab_id);
                   if (!current)
                     return std::move(done).Run(Error("no_such_tab", tab_id));
@@ -1610,7 +1635,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(
         Success(Value(CalendarPanel(window, "show", tab))));
   if (cmd == "integrations.set_pill") {
-    if (!CalendarAnchor(tab))
+    if (!CalendarAnchor(tab) || OpenTabData::From(tab).kind() != TabKind::kEssential ||
+        !OpenTabData::From(tab).Visible(WindowSpaces::From(tab->GetBrowserWindowInterface())))
       return std::move(reply).Run(Error("rejected", "Not an integration tab"));
     SetCalendarPill(tab, *args.FindBool("enabled"));
     return std::move(reply).Run(
@@ -1622,8 +1648,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     gfx::PointF start(*args.FindInt("x"), *args.FindInt("y"));
     gfx::PointF end(start.x() + *args.FindInt("dx"),
                     start.y() + *args.FindInt("dy"));
-    return GetWindowDrag(BrowserView::GetBrowserViewForBrowser(window))
-        ->Simulate(start, end,
+    auto* drag = GetWindowDrag(BrowserView::GetBrowserViewForBrowser(window));
+    if (!drag)
+      return std::move(reply).Run(Error("rejected", "No content drag host"));
+    return drag->Simulate(start, end,
                    base::BindOnce(
                        [](Reply done, bool started) {
                          std::move(done).Run(Success(

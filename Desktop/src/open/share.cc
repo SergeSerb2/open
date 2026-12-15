@@ -6,10 +6,13 @@
 #include "open/share.h"
 
 #include <algorithm>
+#include "base/json/json_writer.h"
 #include "base/strings/string_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
 #include "open/sidebar_import.h"
 #include "url/origin.h"
 
@@ -147,7 +150,8 @@ void ImportItems(Window* window,
                  const Space& space,
                  const List& items,
                  std::string folder = {},
-                 size_t depth = 0) {
+                 size_t depth = 0,
+                 bool eager = false) {
   auto& spaces = WindowSpaces::From(window);
   auto add = [&](const Dict& item, bool pin) {
     const auto& url = *item.FindString("url");
@@ -179,7 +183,13 @@ void ImportItems(Window* window,
       });
       for (const auto& t : *members)
         panes.push_back(add(t.GetDict(), pin));
-      CreateSplit(panes, "grid");
+      if (eager) {
+        for (auto* pane : panes)
+          pane->GetContents()->GetController().LoadIfNecessary();
+        CreateSplit(panes, "grid");
+      } else {
+        CreateSplit(panes, "grid", split_tabs::SplitTabId::GenerateNew());
+      }
     } else
       add(d, d.FindBool("isPinned").value_or(false));
   }
@@ -189,7 +199,8 @@ void ImportItems(Window* window,
 Value ParseShareURL(const PrefService& prefs, const GURL& url) {
   GURL origin(prefs.GetString("open.share.base_url"));
   if (!origin.SchemeIsHTTPOrHTTPS() || !origin.is_valid() || !url.is_valid() ||
-      !url::Origin::Create(origin).IsSameOriginWith(url))
+      origin.has_username() || origin.has_password() || url.has_username() ||
+      url.has_password() || !url::Origin::Create(origin).IsSameOriginWith(url))
     return {};
   std::string_view path = url.path();
   path.remove_prefix(1);
@@ -238,25 +249,25 @@ Dict SerializeSpace(Window* window, const std::string& id) {
 }
 
 bool ImportShare(Window* window, const Dict& document) {
-  if (!ValidateShare(document))
+  if (!ValidateShare(document) || !FitsImportBudget(document))
     return false;
   const auto& d = *document.FindDict("shared");
   auto& spaces = WindowSpaces::From(window);
   if (*d.FindString("type") == "space") {
-    auto id = spaces.Create(window, *d.FindString("name"), std::nullopt);
-    const auto space = *spaces.Find(id);
-    spaces.SelectEmpty(space);
-    ImportItems(window, space, *d.FindList("items"));
-    spaces.Save(window);
-    for (auto* tab : SidebarTabs(window)) {
-      if (OpenTabData::From(tab).space() == id) {
-        ActivateTab(tab);
-        break;
-      }
+    auto name = *d.FindString("name");
+    base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    auto id =
+        spaces.Create(window, name.empty() ? "Space" : name, std::nullopt);
+    auto* space = spaces.Find(id);
+    if (auto* theme = d.FindDict("theme")) {
+      space->theme_json = base::WriteJson(*theme).value();
+      spaces.UpdateSpace(window, *space);
     }
+    ImportItems(window, *space, *d.FindList("items"));
+    spaces.Save(window);
   } else {
-    ImportItems(window, *spaces.Find(spaces.active()),
-                List().Append(d.Clone()));
+    ImportItems(window, *spaces.Find(spaces.active()), List().Append(d.Clone()),
+                {}, 0, *d.FindString("type") == "splitView");
   }
   return true;
 }

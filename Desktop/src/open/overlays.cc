@@ -530,8 +530,9 @@ class Host : public views::View,
     if (web_contents() && !window()->GetProfile()->IsOffTheRecord()) {
       const auto& url = web_contents()->GetLastCommittedURL();
       auto link = ParseShareURL(*prefs(), url);
-      if (link.is_dict() && (*link.GetDict().FindString("type") == "space" ||
-                             *link.GetDict().FindString("type") == "folder"))
+      if (link.is_dict() && *link.GetDict().FindString("type") == "boost")
+        ShowToast(view_, "boost-error", "Boost import is unavailable");
+      else if (link.is_dict())
         EnsureSurface()->Preview(link.GetDict(), url);
     }
     Progress();
@@ -766,10 +767,12 @@ void Drawer::Hidden() {
 }  // namespace
 
 PageSurface* GetPageSurface(BrowserView* view) {
-  return Get(view)->surface();
+  auto* host = Get(view);
+  return host ? host->surface() : nullptr;
 }
 WindowDrag* GetWindowDrag(BrowserView* view) {
-  return &Get(view)->drag;
+  auto* host = Get(view);
+  return host ? &host->drag : nullptr;
 }
 void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
@@ -819,7 +822,8 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys) {
-  Get(view)->Toast(id, message, keys);
+  if (auto* host = Get(view))
+    host->Toast(id, message, keys);
 }
 void FloatingSelection(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);

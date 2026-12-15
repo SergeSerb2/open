@@ -932,7 +932,8 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
                             "sp-work",
                             {
                                 "id": "sp-work",
-                                "title": "WorkSpace",
+                                "title": "  WorkSpace  ",
+                                "customInfo": {"iconType": {"emoji_v2": "🌿"}},
                                 "containerIDs": ["pinned", "c-work-pinned"],
                                 "profile": {"custom": {"_0": {"directoryBasename": "Profile 1"}}},
                             },
@@ -979,7 +980,7 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
                 ]
             }
         }
-    res = b.call("migration.import_arc_sidebar", window=w1, sidebar_json=sidebar_json)
+    res = b.call("migration.import_arc_sidebar", window=w1, sidebar_json=sidebar_json, profile_id="")
 
     ctx.step("after_3")
     tree3 = b.call("sidebar.tree", window=w1)
@@ -988,6 +989,8 @@ def p1_19_migration_arc_sidebar_json(b: Any, fx: FixtureServer, ctx: ScenarioCon
     work_sp = next((sp for sp in tree3["spaces"] if sp["name"] == "WorkSpace"), None)
     ctx.assert_true(work_sp is not None, "WorkSpace imported", actual=[s["name"] for s in tree3["spaces"]])
     assert work_sp is not None
+    ctx.assert_eq(work_sp["icon"], "🌿", "trimmed WorkSpace keeps its custom emoji")
+    ctx.ref("space_icon", work_sp["icon"])
     ctx.assert_ne(work_sp["container"], "", "non-Default Arc profile got a dedicated Container")
     docs_folder = None
     for sp in tree3["spaces"]:
@@ -1039,6 +1042,10 @@ def p1_20_share_serialize_parse_and_scheme_guard(b: Any, fx: FixtureServer, ctx:
     ctx.step("after_3")
     p_space = b.call("share.parse_url", url=f"{fx.origin}/space/abcd-1234-ef56-7890")
     ctx.assert_eq(p_space, {"type": "space", "id": "ABCD-1234-EF56-7890"}, "space URL parsed & uppercased")
+    credentials = fx.origin.replace("://", "://user@")
+    rejected = b.call("share.parse_url", url=f"{credentials}/space/abcd-1234-ef56-7890")
+    ctx.assert_eq(rejected, None, "share URL with userinfo rejected")
+    ctx.ref("userinfo_rejected", rejected is None)
     p_split = b.call("share.parse_url", url=f"{fx.origin}/split/abcd-1234-ef56-7890?utm=1#top")
     ctx.assert_eq(p_split, {"type": "split-view", "id": "ABCD-1234-EF56-7890"}, "split normalized to split-view")
     ctx.assert_eq(b.call("share.parse_url", url="https://other.invalid/space/ABCD-1234-EF56-7890"), None, "foreign origin rejected")
@@ -1080,6 +1087,10 @@ def p1_21_share_import_overlay(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
                         "items": [{"type": "tab", "url": fx.url("p/imp-1"), "label": "Imp 1", "isPinned": True}],
                     },
                     {"type": "tab", "url": fx.url("p/imp-2"), "label": "Imp 2", "isPinned": False},
+                    {"type": "splitView", "tabs": [
+                        {"type": "tab", "url": fx.url("p/imp-left"), "isPinned": True},
+                        {"type": "tab", "url": fx.url("p/imp-right"), "isPinned": True},
+                    ]},
                 ],
             },
         },
@@ -1116,6 +1127,12 @@ def p1_21_share_import_overlay(b: Any, fx: FixtureServer, ctx: ScenarioContext) 
         "Pack folder imported into Imported Space",
         actual=imp_sp["pinned"],
     )
+    ctx.step("imported_split")
+    panes = [t["loaded"] for t in flatten_tree_tabs(tree4)
+             if (t["pinned_url"] or t["url"]) in (fx.url("p/imp-left"), fx.url("p/imp-right"))]
+    ctx.assert_eq(panes, [False, False], "nested shared split stays unloaded")
+    ctx.ref("shared_split_loaded", panes)
+    ctx.assert_true(all(t["id"] != share_tab for t in flatten_tree_tabs(tree4)), "share tab closed")
 
 
 # =============================================================================
@@ -1223,6 +1240,17 @@ def p1_24_window_drag_from_content(b: Any, fx: FixtureServer, ctx: ScenarioConte
     ctx.step("after_4")
     r4 = b.call("window_drag.drag_content", window=w1, tab=t, x=60, y=240, dx=25, dy=12)
     ctx.assert_eq(r4["drag_started"], False, "dragging below top 5% strip does not initiate window drag")
+
+    ctx.step("after_4a")
+    plain = fx.url("window-drag-plain")
+    t_plain = b.call("tab.open", window=w1, url=plain, space=s1, foreground=True)["tab"]
+    b.wait_for_load(t_plain, expected_url=plain)
+    for x, expected, key in [
+        (60, True, "empty"), (340, False, "text"), (140, False, "button_role"), (230, False, "prevented")
+    ]:
+        result = b.call("window_drag.drag_content", window=w1, tab=t_plain, x=x, y=10, dx=25, dy=12)
+        ctx.assert_eq(result["drag_started"], expected, f"default user-select, {key}")
+        ctx.ref(f"default_selection_{key}", result["drag_started"])
 
     ctx.step("after_5")
     b.call("pref.set", name="window_drag.enabled", value=False)
@@ -1357,8 +1385,33 @@ def p1_26_device_sync_apply_and_tombstone(b: Any, fx: FixtureServer, ctx: Scenar
     assert rem_tab is not None
     ctx.assert_eq(rem_tab["loaded"], False, "synced tab materialized unloaded")
 
+    ctx.step("remote_split")
+    other_id = "44444444-5555-4666-8777-888888888888"
+    split_id = "55555555-6666-4777-8888-999999999999"
+    other_url = fx.url("p/ds-other")
+    other = {**records[2]["cleartext"]["data"], "url": other_url, "title": "Other"}
+    split = {"splitId": split_id, "workspaceUuid": sp_id, "folderId": fd_id,
+             "pinned": True, "tabs": [tb_id, other_id], "gridType": "vsep"}
+    result = b.call("device_sync.apply", records=[
+        {"id": split_id, "cleartext": {"kind": "split", "data": split}},
+        {"id": other_id, "cleartext": {"kind": "tab", "data": other}},
+    ])
+    ctx.assert_eq(result["failed"], [], "remote split accepted before its second tab")
+    remote_tree = b.call("sidebar.tree", window=w1)
+    ctx.assert_eq(remote_tree["active_space"], s1, "sync leaves active Space unchanged")
+    loaded = [t["loaded"] for t in flatten_tree_tabs(remote_tree)
+              if (t["pinned_url"] or t["url"]) in (remote_url, other_url)]
+    ctx.assert_eq(loaded, [False, False], "both synced split panes stay unloaded")
+    projected = b.call("device_sync.project")["records"]
+    group = next(r for r in projected if r["kind"] == "split" and r["id"] == split_id)
+    reapplied = b.call("device_sync.apply", records=[{"id": group["id"], "cleartext": {
+        "kind": "split", "data": group["data"]}}])
+    ctx.assert_eq(reapplied["failed"], [], "projected split can be reapplied")
+    ctx.ref("remote_split_loaded", loaded)
+
     ctx.step("after_3")
-    del_res = b.call("device_sync.apply", records=[{"id": fd_id, "deleted": True}, {"id": tb_id, "deleted": True}])
+    del_res = b.call("device_sync.apply", records=[{"id": fd_id, "deleted": True}, {"id": tb_id, "deleted": True},
+                                                {"id": other_id, "deleted": True}, {"id": split_id, "deleted": True}])
     ctx.assert_eq(del_res["failed"], [], "folder tombstone applied cleanly")
     tree3 = b.call("sidebar.tree", window=w1)
     ctx.assert_eq(find_folder_in_tree(tree3, fd_id), None, "RemoteFolder deleted by tombstone")
@@ -1434,6 +1487,11 @@ def p1_28_ui_tab_renamer(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> Non
     ctx.assert_eq(r4["static_label"], False, "empty rename clears static label")
     ctx.assert_eq(r4["title"], "Page rename-me-2", "title reverts to page title")
 
+    ctx.step("after_5")
+    unchanged = b.call("ui.rename_tab", window=w1, tab=t, text=r4["title"], commit=True)
+    ctx.assert_eq(unchanged["static_label"], False, "unchanged title stays dynamic")
+    ctx.ref("unchanged_static", unchanged["static_label"])
+
 
 def p1_29_ui_loading_indicator_and_toasts(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
@@ -1492,7 +1550,6 @@ def p1_30_integrations_opt_in_prompt_and_pill(b: Any, fx: FixtureServer, ctx: Sc
     ctx.step("step_2")
     cal_url = "https://calendar.google.com/calendar/u/0/r"
     cal = b.call("tab.open", window=w1, url=cal_url, space=s1, foreground=False)["tab"]
-    time.sleep(0.3)
     b.call("tab.set_kind", tab=cal, kind="essential")
 
     ctx.step("after_3")
@@ -1508,6 +1565,10 @@ def p1_30_integrations_opt_in_prompt_and_pill(b: Any, fx: FixtureServer, ctx: Sc
     ctx.assert_eq(p_off["pill_enabled"], False, "Essential countdown pill disabled")
     p_on = b.call("integrations.set_pill", tab=cal, enabled=True)
     ctx.assert_eq(p_on["pill_enabled"], True, "Essential countdown pill re-enabled")
+
+    closed = b.call("integrations.panel_action", window=w1, action="close")
+    ctx.assert_eq(closed["pill_enabled"], True, "closing the panel preserves the countdown setting")
+    b.call("integrations.show_panel", window=w1, tab=cal)
 
     ctx.step("after_5")
     r5 = b.call("integrations.panel_action", window=w1, action="dismiss")
@@ -1604,11 +1665,13 @@ def p1_33_security_gpc_and_privacy_defaults(b: Any, fx: FixtureServer, ctx: Scen
     ctx.assert_ne(sec["engine_env_version"], sec["marketing_version"], "engine version reported instead of marketing version")
     if ctx.is_open():
         # Open-only: the engine is the pinned Chromium, so compare with Desktop/VERSIONS, not Zen's Firefox version.
-        pinned = next(
-            line.split("=", 1)[1].strip()
+        versions = dict(
+            line.split("=", 1)
             for line in (Path(__file__).resolve().parents[3] / "VERSIONS").read_text(encoding="utf-8").splitlines()
-            if line.startswith("CHROMIUM_TAG=")
+            if line.startswith(("CHROMIUM_TAG=", "OPEN_DESKTOP_VERSION="))
         )
+        pinned = versions["CHROMIUM_TAG"]
+        ctx.assert_eq(sec["marketing_version"], versions["OPEN_DESKTOP_VERSION"], "[open] product version")
         ctx.assert_eq(sec["engine_env_version"], pinned, "[open] engine env version is the pinned Chromium tag")
     else:
         ctx.ref("engine_env_version", sec["engine_env_version"])
