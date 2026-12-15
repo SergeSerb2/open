@@ -28,6 +28,7 @@ let lockSupported = false;
 let canLock = false;
 let authPending = false;
 let activeSpace = '';
+let urlbarSession = 0;
 let folders: Array<{folder: Folder, level: number}> = [];
 
 const folderEditor = document.querySelector<HTMLDialogElement>('#folder-editor')!;
@@ -408,6 +409,7 @@ page.showSidebar.addListener(model => {
     showNewTab: model.showNewTab,
     newTabTop: model.newTabTop,
   });
+  urlbarSession = model.urlbarSession;
   // New Tab borrows the visual selection without changing tab identity.
   root.querySelector('[data-open=new-tab]')?.toggleAttribute('in-urlbar', model.urlbarNewtab);
   if (model.urlbarNewtab)
@@ -484,7 +486,7 @@ editor.addEventListener('close', () => {
 // Tabs, the menu and New Tab own their action through click (urlbar B28).
 document.addEventListener('mousedown', e => {
   if (!(e.target as Element).closest('[role=tab], #tab-menu, #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
-    sidebar.dismissUrlbar();
+    sidebar.dismissUrlbar(urlbarSession);
   }
 });
 root.addEventListener('dblclick', e => {

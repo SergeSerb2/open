@@ -14,6 +14,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "open/chrome_views.h"
 #include "open/sidebar_ui.h"
 #include "open/tab_actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -35,16 +36,17 @@
 
 namespace open_desktop {
 
-gfx::Rect PaneBounds(tabs::TabInterface* tab,
-                     int index,
-                     int count,
-                     int width,
-                     int height) {
-  const auto& data = OpenTabData::From(tab);
-  const bool grid = data.grid() && count > 2;
-  const bool vertical = SplitLayout(tab) == "hsep";
+namespace {
+constexpr int kEmptySplitPaneId = 819522;
+
+gfx::Rect SplitBounds(int index,
+                      int count,
+                      int width,
+                      int height,
+                      bool grid,
+                      bool vertical,
+                      int left_count) {
   const int columns = grid ? 2 : vertical ? 1 : count;
-  const int left_count = data.single_left() ? 1 : 2;
   const int column = grid ? (index >= left_count) : vertical ? 0 : index;
   const int row = grid ? index - column * left_count : vertical ? index : 0;
   const int rows = grid       ? (column ? count - left_count : left_count)
@@ -56,6 +58,56 @@ gfx::Rect PaneBounds(tabs::TabInterface* tab,
   const int bottom = (row + 1) * height / rows;
   return gfx::Rect(left, top, right - left, bottom - top);
 }
+
+}  // namespace
+
+gfx::Rect PaneBounds(tabs::TabInterface* tab,
+                     int index,
+                     int count,
+                     int width,
+                     int height) {
+  const auto& data = OpenTabData::From(tab);
+  return SplitBounds(index, count, width, height, data.grid() && count > 2,
+                     SplitLayout(tab) == "hsep", data.single_left() ? 1 : 2);
+}
+
+EmptySplitPane::EmptySplitPane(int index, int count, std::string_view layout)
+    : index(index),
+      count(count),
+      grid_(layout == "grid" && count > 2),
+      vertical_(layout == "hsep") {
+  SetID(kEmptySplitPaneId);
+  SetCanProcessEventsWithinSubtree(false);
+}
+
+EmptySplitPane* EmptySplitPane::Find(const views::View* host) {
+  for (views::View* child : host->children()) {
+    if (child->GetID() == kEmptySplitPaneId)
+      return static_cast<EmptySplitPane*>(child);
+  }
+  return nullptr;
+}
+
+gfx::Rect EmptySplitPane::BoundsFor(int position, int width, int height) const {
+  return SplitBounds(position, count, width, height, grid_, vertical_, 2);
+}
+
+void EmptySplitPane::OnPaint(gfx::Canvas* canvas) {
+  const bool dark = IsDarkTheme(GetNativeTheme());
+  gfx::RectF bounds(GetLocalBounds());
+  bounds.Inset(1.f);
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setColor(WindowBgColor(dark));
+  canvas->DrawRoundRect(bounds, kContentCardRadius, flags);
+  flags.setStyle(cc::PaintFlags::kStroke_Style);
+  flags.setStrokeWidth(2.f);
+  flags.setColor(SplitActiveOutlineColor(dark));
+  canvas->DrawRoundRect(bounds, kContentCardRadius, flags);
+}
+
+BEGIN_METADATA(EmptySplitPane)
+END_METADATA
 
 namespace {
 

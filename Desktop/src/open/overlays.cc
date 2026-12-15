@@ -410,10 +410,13 @@ class TabMenu : public MenuBase {
         MoveTabToFolder(tab, folder);
       }
     } else if (id == "split-add") {
+      if (!OpenTabData::From(tab).Visible(spaces) ||
+          OpenTabData::From(tab).Locked(owner_spaces))
+        return;
       if (owner_win != browser) {
         ActivateInWindow(browser, tab);
-        owner_win = browser;
-        owner_strip = strip;
+        if (tab->GetBrowserWindowInterface() != browser)
+          return;
       }
       if (!tab->IsSplit() &&
           OpenTabData::From(tab).kind() != TabKind::kEssential &&
@@ -428,24 +431,12 @@ class TabMenu : public MenuBase {
           }
         }
         if (panes.size() < 2) {
-          auto space_guard = spaces.SetInsertionSpace(
-              OpenTabData::From(tab).space());
-          chrome::NewTab(browser, NewTabTypes::kNewTabCommand);
-          auto* created = strip->GetActiveTab();
-          if (created && created != tab) {
-            if (tab->IsPinned()) {
-              if (const auto& folder_id = OpenTabData::From(tab).folder()) {
-                MoveTabToFolder(created, spaces.FindFolder(*folder_id));
-              } else {
-                SetTabKind(created, TabKind::kPinned);
-              }
-            }
-            panes = {tab, created};
-          }
+          ActivateTab(tab);
+          if (strip->GetActiveTab() == tab)
+            RunAction(browser, "new-empty-split-view");
+          return;
         }
-        if (panes.size() >= 2) {
-          CreateSplit(std::move(panes), "vsep");
-        }
+        CreateSplit(std::move(panes), "vsep");
       }
     } else if (id == "split-separate") {
       if (tab->IsSplit())
@@ -1059,6 +1050,7 @@ class Host : public views::View,
       GetWidget()->Close();
   }
   void NewTab() override { RunAction(window(), "new-tab"); }
+  uint32_t UrlbarSession() override { return bar() ? session_ : 0; }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   void ToggleLibrary() override {
     CloseMenu();
@@ -1338,25 +1330,31 @@ class Host : public views::View,
                   base::BindOnce(&Host::HoldDrawer, base::Unretained(this),
                                  Hold::kHover, false));
   }
-  void Open(bool newtab) {
+  void Open(bool newtab, std::string_view split_layout = {}) {
     CloseSiteControl();
     CloseMenu();
     if (panels.Find("library"))
       panels.Dismiss();
     if (bar()) {
-      bool toggle = newtab && bar()->newtab();
-      CloseUrlbar(view_, toggle);
-      if (toggle)
+      if (newtab && bar()->newtab() && split_layout.empty()) {
+        DismissUrlbar();
         return;
+      }
+      // Transfer the editor directly. Reverting or focusing the old page
+      // between owners can steal the next session's first keystroke.
+      auto removed = RemoveChildViewT(bar());
+      saved_query.clear();
     }
-    auto value =
+    if (!split_layout.empty())
+      saved_query.clear();
+    const auto value =
         newtab ? saved_query : base::UTF8ToUTF16(active()->GetURL().spec());
-    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), 0)
+    ++session_;
+    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab, session_), 0)
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
-    bar()->Open(value);
-    if (newtab)
-      WindowSpaces::From(window()).NotifyChanged();
+    bar()->Open(value, split_layout);
+    WindowSpaces::From(window()).NotifyChanged();
     SyncZOrder();
     if (auto* loc = view_->GetLocationBarView()) {
       loc->OnThemeChanged();
@@ -1563,7 +1561,8 @@ class Host : public views::View,
         continue;
       if (bar()) {
         if (binding.action == "new-tab" || binding.action == "focusURLBar" ||
-            binding.action == "focusURLBar2") {
+            binding.action == "focusURLBar2" ||
+            binding.action == "new-empty-split-view") {
           RunAction(window(), binding.action);
           return true;
         }
@@ -1694,6 +1693,7 @@ class Host : public views::View,
   base::RepeatingTimer outside;
   base::OneShotTimer leave;
   base::OneShotTimer flash;
+  uint32_t session_ = 0;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
   std::optional<Binding> pending;
@@ -1982,8 +1982,41 @@ void ShowToast(BrowserView* view,
 void FloatingSelection(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* host = view ? Get(view) : nullptr;
-  if (host && host->bar())
+  if (!host)
+    return;
+  if (host->bar()) {
     host->bar()->Update();
+    return;
+  }
+  // A partial inline selection refers to displayed characters. When the
+  // double toolbar reveals the scheme, move both ends by the same offset,
+  // keeping the direction of a backwards selection. Never rewrite a draft.
+  auto* location = view->GetLocationBarView();
+  if (!location || !location->IsFocusWithin() || !GetFrameMode(view).horizontal ||
+      !Urlbar::CanOpen(window, false) ||
+      location->GetOmniboxController()->edit_model()->user_input_in_progress())
+    return;
+  auto* field = location->GetOmniboxView();
+  const auto range = field->GetSelectionBounds();
+  const auto text = field->GetText();
+  if (range.is_empty() || range.length() == text.size())
+    return;
+  const auto& url = host->active()->GetContents()->GetVisibleURL();
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+      url.has_password())
+    return;
+  const auto full = base::UTF8ToUTF16(url.spec());
+  auto display = std::u16string_view(full).substr(url.scheme().size() + 3);
+  if (display.starts_with(u"www.") && !text.starts_with(u"www."))
+    display.remove_prefix(4);
+  const size_t offset = full.size() - display.size();
+  if (display.ends_with(u"/") && !text.ends_with(u"/"))
+    display.remove_suffix(1);
+  if (display != text)
+    return;
+  field->SetUserText(full, false);
+  field->SetSelectionBounds(gfx::Range(range.start() + offset,
+                                       range.end() + offset));
 }
 bool FloatingEdit(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -2001,7 +2034,7 @@ void CloseUrlbar(BrowserView* view, bool save, bool blur) {
   const bool retain = blur && !newtab && GetFrameMode(view).horizontal &&
                       !host->bar()->in_search_mode() &&
                       !field->GetText().empty();
-  if (save && newtab) {
+  if (save && newtab && !host->bar()->staged()) {
     host->saved_query = field->GetText();
     host->clear_query.Start(
         FROM_HERE,
@@ -2013,8 +2046,9 @@ void CloseUrlbar(BrowserView* view, bool save, bool blur) {
   {
     auto removed = host->RemoveChildViewT(host->bar());
   }
-  if (newtab)
-    WindowSpaces::From(host->window()).NotifyChanged();
+  WindowSpaces::From(host->window()).NotifyChanged();
+  if (host->bar())
+    return;
   host->SyncZOrder();
   if (!retain)
     field->RevertAll();
@@ -2025,7 +2059,7 @@ void CloseUrlbar(BrowserView* view, bool save, bool blur) {
     if (auto* omni = loc->omnibox_view())
       omni->SchedulePaint();
   }
-  if (auto* tab = host->active())
+  if (auto* tab = host->active(); tab && !host->bar())
     tab->GetContents()->Focus();
 }
 bool ImplementsAction(std::string_view id) {
@@ -2116,17 +2150,20 @@ bool RunAction(Window* window, std::string_view id) {
         panes.push_back(tab);
     if (active->IsSplit())
       panes = SplitPanes(active);
+    const std::string_view layout = id == "split-view-grid"         ? "grid"
+                                    : id == "split-view-horizontal" ? "hsep"
+                                                                    : "vsep";
     if (panes.size() == 1 || id == "new-empty-split-view") {
-      if (active->IsPinned() || panes.size() >= 4 ||
-          OpenTabData::From(active).parent())
+      if (!Urlbar::CanStage(window)) {
+        if (active->IsSplit() && panes.size() == 4 &&
+            Urlbar::CanOpen(window, true))
+          WindowSpaces::From(window).ShowSplitLimit();
         return false;
-      chrome::NewTab(window, NewTabTypes::kNewTabCommand);
-      panes.push_back(strip->GetActiveTab());
+      }
+      host->Open(true, active->IsSplit() ? SplitLayout(active) : layout);
+      return true;
     }
-    return CreateSplit(panes, id == "split-view-grid"         ? "grid"
-                              : id == "split-view-horizontal" ? "hsep"
-                                                              : "vsep")
-        .empty();
+    return CreateSplit(panes, layout).empty();
   }
   if (id == "compact-mode-toggle")
     host->prefs()->SetBoolean("open.compact", !host->compact);

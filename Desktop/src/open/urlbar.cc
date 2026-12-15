@@ -29,6 +29,7 @@
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/ntp_tiles/custom_links_store.h"
@@ -42,6 +43,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "open/overlays.h"
 #include "open/shortcuts.h"
+#include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
@@ -70,7 +72,7 @@ constexpr Action kActions[] = {
     {"compact-mode-toggle", "Toggle Compact Mode"},
     {"theme-picker", "Open Theme Picker", IDC_SHOW_CUSTOMIZE_CHROME_SIDE_PANEL},
     {"library", "Open Library"},
-    {"new-split-view", "New Split View", IDC_NEW_SPLIT_TAB},
+    {"new-split-view", "New Split View"},
     {"expand-view", "Expand current view"},
     {"new-space", "New Space"},
     {"new-folder", "New Folder"},
@@ -130,6 +132,8 @@ bool Available(Window* window, const Action& action) {
   const bool locked = spaces.Locked(spaces.active());
   bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
                   !data.parent() && !data.lock_tab() && !locked;
+  if (id == "new-split-view")
+    return Urlbar::CanStage(window);
   if (id == "expand-view")
     return tab->IsSplit();
   if (id == "pin-tab")
@@ -293,6 +297,8 @@ std::vector<Row> Actions(Window* window,
       auto id = action.id;
       if (id == "pin-tab" || id == "unpin-tab")
         id = "toggle-pin-tab";
+      else if (id == "new-split-view")
+        id = "new-empty-split-view";
       else if (id == "library")
         id = "library-toggle";
       else if (id == "blank-window")
@@ -401,7 +407,19 @@ void RevealFolder(Window* window, const mojom::UrlbarResult& row) {
   }
 }
 
+// A staged choice must be insertable without dissolving another group or
+// moving an existing tab out of its Folder.
+bool CanFill(tabs::TabInterface* anchor, tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  return anchor != tab && !tab->IsSplit() && !data.parent() && !data.glance() &&
+         !data.live_folder_item_id() && data.kind() != TabKind::kEssential &&
+         tab->IsPinned() == anchor->IsPinned() &&
+         data.folder() == OpenTabData::From(anchor).folder() &&
+         data.space() == OpenTabData::From(anchor).space();
+}
+
 void AddSidebarResults(Window* window,
+                       bool staged,
                        const std::u16string& text,
                        const std::set<GURL>& open_urls,
                        std::vector<Row>& rows) {
@@ -433,7 +451,8 @@ void AddSidebarResults(Window* window,
     return;
   size_t next = std::min<size_t>(1, rows.size());
   for (auto* tab : SidebarTabs(window)) {
-    if (!CanSwitch(window, tab))
+    if (!CanSwitch(window, tab) ||
+        (staged && !CanFill(window->GetTabStripModel()->GetActiveTab(), tab)))
       continue;
     const auto& data = OpenTabData::From(tab);
     const auto title = data.Title(tab);
@@ -554,6 +573,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   if (it->command)
     return chrome::ExecuteCommand(window, it->command);
   auto& spaces = WindowSpaces::From(window);
+  if (id == "new-split-view")
+    return RunAction(window, "new-empty-split-view");
   if (id == "new-folder")
     return CreateFolder(window, {}, "New Folder", nullptr).has_value();
   if (id == "new-space") {
@@ -588,7 +609,78 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   return true;
 }
 
-Urlbar::Urlbar(BrowserView* owner, bool newtab) : UrlbarBase(owner) {
+bool Urlbar::CanStage(Window* window) {
+  auto& spaces = WindowSpaces::From(window);
+  if (window->GetType() != Window::TYPE_NORMAL || spaces.little() ||
+      !spaces.placeholder_tab().empty() || !CanOpen(window, true))
+    return false;
+  auto* bar = FloatingUrlbar(BrowserView::GetBrowserViewForBrowser(window));
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  const auto& data = OpenTabData::From(active);
+  return !(bar && bar->staged()) && data.Visible(spaces) && !data.parent() &&
+         !data.glance() && !data.live_folder_item_id() &&
+         data.kind() != TabKind::kEssential &&
+         (!active->IsSplit() || SplitPanes(active).size() < 4);
+}
+
+// Only the picker owns the reservation. Keep identities across input and
+// navigation, and resolve the live group again before changing the strip.
+struct Urlbar::PendingSplit {
+  PendingSplit(tabs::TabInterface* active, std::string_view layout)
+      : space(OpenTabData::From(active).space()), layout(layout) {
+    for (auto* pane : active->IsSplit() ? SplitPanes(active) : Panes{active}) {
+      ids.push_back(OpenTabData::Id(pane));
+      if (pane == active)
+        index = ids.size();
+    }
+    CHECK_GT(index, 0u);
+  }
+
+  Panes Resolve(Window* window) const {
+    auto& spaces = WindowSpaces::From(window);
+    auto* anchor = OpenTabData::Find(ids[index - 1]);
+    if (!anchor || anchor->GetBrowserWindowInterface() != window ||
+        !spaces.placeholder_tab().empty() || spaces.active() != space ||
+        spaces.Locked(space) ||
+        (anchor->IsSplit() && SplitLayout(anchor) != layout))
+      return {};
+    auto panes = anchor->IsSplit() ? SplitPanes(anchor) : Panes{anchor};
+    if (panes.size() != ids.size())
+      return {};
+    for (size_t i = 0; i < panes.size(); ++i) {
+      const auto& data = OpenTabData::From(panes[i]);
+      if (OpenTabData::Id(panes[i]) != ids[i] || !data.Visible(spaces) ||
+          data.parent() || data.glance() || data.kind() == TabKind::kEssential ||
+          data.live_folder_item_id())
+        return {};
+    }
+    return panes;
+  }
+
+  bool Current(Window* window) const {
+    auto panes = Resolve(window);
+    return !panes.empty() &&
+           window->GetTabStripModel()->GetActiveTab() == panes[index - 1];
+  }
+
+  void Fill(Window* window, tabs::TabInterface* tab) const {
+    auto panes = Resolve(window);
+    if (panes.empty() || tab->GetBrowserWindowInterface() != window ||
+        !CanFill(panes[index - 1], tab))
+      return;
+    panes.insert(panes.begin() + index, tab);
+    if (CreateSplit(std::move(panes), layout).empty())
+      ActivateTab(tab);
+  }
+
+  const std::string space;
+  const std::string layout;
+  std::vector<std::string> ids;
+  size_t index = 0;
+};
+
+Urlbar::Urlbar(BrowserView* owner, bool newtab, uint32_t session)
+    : UrlbarBase(owner), session_(session) {
   model_->newtab = newtab;
   auto* prefs = window()->GetProfile()->GetPrefs();
   model_->acrylic = prefs->GetBoolean("open.theme.acrylic_urlbar");
@@ -604,12 +696,23 @@ Urlbar::Urlbar(BrowserView* owner, bool newtab) : UrlbarBase(owner) {
 }
 Urlbar::~Urlbar() {
   autocomplete_->RemoveObserver(this);
+  if (auto* slot = slot_.view(); slot && slot->parent()) {
+    auto removed = slot->parent()->RemoveChildViewT(slot);
+  }
 }
 OmniboxView* Urlbar::field() const {
   return owner()->GetLocationBarView()->GetOmniboxView();
 }
 
-void Urlbar::Open(const std::u16string& value) {
+void Urlbar::Open(const std::u16string& value, std::string_view split_layout) {
+  if (!split_layout.empty()) {
+    split_ = std::make_unique<PendingSplit>(
+        window()->GetTabStripModel()->GetActiveTab(), split_layout);
+    auto slot = std::make_unique<EmptySplitPane>(
+        split_->index, split_->ids.size() + 1, split_layout);
+    slot_.SetView(owner()->multi_contents_view()->AddChildView(std::move(slot)));
+    strip_.Observe(window()->GetTabStripModel());
+  }
   Load(GURL("chrome://open-sidebar/overlays/urlbar/urlbar.html"));
   field()->SetFocus(false);
   field()->SetUserText(value, false);
@@ -652,12 +755,27 @@ void Urlbar::OnResultChanged(AutocompleteController*, bool) {
     Refresh();
 }
 
+void Urlbar::OnTabStripModelChanged(TabStripModel*,
+                                   const TabStripModelChange&,
+                                   const TabStripSelectionChange&) {
+  // A background pane can close without an active-tab change. Validate
+  // after the strip finishes rebuilding the group. Replacing the picker
+  // destroys this timer with it.
+  strip_changed_.Start(FROM_HERE, base::TimeDelta(), this,
+                       &Urlbar::SpacesChanged);
+}
+
+void Urlbar::OnTabStripModelDestroyed(TabStripModel*) {
+  strip_changed_.Stop();
+  strip_.Reset();
+}
+
 void Urlbar::SpacesChanged() {
   if (WindowSpaces::From(window()).closing())
     return;
   // Lock Now in a peer can hide results without changing this window's tab
   // or causing another autocomplete notification.
-  if (!CanOpen(window(), newtab())) {
+  if (!CanOpen(window(), newtab()) || (split_ && !split_->Current(window()))) {
     CloseUrlbar(owner(), false);
     return;
   }
@@ -732,7 +850,7 @@ void Urlbar::Refresh() {
     if (text.empty() &&
         suggestions.size() > AutocompleteResult::GetMaxMatches(true))
       suggestions.resize(AutocompleteResult::GetMaxMatches(true));
-    AddSidebarResults(window(), text, open_urls, suggestions);
+    AddSidebarResults(window(), staged(), text, open_urls, suggestions);
     rows = std::move(suggestions);
   }
   model_->results = std::move(rows);
@@ -764,7 +882,8 @@ void Urlbar::Update() {
       window()->GetProfile()->GetPrefs()->GetString("open.urlbar.behavior");
   model_->single_toolbar = !frame.horizontal;
   model_->anchor.reset();
-  if (behavior == "default" && !frame.little && !owner()->IsFullscreen()) {
+  if (!staged() && behavior == "default" && !frame.little &&
+      !owner()->IsFullscreen()) {
     auto bounds = location->GetBoundsInScreen();
     bounds.Offset(-GetBoundsInScreen().OffsetFromOrigin());
     model_->anchor = mojom::SolidRect::New(bounds.x(), bounds.y(),
@@ -895,8 +1014,10 @@ void Urlbar::Accept(const std::string& id, int mods) {
   auto* browser = window();
   auto* view = owner();
   const bool newtab = model_->newtab;
-  if (!CanOpen(browser, newtab))
+  if (!CanOpen(browser, newtab) || (split_ && !split_->Current(browser))) {
+    CloseUrlbar(view, false);
     return;
+  }
   auto* prefs = browser->GetProfile()->GetPrefs();
   if ((picked->kind == Kind::kFolder || picked->kind == Kind::kSwitchTab) &&
       !prefs->GetBoolean("open.urlbar.suggest_openpage"))
@@ -914,7 +1035,8 @@ void Urlbar::Accept(const std::string& id, int mods) {
   if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
     if (!tab || !std::ranges::contains(SidebarTabs(browser), tab) ||
-        !CanSwitch(browser, tab) || tab->GetURL().spec() != picked->url) {
+        !CanSwitch(browser, tab) || tab->GetURL().spec() != picked->url ||
+        (split_ && !CanFill(browser->GetTabStripModel()->GetActiveTab(), tab))) {
       CloseUrlbar(view, false);
       return;
     }
@@ -945,7 +1067,16 @@ void Urlbar::Accept(const std::string& id, int mods) {
         learned->Remove(row->id);
     }
   }
+  // Transfer ownership just like the shortcut, without first focusing
+  // the page underneath the command list.
+  if (picked->kind == Kind::kAction && picked->id == "new-split-view") {
+    RunAction(browser, picked->id);
+    return;
+  }
+  auto split = std::move(split_);
   CloseUrlbar(view, false);
+  if (FloatingUrlbar(view) || (split && !split->Current(browser)))
+    return;
   // Closing destroyed the surface. Only browser-owned state and the copied
   // result are live from here on.
   auto& spaces = WindowSpaces::From(browser);
@@ -965,8 +1096,14 @@ void Urlbar::Accept(const std::string& id, int mods) {
     RevealFolder(browser, *picked);
   } else if (picked->kind == Kind::kSwitchTab) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
-    if (tab && CanSwitch(browser, tab) && tab->GetURL().spec() == picked->url)
-      ActivateInWindow(browser, tab);
+    if (tab && CanSwitch(browser, tab) && tab->GetURL().spec() == picked->url) {
+      if (split && !CanFill(browser->GetTabStripModel()->GetActiveTab(), tab))
+        return;
+      // Do not trade the source pane away when adopting a peer's last tab.
+      ActivateInWindow(browser, tab, /*exchange_active=*/!split);
+      if (split && browser->GetTabStripModel()->GetActiveTab() == tab)
+        split->Fill(browser, tab);
+    }
   } else {
     GURL url(*picked->url);
     auto* active = browser->GetTabStripModel()->GetActiveTab();
@@ -977,14 +1114,36 @@ void Urlbar::Accept(const std::string& id, int mods) {
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");
     const bool empty = active->GetURL() == chrome::kChromeUINewTabURL ||
                        active->GetURL() == chrome::kChromeUINewTabPageURL;
-    const bool create_tab = (newtab && !empty) || other_host;
+    const bool create_tab = split || (newtab && !empty) || other_host;
     if (!CanOpen(browser, create_tab))
       return;
     NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);
     params.disposition =
         create_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
                    : ui::mojom::WindowOpenDisposition::kCurrentTab;
+    if (!split) {
+      Navigate(&params);
+      return;
+    }
+    params.open_skip_space_routing = true;
+    params.open_container = OpenTabData::From(active).container();
+    auto insertion = spaces.SetInsertionSpace(split->space);
     Navigate(&params);
+    auto* contents = params.navigated_or_inserted_contents.get();
+    auto* tab = browser->GetTabStripModel()->GetActiveTab();
+    if (!tab || tab->GetContents() != contents || tab == active)
+      return;
+    auto panes = split->Resolve(browser);
+    if (panes.empty())
+      return;
+    if (panes.front()->IsPinned()) {
+      const auto folder = OpenTabData::From(panes.front()).folder();
+      if (folder)
+        MoveTabToFolder(tab, spaces.FindFolder(*folder));
+      else
+        SetTabKind(tab, TabKind::kPinned);
+    }
+    split->Fill(browser, tab);
   }
 }
 
@@ -1009,6 +1168,9 @@ base::DictValue Urlbar::State() const {
   }
   return base::DictValue()
       .Set("open", true)
+      .Set("session", static_cast<int>(session_))
+      .Set("split_index", split_ ? base::Value(static_cast<int>(split_->index))
+                                 : base::Value())
       .Set("newtab", newtab())
       .Set("floating", !model_->anchor)
       .Set("query", model_->value)

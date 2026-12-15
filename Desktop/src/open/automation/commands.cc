@@ -160,6 +160,7 @@ constexpr Command kCommands[] = {
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
     {"ui.state", "window:i"},
+    {"urlbar.dismiss", "window:i session:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
     {"migration.import_arc_sidebar", "window:i sidebar_json:d profile_id:s?"},
@@ -607,6 +608,7 @@ void Layout(Window* window, Reply reply) {
     add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
+  add("empty_pane", EmptySplitPane::Find(view->multi_contents_view()));
   add("content", view->multi_contents_view());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
@@ -817,6 +819,12 @@ Dict State(Window* window) {
                    .Set("query", bar ? bar->GetOmniboxView()->GetText()
                                      : std::u16string()))
           .Set("glance", Value());
+  if (bar) {
+    const auto range = bar->GetOmniboxView()->GetSelectionBounds();
+    state.FindDict("urlbar")
+        ->Set("selection_start", static_cast<int>(range.GetMin()))
+        .Set("selection_end", static_cast<int>(range.GetMax()));
+  }
   state.FindDict("urlbar")->Set("search_mode", Value());
   state.FindDict("urlbar")->Set("results", List());
   auto* parent = active ? OpenTabData::From(active).parent() : nullptr;
@@ -2331,6 +2339,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,
                                                                 *value);
     return std::move(reply).Run(Success());
+  }
+  if (cmd == "urlbar.dismiss") {
+    auto* delegate = SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
+    const int session = *args.FindInt("session");
+    if (!delegate || session <= 0)
+      return std::move(reply).Run(Error("invalid_args", "Address session"));
+    const bool closed = delegate->DismissUrlbarSession(session);
+    return std::move(reply).Run(Success(Value(Dict().Set("closed", closed))));
   }
   if (cmd == "urlbar.notify") {
     auto* bar = FloatingUrlbar(BrowserView::GetBrowserViewForBrowser(window));

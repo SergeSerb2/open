@@ -80,6 +80,7 @@ export interface Space {
 
 export interface SidebarModel {
   urlbarNewtab: boolean;
+  urlbarSession: number;
   revealFolder: string | null;
   revision: number;
   essentials: Row[];
@@ -147,7 +148,7 @@ export interface SidebarRemote {
   setKind(id: string, kind: Kind): Promise<{ accepted: boolean }>;
   move(id: string, spaceId: string): void;
   newTab(): void;
-  dismissUrlbar(): void;
+  dismissUrlbar(session: number): void;
   closeUnpinned(): void;
   resetPinnedTab(id: string): void;
   unloadTab(id: string): void;

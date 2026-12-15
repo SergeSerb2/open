@@ -2,6 +2,9 @@
 #define OPEN_SURFACES_H_
 
 #include <memory>
+#include <string_view>
+
+#include "ui/views/view.h"
 
 namespace gfx {
 class Rect;
@@ -10,9 +13,6 @@ namespace tabs {
 class TabInterface;
 }
 class BrowserWindowInterface;
-namespace views {
-class View;
-}
 
 namespace open_desktop {
 
@@ -30,6 +30,23 @@ inline constexpr int kGlanceViewId = 819502;
 void ShowGlance(BrowserWindowInterface* window,
                 views::View* contents,
                 views::View* foreground);
+// A transient layout child, never a WebContents or a member of a saved split.
+class EmptySplitPane : public views::View {
+  METADATA_HEADER(EmptySplitPane, views::View)
+
+ public:
+  EmptySplitPane(int index, int count, std::string_view layout);
+  static EmptySplitPane* Find(const views::View* host);
+  gfx::Rect BoundsFor(int index, int width, int height) const;
+  const int index;
+  const int count;
+
+ private:
+  void OnPaint(gfx::Canvas* canvas) override;
+  const bool grid_;
+  const bool vertical_;
+};
+
 gfx::Rect PaneBounds(tabs::TabInterface* tab,
                      int index,
                      int count,

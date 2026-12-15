@@ -294,8 +294,10 @@ class SidebarUI::Handler
     auto model = mojom::SidebarModel::New();
     model->revision = spaces().requested_revision();
     if (auto* delegate =
-            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
       model->urlbar_newtab = delegate->IsNewTabOpen();
+      model->urlbar_session = delegate->UrlbarSession();
+    }
     model->reveal_folder = std::exchange(reveal_folder_, std::nullopt);
     model->active_space_id = spaces().active();
     auto* lock = spaces().lock();
@@ -686,11 +688,11 @@ class SidebarUI::Handler
     }
   }
 
-  void DismissUrlbar() override {
+  void DismissUrlbar(uint32_t session) override {
     if (window_) {
       if (auto* delegate =
               SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
-        delegate->DismissUrlbar();
+        delegate->DismissUrlbarSession(session);
     }
   }
 

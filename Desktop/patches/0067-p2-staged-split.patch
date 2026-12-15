@@ -1,0 +1,33 @@
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -549,5 +549,29 @@
+       CalculateSeparatorLayouts(available_space, layouts.child_layouts);
+-
++
++  // Reserve a slot while the address field owns the pending split. Keep
++  // the live containers in strip order and leave split membership alone.
++  if (auto* slot = open_desktop::EmptySplitPane::Find(this);
++      slot && slot->count == 1 + std::ranges::count_if(
++                  contents_container_views_,
++                  [](const auto& pane) { return pane->GetVisible(); })) {
++    int position = 0;
++    for (const auto& pane : contents_container_views_) {
++      if (!pane->GetVisible())
++        continue;
++      if (position == slot->index)
++        ++position;
++      layouts.child_layouts.emplace_back(
++          pane.get(), true, slot->BoundsFor(position++, width, height));
++    }
++    layouts.child_layouts.emplace_back(
++        slot, true, slot->BoundsFor(slot->index, width, height));
++    layouts.child_layouts.emplace_back(resize_area_.get(), IsInSplitView(),
++                                       gfx::Rect());
++    layouts.child_layouts.emplace_back(lens_overlay_view_.get(),
++        lens_overlay_view_->GetVisible(), gfx::Rect(width, height));
++    layouts.host_size = gfx::Size(width, height);
++    return layouts;
++  }
+   if (IsInSplitView()) {
+     available_space = gfx::Rect(width, height);
+     available_space.Inset(gfx::Insets::TLBR(9, 0, 0, 7));

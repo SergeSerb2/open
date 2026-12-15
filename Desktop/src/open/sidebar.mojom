@@ -79,6 +79,7 @@ struct Space {
 
 struct SidebarModel {
   bool urlbar_newtab;
+  uint32 urlbar_session;
   string? reveal_folder;
   uint32 revision;
   array<Row> essentials;
@@ -134,7 +135,7 @@ interface Sidebar {
   SetKind(string id, Kind kind) => (bool accepted);
   Move(string id, string space_id);
   NewTab();
-  DismissUrlbar();
+  DismissUrlbar(uint32 session);
   CloseUnpinned();
   ResetPinnedTab(string id);
   UnloadTab(string id);

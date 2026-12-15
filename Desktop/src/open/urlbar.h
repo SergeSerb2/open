@@ -2,21 +2,29 @@
 #define OPEN_URLBAR_H_
 
 #include "base/callback_list.h"
+#include "base/scoped_observation.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "open/floating_view.h"
+#include "ui/views/view_tracker.h"
 
 class OmniboxView;
 
 namespace open_desktop {
 
 using UrlbarBase = FloatingPage<mojom::UrlbarHandler, mojom::UrlbarPage>;
-class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
+class Urlbar : public UrlbarBase,
+               public AutocompleteController::Observer,
+               public TabStripModelObserver {
   METADATA_HEADER(Urlbar, FloatingView)
  public:
-  Urlbar(BrowserView* owner, bool newtab);
+  Urlbar(BrowserView* owner, bool newtab, uint32_t session);
   ~Urlbar() override;
   static bool CanOpen(BrowserWindowInterface* window, bool newtab);
-  void Open(const std::u16string& value);
+  static bool CanStage(BrowserWindowInterface* window);
+  bool staged() const { return split_ != nullptr; }
+  void Open(const std::u16string& value, std::string_view split_layout);
   void Edit();
   void Update() override;
   bool Key(int code, int modifiers);
@@ -39,6 +47,10 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
  private:
   OmniboxView* field() const;
   void OnResultChanged(AutocompleteController*, bool) override;
+  void OnTabStripModelChanged(TabStripModel*,
+                              const TabStripModelChange&,
+                              const TabStripSelectionChange&) override;
+  void OnTabStripModelDestroyed(TabStripModel*) override;
   void SpacesChanged();
   void Refresh();
   void SelectResult(const std::string& id) override;
@@ -50,6 +62,12 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void ClickNotification(uint32_t revision, uint32_t index) override;
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
 
+  struct PendingSplit;
+  std::unique_ptr<PendingSplit> split_;
+  views::ViewTracker slot_;
+  base::ScopedObservation<TabStripModel, TabStripModelObserver> strip_{this};
+  base::OneShotTimer strip_changed_;
+  const uint32_t session_;
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;
   std::string selected_;
