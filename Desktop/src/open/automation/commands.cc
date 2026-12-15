@@ -74,6 +74,7 @@
 #include "open/live_folders.h"
 #include "open/media_controls.h"
 #include "open/overlays.h"
+#include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
@@ -138,7 +139,6 @@ constexpr Command kCommands[] = {
     {"settings.close", ""},
     {"popover.open", "window:i kind:s"},
     {"popover.state", "window:i"},
-    {"site_control.close", "window:i"},
     {"about.open", ""},
     {"about.state", ""},
     {"about.copy_info", ""},
@@ -1449,8 +1449,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd.starts_with("library.") || cmd.starts_with("little_window.") ||
       cmd.starts_with("welcome.") || cmd.starts_with("settings.") ||
-      cmd.starts_with("popover.") || cmd == "site_control.close" ||
-      cmd.starts_with("about.")) {
+      cmd.starts_with("popover.") || cmd.starts_with("about.")) {
     return PanelCommand(cmd, window, args, std::move(reply));
   }
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
@@ -1857,6 +1856,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         Success(Value(Dict().Set("open", ctrl->Open()))));
   }
   if (cmd == "site_control.close") {
+    if (auto* panels = GetPanels(window); panels && panels->Find("site-control"))
+      return PanelCommand(cmd, window, args, std::move(reply));
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
