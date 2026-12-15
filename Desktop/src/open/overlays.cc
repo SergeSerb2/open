@@ -66,10 +66,36 @@
 #if BUILDFLAG(IS_LINUX)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
+#include "ui/aura/window_targeter.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/events/event_target.h"
 #endif
 
 namespace open_desktop {
+
+#if BUILDFLAG(IS_LINUX)
+namespace {
+// A transparent overlay still owns a full-window Aura child. Restrict that
+// child to the same interactive regions as the Views hit test so clicks
+// elsewhere reach the page or sidebar underneath.
+class OverlayTargeter : public aura::WindowTargeter {
+ public:
+  explicit OverlayTargeter(const std::vector<gfx::RectF>& regions) {
+    for (const auto& region : regions)
+      regions_.push_back(gfx::ToEnclosingRect(region));
+  }
+
+  std::unique_ptr<HitTestRects> GetExtraHitTestShapeRects(
+      aura::Window* target) const override {
+    return target == window() ? std::make_unique<HitTestRects>(regions_)
+                              : nullptr;
+  }
+
+ private:
+  HitTestRects regions_;
+};
+}  // namespace
+#endif
 
 FloatingView::FloatingView(BrowserView* owner)
     : FloatingView(owner->browser()->GetProfile(), owner) {}
@@ -108,6 +134,9 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
   rects_ = std::move(regions);
 #if BUILDFLAG(IS_MAC)
   SetNativeRects(web_contents(), rects_);
+#elif BUILDFLAG(IS_LINUX)
+  web_contents()->GetNativeView()->SetEventTargeter(
+      std::make_unique<OverlayTargeter>(rects_));
 #endif
 }
 

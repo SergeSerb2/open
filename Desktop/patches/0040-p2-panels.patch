@@ -287,7 +287,7 @@
      top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
  
      if (!horizontal_layout.has_side_panel()) {
-@@ -1405,15 +1397,23 @@
+@@ -1405,15 +1397,25 @@
        background.bounds = client;
        background.visibility = true;
        contents_layout.bounds = client;
@@ -300,8 +300,10 @@
 -        const int border = compact ? 0 : views::Separator::kThickness;
 +      // Mirror the insets as a pair. The split host supplies its own gutter.
 +      const bool split = horizontal_layout.is_split_view;
-+      const int sidebar = compact ? kGap : width;
 +      const int border = compact ? 0 : views::Separator::kThickness;
++      // On Mac the native sidebar width excludes its content separator.
++      const int sidebar = compact ? kGap
++          : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
 +      const int outer = split ? 0 : kGap + border;
 +      const int y = split ? -views::Separator::kThickness : kGap;
 +      contents_layout.bounds.Inset(gfx::Insets::TLBR(
@@ -319,7 +321,7 @@
        }
        if (infobar_visible) {
          auto& banner = layout.children.at(views().infobar_container).bounds;
-@@ -1422,7 +1422,6 @@
+@@ -1422,7 +1424,6 @@
        }
      }
    }
