@@ -54,7 +54,9 @@ void SwitchAway(tabs::TabInterface* tab,
   auto& spaces = WindowSpaces::From(window);
   tabs::TabInterface* recent = nullptr;
   for (auto* other : *window->GetTabStripModel()) {
-    if (other != tab && !OpenTabData::From(other).parent() &&
+    if (other != tab &&
+        (!tab->IsSplit() || other->GetSplit() != tab->GetSplit()) &&
+        !OpenTabData::From(other).parent() &&
         OpenTabData::From(other).Visible(spaces) &&
         (!excluded_folder || !spaces.Contains(*excluded_folder, other)) &&
         (!recent || OpenTabData::From(other).last_selected() >
@@ -671,6 +673,52 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
     Place(tab, false);
   }
   return true;
+}
+
+void UnloadTab(tabs::TabInterface* tab) {
+  auto* owner = tab->GetBrowserWindowInterface();
+  if (OpenTabData::From(tab).parent()) {
+    return;
+  }
+  Panes targets = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+  const bool any_live = std::ranges::any_of(targets, [](auto* t) {
+    return t->GetContents()->GetPrimaryMainFrame()->IsRenderFrameLive();
+  });
+  if (!any_live) {
+    return;
+  }
+  for (auto* target : targets) {
+    if (auto* preview = OpenTabData::From(target).glance()) {
+      owner->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
+    }
+  }
+  const bool visible = std::ranges::any_of(
+      targets, [](auto* t) { return t->IsActivated() || t->IsVisible(); });
+  if (visible) {
+    SwitchAway(tab);
+  }
+  for (auto* target : targets) {
+    auto* old = target->GetContents();
+    if (!old->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+      continue;
+    }
+    const auto& data = OpenTabData::From(target);
+    content::WebContents::CreateParams params(
+        old->GetBrowserContext(),
+        CreateContainerSiteInstance(old->GetBrowserContext(),
+                                    old->GetVisibleURL(), data.container()));
+    params.initially_hidden = true;
+    params.desired_renderer_state =
+        content::WebContents::CreateParams::kNoRendererProcess;
+    auto replacement = content::WebContents::Create(params);
+    replacement->GetController().CopyStateFrom(&old->GetController(), true);
+    WindowSpaces::From(owner).ForgetRevealedTab(target);
+    owner->GetTabStripModel()->DiscardWebContents(old, std::move(replacement));
+    if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
+            owner->GetProfile())) {
+      service->TabRestored(target->GetContents(), target->IsPinned());
+    }
+  }
 }
 
 void UnloadOtherSpaces(BrowserWindowInterface* window) {

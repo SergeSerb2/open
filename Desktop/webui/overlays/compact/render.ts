@@ -77,6 +77,7 @@ export function mountCompactOverlay(
     drawer.toggleAttribute("held", model.held);
     drawer.toggleAttribute("acrylic", model.acrylic);
     drawer.toggleAttribute("no-padding", model.noPadding);
+    drawer.toggleAttribute("single-toolbar", model.singleToolbar);
     if (model.holdReasons.length > 0) {
       drawer.setAttribute("hold-reasons", model.holdReasons.join(" "));
     } else {

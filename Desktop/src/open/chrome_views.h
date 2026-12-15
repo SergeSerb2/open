@@ -48,7 +48,8 @@ std::unique_ptr<views::View> CreateUrlbarTrailingControls(
     BrowserWindowInterface* browser);
 void UpdateUrlbarTrailingControls(views::View* controls,
                                   bool hovered,
-                                  bool floating_open);
+                                  bool floating_open,
+                                  bool invalidate = true);
 
 std::unique_ptr<views::View> CreateSplitPaneHeader(
     BrowserView* browser_view,

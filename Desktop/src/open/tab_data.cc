@@ -650,14 +650,13 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
 }
 
 void WindowSpaces::ShowSplitLimit() {
-  limit_timer_.Start(
-      FROM_HERE, base::Seconds(3),
-      base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
-                     base::Unretained(this)));
-  if (split_limit_callback_) {
-    split_limit_callback_.Run();
-  }
+  split_limit_callbacks_.Notify();
   changed_.Notify();
+}
+
+base::CallbackListSubscription WindowSpaces::ObserveSplitLimit(
+    base::RepeatingClosure callback) {
+  return split_limit_callbacks_.Add(std::move(callback));
 }
 
 void WindowSpaces::Selected(tabs::TabInterface* tab) {

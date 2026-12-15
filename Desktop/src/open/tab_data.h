@@ -123,16 +123,14 @@ class WindowSpaces {
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();
-  void SetSplitLimitCallback(base::RepeatingClosure callback) {
-    split_limit_callback_ = std::move(callback);
-  }
+  base::CallbackListSubscription ObserveSplitLimit(
+      base::RepeatingClosure callback);
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
   base::AutoReset<bool> BeginTransfer() {
     return base::AutoReset<bool>(&transferring_, true);
   }
-  bool split_limit() const { return limit_timer_.IsRunning(); }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
   uint32_t requested_revision() const {
@@ -193,8 +191,7 @@ class WindowSpaces {
   std::string placeholder_tab_;
 
   void CompleteSidebarWait(bool completed);
-  base::OneShotTimer limit_timer_;
-  base::RepeatingClosure split_limit_callback_;
+  base::RepeatingClosureList split_limit_callbacks_;
   base::OneShotTimer sidebar_timeout_;
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;

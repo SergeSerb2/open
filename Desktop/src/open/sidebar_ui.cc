@@ -97,8 +97,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->active = IsActiveInWindow(window, tab) ||
                 (data.glance() && IsActiveInWindow(window, data.glance()));
   auto* entry = contents->GetController().GetVisibleEntry();
-  const bool has_favicon = entry && entry->GetFavicon().valid &&
-                           !entry->GetFavicon().url.is_empty();
+  const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
   if (data.icon().starts_with("data:image/"))
     row->favicon_url = data.icon();
   else if (has_favicon)
@@ -235,7 +234,6 @@ class SidebarUI::Handler
     }
     auto model = mojom::SidebarModel::New();
     model->revision = spaces().requested_revision();
-    model->split_limit = spaces().split_limit();
     model->active_space_id = spaces().active();
     model->can_rename =
         window_->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs");

@@ -23,6 +23,8 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/shadow_value.h"
+#include "ui/gfx/skia_paint_util.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/webview/webview.h"
@@ -209,6 +211,46 @@ class GlanceFrame : public views::View, public views::ViewObserver {
 BEGIN_METADATA(GlanceFrame)
 END_METADATA
 
+// Paints the Glance card drop shadow above MultiContentsBackgroundView and the
+// dimmed parent backdrop, directly underneath the Glance foreground card.
+class GlanceShadow : public views::View, public views::ViewObserver {
+  METADATA_HEADER(GlanceShadow, views::View)
+ public:
+  explicit GlanceShadow(views::View* foreground) {
+    SetCanProcessEventsWithinSubtree(false);
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(false);
+    foreground_.SetView(foreground);
+    if (foreground) {
+      observation_.Observe(foreground);
+    }
+  }
+
+  void OnPaint(gfx::Canvas* canvas) override {
+    auto* fg = foreground_.view();
+    if (!fg || fg->bounds().IsEmpty()) {
+      return;
+    }
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setStyle(cc::PaintFlags::kFill_Style);
+    flags.setColor(SK_ColorTRANSPARENT);
+    flags.setLooper(gfx::CreateShadowDrawLooper(
+        {gfx::ShadowValue(gfx::Vector2d(0, 3), 16.0,
+                          SkColorSetARGB(0x3d, 0x00, 0x00, 0x00))}));
+    canvas->DrawRoundRect(gfx::RectF(fg->bounds()), 5.0f, flags);
+  }
+
+ private:
+  void OnViewBoundsChanged(views::View*) override { SchedulePaint(); }
+  void OnViewIsDeleting(views::View*) override { observation_.Reset(); }
+
+  views::ViewTracker foreground_;
+  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
+};
+BEGIN_METADATA(GlanceShadow)
+END_METADATA
+
 // This view sits between the page host background and the active container.
 // The parent stays live, but only the controls and the preview accept input.
 class Overlay : public views::View, public views::ViewObserver {
@@ -244,6 +286,8 @@ class Overlay : public views::View, public views::ViewObserver {
 
     controls_ =
         AddChildView(std::make_unique<Surface>(window->GetProfile()));
+    controls_->SetPaintToLayer();
+    controls_->layer()->SetFillsBoundsOpaquely(false);
     const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
                        (owner->IsSplit() && SplitPanes(owner).size() == 4);
     const GURL url(limit ? "chrome://open-overlay/#limit"
@@ -252,6 +296,7 @@ class Overlay : public views::View, public views::ViewObserver {
     web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
     SidebarUI::Attach(web, window);
     controls_->LoadInitialURL(url);
+    shadow_ = AddChildView(std::make_unique<GlanceShadow>(foreground));
     LayoutChildren();
 
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
@@ -311,11 +356,11 @@ class Overlay : public views::View, public views::ViewObserver {
               ? PaneBounds(owner_.get(), i++, count, bw, bh)
               : gfx::Rect(bw, bh));
     }
-    // Keep the WebUI controls strip strictly in the right margin beside the
-    // Glance card so it never occludes the visible dimmed parent page on Aura.
-    const int preview = std::round(width() * .8);
-    const int right_x = (width() + preview) / 2;
-    controls_->SetBounds(right_x, 0, std::max(0, width() - right_x), height());
+    // Cover the full dimmed area with the transparent WebUI controls layer so
+    // clicks in the left, top, bottom or right margins close Glance instead of
+    // reaching the native parent WebContents underneath.
+    controls_->SetBounds(0, 0, width(), height());
+    shadow_->SetBounds(0, 0, width(), height());
   }
 
   void OnViewBoundsChanged(views::View* contents) override {
@@ -331,6 +376,7 @@ class Overlay : public views::View, public views::ViewObserver {
   base::WeakPtr<tabs::TabInterface> owner_;
   raw_ptr<views::View> backdrop_;
   raw_ptr<Surface> controls_;
+  raw_ptr<GlanceShadow> shadow_;
   views::ViewTracker foreground_;
   base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};

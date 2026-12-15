@@ -354,7 +354,6 @@ class OpenBackend:
             names.append("dialog.opened")
         self._event_client.call("events.subscribe", names=names)
         self._event_client.wait_for_event("app.ready", timeout=30.0)
-        self._surface_shown = time.monotonic()
         return self._hello_cache
 
     def call(self, cmd: str, _timeout: float | None = None, **args: Any) -> Any:
@@ -380,15 +379,7 @@ class OpenBackend:
                         {"arg": "name", "value": args.get("name")},
                     ) from pe
                 raise
-        if cmd == "input.click" and sys.platform == "linux":
-            # Aura can discard a pointer press just after a window or tab
-            # becomes visible, even after its first frame was presented.
-            remaining = self._surface_shown + 0.6 - time.monotonic()
-            if remaining > 0:
-                time.sleep(remaining)
         result = self._client.call(cmd, _timeout=_timeout, **args)
-        if cmd in ("window.new", "window.focus", "tab.open", "tab.activate"):
-            self._surface_shown = time.monotonic()
         if cmd in ("tab.get", "sidebar.tree", "ui.state", "ui.layout") and result.get("missing"):
             return PartialRead(cmd, result, result["missing"])
         return result

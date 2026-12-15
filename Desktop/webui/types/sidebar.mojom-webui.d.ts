@@ -1,0 +1,149 @@
+// Generated-binding types matching Desktop/src/open/sidebar.mojom for standalone
+// tsrs typechecking. Real Chromium builds check against gen/open/sidebar.mojom-webui.ts.
+
+export interface ChangedUrl {
+  faviconUrl: string | null;
+  title: string;
+}
+
+export interface Row {
+  id: string;
+  name: string;
+  active: boolean;
+  faviconUrl: string | null;
+  changedUrl: ChangedUrl | null;
+  unloaded: boolean;
+  multiselected: boolean;
+  audible: boolean;
+  splitId: string | null;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  collapsed: boolean;
+  revealed: string[];
+  items: Item[];
+}
+
+export interface Item {
+  row?: Row;
+  folder?: Folder;
+}
+
+export interface Space {
+  id: string;
+  name: string;
+  icon: string | null;
+}
+
+export interface SidebarModel {
+  revision: number;
+  essentials: Row[];
+  spaces: Space[];
+  activeSpaceId: string;
+  pinned: Item[];
+  tabs: Row[];
+  foldersAvailable: boolean;
+  canRename: boolean;
+  calendarTabs: string[];
+  calendarPills: string[];
+  calendarAnchor: string;
+  calendarPrompt: boolean;
+  calendarContexts: Record<string, string>;
+}
+
+export interface SidebarRegion {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+export enum Kind {
+  kNormal = 0,
+  kPinned = 1,
+  kEssential = 2,
+}
+
+export interface SidebarPageRemote {}
+
+export class SidebarPageCallbackRouter {
+  $: { bindNewPipeAndPassRemote(): SidebarPageRemote };
+  showSidebar: { addListener(cb: (model: SidebarModel) => void): number };
+  setImplicitHover: { addListener(cb: (hovered: boolean) => void): number };
+  editSpace: { addListener(cb: (space: Space | null) => void): number };
+  beginTabEdit: { addListener(cb: (id: string, newFolder: boolean) => void): number };
+  editTab: {
+    addListener(
+      cb: (id: string, text: string, commit: boolean) => Promise<{ accepted: boolean }>,
+    ): number;
+  };
+  getRowBounds: {
+    addListener(cb: () => { rows: SidebarRegion[] | null }): number;
+  };
+}
+
+export interface SidebarRemote {
+  observe(page: SidebarPageRemote): void;
+  rendered(revision: number): void;
+  activate(id: string): void;
+  toggleSplit(id: string): void;
+  close(id: string): void;
+  dropLink(id: string, url: string): Promise<{ accepted: boolean }>;
+  setKind(id: string, kind: Kind): Promise<{ accepted: boolean }>;
+  move(id: string, spaceId: string): void;
+  newTab(): void;
+  dismissUrlbar(): void;
+  closeUnpinned(): void;
+  resetPinnedTab(id: string): void;
+  unloadTab(id: string): void;
+  toggleFolder(id: string): Promise<{ accepted: boolean }>;
+  unloadFolder(id: string): void;
+  createFolder(tabs: string[], name: string, parent: string | null): void;
+  renameFolder(id: string, name: string): void;
+  moveToFolder(tab: string, folder: string | null): void;
+  switchSpace(id: string): void;
+  openSpaceMenu(id: string): void;
+  openLibrary(): Promise<{ accepted: boolean }>;
+  createNew(): void;
+  createSpace(name: string, icon: string | null): void;
+  renameSpace(id: string, name: string): void;
+  renameTab(id: string, text: string): Promise<{ accepted: boolean }>;
+  calendar(id: string, action: string): void;
+  fetchAgenda(id: string, dates: string, zone: string): Promise<{ status: string; html: string }>;
+  openEvent(id: string, eventId: string): void;
+  setPill(id: string, enabled: boolean): void;
+  unloadOtherSpaces(): void;
+  importFile(source: string, json: string): Promise<{ accepted: boolean }>;
+  exportSpace(): Promise<{ json: string }>;
+  openTabMenu(id: string, x: number, y: number): void;
+}
+
+export class Sidebar {
+  static getRemote(): SidebarRemote;
+}
+
+export enum GlanceAction {
+  kClose = 0,
+  kExpand = 1,
+  kSplit = 2,
+}
+
+export interface GlancePageRemote {}
+
+export class GlancePageCallbackRouter {
+  $: { bindNewPipeAndPassRemote(): GlancePageRemote };
+  confirmClose: { addListener(cb: (pending: boolean) => void): number };
+}
+
+export interface GlanceRemote {
+  observe(page: GlancePageRemote): void;
+  run(action: GlanceAction): void;
+}
+
+export class Glance {
+  static getRemote(): GlanceRemote;
+}

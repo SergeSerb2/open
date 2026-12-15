@@ -54,4 +54,14 @@ void SetNativeRects(content::WebContents* contents,
                            OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+void RaiseNativeView(content::WebContents* contents) {
+  if (!contents)
+    return;
+  NSView* view = contents->GetNativeView().GetNativeNSView();
+  NSView* superview = view ? view.superview : nil;
+  if (!superview || superview.subviews.lastObject == view)
+    return;
+  [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
+}
+
 }  // namespace open_desktop
