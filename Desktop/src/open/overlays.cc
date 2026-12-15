@@ -974,7 +974,7 @@ class Host : public views::View,
     if (auto* panel = drawer())
       RaiseNativeView(panel->web_contents());
     for (views::View* child : children()) {
-      auto* surface = static_cast<Surface*>(child);
+      auto* surface = static_cast<FloatingView*>(child);
       RaiseNativeView(surface->web_contents());
     }
 #endif

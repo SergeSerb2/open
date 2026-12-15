@@ -236,7 +236,7 @@ class GlanceShadow : public views::View, public views::ViewObserver {
     flags.setStyle(cc::PaintFlags::kFill_Style);
     flags.setColor(SK_ColorTRANSPARENT);
     flags.setLooper(gfx::CreateShadowDrawLooper(
-        {gfx::ShadowValue(gfx::Vector2d(0, 3), 16.0,
+        {gfx::ShadowValue(gfx::Vector2d(0, 3), 8.0,
                           SkColorSetARGB(0x3d, 0x00, 0x00, 0x00))}));
     canvas->DrawRoundRect(gfx::RectF(fg->bounds()), 5.0f, flags);
   }
