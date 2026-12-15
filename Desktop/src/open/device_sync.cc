@@ -7,25 +7,35 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/supports_user_data.h"
 #include "base/token.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "crypto/hash.h"
@@ -38,6 +48,7 @@ using Dict = base::DictValue;
 using List = base::ListValue;
 using Value = base::Value;
 using Window = BrowserWindowInterface;
+using IdSet = std::set<std::string>;
 const char* Builtin(std::string_view guid) {
   if (guid == "builtin-1")
     return "Personal";
@@ -112,20 +123,145 @@ void CloseRemoteTab(tabs::TabInterface* tab) {
   strip->CloseTab(tab->GetHandle(), CLOSE_NONE);
 }
 
-void ConfirmRemoval(Window* window, const Space& space) {
-  chrome::ShowQuestionMessageBoxAsync(
-      window->GetWindow()->GetNativeWindow(), u"Remove Space?",
-      u"Another device removed “" + base::UTF8ToUTF16(space.name) +
-          u"”. Remove this Space and its tabs here too?",
-      base::BindOnce(
-          [](base::WeakPtr<Window> owner, std::string id,
-             chrome::MessageBoxResult choice) {
-            if (!owner || choice != chrome::MESSAGE_BOX_RESULT_YES)
-              return;
-            DeleteSpace(owner.get(), id, /*user_gesture=*/false);
-          },
-          window->GetWeakPtr(), space.id));
+IdSet SpaceMembers(Window* window, const std::string& id) {
+  IdSet members;
+  for (const auto& folder : WindowSpaces::From(window).folders()) {
+    if (folder.space == id)
+      members.insert(folder.id);
+  }
+  // Match DeleteSpace's close set, including children hidden from SidebarTabs.
+  auto owners = WindowSpaces::From(window).Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    for (auto* tab : *owner->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.kind() == TabKind::kEssential || data.space() != id)
+        continue;
+      members.insert(OpenTabData::Id(tab));
+      if (auto split = tab->GetSplit())
+        members.insert(WireId(*split));
+    }
+  }
+  return members;
 }
+
+// The caller retries the batch. A dialog may only record a decision, never
+// delete a Space independently of the moves and tombstones in that batch.
+struct SpaceRemovals : base::SupportsUserData::Data {
+  enum class State { kWaiting, kAsking, kApproved, kDeclined };
+
+  struct Request {
+    std::string name;
+    IdSet members;
+    IdSet moves;
+    State state = State::kWaiting;
+  };
+
+  static SpaceRemovals& For(Profile* profile) {
+    static int key;
+    if (!profile->GetUserData(&key))
+      profile->SetUserData(&key, std::make_unique<SpaceRemovals>());
+    return *static_cast<SpaceRemovals*>(profile->GetUserData(&key));
+  }
+
+  void Answer(std::string id, chrome::MessageBoxResult choice) {
+    auto it = requests.find(id);
+    if (dialog_owner && it != requests.end() &&
+        it->second.state == State::kAsking)
+      it->second.state = choice == chrome::MESSAGE_BOX_RESULT_YES
+                             ? State::kApproved
+                             : State::kDeclined;
+    dialog_owner.reset();
+  }
+
+  // No child tombstone (even on a separate retry) may bypass the question.
+  // Return the IDs whose removal belongs to DeleteSpace, or hold the batch.
+  std::optional<IdSet> Prepare(Window* window,
+                               const IdSet& seen,
+                               const IdSet& removed,
+                               bool incoming_space) {
+    auto& spaces = WindowSpaces::From(window);
+    std::erase_if(requests, [&](const auto& item) {
+      // A Space upsert supersedes a deletion, even with the dialog open.
+      return (!dialog_owner && item.second.state == State::kAsking) ||
+             !spaces.Find(item.first) ||
+             (seen.contains(item.first) && !removed.contains(item.first));
+    });
+    IdSet dependents;
+    if (removed.empty())
+      return dependents;
+    // An incoming replacement can be created before DeleteSpace checks
+    // the last-Space rule. Never ask if the batch has no possible survivor.
+    if (!incoming_space &&
+        std::ranges::all_of(spaces.all(), [&](const Space& s) {
+          return removed.contains(s.id);
+        }))
+      return std::nullopt;
+    for (const auto& [id, request] : requests) {
+      if (removed.contains(id))
+        continue;
+      const auto members = SpaceMembers(window, id);
+      if (std::ranges::any_of(removed, [&](const auto& child) {
+            return members.contains(child);
+          }))
+        return std::nullopt;
+    }
+    // Track every affected Space even while the first question is open.
+    bool ready = true;
+    for (const auto& id : removed) {
+      const auto* space = spaces.Find(id);
+      if (!space)
+        continue;
+      auto members = SpaceMembers(window, id);
+      auto& request = requests[id];
+      for (const auto& child : members) {
+        if (seen.contains(child) && !removed.contains(child))
+          request.moves.insert(child);
+      }
+      if (request.state == State::kApproved &&
+          (request.name != space->name ||
+           !std::ranges::includes(request.members, members)))
+        request.state = State::kWaiting;
+      if (request.state == State::kWaiting) {
+        request.name = space->name;
+        request.members = std::move(members);
+        if (ready && !dialog_owner) {
+          request.state = State::kAsking;
+          Ask(window, *space);
+        }
+        ready = false;
+      } else if (request.state == State::kApproved) {
+        // A partial retry cannot turn an omitted move into a close.
+        for (const auto& move : request.moves) {
+          if (members.contains(move) && !seen.contains(move))
+            ready = false;
+        }
+        dependents.insert(members.begin(), members.end());
+      } else {
+        ready = false;  // Still open or explicitly declined.
+      }
+    }
+    if (!ready)
+      return std::nullopt;
+    return dependents;
+  }
+
+  void Ask(Window* window, const Space& space) {
+    // At most one outstanding question per profile. An old window's
+    // callback cannot answer a new question after its owner goes away.
+    weak.InvalidateWeakPtrs();
+    dialog_owner = window->GetWeakPtr();
+    chrome::ShowQuestionMessageBoxAsync(
+        window->GetWindow()->GetNativeWindow(), u"Remove Space?",
+        u"Another device removed “" + base::UTF8ToUTF16(space.name) +
+            u"”. Remove this Space and its tabs here too?",
+        base::BindOnce(&SpaceRemovals::Answer, weak.GetWeakPtr(), space.id));
+  }
+
+  std::map<std::string, Request> requests;
+  base::WeakPtr<Window> dialog_owner;
+  base::WeakPtrFactory<SpaceRemovals> weak{this};
+};
 
 bool NormalTabs(Window* window) {
   return window->GetProfile()->GetPrefs()->GetBoolean(
@@ -145,7 +281,7 @@ bool EnsureContainer(Profile* profile, const std::string& id) {
 // tombstone also removes its remaining descendants in every synced window.
 bool DeleteRemoteFolder(Window* window,
                         const std::string& id,
-                        const std::set<std::string>& retained) {
+                        const IdSet& retained) {
   auto& spaces = WindowSpaces::From(window);
   if (!spaces.FindFolder(id))
     return true;
@@ -201,7 +337,7 @@ void ApplyRelativeOrder(Ids& siblings, const List& incoming) {
 }  // namespace
 
 Dict ProjectSidebar(Window* window, const Dict* uploaded) {
-  std::set<std::string> present;
+  IdSet present;
   List records, order;
   Dict essentials;
   std::map<std::string, List> children, normal_children;
@@ -230,16 +366,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
   };
   for (auto* tab : tabs) {
     const auto& d = OpenTabData::From(tab);
-    if (!normal && d.kind() == TabKind::kNormal) {
-      // Opt-out withholds both panes and their split, even if this device
-      // previously uploaded them. Neither omission is a deletion.
-      if (uploaded) {
-        present.insert(OpenTabData::Id(tab));
-        if (auto split = tab->GetSplit())
-          present.insert(WireId(*split));
-      }
-      continue;
-    }
     if (!syncable(tab))
       continue;
     auto id = OpenTabData::Id(tab);
@@ -341,6 +467,18 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
         if (Field(*uploaded, id) != *item.FindString("digest"))
           changed.Append(id);
       }
+      // Eligibility can change without deletion (opt-out, an internal URL,
+      // or a move out of the synced sidebar). Count identities in the actual
+      // strips, including splits with a withheld pane.
+      for (auto* owner : GetAllBrowserWindowInterfaces()) {
+        if (owner->GetProfile() != window->GetProfile())
+          continue;
+        for (auto* tab : *owner->GetTabStripModel()) {
+          present.insert(OpenTabData::Id(tab));
+          if (auto split = tab->GetSplit())
+            present.insert(WireId(*split));
+        }
+      }
       for (auto [id, digest] : *uploaded) {
         if (!present.contains(std::string(id)))
           deleted.Append(id);
@@ -358,7 +496,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   auto& spaces = WindowSpaces::From(window);
   auto* profile = window->GetProfile();
   List failed;
-  std::set<std::string> removed, seen;
+  IdSet removed, seen;
   std::map<std::string, std::vector<const Dict*>> batch;
   // Reject locked content before processing tombstones or changing order.
   std::set<std::string> locked;
@@ -414,6 +552,29 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     const auto* payload = r->FindDict("cleartext");
     return *(payload ? payload : r)->FindDict("data");
   };
+  auto retry_batch = [&]() {
+    Dict result;
+    if (uploaded)
+      result.Set("uploaded", uploaded->Clone());
+    IdSet retry = removed;
+    for (const auto& id : failed)
+      retry.insert(id.GetString());
+    for (const auto& [kind, items] : batch) {
+      for (auto* item : items)
+        retry.insert(*item->FindString("id"));
+    }
+    List ids;
+    for (const auto& id : retry)
+      ids.Append(id);
+    result.Set("failed", std::move(ids));
+    return result;
+  };
+
+  auto& removals = SpaceRemovals::For(profile);
+  auto dependents =
+      removals.Prepare(window, seen, removed, !batch["space"].empty());
+  if (!dependents)
+    return retry_batch();
   for (auto* r : batch["container"]) {
     auto name = Field(data(r), "name");
     const auto& id = *r->FindString("id");
@@ -422,16 +583,25 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     else
       ScopedDictPrefUpdate(profile->GetPrefs(), kContainersPref)->Set(id, name);
   }
+  for (const auto& id : removed) {
+    // DeleteContainer also closes members for a user-initiated removal.
+    // Sync may only run its assignment and preference cleanup on an empty jar.
+    if (HasContainer(profile, id) &&
+        (CountContainerTabs(profile, id) || !DeleteContainer(profile, id)))
+      failed.Append(id);
+  }
   auto owners = spaces.Peers(window);
   owners.push_back(window);
   for (const auto& id : removed) {
-    if (HasContainer(profile, id))
-      ScopedDictPrefUpdate(profile->GetPrefs(), kContainersPref)->Remove(id);
+    if (dependents->contains(id))
+      continue;
     if (auto* tab = OpenTabData::Find(id);
         tab && std::ranges::contains(SidebarTabs(window), tab))
       CloseRemoteTab(tab);
   }
   for (const auto& id : removed) {
+    if (dependents->contains(id))
+      continue;
     if (auto split = ReadSplitId(id)) {
       for (auto* owner : owners) {
         auto* strip = owner->GetTabStripModel();
@@ -528,11 +698,30 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       auto* strip = owner->GetTabStripModel();
       bool partition = state.container() != jar;
       auto* old = tab->GetContents();
+      auto& controller = old->GetController();
+      auto* entry = controller.GetLastCommittedEntry();
+      const bool pending = controller.GetPendingEntry() != nullptr;
+      const bool live =
+          old->GetPrimaryMainFrame()->IsRenderFrameLive() || pending;
+      const bool same_url = entry && entry->GetVirtualURL() == url;
+      if (!pinned && live && (!same_url || tab->GetURL() != url || pending)) {
+        // A live normal tab projects its page URL. Leave both the page and
+        // the caller's digest alone until we can apply the incoming URL.
+        failed.Append(id);
+        continue;
+      }
       if (partition && (tab->IsActivated() || tab->IsVisible())) {
         // Never relabel a live document as belonging to a different cookie jar.
         failed.Append(id);
         continue;
       }
+      // Capture the previous reset target before a kind change. A discarded
+      // pin can have a full history at a different page from its reset URL.
+      const auto& previous_pin = state.pinned_entry();
+      const bool away_from_pin =
+          pinned && previous_pin && entry &&
+          !previous_pin->virtual_url().IsAboutBlank() &&
+          entry->GetVirtualURL() != previous_pin->virtual_url();
       if (state.kind() != kind || state.space() != space ||
           state.folder().value_or("") != folder) {
         if (auto split = tab->GetSplit())
@@ -543,11 +732,16 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         if (tab->IsPinned() != pinned)
           strip->SetTabPinned(tab->GetHandle(), pinned);
       }
-      if (partition || (!old->GetPrimaryMainFrame()->IsRenderFrameLive() &&
-                        (tab->GetURL() != url ||
-                         tab->GetTitle() != base::UTF8ToUTF16(item.title)))) {
+      const bool replace = partition || (!live && !same_url && !away_from_pin);
+      const auto title = base::UTF8ToUTF16(item.title);
+      const bool retitle = !live && same_url && entry->GetTitle() != title;
+      if (replace) {
         WindowSpaces::From(owner).ForgetRevealedTab(tab);
         strip->DiscardWebContents(old, MakeUnloaded(owner, item));
+      } else if (retitle) {
+        entry->SetTitle(title);
+      }
+      if (replace || retitle) {
         if (auto* service =
                 SessionServiceFactory::GetForProfileIfExisting(profile))
           service->TabRestored(tab->GetContents(), pinned);
@@ -592,12 +786,21 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   for (const auto& id : removed)
     seen.erase(id);
   for (const auto& id : removed) {
-    if (!DeleteRemoteFolder(window, id, seen))
+    if (!dependents->contains(id) && !DeleteRemoteFolder(window, id, seen))
       failed.Append(id);
   }
-  for (const auto& id : removed)
-    if (auto* space = spaces.Find(id); space && spaces.all().size() > 1)
-      ConfirmRemoval(window, *space);
+  for (const auto& id : removed) {
+    if (!spaces.Find(id))
+      continue;
+    // Do not turn a failed or opted-out move into a deletion. A vetoed
+    // close also leaves the caller's whole snapshot intact for retry.
+    if (std::ranges::any_of(
+            SpaceMembers(window, id),
+            [&](const auto& child) { return seen.contains(child); }) ||
+        !DeleteSpace(window, id, /*user_gesture=*/false))
+      return retry_batch();
+    removals.requests.erase(id);
+  }
 
   std::map<std::string, Ids> pins, normal, essentials, splits;
   for (auto* tab : SidebarTabs(window)) {
@@ -645,8 +848,6 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         if (id.is_string() && spaces.Find(id.GetString()))
           order.try_emplace(id.GetString(), order.size());
       }
-      for (const auto& space : spaces.all())
-        order.try_emplace(space.id, order.size());
     }
     if (auto* groups = data(r).FindDict("essentials")) {
       for (auto [key, items] : *groups)
@@ -664,8 +865,14 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         arrange(normal[id], children);
     }
   }
-  if (!order.empty())
+  if (!order.empty()) {
+    // ApplyOrder also sorts Spaces using saved positions. Fill any missing
+    // positions from the current local order so a child update cannot undo a
+    // Library reorder made since the last layout.
+    for (const auto& space : spaces.all())
+      order.try_emplace(space.id, order.size());
     spaces.ApplyOrder(window, order);
+  }
   Dict result;
   if (uploaded) {
     // Acknowledge the incoming identity, not a fresh projection. Local
