@@ -24,6 +24,7 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/content_settings_utils.h"
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
 #include "components/tabs/public/tab_interface.h"
@@ -33,12 +34,14 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
 #include "open/boosts.h"
+#include "open/container_permissions.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace open_desktop::site_control {
 namespace {
@@ -48,24 +51,45 @@ struct PermissionMapping {
   ContentSettingsType type;
 };
 
-constexpr std::array<PermissionMapping, 13> kPermissionMap = {{
-    {"geo", ContentSettingsType::GEOLOCATION},
-    {"desktop-notification", ContentSettingsType::NOTIFICATIONS},
-    {"camera", ContentSettingsType::MEDIASTREAM_CAMERA},
-    {"microphone", ContentSettingsType::MEDIASTREAM_MIC},
-    {"midi", ContentSettingsType::MIDI_SYSEX},
-    {"popup", ContentSettingsType::POPUPS},
-    {"autoplay", ContentSettingsType::AUTOPLAY},
-    {"clipboard", ContentSettingsType::CLIPBOARD_READ_WRITE},
-    {"sensors", ContentSettingsType::SENSORS},
-    {"sound", ContentSettingsType::SOUND},
-    {"usb", ContentSettingsType::USB_GUARD},
-    {"serial", ContentSettingsType::SERIAL_GUARD},
-    {"hid", ContentSettingsType::HID_GUARD},
-}};
+const auto& PermissionMap() {
+  static const std::array<PermissionMapping, 13> mappings = {{
+      {"geo", content_settings::GeolocationContentSettingsType()},
+      {"desktop-notification", ContentSettingsType::NOTIFICATIONS},
+      {"camera", ContentSettingsType::MEDIASTREAM_CAMERA},
+      {"microphone", ContentSettingsType::MEDIASTREAM_MIC},
+      {"midi", ContentSettingsType::MIDI_SYSEX},
+      {"popup", ContentSettingsType::POPUPS},
+      {"autoplay", ContentSettingsType::AUTOPLAY},
+      {"clipboard", ContentSettingsType::CLIPBOARD_READ_WRITE},
+      {"sensors", ContentSettingsType::SENSORS},
+      {"sound", ContentSettingsType::SOUND},
+      {"usb", ContentSettingsType::USB_GUARD},
+      {"serial", ContentSettingsType::SERIAL_GUARD},
+      {"hid", ContentSettingsType::HID_GUARD},
+  }};
+  return mappings;
+}
+
+std::optional<ContentSetting> UserSetting(content::RenderFrameHost* frame,
+                                          ContentSettingsType type) {
+  const auto& origin = frame->GetLastCommittedOrigin();
+  if (origin.opaque() || !origin.GetURL().SchemeIsHTTPOrHTTPS())
+    return std::nullopt;
+  auto* map = HostContentSettingsMapFactory::GetForProfile(
+      Profile::FromBrowserContext(frame->GetBrowserContext()));
+  content_settings::SettingInfo info;
+  auto setting = container_permissions::Read(map, frame, origin.GetURL(),
+                                             origin.GetURL(), type, &info);
+  if (info.source != content_settings::SettingSource::kUser ||
+      info.primary_pattern == ContentSettingsPattern::Wildcard())
+    return std::nullopt;
+  if (auto* geo = std::get_if<GeolocationSetting>(&setting))
+    return content_settings::ToContentSetting(geo->approximate);
+  return std::get<ContentSetting>(setting);
+}
 
 std::optional<ContentSettingsType> LookupPermissionType(std::string_view id) {
-  for (const auto& entry : kPermissionMap) {
+  for (const auto& entry : PermissionMap()) {
     if (entry.id == id) {
       return entry.type;
     }
@@ -89,24 +113,20 @@ class SiteControlController::BubbleView : public views::BubbleDialogDelegate {
     auto container = std::make_unique<views::View>();
     container->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets(), 6));
-    content_ = container.get();
     SetContentsView(std::move(container));
     Populate(state);
   }
 
   void Populate(const base::DictValue& state) {
-    if (!content_) {
-      return;
-    }
-    content_->RemoveAllChildViews();
-    const auto* sec = state.FindString("security_identity");
-    content_->AddChildView(std::make_unique<views::Label>(
-        base::UTF8ToUTF16(sec ? *sec : "not-secure")));
+    auto* content = GetContentsView();
+    content->RemoveAllChildViews();
+    content->AddChildView(std::make_unique<views::Label>(
+        base::UTF8ToUTF16(*state.FindString("security_identity"))));
     if (const auto* addons = state.FindList("addons");
         addons && !addons->empty()) {
       for (const auto& item : *addons) {
         if (const auto* name = item.GetDict().FindString("name")) {
-          content_->AddChildView(
+          content->AddChildView(
               std::make_unique<views::Label>(base::UTF8ToUTF16(*name)));
         }
       }
@@ -117,16 +137,13 @@ class SiteControlController::BubbleView : public views::BubbleDialogDelegate {
         const auto* id = item.GetDict().FindString("id");
         const auto* st = item.GetDict().FindString("state");
         if (id && st) {
-          content_->AddChildView(std::make_unique<views::Label>(
+          content->AddChildView(std::make_unique<views::Label>(
               base::UTF8ToUTF16(*id + ": " + *st)));
         }
       }
     }
-    content_->InvalidateLayout();
+    content->InvalidateLayout();
   }
-
- private:
-  raw_ptr<views::View> content_ = nullptr;
 };
 
 SiteControlController::SiteControlController(BrowserWindowInterface* window)
@@ -158,9 +175,8 @@ bool SiteControlController::Open() {
     return false;
   }
   views::View* anchor = view->GetLocationBarView();
-  if (!anchor) {
-    anchor = view;
-  }
+  if (!anchor || !window_->GetTabStripModel()->GetActiveWebContents())
+    return false;
   bubble_view_ = std::make_unique<BubbleView>(anchor, GetState());
   bubble_widget_ = views::BubbleDialogDelegate::CreateBubble(
       bubble_view_.get(),
@@ -174,17 +190,18 @@ bool SiteControlController::Open() {
 }
 
 void SiteControlController::OnBubbleClosed() {
-  Close();
+  // CreateBubble invokes this synchronously. The widget must die before
+  // its delegate, and a native close must never request a second close.
+  auto delegate = std::move(bubble_view_);
+  bubble_widget_.reset();
 }
 
 bool SiteControlController::Close() {
-  if (bubble_widget_) {
-    auto widget = std::move(bubble_widget_);
+  auto delegate = std::move(bubble_view_);
+  auto widget = std::move(bubble_widget_);
+  if (widget)
     widget->CloseNow();
-    widget.reset();
-  }
-  bubble_view_.reset();
-  return IsOpen();
+  return false;
 }
 
 void SiteControlController::RefreshBubble() {
@@ -197,19 +214,21 @@ base::DictValue SiteControlController::GetState() const {
   auto* profile = window_->GetProfile();
   auto* active_tab = window_->GetTabStripModel()->GetActiveTab();
   auto* contents = active_tab ? active_tab->GetContents() : nullptr;
-  const GURL url = contents ? contents->GetLastCommittedURL() : GURL();
+  CHECK(contents);
+  const GURL& url = contents->GetLastCommittedURL();
   const bool http_or_https = url.SchemeIsHTTPOrHTTPS();
 
-  std::string security_identity = "not-secure";
+  // Site Control B10 classifies all remaining committed pages as insecure.
+  std::string security_identity;
   if (url.SchemeIs("chrome-extension")) {
     security_identity = "extension";
-  } else if (contents) {
-    auto visible = security_state::GetCommittedSecurityState(contents);
-    auto level = security_state::GetSecurityLevel(*visible);
-    if (url.SchemeIs("https") && !url.host().empty() &&
-        level == security_state::SECURE) {
-      security_identity = "secure";
-    }
+  } else if (url.SchemeIs("https") && !url.host().empty() &&
+             security_state::GetSecurityLevel(
+                 *security_state::GetCommittedSecurityState(contents)) ==
+                 security_state::SECURE) {
+    security_identity = "secure";
+  } else {
+    security_identity = "not-secure";
   }
 
   const bool share_enabled = http_or_https;
@@ -234,14 +253,10 @@ base::DictValue SiteControlController::GetState() const {
 
   base::ListValue permissions;
   if (http_or_https) {
-    auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
-    for (const auto& entry : kPermissionMap) {
-      content_settings::SettingInfo info;
-      const ContentSetting setting =
-          map->GetContentSetting(url, url, entry.type, &info);
-      if (info.source == content_settings::SettingSource::kUser &&
-          (setting == CONTENT_SETTING_ALLOW ||
-           setting == CONTENT_SETTING_BLOCK)) {
+    for (const auto& entry : PermissionMap()) {
+      auto setting = UserSetting(contents->GetPrimaryMainFrame(), entry.type);
+      if (setting == CONTENT_SETTING_ALLOW ||
+          setting == CONTENT_SETTING_BLOCK) {
         permissions.Append(
             base::DictValue()
                 .Set("id", entry.id)
@@ -282,13 +297,25 @@ std::string SiteControlController::SetPermission(tabs::TabInterface* tab,
   if (!contents || !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
     return "not_loaded";
   }
-  const GURL& url = contents->GetLastCommittedURL();
-  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+  auto* frame = contents->GetPrimaryMainFrame();
+  const auto& origin = frame->GetLastCommittedOrigin();
+  if (origin.opaque() || !origin.GetURL().SchemeIsHTTPOrHTTPS())
     return "rejected";
-  }
   auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
-  map->SetContentSettingDefaultScope(url, url, *type, setting);
+  std::optional<PermissionSetting> value;
+  if (setting != CONTENT_SETTING_DEFAULT) {
+    if (std::holds_alternative<GeolocationSetting>(
+            map->GetDefaultPermissionSetting(*type))) {
+      auto option = content_settings::ToPermissionOption(setting);
+      value = GeolocationSetting{option, option};
+    } else {
+      value = setting;
+    }
+  }
+  if (!container_permissions::Write(frame, origin.GetURL(), *type, value))
+    map->SetPermissionSettingDefaultScope(origin.GetURL(), origin.GetURL(),
+                                          *type, value);
   return {};
 }
 
@@ -307,20 +334,14 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
     return {"no_such_element", ""};
   }
-  auto* map =
-      HostContentSettingsMapFactory::GetForProfile(window_->GetProfile());
-  content_settings::SettingInfo info;
-  const ContentSetting current = map->GetContentSetting(url, url, *type, &info);
-  if (info.source != content_settings::SettingSource::kUser ||
-      (current != CONTENT_SETTING_ALLOW && current != CONTENT_SETTING_BLOCK)) {
+  auto current = UserSetting(contents->GetPrimaryMainFrame(), *type);
+  if (current != CONTENT_SETTING_ALLOW && current != CONTENT_SETTING_BLOCK)
     return {"no_such_element", ""};
-  }
-  const ContentSetting next = current == CONTENT_SETTING_ALLOW
-                                  ? CONTENT_SETTING_BLOCK
-                                  : CONTENT_SETTING_ALLOW;
-  map->SetContentSettingDefaultScope(url, url, *type, next);
+  const std::string next = current == CONTENT_SETTING_ALLOW ? "block" : "allow";
+  if (auto error = SetPermission(active_tab, permission, next); !error.empty())
+    return {error, ""};
   RefreshBubble();
-  return {"", next == CONTENT_SETTING_ALLOW ? "allow" : "block"};
+  return {"", next};
 }
 
 }  // namespace open_desktop::site_control

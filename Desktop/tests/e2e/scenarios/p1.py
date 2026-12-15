@@ -374,6 +374,31 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
     ctx.assert_eq(t1_after["url"], origin_url, "origin tab preserved original page")
     ctx.assert_eq(tree3["active_space"], s2, "window switched to S2")
 
+    if ctx.is_open():
+        ctx.step("open_post_routing")
+        b.call("tab.activate", window=w1, tab=t1)
+        post_url = f"{fx.alt_origin}/route-post"
+        b.call("page.eval", target={"tab": t1}, js=f"""(() => {{
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = {json.dumps(post_url)};
+            form.innerHTML = '<input name="payload" value="still here">';
+            document.body.append(form);
+            setTimeout(() => form.submit(), 0);
+            return true;
+        }})()""")
+        b.wait_for_load(t1, expected_url=post_url)
+        body = b.call("page.eval", target={"tab": t1}, js="document.querySelector('#received').textContent")
+        ctx.assert_eq(body, "payload=still+here", "routed POST keeps the original form body")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["space"], s1, "POST stays in its original Space")
+        explicit = b.call("tab.open", window=w1, space=s1, url=dest_url, foreground=False)["tab"]
+        b.wait_for_load(explicit, expected_url=dest_url)
+        ctx.assert_eq(b.call("tab.get", tab=explicit)["space"], s1, "explicit Space bypasses the throttle")
+        routed = b.call("tab.open", window=w1, url=dest_url, foreground=False)["tab"]
+        b.wait_for_load(routed, expected_url=dest_url)
+        ctx.assert_eq(b.call("tab.get", tab=routed)["space"], s2, "background navigation routes to S2")
+        ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s1, "background routing preserves focus")
+
 
 # =============================================================================
 # Area 4: Boosts (P1-07 .. P1-08)
@@ -413,6 +438,9 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
     bst = b.call("boosts.state", domain="fixture.test")
     ctx.assert_eq(bst["enabled"], True, "boosts enabled")
     ctx.assert_eq(bst["active_id"], created["id"], "active boost ID matches")
+    if ctx.is_open():
+        sheets = b.call("page.eval", target={"tab": t}, js="document.adoptedStyleSheets.length")
+        ctx.assert_eq(sheets, 0, "the page cannot inspect the Boost sheet")
 
     ctx.step("after_4")
     follow_link(b, w1, t, url2)
@@ -425,6 +453,31 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
     b.wait_for_load(t, expected_url=alt_url)
     indent5 = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
     ctx.assert_eq(indent5, "0px", "cross-domain navigation clears boost")
+
+    if ctx.is_open():
+        from concurrent.futures import ThreadPoolExecutor
+
+        ctx.step("open_close_during_boost")
+        closing = b.call("tab.open", window=w1, url=url2, space=s1, foreground=True)["tab"]
+        b.wait_for_load(closing, expected_url=url2)
+        # Keep this renderer busy while a second connection submits the change.
+        client = b._event_client
+        assert client is not None
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            b.call("page.eval", target={"tab": closing}, js="""(() => {
+                setTimeout(() => { const end = performance.now() + 800;
+                    while (performance.now() < end) {} }, 0);
+                return true;
+            })()""")
+            future = executor.submit(client.call, "boosts.create", _timeout=8, domain="fixture.test",
+                                     name="Closing tab", custom_css="body { color: teal }")
+            wait_until(lambda: b.call("boosts.state", domain="fixture.test")["active_id"] != created["id"],
+                       timeout=5, interval=0.01, what="Boost saved before closing tab")
+            ctx.assert_true(not future.done(), "Boost reply still pending at close")
+            b.call("tab.close", tab=closing)
+            reply = future.result(timeout=8)
+            ctx.assert_true(bool(reply["id"]), "boosts.create replied despite tab closure")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], active=True)
 
     ctx.step("after_6")
     b.call("tab.navigate", tab=t, url=url1)
@@ -568,6 +621,40 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
     ctx.assert_eq(lf4["item_count"], 1, "removed feed item pruned from folder")
     ctx.assert_true(lf4["items"][0]["url"].endswith("/p/rss-2"), "only rss-2 remains", actual=lf4["items"])
 
+    if ctx.is_open():
+        ctx.step("open_window_close_and_restart")
+        item = lf4["items"][0]
+        w2 = b.call("window.new", synced=True)["window"]
+        b.call("window.focus", window=w2)
+        b.call("tab.activate", window=w2, tab=item["tab"])
+        b.wait_for_load(item["tab"], expected_url=item["url"])
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 1, "peer still lists live item")
+        b.call("window.close", window=w2)
+        wait_until(lambda: b.call("tab.get", tab=item["tab"], window=w1)["live_in_window"] == w1,
+                   timeout=10, interval=0.1, what="live item returned from closed window")
+        wait_durable(b, [item["tab"]])
+        b.quit()
+        b.relaunch()
+        b.call("live_folder.refresh", folder=fid)
+        restored = b.call("live_folder.get", folder=fid)
+        ctx.assert_eq([it["url"] for it in restored["items"]], [item["url"]],
+                      "window close and quit preserve live items and explicit dismissals")
+        # Force a fresh insertion so a restored tab cannot conceal a dismissal.
+        fx.rss_drop_ids.update({"rss-1", "rss-2"})
+        b.call("live_folder.refresh", folder=fid)
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 0, "empty feed pruned")
+        fx.rss_drop_ids.difference_update({"rss-1", "rss-2"})
+        b.call("live_folder.refresh", folder=fid)
+        fresh = b.call("live_folder.get", folder=fid)
+        ctx.assert_eq([it["url"] for it in fresh["items"]], [item["url"]], "live item can return after restart")
+        restored_window = b.call("window.list")[0]["id"]
+        restored_tab = fresh["items"][0]["tab"]
+        b.call("tab.activate", tab=restored_tab, window=restored_window)
+        b.wait_for_load(restored_tab, expected_url=item["url"])
+        b.call("input.key", window=restored_window, chord="Accel+W")
+        b.call("live_folder.refresh", folder=fid)
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 0, "Accel+W dismisses the item")
+
 
 def p1_10_live_folder_http_error_preserves_tabs(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
@@ -660,6 +747,28 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
     geo3 = next((p for p in st3["permissions"] if p["id"] == "geo"), None)
     ctx.assert_true(geo3 is not None and geo3["state"] == "block", "geo block persisted on reopen", actual=geo3)
     b.call("site_control.close", window=w1)
+
+    if ctx.is_open():
+        ctx.step("open_permission_container_boundary")
+        a = b.call("container.create", name="Container A")["container"]
+        other = b.call("container.create", name="Container B")["container"]
+        ta = b.call("tab.open", window=w1, url=url, container=a, foreground=True)["tab"]
+        b.wait_for_load(ta, expected_url=url)
+        b.call("site_control.set_permission", tab=ta, permission="geo", state="allow")
+        b.call("site_control.open", window=w1)
+        granted = b.call("site_control.state", window=w1)["permissions"]
+        ctx.assert_true({"id": "geo", "state": "allow"} in granted, "A has an explicit geo grant", actual=granted)
+        tb = b.call("tab.open", window=w1, url=url, container=other, foreground=True)["tab"]
+        b.wait_for_load(tb, expected_url=url)
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False, "switch closes Site Control")
+        b.call("site_control.open", window=w1)
+        separate = b.call("site_control.state", window=w1)["permissions"]
+        ctx.assert_true(all(p["id"] != "geo" for p in separate),
+                        "B sees neither A's grant nor the default container block", actual=separate)
+        dest = fx.url("p/site-perm-next")
+        b.call("tab.navigate", tab=tb, url=dest)
+        b.wait_for_load(tb, expected_url=dest)
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False, "navigation closes Site Control")
 
 
 # =============================================================================

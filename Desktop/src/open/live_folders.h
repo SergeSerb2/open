@@ -16,6 +16,7 @@ namespace open_desktop::live_folders {
 
 inline constexpr char kLiveFoldersPref[] = "open.live_folders";
 
+void Initialize(Profile* profile);
 std::string Create(BrowserWindowInterface* window,
                    const std::string& type,
                    const GURL& url,
@@ -26,7 +27,6 @@ bool Refresh(const std::string& folder_id,
              base::OnceCallback<void(bool)> done);
 void RecordDismissal(Profile* profile, const std::string& composite_item_id);
 void OnFolderDeleted(Profile* profile, const std::string& folder_id);
-bool IsPruning(Profile* profile);
 
 }  // namespace open_desktop::live_folders
 

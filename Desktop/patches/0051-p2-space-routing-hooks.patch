@@ -37,12 +37,13 @@
  #include "content/public/browser/security_principal.h"
  #include "content/public/browser/site_instance.h"
  
-@@ -1144,6 +1145,24 @@
+@@ -1144,6 +1145,25 @@
      if (!contents_to_navigate_or_insert) {
        if (params->disposition !=
            ui::mojom::WindowOpenDisposition::kCurrentTab) {
 +        std::optional<base::AutoReset<std::string>> routed_space;
-+        if (!params->open_skip_space_routing && !params->opener &&
++        if (!params->open_skip_space_routing && !params->post_data &&
++            !params->opener &&
 +            !(params->tabstrip_add_types & AddTabTypes::ADD_PINNED) &&
 +            (params->disposition ==
 +                 ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
@@ -62,3 +63,24 @@
          tab_to_insert = std::make_unique<tabs::TabModel>(
              CreateTargetContents(*params, params->url),
              params->browser->GetTabStripModel());
+--- a/chrome/browser/renderer_host/chrome_navigation_ui_data.h
++++ b/chrome/browser/renderer_host/chrome_navigation_ui_data.h
+@@ -116,6 +116,8 @@
+     return env_.has_value() && env_->is_no_state_prefetching;
+   }
+ 
++  bool open_skip_space_routing = false;
++
+   bool is_using_https_as_default_scheme() const {
+     return is_using_https_as_default_scheme_;
+   }
+--- a/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
++++ b/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
+@@ -89,6 +89,7 @@
+     const NavigateParams& params) {
+   auto navigation_ui_data = ChromeNavigationUIData::CloneUnboundOrNew(
+       params.navigation_ui_data.get());
++  navigation_ui_data->open_skip_space_routing = params.open_skip_space_routing;
+   if (params.is_using_https_as_default_scheme) {
+     navigation_ui_data->set_is_using_https_as_default_scheme(true);
+   }
