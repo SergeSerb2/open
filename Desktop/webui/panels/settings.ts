@@ -201,7 +201,7 @@ let panesBuilt = false;
 let editingContainerId = '';
 let draftContainerColor = 'blue';
 let draftContainerIcon = 'fingerprint';
-let deletingContainerId = '';
+let deletePending = false;
 let shortcutsQuery = '';
 let recordingAction = '';
 let invalidTimer: number | null = null;
@@ -367,17 +367,42 @@ containerForm.addEventListener('submit', async (ev) => {
   containerDialog.close();
 });
 
-containerDelCancel.addEventListener('click', () => {
-  deletingContainerId = '';
-  containerDelDialog.close();
-});
-containerDelConfirm.addEventListener('click', () => {
-  const id = deletingContainerId;
-  deletingContainerId = '';
-  containerDelDialog.close();
-  if (id)
-    void runCommand(handler, 'settings.containers.delete', {id, confirmed: true});
-});
+containerDelCancel.addEventListener('click', () => containerDelDialog.close());
+
+async function deleteContainer(c: ContainerItem, confirmation?: string): Promise<void> {
+  if (deletePending)
+    return;
+  deletePending = true;
+  containerDelConfirm.disabled = true;
+  try {
+    const res = await runCommand(handler, 'settings.containers.delete', {id: c.id, confirmation});
+    if (res.ok || res.error === 'no-such-container') {
+      containerDelDialog.close();
+      return;
+    }
+    if (confirmation && !containerDelDialog.open)
+      return;
+    const count = res['tab_count'];
+    const token = res['confirmation'];
+    containerDelTitle.textContent = `Delete "${c.name}"?`;
+    if (res.error === 'confirm-required' && typeof count === 'number' && typeof token === 'string') {
+      const changed = confirmation ? 'The open tabs changed. ' : '';
+      const impact = count === 0 ? 'No tabs will close.' :
+          `Deleting this Container will close ${count} open tab${count === 1 ? '' : 's'}.`;
+      containerDelMsg.textContent = changed + impact;
+      containerDelConfirm.disabled = false;
+      containerDelConfirm.onclick = () => void deleteContainer(c, token);
+    } else {
+      containerDelMsg.textContent = res.error === 'close-vetoed' ?
+          'Some tabs are still open. Close them and try again.' : 'Could not delete this Container.';
+    }
+    if (!containerDelDialog.open)
+      containerDelDialog.showModal();
+    containerDelCancel.focus();
+  } finally {
+    deletePending = false;
+  }
+}
 
 // Search engine add modal
 searchAddCancel.addEventListener('click', () => searchAddDialog.close());
@@ -495,7 +520,7 @@ function buildPanesOnce(): void {
     syncRow.dataset['searchText'] = 'account sync normal tabs devices';
     const syncText = el('div', 'row-text');
     syncText.appendChild(el('span', 'row-label', 'Take Open Desktop with you'));
-    const syncDesc = el('span', 'row-desc');
+    const syncDesc = el('span', 'row-desc', 'Choose whether to include normal tabs in device sync.');
     syncDesc.id = 'general-sync-desc';
     syncText.appendChild(syncDesc);
     const syncBtn = el('button', 'pill-btn primary-btn', 'Configure Sync...');
@@ -1503,26 +1528,7 @@ function updateContainersList(): void {
     delBtn.title = `Delete ${c.name}`;
     delBtn.setAttribute('aria-label', `Delete ${c.name}`);
     delBtn.appendChild(svgIcon('trash', 14));
-    delBtn.addEventListener('click', () => {
-      const promptDelete = (count: number) => {
-        deletingContainerId = c.id;
-        containerDelTitle.textContent = `Delete "${c.name}"?`;
-        containerDelMsg.textContent =
-            `This container currently has ${count} open tab${count === 1 ? '' : 's'}. Deleting it will close those tabs.`;
-        containerDelDialog.showModal();
-      };
-      if (c.tab_count > 0) {
-        promptDelete(c.tab_count);
-      } else {
-        void runCommand(handler, 'settings.containers.delete', {id: c.id, confirmed: false})
-            .then((res) => {
-              if (!res.ok && res.error === 'confirm-required') {
-                const liveCount = typeof res['tab_count'] === 'number' ? res['tab_count'] : 1;
-                promptDelete(liveCount);
-              }
-            });
-      }
-    });
+    delBtn.addEventListener('click', () => void deleteContainer(c));
 
     row.append(badge, text, editBtn, delBtn);
     list.appendChild(row);
@@ -1693,9 +1699,6 @@ function syncControls(): void {
   const dlPath = document.getElementById('general-download-path');
   if (dlPath)
     dlPath.textContent = p.download_dir;
-  const syncDesc = document.getElementById('general-sync-desc');
-  if (syncDesc)
-    syncDesc.textContent = p.sync_normal_tabs ? 'Syncing Spaces, pinned tabs, and normal tabs.' : 'Syncing Spaces and pinned tabs.';
   syncNormalToggle.setAttribute('aria-checked', String(p.sync_normal_tabs));
   const verEl = document.getElementById('general-version-text');
   if (verEl)

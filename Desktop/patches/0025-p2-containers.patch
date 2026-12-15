@@ -22,21 +22,31 @@
    registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
-@@ -1236,8 +1236,13 @@
+@@ -1236,10 +1236,20 @@
      scoped_refptr<content::SessionStorageNamespaceHandle>
          session_storage_namespace;
      if (!tab.session_storage_persistent_id.empty()) {
-+      auto entry = tab.extra_data.find(open_desktop::kTabKey);
-+      std::string container;
-+      if (entry != tab.extra_data.end())
-+        container = open_desktop::OpenTabData::RestoredContainer(entry->second);
-       session_storage_namespace =
+-      session_storage_namespace =
 -          profile_->GetDefaultStoragePartition()
-+          profile_->GetStoragePartition(open_desktop::ContainerStoragePartitionConfig(
-+              profile_, container))
-               ->GetDOMStorageContext()
-               ->RecreateSessionStorage(tab.session_storage_persistent_id);
+-              ->GetDOMStorageContext()
+-              ->RecreateSessionStorage(tab.session_storage_persistent_id);
++      std::optional<std::string> container = std::string();
++      if (auto it = tab.extra_data.find(open_desktop::kTabKey);
++          it != tab.extra_data.end()) {
++        container = open_desktop::OpenTabData::RestoredContainer(
++            profile_, it->second);
++      }
++      if (container) {
++        auto config = open_desktop::ContainerStoragePartitionConfig(
++            profile_, *container);
++        session_storage_namespace =
++            profile_->GetStoragePartition(config)
++                ->GetDOMStorageContext()
++                ->RecreateSessionStorage(tab.session_storage_persistent_id);
++      }
      }
+
+     // Relabel group IDs to prevent duplicating groups. See crbug.com/40055647.
 --- a/chrome/browser/sessions/session_service_base.cc
 +++ b/chrome/browser/sessions/session_service_base.cc
 @@ -66,6 +66,9 @@
@@ -116,29 +126,30 @@
  #include "content/public/browser/web_contents.h"
  #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
  #include "open/tab_data.h"
-@@ -69,10 +70,23 @@
+@@ -69,10 +70,24 @@
    // SessionStorageNamespaceHandle objects. Also remove the
    // session_storage_namespace_handle.h include since we only need that to
    // assign into the map.
 -  content::SessionStorageNamespaceHandleMap session_storage_namespace_map =
 -      content::CreateMapWithDefaultSessionStorageNamespace(
 -          browser->GetProfile(), session_storage_namespace);
-+  std::string open_container;
++  std::optional<std::string> open_container = std::string();
 +  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
-+    open_container = open_desktop::OpenTabData::RestoredContainer(it->second);
++    open_container = open_desktop::OpenTabData::RestoredContainer(
++        browser->GetProfile(), it->second);
 +  }
 +  content::SessionStorageNamespaceHandleMap session_storage_namespace_map;
-+  if (session_storage_namespace) {
++  if (session_storage_namespace && open_container) {
 +    session_storage_namespace_map.emplace(
 +        open_desktop::ContainerStoragePartitionConfig(browser->GetProfile(),
-+                                                       open_container),
++                                                       *open_container),
 +        session_storage_namespace);
 +  }
    WebContents::CreateParams create_params(browser->GetProfile());
-+  if (!open_container.empty()) {
++  if (open_container && !open_container->empty()) {
 +    const GURL& selected_url = navigations.at(static_cast<size_t>(selected_navigation)).virtual_url();
 +    create_params.site_instance = open_desktop::CreateContainerSiteInstance(
-+        browser->GetProfile(), selected_url, open_container);
++        browser->GetProfile(), selected_url, *open_container);
 +  }
    create_params.initially_hidden = initially_hidden;
    create_params.desired_renderer_state =

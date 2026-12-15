@@ -50,16 +50,16 @@
   <!-- Sync modal -->
   <dialog id="sync-dialog" class="modal-dialog">
     <header class="dialog-header">
-      <h3>Account &amp; Sync</h3>
+      <h3>Device Sync</h3>
     </header>
     <div class="dialog-body">
-      <p class="muted">Choose which browser state stays synchronized across windows and devices.</p>
+      <p class="muted">This setting applies only to device sync. It does not affect Window sync.</p>
       <div class="setting-row">
         <div class="row-text">
-          <span class="row-label">Sync normal tabs</span>
-          <span class="row-desc">Include normal unpinned tabs in cross-window and device sync.</span>
+          <span id="sync-normal-tabs-label" class="row-label">Include normal tabs in device sync</span>
+          <span class="row-desc">Include unpinned tabs along with Spaces and pinned tabs.</span>
         </div>
-        <button id="sync-normal-tabs-toggle" class="switch" type="button" role="switch" aria-checked="false"></button>
+        <button id="sync-normal-tabs-toggle" class="switch" type="button" role="switch" aria-labelledby="sync-normal-tabs-label" aria-checked="false"></button>
       </div>
     </div>
     <footer class="dialog-actions">
@@ -101,7 +101,7 @@
       <h3 id="container-delete-title">Delete Container</h3>
     </header>
     <div class="dialog-body">
-      <p id="container-delete-msg" class="muted"></p>
+      <p id="container-delete-msg" class="muted" aria-live="polite"></p>
     </div>
     <footer class="dialog-actions">
       <button id="container-delete-cancel" class="pill-btn" type="button">Cancel</button>

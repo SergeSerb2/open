@@ -62,8 +62,10 @@ DEFINE_USER_DATA(WindowSpaces);
 DEFINE_USER_DATA(OpenTabData);
 
 bool HasContainer(Profile* profile, const std::string& id) {
+  // Device sync registers built-ins here too. A GUID alone cannot tell us
+  // whether the user has since deleted that Container.
   return !id.empty() &&
-         profile->GetPrefs()->GetDict(kContainersPref).contains(id);
+         profile->GetPrefs()->GetDict(kContainersPref).FindString(id);
 }
 
 std::string CreateContainer(Profile* profile, std::string name) {
@@ -126,39 +128,48 @@ bool UpdateContainer(Profile* profile,
   return true;
 }
 
-int CountContainerTabs(Profile* profile, const std::string& id) {
-  int count = 0;
-  if (!profile || id.empty()) {
-    return 0;
-  }
-  for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetProfile() != profile) {
-      continue;
-    }
-    for (auto* tab : *window->GetTabStripModel()) {
-      if (OpenTabData::From(tab).container() == id) {
-        ++count;
-      }
-    }
-  }
-  return count;
-}
+namespace {
 
-void CloseContainerTabs(Profile* profile, const std::string& id) {
+template <typename Visit>
+void ForEachContainerTab(Profile* profile, const std::string& id, Visit visit) {
   if (!profile || id.empty()) {
     return;
   }
-  std::vector<tabs::TabHandle> victims;
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     if (window->GetProfile() != profile) {
       continue;
     }
     for (auto* tab : *window->GetTabStripModel()) {
       if (OpenTabData::From(tab).container() == id) {
-        victims.push_back(tab->GetHandle());
+        visit(tab);
       }
     }
   }
+}
+
+}  // namespace
+
+int CountContainerTabs(Profile* profile, const std::string& id) {
+  int count = 0;
+  ForEachContainerTab(profile, id, [&](auto*) { ++count; });
+  return count;
+}
+
+std::vector<std::string> ContainerTabIds(Profile* profile,
+                                         const std::string& id) {
+  std::vector<std::string> ids;
+  ForEachContainerTab(profile, id, [&](auto* tab) {
+    ids.push_back(OpenTabData::Id(tab));
+  });
+  std::ranges::sort(ids);
+  return ids;
+}
+
+void CloseContainerTabs(Profile* profile, const std::string& id) {
+  std::vector<tabs::TabHandle> victims;
+  ForEachContainerTab(profile, id, [&](auto* tab) {
+    victims.push_back(tab->GetHandle());
+  });
   for (auto handle : victims) {
     auto* tab = handle.Get();
     if (!tab) {
@@ -299,7 +310,7 @@ std::vector<ContainerInfo> ListContainers(Profile* profile) {
 content::StoragePartitionConfig ContainerStoragePartitionConfig(
     content::BrowserContext* context,
     const std::string& container_id) {
-  if (container_id.empty()) {
+  if (!HasContainer(Profile::FromBrowserContext(context), container_id)) {
     return content::StoragePartitionConfig::CreateDefault(context);
   }
   return content::StoragePartitionConfig::Create(
@@ -311,11 +322,12 @@ scoped_refptr<content::SiteInstance> CreateContainerSiteInstance(
     content::BrowserContext* context,
     const GURL& url,
     const std::string& container_id) {
-  if (container_id.empty()) {
+  const auto partition = ContainerStoragePartitionConfig(context, container_id);
+  if (partition.is_default()) {
     return nullptr;
   }
   return content::SiteInstance::CreateForFixedStoragePartition(
-      context, url, ContainerStoragePartitionConfig(context, container_id));
+      context, url, partition);
 }
 
 WindowSpaces::WindowSpaces(ui::UnownedUserDataHost& host)
@@ -982,7 +994,7 @@ std::string WindowSpaces::Serialize() const {
       .value();
 }
 
-void WindowSpaces::Restore(const std::string& data) {
+void WindowSpaces::Restore(Profile* profile, const std::string& data) {
   auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC).value();
   // Sessions predating window sync contain only normal synced windows.
   synced_ = state.FindBool("synced").value_or(true);
@@ -999,7 +1011,10 @@ void WindowSpaces::Restore(const std::string& data) {
     const auto* theme = item.FindString("theme");
     spaces_.push_back({*item.FindString("id"), *item.FindString("name"),
                        icon ? std::make_optional(*icon) : std::nullopt,
-                       *item.FindString("last"), container ? *container : "",
+                       *item.FindString("last"),
+                       container && HasContainer(profile, *container)
+                           ? *container
+                           : "",
                        theme ? *theme : ""});
   }
 }
@@ -1007,7 +1022,7 @@ void WindowSpaces::Restore(const std::string& data) {
 void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
                                 const std::string& data) {
   restoring_ = true;
-  Restore(data);
+  Restore(window->GetProfile(), data);
   RestoreFolders(window);
 }
 
@@ -1219,7 +1234,9 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
           base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
       id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
       space_ = *data.FindString("space");
-      if (const auto* container = data.FindString("container")) {
+      if (const auto* container = data.FindString("container");
+          container && HasContainer(tab.GetBrowserWindowInterface()->GetProfile(),
+                                    *container)) {
         container_ = *container;
       }
       if (const auto* icon = data.FindString("icon"))
@@ -1304,12 +1321,17 @@ void OpenTabData::StageRestore(content::WebContents* contents,
   contents->SetUserData(kTabKey, std::make_unique<RestoredTab>(data));
 }
 
-std::string OpenTabData::RestoredContainer(const std::string& data) {
+std::optional<std::string> OpenTabData::RestoredContainer(
+    Profile* profile,
+    const std::string& data) {
   if (!data.starts_with('{')) {
-    return {};
+    return std::string();
   }
   auto parsed = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
   const auto* container = parsed ? parsed->FindString("container") : nullptr;
+  if (container && !container->empty() && !HasContainer(profile, *container)) {
+    return std::nullopt;
+  }
   return container ? *container : std::string();
 }
 
