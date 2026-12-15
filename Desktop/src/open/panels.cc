@@ -1,4 +1,5 @@
 #include "open/panels.h"
+#include "open/site_control.h"
 
 #include <algorithm>
 #include <array>
@@ -556,12 +557,6 @@ mojom::PanelModelPtr Panel::Model() {
   } else if (kind_ == "about") {
     model->title = "Open Desktop";
     add("copy", AppVersion(), EngineVersion());
-  } else if (kind_ == "site-control") {
-    auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
-    if (tab) {
-      model->title = tab->GetLastCommittedURL().GetHost();
-      add("permissions", "Site permissions");
-    }
   } else if (kind_ == "app-menu") {
     add("site-control", "Site controls");
     add("library", "Library");
@@ -607,8 +602,7 @@ void Panel::Activate(const std::string& id) {
     CopyInfo();
     return;
   }
-  if (kind_ == "settings" || (kind_ == "about" && id == "credits") ||
-      (kind_ == "site-control" && id == "permissions")) {
+  if (kind_ == "settings" || (kind_ == "about" && id == "credits")) {
     for (const auto& link : kLinks) {
       if (id == link.id) {
         auto* target = browser ? browser : DialogTarget(profile);
@@ -681,7 +675,9 @@ void Panel::Activate(const std::string& id) {
   if (kind_ == "app-menu" && (id == "settings" || id == "about" ||
                               id == "library" || id == "site-control")) {
     Dismiss();
-    if (id == "library")
+    if (id == "site-control")
+      site_control::SiteControlController::From(browser)->Open();
+    else if (id == "library")
       GetPanels(browser)->ToggleLibrary("");
     else
       GetPanels(browser)->Show(id);
@@ -871,7 +867,7 @@ Panel* Panels::Show(const std::string& kind) {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, false);
   overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
-  if (kind == "site-control" || kind == "app-menu")
+  if (kind == "app-menu")
     PinPopover(owner_, true);
   overlay_->Start();
   owner_->InvalidateLayout();
@@ -887,7 +883,7 @@ void Panels::Dismiss() {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, true);
   auto removed =
       host_->RemoveChildViewT(std::exchange(overlay_, nullptr).get());
-  if (kind == "site-control" || kind == "app-menu")
+  if (kind == "app-menu")
     PinPopover(owner_, false);
   owner_->InvalidateLayout();
   if (auto* tab = owner_->browser()->GetTabStripModel()->GetActiveWebContents())
@@ -944,7 +940,7 @@ void Panels::LayoutChanged() {
 }
 
 void Panels::TabChanged(content::WebContents* contents) {
-  if (Find("library") || Find("site-control") || Find("app-menu"))
+  if (Find("library") || Find("app-menu"))
     Dismiss();
   if (little_)
     little_->Update();

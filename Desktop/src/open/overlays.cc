@@ -1,6 +1,7 @@
 #include "open/overlays.h"
 #include "open/page_surface.h"
 #include "open/share.h"
+#include "open/site_control.h"
 #include "open/window_drag.h"
 
 #include <algorithm>
@@ -1282,6 +1283,13 @@ class Host : public views::View,
   bool Key(const input::NativeWebKeyboardEvent& event) {
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (code == ui::VKEY_ESCAPE && !mods) {
+      auto* ctrl = site_control::SiteControlController::From(window());
+      if (ctrl && ctrl->IsOpen() && !ctrl->editing()) {
+        ctrl->Close();
+        return true;
+      }
+    }
     if (menu() && !mods && code == ui::VKEY_ESCAPE) {
       CloseMenu();
       return true;
@@ -1543,6 +1551,14 @@ void InstallOverlays(BrowserView* view) {
   auto* host = view->AddChildView(std::make_unique<Host>(view));
   host->TabChanged(view->browser()->GetTabStripModel()->GetActiveWebContents());
 }
+void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
+  auto* host = Get(view);
+  host->DismissUrlbar();
+  host->CloseMenu();
+  host->AddChildView(std::move(overlay))->SetBoundsRect(host->GetLocalBounds());
+  host->SyncZOrder();
+}
+
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
@@ -1775,6 +1791,10 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
   if (!host)
     return;
+  if (pressed) {
+    if (auto* ctrl = site_control::SiteControlController::From(view->browser()))
+      ctrl->OutsidePress(point);
+  }
   if (pressed && host->panels.overlay() &&
       !host->panels.overlay()->HitTestPoint(point) &&
       !host->panels.Find("welcome"))

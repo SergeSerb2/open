@@ -20,6 +20,7 @@
 #include "open/little_window.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/site_control.h"
 #include "open/tab_data.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -335,19 +336,36 @@ void PanelCommand(std::string_view cmd,
     result.Set("title_text", model ? model->title : "");
     return ReplyAfterRender(welcome, std::move(result), std::move(reply));
   } else {
+    auto* site = site_control::SiteControlController::From(window);
     if (cmd == "popover.open") {
       const auto& kind = *args.FindString("kind");
       if (kind != "site-control" && kind != "app-menu")
         return std::move(reply).Run(Error("invalid_args", "Unknown popover"));
-      panels->Show(kind);
-    } else if (cmd == "site_control.close" && panels->Find("site-control")) {
-      panels->Dismiss();
+      if (kind == "site-control") {
+        if (!site->Open())
+          return std::move(reply).Run(Rejected("Site Control unavailable"));
+      } else {
+        site->Close();
+        panels->Show(kind);
+      }
     }
-    bool open = panels->Find("site-control") || panels->Find("app-menu");
+    bool open = site->IsOpen() || panels->Find("app-menu");
     result.Set("open", open);
     result.Set("sidebar_pinned",
                open && IsCompact(view) && VisibleSidebar(view));
     result.Set("anchor_position", Value());
+    if (site->IsOpen()) {
+      return site->ReadAnchor(base::BindOnce(
+          [](Dict state, Reply done, std::string anchor) {
+            if (anchor.empty())
+              return std::move(done).Run(
+                  Error("internal", "Site Control did not render"));
+            state.Set("rendered", true);
+            state.Set("anchor_position", anchor);
+            std::move(done).Run(Success(Value(std::move(state))));
+          },
+          std::move(result), std::move(reply)));
+    }
     return ReplyAfterRender(open ? panels->overlay() : nullptr,
                             std::move(result), std::move(reply));
   }

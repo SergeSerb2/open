@@ -26,6 +26,7 @@ class View;
 
 namespace open_desktop {
 
+inline constexpr int kSiteButtonId = 819515;
 inline constexpr int kSplitPaneHeaderHeight = 34;
 inline constexpr float kContentCardRadius = 5.0f;
 

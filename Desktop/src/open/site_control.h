@@ -6,19 +6,24 @@
 #include <string_view>
 #include <utility>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/views/view_tracker.h"
 
 class BrowserWindowInterface;
 namespace tabs {
 class TabInterface;
 }
 namespace views {
-class Widget;
+class WebView;
 }
 
 namespace open_desktop::site_control {
+
+class SiteView;
 
 class SiteControlController {
  public:
@@ -30,6 +35,10 @@ class SiteControlController {
   static SiteControlController* From(BrowserWindowInterface* window);
 
   bool Open();
+  void ReadAnchor(base::OnceCallback<void(std::string)> reply);
+  void OutsidePress(gfx::Point point);
+  bool editing() const;
+  views::WebView* overlay() const;
   bool Close();
   bool IsOpen() const;
   base::DictValue GetState() const;
@@ -44,14 +53,10 @@ class SiteControlController {
       std::string_view permission);
 
  private:
-  class BubbleView;
-
-  void OnBubbleClosed();
-  void RefreshBubble();
+  SiteView* surface() const;
 
   raw_ptr<BrowserWindowInterface> window_;
-  std::unique_ptr<BubbleView> bubble_view_;
-  std::unique_ptr<views::Widget> bubble_widget_;
+  mutable views::ViewTracker view_;
   ui::ScopedUnownedUserData<SiteControlController> registration_;
 };
 

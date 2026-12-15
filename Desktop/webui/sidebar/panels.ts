@@ -379,7 +379,6 @@ page.readRendered.addListener(() => {
     welcome: '.primary',
     about: '.version',
     little: '.promote',
-    'site-control': 'button',
     'app-menu': 'button',
   };
   const selector = current && selectors[current.kind];

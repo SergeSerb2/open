@@ -30,6 +30,7 @@ struct BoostEntry {
   std::string font_family;
   std::string text_case_override = "none";
   double size_override = 1.0;
+  double dot_distance = .91;
   double dot_angle_deg = 131.61;
   double secondary_dot_angle_deg_delta = 55;
   double brightness = 0.5;
@@ -49,6 +50,7 @@ struct StyleChanges {
   std::optional<bool> smart_invert;
   std::optional<bool> auto_theme;
   std::optional<double> size_override;
+  std::optional<double> dot_distance;
   std::optional<double> dot_angle_deg;
   std::optional<double> secondary_dot_angle_deg_delta;
   std::optional<double> brightness;
@@ -67,6 +69,7 @@ struct CreateParams : StyleChanges {
 };
 
 struct UpdateParams : StyleChanges {
+  std::optional<std::string> name;
   std::string domain;
   std::string id;
   std::optional<bool> active;
@@ -96,6 +99,8 @@ std::optional<SanitizedSharedBoost> ImportShared(
 MutationResult Create(Profile* profile, const CreateParams& params);
 std::optional<MutationResult> Update(Profile* profile,
                                      const UpdateParams& params);
+base::DictValue EditorDefaults();
+bool Remove(Profile* profile, const std::string& domain, const std::string& id);
 base::DictValue GetState(Profile* profile, std::string_view domain);
 
 std::string BuildBoostCSS(const BoostEntry& boost);

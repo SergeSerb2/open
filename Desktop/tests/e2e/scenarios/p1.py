@@ -431,6 +431,32 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
 # =============================================================================
 
 
+def site_element(b: Any, window: int, selector: str) -> dict[str, Any]:
+    """Require a visible, hit-testable box in the hosted WebUI."""
+    return wait_until(lambda: b.call("site_control.rendered", window=window, selector=selector),
+                      timeout=8, interval=.08, what=f"rendered Site Control element {selector}")
+
+
+def site_click(b: Any, window: int, tab: str, selector: str) -> None:
+    site_element(b, window, selector)
+    b.call("input.click", window=window, target={"surface": "site", "tab": tab, "selector": selector})
+
+
+def open_site(b: Any, window: int, tab: str) -> dict[str, Any]:
+    b.call("input.click", window=window, target={"surface": "site-button", "tab": tab})
+    return site_element(b, window, "#site-control")
+
+
+def new_editor(b: Any, ctx: ScenarioContext, window: int, tab: str) -> None:
+    panel = open_site(b, window, tab)
+    ctx.assert_eq(panel["width"], 220, "Site Control width at the sliders button")
+    site_click(b, window, tab, "#boost")
+    editor = site_element(b, window, "#boost-editor")
+    ctx.assert_eq(editor["width"], 184, "Boost editor measured width")
+    ctx.assert_eq(site_element(b, window, "#wheel")["height"], 152, "accent picker rendered")
+    ctx.assert_eq(site_element(b, window, "#font-19")["text"], "Aa", "last font choice rendered")
+
+
 def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
@@ -522,6 +548,71 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
     ctx.step("after_6")
     b.call("tab.navigate", tab=t, url=url1)
     b.wait_for_load(t, expected_url=url1)
+    if ctx.is_open():
+        ctx.step("open_visible_css_editor")
+        new_editor(b, ctx, w1, t)
+        site_click(b, w1, t, "#font-0")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.querySelector('h1')).fontFamily") == "system-ui",
+                   timeout=5, interval=.08, what="System font keyword applied in the page")
+        site_element(b, w1, "#font-5:not([title=undefined])")
+        site_click(b, w1, t, "#case")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.querySelector('h1')).textTransform") == "uppercase",
+                   timeout=5, interval=.08, what="text case from editor applied in the page")
+        site_click(b, w1, t, "#code")
+        ctx.assert_eq(site_element(b, w1, "#code-editor")["width"], 450, "expanded code editor")
+        site_click(b, w1, t, "#css")
+        site_element(b, w1, "#css:focus")
+        b.call("input.type", window=w1, text="body { text-indent: 21px !important; }")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "21px",
+                   timeout=5, interval=.08, what="typed CSS painted without reloading")
+        site_click(b, w1, t, "#back")
+        site_click(b, w1, t, "#close")
+        wait_until(lambda: not b.call("site_control.state", window=w1)["open"],
+                   timeout=5, interval=.08, what="editor closed")
+        open_site(b, w1, t)
+        active = b.call("boosts.state", domain="fixture.test")["active_id"]
+        site_click(b, w1, t, f"#toggle-{active}[state=enabled]")
+        site_element(b, w1, f"#toggle-{active}[state=disabled]")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "0px",
+                   timeout=5, interval=.08, what="visible Boost switch removed CSS")
+        site_click(b, w1, t, f"#toggle-{active}")
+        site_element(b, w1, f"#toggle-{active}[state=enabled]")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "21px",
+                   timeout=5, interval=.08, what="visible Boost switch restored CSS")
+
+        ctx.step("open_visible_boost_transfer")
+        site_click(b, w1, t, f"#edit-{active}")
+        site_click(b, w1, t, "#boost-share")
+        ctx.assert_eq(site_element(b, w1, "#transfer-submit")["text"], "Copy Boost",
+                      "share form exposes a local transfer")
+        site_click(b, w1, t, "#cancel")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#reset")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "0px",
+                   timeout=5, interval=.08, what="reset cleared the custom style")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#receive")
+        site_click(b, w1, t, "#received")
+        site_element(b, w1, "#received:focus")
+        b.call("input.type", window=w1, text=json.dumps({
+            "domain": "fixture.test", "name": "Shared", "zap_selectors": [],
+            "custom_css": "body { text-indent: 17px !important; }",
+        }))
+        site_click(b, w1, t, "#transfer-submit")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "17px",
+                   timeout=5, interval=.08, what="received style applied to the real page")
+        site_click(b, w1, t, "#close")
+        wait_until(lambda: not b.call("site_control.state", window=w1)["open"],
+                   timeout=5, interval=.08, what="received Boost editor closed")
+
+        ctx.step("after_6")
     b.call("pref.set", name="boosts.enabled", value=False)
     wait_until(
         lambda: b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent") == "0px",
@@ -591,6 +682,34 @@ def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: Sce
         interval=0.1,
         what="un-zapped element visible again",
     )
+
+    if ctx.is_open():
+        ctx.step("open_visible_zap")
+        new_editor(b, ctx, w1, t)
+        site_click(b, w1, t, "#zap")
+        site_element(b, w1, "#zap-bar")
+        site_element(b, w1, "#selection")
+        b.call("input.click", window=w1, target={"surface": "page", "tab": t, "selector": "#ad-banner"})
+        site_click(b, w1, t, "#zap-this")
+        display = "getComputedStyle(document.getElementById('ad-banner')).display"
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == "none",
+                   timeout=5, interval=.08, what="picked banner hidden in the page")
+        site_click(b, w1, t, "#unhide-0")
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == disp1,
+                   timeout=5, interval=.08, what="numbered Zap control restored banner")
+        site_click(b, w1, t, "#done")
+        site_click(b, w1, t, "#focus")
+        site_element(b, w1, "#selection")
+        b.call("input.click", window=w1, target={"surface": "page", "tab": t, "selector": "#keep-me"})
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == "none",
+                   timeout=5, interval=.08, what="Focus hides sibling")
+        ctx.assert_ne(b.call("page.eval", target={"tab": t},
+                             js="getComputedStyle(document.getElementById('keep-me')).display"),
+                      "none", "Focus keeps chosen element visible")
+        site_click(b, w1, t, "#focus")
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == disp1,
+                   timeout=5, interval=.08, what="Focus restores siblings")
+        site_click(b, w1, t, "#close")
 
     ctx.step("after_4")
     css = "@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }"
@@ -763,6 +882,26 @@ def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: Scenario
         actual=st2["addons"],
     )
 
+    if ctx.is_open():
+        ctx.step("open_visible_extensions")
+        b.call("site_control.close", window=w1)
+        panel = open_site(b, w1, t)
+        ctx.assert_eq(panel["width"], 220, "Site Control width")
+        tile = site_element(b, w1, "#addon-" + ext_id)
+        ctx.assert_eq([tile["width"], tile["height"]], [44, 32], "installed extension tile geometry")
+        ctx.assert_eq(site_element(b, w1, "#security")["text"], "Not Secure", "HTTP identity rendered")
+        protection = site_element(b, w1, "#permission-site-protection")["state"]
+        changed = "allow" if protection == "block" else "block"
+        site_click(b, w1, t, "#permission-site-protection")
+        site_click(b, w1, t, f"#permission-site-protection[state={changed}]")
+        site_element(b, w1, f"#permission-site-protection[state={protection}]")
+        site_click(b, w1, t, "#actions")
+        site_click(b, w1, t, "#menu-manage")
+        wait_until(lambda: any(tab["url"].startswith("chrome://extensions")
+                               for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+                   timeout=8, interval=.08, what="Manage Extensions opened Chromium's extension manager")
+        b.call("tab.activate", window=w1, tab=t)
+
     ctx.step("after_3")
     b.call("site_control.close", window=w1)
     b.call("tab.navigate", tab=t, url="about:blank")
@@ -861,6 +1000,35 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         ctx.assert_eq(evaluate(tb, "document.body.dataset.changed || 'none'"), "none", "no event in B")
         ctx.assert_eq(query(ta), "prompt", "reset clears only A")
         ctx.assert_eq(query(t), "denied", "default container keeps its block")
+
+        ctx.step("open_visible_permission_enforcement")
+        b.call("tab.activate", window=w1, tab=ta)
+        choose(ta, "geo", "allow")
+        choose(ta, "desktop-notification", "allow")
+        # An OS location prompt is independent of the browser's site grant.
+        # Notifications expose both ends of the grant directly to this page.
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "A has a real grant")
+        open_site(b, w1, ta)
+        site_element(b, w1, "#permission-developer-mode")
+        site_click(b, w1, ta, "#permission-geo[state=allow]")
+        row = site_element(b, w1, "#permission-geo[state=block]")
+        ctx.assert_eq(row["height"], 34, "permission control has a full badge hit target")
+        ctx.assert_eq(query(ta), "denied", "visible row blocks geolocation in A")
+        ctx.assert_eq(query(tb), "prompt", "visible row does not change B")
+        site_click(b, w1, ta, "#permission-geo[state=block]")
+        site_element(b, w1, "#permission-geo[state=allow]")
+        ctx.assert_true({"id": "geo", "state": "allow"} in b.call("site_control.state", window=w1)["permissions"],
+                        "visible row restores the site grant")
+        site_click(b, w1, ta, "#permission-desktop-notification[state=allow]")
+        site_element(b, w1, "#permission-desktop-notification[state=block]")
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "denied", "visible control revokes A's grant")
+        ctx.assert_eq(evaluate(tb, "Notification.permission"), "default", "B remains undecided")
+        site_click(b, w1, ta, "#permission-desktop-notification[state=block]")
+        site_element(b, w1, "#permission-desktop-notification[state=allow]")
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "visible control restores A's grant")
+        b.call("site_control.close", window=w1)
+        choose(ta, "geo", "default")
+        b.call("tab.activate", window=w1, tab=tb)
 
         ctx.step("open_permission_embedding")
         choose(ta, "desktop-notification", "allow")

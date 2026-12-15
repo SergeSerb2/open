@@ -358,6 +358,7 @@ class UrlbarTrailingControls : public views::View {
         base::BindRepeating(&UrlbarTrailingControls::OnSiteSettings,
                             base::Unretained(this)),
         IconKind::kSliders, u"Site Control", 26, 15));
+    site_button_->SetID(kSiteButtonId);
     SetVisible(false);
   }
 

@@ -105,6 +105,7 @@ base::DictValue SerializeBoost(const BoostEntry& entry) {
       .Set("font_family", entry.font_family)
       .Set("text_case_override", entry.text_case_override)
       .Set("size_override", entry.size_override)
+      .Set("dot_distance", entry.dot_distance)
       .Set("dot_angle_deg", entry.dot_angle_deg)
       .Set("secondary_dot_angle_deg_delta", entry.secondary_dot_angle_deg_delta)
       .Set("brightness", entry.brightness)
@@ -135,6 +136,8 @@ void ApplyChanges(BoostEntry& entry, const StyleChanges& changes) {
     entry.zap_selectors = *changes.zap_selectors;
   if (changes.focus_selectors)
     entry.focus_selectors = *changes.focus_selectors;
+  if (changes.dot_distance)
+    entry.dot_distance = *changes.dot_distance;
   if (changes.dot_angle_deg)
     entry.dot_angle_deg = *changes.dot_angle_deg;
   if (changes.secondary_dot_angle_deg_delta)
@@ -426,6 +429,7 @@ bool ReadStyleChanges(const base::DictValue& args, StyleChanges& changes) {
          (!changes.size_override || *changes.size_override == .9 ||
           *changes.size_override == 1 || *changes.size_override == 1.1 ||
           *changes.size_override == 1.25 || *changes.size_override == 1.5) &&
+         number("dot_distance", changes.dot_distance, 0, 1) &&
          number("dot_angle_deg", changes.dot_angle_deg, 0, 360) &&
          number("secondary_dot_angle_deg_delta",
                 changes.secondary_dot_angle_deg_delta, -360, 360) &&
@@ -494,6 +498,8 @@ std::optional<MutationResult> Update(Profile* profile,
     return std::nullopt;
   }
   ApplyChanges(*it, params);
+  if (params.name)
+    it->name = *params.name;
   it->change_was_made = true;
   if (params.active.has_value()) {
     if (*params.active) {
@@ -506,18 +512,31 @@ std::optional<MutationResult> Update(Profile* profile,
   return MutationResult{it->id, domain, store.active_id == it->id};
 }
 
+base::DictValue EditorDefaults() {
+  return SerializeBoost(BoostEntry());
+}
+
+bool Remove(Profile* profile,
+            const std::string& domain,
+            const std::string& id) {
+  auto store = LoadDomainStore(profile, domain);
+  auto it = std::ranges::find(store.entries, id, &BoostEntry::id);
+  if (it == store.entries.end())
+    return false;
+  store.entries.erase(it);
+  if (store.active_id == id)
+    store.active_id.clear();
+  SaveDomainStore(profile, domain, store);
+  return true;
+}
+
 base::DictValue GetState(Profile* profile, std::string_view raw_domain) {
   const std::string domain = NormalizeDomain(raw_domain);
   const auto store = LoadDomainStore(profile, domain);
   base::ListValue list;
   for (const auto& entry : store.entries) {
-    list.Append(base::DictValue()
-                    .Set("id", entry.id)
-                    .Set("name", entry.name)
-                    .Set("active", !store.active_id.empty() &&
-                                       entry.id == store.active_id)
-                    .Set("custom_css", entry.custom_css)
-                    .Set("zap_selectors", ToStringList(entry.zap_selectors)));
+    list.Append(
+        SerializeBoost(entry).Set("active", entry.id == store.active_id));
   }
   return base::DictValue()
       .Set("enabled", IsEnabled(profile))
@@ -560,9 +579,15 @@ std::string BuildBoostCSS(const BoostEntry& boost) {
         "body *:not(.google-symbols, gf-load-icon-font, mat-icon, "
         ".google-material-icons) {\n");
     if (has_font) {
-      css.append("font-family: \"");
+      // Generic families are CSS keywords. Quoting one requests a face
+      // literally named "serif" or "system-ui" and loses the user's choice.
+      static constexpr std::string_view generic[] = {"system-ui", "sans-serif",
+                                                     "serif",     "monospace",
+                                                     "cursive",   "fantasy"};
+      const bool keyword = std::ranges::contains(generic, boost.font_family);
+      css.append(keyword ? "font-family: " : "font-family: \"");
       css.append(boost.font_family);
-      css.append("\" !important;\n");
+      css.append(keyword ? " !important;\n" : "\" !important;\n");
     }
     if (has_case) {
       css.append("text-transform: ");

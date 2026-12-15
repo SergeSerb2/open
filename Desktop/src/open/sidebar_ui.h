@@ -75,6 +75,7 @@ class SidebarUI : public ui::MojoWebUIController {
   void BindInterface(mojo::PendingReceiver<mojom::UrlbarHandler> receiver);
   void BindInterface(
       mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver);
+  void BindInterface(mojo::PendingReceiver<mojom::SiteHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PanelHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver);

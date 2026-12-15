@@ -27,3 +27,5 @@ done
 cp "$desktop/webui/overlays/menu/"{main.ts,menu.css,menu.html} open/webui/overlays/menu/
 cp "$desktop/webui/overlays/urlbar/urlbar.html" open/webui/overlays/urlbar/
 cp "$desktop/webui/overlays/toast/toast.html" open/webui/overlays/toast/
+mkdir -p open/webui/overlays/site
+cp "$desktop/webui/overlays/site/"{main.ts,editor.ts,controls.ts,site.css,site.html} open/webui/overlays/site/
