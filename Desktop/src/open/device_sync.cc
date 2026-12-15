@@ -17,6 +17,8 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/token.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/simple_message_box.h"
@@ -56,14 +58,18 @@ Value Nullable(const std::string& s) {
   return s.empty() ? Value() : Value(s);
 }
 
+std::string Digest(const Dict& record) {
+  // DictValue iterates in key order, including dictionaries nested in arrays.
+  return base::Base64Encode(
+      crypto::hash::Sha256(base::WriteJson(record).value()));
+}
+
 void Record(List& records,
             std::string_view id,
             std::string_view kind,
             Dict data) {
-  // DictValue iterates in key order, including dictionaries nested in arrays.
   auto record = Dict().Set("kind", kind).Set("data", std::move(data));
-  const auto digest = crypto::hash::Sha256(base::WriteJson(record).value());
-  record.Set("digest", base::Base64Encode(digest));
+  record.Set("digest", Digest(record));
   record.Set("id", id);
   records.Append(std::move(record));
 }
@@ -134,12 +140,71 @@ bool EnsureContainer(Profile* profile, const std::string& id) {
       ->Set(id, Builtin(id));
   return true;
 }
+
+// Resolve membership after tab moves and explicit deletions. A folder-only
+// tombstone also removes its remaining descendants in every synced window.
+bool DeleteRemoteFolder(Window* window,
+                        const std::string& id,
+                        const std::set<std::string>& retained) {
+  auto& spaces = WindowSpaces::From(window);
+  if (!spaces.FindFolder(id))
+    return true;
+  if (retained.contains(id))
+    return false;
+  std::vector<std::string> members;
+  for (auto* tab : SidebarTabs(window)) {
+    if (OpenTabData::From(tab).folder() != id)
+      continue;
+    // A rejected or opted-out move must not become an implicit deletion.
+    if (retained.contains(OpenTabData::Id(tab)))
+      return false;
+    members.push_back(OpenTabData::Id(tab));
+  }
+  for (const auto& member : members) {
+    if (auto* tab = OpenTabData::Find(member))
+      CloseRemoteTab(tab);
+  }
+
+  // Delete from the leaves up. DeleteEmptyFolder checks all strips, so a
+  // pending or vetoed beforeunload keeps its ancestry intact for retry.
+  std::vector<std::string> children;
+  for (const auto& folder : spaces.folders()) {
+    if (folder.parent == id)
+      children.push_back(folder.id);
+  }
+  for (const auto& child : children) {
+    if (!DeleteRemoteFolder(window, child, retained))
+      return false;
+  }
+  return spaces.DeleteEmptyFolder(window, id);
+}
+
+// Apply constraints only within one sidebar section. Moving a listed item
+// after its predecessor only when inverted leaves unlisted local tabs in
+// their original gaps. A split occupies one slot, regardless of pane count.
+using Ids = std::vector<std::string>;
+void ApplyRelativeOrder(Ids& siblings, const List& incoming) {
+  auto previous = siblings.end();
+  for (const auto& item : incoming) {
+    if (!item.is_string())
+      continue;
+    auto current = std::ranges::find(siblings, item.GetString());
+    if (current == siblings.end())
+      continue;
+    if (previous != siblings.end() && current < previous) {
+      std::rotate(current, current + 1, previous + 1);
+    } else {
+      previous = current;
+    }
+  }
+}
 }  // namespace
 
-List ProjectSidebar(Window* window) {
+Dict ProjectSidebar(Window* window, const Dict* uploaded) {
+  std::set<std::string> present;
   List records, order;
   Dict essentials;
-  std::map<std::string, List> children;
+  std::map<std::string, List> children, normal_children;
   auto& spaces = WindowSpaces::From(window);
   for (auto [guid, name] :
        window->GetProfile()->GetPrefs()->GetDict(kContainersPref)) {
@@ -164,10 +229,20 @@ List ProjectSidebar(Window* window) {
            url.SchemeIsHTTPOrHTTPS();
   };
   for (auto* tab : tabs) {
+    const auto& d = OpenTabData::From(tab);
+    if (!normal && d.kind() == TabKind::kNormal) {
+      // Opt-out withholds both panes and their split, even if this device
+      // previously uploaded them. Neither omission is a deletion.
+      if (uploaded) {
+        present.insert(OpenTabData::Id(tab));
+        if (auto split = tab->GetSplit())
+          present.insert(WireId(*split));
+      }
+      continue;
+    }
     if (!syncable(tab))
       continue;
     auto id = OpenTabData::Id(tab);
-    const auto& d = OpenTabData::From(tab);
     const auto& pin = d.pinned_entry();
     bool frozen = pin && !pin->virtual_url().IsAboutBlank();
     bool essential = d.kind() == TabKind::kEssential;
@@ -191,17 +266,9 @@ List ProjectSidebar(Window* window) {
           ->Append(id);
       continue;
     }
-    // Insert each ancestor when the first descendant is encountered, so
-    // folder ordering follows the sidebar rather than dictionary order.
-    for (auto folder = d.folder(); folder;) {
-      auto* f = spaces.FindFolder(*folder);
-      auto& siblings = children[f->parent.value_or(f->space)];
-      if (std::ranges::contains(siblings, Value(f->id)))
-        break;
-      siblings.Append(f->id);
-      folder = f->parent;
-    }
-    auto& sequence = children[d.folder().value_or(d.space())];
+    auto& sequence = d.kind() == TabKind::kNormal
+                         ? normal_children[d.space()]
+                         : children[d.folder().value_or(d.space())];
     if (auto split = tab->GetSplit()) {
       auto panes = SplitPanes(tab);
       if (panes.size() >= 2 && std::ranges::all_of(panes, syncable)) {
@@ -223,11 +290,8 @@ List ProjectSidebar(Window* window) {
     }
     sequence.Append(id);
   }
-  for (const auto& f : spaces.folders()) {
-    auto& siblings = children[f.parent.value_or(f.space)];
-    if (!std::ranges::contains(siblings, Value(f.id)))
-      siblings.Append(f.id);
-  }
+  for (const auto& f : spaces.folders())
+    children[f.parent.value_or(f.space)].Append(f.id);
   for (auto& [parent, siblings] : children) {
     std::ranges::stable_sort(siblings, {}, [&](const Value& entry) {
       return spaces.SyncedPosition(entry.GetString());
@@ -246,6 +310,9 @@ List ProjectSidebar(Window* window) {
   }
   for (const auto& s : spaces.all()) {
     order.Append(s.id);
+    // Pinned items and folders always precede normal tabs in the sidebar.
+    for (auto& id : normal_children[s.id])
+      children[s.id].Append(std::move(id));
     Record(records, s.id, "space",
            Dict()
                .Set("uuid", s.id)
@@ -263,10 +330,31 @@ List ProjectSidebar(Window* window) {
          Dict()
              .Set("spaces", std::move(order))
              .Set("essentials", std::move(essentials)));
-  return records;
+  Dict result;
+  if (uploaded) {
+    List changed, deleted;
+    if (!spaces.all().empty()) {
+      for (const auto& record : records) {
+        const auto& item = record.GetDict();
+        const auto& id = *item.FindString("id");
+        present.insert(id);
+        if (Field(*uploaded, id) != *item.FindString("digest"))
+          changed.Append(id);
+      }
+      for (auto [id, digest] : *uploaded) {
+        if (!present.contains(std::string(id)))
+          deleted.Append(id);
+      }
+    }
+    result.Set("changed", std::move(changed));
+    result.Set("deleted", std::move(deleted));
+  }
+  result.Set("records", std::move(records));
+  return result;
 }
 
-List ApplySidebar(Window* window, const List& records) {
+Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
+  const bool sync_normal = NormalTabs(window);
   auto& spaces = WindowSpaces::From(window);
   auto* profile = window->GetProfile();
   List failed;
@@ -298,6 +386,9 @@ List ApplySidebar(Window* window, const List& records) {
       failed.Append(id);
       continue;
     }
+    if (!sync_normal && (kind == "tab" || kind == "split") &&
+        payload->FindDict("data")->FindBool("pinned") == false)
+      continue;
     batch[kind].push_back(r);
   }
   auto data = [](const Dict* r) -> const Dict& {
@@ -362,11 +453,14 @@ List ApplySidebar(Window* window, const List& records) {
         return false;
       if (!spaces.Find(space))
         return false;
-      if (spaces.FindFolder(id))
+      if (const auto* existing = spaces.FindFolder(id)) {
+        if (existing->space != space || existing->parent.value_or("") != parent)
+          return false;
         spaces.RenameFolder(window, id, Field(d, "name"));
-      else
+      } else {
         spaces.CreateFolder(window, space, Field(d, "name"), f, id,
                             d.FindBool("collapsed").value_or(true));
+      }
       return true;
     });
   }
@@ -386,8 +480,6 @@ List ApplySidebar(Window* window, const List& records) {
     bool pinned = *pin;
     if (essential)
       space.clear();
-    if (!pinned && !NormalTabs(window))
-      continue;
     auto* f = spaces.FindFolder(folder);
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
@@ -434,6 +526,9 @@ List ApplySidebar(Window* window, const List& records) {
                          tab->GetTitle() != base::UTF8ToUTF16(item.title)))) {
         WindowSpaces::From(owner).ForgetRevealedTab(tab);
         strip->DiscardWebContents(old, MakeUnloaded(owner, item));
+        if (auto* service =
+                SessionServiceFactory::GetForProfileIfExisting(profile))
+          service->TabRestored(tab->GetContents(), pinned);
       }
       state.Rename(tab, item.custom_title);
     } else {
@@ -448,8 +543,6 @@ List ApplySidebar(Window* window, const List& records) {
       failed.Append(Field(*r, "id"));
       continue;
     }
-    if (!NormalTabs(window) && d.FindBool("pinned") == false)
-      continue;
     Panes panes;
     const auto* ids = d.FindList("tabs");
     if (ids)
@@ -474,45 +567,101 @@ List ApplySidebar(Window* window, const List& records) {
       failed.Append(Field(*r, "id"));
   }
   for (const auto& id : removed)
-    if (spaces.FindFolder(id))
-      spaces.UngroupFolder(window, id);
+    seen.erase(id);
+  for (const auto& id : removed) {
+    if (!DeleteRemoteFolder(window, id, seen))
+      failed.Append(id);
+  }
   for (const auto& id : removed)
     if (auto* space = spaces.Find(id); space && spaces.all().size() > 1)
       ConfirmRemoval(window, *space);
 
-  std::map<std::string, size_t> order;
-  std::map<std::string, Panes> splits;
-  for (auto* tab : SidebarTabs(window))
-    if (auto split = tab->GetSplit())
-      splits[WireId(*split)].push_back(tab);
-  auto append = [&](const List* items) {
-    if (!items)
-      return;
-    for (const auto& item : *items) {
-      if (!item.is_string())
+  std::map<std::string, Ids> pins, normal, essentials, splits;
+  for (auto* tab : SidebarTabs(window)) {
+    const auto& state = OpenTabData::From(tab);
+    auto id = OpenTabData::Id(tab);
+    if (auto split = tab->GetSplit()) {
+      auto panes = SplitPanes(tab);
+      if (panes.front() != tab)
         continue;
-      const auto& id = item.GetString();
+      id = WireId(*split);
+      for (auto* pane : panes)
+        splits[id].push_back(OpenTabData::Id(pane));
+    }
+    if (state.kind() == TabKind::kEssential) {
+      essentials[state.container().empty() ? "default" : state.container()]
+          .push_back(id);
+    } else if (state.kind() == TabKind::kNormal) {
+      normal[state.space()].push_back(id);
+    } else {
+      pins[state.folder().value_or(state.space())].push_back(id);
+    }
+  }
+  for (const auto& folder : spaces.folders())
+    pins[folder.parent.value_or(folder.space)].push_back(folder.id);
+
+  std::map<std::string, size_t> order;
+  auto arrange = [&](Ids& siblings, const List* incoming) {
+    if (!incoming || incoming->empty() || siblings.empty())
+      return;
+    std::ranges::stable_sort(siblings, {}, [&](const std::string& id) {
+      return spaces.SyncedPosition(id);
+    });
+    ApplyRelativeOrder(siblings, *incoming);
+    for (const auto& id : siblings) {
+      order.try_emplace(id, order.size());
       if (auto it = splits.find(id); it != splits.end()) {
-        order.try_emplace(id, order.size());
-        for (auto* pane : SplitPanes(it->second.front()))
-          order.try_emplace(OpenTabData::Id(pane), order.size());
-      } else if (spaces.Find(id) || spaces.FindFolder(id) ||
-                 OpenTabData::Find(id)) {
-        order.try_emplace(id, order.size());
+        for (const auto& pane : it->second)
+          order.try_emplace(pane, order.size());
       }
     }
   };
   for (auto* r : batch["layout"]) {
-    append(data(r).FindList("spaces"));
-    if (auto* groups = data(r).FindDict("essentials"))
+    if (const auto* ids = data(r).FindList("spaces")) {
+      for (const auto& id : *ids) {
+        if (id.is_string() && spaces.Find(id.GetString()))
+          order.try_emplace(id.GetString(), order.size());
+      }
+      for (const auto& space : spaces.all())
+        order.try_emplace(space.id, order.size());
+    }
+    if (auto* groups = data(r).FindDict("essentials")) {
       for (auto [key, items] : *groups)
-        append(items.GetIfList());
+        arrange(essentials[std::string(key)], items.GetIfList());
+    }
   }
-  for (auto kind : {"space", "folder"})
-    for (auto* r : batch[kind])
-      append(data(r).FindList("children"));
+  for (auto kind : {"space", "folder"}) {
+    for (auto* r : batch[kind]) {
+      const auto& id = *r->FindString("id");
+      const auto* children = data(r).FindList("children");
+      arrange(pins[id], children);
+      if (sync_normal)
+        arrange(normal[id], children);
+    }
+  }
   if (!order.empty())
     spaces.ApplyOrder(window, order);
-  return failed;
+  Dict result;
+  if (uploaded) {
+    // Acknowledge the incoming identity, not a fresh projection. Local
+    // differences (including unsent edits) must remain visible to the diff.
+    Dict next = uploaded->Clone();
+    for (const auto& id : removed) {
+      if (!std::ranges::contains(failed, Value(id)))
+        next.Remove(id);
+    }
+    for (const auto& [kind, items] : batch) {
+      for (auto* r : items) {
+        const auto& id = *r->FindString("id");
+        if (!std::ranges::contains(failed, Value(id)))
+          next.Set(
+              id,
+              Digest(Dict().Set("kind", kind).Set("data", data(r).Clone())));
+      }
+    }
+    result.Set("uploaded", std::move(next));
+  }
+  result.Set("failed", std::move(failed));
+  return result;
 }
 }  // namespace open_desktop

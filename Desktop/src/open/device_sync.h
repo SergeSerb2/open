@@ -3,8 +3,13 @@
 #include "base/values.h"
 class BrowserWindowInterface;
 namespace open_desktop {
-base::ListValue ProjectSidebar(BrowserWindowInterface* window);
-base::ListValue ApplySidebar(BrowserWindowInterface* window,
-                             const base::ListValue& records);
+// Optional id -> digest snapshot of acknowledged uploads. Compare with the
+// live strip in the same pass so apply never races a delayed session save.
+base::DictValue ProjectSidebar(BrowserWindowInterface* window,
+                               const base::DictValue* uploaded);
+// Return an updated snapshot when supplied, acknowledging only handled IDs.
+base::DictValue ApplySidebar(BrowserWindowInterface* window,
+                             const base::ListValue& records,
+                             const base::DictValue* uploaded);
 }  // namespace open_desktop
 #endif
