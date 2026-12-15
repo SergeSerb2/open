@@ -171,7 +171,7 @@
      }
      vertical_tab_strip_region_view_ =
          AddChildView(std::move(vertical_tab_strip_container));
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +    // The navigation and address rows paint above the sidebar background.
 +    top_container_->SetPaintToLayer();
 +    top_container_->layer()->SetFillsBoundsOpaquely(false);

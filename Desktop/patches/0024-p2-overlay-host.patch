@@ -201,7 +201,7 @@
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/ui/fullscreen_util_mac.h"
  #endif
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +#include "open/overlays.h"
 +#include "open/surfaces.h"
 +#endif
@@ -266,7 +266,7 @@
      }
    }
 +
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
 +      !is_fullscreen(layout_data_->window_state)) {
 +    const bool compact = open_desktop::IsCompact(views().browser_view);
@@ -333,7 +333,7 @@
    if (location_bar_view) {
 -    location_bar_view_ = AddChildView(std::move(location_bar_view));
 +    views::View* row = this;
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +    if (browser_view_->GetIsNormalType()) {
 +      // The address toolbar has its own row below the navigation buttons.
 +      row = AddChildView(std::make_unique<views::View>());
@@ -348,7 +348,7 @@
    }
 
    if (display_mode_ == DisplayMode::kNormal) {
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +    if (location_bar_view_ && location_bar_view_->parent() != this) {
 +      constexpr int row_height = open_desktop::kAddressToolbarHeight;
 +      location_bar_view_->parent()->SetBounds(0, height() - row_height,
@@ -363,7 +363,7 @@
          gfx::Insets::TLBR(interior_margin.top(), 0, interior_margin.bottom(),
                            0));
    }
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +  if (location_bar_view_ && location_bar_view_->parent() != this) {
 +    interior_margin =
 +        gfx::Insets::TLBR(0, 0, open_desktop::kAddressToolbarHeight, 0);
@@ -378,7 +378,7 @@
                LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
            region_horizontal_padding, 0, region_horizontal_padding));
 
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +  // The sidebar WebUI owns New Tab, the space switcher and the footer.
 +  top_button_separator_->SetVisible(false);
 +  bottom_button_container_->SetVisible(false);
@@ -391,7 +391,7 @@
            vertical_padding));
    gfx::Rect available(layout.host_size);
 
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX)
 +  // The browser's native navigation and address rows occupy the first 78 DIP.
 +  layout.child_layouts.push_back({.child_view = top_button_container_.get(),
 +                                  .visible = false});
