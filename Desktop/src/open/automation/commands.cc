@@ -1157,6 +1157,10 @@ void ClickSidebarSelectorAt(base::WeakPtr<Window> window,
     return std::move(reply).Run(
         Error("not_visible", "Center outside sidebar viewport"));
   }
+  if (const auto* button = args.FindString("button");
+      !button || *button == "left") {
+    sidebar->RequestFocus();
+  }
   auto result = SendClick(window.get(), point, args);
   if (!result.FindBool("ok").value() || !window) {
     return std::move(reply).Run(std::move(result));
@@ -1207,7 +1211,28 @@ void ClickSidebarSelector(Window* window,
                         if (!w || !presented) {
                           return std::move(cb).Run(SidebarTimeout("frame"));
                         }
-                        ClickSidebarSelector(w.get(), req, std::move(cb), true);
+                        auto* current = VisibleSidebar(
+                            BrowserView::GetBrowserViewForBrowser(w.get()));
+                        if (!current || !current->IsDrawn() ||
+                            !current->web_contents()) {
+                          return std::move(cb).Run(
+                              Error("not_visible", "Sidebar hidden"));
+                        }
+                        content::NotifyOpenReadyForInput(
+                            current->web_contents()
+                                ->GetPrimaryMainFrame()
+                                ->GetRenderWidgetHost(),
+                            base::BindOnce(
+                                [](base::WeakPtr<Window> win, Dict r, Reply c,
+                                   bool input_ready) {
+                                  if (!win || !input_ready) {
+                                    return std::move(c).Run(
+                                        SidebarTimeout("input"));
+                                  }
+                                  ClickSidebarSelector(win.get(), r,
+                                                       std::move(c), true);
+                                },
+                                w, std::move(req), std::move(cb)));
                       },
                       owner, std::move(request), std::move(done)));
             },

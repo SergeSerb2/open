@@ -16,6 +16,7 @@ export interface Row {
   multiselected: boolean;
   audible: boolean;
   splitId: string | null;
+  sublabel: string | null;
 }
 
 export interface Folder {
@@ -24,6 +25,42 @@ export interface Folder {
   collapsed: boolean;
   revealed: string[];
   items: Item[];
+  isLiveFolder: boolean;
+  liveType: string | null;
+  liveUrl: string | null;
+  liveIcon: string | null;
+  liveError: string | null;
+  liveLoading: boolean;
+  liveLastFetchedMs: number;
+  liveIntervalMs: number;
+  liveMaxItems: number;
+  liveTimeRangeMs: number;
+}
+
+export interface MediaCard {
+  tabId: string;
+  title: string;
+  artist: string;
+  faviconUrl: string | null;
+  playing: boolean;
+  muted: boolean;
+  visible: boolean;
+  sharing: boolean;
+  canPip: boolean;
+  inPip: boolean;
+  canPlayPause: boolean;
+  canPrev: boolean;
+  canNext: boolean;
+  canSeek: boolean;
+  hasPosition: boolean;
+  position: number;
+  duration: number;
+  playbackRate: number;
+  hasMic: boolean;
+  hasCamera: boolean;
+  hasScreen: boolean;
+  micMuted: boolean;
+  cameraMuted: boolean;
 }
 
 export interface Item {
@@ -51,6 +88,8 @@ export interface SidebarModel {
   calendarAnchor: string;
   calendarPrompt: boolean;
   calendarContexts: Record<string, string>;
+  mediaBarVisible: boolean;
+  mediaCards: MediaCard[];
 }
 
 export interface SidebarRegion {
@@ -120,6 +159,23 @@ export interface SidebarRemote {
   importFile(source: string, json: string): Promise<{ accepted: boolean }>;
   exportSpace(): Promise<{ json: string }>;
   openTabMenu(id: string, x: number, y: number): void;
+  mediaAction(tabId: string, action: string): void;
+  mediaSeek(tabId: string, positionSeconds: number): void;
+  createLiveFolder(
+    type: string,
+    url: string,
+    name: string,
+  ): Promise<{ folderId: string | null }>;
+  refreshLiveFolder(id: string): void;
+  updateLiveFolder(
+    id: string,
+    url: string | null,
+    intervalMs: number,
+    maxItems: number,
+    timeRangeMs: number,
+  ): void;
+  retryLiveFolder(id: string): void;
+  deleteFolder(id: string): void;
 }
 
 export class Sidebar {
