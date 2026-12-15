@@ -94,15 +94,17 @@ interface SpaceFolderNode {
   children: Array<SpaceTabNode | SpaceFolderNode>;
 }
 
-interface SpaceCard {
+type SpaceCard = {
   id: string;
   name: string;
   icon: string;
   container: string;
   active: boolean;
+} & ({locked: true} | {
+  locked: false;
   pinned: Array<SpaceTabNode | SpaceFolderNode>;
   tabs: SpaceTabNode[];
-}
+});
 
 interface ContainerSummary {
   id: string;
@@ -164,6 +166,7 @@ const page = new PanelPageCallbackRouter();
 const rootEl = document.getElementById('library-root') as HTMLElement;
 const tabsEl = document.getElementById('library-tabs') as HTMLElement;
 const sectionHost = document.getElementById('library-section-host') as HTMLElement;
+const lockedStatus = document.getElementById('space-locked-status') as HTMLTemplateElement;
 const closeBtn = document.getElementById('library-close-btn') as HTMLButtonElement;
 const customizeBtn = document.getElementById('library-customize-btn') as HTMLButtonElement;
 const contextMenuEl = document.getElementById('library-context-menu') as HTMLElement;
@@ -232,9 +235,10 @@ function closeContextMenu(): void {
   contextMenuEl.replaceChildren();
 }
 
-function showConfirm(title: string, message: string, onConfirm: () => void): void {
+function showConfirm(title: string, message: string, onConfirm: () => void, spaceId = ''): void {
   confirmTitle.textContent = title;
   confirmMessage.textContent = message;
+  confirmDialog.dataset['spaceId'] = spaceId;
   confirmAction = onConfirm;
   if (!confirmDialog.open)
     confirmDialog.showModal();
@@ -1619,6 +1623,21 @@ function updateSpacesView(): void {
     const card = el('div', 'space-card');
     card.dataset['spaceId'] = space.id;
     card.dataset['active'] = String(space.active);
+    const head = el('div', 'space-card-header');
+    const title = `${space.icon ? `${space.icon} ` : ''}${space.name}`;
+    if (space.locked) {
+      if (renamingSpaceId === space.id)
+        renamingSpaceId = '';
+      if (confirmDialog.dataset['spaceId'] === space.id) {
+        confirmAction = null;
+        confirmDialog.close();
+      }
+      card.inert = true;
+      head.appendChild(el('span', 'space-card-title', title));
+      card.append(head, lockedStatus.content.cloneNode(true));
+      board.appendChild(card);
+      continue;
+    }
     card.draggable = true;
 
     card.addEventListener('dragstart', (ev) => {
@@ -1658,12 +1677,7 @@ function updateSpacesView(): void {
         draggingSpaceId = '';
         if (srcSpace === space.id)
           return;
-        const ids = spacesData.map(s => s.id).filter(id => id !== srcSpace);
-        const targetIdx = ids.indexOf(space.id);
-        if (targetIdx < 0)
-          return;
-        ids.splice(before ? targetIdx : targetIdx + 1, 0, srcSpace);
-        void runCommand(handler, 'spaces.reorder', {order: ids});
+        void runCommand(handler, 'spaces.reorder', {id: srcSpace, target: space.id, before});
         return;
       }
       const tabId = draggingTabId ||
@@ -1674,7 +1688,6 @@ function updateSpacesView(): void {
         void runCommand(handler, 'spaces.move_tab', {tab_id: tabId, space_id: space.id});
     });
 
-    const head = el('div', 'space-card-header');
     if (renamingSpaceId === space.id) {
       const form = document.createElement('form');
       form.style.display = 'flex';
@@ -1696,7 +1709,7 @@ function updateSpacesView(): void {
       head.appendChild(form);
       queueMicrotask(() => input.focus());
     } else {
-      const titleBtn = el('button', 'space-card-title', `${space.icon ? `${space.icon} ` : ''}${space.name}`);
+      const titleBtn = el('button', 'space-card-title', title);
       titleBtn.type = 'button';
       titleBtn.addEventListener('click', () => {
         void runCommand(handler, 'spaces.activate', {id: space.id});
@@ -1726,7 +1739,7 @@ function updateSpacesView(): void {
               'Close all tabs in this Space and remove it?',
               () => {
                 void runCommand(handler, 'spaces.remove', {id: space.id});
-              });
+              }, space.id);
         });
         head.appendChild(delBtn);
       }

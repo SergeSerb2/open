@@ -796,6 +796,15 @@ body {
   border-color: var(--lib-accent);
 }
 
+.space-locked-status {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .space-card.drag-over {
   outline: 2px solid var(--lib-accent);
   outline-offset: -2px;
