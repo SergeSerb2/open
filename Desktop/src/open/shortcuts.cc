@@ -72,10 +72,10 @@ constexpr Binding kBindings[] = {
     {"new-unsynced-window", ui::VKEY_N, kAccel | kShift, "New Unsynced Window",
      "ask", false, 0},
 #if BUILDFLAG(IS_MAC)
-    {"new-little-window", ui::VKEY_N, kAccel | kAlt, "New Little Window",
+    {"new-little-window", ui::VKEY_N, kAccel | kAlt, "New Little Open Window",
      "ask", false, 0},
 #else
-    {"new-little-window", ui::VKEY_L, kAlt, "New Little Window", "ask",
+    {"new-little-window", ui::VKEY_L, kAlt, "New Little Open Window", "ask",
      false, 0},
 #endif
     {"copy-url", ui::VKEY_C, kAccel | kShift, "Copy URL", "browser", false, 0},

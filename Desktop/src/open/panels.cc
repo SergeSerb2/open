@@ -17,6 +17,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/shell_integration.h"
@@ -25,7 +26,6 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -50,6 +50,7 @@
 #include "open/overlays.h"
 #include "open/shortcuts.h"
 #include "open/tab_actions.h"
+#include "open/version.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -123,7 +124,7 @@ constexpr Setting kSettings[] = {
      "open.urlbar.open_pinned_in_new_tab"},
     {"containers", "containers", "Manage site data"},
     {"links", "routing", "Space Routing"},
-    {"links", "little", "New Little Window"},
+    {"links", "little", "New Little Open Window"},
     {"search", "search", "Manage search engines"},
     {"language", "languages", "Website languages"},
     {"advanced", "recommended", "Use recommended performance settings",
@@ -163,10 +164,42 @@ const sessions::SerializedNavigationEntry* ClosedEntry(
   auto& tab = static_cast<const sessions::tab_restore::Tab&>(entry);
   return &tab.navigations[tab.normalized_navigation_index()];
 }
+
+// Dialogs outlive the invoking browser. Release their WebContents before
+// profile services are torn down.
+class Dialogs : public base::SupportsUserData::Data, public ProfileObserver {
+ public:
+  static Dialogs& For(Profile* profile) {
+    static int key;
+    profile = profile->GetOriginalProfile();
+    if (!profile->GetUserData(&key))
+      profile->SetUserData(&key, std::make_unique<Dialogs>(profile));
+    return *static_cast<Dialogs*>(profile->GetUserData(&key));
+  }
+  explicit Dialogs(Profile* profile) { profile->AddObserver(this); }
+  void OnProfileWillBeDestroyed(Profile* profile) override {
+    profile->RemoveObserver(this);
+    settings_.reset();
+    about_.reset();
+  }
+  std::unique_ptr<views::Widget>& WidgetFor(const std::string& kind) {
+    return kind == "settings" ? settings_ : about_;
+  }
+
+ private:
+  std::unique_ptr<views::Widget> settings_;
+  std::unique_ptr<views::Widget> about_;
+};
+
+Window* DialogTarget(Profile* profile) {
+  if (auto* regular = RegularWindow(profile))
+    return regular;
+  return chrome::OpenEmptyWindow(profile, false);
+}
 }  // namespace
 
 std::string AppVersion() {
-  return std::string(version_info::GetVersionNumber()) + " (" +
+  return std::string(kOpenVersion) + " (" +
 #if defined(ARCH_CPU_X86_64)
          "64-bit)";
 #elif defined(ARCH_CPU_X86)
@@ -179,8 +212,14 @@ std::string EngineVersion() {
   return "Chromium " + std::string(version_info::GetVersionNumber());
 }
 
-Panel::Panel(BrowserView* view, std::string kind)
-    : PanelBase(view), kind_(std::move(kind)) {
+bool IsLibrarySection(Profile* profile, const std::string& section) {
+  return std::ranges::contains(kSections, section, &Label::id) &&
+         !(profile->IsOffTheRecord() &&
+           (section == "space-routing" || section == "spaces"));
+}
+
+Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
+    : PanelBase(profile, view), profile_(profile), kind_(std::move(kind)) {
   if (kind_ == "settings") {
     section_ = "general";
     changes_.Init(prefs());
@@ -192,17 +231,24 @@ Panel::Panel(BrowserView* view, std::string kind)
     changes_.Add(kLayout,
                  base::BindRepeating(&Panel::Update, base::Unretained(this)));
   } else if (kind_ == "library") {
-    restore_ = TabRestoreServiceFactory::GetForProfile(window()->GetProfile());
+    restore_ = TabRestoreServiceFactory::GetForProfile(profile_);
     if (restore_) {
       restore_->AddObserver(this);
       restore_->LoadTabsFromLastSession();
     }
     section_ = prefs()->GetString(kLast);
     auto sections = Navigation();
-    if (!HasSection(section_) || prefs()->GetList(kHidden).contains(section_))
-      section_ = (*std::ranges::find_if(sections, [](const auto& row) {
-                   return row->selected;
-                 }))->id;
+    auto first = std::ranges::find(sections, true, &Item::selected);
+    if (first == sections.end()) {
+      // Private windows can inherit a rail with only Spaces visible.
+      // Keep History accessible in the private preference overlay.
+      ScopedListPrefUpdate hidden(prefs(), kHidden);
+      hidden->EraseValue(base::Value("history"));
+      section_ = "history";
+    } else if (!HasSection(section_) ||
+               prefs()->GetList(kHidden).contains(section_)) {
+      section_ = (*first)->id;
+    }
     changes_.Init(prefs());
     changes_.Add(kClosed, base::BindRepeating(&Panel::QueryHistory,
                                               base::Unretained(this)));
@@ -220,11 +266,12 @@ BEGIN_METADATA(Panel)
 END_METADATA
 
 PrefService* Panel::prefs() const {
-  return window()->GetProfile()->GetPrefs();
+  return profile_->GetPrefs();
 }
 
 bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
-  if (kind_ == "about" && accelerator.key_code() == ui::VKEY_ESCAPE) {
+  if ((kind_ == "about" && accelerator.key_code() == ui::VKEY_ESCAPE) ||
+      (kind_ == "settings" && accelerator.key_code() == ui::VKEY_W)) {
     Dismiss();
     return true;
   }
@@ -234,6 +281,8 @@ bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
 void Panel::Start() {
   if (kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
+  if (kind_ == "settings")
+    AddAccelerator(ui::Accelerator(ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR));
   Load(GURL("chrome://open-sidebar/panels.html"));
   if (kind_ == "library")
     QueryHistory();
@@ -245,9 +294,7 @@ PanelItems Panel::Navigation() const {
   PanelItems rows;
   if (kind_ == "library") {
     for (const auto& entry : kSections) {
-      if (window()->GetProfile()->IsOffTheRecord() &&
-          (std::string_view(entry.id) == "space-routing" ||
-           std::string_view(entry.id) == "spaces"))
+      if (!IsLibrarySection(profile_, entry.id))
         continue;
       rows.push_back(Item::New(entry.id, entry.text, "",
                                !prefs()->GetList(kHidden).contains(entry.id)));
@@ -333,7 +380,7 @@ void Panel::History(bool closed,
   history::QueryOptions options;
   options.begin_time = base::Time::Now() - base::Days(120);
   auto* service = HistoryServiceFactory::GetForProfile(
-      window()->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+      profile_, ServiceAccessType::EXPLICIT_ACCESS);
   service->QueryHistory(
       u"", options,
       base::BindOnce(
@@ -446,7 +493,8 @@ mojom::PanelModelPtr Panel::Model() {
                         base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
   auto add = [&](std::string id, std::string label, std::string detail = "",
                  bool selected = false) {
-    auto text = base::ToLowerASCII(label + " " + detail);
+    auto text =
+        base::ToLowerASCII(kind_ == "settings" ? label : label + " " + detail);
     if (std::ranges::all_of(
             tokens, [&](const auto& token) { return text.contains(token); }))
       model->items.push_back(Item::New(id, label, detail, selected));
@@ -487,8 +535,7 @@ mojom::PanelModelPtr Panel::Model() {
         add(base::NumberToString(i), kStarters[i].text, kStarters[i].id,
             std::ranges::contains(essentials_, i));
     } else if (section_ == "search") {
-      auto* service =
-          TemplateURLServiceFactory::GetForProfile(window()->GetProfile());
+      auto* service = TemplateURLServiceFactory::GetForProfile(profile_);
       for (const auto& engine : service->GetTemplateURLs()) {
         if (!engine->prepopulate_id() ||
             engine->keyword().contains(u"wikipedia") ||
@@ -499,9 +546,10 @@ mojom::PanelModelPtr Panel::Model() {
       }
     }
   } else if (kind_ == "little") {
+    model->title = FindShortcut("glance-expand")->Chord(true);
     auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
     model->back_enabled = tab && tab->GetController().CanGoBack();
-    if (auto* regular = RegularWindow(window()->GetProfile())) {
+    if (auto* regular = RegularWindow(profile_)) {
       auto& spaces = WindowSpaces::From(regular);
       for (const auto& space : spaces.all())
         add(space.id, space.name, "", space.id == spaces.active());
@@ -511,8 +559,10 @@ mojom::PanelModelPtr Panel::Model() {
     add("copy", AppVersion(), EngineVersion());
   } else if (kind_ == "site-control") {
     auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
-    model->title = tab->GetLastCommittedURL().GetHost();
-    add("permissions", "Site permissions");
+    if (tab) {
+      model->title = tab->GetLastCommittedURL().GetHost();
+      add("permissions", "Site permissions");
+    }
   } else if (kind_ == "app-menu") {
     add("site-control", "Site controls");
     add("library", "Library");
@@ -522,14 +572,38 @@ mojom::PanelModelPtr Panel::Model() {
   return model;
 }
 
+void Panel::Observe(mojo::PendingRemote<mojom::PanelPage> page) {
+  PanelBase::Observe(std::move(page));
+  for (auto& reply : awaiting_page_)
+    page_->ReadRendered(std::move(reply));
+  awaiting_page_.clear();
+}
+
+void Panel::ReadRendered(RenderReply reply) {
+  // The first state request can precede Observe. A missing script, a lost
+  // renderer or a failed bind must fail the request within the socket timeout.
+  auto read = base::BindRepeating(
+      [](RenderReply& done, bool rendered, const std::string& anchor) {
+        if (done)
+          std::move(done).Run(rendered, anchor);
+      },
+      base::OwnedRef(std::move(reply)));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(read, false, std::string()), base::Seconds(5));
+  if (page_)
+    page_->ReadRendered(std::move(read));
+  else
+    awaiting_page_.push_back(std::move(read));
+}
+
 void Panel::Update() {
   if (page_)
     page_->Update(Model());
 }
 
 void Panel::Activate(const std::string& id) {
-  auto* browser = window();
-  auto* profile = browser->GetProfile();
+  auto* browser = owner() ? window() : nullptr;
+  auto* profile = profile_.get();
   if (kind_ == "about" && id == "copy") {
     CopyInfo();
     return;
@@ -538,20 +612,29 @@ void Panel::Activate(const std::string& id) {
       (kind_ == "site-control" && id == "permissions")) {
     for (const auto& link : kLinks) {
       if (id == link.id) {
+        auto* target = browser ? browser : DialogTarget(profile);
+        if (!target)
+          return;
         if (kind_ != "about")
           Dismiss();
-        NavigateTo(browser, GURL(std::string("chrome://") + link.text));
+        NavigateTo(target, GURL(std::string("chrome://") + link.text));
         return;
       }
     }
     if (kind_ == "settings") {
-      if (id == "about")
-        GetPanels(browser)->Show("about");
-      else if (id == "little")
-        OpenLittleWindow(profile, GURL(), "");
-      else if (id == "routing") {
-        Dismiss();
-        GetPanels(browser)->ToggleLibrary("space-routing");
+      if (id == "about" || id == "little" || id == "routing") {
+        auto* target = DialogTarget(profile);
+        if (!target)
+          return;
+        if (id == "about") {
+          GetPanels(target)->Show("about");
+        } else if (id == "little") {
+          auto* tab = target->GetTabStripModel()->GetActiveTab();
+          OpenLittleWindow(profile, GURL(), OpenTabData::From(tab).container());
+        } else {
+          Dismiss();
+          GetPanels(target)->ToggleLibrary("space-routing");
+        }
       } else if (id == "recommended")
         SetRecommended(!prefs()->GetBoolean(kRecommended));
       else if (id == "hardware") {
@@ -606,7 +689,12 @@ void Panel::Activate(const std::string& id) {
     return;
   }
   if (kind_ == "welcome") {
-    if (section_ == "colors") {
+    if (section_ == "essentials") {
+      unsigned index;
+      if (base::StringToUint(id, &index) && index < std::size(kStarters) &&
+          !std::erase(essentials_, index))
+        essentials_.push_back(index);
+    } else if (section_ == "colors") {
       constexpr auto colors = std::to_array<SkColor>(
           {0xff527966, 0xff556aac, 0xff996889, 0xffad6745});
       unsigned index;
@@ -694,20 +782,21 @@ void Panel::Dismiss() {
 }
 
 Panel* FindDialog(Profile* profile, const std::string& kind) {
-  for (auto* browser : GetAllBrowserWindowInterfaces()) {
-    if (browser->GetProfile() == profile) {
-      if (auto* panels = GetPanels(browser)) {
-        if (auto* dialog = panels->Find(kind))
-          return dialog;
-      }
-    }
-  }
-  return nullptr;
+  auto& widget = Dialogs::For(profile).WidgetFor(kind);
+  return widget && !widget->IsClosed()
+             ? static_cast<Panel*>(widget->GetContentsView())
+             : nullptr;
 }
 
 Panels::Panels(BrowserView* owner, views::View* host)
     : owner_(owner), host_(host) {
   changes_.Init(owner->browser()->GetProfile()->GetPrefs());
+  changes_.Add("open.library.enabled", base::BindRepeating(
+                                           [](Panels* panels) {
+                                             if (panels->Find("library"))
+                                               panels->Dismiss();
+                                           },
+                                           base::Unretained(this)));
   for (const auto* pref : {kLayout, kRight})
     changes_.Add(pref, base::BindRepeating(&Panels::LayoutChanged,
                                            base::Unretained(this)));
@@ -717,6 +806,7 @@ Panels::Panels(BrowserView* owner, views::View* host)
 Panels::~Panels() = default;
 
 void Panels::MaybeWelcome() {
+  LayoutChanged();
   auto* profile = owner_->browser()->GetProfile();
   auto* prefs = profile->GetPrefs();
   auto* command = base::CommandLine::ForCurrentProcess();
@@ -733,12 +823,10 @@ void Panels::MaybeWelcome() {
 }
 
 Panel* Panels::Find(const std::string& kind) const {
-  if (kind == "settings" || kind == "about") {
-    const auto& widget = kind == "settings" ? settings_ : about_;
-    return widget && !widget->IsClosed()
-               ? static_cast<Panel*>(widget->GetContentsView())
-               : nullptr;
-  }
+  if (kind == "settings" || kind == "about")
+    return FindDialog(owner_->browser()->GetProfile(), kind);
+  if (kind == "little")
+    return little_;
   return overlay_ && overlay_->kind() == kind ? overlay_.get() : nullptr;
 }
 
@@ -748,23 +836,38 @@ Panel* Panels::Show(const std::string& kind) {
       dialog->GetWidget()->Activate();
       return dialog;
     }
-    auto& widget = kind == "settings" ? settings_ : about_;
+    auto* profile = owner_->browser()->GetProfile()->GetOriginalProfile();
+    auto& widget = Dialogs::For(profile).WidgetFor(kind);
     widget = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET,
         views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
     params.name = kind == "settings" ? "Settings" : "About Open Desktop";
+    auto* regular = RegularWindow(profile);
     params.bounds = Centered(
-        owner_, kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 300));
+        regular ? BrowserView::GetBrowserViewForBrowser(regular) : owner_.get(),
+        kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 300));
     widget->Init(std::move(params));
-    auto* panel =
-        widget->SetContentsView(std::make_unique<Panel>(owner_, kind));
+    auto* panel = widget->SetContentsView(
+        std::make_unique<Panel>(profile, nullptr, kind));
     panel->Start();
     widget->Show();
     return panel;
   }
+  auto panel =
+      std::make_unique<Panel>(owner_->browser()->GetProfile(), owner_, kind);
+  if (kind == "little") {
+    little_ = host_->AddChildView(std::move(panel));
+    little_->SetBoundsRect(host_->GetLocalBounds());
+    little_->Start();
+    owner_->InvalidateLayout();
+    return little_;
+  }
   Dismiss();
-  overlay_ = host_->AddChildView(std::make_unique<Panel>(owner_, kind));
+  if (kind == "library")
+    chrome::UpdateCommandEnabled(owner_->browser(),
+                                 IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, false);
+  overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
   if (kind == "site-control" || kind == "app-menu")
     PinPopover(owner_, true);
@@ -777,6 +880,9 @@ void Panels::Dismiss() {
   if (!overlay_)
     return;
   auto kind = overlay_->kind();
+  if (kind == "library")
+    chrome::UpdateCommandEnabled(owner_->browser(),
+                                 IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, true);
   auto removed =
       host_->RemoveChildViewT(std::exchange(overlay_, nullptr).get());
   if (kind == "site-control" || kind == "app-menu")
@@ -809,7 +915,11 @@ bool Panels::Escape() {
     owner_->GetWidget()->Close();
     return true;
   }
-  if (overlay_ && !Find("little") && !Find("welcome")) {
+  if (Find("library") && overlay_->filtering()) {
+    overlay_->Filter("");
+    return true;
+  }
+  if (overlay_ && !Find("welcome")) {
     Dismiss();
     return true;
   }
@@ -821,6 +931,8 @@ void Panels::LayoutChanged() {
   auto* prefs = window->GetProfile()->GetPrefs();
   auto* vertical = tabs::VerticalTabStripStateController::From(window);
   const bool collapsed = prefs->GetString(kLayout) == "collapsed";
+  if (auto* strip = owner_->vertical_tab_strip_region_view_for_testing())
+    strip->InvalidateLayout();
   if (vertical && vertical->IsCollapsed() != collapsed)
     vertical->RequestCollapse(collapsed);
   if (overlay_)
@@ -831,8 +943,8 @@ void Panels::LayoutChanged() {
 void Panels::TabChanged(content::WebContents* contents) {
   if (Find("library") || Find("site-control") || Find("app-menu"))
     Dismiss();
-  if (Find("little"))
-    overlay_->Update();
+  if (little_)
+    little_->Update();
 }
 
 }  // namespace open_desktop

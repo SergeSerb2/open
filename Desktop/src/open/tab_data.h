@@ -201,6 +201,10 @@ class OpenTabData {
   static std::string Serialize(content::WebContents* contents);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
+  void SetDetachedSpace(const Space& space) {
+    space_ = space.id;
+    folder_.reset();
+  }
   TabKind kind() const { return kind_; }
   const std::string& space() const { return space_; }
   const std::string& container() const { return container_; }

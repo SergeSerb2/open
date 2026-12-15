@@ -62,6 +62,7 @@
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/version.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -198,7 +199,7 @@ Dict Hello() {
   return Dict()
       .Set("protocol", 1)
       .Set("product", "Open Desktop")
-      .Set("version", version)
+      .Set("version", kOpenVersion)
       .Set("engine",
            Dict().Set("version", version).Set("commit", kChromiumRevision))
       .Set("os", version_info::GetOSType())

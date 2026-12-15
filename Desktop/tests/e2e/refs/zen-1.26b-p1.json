@@ -65,6 +65,7 @@
     "P1-01": {
       "info": {},
       "refs": {
+        "rendered": true,
         "sections": [
           "space-routing",
           "media",
@@ -79,7 +80,9 @@
     },
     "P1-02": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "rendered": true
+      },
       "skipped_open_checks": [],
       "title": "Library History closed tabs list and restore"
     },
@@ -87,7 +90,9 @@
       "info": {},
       "refs": {
         "default_height": 800,
-        "default_width": 1200
+        "default_width": 1200,
+        "rendered": true,
+        "restored_window_count": 1
       },
       "skipped_open_checks": [],
       "title": "Little Open minimal chrome, new tabs, promote to Space"
@@ -95,6 +100,7 @@
     "P1-04": {
       "info": {},
       "refs": {
+        "rendered": true,
         "urlbar_only_width": 680
       },
       "skipped_open_checks": [],
@@ -168,7 +174,8 @@
     "P1-15": {
       "info": {},
       "refs": {
-        "pages_count": 6
+        "pages_count": 6,
+        "rendered": true
       },
       "skipped_open_checks": [
         "after_1: welcome title contains no banned Zen branding"
@@ -179,6 +186,7 @@
       "info": {},
       "refs": {
         "height": 780,
+        "rendered": true,
         "width": 760
       },
       "skipped_open_checks": [],
@@ -186,7 +194,9 @@
     },
     "P1-17": {
       "info": {},
-      "refs": {},
+      "refs": {
+        "rendered": true
+      },
       "skipped_open_checks": [],
       "title": "Settings Appearance layout cards and Advanced perf toggle"
     },
@@ -222,6 +232,7 @@
       "info": {},
       "refs": {
         "left_anchor_position": "bottomleft topleft",
+        "rendered": true,
         "right_anchor_position": "bottomright topright"
       },
       "skipped_open_checks": [],
@@ -230,6 +241,7 @@
     "P1-23": {
       "info": {},
       "refs": {
+        "rendered": true,
         "width": 280
       },
       "skipped_open_checks": [

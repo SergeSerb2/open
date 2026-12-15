@@ -26,7 +26,11 @@ using PanelBase = FloatingPage<mojom::PanelHandler, mojom::PanelPage>;
 class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   METADATA_HEADER(Panel, FloatingView)
  public:
-  Panel(BrowserView* view, std::string kind);
+  Panel(Profile* profile, BrowserView* view, std::string kind);
+  using RenderReply = mojom::PanelPage::ReadRenderedCallback;
+  void Observe(mojo::PendingRemote<mojom::PanelPage> page) override;
+  void ReadRendered(RenderReply reply);
+  bool filtering() const { return !query_.empty(); }
   ~Panel() override;
   void Start();
   void Update() override;
@@ -65,6 +69,8 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
       sessions::TabRestoreService* service) override;
   void TabRestoreServiceLoaded(sessions::TabRestoreService* service) override;
 
+  raw_ptr<Profile> profile_;
+  std::vector<RenderReply> awaiting_page_;
   const std::string kind_;
   std::string section_;
   std::string query_;
@@ -79,7 +85,7 @@ class Panel : public PanelBase, public sessions::TabRestoreServiceObserver {
   base::WeakPtrFactory<Panel> weak_{this};
 };
 
-// Each browser owns its overlays and any standalone widgets it opened.
+// Browser-scoped overlays. Standalone dialogs belong to the profile.
 class Panels {
  public:
   Panels(BrowserView* owner, views::View* host);
@@ -98,12 +104,12 @@ class Panels {
   raw_ptr<BrowserView> owner_;
   raw_ptr<views::View> host_;
   raw_ptr<Panel> overlay_ = nullptr;
-  std::unique_ptr<views::Widget> settings_;
-  std::unique_ptr<views::Widget> about_;
+  raw_ptr<Panel> little_ = nullptr;
   PrefChangeRegistrar changes_;
   base::WeakPtrFactory<Panels> weak_{this};
 };
 
+bool IsLibrarySection(Profile* profile, const std::string& section);
 Panel* FindDialog(Profile* profile, const std::string& kind);
 std::string AppVersion();
 std::string EngineVersion();

@@ -21,7 +21,8 @@ void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);
 void InitializeWindow(BrowserWindowInterface* window);
-BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile);
+bool CreatingLittleWindow();
+BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little = false);
 bool IsActiveInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab);
 void RestorePreview(BrowserWindowInterface* window);
 void ReturnTabs(BrowserWindowInterface* window, bool transfer);

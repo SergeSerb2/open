@@ -76,7 +76,7 @@ constexpr Action kActions[] = {
     {"key_privatebrowsing", "Open Private Window", IDC_NEW_INCOGNITO_WINDOW},
     {"key_newNavigator", "Open New Window", IDC_NEW_WINDOW},
     {"blank-window", "New Blank Window"},
-    {"little-window", "New Little Window"},
+    {"little-window", "New Little Open Window"},
     {"pin-tab", "Pin Tab"},
     {"unpin-tab", "Unpin Tab"},
     {"space-routing", "Open Space Routing", kUnavailable},

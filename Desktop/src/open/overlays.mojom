@@ -115,6 +115,7 @@ struct PanelModel {
 };
 interface PanelPage {
   Update(PanelModel model);
+  ReadRendered() => (bool rendered, string anchor_position);
 };
 interface PanelHandler {
   Observe(pending_remote<PanelPage> page);

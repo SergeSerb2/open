@@ -5,13 +5,18 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/tab_restore_service_factory.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/core/tab_restore_service.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
 #include "open/panels.h"
@@ -35,6 +40,27 @@ std::string OptionalString(const Dict& args, const char* key) {
 
 Dict Rejected(std::string_view reason) {
   return Error("rejected", reason, Dict().Set("reason", reason));
+}
+
+void ReplyAfterRender(Panel* panel, Dict result, Reply reply) {
+  if (!panel) {
+    result.Set("rendered", false);
+    return std::move(reply).Run(Success(Value(std::move(result))));
+  }
+  panel->GetWidget()->LayoutRootViewIfNecessary();
+  if (!panel->IsDrawn())
+    return std::move(reply).Run(Error("internal", "Panel is hidden"));
+  panel->ReadRendered(base::BindOnce(
+      [](Dict state, Reply done, bool rendered, const std::string& anchor) {
+        if (!rendered)
+          return std::move(done).Run(
+              Error("internal", "Panel WebUI did not render its control"));
+        state.Set("rendered", true);
+        if (!anchor.empty())
+          state.Set("anchor_position", anchor);
+        std::move(done).Run(Success(Value(std::move(state))));
+      },
+      std::move(result), std::move(reply)));
 }
 
 Dict DialogState(Panel* dialog, Profile* profile) {
@@ -102,16 +128,23 @@ void DialogCommand(std::string_view cmd,
       dialog = FindDialog(profile, kind);
     } else if (cmd == "about.copy_info") {
       dialog->Activate("copy");
-      return ui::Clipboard::GetForCurrentThread()->ReadText(
-          ui::ClipboardBuffer::kCopyPaste, std::nullopt,
-          base::BindOnce(
-              [](Reply done, bool hint, std::u16string text) {
-                std::move(done).Run(
-                    Success(Value(Dict()
-                                      .Set("clipboard_text", text)
-                                      .Set("copied_hint_visible", hint))));
-              },
-              std::move(reply), dialog->copied()));
+      return dialog->ReadRendered(base::BindOnce(
+          [](Reply done, bool hint, bool rendered, const std::string&) {
+            if (!rendered)
+              return std::move(done).Run(
+                  Error("internal", "About did not render the copy status"));
+            ui::Clipboard::GetForCurrentThread()->ReadText(
+                ui::ClipboardBuffer::kCopyPaste, std::nullopt,
+                base::BindOnce(
+                    [](Reply reply, bool copied, std::u16string text) {
+                      std::move(reply).Run(Success(
+                          Value(Dict()
+                                    .Set("clipboard_text", text)
+                                    .Set("copied_hint_visible", copied))));
+                    },
+                    std::move(done), hint));
+          },
+          std::move(reply), dialog->copied()));
     } else if (cmd == "settings.filter") {
       dialog->Filter(*args.FindString("query"));
     } else if (cmd == "settings.select_layout") {
@@ -121,7 +154,7 @@ void DialogCommand(std::string_view cmd,
       dialog->SetRecommended(*args.FindBool("enabled"));
     }
   }
-  std::move(reply).Run(Success(Value(DialogState(dialog, profile))));
+  ReplyAfterRender(dialog, DialogState(dialog, profile), std::move(reply));
 }
 
 void LibraryCommand(std::string_view cmd,
@@ -132,6 +165,9 @@ void LibraryCommand(std::string_view cmd,
   auto* library = panels->Find("library");
   auto* prefs = window->GetProfile()->GetPrefs();
   if (cmd == "library.toggle") {
+    if (const auto* tab = args.FindString("tab");
+        tab && !IsLibrarySection(window->GetProfile(), *tab))
+      return std::move(reply).Run(Error("invalid_args", "Unknown Library tab"));
     auto* delegate =
         SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
     delegate->DismissUrlbar();
@@ -176,17 +212,29 @@ void LibraryCommand(std::string_view cmd,
     for (const auto& section : model->navigation)
       sections.Append(section->id);
   }
-  std::move(reply).Run(Success(
-      Value(Dict()
-                .Set("open", library != nullptr)
-                .Set("active_tab",
-                     library ? library->section()
-                             : prefs->GetString("open.library.last_tab"))
-                .Set("sections", std::move(sections))
-                .Set("hidden_tabs",
-                     prefs->GetList("open.library.hidden_tabs").Clone())
-                .Set("customizing", library && library->customizing())
-                .Set("sidebar_toggle_disabled", library != nullptr))));
+  auto* restore = TabRestoreServiceFactory::GetForProfile(window->GetProfile());
+  const int windows =
+      restore ? std::ranges::count_if(restore->entries(),
+                                      [](const auto& entry) {
+                                        return entry->type ==
+                                               sessions::tab_restore::WINDOW;
+                                      })
+              : 0;
+  ReplyAfterRender(library,
+                   Dict()
+                       .Set("closed_window_count", windows)
+                       .Set("open", library != nullptr)
+                       .Set("active_tab",
+                            library ? library->section()
+                                    : prefs->GetString("open.library.last_tab"))
+                       .Set("sections", std::move(sections))
+                       .Set("hidden_tabs",
+                            prefs->GetList("open.library.hidden_tabs").Clone())
+                       .Set("customizing", library && library->customizing())
+                       .Set("sidebar_toggle_disabled",
+                            !chrome::IsCommandEnabled(
+                                window, IDC_TOGGLE_VERTICAL_TABS_COLLAPSE)),
+                   std::move(reply));
 }
 }  // namespace
 
@@ -208,8 +256,11 @@ void PanelCommand(std::string_view cmd,
     auto* child = OpenLittleWindow(profile, url, container);
     if (!child)
       return std::move(reply).Run(Rejected("window"));
-    return std::move(reply).Run(
-        Success(Value(Dict().Set("window", child->GetSessionID().id()))));
+    auto result = Dict().Set("window", child->GetSessionID().id());
+    if (!url.is_empty())
+      return ReplyAfterRender(GetPanels(child)->Find("little"),
+                              std::move(result), std::move(reply));
+    return std::move(reply).Run(Success(Value(std::move(result))));
   }
   auto* panels = GetPanels(window);
   if (!panels)
@@ -228,8 +279,16 @@ void PanelCommand(std::string_view cmd,
                view->vertical_tab_strip_region_view_for_testing()->IsDrawn());
     result.Set("width", bounds.width());
     result.Set("height", bounds.height());
-    result.Set("open_in_space_visible",
-               panels->Find("little") && panels->Find("little")->IsDrawn());
+    auto* little = panels->Find("little");
+    result.Set("open_in_space_visible", little && little->IsDrawn());
+    if (spaces.urlbar_only()) {
+      result.Set("rendered", view->GetLocationBarView()->IsDrawn());
+    } else {
+      if (spaces.little() && !little)
+        return std::move(reply).Run(
+            Error("internal", "Missing Little Open bar"));
+      return ReplyAfterRender(little, std::move(result), std::move(reply));
+    }
   } else if (cmd == "little_window.open_in_space") {
     auto adopted = AdoptLittleTabs(window, OptionalString(args, "space"));
     if (adopted.tabs.empty())
@@ -274,6 +333,7 @@ void PanelCommand(std::string_view cmd,
         !view->top_container()->IsDrawn() &&
             !view->vertical_tab_strip_region_view_for_testing()->IsDrawn());
     result.Set("title_text", model ? model->title : "");
+    return ReplyAfterRender(welcome, std::move(result), std::move(reply));
   } else {
     if (cmd == "popover.open") {
       const auto& kind = *args.FindString("kind");
@@ -287,9 +347,9 @@ void PanelCommand(std::string_view cmd,
     result.Set("open", open);
     result.Set("sidebar_pinned",
                open && IsCompact(view) && VisibleSidebar(view));
-    result.Set("anchor_position", prefs->GetBoolean("open.sidebar.on_right")
-                                      ? "bottomright topright"
-                                      : "bottomleft topleft");
+    result.Set("anchor_position", Value());
+    return ReplyAfterRender(open ? panels->overlay() : nullptr,
+                            std::move(result), std::move(reply));
   }
   std::move(reply).Run(Success(Value(std::move(result))));
 }

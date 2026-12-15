@@ -48,6 +48,8 @@ void SizeWindow(Window* window, bool compact) {
   gfx::Size size = compact ? gfx::Size(680, 66)
                            : gfx::Size(prefs->GetInteger("open.little.width"),
                                        prefs->GetInteger("open.little.height"));
+  if (!compact)
+    size.SetToMax(gfx::Size(400, 300));
   gfx::Rect bounds(center.x() - size.width() / 2,
                    center.y() - (compact ? 160 : size.height() / 2),
                    size.width(), size.height());
@@ -62,16 +64,17 @@ void SizeWindow(Window* window, bool compact) {
 Window* OpenLittleWindow(Profile* profile,
                          const GURL& url,
                          const std::string& container) {
-  auto* window = OpenUnsyncedWindow(profile);
+  auto* window = OpenUnsyncedWindow(profile, /*little=*/true);
   if (!window)
     return nullptr;
   auto& spaces = WindowSpaces::From(window);
-  spaces.MarkLittle();
-  spaces.set_urlbar_only(url.is_empty());
+  spaces.Find(spaces.active())->container = container;
   auto* strip = window->GetTabStripModel();
-  if (!url.is_empty()) {
+  // The empty field must also start in the opener's storage partition.
+  if (!url.is_empty() || !container.empty()) {
     auto* empty = strip->GetActiveTab();
-    NavigateParams params(window, url, ui::PAGE_TRANSITION_TYPED);
+    NavigateParams params(window, url.is_empty() ? GURL("about:blank") : url,
+                          ui::PAGE_TRANSITION_TYPED);
     params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.open_container = container;
     Navigate(&params);
@@ -81,6 +84,7 @@ Window* OpenLittleWindow(Profile* profile,
     }
     strip->CloseTab(empty->GetHandle(), CLOSE_NONE);
   }
+  spaces.set_urlbar_only(url.is_empty());
   SizeWindow(window, url.is_empty());
   if (url.is_empty()) {
     auto* field = BrowserView::GetBrowserViewForBrowser(window)
@@ -141,9 +145,9 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
     for (auto* tab : tabs) {
       result.tabs.push_back(OpenTabData::Id(tab));
       auto detached = from->DetachTabForInsertion(tab->GetHandle());
+      OpenTabData::From(tab).SetDetachedSpace(*target);
       to->InsertDetachedTabAt(to->count(), std::move(detached),
                               AddTabTypes::ADD_NONE);
-      MoveTab(tab, *target);
     }
   }
   ActivateInWindow(destination, std::ranges::contains(tabs, selected)

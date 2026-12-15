@@ -5,7 +5,7 @@ import {watchSurface} from './overlays/surface.js';
 const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
 const root = document.querySelector('main')!;
-let current: PanelModel;
+let current: PanelModel|undefined;
 watchSurface('main, .picker, .back-button', handler);
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -63,10 +63,17 @@ function navigation(model: PanelModel) {
   }
   rail.onkeydown = event => {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-      event.preventDefault();
-      const buttons = Array.from(rail.querySelectorAll('button'));
+      const buttons = Array.from(rail.querySelectorAll<HTMLButtonElement>('button[role=tab]:enabled'));
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      buttons[(index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length]!.click();
+      if (index < 0) {
+        return;
+      }
+      event.preventDefault();
+      const next = buttons[(index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length]!;
+      next.focus();
+      if (!model.customizing) {
+        next.click();
+      }
     }
   };
   return rail;
@@ -237,6 +244,7 @@ function welcome(model: PanelModel) {
             selected.add(index);
           }
           option.ariaPressed = String(selected.has(index));
+          handler.activate(item.id);
         }
       }, 'choice');
       option.ariaPressed = String(item.selected);
@@ -274,7 +282,8 @@ function little(model: PanelModel) {
       segments.slice(0, 6).join('') + '…' + segments.slice(-5).join('') : name;
   const promote = button(label, () => handler.activate(''));
   promote.ariaLabel = active ? 'Open in Space ' + name : name;
-  promote.append(element('kbd', 'Ctrl O'));
+  promote.className = 'promote';
+  promote.append(element('kbd', model.title));
   root.append(promote);
   if (active) {
     const picker = element('div', '', 'picker');
@@ -298,7 +307,7 @@ function render(model: PanelModel) {
   const tabFocus = !!focused?.closest('nav');
   const action = focused instanceof HTMLElement ? focused.dataset['id'] : undefined;
   const scroll = root.querySelector('section')?.scrollTop;
-  current = model;
+  current = undefined;
   root.dataset['open'] = model.kind;
   root.dataset['page'] = model.section;
   root.classList.toggle('right', model.right);
@@ -319,7 +328,7 @@ function render(model: PanelModel) {
       }
   }
   if (cardFocus) {
-    root.querySelector<HTMLElement>('[role=radio][aria-checked=true]')!.focus();
+    root.querySelector<HTMLElement>('[role=radio][aria-checked=true]')?.focus();
   } else if (tabFocus) {
     root.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
   } else if (filterFocus || (sectionChanged && model.kind === 'settings')) {
@@ -332,21 +341,62 @@ function render(model: PanelModel) {
     root.querySelector<HTMLElement>('[data-id="' + CSS.escape(action) + '"]')?.focus();
   }
   if (!sectionChanged && scroll) {
-    root.querySelector('section')!.scrollTop = scroll;
+    const content = root.querySelector('section');
+    if (content) {
+      content.scrollTop = scroll;
+    }
   }
+  current = model;
 }
 
 document.addEventListener('keydown', event => {
+  if (!current) {
+    return;
+  }
+  const accel = event.ctrlKey || event.metaKey;
   if (event.key === 'Escape') {
     if (current.query) {
+      event.preventDefault();
       handler.filter('');
-    } else {
+    } else if (current.kind !== 'settings') {
       handler.dismiss();
     }
-  } else if ((event.ctrlKey || event.metaKey) && event.key === 'f') {
+  } else if (accel && event.key === 'w' && current.kind === 'settings') {
+    event.preventDefault();
+    handler.dismiss();
+  } else if (accel && event.key === 'f') {
     event.preventDefault();
     root.querySelector('input')?.select();
   }
 });
 page.update.addListener(render);
+// Ordered after Update on the same Mojo pipe. Require a completed render and
+// a laid-out control specific to this surface, including the selected pane.
+page.readRendered.addListener(() => {
+  const selectors: Record<string, string> = {
+    settings: 'nav [aria-selected=true]',
+    library: 'nav [aria-selected=true]',
+    welcome: '.primary',
+    about: '.version',
+    little: '.promote',
+    'site-control': 'button',
+    'app-menu': 'button',
+  };
+  const selector = current && selectors[current.kind];
+  const control = selector && root.querySelector<HTMLElement>(selector);
+  const rendered = !!control && control.checkVisibility({visibilityProperty: true}) &&
+      control.offsetWidth > 0 && control.offsetHeight > 0 &&
+      (!control.matches('[role=tab]') || control.dataset['id'] === current?.section) &&
+      (current?.kind !== 'about' ||
+       root.querySelector('.hint')?.textContent === (current.copied ? 'Copied' : '')) &&
+      (current?.kind !== 'settings' ||
+       root.querySelectorAll('.group > :not(.empty)').length === current.items.length);
+  let anchorPosition = '';
+  if (rendered && root.matches('.popover')) {
+    const bounds = root.getBoundingClientRect();
+    anchorPosition = bounds.left < innerWidth - bounds.right ?
+        'bottomleft topleft' : 'bottomright topright';
+  }
+  return {rendered, anchorPosition};
+});
 handler.observe(page.$.bindNewPipeAndPassRemote());

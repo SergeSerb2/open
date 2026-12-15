@@ -21,6 +21,7 @@ from scenarios.p0 import (
     flatten_nodes_tabs,
     flatten_tree_tabs,
     follow_link,
+    wait_durable,
 )
 
 
@@ -36,6 +37,11 @@ class P1ScenarioSpec:
     not_testable_on_zen: str | None = None
     startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
     neg_startup_zen_prefs: tuple[tuple[str, Any], ...] = ()
+
+
+def check_rendered(ctx: ScenarioContext, state: dict[str, Any]) -> None:
+    ctx.assert_ne(state["rendered"], False, "surface control must not be missing or hidden")
+    ctx.ref("rendered", state["rendered"])
 
 
 # =============================================================================
@@ -54,6 +60,7 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
     st1 = b.call("library.state", window=w1)
     ctx.assert_eq(res1["open"], True, "library opened")
     ctx.assert_eq(st1["open"], True, "library.state open is true")
+    check_rendered(ctx, st1)
     ctx.assert_non_empty(st1["sections"], "library sections non-empty")
     ctx.ref("sections", st1["sections"])
     ctx.assert_eq(st1["sidebar_toggle_disabled"], True, "sidebar toggle disabled while Library open")
@@ -88,6 +95,7 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
     st4 = b.call("library.state", window=w1)
     ctx.assert_eq(r_close["open"], False, "library closed")
     ctx.assert_eq(st4["open"], False, "library.state open is false")
+    ctx.assert_eq(st4["rendered"], False, "closed drawer is not rendered")
     ctx.assert_eq(st4["customizing"], False, "customize mode exited on close")
     ctx.assert_eq(st4["sidebar_toggle_disabled"], False, "sidebar toggle re-enabled on close")
 
@@ -108,6 +116,7 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
     ctx.step("after_2")
     b.call("library.toggle", window=w1, tab="history")
+    check_rendered(ctx, b.call("library.state", window=w1))
     items = b.call("library.history_items", window=w1, closed_tabs=True)
     ctx.assert_non_empty(items, "closed tabs list non-empty")
     urls = [it["url"] for it in items]
@@ -146,6 +155,7 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     ctx.assert_eq(st2["urlbar_only"], False, "full Little Open is not urlbar-only")
     ctx.assert_eq(st2["sidebar_visible"], False, "Little Open hides sidebar")
     ctx.assert_eq(st2["open_in_space_visible"], True, "Open in Space button visible")
+    check_rendered(ctx, st2)
     wins = b.call("window.list")
     wl_meta = next(w for w in wins if w["id"] == wl)
     ctx.assert_eq(wl_meta["kind"], "little", "window.list kind is little")
@@ -178,6 +188,43 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     sp2_urls = [t["url"] for t in flatten_nodes_tabs(sp2["tabs"])]
     ctx.assert_true(url1 in sp2_urls, "url1 promoted into S2", actual=sp2_urls)
     ctx.assert_true(url2 in sp2_urls, "url2 promoted into S2", actual=sp2_urls)
+    ctx.assert_true(sp2_urls.index(url1) < sp2_urls.index(url2), "promotion preserves tab order")
+
+    ctx.step("after_5")
+    closed_url = fx.url("p/regular-closed")
+    closed = b.call("tab.open", window=w1, url=closed_url, foreground=True)["tab"]
+    b.wait_for_load(closed, expected_url=closed_url)
+    b.call("tab.close", tab=closed)
+    before = b.call("library.state", window=w1)["closed_window_count"]
+    little_url = fx.url("p/little-excluded")
+    child = b.call("little_window.open", url=little_url)["window"]
+    extra_url = fx.url("p/little-closed")
+    extra = b.call("tab.open", window=child, url=extra_url, foreground=True)["tab"]
+    b.wait_for_load(extra, expected_url=extra_url)
+    keep_url = fx.url("p/regular-saved")
+    keep = b.call("tab.open", window=w1, url=keep_url, foreground=True)["tab"]
+    b.wait_for_load(keep, expected_url=keep_url)
+    wait_durable(b, [keep])
+    ctx.assert_eq(b.call("session.status", tab=extra)["saved"], None, "Little Open omitted from live session")
+    b.call("tab.close", tab=extra)
+    b.call("window.close", window=child)
+    wait_until(lambda: all(w["id"] != child for w in b.call("window.list")),
+               timeout=10, interval=0.1, what="Little Open closed without promotion")
+    b.call("library.toggle", window=w1, tab="history")
+    state = b.call("library.state", window=w1)
+    ctx.assert_eq(state["closed_window_count"], before, "no Little Open in closed windows")
+    recent = [row["url"] for row in b.call("library.history_items", window=w1, closed_tabs=True)]
+    ctx.assert_true(closed_url in recent, "regular closed tab recorded", actual=recent)
+    ctx.assert_true(not {extra_url, little_url}.intersection(recent), "no Little Open in closed tabs")
+    b.quit()
+    b.relaunch()
+    windows = b.call("window.list")
+    ctx.assert_eq(len(windows), 1, "only regular window restored")
+    restored = flatten_tree_tabs(b.call("sidebar.tree", window=windows[0]["id"]))
+    urls = [tab["url"] for tab in restored]
+    ctx.assert_true(keep_url in urls, "regular tab restored", actual=urls)
+    ctx.assert_true(not {extra_url, little_url}.intersection(urls), "Little Open absent after restore")
+    ctx.ref("restored_window_count", len(windows))
 
 
 def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -192,6 +239,7 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
     st2 = b.call("little_window.state", window=wl)
     ctx.assert_eq(st2["is_little"], True, "window is Little Open")
     ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
+    check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
     ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
 
@@ -739,6 +787,7 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         time.sleep(0.5)
         st1 = b.call("welcome.state", window=w1)
     ctx.assert_eq(st1["active"], True, "welcome onboarding active on unseen profile")
+    check_rendered(ctx, st1)
     ctx.assert_eq(st1["chrome_hidden"], True, "main browser chrome hidden during welcome")
     ctx.assert_eq(st1["seen_pref"], True, "welcome.seen marked true on launch")
     ctx.check_open(
@@ -772,6 +821,7 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         b.call("welcome.advance", window=w1, select_essentials=sel)
         cur = b.call("welcome.state", window=w1)
     ctx.assert_eq(cur["active"], False, "welcome wizard finished")
+    ctx.assert_eq(cur["rendered"], False, "wizard no longer rendered")
     ctx.assert_eq(cur["chrome_hidden"], False, "main browser chrome restored after welcome")
     ctx.assert_non_empty(pages_seen, "walked through welcome pages")
     ctx.ref("pages_count", len(pages_seen))
@@ -791,6 +841,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
     ctx.assert_eq(r1["open"], True, "Settings opened")
     ctx.assert_eq(st1["window_count"], 1, "singleton Settings window count == 1")
     ctx.assert_eq(st1["pane"], "general", "default pane is general")
+    check_rendered(ctx, st1)
     ctx.ref("width", st1["width"], compare_tol=20.0)
     ctx.ref("height", st1["height"], compare_tol=20.0)
 
@@ -817,6 +868,7 @@ def p1_17_settings_appearance_and_advanced(b: Any, fx: FixtureServer, ctx: Scena
 
     ctx.step("after_1")
     b.call("settings.open", pane="appearance")
+    check_rendered(ctx, b.call("settings.state"))
     r_mult = b.call("settings.select_layout", layout="multiple")
     ctx.assert_eq(
         (r_mult["sidebar_expanded"], r_mult["use_single_toolbar"]),
@@ -1139,6 +1191,7 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     ctx.step("after_2")
     st2 = b.call("popover.state", window=w1)
     ctx.assert_eq(st2["open"], True, "popover is open")
+    check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_pinned"], True, "Compact Mode sidebar pinned open by popover")
     left_anchor = st2["anchor_position"]
     ctx.ref("left_anchor_position", left_anchor)
@@ -1147,12 +1200,15 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     b.call("site_control.close", window=w1)
     st3 = b.call("popover.state", window=w1)
     ctx.assert_eq(st3["open"], False, "popover closed")
+    ctx.assert_eq(st3["rendered"], False, "closed popover is not rendered")
+    ctx.assert_eq(st3["anchor_position"], None, "no anchor when closed")
 
     ctx.step("after_4")
     b.call("input.key", window=w1, chord="Accel+S")
     b.call("pref.set", name="sidebar.on_right", value=True)
-    time.sleep(0.2)
+    b.call("popover.open", window=w1, kind="site-control")
     st4 = b.call("popover.state", window=w1)
+    ctx.assert_eq(st4["rendered"], True, "right-side popover rendered")
     ctx.ref("right_anchor_position", st4["anchor_position"])
     ctx.assert_ne(st4["anchor_position"], left_anchor, "popover anchor position flips when sidebar moves right")
 
@@ -1170,6 +1226,7 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
         b.call("about.open")
     st1 = b.call("about.state")
     ctx.assert_eq(st1["open"], True, "About dialog open")
+    check_rendered(ctx, st1)
     ctx.assert_eq(st1["window_count"], 1, "single About dialog window")
     ctx.assert_non_empty(st1["version"], "version text non-empty")
     ctx.assert_non_empty(st1["engine_version"], "engine version non-empty")
@@ -1193,6 +1250,7 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
     cl = b.call("about.close")
     ctx.assert_eq(cl["open"], False, "About dialog closed on Escape")
     ctx.assert_eq(cl["window_count"], 0, "zero About windows open")
+    ctx.assert_eq(b.call("about.state")["rendered"], False, "About no longer rendered")
 
 
 # =============================================================================

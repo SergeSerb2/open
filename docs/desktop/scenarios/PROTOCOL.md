@@ -316,12 +316,14 @@ The runner joins replies to the socket model through `Tab.chrome_tab_id`.
 
 Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1.md)). Until a feature lane implements each command and lists it in `hello.implemented`, the Open backend returns `not_implemented`, which is the declared red-for-the-right-reason verdict.
 
+For the six surfaces below with a `rendered` field, a closed surface reports `false`. An open surface must show a visible control specific to that view. Open reads the DOM after the WebUI receives its model and returns `internal` if the page fails to bind or render. URL-bar-only Little Open uses the native address field. Zen checks the equivalent browser control.
+
 ### 12.1 Library
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `library.toggle` | `window, [tab]` | `{open, active_tab}`. Toggles the Library drawer or switches to `tab` |
-| `library.state` | `window` | `{open, active_tab, sections: [string], hidden_tabs: [string], customizing, sidebar_toggle_disabled}` |
+| `library.toggle` | `window, [tab]` | `{open, active_tab}`. Toggles the Library drawer or switches to `tab`. An unknown section returns `invalid_args` |
+| `library.state` | `window` | `{open, active_tab, sections: [string], hidden_tabs: [string], customizing, sidebar_toggle_disabled, closed_window_count, rendered}` |
 | `library.customize` | `window, enabled` | `{customizing}`. Enters or exits Library rail customize mode |
 | `library.set_tab_hidden` | `window, tab, hidden` | `{hidden_tabs: [string]}`. Hides or restores a rail section; hiding the last visible section → `rejected` |
 | `library.history_items` | `window, [closed_tabs=false]` | `[{title, url}]`. Reads History or Recently Closed Tabs entries |
@@ -332,7 +334,7 @@ Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1
 | Command | Args | Result / effect |
 | --- | --- | --- |
 | `little_window.open` | `[url], [container]` | `{window}`. Opens a Little Open window (URL-bar-only when `url` is omitted) |
-| `little_window.state` | `window` | `{is_little, urlbar_only, sidebar_visible, width, height, open_in_space_visible}` |
+| `little_window.state` | `window` | `{is_little, urlbar_only, sidebar_visible, width, height, open_in_space_visible, rendered}` |
 | `little_window.open_in_space` | `window, [space]` | `{window, space, tabs: [OpenTabId]}`. Moves Little Open tabs into the target Space of the regular synced window and closes Little Open |
 
 ### 12.3 Space routing
@@ -381,7 +383,7 @@ Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `welcome.state` | `window` | `{active, stage, page_id, back_enabled, seen_pref, chrome_hidden, title_text}` |
+| `welcome.state` | `window` | `{active, stage, page_id, back_enabled, seen_pref, chrome_hidden, title_text, rendered}` |
 | `welcome.advance` | `window, [select_essentials]` | `{stage, page_id, active}`. Advances the onboarding splash or wizard step (optionally selecting starter Essentials by index) |
 
 ### 12.9 Settings
@@ -389,7 +391,7 @@ Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1
 | Command | Args | Result / effect |
 | --- | --- | --- |
 | `settings.open` | `[pane]` | `{open, window_count, pane}`. Opens or focuses the singleton Settings window |
-| `settings.state` | — | `{open, window_count, pane, filtering, visible_rows, shortcuts_in_filter, width, height, sidebar_expanded, use_single_toolbar, recommended_perf, hw_accel_visible}` |
+| `settings.state` | — | `{open, window_count, pane, filtering, visible_rows, shortcuts_in_filter, width, height, sidebar_expanded, use_single_toolbar, recommended_perf, hw_accel_visible, rendered}` |
 | `settings.filter` | `query` | `{filtering, visible_rows, shortcuts_in_filter}`. Updates or clears the Settings filter input |
 | `settings.select_layout` | `layout` | `{sidebar_expanded, use_single_toolbar}`. Selects `"single"`, `"multiple"`, or `"collapsed"` in Appearance |
 | `settings.set_recommended_perf` | `enabled` | `{recommended_perf, hw_accel_visible}`. Toggles recommended performance settings in Advanced |
@@ -417,14 +419,14 @@ Status: P1, not implemented in Open Desktop yet (M4 parity targets in [P1.md](P1
 | Command | Args | Result / effect |
 | --- | --- | --- |
 | `popover.open` | `window, kind` | `{open, anchor_position}`. Opens an anchored popover (`"site-control"`, `"app-menu"`) |
-| `popover.state` | `window` | `{open, sidebar_pinned, anchor_position}`. Reports popover visibility, Compact Mode sidebar pin state, and anchor alignment |
+| `popover.state` | `window` | `{open, sidebar_pinned, anchor_position, rendered}`. Reports popover visibility, Compact Mode sidebar pin state, and measured anchor alignment (`null` when closed) |
 
 ### 12.13 About
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
 | `about.open` | — | `{open, window_count}`. Opens or focuses the singleton About dialog |
-| `about.state` | — | `{open, window_count, width, app_name, version, engine_version, copied_hint_visible}` |
+| `about.state` | — | `{open, window_count, width, app_name, version, engine_version, copied_hint_visible, rendered}` |
 | `about.copy_info` | — | `{clipboard_text, copied_hint_visible}`. Clicks build info to copy it and returns clipboard text |
 | `about.close` | — | `{open: false, window_count}`. Closes the About dialog via Escape |
 
