@@ -39,6 +39,13 @@ DEFAULT_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b.json"
 DEFAULT_P1_REFS_FILE = _E2E_DIR / "refs" / "zen-1.26b-p1.json"
 DEFAULT_LOG_ROOT = _REPO_ROOT / ".re" / "e2e"
 
+# Maps Zen startup prefs declared on P1ScenarioSpec to their PROTOCOL.md §12.20
+# neutral pref names so startup/negative-control prefs apply on Open Desktop.
+_ZEN_STARTUP_PREF_MAP: dict[str, str] = {
+    "zen.mediacontrols.enabled": "media.controls_enabled",
+    "zen.workspaces.separate-essentials": "spaces.separate_essentials",
+}
+
 
 def _suite_source_hash(suite: str) -> str:
     fname = "p1.py" if suite == "p1" else "p0.py"
@@ -164,6 +171,14 @@ def run_one(
             raise ValueError(f"Unknown backend: {backend_name!r}")
 
         hello = backend.launch()
+        if backend_name == "open":
+            startup_prefs = dict(getattr(spec, "startup_zen_prefs", ()))
+            if negative:
+                startup_prefs.update(dict(spec.neg_startup_zen_prefs))
+            for zen_pref, val in startup_prefs.items():
+                proto_pref = _ZEN_STARTUP_PREF_MAP.get(zen_pref)
+                if proto_pref is not None:
+                    backend.call("pref.set", name=proto_pref, value=val)
         spec.fn(backend, fx, ctx)
 
         status = "PASS"

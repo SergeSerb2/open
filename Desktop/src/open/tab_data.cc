@@ -156,6 +156,8 @@ void WindowSpaces::Initialize(
     bool synced,
     base::RepeatingCallback<void(BrowserWindowInterface*)> focus) {
   synced_ = synced && !window->GetProfile()->IsOffTheRecord();
+  separate_essentials_ =
+      window->GetProfile()->GetPrefs()->GetBoolean(kSeparateEssentialsPref);
   focus_ = window->RegisterDidBecomeActive(std::move(focus));
   const auto peers = Peers(window);
   if (!peers.empty()) {
@@ -165,6 +167,14 @@ void WindowSpaces::Initialize(
     active_ = original.active_;
     RestoreFolders(window);
   }
+}
+
+void WindowSpaces::SetSeparateEssentials(bool separate) {
+  if (separate_essentials_ == separate) {
+    return;
+  }
+  separate_essentials_ = separate;
+  changed_.Notify();
 }
 
 std::vector<BrowserWindowInterface*> WindowSpaces::Peers(
@@ -240,6 +250,7 @@ void WindowSpaces::RestoreFolders(BrowserWindowInterface* window) {
                          *name,
                          parent ? std::make_optional(*parent) : std::nullopt,
                          *item->FindBool("collapsed"),
+                         item->FindBool("live").value_or(false),
                          {}});
     }
     for (const auto& folder : pending) {
@@ -321,6 +332,9 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
                     .Set("id", folder.id)
                     .Set("name", folder.name)
                     .Set("collapsed", folder.collapsed);
+    if (folder.is_live_folder) {
+      item.Set("live", true);
+    }
     if (folder.parent) {
       item.Set("parent", *folder.parent);
     }
@@ -349,6 +363,7 @@ std::string WindowSpaces::CreateFolder(BrowserWindowInterface* window,
                 std::move(name),
                 parent ? std::make_optional(parent->id) : std::nullopt,
                 collapsed,
+                false,
                 {}};
   for (auto id = folder.parent; !collapsed && id;) {
     auto* ancestor = FindMutableFolder(*id);
@@ -380,6 +395,21 @@ bool WindowSpaces::DeleteEmptyFolder(BrowserWindowInterface* window,
                   [&](const Folder& f) { return f.id == id; });
   SaveFolders(window, space);
   return true;
+}
+
+std::string WindowSpaces::CreateLiveFolder(BrowserWindowInterface* window,
+                                           const std::string& space,
+                                           std::string name) {
+  Folder folder{base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                space,
+                std::move(name),
+                std::nullopt,
+                true,
+                true,
+                {}};
+  folders_.push_back(std::move(folder));
+  SaveFolders(window, folders_.back().space);
+  return folders_.back().id;
 }
 
 void WindowSpaces::RenameFolder(BrowserWindowInterface* window,
@@ -929,6 +959,9 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
         if (const auto* folder = data.FindString("folder")) {
           folder_ = *folder;
         }
+        if (const auto* live_item = data.FindString("live_item")) {
+          live_folder_item_id_ = *live_item;
+        }
       }
     } else {
       id_ = base::Uuid::ParseLowercase(value);
@@ -1040,6 +1073,9 @@ std::string OpenTabData::Serialize(content::WebContents* contents) {
   if (data.folder_) {
     row.Set("folder", *data.folder_);
   }
+  if (data.live_folder_item_id_) {
+    row.Set("live_item", *data.live_folder_item_id_);
+  }
   return base::WriteJson(row).value();
 }
 
@@ -1059,6 +1095,9 @@ void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
 bool OpenTabData::Visible(const WindowSpaces& spaces) const {
   if (kind_ != TabKind::kEssential)
     return space_ == spaces.active();
+  if (!spaces.separate_essentials()) {
+    return true;
+  }
   auto active = std::ranges::find(spaces.all(), spaces.active(), &Space::id);
   CHECK(active != spaces.all().end());
   return container_ == active->container ||
@@ -1200,6 +1239,12 @@ void OpenTabData::Move(tabs::TabInterface* tab, const std::string& space) {
 void OpenTabData::SetFolder(tabs::TabInterface* tab, const Folder* folder) {
   WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
   folder_ = folder ? std::make_optional(folder->id) : std::nullopt;
+  Save(tab);
+}
+
+void OpenTabData::SetLiveFolderItemId(tabs::TabInterface* tab,
+                                      std::optional<std::string> item_id) {
+  live_folder_item_id_ = std::move(item_id);
   Save(tab);
 }
 

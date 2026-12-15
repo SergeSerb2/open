@@ -1,0 +1,64 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
++#include "open/site_features.h"
+ 
+ #include <algorithm>
+ #include <iterator>
+@@ -5911,6 +5912,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++  open_desktop::MaybeAddSpaceRoutingThrottle(registry);
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -418,6 +418,8 @@
+ 
+   // Optional Open Desktop container ID ("" = default storage; unset = inherit Space).
+   std::optional<std::string> open_container;
++  // Skip Space Routing when the caller explicitly chose a target Space.
++  bool open_skip_space_routing = false;
+ 
+  private:
+   NavigateParams();
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "open/tab_actions.h"
++#include "open/space_routing.h"
+ #include "content/public/browser/security_principal.h"
+ #include "content/public/browser/site_instance.h"
+ 
+@@ -1144,6 +1145,24 @@
+     if (!contents_to_navigate_or_insert) {
+       if (params->disposition !=
+           ui::mojom::WindowOpenDisposition::kCurrentTab) {
++        std::optional<base::AutoReset<std::string>> routed_space;
++        if (!params->open_skip_space_routing && !params->opener &&
++            !(params->tabstrip_add_types & AddTabTypes::ADD_PINNED) &&
++            (params->disposition ==
++                 ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
++             params->disposition ==
++                 ui::mojom::WindowOpenDisposition::kNewBackgroundTab)) {
++          if (auto route = open_desktop::space_routing::ResolveNewTabRoute(
++                  params->browser, params->url, params->open_container,
++                  /*from_external=*/false)) {
++            if (route->use_route_container) {
++              params->open_container = route->target_container;
++            }
++            routed_space.emplace(
++                open_desktop::WindowSpaces::From(params->browser)
++                    .SetInsertionSpace(route->target_space));
++          }
++        }
+         tab_to_insert = std::make_unique<tabs::TabModel>(
+             CreateTargetContents(*params, params->url),
+             params->browser->GetTabStripModel());

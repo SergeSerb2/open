@@ -97,11 +97,14 @@ source_set("tab_actions") {
     "share.h",
     "shortcuts.cc",
     "shortcuts.h",
+    "space_routing.cc",
+    "space_routing.h",
     "tab_actions.cc",
     "tab_actions.h",
   ]
   public_deps = [ ":tab_data" ]
   deps = [
+    "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
     "//chrome/browser/profiles:profile",
     "//crypto",
@@ -114,6 +117,7 @@ source_set("tab_actions") {
     "//components/prefs",
     "//components/tabs:public",
     "//content/public/browser",
+    "//third_party/re2",
     "//ui/base",
     "//chrome/app:command_ids",
     "//third_party/blink/public/common",
