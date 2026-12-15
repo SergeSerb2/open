@@ -355,7 +355,11 @@ std::string MediaControlsController::RunAction(tabs::TabInterface* tab,
     return "no_such_element";
   }
   auto* contents = tab->GetContents();
+  if (!contents)
+    return "no_such_element";
   auto* session = content::MediaSession::Get(contents);
+  if (!session)
+    return "no_such_element";
   if (action == "toggle") {
     if (it->second->playing()) {
       session->Suspend(content::MediaSession::SuspendType::kUI);

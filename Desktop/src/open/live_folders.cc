@@ -722,6 +722,10 @@ std::optional<base::DictValue> Get(const std::string& folder_id) {
   return service->GetFolder(folder_id, window);
 }
 
+bool Exists(const std::string& folder_id) {
+  return LiveFoldersService::FindOwner(folder_id, nullptr) != nullptr;
+}
+
 bool Refresh(const std::string& folder_id,
              base::OnceCallback<void(bool)> done) {
   auto* service = LiveFoldersService::FindOwner(folder_id, nullptr);

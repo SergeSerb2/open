@@ -21,6 +21,7 @@ std::string Create(BrowserWindowInterface* window,
                    const GURL& url,
                    std::string name);
 std::optional<base::DictValue> Get(const std::string& folder_id);
+bool Exists(const std::string& folder_id);
 bool Refresh(const std::string& folder_id,
              base::OnceCallback<void(bool)> done);
 void RecordDismissal(Profile* profile, const std::string& composite_item_id);

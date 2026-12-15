@@ -1397,16 +1397,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "live_folder.refresh") {
     const auto& folder_id = *args.FindString("folder");
-    const bool found = live_folders::Refresh(
+    if (!live_folders::Exists(folder_id))
+      return std::move(reply).Run(Error("no_such_folder", folder_id));
+    CHECK(live_folders::Refresh(
         folder_id,
         base::BindOnce(
-            [](Reply done, bool) {
+            [](Reply done, bool success) {
+              if (!success)
+                return std::move(done).Run(
+                    Error("rejected", "Live Folder refresh failed"));
               std::move(done).Run(Success(Value(Dict().Set("ok", true))));
             },
-            std::move(reply)));
-    if (!found) {
-      return std::move(reply).Run(Error("no_such_folder", folder_id));
-    }
+            std::move(reply))));
     return;
   }
   if (cmd == "container.create") {

@@ -673,8 +673,10 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     if (!data.Visible(*this)) {
       auto match =
           std::ranges::find(spaces_, data.container(), &Space::container);
-      CHECK(match != spaces_.end());
-      active_ = match->id;
+      // An Essential can outlive its container's last Space. In that case
+      // selection changes the tab without switching the current Space.
+      if (match != spaces_.end())
+        active_ = match->id;
     }
     Save(tab->GetBrowserWindowInterface());
     return;
