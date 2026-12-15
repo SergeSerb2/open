@@ -64,6 +64,7 @@
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/open_frame_activity.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -1038,8 +1039,28 @@ void Click(Window* window,
                            Reply done, bool presented) {
                           if (!owner || !target || !presented)
                             return std::move(done).Run(SidebarTimeout("frame"));
-                          Click(owner.get(), target.get(), request,
-                                std::move(done), true);
+                          auto* sb = VisibleSidebar(
+                              BrowserView::GetBrowserViewForBrowser(
+                                  owner.get()));
+                          if (!sb || !sb->IsDrawn())
+                            return std::move(done).Run(
+                                Error("not_visible", "Sidebar hidden"));
+                          content::NotifyOpenReadyForInput(
+                              sb->web_contents()
+                                  ->GetPrimaryMainFrame()
+                                  ->GetRenderWidgetHost(),
+                              base::BindOnce(
+                                  [](base::WeakPtr<Window> w,
+                                     base::WeakPtr<ModelTab> t, Dict req,
+                                     Reply rep, bool ready) {
+                                    if (!w || !t || !ready)
+                                      return std::move(rep).Run(
+                                          SidebarTimeout("input"));
+                                    Click(w.get(), t.get(), req,
+                                          std::move(rep), true);
+                                  },
+                                  owner, target, std::move(request),
+                                  std::move(done)));
                         },
                         window, tab, std::move(args), std::move(reply)));
               },
@@ -1062,7 +1083,20 @@ void Click(Window* window,
                 return std::move(done).Run(
                     Error("not_visible", "Page frame not presented"));
               }
-              Click(owner.get(), target.get(), request, std::move(done), true);
+              content::NotifyOpenReadyForInput(
+                  target->GetContents()
+                      ->GetPrimaryMainFrame()
+                      ->GetRenderWidgetHost(),
+                  base::BindOnce(
+                      [](base::WeakPtr<Window> w, base::WeakPtr<ModelTab> t,
+                         Dict req, Reply rep, bool ready) {
+                        if (!w || !t || !ready) {
+                          return std::move(rep).Run(
+                              Error("not_visible", "Page not ready for input"));
+                        }
+                        Click(w.get(), t.get(), req, std::move(rep), true);
+                      },
+                      owner, target, std::move(request), std::move(done)));
             },
             window->GetWeakPtr(), tab->GetWeakPtr(), args.Clone(),
             std::move(reply)));
