@@ -9,5 +9,5 @@
     "noEmitOnError": true,
     "outDir": "."
   },
-  "files": ["model.ts", "folder-icon.ts", "render.ts", "demo.ts"]
+  "files": ["model.ts", "folder-icon.ts", "media.ts", "render.ts", "demo.ts"]
 }

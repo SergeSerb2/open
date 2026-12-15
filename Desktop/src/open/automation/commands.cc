@@ -617,7 +617,8 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              const bool named = id == "space_switcher" || id == "sidebar";
+              const bool named = id == "space_switcher" || id == "sidebar" ||
+                                 id == "media_controls";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
                   base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
@@ -1100,6 +1101,103 @@ void Click(Window* window,
       base::BindOnce(&ClickAt, window->GetWeakPtr(), tab->GetWeakPtr(),
                      args.Clone(), std::move(reply)),
       ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
+void ClickSidebarSelectorAt(base::WeakPtr<Window> window,
+                            Dict args,
+                            Reply reply,
+                            Value geometry) {
+  if (!window) {
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
+  }
+  if (geometry.is_none()) {
+    return std::move(reply).Run(
+        Error("no_such_element", "No matching sidebar element"));
+  }
+  auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
+  auto* sidebar = VisibleSidebar(view);
+  if (!sidebar || !sidebar->IsDrawn() || !geometry.is_dict()) {
+    return std::move(reply).Run(Error("not_visible", "Sidebar element hidden"));
+  }
+  auto bounds = ClientBounds(view, sidebar);
+  gfx::Point point = bounds.origin();
+  point.Offset(geometry.GetDict().FindInt("x").value(),
+               geometry.GetDict().FindInt("y").value());
+  if (!bounds.Contains(point)) {
+    return std::move(reply).Run(
+        Error("not_visible", "Center outside sidebar viewport"));
+  }
+  auto result = SendClick(window.get(), point, args);
+  if (!result.FindBool("ok").value() || !window) {
+    return std::move(reply).Run(std::move(result));
+  }
+  auto* current_sidebar =
+      VisibleSidebar(BrowserView::GetBrowserViewForBrowser(window.get()));
+  if (!current_sidebar || !current_sidebar->web_contents()) {
+    return std::move(reply).Run(std::move(result));
+  }
+  current_sidebar->web_contents()
+      ->GetPrimaryMainFrame()
+      ->InsertVisualStateCallback(base::BindOnce(
+          [](Reply done, Dict click_result, bool) {
+            std::move(done).Run(std::move(click_result));
+          },
+          std::move(reply), std::move(result)));
+}
+
+void ClickSidebarSelector(Window* window,
+                          const Dict& args,
+                          Reply reply,
+                          bool rendered = false) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* sidebar = VisibleSidebar(view);
+  if (!sidebar || !sidebar->IsDrawn() || !sidebar->web_contents()) {
+    return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
+  }
+  if (!rendered) {
+    return WindowSpaces::From(window).AwaitSidebar(
+        {},
+        base::BindOnce(
+            [](base::WeakPtr<Window> owner, Dict request, Reply done,
+               bool ready) {
+              if (!owner || !ready) {
+                return std::move(done).Run(SidebarTimeout("model"));
+              }
+              auto* sb = VisibleSidebar(
+                  BrowserView::GetBrowserViewForBrowser(owner.get()));
+              if (!sb || !sb->IsDrawn() || !sb->web_contents()) {
+                return std::move(done).Run(
+                    Error("not_visible", "Sidebar hidden"));
+              }
+              sb->web_contents()
+                  ->GetPrimaryMainFrame()
+                  ->InsertVisualStateCallback(base::BindOnce(
+                      [](base::WeakPtr<Window> w, Dict req, Reply cb,
+                         bool presented) {
+                        if (!w || !presented) {
+                          return std::move(cb).Run(SidebarTimeout("frame"));
+                        }
+                        ClickSidebarSelector(w.get(), req, std::move(cb), true);
+                      },
+                      owner, std::move(request), std::move(done)));
+            },
+            window->GetWeakPtr(), args.Clone(), std::move(reply)));
+  }
+  const std::string& selector = *args.FindDict("target")->FindString("selector");
+  std::string script = base::StrCat(
+      {"(() => { const el = document.querySelector(",
+       base::GetQuotedJSONString(selector),
+       "); if (!el) return null; const r = el.getBoundingClientRect();"
+       "if (!r.width || !r.height || !el.checkVisibility()) return false;"
+       "return {x: Math.floor(r.x+r.width/2), y: Math.floor(r.y+r.height/2)}; "
+       "})()"});
+  sidebar->web_contents()
+      ->GetPrimaryMainFrame()
+      ->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(script),
+          base::BindOnce(&ClickSidebarSelectorAt, window->GetWeakPtr(),
+                         args.Clone(), std::move(reply)),
+          ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
 
 void SavedHistory(
@@ -2050,6 +2148,38 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       return EvaluatePopup(*target->FindString("popup"), *args.FindString("js"),
                            std::move(reply));
+    }
+    if (cmd == "page.eval" && target->FindString("surface") &&
+        *target->FindString("surface") == "sidebar") {
+      if (!Valid(*target, "surface:s window:i")) {
+        return std::move(reply).Run(Error("invalid_args", "Sidebar target"));
+      }
+      auto* win = FindWindow(*target->FindInt("window"));
+      if (!win) {
+        return std::move(reply).Run(Error("no_such_window", "Sidebar target"));
+      }
+      auto* sidebar = VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win));
+      if (!sidebar || !sidebar->web_contents()) {
+        return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
+      }
+      return sidebar->web_contents()
+          ->GetPrimaryMainFrame()
+          ->ExecuteJavaScriptInIsolatedWorld(
+              base::UTF8ToUTF16(*args.FindString("js")),
+              base::BindOnce(
+                  [](Reply done, Value result) {
+                    std::move(done).Run(Success(std::move(result)));
+                  },
+                  std::move(reply)),
+              ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+    }
+    if (cmd == "input.click" && target->FindString("surface") &&
+        *target->FindString("surface") == "sidebar" &&
+        target->FindString("selector") && !target->FindString("tab")) {
+      if (!Valid(*target, "surface:s selector:s")) {
+        return std::move(reply).Run(Error("invalid_args", "Sidebar selector"));
+      }
+      return ClickSidebarSelector(window, args, std::move(reply));
     }
     if (!Valid(*target,
                cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {

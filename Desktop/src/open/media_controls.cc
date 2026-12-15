@@ -8,39 +8,127 @@
 #include "open/media_controls.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/strings/escape.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/webrtc/media_capture_indicator.h"
+#include "content/public/browser/favicon_status.h"
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "services/media_session/public/cpp/media_position.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
 
 namespace open_desktop::media_controls {
 namespace {
 
 constexpr int kMaxStackedCards = 3;
+constexpr double kLivestreamDurationSeconds = 900000.0;
 constexpr base::TimeDelta kShortSoundDelay = base::Milliseconds(1000);
 constexpr base::TimeDelta kTabSwitchDelay = base::Milliseconds(500);
 
+std::optional<std::string> FaviconForTab(tabs::TabInterface* tab) {
+  if (!tab) {
+    return std::nullopt;
+  }
+  const auto& data = OpenTabData::From(tab);
+  if (data.icon().starts_with("data:image/")) {
+    return data.icon();
+  }
+  auto* contents = tab->GetContents();
+  if (!contents) {
+    return std::nullopt;
+  }
+  auto* entry = contents->GetController().GetVisibleEntry();
+  if (entry && entry->GetFavicon().valid &&
+      !entry->GetFavicon().url.is_empty() &&
+      tab->GetURL().SchemeIsHTTPOrHTTPS()) {
+    return "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
+           base::EscapeQueryParamValue(tab->GetURL().spec(), false);
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
+CardSnapshot::CardSnapshot() = default;
+CardSnapshot::CardSnapshot(const CardSnapshot&) = default;
+CardSnapshot::CardSnapshot(CardSnapshot&&) = default;
+CardSnapshot& CardSnapshot::operator=(const CardSnapshot&) = default;
+CardSnapshot& CardSnapshot::operator=(CardSnapshot&&) = default;
+CardSnapshot::~CardSnapshot() = default;
+
 DEFINE_USER_DATA(MediaControlsController);
+
+class MediaControlsController::SharingObserver
+    : public webrtc::MediaCaptureIndicator::Observer {
+ public:
+  explicit SharingObserver(MediaControlsController* controller)
+      : controller_(controller) {
+    if (auto* dispatcher = MediaCaptureDevicesDispatcher::GetInstance()) {
+      indicator_ = dispatcher->GetMediaStreamCaptureIndicator();
+      if (indicator_) {
+        indicator_->AddObserver(this);
+      }
+    }
+  }
+
+  ~SharingObserver() override {
+    if (indicator_) {
+      indicator_->RemoveObserver(this);
+    }
+  }
+
+  MediaStreamCaptureIndicator* indicator() const { return indicator_.get(); }
+
+ private:
+  void OnIsCapturingVideoChanged(content::WebContents* web_contents,
+                                 bool) override {
+    controller_->RefreshSharingFor(web_contents);
+  }
+  void OnIsCapturingAudioChanged(content::WebContents* web_contents,
+                                 bool) override {
+    controller_->RefreshSharingFor(web_contents);
+  }
+  void OnIsCapturingTabChanged(content::WebContents* web_contents,
+                               bool) override {
+    controller_->RefreshSharingFor(web_contents);
+  }
+  void OnIsCapturingWindowChanged(content::WebContents* web_contents,
+                                  bool) override {
+    controller_->RefreshSharingFor(web_contents);
+  }
+  void OnIsCapturingDisplayChanged(content::WebContents* web_contents,
+                                   bool) override {
+    controller_->RefreshSharingFor(web_contents);
+  }
+
+  raw_ptr<MediaControlsController> controller_;
+  scoped_refptr<MediaStreamCaptureIndicator> indicator_;
+};
 
 class MediaControlsController::TabWatcher
     : public content::WebContentsObserver,
@@ -57,9 +145,15 @@ class MediaControlsController::TabWatcher
     // A move attaches after the original MediaStartedPlaying events. Seed
     // only an audio session, then let player events own future transitions.
     auto info = session->GetMediaSessionInfoSync();
+    if (info) {
+      in_pip_ = info->picture_in_picture_state ==
+                media_session::mojom::MediaPictureInPictureState::
+                    kInPictureInPicture;
+    }
     using AudioVideo = media_session::mojom::MediaAudioVideoState;
     if (web_contents()->IsCurrentlyAudible() ||
-        (info->playback_state ==
+        (info &&
+         info->playback_state ==
              media_session::mojom::MediaPlaybackState::kPlaying &&
          info->audio_video_states &&
          std::ranges::any_of(*info->audio_video_states, [](AudioVideo state) {
@@ -75,37 +169,115 @@ class MediaControlsController::TabWatcher
 
   tabs::TabInterface* tab() const { return tab_; }
   bool has_card() const { return has_card_; }
-  bool visible() const { return visible_; }
+  bool visible() const { return visible_ && !IsPipOrFullscreen(); }
   bool playing() const { return playing_; }
   bool muted() const {
     return web_contents() ? web_contents()->IsAudioMuted() : false;
   }
   uint64_t order_seq() const { return order_seq_; }
 
+  bool has_sharing_card() const { return has_sharing_card_; }
+  uint64_t sharing_order_seq() const { return sharing_order_seq_; }
+  bool has_mic() const { return has_mic_; }
+  bool has_camera() const { return has_camera_; }
+  bool has_screen() const { return has_screen_; }
+  bool mic_muted() const { return mic_muted_; }
+  bool camera_muted() const { return camera_muted_; }
+
+  bool IsPipOrFullscreen() const {
+    return in_pip_ || (web_contents() &&
+                       (web_contents()->HasPictureInPictureVideo() ||
+                        web_contents()->IsFullscreen()));
+  }
+
   std::string title() const {
     if (!metadata_title_.empty()) {
       return metadata_title_;
     }
+    return TabTitle();
+  }
+
+  std::string TabTitle() const {
     return web_contents() ? base::UTF16ToUTF8(web_contents()->GetTitle()) : "";
   }
 
   const std::string& artist() const { return metadata_artist_; }
 
+  bool HasAction(media_session::mojom::MediaSessionAction action) const {
+    return actions_.contains(action);
+  }
+
+  const std::optional<media_session::MediaPosition>& position() const {
+    return position_;
+  }
+
   void DismissCard() {
     reveal_timer_.Stop();
     short_sound_timer_.Stop();
+    const bool changed = has_card_ || visible_;
     has_card_ = false;
     visible_ = false;
+    if (changed) {
+      controller_->NotifyChanged();
+    }
+  }
+
+  void DismissSharingCard() {
+    if (!has_sharing_card_) {
+      return;
+    }
+    has_sharing_card_ = false;
+    mic_muted_ = false;
+    camera_muted_ = false;
+    controller_->NotifyChanged();
+  }
+
+  void ToggleMicMuted() {
+    mic_muted_ = !mic_muted_;
+    controller_->NotifyChanged();
+  }
+
+  void ToggleCameraMuted() {
+    camera_muted_ = !camera_muted_;
+    controller_->NotifyChanged();
+  }
+
+  void UpdateSharing(bool has_mic, bool has_camera, bool has_screen) {
+    const bool active =
+        controller_->controls_enabled() && (has_mic || has_camera || has_screen);
+    bool changed = (has_mic_ != has_mic) || (has_camera_ != has_camera) ||
+                   (has_screen_ != has_screen);
+    has_mic_ = has_mic;
+    has_camera_ = has_camera;
+    has_screen_ = has_screen;
+    if (active && !has_sharing_card_) {
+      has_sharing_card_ = true;
+      sharing_order_seq_ = controller_->NextOrderSeq();
+      mic_muted_ = false;
+      camera_muted_ = false;
+      changed = true;
+    } else if (!active && has_sharing_card_) {
+      has_sharing_card_ = false;
+      mic_muted_ = false;
+      camera_muted_ = false;
+      changed = true;
+    }
+    if (changed) {
+      controller_->NotifyChanged();
+    }
   }
 
   void OnTabActivated() {
     reveal_timer_.Stop();
-    visible_ = false;
+    if (visible_) {
+      visible_ = false;
+      controller_->NotifyChanged();
+    }
   }
 
   void OnTabBackgrounded() {
     if (!controller_->controls_enabled() || !has_card_ || !playing_ ||
-        visible_) {
+        visible_ || IsPipOrFullscreen()) {
       return;
     }
     if (!short_sound_timer_.IsRunning() && !reveal_timer_.IsRunning()) {
@@ -115,11 +287,36 @@ class MediaControlsController::TabWatcher
     }
   }
 
+  void RefreshPipOrFullscreenVisibility() {
+    if (!has_card_) {
+      return;
+    }
+    if (IsPipOrFullscreen()) {
+      reveal_timer_.Stop();
+      if (visible_) {
+        visible_ = false;
+        controller_->NotifyChanged();
+      }
+      return;
+    }
+    if (controller_->controls_enabled() && playing_ && !tab_->IsActivated() &&
+        !short_sound_timer_.IsRunning() && !visible_) {
+      visible_ = true;
+      controller_->NotifyChanged();
+    }
+  }
+
  private:
   content::MediaSession* BindMediaSession(content::WebContents* contents) {
     receiver_.reset();
     auto* session = content::MediaSession::Get(contents);
     session->AddObserver(receiver_.BindNewPipeAndPassRemote());
+    const auto& meta = session->GetMediaSessionMetadata();
+    metadata_title_ = base::UTF16ToUTF8(meta.title);
+    metadata_artist_ = base::UTF16ToUTF8(meta.artist);
+    auto actions = session->GetMediaSessionActionsSync();
+    actions_.assign(actions.begin(), actions.end());
+    position_ = session->GetMediaSessionPosition();
     return session;
   }
 
@@ -133,12 +330,16 @@ class MediaControlsController::TabWatcher
 
   void ResetSession() {
     DismissCard();
+    DismissSharingCard();
     receiver_.reset();
     active_audio_players_.clear();
     attached_playing_ = false;
     playing_ = false;
+    in_pip_ = false;
     metadata_title_.clear();
     metadata_artist_.clear();
+    actions_.clear();
+    position_.reset();
   }
 
   void PrimaryPageChanged(content::Page&) override {
@@ -155,11 +356,14 @@ class MediaControlsController::TabWatcher
     }
     if (!now_playing && short_sound_timer_.IsRunning()) {
       DismissCard();
+      return;
     }
     if (now_playing && !was_playing) {
       if (has_card_) {
-        if (!tab_->IsActivated())
+        if (!tab_->IsActivated()) {
           OnTabBackgrounded();
+        }
+        controller_->NotifyChanged();
         return;
       }
       has_card_ = true;
@@ -167,6 +371,11 @@ class MediaControlsController::TabWatcher
       short_sound_timer_.Start(FROM_HERE, kShortSoundDelay,
                                base::BindOnce(&TabWatcher::OnShortSoundTimer,
                                               base::Unretained(this)));
+      controller_->NotifyChanged();
+      return;
+    }
+    if (was_playing != now_playing) {
+      controller_->NotifyChanged();
     }
   }
 
@@ -177,17 +386,19 @@ class MediaControlsController::TabWatcher
       }
       return;
     }
-    if (!tab_->IsActivated()) {
+    if (!tab_->IsActivated() && !IsPipOrFullscreen()) {
       visible_ = true;
+      controller_->NotifyChanged();
     }
   }
 
   void OnRevealTimer() {
     if (!controller_->controls_enabled() || !has_card_ || !playing_ ||
-        tab_->IsActivated()) {
+        tab_->IsActivated() || IsPipOrFullscreen()) {
       return;
     }
     visible_ = true;
+    controller_->NotifyChanged();
   }
 
   // media_session::mojom::MediaSessionObserver:
@@ -203,6 +414,30 @@ class MediaControlsController::TabWatcher
         playing_ = false;
         DismissCard();
       }
+      return;
+    }
+    const bool pip =
+        info->picture_in_picture_state ==
+        media_session::mojom::MediaPictureInPictureState::kInPictureInPicture;
+    if (pip != in_pip_) {
+      in_pip_ = pip;
+      RefreshPipOrFullscreenVisibility();
+    }
+    if (info->microphone_state ==
+        media_session::mojom::MicrophoneState::kMuted) {
+      mic_muted_ = true;
+    } else if (info->microphone_state ==
+               media_session::mojom::MicrophoneState::kUnmuted) {
+      mic_muted_ = false;
+    }
+    if (info->camera_state == media_session::mojom::CameraState::kTurnedOff) {
+      camera_muted_ = true;
+    } else if (info->camera_state ==
+               media_session::mojom::CameraState::kTurnedOn) {
+      camera_muted_ = false;
+    }
+    if (has_card_ || has_sharing_card_) {
+      controller_->NotifyChanged();
     }
   }
 
@@ -215,17 +450,31 @@ class MediaControlsController::TabWatcher
       metadata_title_.clear();
       metadata_artist_.clear();
     }
+    if (has_card_) {
+      controller_->NotifyChanged();
+    }
   }
 
   void MediaSessionActionsChanged(
-      const std::vector<media_session::mojom::MediaSessionAction>&) override {}
+      const std::vector<media_session::mojom::MediaSessionAction>& actions)
+      override {
+    actions_.assign(actions.begin(), actions.end());
+    if (has_card_ || has_sharing_card_) {
+      controller_->NotifyChanged();
+    }
+  }
 
   void MediaSessionImagesChanged(
       const base::flat_map<media_session::mojom::MediaSessionImageType,
                            std::vector<media_session::MediaImage>>&) override {}
 
   void MediaSessionPositionChanged(
-      const std::optional<media_session::MediaPosition>&) override {}
+      const std::optional<media_session::MediaPosition>& position) override {
+    position_ = position;
+    if (has_card_) {
+      controller_->NotifyChanged();
+    }
+  }
 
   // content::WebContentsObserver:
   void MediaStartedPlaying(const MediaPlayerInfo& media_info,
@@ -239,10 +488,33 @@ class MediaControlsController::TabWatcher
   void MediaStoppedPlaying(const MediaPlayerInfo& media_info,
                            const content::MediaPlayerId& id,
                            WebContentsObserver::MediaStoppedReason) override {
-    if (!active_audio_players_.erase(id) && media_info.has_audio)
+    if (!active_audio_players_.erase(id) && media_info.has_audio) {
       attached_playing_ = false;
-    if (!attached_playing_ && active_audio_players_.empty())
+    }
+    if (!attached_playing_ && active_audio_players_.empty()) {
       OnPlaybackChanged(false);
+    }
+  }
+
+  void DidUpdateAudioMutingState(bool) override {
+    if (has_card_) {
+      controller_->NotifyChanged();
+    }
+  }
+
+  void MediaPictureInPictureChanged(bool is_picture_in_picture) override {
+    in_pip_ = is_picture_in_picture;
+    RefreshPipOrFullscreenVisibility();
+  }
+
+  void DidToggleFullscreenModeForTab(bool, bool) override {
+    RefreshPipOrFullscreenVisibility();
+  }
+
+  void TitleWasSet(content::NavigationEntry*) override {
+    if (has_card_ || has_sharing_card_) {
+      controller_->NotifyChanged();
+    }
   }
 
   void WebContentsDestroyed() override { ResetSession(); }
@@ -253,10 +525,22 @@ class MediaControlsController::TabWatcher
   bool visible_ = false;
   bool playing_ = false;
   bool attached_playing_ = false;
+  bool in_pip_ = false;
   uint64_t order_seq_ = 0;
   std::string metadata_title_;
   std::string metadata_artist_;
+  base::flat_set<media_session::mojom::MediaSessionAction> actions_;
+  std::optional<media_session::MediaPosition> position_;
   std::set<content::MediaPlayerId> active_audio_players_;
+
+  bool has_sharing_card_ = false;
+  uint64_t sharing_order_seq_ = 0;
+  bool has_mic_ = false;
+  bool has_camera_ = false;
+  bool has_screen_ = false;
+  bool mic_muted_ = false;
+  bool camera_muted_ = false;
+
   base::OneShotTimer short_sound_timer_;
   base::OneShotTimer reveal_timer_;
   base::CallbackListSubscription discarded_;
@@ -267,6 +551,7 @@ MediaControlsController::MediaControlsController(BrowserWindowInterface* window)
     : window_(window),
       controls_enabled_(window->GetProfile()->GetPrefs()->GetBoolean(
           kMediaControlsEnabledPref)),
+      sharing_observer_(std::make_unique<SharingObserver>(this)),
       registration_(window->GetUnownedUserDataHost(), *this) {
   pref_registrar_.Init(window->GetProfile()->GetPrefs());
   pref_registrar_.Add(
@@ -281,6 +566,7 @@ MediaControlsController::MediaControlsController(BrowserWindowInterface* window)
 }
 
 MediaControlsController::~MediaControlsController() {
+  sharing_observer_.reset();
   window_->GetTabStripModel()->RemoveObserver(this);
 }
 
@@ -289,14 +575,29 @@ MediaControlsController* MediaControlsController::From(
   return window ? Get(window->GetUnownedUserDataHost()) : nullptr;
 }
 
+base::CallbackListSubscription MediaControlsController::Observe(
+    base::RepeatingClosure callback) {
+  return changed_.Add(std::move(callback));
+}
+
+void MediaControlsController::NotifyChanged() {
+  changed_.Notify();
+}
+
 void MediaControlsController::OnEnabledPrefChanged() {
   controls_enabled_ =
       window_->GetProfile()->GetPrefs()->GetBoolean(kMediaControlsEnabledPref);
   if (!controls_enabled_) {
     for (auto& [tab, watcher] : watchers_) {
       watcher->DismissCard();
+      watcher->DismissSharingCard();
+    }
+  } else {
+    for (auto& [tab, watcher] : watchers_) {
+      RefreshSharingFor(tab->GetContents());
     }
   }
+  NotifyChanged();
 }
 
 void MediaControlsController::AttachTab(tabs::TabInterface* tab) {
@@ -304,10 +605,20 @@ void MediaControlsController::AttachTab(tabs::TabInterface* tab) {
     return;
   }
   watchers_.emplace(tab, std::make_unique<TabWatcher>(this, tab));
+  RefreshSharingFor(tab->GetContents());
 }
 
 void MediaControlsController::DetachTab(tabs::TabInterface* tab) {
-  watchers_.erase(tab);
+  auto it = watchers_.find(tab);
+  if (it == watchers_.end()) {
+    return;
+  }
+  const bool had_any =
+      it->second->has_card() || it->second->has_sharing_card();
+  watchers_.erase(it);
+  if (had_any) {
+    NotifyChanged();
+  }
 }
 
 void MediaControlsController::HandleActiveTabChanged(
@@ -318,6 +629,26 @@ void MediaControlsController::HandleActiveTabChanged(
     } else {
       watcher->OnTabBackgrounded();
     }
+  }
+}
+
+void MediaControlsController::RefreshSharingFor(
+    content::WebContents* web_contents) {
+  if (!web_contents || !sharing_observer_ || !sharing_observer_->indicator()) {
+    return;
+  }
+  auto* indicator = sharing_observer_->indicator();
+  for (auto& [tab, watcher] : watchers_) {
+    if (tab->GetContents() != web_contents) {
+      continue;
+    }
+    const bool has_mic = indicator->IsCapturingAudio(web_contents);
+    const bool has_camera = indicator->IsCapturingVideo(web_contents);
+    const bool has_screen = indicator->IsCapturingDisplay(web_contents) ||
+                            indicator->IsCapturingWindow(web_contents) ||
+                            indicator->IsCapturingTab(web_contents);
+    watcher->UpdateSharing(has_mic, has_camera, has_screen);
+    break;
   }
 }
 
@@ -343,76 +674,240 @@ void MediaControlsController::OnTabStripModelChanged(
   }
 }
 
-base::DictValue MediaControlsController::GetState() const {
-  std::vector<const TabWatcher*> active_cards;
+std::vector<CardSnapshot> MediaControlsController::GetCards(
+    bool* out_bar_visible) const {
+  struct Entry {
+    const TabWatcher* watcher;
+    bool sharing;
+    uint64_t seq;
+  };
+  std::vector<Entry> active_entries;
   if (controls_enabled_) {
     for (const auto& [tab, watcher] : watchers_) {
       if (watcher->has_card()) {
-        active_cards.push_back(watcher.get());
+        active_entries.push_back({watcher.get(), false, watcher->order_seq()});
+      }
+      if (watcher->has_sharing_card()) {
+        active_entries.push_back(
+            {watcher.get(), true, watcher->sharing_order_seq()});
       }
     }
   }
   // Newest active session sits at index 0 (front of the stack).
-  std::ranges::sort(active_cards, [](const TabWatcher* a, const TabWatcher* b) {
-    return a->order_seq() > b->order_seq();
+  std::ranges::sort(active_entries, [](const Entry& a, const Entry& b) {
+    return a.seq > b.seq;
   });
 
-  base::ListValue cards;
+  std::vector<CardSnapshot> result;
+  result.reserve(active_entries.size());
   int visible_count = 0;
-  for (size_t i = 0; i < active_cards.size(); ++i) {
-    const auto* watcher = active_cards[i];
-    const bool visible =
-        watcher->visible() && visible_count < kMaxStackedCards;
+  for (size_t i = 0; i < active_entries.size(); ++i) {
+    const auto& entry = active_entries[i];
+    const auto* watcher = entry.watcher;
+    const bool raw_visible = entry.sharing ? true : watcher->visible();
+    const bool visible = raw_visible && visible_count < kMaxStackedCards;
     if (visible) {
       ++visible_count;
     }
+
+    CardSnapshot card;
+    card.tab_id = OpenTabData::Id(watcher->tab());
+    card.favicon_url = FaviconForTab(watcher->tab());
+    card.visible = visible;
+    card.sharing = entry.sharing;
+    card.index = static_cast<int>(i);
+
+    if (entry.sharing) {
+      card.title = watcher->TabTitle();
+      card.has_mic = watcher->has_mic();
+      card.has_camera = watcher->has_camera();
+      card.has_screen = watcher->has_screen();
+      card.mic_muted = watcher->mic_muted();
+      card.camera_muted = watcher->camera_muted();
+    } else {
+      using Action = media_session::mojom::MediaSessionAction;
+      card.title = watcher->title();
+      card.artist = watcher->artist();
+      card.playing = watcher->playing();
+      card.muted = watcher->muted();
+      card.can_play_pause =
+          watcher->HasAction(Action::kPlay) || watcher->HasAction(Action::kPause);
+      card.can_prev = watcher->HasAction(Action::kPreviousTrack);
+      card.can_next = watcher->HasAction(Action::kNextTrack);
+      card.can_seek = watcher->HasAction(Action::kSeekTo);
+      card.can_pip = watcher->HasAction(Action::kEnterPictureInPicture) ||
+                     watcher->HasAction(Action::kExitPictureInPicture);
+      card.in_pip = watcher->IsPipOrFullscreen();
+      if (const auto& pos = watcher->position();
+          pos.has_value() && !pos->duration().is_max()) {
+        const double dur = pos->duration().InSecondsF();
+        if (std::isfinite(dur) && dur > 0.0 && dur < kLivestreamDurationSeconds) {
+          card.has_position = true;
+          card.duration = dur;
+          card.position = std::clamp(pos->GetPosition().InSecondsF(), 0.0, dur);
+          card.playback_rate = pos->playback_rate();
+        }
+      }
+    }
+    result.push_back(std::move(card));
+  }
+  if (out_bar_visible) {
+    *out_bar_visible = controls_enabled_ && visible_count > 0;
+  }
+  return result;
+}
+
+base::DictValue MediaControlsController::GetState() const {
+  bool bar_visible = false;
+  auto snapshots = GetCards(&bar_visible);
+  base::ListValue cards;
+  for (const auto& card : snapshots) {
     cards.Append(base::DictValue()
-                     .Set("tab", OpenTabData::Id(watcher->tab()))
-                     .Set("title", watcher->title())
-                     .Set("artist", watcher->artist())
-                     .Set("playing", watcher->playing())
-                     .Set("muted", watcher->muted())
-                     .Set("visible", visible)
-                     .Set("index", static_cast<int>(i))
-                     .Set("sharing", false));
+                     .Set("tab", card.tab_id)
+                     .Set("title", card.title)
+                     .Set("artist", card.artist)
+                     .Set("playing", card.playing)
+                     .Set("muted", card.muted)
+                     .Set("visible", card.visible)
+                     .Set("index", card.index)
+                     .Set("sharing", card.sharing));
   }
   return base::DictValue()
-      .Set("bar_visible", controls_enabled_ && visible_count > 0)
+      .Set("bar_visible", bar_visible)
       .Set("cards", std::move(cards));
 }
 
 std::string MediaControlsController::RunAction(tabs::TabInterface* tab,
                                                std::string_view action) {
   auto it = watchers_.find(tab);
-  if (it == watchers_.end() || !it->second->has_card()) {
+  if (it == watchers_.end() ||
+      (!it->second->has_card() && !it->second->has_sharing_card())) {
     return "no_such_element";
   }
   auto* contents = tab->GetContents();
-  if (!contents)
+  if (!contents) {
     return "no_such_element";
+  }
   auto* session = content::MediaSession::Get(contents);
-  if (!session)
+  if (!session) {
     return "no_such_element";
+  }
   if (action == "toggle") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
     if (it->second->playing()) {
       session->Suspend(content::MediaSession::SuspendType::kUI);
     } else {
       session->Resume(content::MediaSession::SuspendType::kUI);
     }
+  } else if (action == "play") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
+    session->Resume(content::MediaSession::SuspendType::kUI);
+  } else if (action == "pause") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
+    session->Suspend(content::MediaSession::SuspendType::kUI);
   } else if (action == "mute") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
     contents->SetAudioMuted(!contents->IsAudioMuted());
+    NotifyChanged();
   } else if (action == "next") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
     session->NextTrack();
   } else if (action == "prev") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
     session->PreviousTrack();
+  } else if (action == "pip") {
+    if (!it->second->has_card()) {
+      return "no_such_element";
+    }
+    if (contents->HasPictureInPictureVideo()) {
+      session->ExitPictureInPicture();
+    } else {
+      session->EnterPictureInPicture();
+    }
   } else if (action == "focus") {
     ActivateInWindow(window_, tab);
   } else if (action == "close") {
-    session->Suspend(content::MediaSession::SuspendType::kUI);
-    it->second->DismissCard();
+    if (it->second->has_card()) {
+      session->Suspend(content::MediaSession::SuspendType::kUI);
+      it->second->DismissCard();
+    } else if (it->second->has_sharing_card()) {
+      if (sharing_observer_ && sharing_observer_->indicator()) {
+        sharing_observer_->indicator()->StopMediaCapturing(
+            contents, MediaStreamCaptureIndicator::kUserMedia |
+                          MediaStreamCaptureIndicator::kDisplayMedia);
+      }
+      it->second->DismissSharingCard();
+    }
+  } else if (action == "close-sharing") {
+    if (!it->second->has_sharing_card()) {
+      return "no_such_element";
+    }
+    if (sharing_observer_ && sharing_observer_->indicator()) {
+      sharing_observer_->indicator()->StopMediaCapturing(
+          contents, MediaStreamCaptureIndicator::kUserMedia |
+                        MediaStreamCaptureIndicator::kDisplayMedia);
+    }
+    it->second->DismissSharingCard();
+  } else if (action == "mute-mic") {
+    if (!it->second->has_sharing_card()) {
+      return "no_such_element";
+    }
+    if (it->second->HasAction(
+            media_session::mojom::MediaSessionAction::kToggleMicrophone)) {
+      session->ToggleMicrophone();
+    }
+    it->second->ToggleMicMuted();
+  } else if (action == "mute-camera") {
+    if (!it->second->has_sharing_card()) {
+      return "no_such_element";
+    }
+    if (it->second->HasAction(
+            media_session::mojom::MediaSessionAction::kToggleCamera)) {
+      session->ToggleCamera();
+    }
+    it->second->ToggleCameraMuted();
   } else {
     return "invalid_args";
   }
+  return {};
+}
+
+std::string MediaControlsController::SeekTo(tabs::TabInterface* tab,
+                                            double position_seconds) {
+  if (!std::isfinite(position_seconds) || position_seconds < 0.0) {
+    return "invalid_args";
+  }
+  auto it = watchers_.find(tab);
+  if (it == watchers_.end() || !it->second->has_card()) {
+    return "no_such_element";
+  }
+  auto* contents = tab->GetContents();
+  if (!contents) {
+    return "no_such_element";
+  }
+  auto* session = content::MediaSession::Get(contents);
+  if (!session) {
+    return "no_such_element";
+  }
+  if (!it->second->HasAction(
+          media_session::mojom::MediaSessionAction::kSeekTo)) {
+    return "rejected";
+  }
+  session->SeekTo(base::Seconds(position_seconds));
+  session->Resume(content::MediaSession::SuspendType::kUI);
+  NotifyChanged();
   return {};
 }
 

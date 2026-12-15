@@ -549,6 +549,60 @@ document.documentElement.dataset.gpc = String(Boolean(navigator.globalPrivacyCon
                     self.wfile.write(xml)
                     return
 
+                if path == "/rss-icon.svg":
+                    svg = (
+                        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+                        b'<rect width="16" height="16" rx="3" fill="#e8590c"/>'
+                        b'<circle cx="8" cy="8" r="4" fill="#fff"/>'
+                        b"</svg>"
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/svg+xml")
+                    self.send_header("Content-Length", str(len(svg)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(svg)
+                    return
+
+                if path == "/rss-rich.xml":
+                    now_ts = time.time()
+                    pub_now = email.utils.formatdate(now_ts, usegmt=True)
+                    pub_old = email.utils.formatdate(now_ts - 7200, usegmt=True)
+                    base = f"http://fixture.test:{server_ref.port}"
+                    items_xml = []
+                    for i in range(1, 6):
+                        items_xml.append(
+                            f"<item><title>Rich Story {i}</title>"
+                            f"<link>{base}/p/rich-{i}</link>"
+                            f"<guid>rich-{i}</guid>"
+                            f"<author>Reporter A</author>"
+                            f"<pubDate>{pub_now}</pubDate></item>"
+                        )
+                    items_xml.append(
+                        f"<item><title>Old Story 6</title>"
+                        f"<link>{base}/p/rich-old</link>"
+                        f"<guid>rich-old</guid>"
+                        f"<author>Reporter B</author>"
+                        f"<pubDate>{pub_old}</pubDate></item>"
+                    )
+                    xml = (
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<rss version="2.0"><channel>'
+                        "<title>Rich Desk Feed</title>"
+                        f"<link>{base}/</link>"
+                        f"<image><url>{base}/rss-icon.svg</url></image>"
+                        "<description>Rich fixture feed</description>"
+                        + "".join(items_xml)
+                        + "</channel></rss>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+
                 if path == "/rss-error":
                     err_body = b"<!doctype html><html><body>Not an RSS feed</body></html>"
                     self.send_response(200)

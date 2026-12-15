@@ -107,6 +107,18 @@
      toolbar button icon opacity 0.7; capture px alpha 0.56. */
   --open-icon: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
 
+  /* Sidebar notification / media card surface
+     (zen-theme.css:265-269, zen-tokens.css:338, 509, 523). */
+  --open-sidebar-notification-bg: color-mix(
+    in srgb,
+    var(--open-accent) 5%,
+    light-dark(white, black)
+  );
+  --open-sidebar-notification-outline: 1px solid light-dark(transparent, rgba(255, 255, 255, 0.1));
+  --open-sidebar-notification-shadow: 0 0 6px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.3));
+  --open-media-progress-bar-bg: oklch(1 0 0 / 20%);
+  --open-media-blocked-fill: #e25555;
+
   /* --- Shape -------------------------------------------------------------- */
 
   /* --zen-squircle-value (zen-theme.css:218-222); Windows uses 2.3. Zen

@@ -1,6 +1,9 @@
 """Rebuild the Linux M3 gallery from paired PNG and JSON receipts. Requires Pillow."""
 
+import argparse
 import json
+import sys
+import time
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -19,6 +22,8 @@ STATES = {
     "bar": ("Command bar · Close Tab", "Compare the original address field behind the floating result."),
     "toast": ("Split limit", "Lower left / upper right. Zen used its toast presenter after the rejected request."),
     "menu": ("Tab menu", "Three actions / multi-section popup. Zen includes the native popup via Xvfb."),
+    "media": ("Media bar", "Background playing tab displays the bottom sidebar media control bar."),
+    "live-folder": ("Live Folder", "RSS Live Folder row with icon, collapsed/expanded feed items, and error/retry styling."),
 }
 STYLE = """
 body{background:#111519;color:#e6edf1;font:16px/1.5 system-ui;margin:3vw}
@@ -34,20 +39,32 @@ def metrics(receipt):
     layout = receipt["ui.layout"]
     if layout["scale"] != 1 or layout["client"] != {"width": 1440, "height": 900}:
         raise ValueError(layout["client"])
-    row = next(r for k, r in layout["regions"].items()
-               if k.startswith("tab:") and r["width"] == 174 and r["height"] == 40)
-    bg = next(a for a in receipt["css"] if a[0] == "tab-background" and a[1]["width"] == 170)
-    label = next(a for a in receipt["css"] if a[0] in ("tab-label", "tab-text tab-label"))
-    return (f'sidebar box {layout["regions"]["sidebar"]["width"]:g}px · '
-            f'row {row["height"]:g}px · fill {bg[1]["height"]:g}px · '
-            f'inset {(row["width"] - bg[1]["width"])/2:g}px per side · '
-            f'radius {bg[4]} · label {label[5]} / {label[6]} · label box {label[1]["height"]:.1f}px')
+    sb_w = layout["regions"]["sidebar"]["width"]
+    css = receipt.get("css") or []
+    row = next((r for k, r in layout["regions"].items()
+                if k.startswith("tab:") and r["width"] == 174 and r["height"] == 40), None)
+    bg = next((a for a in css if a[0] == "tab-background" and a[1]["width"] == 170), None)
+    label = next((a for a in css if a[0] in ("tab-label", "tab-text tab-label")), None)
+    if row and bg and label:
+        return (f'sidebar box {sb_w:g}px · '
+                f'row {row["height"]:g}px · fill {bg[1]["height"]:g}px · '
+                f'inset {(row["width"] - bg[1]["width"])/2:g}px per side · '
+                f'radius {bg[4]} · label {label[5]} / {label[6]} · label box {label[1]["height"]:.1f}px')
+    extra = []
+    if "media_controls" in layout["regions"]:
+        mc = layout["regions"]["media_controls"]
+        extra.append(f'media_controls {mc["width"]:g}×{mc["height"]:g} at ({mc["x"]:g},{mc["y"]:g})')
+    folders = [(k, r) for k, r in layout["regions"].items() if k.startswith("folder:") and r.get("visible")]
+    if folders:
+        _, fr = folders[0]
+        extra.append(f'folder {fr["width"]:g}×{fr["height"]:g} at ({fr["x"]:g},{fr["y"]:g})')
+    return f'sidebar box {sb_w:g}px' + ((' · ' + ' · '.join(extra)) if extra else '')
 
 
-def section(theme, key, title, note):
-    files, images, details = [], [], []
+def compare_pair(theme, key, root=ROOT):
+    files, images = [], []
     for app in ("open", "zen"):
-        base = ROOT / theme / app
+        base = root / theme / app
         name = "menu-root" if (app, key) == ("zen", "menu") else key
         path = base / f"{name}.png"
         image = Image.open(path).convert("RGB")
@@ -55,38 +72,151 @@ def section(theme, key, title, note):
             raise ValueError(path)
         files.append(path)
         images.append(image)
-        data = json.loads((base / f"{key}.json").read_text())
-        details.append(f"<li>{app.title()} · {metrics(data)}</li>")
     diff = ImageChops.difference(*images)
-    out = ROOT / theme / f"{key}-diff.png"
+    out = root / theme / f"{key}-diff.png"
     diff.point(lambda v: min(255, v * 4)).save(out)
-    files.append(out)
     peak = ImageChops.lighter(*diff.split()[:2])
     peak = ImageChops.lighter(peak, diff.getchannel("B"))
-    share = sum(peak.histogram()[33:]) / (peak.width * peak.height)
+    total_share = sum(peak.histogram()[33:]) / (peak.width * peak.height)
+    # Sidebar-only crop (left 230px) to isolate sidebar chrome parity from page rasterization.
+    sb_crop = peak.crop((0, 0, 230, 900))
+    sidebar_share = sum(sb_crop.histogram()[33:]) / (sb_crop.width * sb_crop.height)
+    return files, images, out, total_share, sidebar_share
+
+
+def section(theme, key, title, note, root=ROOT):
+    files, images, out, share, sidebar_share = compare_pair(theme, key, root=root)
+    details = []
+    for app in ("open", "zen"):
+        data = json.loads((root / theme / app / f"{key}.json").read_text())
+        details.append(f"<li>{app.title()} · {metrics(data)}</li>")
+    files.append(out)
     for point in [(50, 20), (600, 2), (250, 400), (800, 400), (50, 804), (1250, 25)]:
         colors = " / ".join("#" + bytes(im.getpixel(point)).hex() for im in images)
         details.append(f"<li>{point} &nbsp; {colors}</li>")
     cards = ""
     for label, path in zip(("Open", "Zen", "Absolute RGB difference ×4"), files):
-        url = path.relative_to(ROOT)
+        url = path.relative_to(root)
         cards += f'<a href="{url}">{label}<img loading="lazy" alt="{title} {label}" src="{url}"></a>'
-    return f"""<section id="{theme}-{key}"><h2>{theme.title()} · {title}</h2>
-    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel.</p>
-    <div class="grid">{cards}</div><ul>{''.join(details)}</ul></section>"""
+    return (
+        f"""<section id="{theme}-{key}"><h2>{theme.title()} · {title}</h2>
+    <p>{note} {share:.2%} of pixels differ by more than 32 in any channel ({sidebar_share:.2%} in sidebar 0..230px).</p>
+    <div class="grid">{cards}</div><ul>{''.join(details)}</ul></section>""",
+        share,
+        sidebar_share,
+    )
+
+
+def capture_states(app: str, root: Path, open_binary: Path | None, selected: list[str]) -> None:
+    e2e_dir = Path(__file__).resolve().parents[1] / "tests" / "e2e"
+    if str(e2e_dir) not in sys.path:
+        sys.path.insert(0, str(e2e_dir))
+    from fixtures_server import FixtureServer
+    from protocol import wait_until
+    from scenarios.p0 import bootstrap_start
+
+    for theme in ("light", "dark"):
+        dark = theme == "dark"
+        out_dir = root / theme / app
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for key in selected:
+            if key not in ("media", "live-folder"):
+                raise ValueError(f"--capture supports media and live-folder, got {key}")
+            fx = FixtureServer(port=43147)
+            if app == "zen":
+                from backend_zen import ZenBackend
+                backend = ZenBackend(
+                    fixture_origin=fx.origin,
+                    alt_origin=fx.alt_origin,
+                    scale=1,
+                    dark_mode=dark,
+                )
+            else:
+                from backend_open import OpenBackend
+                assert open_binary is not None
+                extra = [
+                    "--force-device-scale-factor=1",
+                    "--force-prefers-reduced-motion",
+                    "--window-size=1440,900",
+                ]
+                if dark:
+                    extra.append("--force-dark-mode")
+                backend = OpenBackend(
+                    open_binary,
+                    extra_args=extra,
+                    fixture_origin=fx.origin,
+                )
+            try:
+                backend.launch()
+                w1, s1, root_tab = bootstrap_start(backend, fx)
+                if key == "media":
+                    url_a = fx.url("media?title=Track+One&artist=Tester")
+                    a = backend.call("tab.open", window=w1, url=url_a, space=s1, foreground=True)["tab"]
+                    backend.wait_for_load(a, expected_url=url_a)
+                    backend.call("input.click", window=w1, target={"surface": "page", "tab": a, "selector": "#play"})
+                    time.sleep(0.4)
+                    backend.call("tab.activate", window=w1, tab=root_tab)
+                    wait_until(
+                        lambda: (st := backend.call("media.state", window=w1))["bar_visible"]
+                        and any(c["visible"] for c in st["cards"]),
+                        timeout=8.0,
+                        interval=0.2,
+                        what="media bar visible for capture",
+                    )
+                    time.sleep(0.5)
+                elif key == "live-folder":
+                    fid = backend.call(
+                        "live_folder.create", window=w1, type="rss", url=fx.url("rss.xml"), name="News"
+                    )["folder"]
+                    wait_until(
+                        lambda: backend.call("live_folder.get", folder=fid)["item_count"] == 3,
+                        timeout=10.0,
+                        interval=0.2,
+                        what="live folder populated for capture",
+                    )
+                    backend.call("folder.set_collapsed", folder=fid, collapsed=False)
+                    time.sleep(0.5)
+                png_path = out_dir / f"{key}.png"
+                cap = backend.call("capture.window", window=w1, path=str(png_path))
+                layout = cap.get("layout") or backend.call("ui.layout", window=w1)
+                (out_dir / f"{key}.json").write_text(
+                    json.dumps({"ui.layout": layout}, indent=2), encoding="utf-8"
+                )
+                print(f"captured {app} {theme} {key} -> {png_path}", flush=True)
+            finally:
+                backend.close()
+                fx.close()
 
 
 if __name__ == "__main__":
-    blocks = [section(theme, key, *state) for theme in ("light", "dark")
-              for key, state in STATES.items()]
-    (ROOT / "index.html").write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--only", default="", help="Comma-separated state keys to process")
+    parser.add_argument("--capture", choices=("zen", "open"), default=None,
+                        help="Capture media/live-folder states for zen or open instead of building diff")
+    parser.add_argument("--open-binary", type=Path, default=None)
+    args = parser.parse_args()
+    selected = [k.strip() for k in args.only.split(",") if k.strip()] if args.only else list(STATES.keys())
+    if args.capture:
+        capture_states(args.capture, args.root, args.open_binary, selected)
+        raise SystemExit(0)
+    blocks = []
+    rows = []
+    for theme in ("light", "dark"):
+        for key in selected:
+            title, note = STATES[key]
+            html_block, share, sb_share = section(theme, key, title, note, root=args.root)
+            blocks.append(html_block)
+            rows.append((theme, key, share, sb_share))
+    (args.root / "index.html").write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Linux · M3 design review</title><style>{STYLE}</style>
     <h1>Open Desktop &amp; Zen 1.26b</h1>
     <p>Linux · 1440 × 900 · 1× · 96 dpi · Adwaita · DejaVu Sans. Select an image for full size.
     Measurements use the first full-width regular row, including offscreen rows in Compact Mode.
     Samples use window coordinates and list Open first. No registration or masks.</p>
-    <nav><a href="#light-tabs">Light</a> &nbsp; <a href="#dark-tabs">Dark</a> &nbsp;
-    <a href="light/open/env.txt">Open fonts</a> &nbsp; <a href="light/zen/env.txt">Zen fonts</a></nav>
+    <nav><a href="#light-{selected[0]}">Light</a> &nbsp; <a href="#dark-{selected[0]}">Dark</a></nav>
     {''.join(blocks)}</html>""", encoding="utf-8")
-    print(f"{len(blocks)} pairs at {ROOT / 'index.html'}")
+    for theme, key, share, sb_share in rows:
+        print(f"{theme:5s} {key:12s} full={share:.2%} sidebar={sb_share:.2%}")
+    print(f"{len(blocks)} pairs at {args.root / 'index.html'}")
