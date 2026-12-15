@@ -136,7 +136,7 @@ interface Sidebar {
   NewTab();
   DismissUrlbar();
   CloseUnpinned();
-  ResetPinnedTab(string id);
+  ResetPinnedTab(string id, bool duplicate);
   UnloadTab(string id);
   ToggleFolder(string id) => (bool accepted);
   UnloadFolder(string id);

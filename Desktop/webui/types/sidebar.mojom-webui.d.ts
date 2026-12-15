@@ -149,7 +149,7 @@ export interface SidebarRemote {
   newTab(): void;
   dismissUrlbar(): void;
   closeUnpinned(): void;
-  resetPinnedTab(id: string): void;
+  resetPinnedTab(id: string, duplicate: boolean): void;
   unloadTab(id: string): void;
   toggleFolder(id: string): Promise<{ accepted: boolean }>;
   unloadFolder(id: string): void;

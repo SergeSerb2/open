@@ -220,7 +220,7 @@ The browser checks each ID against the owning window and active Space.
 | `Row.audible` | `Tab.audible` | "Clear" rule |
 | `Folder { id, name, collapsed, revealed, items }`, items a union of row and folder | `Folder`, `Item` | Pinned folders and the tabs that stay visible after collapse |
 | `Space { id, name, icon }` | `Space` | Header, switcher |
-| `NewTab()`, `CloseUnpinned()`, `ResetPinnedTab(id)`, `UnloadTab(id)`, `ToggleFolder(id)`, `SwitchSpace(id)`, `OpenSpaceMenu(id)`, `OpenLibrary()`, `CreateNew()` | `SidebarActions` | Buttons |
+| `NewTab()`, `CloseUnpinned()`, `ResetPinnedTab(id, duplicate)`, `UnloadTab(id)`, `ToggleFolder(id)`, `SwitchSpace(id)`, `OpenSpaceMenu(id)`, `OpenLibrary()`, `CreateNew()` | `SidebarActions` | Buttons |
 | `SidebarPage.SetImplicitHover(bool)` | (sets `implicit-hover`) | Zen shows "Clear" and the URL field buttons while the pointer is anywhere in the column, including the Views toolbar above the WebUI; the page sees only its own pointer |
 | `CreateFolder`, `RenameFolder`, `MoveToFolder`, `UnloadFolder` | Folder actions | Context menus and the Folder reset button |
 

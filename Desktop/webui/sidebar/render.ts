@@ -13,6 +13,14 @@ import type { Folder, Item, SidebarActions, SidebarModel, Space, Tab } from "./m
 
 const kSvgNs = "http://www.w3.org/2000/svg";
 
+function accelHeld(event: MouseEvent | KeyboardEvent): boolean {
+  return navigator.platform.includes("Mac") ? event.metaKey : event.ctrlKey;
+}
+
+function resetHint(duplicate: boolean): string {
+  return duplicate ? "Separate from pinned tab" : "Back to pinned url";
+}
+
 // Own glyphs (hard rule 1: no reference icons). 16px boxes.
 const kPlusPath = "M8 2.75v10.5M2.75 8h10.5";
 const kDotsPath = "M3 8h.01M8 8h.01M13 8h.01";
@@ -127,7 +135,7 @@ function createTab(id: string): HTMLElement {
   return tab;
 }
 
-function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "normal"): void {
+function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "normal", duplicate: boolean): void {
   toggle(tab, "essential", kind === "essential");
   toggle(tab, "pinned", kind !== "normal");
   toggle(tab, "selected", data.active);
@@ -137,7 +145,8 @@ function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "
   toggle(tab, "audible", data.audible);
   toggle(tab, "muted", muted);
   find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
-  const sublabel = data.changedUrl?.title ?? data.sublabel ?? "";
+  const sublabel = data.sublabel || (data.changedUrl ? resetHint(duplicate) : "");
+  toggle(tab, "custom-sublabel", Boolean(data.sublabel));
   toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
   toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
   tab.setAttribute("aria-selected", String(data.active));
@@ -282,6 +291,33 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   sidebar.addEventListener("pointerenter", () => sidebar.setAttribute("implicit-hover", ""));
   sidebar.addEventListener("pointerleave", () => sidebar.removeAttribute("implicit-hover"));
 
+  // A snapshot can update the hovered row while the modifier is still down.
+  let hoveredPin: HTMLElement | null = null;
+  let duplicate = false;
+  function updateHint(event?: MouseEvent | KeyboardEvent): void {
+    if (!hoveredPin) return;
+    duplicate = !!event && accelHeld(event);
+    if (hoveredPin.matches("[changed-url]:not([custom-sublabel])")) {
+      find(hoveredPin, "tab-sublabel").textContent = resetHint(duplicate);
+    }
+  }
+  sidebar.addEventListener("mouseover", event => {
+    const button = (event.target as Element).closest('[data-open="tab-reset-pin"]');
+    if (button) {
+      hoveredPin = button.closest<HTMLElement>('[data-open="tab"]');
+      updateHint(event);
+    }
+  });
+  sidebar.addEventListener("mouseout", event => {
+    if ((event.target as Element).closest('[data-open="tab-reset-pin"]')) {
+      updateHint();
+      hoveredPin = null;
+    }
+  });
+  window.addEventListener("keydown", updateHint);
+  window.addEventListener("keyup", updateHint);
+  window.addEventListener("blur", () => updateHint());
+
   // Every action is a button (the folder label is role="button"); a click
   // elsewhere on a tab row activates the tab.
   sidebar.addEventListener("click", event => {
@@ -291,8 +327,10 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     switch (button?.dataset["open"]) {
       case "tab-audio": return actions.toggleMute?.(tabId);
       case "tab-close": return actions.close(tabId);
-      case "tab-reset": return actions.unloadTab(tabId);
-      case "tab-reset-pin": return actions.resetPinnedTab(tabId);
+      case "tab-reset":
+        if (!accelHeld(event)) actions.unloadTab(tabId);
+        return;
+      case "tab-reset-pin": return actions.resetPinnedTab(tabId, accelHeld(event));
       case "folder-reset": {
         const folderId = button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!;
         if (button.hasAttribute("live-folder-action")) {
@@ -374,7 +412,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
         tabRows.set(data.id, row);
       }
       liveTabs.add(data.id);
-      updateTab(row, data, kind);
+      updateTab(row, data, kind, row === hoveredPin && duplicate);
       return row;
     };
 
@@ -482,6 +520,9 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
     place(pinnedList, grouped(model.pinned, pinnedItem));
     place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
+    if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
+      hoveredPin = null;
+    }
     newTab.hidden = model.showNewTab === false;
     const desiredOrder = model.newTabTop === false ? [tabList, newTab] : [newTab, tabList];
     if (tabs.firstElementChild !== desiredOrder[0]) {
