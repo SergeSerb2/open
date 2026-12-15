@@ -27,7 +27,23 @@ export interface Tab {
   readonly multiselected: boolean;
   // Playing sound (blocks "Clear" from closing every tab).
   readonly audible: boolean;
+  // Audio muted on the tab.
+  readonly muted?: boolean;
   readonly splitId?: string | null;
+  // Live Folder managed item sublabel (zen-show-sublabel).
+  readonly sublabel?: string | null;
+}
+
+export interface LiveFolderState {
+  readonly type: string;
+  readonly url: string;
+  readonly icon: string | null;
+  readonly error: string | null;
+  readonly loading: boolean;
+  readonly lastFetchedMs: number;
+  readonly intervalMs: number;
+  readonly maxItems: number;
+  readonly timeRangeMs: number;
 }
 
 export interface Folder {
@@ -38,6 +54,8 @@ export interface Folder {
   readonly revealed: readonly string[];
   // Tabs and nested folders, in order.
   readonly items: readonly Item[];
+  // Present for Live Folders (RSS / GitHub feeds).
+  readonly liveFolder?: LiveFolderState | null;
 }
 
 export type Item = Tab | Folder;
@@ -50,6 +68,38 @@ export interface Space {
   readonly icon: string | null;
 }
 
+export interface MediaCard {
+  readonly tabId: string;
+  readonly title: string;
+  readonly artist: string;
+  readonly favicon: string | null;
+  readonly playing: boolean;
+  readonly muted: boolean;
+  readonly visible: boolean;
+  readonly sharing: boolean;
+  readonly canPip: boolean;
+  readonly inPip: boolean;
+  readonly canPlayPause: boolean;
+  readonly canPrev: boolean;
+  readonly canNext: boolean;
+  readonly canSeek: boolean;
+  readonly hasPosition: boolean;
+  readonly position: number;
+  readonly duration: number;
+  readonly playbackRate: number;
+  readonly hasMic: boolean;
+  readonly hasCamera: boolean;
+  readonly canMuteMic: boolean;
+  readonly canMuteCamera: boolean;
+  readonly micMuted: boolean;
+  readonly cameraMuted: boolean;
+}
+
+export interface MediaBarState {
+  readonly barVisible: boolean;
+  readonly cards: readonly MediaCard[];
+}
+
 export interface SidebarModel {
   // Essentials of the active Space's profile container, in grid order.
   readonly essentials: readonly Tab[];
@@ -60,6 +110,8 @@ export interface SidebarModel {
   // order. Folders hold pinned tabs only.
   readonly pinned: readonly Item[];
   readonly tabs: readonly Tab[];
+  // Media and WebRTC sharing control cards at the bottom of the sidebar.
+  readonly media?: MediaBarState;
 }
 
 // User actions the sidebar sends back to the browser. The browser validates
@@ -80,4 +132,8 @@ export interface SidebarActions {
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
   createNew(): void;
+  toggleMute?(tabId: string): void;
+  mediaAction?(tabId: string, action: string): void;
+  mediaSeek?(tabId: string, positionSeconds: number): void;
+  retryLiveFolder?(folderId: string): void;
 }

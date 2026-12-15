@@ -807,6 +807,288 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         actual=lf2["items"],
     )
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_live_folder_visible_ui")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+
+        # Verify the rendered folder row for fid in the sidebar DOM.
+        row_info = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const f = document.querySelector('[data-open="folder"][data-id={json.dumps(fid)}]');
+                if (!f) return null;
+                const r = f.getBoundingClientRect();
+                const name = f.querySelector('[data-open="folder-name"]')?.textContent || '';
+                const rss = f.querySelector('g.live-rss-glyph');
+                return {{
+                    visible: r.width > 0 && r.height > 0 && f.checkVisibility(),
+                    width: r.width, height: r.height,
+                    live: f.hasAttribute('live-folder'),
+                    collapsed: f.hasAttribute('collapsed'),
+                    name,
+                    rssVisible: rss ? getComputedStyle(rss).display !== 'none' : false,
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered Live Folder row in sidebar",
+        )
+        ctx.assert_eq(row_info["live"], True, "rendered folder has live-folder attribute")
+        ctx.assert_eq(row_info["collapsed"], True, "rendered live folder starts collapsed")
+        ctx.assert_eq(row_info["name"], "News", "rendered live folder displays name")
+        ctx.assert_eq(row_info["rssVisible"], True, "rendered live folder displays fallback RSS icon")
+
+        # Drive creation from the visible sidebar context menu (RSS URL dialog).
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '[data-open="space-scroll"]'}, button="right")
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"menu-new-rss-live-folder\"]'))"),
+            timeout=4.0,
+            interval=0.1,
+            what="sidebar context menu shows Live Folder RSS Feed option",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="menu-new-rss-live-folder"]'})
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"),
+            timeout=4.0,
+            interval=0.1,
+            what="RSS URL dialog opened",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor input[name="url"]'})
+        b.call("input.type", window=w1, text=fx.url("rss-rich.xml"))
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor button[value="save"]'})
+
+        rich_fid = wait_until(
+            lambda: sb_eval("""(() => {
+                for (const f of document.querySelectorAll('[data-open="folder"][live-folder]')) {
+                    const name = f.querySelector('[data-open="folder-name"]')?.textContent || '';
+                    if (name === 'Rich Desk Feed') return f.dataset.id;
+                }
+                return null;
+            })()"""),
+            timeout=10.0,
+            interval=0.2,
+            what="UI-created RSS Live Folder fetched feed title",
+        )
+        # Wait for feed favicon and all 6 items to arrive.
+        rich_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["item_count"] == 6 and st.get("icon") else None,
+            timeout=8.0,
+            interval=0.2,
+            what="Rich Desk Feed fetched 6 items and feed favicon",
+        )
+        ctx.assert_true(str(rich_meta["icon"]).startswith("data:image/svg+xml;base64,"),
+                        "feed favicon fetched as data URI", actual=rich_meta["icon"])
+        icon_href = wait_until(
+            lambda: sb_eval(f"""document.querySelector('[data-open="folder"][data-id={json.dumps(rich_fid)}] g.icon > image')?.getAttribute('href') || ''"""),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered folder icon displays fetched feed favicon",
+        )
+        ctx.assert_true(icon_href.startswith("data:image/svg+xml;base64,"),
+                        "rendered SVG image href uses fetched feed favicon", actual=icon_href)
+
+        # Click rendered folder label to expand and verify item sublabel DOM.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'[data-open="folder"][data-id="{rich_fid}"] > [data-open="folder-label"]'})
+        sub_info = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const f = document.querySelector('[data-open="folder"][data-id={json.dumps(rich_fid)}]');
+                const tabs = f ? Array.from(f.querySelectorAll('[data-open="folder-items"] [data-open="tab"]')) : [];
+                if (tabs.length < 6) return null;
+                const first = tabs[0];
+                const sub = first.querySelector('[data-open="tab-sublabel"]');
+                const r = first.getBoundingClientRect();
+                return {{
+                    count: tabs.length,
+                    collapsed: f.hasAttribute('collapsed'),
+                    visible: r.width > 0 && r.height > 0 && first.checkVisibility(),
+                    showSublabel: first.hasAttribute('show-sublabel'),
+                    sublabelText: sub?.textContent || '',
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="expanded Live Folder renders child rows with sublabels",
+        )
+        ctx.assert_eq(sub_info["collapsed"], False, "clicking folder label expanded Live Folder")
+        ctx.assert_eq(sub_info["showSublabel"], True, "managed Live Folder item sets show-sublabel")
+        ctx.assert_eq(sub_info["sublabelText"], "Reporter A", "managed item renders author sublabel")
+
+        # Open Live Folder context menu via real right-click and verify options.
+        rich_label_sel = f'[data-open="folder"][data-id="{rich_fid}"] > [data-open="folder-label"]'
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        menu_items = wait_until(
+            lambda: sb_eval("""(() => {
+                const m = document.querySelector('#tab-menu:popover-open');
+                if (!m) return null;
+                return {
+                    status: Boolean(m.querySelector('[data-open="lf-status"]')),
+                    refresh: Boolean(m.querySelector('[data-open="lf-refresh"]')),
+                    interval: Boolean(m.querySelector('[data-open="lf-interval-menu"]')),
+                    editUrl: Boolean(m.querySelector('[data-open="lf-edit-url"]')),
+                    limit: Boolean(m.querySelector('[data-open="lf-limit-menu"]')),
+                    range: Boolean(m.querySelector('[data-open="lf-range-menu"]')),
+                    deleteBtn: Boolean(m.querySelector('[data-open="folder-menu-delete"]')),
+                    subfolder: Boolean(m.querySelector('[data-open="folder-menu-subfolder"]')),
+                };
+            })()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="Live Folder context menu rendered all Zen options",
+        )
+        ctx.assert_eq(menu_items["status"], True, "context menu has last-fetched status")
+        ctx.assert_eq(menu_items["refresh"], True, "context menu has Refresh")
+        ctx.assert_eq(menu_items["interval"], True, "context menu has Fetch Interval")
+        ctx.assert_eq(menu_items["editUrl"], True, "context menu has Feed URL")
+        ctx.assert_eq(menu_items["limit"], True, "context menu has Item Limit")
+        ctx.assert_eq(menu_items["range"], True, "context menu has Time Range")
+        ctx.assert_eq(menu_items["deleteBtn"], True, "context menu has Delete Folder")
+        ctx.assert_eq(menu_items["subfolder"], False, "Live Folder hides New Subfolder")
+
+        # Set Item Limit to 5 via real clicks in the context menu, then restore 10.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="5"]'})
+        wait_until(
+            lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 5 and st["item_count"] == 5,
+            timeout=6.0,
+            interval=0.15,
+            what="Item Limit 5 pruned items from 6 to 5",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-limit-menu\"]'))"), timeout=4.0, interval=0.1, what="limit menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="10"]'})
+        wait_until(
+            lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 10 and st["item_count"] == 6,
+            timeout=6.0,
+            interval=0.15,
+            what="Item Limit 10 restored all 6 items",
+        )
+
+        # Set Time Range to Last hour (3600000ms) -> filters out 2h-old Old Story 6.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-range-menu\"]'))"), timeout=4.0, interval=0.1, what="range menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-range-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-time-range"][data-value="3600000"]'})
+        tr_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["time_range_ms"] == 3600000 and st["item_count"] == 5 else None,
+            timeout=6.0,
+            interval=0.15,
+            what="Time Range 1h filtered out Old Story 6",
+        )
+        ctx.assert_true(
+            all(not it["url"].endswith("/p/rich-old") for it in tr_meta["items"]),
+            "Old Story 6 filtered by Time Range",
+            actual=tr_meta["items"],
+        )
+
+        # Click Refresh menu entry -> updates last_fetched_ms.
+        prev_fetched = tr_meta["last_fetched_ms"]
+        time.sleep(0.05)
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-refresh\"]'))"), timeout=4.0, interval=0.1, what="refresh menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-refresh"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["last_fetched_ms"] > prev_fetched,
+            timeout=6.0,
+            interval=0.15,
+            what="Refresh menu item fetched and updated last_fetched_ms",
+        )
+
+        # Set Fetch Interval to 15 minutes via real clicks in the context menu.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-interval-menu\"]'))"), timeout=4.0, interval=0.1, what="interval menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval"][data-value="900000"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["interval_ms"] == 900000,
+            timeout=5.0,
+            interval=0.1,
+            what="Fetch Interval updated to 15 minutes",
+        )
+
+        # Rename Folder via context menu -> updates folder name in model and DOM.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-rename\"]'))"), timeout=4.0, interval=0.1, what="rename menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-rename"]'})
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#folder-editor[open]'))"), timeout=4.0, interval=0.1, what="folder rename dialog opened")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#folder-editor input[name="name"]'})
+        b.call("input.key", window=w1, chord="Accel+A")
+        b.call("input.type", window=w1, text="Renamed Desk")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#folder-editor button[value="save"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["name"] == "Renamed Desk",
+            timeout=5.0,
+            interval=0.1,
+            what="Rename Folder updated name",
+        )
+
+        # Unload All Tabs via context menu -> unloads a loaded child tab.
+        sample_tab = b.call("live_folder.get", folder=rich_fid)["items"][0]
+        b.call("tab.activate", window=w1, tab=sample_tab["tab"])
+        b.wait_for_load(sample_tab["tab"], expected_url=sample_tab["url"])
+        b.call("tab.activate", window=w1, tab=l0)
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-unload\"]'))"), timeout=4.0, interval=0.1, what="unload menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-unload"]'})
+        wait_until(
+            lambda: b.call("tab.get", tab=sample_tab["tab"])["loaded"] is False,
+            timeout=5.0,
+            interval=0.1,
+            what="Unload All Tabs unloaded managed tab",
+        )
+
+        # Edit Feed URL to a slow feed, then immediately edit again to rss-alt.xml while in flight:
+        # verifies URL edit fetches new feed AND cancels/ignores stale in-flight response.
+        def _edit_feed_url(new_url: str) -> None:
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+            wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-edit-url\"]'))"), timeout=4.0, interval=0.1, what="edit URL menu item visible")
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-edit-url"]'})
+            wait_until(lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"), timeout=4.0, interval=0.1, what="edit URL dialog opened")
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor input[name="url"]'})
+            b.call("input.key", window=w1, chord="Accel+A")
+            b.call("input.type", window=w1, text=new_url)
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor button[value="save"]'})
+
+        _edit_feed_url(fx.url("rss-slow.xml?delay=1200"))
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["loading"] is True,
+            timeout=4.0,
+            interval=0.05,
+            what="slow feed refresh started in flight",
+        )
+        _edit_feed_url(fx.url("rss-alt.xml"))
+        alt_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["url"] == fx.url("rss-alt.xml")
+            and sorted(it["url"] for it in st["items"]) == [fx.url("p/alt-1"), fx.url("p/alt-2")] else None,
+            timeout=6.0,
+            interval=0.1,
+            what="URL edit fetched rss-alt.xml immediately",
+        )
+        time.sleep(1.5)
+        after_slow = b.call("live_folder.get", folder=rich_fid)
+        ctx.assert_eq(
+            sorted(it["url"] for it in after_slow["items"]),
+            [fx.url("p/alt-1"), fx.url("p/alt-2")],
+            "stale in-flight slow feed response did not overwrite edited URL items",
+        )
+        ctx.assert_eq(alt_meta["url"], fx.url("rss-alt.xml"), "edited feed URL persisted")
+
+        # Delete UI-created Live Folder via context menu before continuing.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-delete\"]'))"), timeout=4.0, interval=0.1, what="delete menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-delete"]'})
+        wait_until(
+            lambda: sb_eval(f"!document.querySelector('[data-open=\"folder\"][data-id={json.dumps(rich_fid)}]')"),
+            timeout=5.0,
+            interval=0.1,
+            what="UI-created Live Folder removed from DOM on delete",
+        )
+        try:
+            b.call("live_folder.get", folder=rich_fid)
+        except ProtocolError as pe:
+            ctx.assert_eq(pe.code, "no_such_folder", "deleted Live Folder removed from C++ service")
+        else:
+            raise ScenarioFailure(ctx.current_step, "assert", "deleted Live Folder still returned by live_folder.get")
+
     ctx.step("after_3")
     item1 = next(it for it in lf2["items"] if it["url"].endswith("/p/rss-1"))
     b.call("tab.close", tab=item1["tab"])
@@ -879,6 +1161,66 @@ def p1_10_live_folder_http_error_preserves_tabs(b: Any, fx: FixtureServer, ctx: 
     lf3 = b.call("live_folder.get", folder=fid)
     ctx.assert_eq(lf3["error"], "failed-fetch", "HTTP 503 enters failed-fetch error state")
     ctx.assert_eq(lf3["item_count"], 2, "existing managed tabs preserved during fetch error")
+
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_live_folder_error_ui_and_retry")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        btn_sel = f'[data-open="folder"][data-id="{fid}"] > [data-open="folder-reset"][live-folder-action="{fid}"]'
+        err_btn = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(btn_sel)});
+                if (!btn) return null;
+                const r = btn.getBoundingClientRect();
+                const svg = btn.querySelector('.live-folder-error-icon');
+                return {{
+                    visible: r.width > 0 && r.height > 0 && btn.checkVisibility(),
+                    error: btn.getAttribute('data-error'),
+                    iconVisible: svg ? getComputedStyle(svg).display !== 'none' : false,
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="visible Live Folder error indicator button",
+        )
+        ctx.assert_eq(err_btn["error"], "failed-fetch", "error button reflects failed-fetch state")
+        ctx.assert_eq(err_btn["iconVisible"], True, "error warning SVG is visible")
+
+        # Recover feed and click the visible error retry button with real input.click.
+        fx.rss_flaky_fail = False
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": btn_sel})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=fid)["error"] is None,
+            timeout=8.0,
+            interval=0.15,
+            what="clicking error indicator retried fetch and cleared error",
+        )
+        wait_until(
+            lambda: sb_eval(f"!document.querySelector({json.dumps(btn_sel)})"),
+            timeout=5.0,
+            interval=0.1,
+            what="error indicator cleared from sidebar DOM after retry",
+        )
+
+        # Failed first fetch with empty name must keep name empty (no hostname fallback),
+        # then populate real feed title once a retry succeeds.
+        fx.rss_flaky_fail = True
+        unnamed_fid = b.call("live_folder.create", window=w1, type="rss", url=fx.url("rss-flaky"), name="")["folder"]
+        unnamed_err = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=unnamed_fid))["error"] == "failed-fetch" and not st["loading"] else None,
+            timeout=6.0,
+            interval=0.1,
+            what="unnamed Live Folder failed first fetch",
+        )
+        ctx.assert_eq(unnamed_err["name"], "", "failed first fetch does not invent hostname as folder name")
+        fx.rss_flaky_fail = False
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'[data-open="folder"][data-id="{unnamed_fid}"] > [data-open="folder-reset"][live-folder-action="{unnamed_fid}"]'})
+        unnamed_ok = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=unnamed_fid))["error"] is None and st["name"] == "Flaky Feed" else None,
+            timeout=6.0,
+            interval=0.1,
+            what="retry populated real feed title on previously unnamed Live Folder",
+        )
+        ctx.assert_eq(unnamed_ok["name"], "Flaky Feed", "successful fetch populated feed title")
 
 
 # =============================================================================
@@ -1251,6 +1593,255 @@ def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: Sce
     ctx.assert_eq(c0["artist"], "Tester", "media card displays MediaSession artist")
     ctx.assert_eq(c0["playing"], True, "media card playing")
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_media_bar_visible_ui")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        card_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        dom_card = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const bar = document.querySelector('[data-open="media-controls"]');
+                const card = document.querySelector({json.dumps(card_sel)});
+                if (!bar || bar.hidden || !card) return null;
+                const br = bar.getBoundingClientRect();
+                const cr = card.getBoundingClientRect();
+                return {{
+                    barVisible: br.width > 0 && br.height > 0 && bar.checkVisibility(),
+                    cardVisible: cr.width > 0 && cr.height > 0 && card.checkVisibility(),
+                    barWidth: br.width, barHeight: br.height,
+                    title: card.querySelector('[data-open="media-title"]')?.textContent || '',
+                    artist: card.querySelector('[data-open="media-artist"]')?.textContent || '',
+                    playing: card.classList.contains('playing'),
+                    muted: card.hasAttribute('muted'),
+                    playDisabled: card.querySelector('[data-open="media-playpause"]')?.disabled,
+                    nextDisabled: card.querySelector('[data-open="media-next"]')?.disabled,
+                    prevDisabled: card.querySelector('[data-open="media-prev"]')?.disabled,
+                }};
+            }})()""")) and info["barVisible"] and info["cardVisible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media bar and card in sidebar DOM",
+        )
+        ctx.assert_true(dom_card["barWidth"] > 100 and dom_card["barHeight"] >= 28,
+                        "media bar has non-trivial rendered geometry", actual=dom_card)
+        ctx.assert_eq(dom_card["title"], "Track One", "rendered media card title matches")
+        ctx.assert_eq(dom_card["artist"], "Tester", "rendered media card artist matches")
+        ctx.assert_eq(dom_card["playing"], True, "rendered media card has playing state")
+        ctx.assert_eq(dom_card["playDisabled"], False, "play/pause button enabled")
+        ctx.assert_eq(dom_card["nextDisabled"], False, "nexttrack button enabled")
+        ctx.assert_eq(dom_card["prevDisabled"], False, "previoustrack button enabled")
+
+        layout = b.call("ui.layout", window=w1)
+        mc_region = layout["regions"].get("media_controls")
+        ctx.assert_true(mc_region is not None and mc_region["visible"] and mc_region["height"] >= 28,
+                        "ui.layout reports visible media_controls region", actual=mc_region)
+
+        # Click rendered nexttrack button via real input.click and verify page handler fired.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-next"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('next-count').textContent") == "1",
+            timeout=5.0,
+            interval=0.1,
+            what="real click on media-next triggered MediaSession nexttrack handler",
+        )
+
+        # Click rendered mute button via real input.click -> mutes, click again -> unmutes.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.hasAttribute('muted') === true"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered mute click set muted attribute",
+        )
+        ctx.assert_eq(next(c for c in b.call("media.state", window=w1)["cards"] if c["tab"] == a)["muted"], True,
+                      "C++ model agrees mute toggled on via visible button")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.hasAttribute('muted') === false"),
+            timeout=5.0,
+            interval=0.1,
+            what="second mute click unmuted card",
+        )
+
+        # Verify playing tab row shows Zen's speaker audio indicator and click toggles mute without switching tabs.
+        tab_audio_sel = f'[data-open="tab"][data-id="{a}"] [data-open="tab-audio"]'
+        audio_btn = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const row = document.querySelector('[data-open="tab"][data-id={json.dumps(a)}]');
+                const btn = row?.querySelector('[data-open="tab-audio"]');
+                if (!row || !btn) return null;
+                const r = btn.getBoundingClientRect();
+                const playingIcon = btn.querySelector('.icon-playing');
+                const mutedIcon = btn.querySelector('.icon-muted');
+                return {{
+                    audible: row.hasAttribute('audible'),
+                    muted: row.hasAttribute('muted'),
+                    visible: r.width > 0 && r.height > 0 && btn.checkVisibility(),
+                    playingShown: playingIcon ? getComputedStyle(playingIcon).display !== 'none' : false,
+                    mutedShown: mutedIcon ? getComputedStyle(mutedIcon).display !== 'none' : false,
+                }};
+            }})()""")) and info["audible"] and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="playing tab row displays speaker audio button",
+        )
+        ctx.assert_eq(audio_btn["playingShown"], True, "tab audio button displays playing speaker icon")
+        ctx.assert_eq(audio_btn["mutedShown"], False, "tab audio button hides muted icon while unmuted")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": tab_audio_sel})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const row = document.querySelector('[data-open="tab"][data-id={json.dumps(a)}]');
+                const mutedIcon = row?.querySelector('[data-open="tab-audio"] .icon-muted');
+                return Boolean(row?.hasAttribute('muted')) && mutedIcon && getComputedStyle(mutedIcon).display !== 'none';
+            }})()"""),
+            timeout=5.0,
+            interval=0.1,
+            what="clicking tab audio button muted tab and switched to muted speaker icon",
+        )
+        ctx.assert_eq(b.call("ui.state", window=w1)["content"]["tab"], b_tab,
+                      "clicking tab audio button did not switch active tab")
+        ctx.assert_eq(next(c for c in b.call("media.state", window=w1)["cards"] if c["tab"] == a)["muted"], True,
+                      "tab audio button click updated C++ mute state")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": tab_audio_sel})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector('[data-open=\"tab\"][data-id={json.dumps(a)}]')?.hasAttribute('muted') === false"),
+            timeout=5.0,
+            interval=0.1,
+            what="second tab audio button click unmuted tab",
+        )
+
+        # Click rendered play/pause button via real input.click -> assert real fixture <audio>.paused transitions.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.classList.contains('playing') === false")
+            and b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered play/pause click paused fixture audio element",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.classList.contains('playing') === true")
+            and b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="second play/pause click resumed fixture audio element",
+        )
+
+        # Pause tab A temporarily to isolate seek, PiP hide, and disabled-actions checks.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="tab A paused before seek/PiP checks",
+        )
+        b.call("media.action", window=w1, tab=a, action="close")
+
+        # Seekable + PiP tab: verify real seek updates audio.currentTime and PiP hides the media bar.
+        seek_url = fx.url("media?title=Seekable&artist=DJ&seek=1&pip=1")
+        seek_tab = b.call("tab.open", window=w1, url=seek_url, space=s1, foreground=True)["tab"]
+        b.wait_for_load(seek_tab, expected_url=seek_url)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": seek_tab, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        seek_card_sel = f'[data-open="media-card"][data-tab-id="{seek_tab}"]'
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(seek_card_sel)})?.checkVisibility())"),
+            timeout=6.0,
+            interval=0.1,
+            what="seekable media card visible",
+        )
+        # Focus within card to reveal progress bar, click center (50% of 5s = 2.5s), verify audio.currentTime moved.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{seek_card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const bar = document.querySelector({json.dumps(seek_card_sel + ' [data-open="media-progress-bar"]')});
+                const soh = bar?.closest('.show-on-hover');
+                if (!bar || !soh || bar.disabled) return false;
+                const r = bar.getBoundingClientRect();
+                return r.width > 20 && r.height > 0 && bar.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="seek progress bar revealed and enabled",
+        )
+        b.call("page.eval", target={"tab": seek_tab}, js="document.getElementById('player').currentTime = 0.05; true")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{seek_card_sel} [data-open="media-progress-bar"]'})
+        seeked_time = wait_until(
+            lambda: t if (t := b.call("page.eval", target={"tab": seek_tab}, js="document.getElementById('player').currentTime")) >= 2.0 else None,
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media-progress-bar moved fixture audio.currentTime",
+        )
+        ctx.assert_true(2.0 <= seeked_time <= 4.9, "seek updated audio.currentTime near midpoint", actual=seeked_time)
+
+        # Enter Picture-in-Picture on seek_tab -> backgrounding it must hide the media bar; exiting PiP restores it.
+        b.call("tab.activate", tab=seek_tab, window=w1)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": seek_tab, "selector": "#enter-pip"})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": seek_tab}, js="Boolean(document.pictureInPictureElement)") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="seek_tab entered Picture-in-Picture",
+        )
+        b.call("tab.activate", tab=b_tab, window=w1)
+        time.sleep(0.8)
+        ctx.assert_eq(b.call("media.state", window=w1)["bar_visible"], False,
+                      "PiP hides media bar even when tab is backgrounded")
+        ctx.assert_eq(sb_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"), True,
+                      "media bar stays hidden in DOM while tab is in PiP")
+        b.call("page.eval", target={"tab": seek_tab}, js="document.exitPictureInPicture(); true")
+        wait_until(
+            lambda: b.call("media.state", window=w1)["bar_visible"] is True
+            and sb_eval(f"Boolean(document.querySelector({json.dumps(seek_card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="exiting PiP restored media bar for background playing tab",
+        )
+        b.call("tab.close", tab=seek_tab)
+
+        # Minimal MediaSession tab (no next/prev/seek handlers): unsupported actions must be disabled.
+        min_url = fx.url("media?title=Minimal&artist=Solo&minimal=1")
+        min_tab = b.call("tab.open", window=w1, url=min_url, space=s1, foreground=True)["tab"]
+        b.wait_for_load(min_tab, expected_url=min_url)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": min_tab, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        min_card_sel = f'[data-open="media-card"][data-tab-id="{min_tab}"]'
+        min_btns = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const c = document.querySelector({json.dumps(min_card_sel)});
+                if (!c || !c.checkVisibility()) return null;
+                return {{
+                    playDisabled: Boolean(c.querySelector('[data-open="media-playpause"]')?.disabled),
+                    nextDisabled: Boolean(c.querySelector('[data-open="media-next"]')?.disabled),
+                    prevDisabled: Boolean(c.querySelector('[data-open="media-prev"]')?.disabled),
+                    seekDisabled: Boolean(c.querySelector('[data-open="media-progress-bar"]')?.disabled),
+                    posHidden: c.hasAttribute('media-position-hidden'),
+                }};
+            }})()""")) else None,
+            timeout=6.0,
+            interval=0.1,
+            what="minimal media card rendered",
+        )
+        ctx.assert_eq(min_btns["playDisabled"], False, "supported play/pause stays enabled")
+        ctx.assert_eq(min_btns["nextDisabled"], True, "unsupported nexttrack button is disabled")
+        ctx.assert_eq(min_btns["prevDisabled"], True, "unsupported previoustrack button is disabled")
+        ctx.assert_eq(min_btns["seekDisabled"], True, "unsupported seek progress bar is disabled")
+        b.call("tab.close", tab=min_tab)
+
+        # Resume tab A so the remainder of P1-13 proceeds with tab A playing in background.
+        b.call("tab.activate", tab=a, window=w1)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": a, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        wait_until(
+            lambda: any(c["tab"] == a and c["visible"] for c in b.call("media.state", window=w1)["cards"]),
+            timeout=6.0,
+            interval=0.15,
+            what="tab A media card visible again for after_3",
+        )
+
     ctx.step("after_3")
     b.call("media.action", window=w1, tab=a, action="mute")
     ms3 = b.call("media.state", window=w1)
@@ -1265,6 +1856,71 @@ def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: Sce
         interval=0.15,
         what="media card hidden when playing tab becomes active",
     )
+    if ctx.is_open() and not ctx.negative:
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media bar hidden in sidebar DOM when playing tab is active",
+        )
+        # Switch away again and click card body (media-info) to focus playing tab A.
+        b.call("tab.activate", tab=b_tab, window=w1)
+        card_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="media card reappeared after switching away",
+        )
+        # Focus within media bar via mute button so show-on-hover media-info reveals, then click card body.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const info = document.querySelector({json.dumps(card_sel + ' [data-open="media-info"]')});
+                const soh = info?.closest('.show-on-hover');
+                if (!info || !soh) return false;
+                const r = info.getBoundingClientRect();
+                return r.width > 0 && r.height > 10 && info.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="media info area revealed on focus-within",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-info"]'})
+        wait_until(
+            lambda: b.call("ui.state", window=w1)["content"]["tab"] == a,
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media card body activated playing tab A",
+        )
+        # Switch away again and verify keyboard Enter on role=button media-info activates tab A.
+        b.call("tab.activate", tab=b_tab, window=w1)
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="media card reappeared for keyboard test",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const info = document.querySelector({json.dumps(card_sel + ' [data-open="media-info"]')});
+                if (!info) return false;
+                info.focus();
+                return document.activeElement === info;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="focused media-info role=button",
+        )
+        b.call("input.key", window=w1, chord="Enter")
+        wait_until(
+            lambda: b.call("ui.state", window=w1)["content"]["tab"] == a,
+            timeout=5.0,
+            interval=0.1,
+            what="Enter on media-info role=button activated playing tab A",
+        )
 
 
 def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -1305,6 +1961,107 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ctx.ref("front_title", vis[0]["title"])
     ctx.ref("back_title", vis[1]["title"])
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_media_stack_dom")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        stack = wait_until(
+            lambda: info if (info := sb_eval("""(() => {
+                const bar = document.querySelector('[data-open="media-controls"]');
+                if (!bar || bar.hidden) return null;
+                const cards = Array.from(bar.querySelectorAll('[data-open="media-card"]'));
+                if (cards.length !== 2) return null;
+                return {
+                    behind: bar.style.getPropertyValue('--open-media-stack-behind'),
+                    cards: cards.map(c => ({
+                        tabId: c.dataset.tabId,
+                        title: c.querySelector('[data-open="media-title"]')?.textContent || '',
+                        stackedBehind: c.hasAttribute('stacked-behind'),
+                        zIndex: Number(c.style.zIndex),
+                        peekLevel: c.style.getPropertyValue('--open-media-card-peek-level'),
+                    })),
+                };
+            })()""")) else None,
+            timeout=5.0,
+            interval=0.1,
+            what="2 stacked media cards rendered in sidebar DOM",
+        )
+        ctx.assert_eq(stack["behind"], "1", "toolbar sets --open-media-stack-behind=1 for 2 cards")
+        ctx.assert_eq(stack["cards"][0]["title"], "Second", "front DOM card is newest session")
+        ctx.assert_eq(stack["cards"][0]["stackedBehind"], False, "front DOM card is not stacked-behind")
+        ctx.assert_eq(stack["cards"][1]["title"], "First", "back DOM card is older session")
+        ctx.assert_eq(stack["cards"][1]["stackedBehind"], True, "back DOM card has stacked-behind")
+        ctx.assert_true(stack["cards"][0]["zIndex"] > stack["cards"][1]["zIndex"],
+                        "front DOM card z-index exceeds back card", actual=stack["cards"])
+
+        # Covered back card click must fail hit-test with protocol error and never hit front tab B.
+        front_sel = f'[data-open="media-card"][data-tab-id="{b_tab}"]'
+        back_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        try:
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        except ProtocolError as pe:
+            ctx.assert_eq(pe.code, "not_visible", "covered back card click rejected as obscured")
+        else:
+            raise ScenarioFailure(ctx.current_step, "assert", "covered back card click unexpectedly succeeded")
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused"),
+            False,
+            "rejected back card click did not pause front tab B",
+        )
+
+        # Expand stack via front card click: front card pauses B only; then back card pauses A only.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{front_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="front card paused tab B player",
+        )
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused"),
+            False,
+            "front card click left tab A playing",
+        )
+        # Focus-within expands the stack so back card A is now topmost at its own button center.
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(back_sel + ' [data-open="media-playpause"]')});
+                if (!btn) return false;
+                const r = btn.getBoundingClientRect();
+                const hit = document.elementFromPoint(Math.floor(r.x + r.width / 2), Math.floor(r.y + r.height / 2));
+                return Boolean(hit && (hit === btn || btn.contains(hit)));
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="expanded stack uncovered back card play/pause button",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="back card paused its own tab A player",
+        )
+        # Resume B via front card -> A stays paused; then resume A via back card.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{front_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="front card resumed tab B player",
+        )
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused"),
+            True,
+            "front card resume left tab A paused",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="back card resumed tab A player",
+        )
+
     ctx.step("after_4")
     b.call("tab.close", tab=b_tab)
 
@@ -1332,6 +2089,39 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
         b.call("tab.activate", window=peer, tab=c)
         wait_until(lambda: card(peer, True)["visible"], timeout=6, interval=.1, what="card in destination window")
         ctx.assert_eq(card(peer, True)["title"], "First", "moved session retains its metadata")
+
+        # Verify clicking rendered close button dismisses card in both DOM and C++.
+        peer_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": peer}, js=js)
+        peer_card = f'[data-open="media-card"][data-tab-id="{a}"]'
+        wait_until(
+            lambda: peer_eval(f"Boolean(document.querySelector({json.dumps(peer_card)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media card visible in destination window",
+        )
+        # Click mute first to focus within media-controls and reveal show-on-hover close button.
+        b.call("input.click", window=peer, target={"surface": "sidebar", "selector": f'{peer_card} [data-open="media-mute"]'})
+        wait_until(
+            lambda: peer_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(peer_card + ' [data-open="media-close"]')});
+                const soh = btn?.closest('.show-on-hover');
+                if (!btn || !soh) return false;
+                const r = btn.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && btn.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="media close button revealed on focus-within",
+        )
+        b.call("input.click", window=peer, target={"surface": "sidebar", "selector": f'{peer_card} [data-open="media-close"]'})
+        wait_until(
+            lambda: peer_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"),
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media-close hid media bar in DOM",
+        )
+        ctx.assert_eq(b.call("media.state", window=peer)["bar_visible"], False,
+                      "clicking media-close dismissed card in C++ model")
 
 
 # =============================================================================

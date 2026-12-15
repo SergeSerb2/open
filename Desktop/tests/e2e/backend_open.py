@@ -328,6 +328,7 @@ class OpenBackend:
             f"--user-data-dir={self.profile_dir}",
             f"--automation-socket={self.socket_path}",
             "--host-resolver-rules=MAP fixture.test 127.0.0.1, MAP alt.test 127.0.0.1",
+            "--test-type",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-search-engine-choice-screen",

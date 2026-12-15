@@ -5,10 +5,16 @@
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
 #include "open/overlays.h"
+#include "open/surfaces.h"
 #include "ui/base/base_window.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/controls/webview/webview.h"
+#include "ui/views/focus/focus_manager.h"
 
 namespace open_desktop::automation {
 namespace {
@@ -116,6 +122,22 @@ base::DictValue SendText(BrowserWindowInterface* window,
   }
   NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   NSResponder* responder = native.firstResponder;
+  if (auto* view = BrowserView::GetBrowserViewForBrowser(window)) {
+    auto* focused = view->GetFocusManager()->GetFocusedView();
+    auto* sidebar =
+        static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+    auto* page = view->GetActiveContentsWebView();
+    auto* web = (sidebar && sidebar->Contains(focused)) ? sidebar
+                : (page && page->Contains(focused))     ? page
+                                                        : nullptr;
+    if (web && web->web_contents() &&
+        web->web_contents()->GetRenderWidgetHostView()) {
+      responder = web->web_contents()
+                      ->GetRenderWidgetHostView()
+                      ->GetNativeView()
+                      .GetNativeNSView();
+    }
+  }
   if (![responder conformsToProtocol:@protocol(NSTextInputClient)]) {
     return Error("not_visible", "No focused text input");
   }

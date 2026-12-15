@@ -14,7 +14,9 @@ struct Row {
   bool unloaded;
   bool multiselected;
   bool audible;
+  bool muted;
   string? split_id;
+  string? sublabel;
 };
 
 struct Folder {
@@ -23,6 +25,43 @@ struct Folder {
   bool collapsed;
   array<string> revealed;
   array<Item> items;
+  bool is_live_folder;
+  string? live_type;
+  string? live_url;
+  string? live_icon;
+  string? live_error;
+  bool live_loading;
+  double live_last_fetched_ms;
+  double live_interval_ms;
+  int32 live_max_items;
+  double live_time_range_ms;
+};
+
+struct MediaCard {
+  string tab_id;
+  string title;
+  string artist;
+  string? favicon_url;
+  bool playing;
+  bool muted;
+  bool visible;
+  bool sharing;
+  bool can_pip;
+  bool in_pip;
+  bool can_play_pause;
+  bool can_prev;
+  bool can_next;
+  bool can_seek;
+  bool has_position;
+  double position;
+  double duration;
+  double playback_rate;
+  bool has_mic;
+  bool has_camera;
+  bool can_mute_mic;
+  bool can_mute_camera;
+  bool mic_muted;
+  bool camera_muted;
 };
 
 union Item {
@@ -50,6 +89,8 @@ struct SidebarModel {
   string calendar_anchor;
   bool calendar_prompt;
   map<string, string> calendar_contexts;
+  bool media_bar_visible;
+  array<MediaCard> media_cards;
 };
 
 struct SidebarRegion {
@@ -107,6 +148,14 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   ImportFile(string source, string json) => (bool accepted);
   ExportSpace() => (string json);
   OpenTabMenu(string id, int32 x, int32 y);
+  ToggleMute(string id);
+  MediaAction(string tab_id, string action);
+  MediaSeek(string tab_id, double position_seconds);
+  CreateLiveFolder(string type, string url, string name) => (string? folder_id);
+  RefreshLiveFolder(string id);
+  UpdateLiveFolder(string id, string? url, double interval_ms, int32 max_items, double time_range_ms);
+  RetryLiveFolder(string id);
+  DeleteFolder(string id);
 };
 
 // Bound only to the on-demand Glance controls in the owning window.

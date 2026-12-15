@@ -6,12 +6,29 @@
 // under the pointer and the keyboard focus survive title and order changes.
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
-import { folderIcon } from "./folder-icon.js";
+import { folderIcon, updateFolderIcon } from "./folder-icon.js";
+import { mountMediaControls } from "./media.js";
 const kSvgNs = "http://www.w3.org/2000/svg";
 // Own glyphs (hard rule 1: no reference icons). 16px boxes.
 const kPlusPath = "M8 2.75v10.5M2.75 8h10.5";
 const kDotsPath = "M3 8h.01M8 8h.01M13 8h.01";
 const kDartPath = "M8 2.5v8M4.5 7.5 8 11l3.5-3.5M4 13.5h8";
+// Own 16x16 speaker glyphs for tab audio indicator (hard rule 1: no reference icons).
+const kTabAudioPaths = [
+    "M2.5 6h2.75l3.25-2.75v9.5L5.25 10H2.5Z",
+    "M10.75 5.5a3.5 3.5 0 0 1 0 5",
+    "M12.75 3.75a6 6 0 0 1 0 8.5",
+];
+const kTabAudioMutedPaths = [
+    "M2.5 6h2.75l3.25-2.75v9.5L5.25 10H2.5Z",
+    "M10.5 5.75 14 9.25M14 5.75 10.5 9.25",
+];
+// Own 16x16 warning triangle glyph for Live Folder fetch errors (hard rule 1).
+const kErrorPaths = [
+    "M8 2.5 14 13H2Z",
+    "M8 6.25v3.25",
+    "M8 11.25h.01",
+];
 const kLibraryPaths = [
     "M4.5 9.5h10.5a1.5 1.5 0 0 1 1.5 1.5v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6a1.5 1.5 0 0 1 1.5-1.5Zm2.5 2.75a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5Z",
     "M6 2.5l.9 2.6 2.6.9-2.6.9L6 9.5l-.9-2.6-2.6-.9 2.6-.9Z",
@@ -26,12 +43,15 @@ function el(tag, name, attrs = {}) {
     }
     return element;
 }
-function glyph(paths, viewBox = "0 0 16 16", filled = false) {
+function glyph(paths, viewBox = "0 0 16 16", filled = false, cls = "") {
     const svg = document.createElementNS(kSvgNs, "svg");
     svg.setAttribute("viewBox", viewBox);
     svg.setAttribute("aria-hidden", "true");
     if (filled) {
         svg.setAttribute("filled", "");
+    }
+    if (cls) {
+        svg.setAttribute("class", cls);
     }
     for (const d of paths) {
         const path = document.createElementNS(kSvgNs, "path");
@@ -78,9 +98,11 @@ function createTab(id) {
     const content = el("div", "tab-content");
     const resetPin = el("button", "tab-reset-pin", { "aria-label": "Back to pinned page", tabindex: "-1" });
     resetPin.append(el("span", "tab-original-icon"));
+    const audio = el("button", "tab-audio", { type: "button", "aria-label": "Mute tab", tabindex: "-1" });
+    audio.append(glyph(kTabAudioPaths, "0 0 16 16", false, "icon-playing"), glyph(kTabAudioMutedPaths, "0 0 16 16", false, "icon-muted"));
     const label = el("span", "tab-label-container");
     label.append(el("span", "tab-label"), el("span", "tab-sublabel"));
-    content.append(resetPin, el("span", "tab-icon"), label, el("button", "tab-close", { "aria-label": "Close tab", tabindex: "-1" }), el("button", "tab-reset", { "aria-label": "Unload tab", tabindex: "-1" }));
+    content.append(resetPin, el("span", "tab-icon"), audio, label, el("button", "tab-close", { "aria-label": "Close tab", tabindex: "-1" }), el("button", "tab-reset", { "aria-label": "Unload tab", tabindex: "-1" }));
     tab.append(el("div", "tab-background"), content);
     return tab;
 }
@@ -90,15 +112,20 @@ function updateTab(tab, data, kind) {
     toggle(tab, "selected", data.active);
     toggle(tab, "multiselected", data.multiselected);
     toggle(tab, "unloaded", data.unloaded);
+    const muted = Boolean(data.muted);
     toggle(tab, "audible", data.audible);
+    toggle(tab, "muted", muted);
+    find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
+    const sublabel = data.changedUrl?.title ?? data.sublabel ?? "";
     toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
+    toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
     tab.setAttribute("aria-selected", String(data.active));
     tab.setAttribute("aria-label", data.title);
     tab.tabIndex = data.active ? 0 : -1;
     setIcon(find(tab, "tab-icon"), data.favicon);
     setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
     find(tab, "tab-label").textContent = data.title;
-    find(tab, "tab-sublabel").textContent = data.changedUrl?.title ?? "";
+    find(tab, "tab-sublabel").textContent = sublabel;
     // The selected Essential glows with its own favicon (sidebar.css).
     if (kind === "essential" && data.favicon !== null) {
         tab.style.setProperty("--open-essential-icon", `url(${JSON.stringify(data.favicon)})`);
@@ -113,9 +140,22 @@ function createFolder(id) {
     const icon = el("span", "folder-icon");
     icon.append(folderIcon());
     const reset = el("button", "folder-reset", { "aria-label": "Unload Folder Tabs" });
+    const errorIcon = glyph(kErrorPaths);
+    errorIcon.setAttribute("class", "live-folder-error-icon");
+    reset.append(errorIcon);
     label.append(icon, el("span", "folder-name"));
     folder.append(label, reset, el("div", "folder-items"));
     return folder;
+}
+function liveFolderErrorTooltip(error) {
+    switch (error) {
+        case "github-no-auth":
+            return "Sign back in to GitHub.";
+        case "github-no-filter":
+            return "No filter set, nothing will be fetched.";
+        default:
+            return "Failed to update. Try again.";
+    }
 }
 function descendantTabs(items) {
     return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
@@ -176,6 +216,7 @@ export function mountSidebar(sidebar, actions) {
     scroll.append(pinned, tabs);
     const space = el("div", "space", { active: "" });
     space.append(header, scroll);
+    const mediaControls = mountMediaControls(actions);
     const library = el("button", "library", { "aria-label": "Library" });
     library.append(glyph(kLibraryPaths, "0 0 20 20", true));
     const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
@@ -183,10 +224,12 @@ export function mountSidebar(sidebar, actions) {
     createNew.append(glyph([kPlusPath]));
     const footer = el("div", "sidebar-footer");
     footer.append(library, switcher, createNew);
-    sidebar.append(essentials, space, footer);
+    sidebar.append(essentials, space, mediaControls.element, footer);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
+    const seenLiveFolders = new Set();
+    const shimmerTimers = new Map();
     const spaceButtons = new Map();
     let current = null;
     // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
@@ -200,10 +243,17 @@ export function mountSidebar(sidebar, actions) {
         const button = target.closest('button, [data-open="folder-label"]');
         const tabId = target.closest('[data-open="tab"]')?.dataset["id"] ?? "";
         switch (button?.dataset["open"]) {
+            case "tab-audio": return actions.toggleMute?.(tabId);
             case "tab-close": return actions.close(tabId);
             case "tab-reset": return actions.unloadTab(tabId);
             case "tab-reset-pin": return actions.resetPinnedTab(tabId);
-            case "folder-reset": return actions.unloadFolder(button.closest('[data-open="folder"]').dataset["id"]);
+            case "folder-reset": {
+                const folderId = button.closest('[data-open="folder"]').dataset["id"];
+                if (button.hasAttribute("live-folder-action")) {
+                    return actions.retryLiveFolder?.(folderId);
+                }
+                return actions.unloadFolder(folderId);
+            }
             case "folder-label": return actions.toggleFolder(button.closest('[data-open="folder"]').dataset["id"]);
             case "new-tab": return actions.newTab();
             case "clear-tabs": return actions.closeUnpinned();
@@ -293,7 +343,51 @@ export function mountSidebar(sidebar, actions) {
             const svg = find(row, "folder-icon").firstElementChild;
             svg.setAttribute("state", data.collapsed ? "close" : "open");
             svg.setAttribute("active", String(data.collapsed && active));
-            find(row, "folder-name").textContent = data.name;
+            updateFolderIcon(svg, data.liveFolder);
+            const live = data.liveFolder ?? null;
+            toggle(row, "live-folder", live !== null);
+            toggle(row, "live-loading", Boolean(live?.loading));
+            const nameEl = find(row, "folder-name");
+            nameEl.textContent = data.name || (live?.loading ? "Loading…" : "");
+            if (live) {
+                if (!seenLiveFolders.has(data.id)) {
+                    seenLiveFolders.add(data.id);
+                    nameEl.setAttribute("live-folder-animation", "true");
+                    const existingTimer = shimmerTimers.get(data.id);
+                    if (existingTimer !== undefined) {
+                        window.clearTimeout(existingTimer);
+                    }
+                    shimmerTimers.set(data.id, window.setTimeout(() => {
+                        shimmerTimers.delete(data.id);
+                        if (!row.hasAttribute("live-loading")) {
+                            nameEl.removeAttribute("live-folder-animation");
+                        }
+                    }, 1000));
+                }
+                if (live.loading) {
+                    nameEl.setAttribute("live-folder-animation", "true");
+                }
+                else if (!shimmerTimers.has(data.id)) {
+                    nameEl.removeAttribute("live-folder-animation");
+                }
+            }
+            else {
+                nameEl.removeAttribute("live-folder-animation");
+            }
+            const resetBtn = find(row, "folder-reset");
+            if (live?.error) {
+                const tip = liveFolderErrorTooltip(live.error);
+                resetBtn.setAttribute("live-folder-action", data.id);
+                resetBtn.setAttribute("data-error", live.error);
+                resetBtn.setAttribute("aria-label", tip);
+                resetBtn.setAttribute("title", tip);
+            }
+            else {
+                resetBtn.removeAttribute("live-folder-action");
+                resetBtn.removeAttribute("data-error");
+                resetBtn.setAttribute("aria-label", "Unload Folder Tabs");
+                resetBtn.removeAttribute("title");
+            }
             const items = data.collapsed ? revealed : data.items;
             place(row.querySelector(':scope > [data-open="folder-items"]'), grouped(items, pinnedItem));
             return row;
@@ -328,6 +422,7 @@ export function mountSidebar(sidebar, actions) {
         place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
         place(pinnedList, grouped(model.pinned, pinnedItem));
         place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
+        mediaControls.render(model.media);
         // Zen hides the separator when the Space has no normal tab
         // (ZenSpaceManager updateShouldHideSeparator).
         toggle(pinned, "hide-separator", model.tabs.length === 0);
@@ -355,6 +450,14 @@ export function mountSidebar(sidebar, actions) {
             for (const id of cache.keys()) {
                 if (!live.has(id)) {
                     cache.delete(id);
+                    if (cache === folderRows) {
+                        seenLiveFolders.delete(id);
+                        const timer = shimmerTimers.get(id);
+                        if (timer !== undefined) {
+                            window.clearTimeout(timer);
+                            shimmerTimers.delete(id);
+                        }
+                    }
                 }
             }
         }

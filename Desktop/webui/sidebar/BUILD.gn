@@ -25,6 +25,7 @@ build_webui("build") {
   ts_files = [
     "sidebar/calendar.ts",
     "sidebar/folder-icon.ts",
+    "sidebar/media.ts",
     "sidebar/model.ts",
     "overlay.ts",
     "page.ts",

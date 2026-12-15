@@ -9,6 +9,8 @@
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
+#include "open/live_folders.h"
+#include "open/media_controls.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -109,6 +111,11 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->audible = contents->IsCurrentlyAudible();
+  row->muted = contents->IsAudioMuted();
+  if (data.live_folder_item_id().has_value()) {
+    row->sublabel = live_folders::GetItemSublabel(window->GetProfile(),
+                                                  *data.live_folder_item_id());
+  }
   if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
     const bool pin_favicon = !pin.favicon_url().is_empty();
@@ -131,6 +138,22 @@ mojom::ItemPtr MakeItem(BrowserWindowInterface* window,
   node->name = folder.name;
   node->collapsed = folder.collapsed;
   node->revealed.assign(folder.revealed.begin(), folder.revealed.end());
+  node->is_live_folder = false;
+  if (folder.is_live_folder) {
+    if (auto meta =
+            live_folders::GetMetadata(window->GetProfile(), folder.id)) {
+      node->is_live_folder = true;
+      node->live_type = meta->type;
+      node->live_url = meta->url;
+      node->live_icon = meta->icon;
+      node->live_error = meta->error;
+      node->live_loading = meta->loading;
+      node->live_last_fetched_ms = static_cast<double>(meta->last_fetched_ms);
+      node->live_interval_ms = static_cast<double>(meta->interval_ms);
+      node->live_max_items = meta->max_items;
+      node->live_time_range_ms = static_cast<double>(meta->time_range_ms);
+    }
+  }
   for (const auto& child : item.children) {
     node->items.push_back(MakeItem(window, child));
   }
@@ -199,6 +222,11 @@ class SidebarUI::Handler
     page_.Bind(std::move(page));
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
+    if (auto* media =
+            media_controls::MediaControlsController::From(window_.get())) {
+      media_changes_ = media->Observe(base::BindRepeating(
+          &Handler::ScheduleUpdate, base::Unretained(this)));
+    }
     SendModel();
   }
 
@@ -213,6 +241,7 @@ class SidebarUI::Handler
   void OnTabStripServiceDestroyed() override {
     observation_.Reset();
     changes_ = {};
+    media_changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
     scheduled_ = false;
@@ -277,6 +306,40 @@ class SidebarUI::Handler
         model->calendar_tabs.push_back(OpenTabData::Id(tab));
         if (CalendarPill(tab))
           model->calendar_pills.push_back(OpenTabData::Id(tab));
+      }
+    }
+    if (auto* media =
+            media_controls::MediaControlsController::From(window_.get())) {
+      bool bar_visible = false;
+      auto cards = media->GetCards(&bar_visible);
+      model->media_bar_visible = bar_visible;
+      for (auto& card : cards) {
+        auto out = mojom::MediaCard::New();
+        out->tab_id = std::move(card.tab_id);
+        out->title = std::move(card.title);
+        out->artist = std::move(card.artist);
+        out->favicon_url = std::move(card.favicon_url);
+        out->playing = card.playing;
+        out->muted = card.muted;
+        out->visible = card.visible;
+        out->sharing = card.sharing;
+        out->can_pip = card.can_pip;
+        out->in_pip = card.in_pip;
+        out->can_play_pause = card.can_play_pause;
+        out->can_prev = card.can_prev;
+        out->can_next = card.can_next;
+        out->can_seek = card.can_seek;
+        out->has_position = card.has_position;
+        out->position = card.position;
+        out->duration = card.duration;
+        out->playback_rate = card.playback_rate;
+        out->has_mic = card.has_mic;
+        out->has_camera = card.has_camera;
+        out->can_mute_mic = card.can_mute_mic;
+        out->can_mute_camera = card.can_mute_camera;
+        out->mic_muted = card.mic_muted;
+        out->camera_muted = card.camera_muted;
+        model->media_cards.push_back(std::move(out));
       }
     }
     page_->ShowSidebar(std::move(model));
@@ -704,6 +767,14 @@ class SidebarUI::Handler
     }
   }
 
+  void ToggleMute(const std::string& id) override {
+    if (auto* tab = Find(id)) {
+      auto* contents = tab->GetContents();
+      contents->SetAudioMuted(!contents->IsAudioMuted());
+      ScheduleUpdate();
+    }
+  }
+
   void DropLink(const std::string& id,
                 const std::string& url,
                 DropLinkCallback callback) override {
@@ -720,9 +791,120 @@ class SidebarUI::Handler
     std::move(callback).Run(true);
   }
 
+  tabs::TabInterface* FindAnyTab(const std::string& id) {
+    if (!window_) {
+      return nullptr;
+    }
+    auto* tab = OpenTabData::Find(id);
+    return tab && tab->GetBrowserWindowInterface() == window_.get() ? tab
+                                                                    : nullptr;
+  }
+
+  void MediaAction(const std::string& tab_id,
+                   const std::string& action) override {
+    if (!window_) {
+      return;
+    }
+    auto* ctrl = media_controls::MediaControlsController::From(window_.get());
+    auto* tab = FindAnyTab(tab_id);
+    if (ctrl && tab) {
+      ctrl->RunAction(tab, action);
+    }
+  }
+
+  void MediaSeek(const std::string& tab_id, double position_seconds) override {
+    if (!window_) {
+      return;
+    }
+    auto* ctrl = media_controls::MediaControlsController::From(window_.get());
+    auto* tab = FindAnyTab(tab_id);
+    if (ctrl && tab) {
+      ctrl->SeekTo(tab, position_seconds);
+    }
+  }
+
+  void CreateLiveFolder(const std::string& type,
+                        const std::string& url,
+                        const std::string& name,
+                        CreateLiveFolderCallback callback) override {
+    if (!window_ || window_->GetProfile()->IsOffTheRecord() || type != "rss") {
+      return std::move(callback).Run(std::nullopt);
+    }
+    std::string trimmed;
+    base::TrimWhitespaceASCII(url, base::TRIM_ALL, &trimmed);
+    GURL parsed(trimmed);
+    if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS()) {
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+        delegate->Toast(
+            "live-folder-invalid-url", "Failed to create the Live Folder",
+            "The feed URL is invalid. Check the address and try again");
+      }
+      return std::move(callback).Run(std::nullopt);
+    }
+    std::move(callback).Run(
+        live_folders::Create(window_.get(), type, parsed, name));
+  }
+
+  void RefreshLiveFolder(const std::string& id) override {
+    const auto* folder = FindFolder(id);
+    if (folder && folder->is_live_folder) {
+      live_folders::Refresh(id, base::DoNothing());
+    }
+  }
+
+  void UpdateLiveFolder(const std::string& id,
+                        const std::optional<std::string>& url,
+                        double interval_ms,
+                        int32_t max_items,
+                        double time_range_ms) override {
+    const auto* folder = FindFolder(id);
+    if (!folder || !folder->is_live_folder) {
+      return;
+    }
+    std::optional<GURL> parsed_url;
+    if (url.has_value()) {
+      std::string trimmed;
+      base::TrimWhitespaceASCII(*url, base::TRIM_ALL, &trimmed);
+      GURL candidate(trimmed);
+      if (!candidate.is_valid() || !candidate.SchemeIsHTTPOrHTTPS()) {
+        if (auto* delegate = SidebarOverlayDelegate::Get(
+                window_->GetUnownedUserDataHost())) {
+          delegate->Toast(
+              "live-folder-invalid-url", "Failed to update the Live Folder",
+              "The feed URL is invalid. Check the address and try again");
+        }
+        return;
+      }
+      parsed_url = std::move(candidate);
+    }
+    live_folders::UpdateOptions(
+        id, std::move(parsed_url),
+        interval_ms > 0 ? std::make_optional(static_cast<int64_t>(interval_ms))
+                        : std::nullopt,
+        max_items > 0 ? std::make_optional(max_items) : std::nullopt,
+        time_range_ms >= 0
+            ? std::make_optional(static_cast<int64_t>(time_range_ms))
+            : std::nullopt);
+  }
+
+  void RetryLiveFolder(const std::string& id) override {
+    const auto* folder = FindFolder(id);
+    if (folder && folder->is_live_folder) {
+      live_folders::RetryErrorAction(window_.get(), id);
+    }
+  }
+
+  void DeleteFolder(const std::string& id) override {
+    if (FindFolder(id)) {
+      live_folders::DeleteFolder(window_.get(), id);
+    }
+  }
+
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
   base::CallbackListSubscription changes_;
+  base::CallbackListSubscription media_changes_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>
       observation_{this};
