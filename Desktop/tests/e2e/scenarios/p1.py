@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -1601,7 +1602,16 @@ def p1_33_security_gpc_and_privacy_defaults(b: Any, fx: FixtureServer, ctx: Scen
     ctx.assert_eq(sec["gpc_enabled"], True, "GPC pref enabled by default")
     ctx.assert_non_empty(sec["engine_env_version"], "engine env version non-empty")
     ctx.assert_ne(sec["engine_env_version"], sec["marketing_version"], "engine version reported instead of marketing version")
-    ctx.ref("engine_env_version", sec["engine_env_version"])
+    if ctx.is_open():
+        # Open-only: the engine is the pinned Chromium, so compare with Desktop/VERSIONS, not Zen's Firefox version.
+        pinned = next(
+            line.split("=", 1)[1].strip()
+            for line in (Path(__file__).resolve().parents[3] / "VERSIONS").read_text(encoding="utf-8").splitlines()
+            if line.startswith("CHROMIUM_TAG=")
+        )
+        ctx.assert_eq(sec["engine_env_version"], pinned, "[open] engine env version is the pinned Chromium tag")
+    else:
+        ctx.ref("engine_env_version", sec["engine_env_version"])
 
     ctx.step("after_3")
     b.call("pref.set", name="privacy.global_privacy_control", value=False)
