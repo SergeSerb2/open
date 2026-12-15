@@ -17,6 +17,9 @@ class View;
 namespace open_desktop {
 
 inline constexpr int kSidebarViewId = 819501;
+// Linux single-toolbar layout in DIPs. The WebUI starts below both rows.
+inline constexpr int kAddressToolbarHeight = 37;
+inline constexpr int kSidebarHeaderHeight = 41 + kAddressToolbarHeight;
 
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window);
 void SetSidebarHovered(views::View* region, bool hovered);

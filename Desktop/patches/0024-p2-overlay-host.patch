@@ -119,7 +119,7 @@
  // found in the LICENSE file.
 
  #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
-+#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +#include "open/overlays.h"
 +#endif
 
@@ -129,7 +129,7 @@
  }
 
  void OmniboxViewViews::UpdatePopup() {
-+#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +  if (location_bar_view_ && location_bar_view_->browser() &&
 +      open_desktop::FloatingEdit(location_bar_view_->browser())) {
 +    return;
@@ -142,7 +142,7 @@
        (state_changes.text_differs || state_changes.keyword_differs)) {
      TextChanged();
    } else if (state_changes.selection_differs) {
-+#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +    if (location_bar_view_ && location_bar_view_->browser()) {
 +      open_desktop::FloatingSelection(location_bar_view_->browser());
 +    }
@@ -173,7 +173,7 @@
 
    // Container should become visible if |popup_owner_| and may lose visibility
    // if not |popup_owner_|. Visibility must be maintained during layout
-@@ -1206,6 +1213,10 @@
+@@ -1216,6 +1223,10 @@
  }
 
  void ExtensionsToolbarDesktop::OnMenuOpening() {
@@ -184,7 +184,7 @@
    content::WebContents* web_contents = GetCurrentWebContents();
    if (!web_contents) {
      return;
-@@ -1229,6 +1240,10 @@
+@@ -1239,6 +1250,10 @@
  }
 
  void ExtensionsToolbarDesktop::OnMenuClosed() {
@@ -197,15 +197,18 @@
 
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -63,6 +63,7 @@
-
+@@ -64,6 +64,10 @@
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/ui/fullscreen_util_mac.h"
-+#include "open/overlays.h"
  #endif
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#include "open/overlays.h"
++#include "open/surfaces.h"
++#endif
 
  namespace {
-@@ -1045,6 +1046,21 @@
+
+@@ -1045,6 +1049,21 @@
                      bottom_corner_visible);
    }
 
@@ -227,7 +230,7 @@
    // When the tabstrip isn't at the top or in constrained widths, the top
    // container is laid out before all side panels.
    if (horizontal_layout.force_top_container_to_top &&
-@@ -1060,7 +1076,7 @@
+@@ -1060,7 +1079,7 @@
          top_container_layout, top_container_params, needs_exclusion);
      top_container_layout.bounds =
          GetTopContainerBoundsInParent(top_container_local_bounds, params);
@@ -236,7 +239,7 @@
 
      // Possibly bump the leading margin of the top container out to cover the
      // caption buttons, leaving all of the child views in the same absolute
-@@ -1192,7 +1208,7 @@
+@@ -1192,7 +1211,7 @@
          params.InLocalCoordinates(params.visual_client_area), needs_exclusion);
      top_container_layout.bounds =
          GetTopContainerBoundsInParent(top_container_local_bounds, params);
@@ -245,16 +248,164 @@
    }
 
    // Lay out infobar container.
-@@ -1291,6 +1307,12 @@
-                       gfx::Rect(content_left, params.visual_client_area.y(),
+@@ -1292,6 +1311,12 @@
                                  content_right - content_left,
                                  params.visual_client_area.height()));
-+
+
 +#if BUILDFLAG(IS_MAC)
 +  if (open_desktop::IsCompact(views().browser_view)) {
 +    contents_layout.bounds.Inset(gfx::Insets::TLBR(0, 8, 8, 8));
 +  }
 +#endif
-
++
    // Maybe expand and clip the web contents to avoid issues during animation.
    if (browser_animations::GetPanelAnimationType() ==
+       browser_animations::PanelAnimationType::kClipAndSingleReflow) {
+@@ -1333,6 +1358,55 @@
+       views().multi_contents_view->SetTargetContentBounds(std::nullopt);
+     }
+   }
++
++#if BUILDFLAG(IS_LINUX)
++  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !is_fullscreen(layout_data_->window_state)) {
++    const bool compact = open_desktop::IsCompact(views().browser_view);
++    constexpr int kGap = 8;
++    constexpr int kPadding = 5;
++    const int width = vertical_tab_strip_bounds.width();
++    const gfx::Rect client = views().browser_view->GetLocalBounds();
++    auto& strip = layout.children.at(views().vertical_tab_strip_region_view);
++    strip.bounds = gfx::Rect(0, 0, width, client.height());
++    strip.visibility = !compact;
++    if (compact) {
++      // The floating card has an 8 DIP rim and a 5 DIP activation edge.
++      strip.bounds.Inset(gfx::Insets::VH(kGap / 2, -kGap));
++      strip.bounds.set_x(kPadding - strip.bounds.width());
++    }
++
++    auto& top = layout.children.at(views().top_container);
++    const int inset = kPadding + (compact ? kGap : 0);
++    top.bounds = gfx::Rect(strip.bounds.x() + inset,
++                           strip.bounds.y() + (compact ? 2 : 0),
++                           width - 2 * kPadding,
++                           open_desktop::kSidebarHeaderHeight);
++    top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
++
++    if (!horizontal_layout.has_side_panel()) {
++      auto& background = layout.children.at(views().main_background_region);
++      background.bounds = client;
++      background.visibility = true;
++      contents_layout.bounds = client;
++      const int left = compact ? kGap : width;
++      if (horizontal_layout.is_split_view) {
++        // The split host provides its own top and trailing gutters.
++        contents_layout.bounds.Inset(gfx::Insets::TLBR(
++            -views::Separator::kThickness, left, kGap, 0));
++      } else {
++        const int border = compact ? 0 : views::Separator::kThickness;
++        contents_layout.bounds.Inset(
++            gfx::Insets::TLBR(kGap, left, kGap, kGap + border));
++      }
++      if (infobar_visible) {
++        auto& banner = layout.children.at(views().infobar_container).bounds;
++        banner.set_origin(contents_layout.bounds.origin());
++        banner.set_width(contents_layout.bounds.width());
++      }
++    }
++  }
++#endif
+
+   // Make final visual adjustments required for child views to paint.
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -135,6 +135,7 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/surfaces.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
+ #include "ui/accessibility/ax_node_data.h"
+@@ -469,7 +470,15 @@
+   }
+
+   if (location_bar_view) {
+-    location_bar_view_ = AddChildView(std::move(location_bar_view));
++    views::View* row = this;
++#if BUILDFLAG(IS_LINUX)
++    if (browser_view_->GetIsNormalType()) {
++      // The address toolbar has its own row below the navigation buttons.
++      row = AddChildView(std::make_unique<views::View>());
++      row->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    }
++#endif
++    location_bar_view_ = row->AddChildView(std::move(location_bar_view));
+     location_bar_ = location_bar_view_;
+   } else {
+     location_bar_ = toolbar_webview_->GetLocationBar();
+@@ -1554,6 +1563,14 @@
+   }
+
+   if (display_mode_ == DisplayMode::kNormal) {
++#if BUILDFLAG(IS_LINUX)
++    if (location_bar_view_ && location_bar_view_->parent() != this) {
++      constexpr int row_height = open_desktop::kAddressToolbarHeight;
++      location_bar_view_->parent()->SetBounds(0, height() - row_height,
++                                              width(), row_height);
++      location_bar_view_->SetBounds(1, 0, width() - 2, row_height + 1);
++    }
++#endif
+     LayoutCommon();
+   }
+
+@@ -1840,6 +1857,12 @@
+         gfx::Insets::TLBR(interior_margin.top(), 0, interior_margin.bottom(),
+                           0));
+   }
++#if BUILDFLAG(IS_LINUX)
++  if (location_bar_view_ && location_bar_view_->parent() != this) {
++    interior_margin =
++        gfx::Insets::TLBR(0, 0, open_desktop::kAddressToolbarHeight, 0);
++  }
++#endif
+   layout_manager_->SetInteriorMargin(interior_margin);
+
+   // Extend buttons to the window edge if we're either in a maximized or
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -271,6 +271,12 @@
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+           region_horizontal_padding, 0, region_horizontal_padding));
+
++#if BUILDFLAG(IS_LINUX)
++  // The sidebar WebUI owns New Tab, the space switcher and the footer.
++  top_button_separator_->SetVisible(false);
++  bottom_button_container_->SetVisible(false);
++#endif
++
+   gemini_button_ =
+       content_area_view_->AddChildView(std::make_unique<views::View>());
+
+@@ -543,6 +549,13 @@
+           vertical_padding));
+   gfx::Rect available(layout.host_size);
+
++#if BUILDFLAG(IS_LINUX)
++  // The browser's native navigation and address rows occupy the first 78 DIP.
++  layout.child_layouts.push_back({.child_view = top_button_container_.get(),
++                                  .visible = false});
++  available.Inset(
++      gfx::Insets::TLBR(open_desktop::kSidebarHeaderHeight, 0, 0, 0));
++#else
+   // There's a bit of padding at the bottom of the tabstrip.
+   available.Inset(gfx::Insets::TLBR(0, 0, vertical_padding, 0));
+
+@@ -557,6 +570,7 @@
+                : std::max(0, available.width() - 2 * horizontal_padding),
+            button_size.height())});
+   available.Inset(gfx::Insets::TLBR(button_size.height(), 0, 0, 0));
++#endif
+
+   // Just so that there's never a zero-size tabstrip.
+   available.set_height(std::max(1, available.height()));

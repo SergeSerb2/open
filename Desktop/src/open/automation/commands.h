@@ -5,7 +5,6 @@
 
 #include "base/functional/callback.h"
 #include "base/values.h"
-#include "build/build_config.h"
 #include "ui/gfx/geometry/point.h"
 
 class BrowserWindowInterface;
@@ -23,14 +22,12 @@ void Dispatch(std::string_view command,
               const base::DictValue& args,
               Reply reply);
 
-#if BUILDFLAG(IS_MAC)
 base::DictValue SendKey(BrowserWindowInterface* window,
                         const base::DictValue& args);
 base::DictValue SendText(BrowserWindowInterface* window, std::string_view text);
 base::DictValue SendClick(BrowserWindowInterface* window,
                           gfx::Point point,
                           const base::DictValue& args);
-#endif
 
 }  // namespace open_desktop::automation
 #endif  // OPEN_AUTOMATION_COMMANDS_H_

@@ -49,6 +49,12 @@
 #include "ui/views/view_targeter.h"
 #include "ui/views/widget/widget.h"
 
+#if BUILDFLAG(IS_LINUX)
+#include "ui/aura/window.h"
+#include "ui/aura/window_observer.h"
+#include "ui/events/event_target.h"
+#endif
+
 namespace open_desktop {
 
 FloatingView::FloatingView(BrowserView* owner)
@@ -241,6 +247,9 @@ constexpr int kAlt = Event::kAltKey;
 constexpr int kCtrl = Event::kControlKey;
 // Retain only window state while hidden. Each child owns a single WebContents.
 class Host : public views::View,
+#if BUILDFLAG(IS_LINUX)
+             public aura::WindowObserver,
+#endif
              public views::ViewTargeterDelegate,
              public views::FocusChangeListener,
              public SidebarOverlayDelegate,
@@ -269,6 +278,42 @@ class Host : public views::View,
       strip()->SetVisible(false);
   }
   ~Host() override { CancelKey(); }
+#if BUILDFLAG(IS_LINUX)
+  // Handle shortcuts before Views accelerators and WebContents diverge. The
+  // command bar keeps focus in the native omnibox, outside the page.
+  void AddedToWidget() override {
+    auto* native = GetWidget()->GetNativeWindow();
+    native_.Observe(native);
+    native->AddPreTargetHandler(this, ui::EventTarget::Priority::kSystem);
+  }
+  void RemovedFromWidget() override { DetachInput(); }
+  void OnWindowDestroying(aura::Window*) override { DetachInput(); }
+  void DetachInput() {
+    // Desktop Aura can destroy its native window before removing the views.
+    if (native_.IsObserving()) {
+      native_.GetSource()->RemovePreTargetHandler(this);
+      native_.Reset();
+    }
+  }
+  void OnKeyEvent(ui::KeyEvent* event) override {
+    if (event->type() == ui::EventType::kKeyPressed && !event->is_char() &&
+        active() && Key(input::NativeWebKeyboardEvent(*event))) {
+      event->StopPropagation();
+    }
+  }
+  void OnMouseEvent(ui::MouseEvent* event) override {
+    if (event->type() != ui::EventType::kMousePressed &&
+        event->type() != ui::EventType::kMouseMoved &&
+        event->type() != ui::EventType::kMouseDragged)
+      return;
+    auto point = event->root_location();
+    auto* native = GetWidget()->GetNativeWindow();
+    aura::Window::ConvertPointToTarget(native->GetRootWindow(), native, &point);
+    views::View::ConvertPointToTarget(GetWidget()->GetRootView(), view_, &point);
+    OverlayPointer(view_, point, event->type() == ui::EventType::kMousePressed);
+  }
+  base::ScopedObservation<aura::Window, aura::WindowObserver> native_{this};
+#endif
   void NewTab() override { RunAction(window(), "new-tab"); }
   void ToggleLibrary() override {
     DismissUrlbar();
