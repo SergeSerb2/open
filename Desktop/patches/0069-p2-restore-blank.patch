@@ -1,0 +1,41 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -4,6 +4,7 @@
+
+ #include "chrome/browser/sessions/session_restore.h"
+ #include "open/tab_data.h"
++#include "base/json/json_reader.h"
+
+ #include <stddef.h>
+
+@@ -1142,6 +1143,30 @@
+     const base::TimeTicks now_ticks = base::TimeTicks::Now();
+     const bool restore_selection_first = browser->GetTabStripModel()->empty();
+     WebContents* selected_contents = nullptr;
++    // BeginRestore can select a transient blank. It has no session entry,
++    // so the fallback index can name a tab the strip refuses to activate.
++    // Create that tab hidden from the outset and show the blank instead.
++    auto& spaces = open_desktop::WindowSpaces::From(browser);
++    if (auto* active = browser->GetTabStripModel()->GetActiveTab();
++        spaces.restoring() && active &&
++        open_desktop::OpenTabData::From(active).lock_tab()) {
++      bool keep_blank = spaces.empty_selection();
++      if (!keep_blank && spaces.HasLockedSpace()) {
++        const auto& extra = restorable[selection]->extra_data;
++        const auto it = extra.find(open_desktop::kTabKey);
++        auto data = it == extra.end() ? std::nullopt
++                                      : base::JSONReader::ReadDict(
++                                            it->second, base::JSON_PARSE_RFC);
++        const auto* owner = data ? data->FindString("space") : nullptr;
++        const bool essential = owner && owner->empty() && data->FindString("pin");
++        keep_blank = !essential && (spaces.Locked(spaces.active()) ||
++                                    (owner && spaces.Locked(*owner)));
++      }
++      if (keep_blank) {
++        selected_contents = active->GetContents();
++        selection = -1;
++      }
++    }
+     for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
+       // The strip activates its first tab even if ADD_ACTIVE was omitted.
+       // Insert the saved selection first so a background pin stays unloaded.

@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1545,7 +1545,15 @@
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+-  if (active_tab->IsPinned() && open_desktop::HandlePinnedClose(active_tab)) {
++  if (active_tab->IsPinned()) {
++    if (open_desktop::HandlePinnedClose(active_tab)) {
++      return;
++    }
++    // Open's explicit Close preference already chose removal. Chromium's
++    // pinned-tab toast would otherwise consume the first shortcut.
++    if (browser->GetTabStripModel()->selection_model().size() == 1) {
++      CloseSelectedTabAndRecordTabCountMetric(browser);
++      return;
++    }
+-    return;
+   }
+
