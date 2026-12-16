@@ -177,9 +177,10 @@ struct SpaceRemovals : base::SupportsUserData::Data {
   // No child tombstone (even on a separate retry) may bypass the question.
   // Return the IDs whose removal belongs to DeleteSpace, or hold the batch.
   std::optional<IdSet> Prepare(Window* window,
-                               const IdSet& seen,
+                               const IdSet& retained,
                                const IdSet& removed,
-                               bool incoming_space) {
+                               const IdSet& deleting,
+                               const IdSet& incoming) {
     auto& spaces = WindowSpaces::From(window);
     // A closed dialog owner invalidates the answer, not the hold. Only a
     // successfully applied Space record can supersede a pending deletion.
@@ -187,23 +188,34 @@ struct SpaceRemovals : base::SupportsUserData::Data {
       if (!dialog_owner && request.state == State::kAsking)
         request.state = State::kWaiting;
     }
-    // Record the hold before any early return, including the last-Space rule.
-    for (const auto& id : removed) {
-      if (spaces.Find(id))
-        requests.try_emplace(id);
+    // Remember moves even if this batch cannot ask yet (locked, last
+    // Space, or a different Space's question). A retry may omit them.
+    std::map<std::string, IdSet> groups;
+    for (const auto& id : deleting) {
+      auto& request = requests[id];
+      auto members = SpaceMembers(window, id);
+      for (const auto& child : members) {
+        if (retained.contains(child))
+          request.moves.insert(child);
+      }
+      groups.emplace(id, std::move(members));
     }
     IdSet dependents;
-    if (removed.empty())
+    if (removed.empty() && deleting.empty())
       return dependents;
     // An incoming replacement can be created before DeleteSpace checks
     // the last-Space rule. Never ask if the batch has no possible survivor.
-    if (!incoming_space &&
+    if (std::ranges::any_of(deleting, [&](const auto& id) {
+          return spaces.Locked(id);
+        }))
+      return std::nullopt;
+    if (!deleting.empty() && incoming.empty() &&
         std::ranges::all_of(spaces.all(), [&](const Space& s) {
-          return removed.contains(s.id);
+          return deleting.contains(s.id) || spaces.Locked(s.id);
         }))
       return std::nullopt;
     for (const auto& [id, request] : requests) {
-      if (removed.contains(id))
+      if (deleting.contains(id) || incoming.contains(id))
         continue;
       const auto members = SpaceMembers(window, id);
       if (std::ranges::any_of(removed, [&](const auto& child) {
@@ -213,16 +225,9 @@ struct SpaceRemovals : base::SupportsUserData::Data {
     }
     // Track every affected Space even while the first question is open.
     bool ready = true;
-    for (const auto& id : removed) {
+    for (auto& [id, members] : groups) {
       const auto* space = spaces.Find(id);
-      if (!space)
-        continue;
-      auto members = SpaceMembers(window, id);
       auto& request = requests[id];
-      for (const auto& child : members) {
-        if (seen.contains(child) && !removed.contains(child))
-          request.moves.insert(child);
-      }
       if (request.state == State::kApproved &&
           (request.name != space->name ||
            !std::ranges::includes(request.members, members)))
@@ -238,7 +243,8 @@ struct SpaceRemovals : base::SupportsUserData::Data {
       } else if (request.state == State::kApproved) {
         // A partial retry cannot turn an omitted move into a close.
         for (const auto& move : request.moves) {
-          if (members.contains(move) && !seen.contains(move))
+          if (members.contains(move) && !retained.contains(move) &&
+              !removed.contains(move))
             ready = false;
         }
         dependents.insert(members.begin(), members.end());
@@ -267,6 +273,41 @@ struct SpaceRemovals : base::SupportsUserData::Data {
   base::WeakPtr<Window> dialog_owner;
   base::WeakPtrFactory<SpaceRemovals> weak{this};
 };
+
+// Use the same document and lock checks before a grouped deletion and
+// immediately before changing the tab. A strip update can change selection.
+bool CanUpdateTab(Window* window,
+                  tabs::TabInterface* tab,
+                  const GURL& url,
+                  const std::string& jar,
+                  bool pinned,
+                  bool essential) {
+  if (!std::ranges::contains(SidebarTabs(window), tab))
+    return false;
+  const auto& state = OpenTabData::From(tab);
+  if (state.Locked(WindowSpaces::From(window)))
+    return false;
+  // An Essential demotion first adopts its owner's active Space.
+  if (!essential && state.kind() == TabKind::kEssential) {
+    const auto& owner = WindowSpaces::From(tab->GetBrowserWindowInterface());
+    if (owner.Locked(owner.active()))
+      return false;
+  }
+  auto* contents = tab->GetContents();
+  auto& controller = contents->GetController();
+  const bool pending = controller.GetPendingEntry() != nullptr;
+  const bool live =
+      contents->GetPrimaryMainFrame()->IsRenderFrameLive() || pending;
+  // Never relabel a live document as belonging to another cookie jar.
+  if (state.container() != jar &&
+      (live || tab->IsActivated() || tab->IsVisible()))
+    return false;
+  // A live normal tab must actually project the incoming URL.
+  auto* entry = controller.GetLastCommittedEntry();
+  return pinned || !live ||
+         (!pending && entry && entry->GetVirtualURL() == url &&
+          tab->GetURL() == url);
+}
 
 bool NormalTabs(Window* window) {
   return window->GetProfile()->GetPrefs()->GetBoolean(
@@ -503,7 +544,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   auto& spaces = WindowSpaces::From(window);
   auto* profile = window->GetProfile();
   List failed;
-  IdSet removed, seen;
+  IdSet seen, retained, removed, deleting;
   std::map<std::string, std::vector<const Dict*>> batch;
   // Reject locked content before processing tombstones or changing order.
   std::set<std::string> locked;
@@ -528,14 +569,17 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   for (const auto& raw : records) {
     auto* r = raw.GetIfDict();
     auto id = r ? Field(*r, "id") : "";
-    if (r && locked.contains(id) && spaces.Find(id) &&
-        r->FindBool("deleted").value_or(false))
-      removals.requests.try_emplace(id);
+    // Collect intent even when a lock prevents applying the record.
+    const bool deleted = r && r->FindBool("deleted").value_or(false);
+    if (!deleted)
+      retained.insert(id);
+    else if (spaces.Find(id))
+      deleting.insert(id);
     if (id.empty() || !seen.insert(id).second || locked.contains(id)) {
       failed.Append(id);
       continue;
     }
-    if (r->FindBool("deleted").value_or(false)) {
+    if (deleted) {
       removed.insert(id);
       continue;
     }
@@ -581,10 +625,87 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     return result;
   };
 
+  // Only a Space that can actually be applied can release a hold or
+  // serve as a replacement. Its Container may arrive in this same batch.
+  IdSet incoming_containers, incoming_spaces;
+  for (auto* r : batch["container"]) {
+    if (!Field(data(r), "name").empty())
+      incoming_containers.insert(Field(*r, "id"));
+  }
+  auto available_container = [&](const std::string& jar) {
+    return jar.empty() || Builtin(jar) || incoming_containers.contains(jar) ||
+           (!removed.contains(jar) && HasContainer(profile, jar));
+  };
+  for (auto* r : batch["space"]) {
+    const auto& id = *r->FindString("id");
+    if (!std::ranges::contains(failed, Value(id)) &&
+        !Field(data(r), "name").empty() &&
+        available_container(Field(data(r), "containerGuid")))
+      incoming_spaces.insert(id);
+  }
   auto dependents =
-      removals.Prepare(window, seen, removed, !batch["space"].empty());
+      removals.Prepare(window, retained, removed, deleting, incoming_spaces);
   if (!dependents)
     return retry_batch();
+
+  // Validate moves before any writes, including unrelated tombstones and
+  // Container synthesis. The destination Space may be part of this retry.
+  if (!deleting.empty()) {
+    if (!failed.empty() || incoming_spaces.size() != batch["space"].size() ||
+        incoming_containers.size() != batch["container"].size())
+      return retry_batch();
+    std::map<std::string, const Dict*> incoming_folders;
+    for (auto* r : batch["folder"])
+      incoming_folders.emplace(Field(*r, "id"), &data(r));
+    IdSet moving;
+    for (auto* r : batch["tab"]) {
+      const auto& d = data(r);
+      const auto& id = *r->FindString("id");
+      const auto space = Field(d, "workspaceUuid");
+      const auto jar = Field(d, "containerGuid");
+      const bool essential = d.FindBool("essential").value_or(false);
+      auto pin = d.FindBool("pinned");
+      GURL url(Field(d, "url"));
+      if (!pin || (essential && !*pin) || !url.is_valid() ||
+          !url.SchemeIsHTTPOrHTTPS() || !available_container(jar))
+        return retry_batch();
+      if (!essential &&
+          (spaces.Locked(space) || deleting.contains(space) ||
+           (!spaces.Find(space) && !incoming_spaces.contains(space))))
+        return retry_batch();
+      // Follow new and existing ancestors without materializing a Folder
+      // until every move has a surviving destination.
+      auto folder = Field(d, "folderId");
+      for (size_t depth = 0; !folder.empty(); ++depth) {
+        if (!*pin || essential || depth >= kMaxFolderDepth ||
+            removed.contains(folder))
+          return retry_batch();
+        if (const auto* f = spaces.FindFolder(folder)) {
+          if (f->space != space || f->is_live_folder)
+            return retry_batch();
+          folder = f->parent.value_or("");
+        } else {
+          auto it = incoming_folders.find(folder);
+          if (it == incoming_folders.end() ||
+              Field(*it->second, "workspaceUuid") != space)
+            return retry_batch();
+          folder = Field(*it->second, "parentFolderId");
+        }
+      }
+      if (auto* tab = OpenTabData::Find(id)) {
+        if (!CanUpdateTab(window, tab, url, jar, *pin, essential))
+          return retry_batch();
+        moving.insert(id);
+        if (auto split = tab->GetSplit())
+          moving.insert(WireId(*split));
+      }
+    }
+    // An opted-out or unsupported child update cannot be applied as a move.
+    for (const auto& id : *dependents) {
+      if (retained.contains(id) && !moving.contains(id))
+        return retry_batch();
+    }
+  }
   for (auto* r : batch["container"]) {
     auto name = Field(data(r), "name");
     const auto& id = *r->FindString("id");
@@ -600,31 +721,11 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         (CountContainerTabs(profile, id) || !DeleteContainer(profile, id)))
       failed.Append(id);
   }
-  auto owners = spaces.Peers(window);
-  owners.push_back(window);
-  for (const auto& id : removed) {
-    if (dependents->contains(id))
-      continue;
-    if (auto* tab = OpenTabData::Find(id);
-        tab && std::ranges::contains(SidebarTabs(window), tab))
-      CloseRemoteTab(tab);
-  }
-  for (const auto& id : removed) {
-    if (dependents->contains(id))
-      continue;
-    if (auto split = ReadSplitId(id)) {
-      for (auto* owner : owners) {
-        auto* strip = owner->GetTabStripModel();
-        if (strip->ListSplits().contains(*split))
-          strip->RemoveSplit(*split);
-      }
-    }
-  }
   for (auto* r : batch["space"]) {
     const auto& d = data(r);
     auto id = Field(*r, "id"), jar = Field(d, "containerGuid"),
          name = Field(d, "name");
-    if (name.empty() || !EnsureContainer(profile, jar)) {
+    if (!incoming_spaces.contains(id) || !EnsureContainer(profile, jar)) {
       failed.Append(id);
       continue;
     }
@@ -641,6 +742,32 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     spaces.UpdateSpace(window, *current);
     removals.requests.erase(id);
   }
+  auto owners = spaces.Peers(window);
+  owners.push_back(window);
+  auto close_tabs_and_splits = [&]() {
+    for (const auto& id : removed) {
+      if (dependents->contains(id))
+        continue;
+      if (auto* tab = OpenTabData::Find(id);
+          tab && std::ranges::contains(SidebarTabs(window), tab))
+        CloseRemoteTab(tab);
+    }
+    for (const auto& id : removed) {
+      if (dependents->contains(id))
+        continue;
+      if (auto split = ReadSplitId(id)) {
+        for (auto* owner : owners) {
+          auto* strip = owner->GetTabStripModel();
+          if (strip->ListSplits().contains(*split))
+            strip->RemoveSplit(*split);
+        }
+      }
+    }
+  };
+  // For grouped deletions, even an unrelated close must wait until the
+  // moves have succeeded and DeleteSpace has accepted every group.
+  if (deleting.empty())
+    close_tabs_and_splits();
   auto folders = batch["folder"];
   for (size_t level = 0; level < kMaxFolderDepth && !folders.empty(); ++level) {
     std::erase_if(folders, [&](const Dict* r) {
@@ -682,27 +809,10 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       space.clear();
     auto* f = spaces.FindFolder(folder);
     auto* tab = OpenTabData::Find(id);
-    // Validate both endpoints before changing a split, kind or Container.
-    if (spaces.Locked(space) ||
-        (tab && (!std::ranges::contains(SidebarTabs(window), tab) ||
-                 OpenTabData::From(tab).Locked(spaces)))) {
-      failed.Append(id);
-      continue;
-    }
-    // An Essential demotion first adopts its owner's active Space. Check
-    // that intermediate destination before tearing down any split.
-    if (tab && !essential &&
-        OpenTabData::From(tab).kind() == TabKind::kEssential) {
-      const auto& owner_spaces =
-          WindowSpaces::From(tab->GetBrowserWindowInterface());
-      if (owner_spaces.Locked(owner_spaces.active())) {
-        failed.Append(id);
-        continue;
-      }
-    }
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
-        (!essential && !spaces.Find(space)) ||
+        (!essential && (!spaces.Find(space) || spaces.Locked(space))) ||
+        (tab && !CanUpdateTab(window, tab, url, jar, pinned, essential)) ||
         (!folder.empty() && (!f || f->is_live_folder || f->space != space ||
                              !pinned || essential)) ||
         !EnsureContainer(profile, jar)) {
@@ -726,17 +836,6 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       const bool live =
           old->GetPrimaryMainFrame()->IsRenderFrameLive() || pending;
       const bool same_url = entry && entry->GetVirtualURL() == url;
-      if (!pinned && live && (!same_url || tab->GetURL() != url || pending)) {
-        // A live normal tab projects its page URL. Leave both the page and
-        // the caller's digest alone until we can apply the incoming URL.
-        failed.Append(id);
-        continue;
-      }
-      if (partition && (live || tab->IsActivated() || tab->IsVisible())) {
-        // Never relabel a live document as belonging to a different cookie jar.
-        failed.Append(id);
-        continue;
-      }
       // Capture the previous reset target before a kind change. A discarded
       // pin can have a full history at a different page from its reset URL.
       const auto& previous_pin = state.pinned_entry();
@@ -805,23 +904,24 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         !CreateSplit(panes, Field(d, "gridType"), split).empty())
       failed.Append(Field(*r, "id"));
   }
-  for (const auto& id : removed)
-    seen.erase(id);
-  for (const auto& id : removed) {
-    if (!dependents->contains(id) && !DeleteRemoteFolder(window, id, seen))
-      failed.Append(id);
-  }
-  for (const auto& id : removed) {
-    if (!spaces.Find(id))
-      continue;
-    // Do not turn a failed or opted-out move into a deletion. A vetoed
-    // close also leaves the caller's whole snapshot intact for retry.
+  // Check all groups before closing anything. In particular, a missing
+  // Folder or a refused move in the last group must leave the first intact.
+  for (const auto& id : deleting) {
     if (std::ranges::any_of(
             SpaceMembers(window, id),
-            [&](const auto& child) { return seen.contains(child); }) ||
-        !DeleteSpace(window, id, /*user_gesture=*/false))
+            [&](const auto& child) { return retained.contains(child); }))
+      return retry_batch();
+  }
+  for (const auto& id : deleting) {
+    if (!DeleteSpace(window, id, /*user_gesture=*/false))
       return retry_batch();
     removals.requests.erase(id);
+  }
+  if (!deleting.empty())
+    close_tabs_and_splits();
+  for (const auto& id : removed) {
+    if (!dependents->contains(id) && !DeleteRemoteFolder(window, id, retained))
+      failed.Append(id);
   }
 
   std::map<std::string, Ids> pins, normal, essentials, splits;

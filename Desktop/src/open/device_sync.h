@@ -9,7 +9,8 @@ base::DictValue ProjectSidebar(BrowserWindowInterface* window,
                                const base::DictValue* uploaded);
 // Return an updated snapshot when supplied, acknowledging only handled IDs.
 // Retry failed records with that snapshot. A Space confirmation holds the
-// entire batch unchanged until a retry can complete the approved deletion.
+// whole batch. Even a locked or last Space remembers pending moves, so
+// retry them with the deletion. A valid Space upsert supersedes the hold.
 base::DictValue ApplySidebar(BrowserWindowInterface* window,
                              const base::ListValue& records,
                              const base::DictValue* uploaded);

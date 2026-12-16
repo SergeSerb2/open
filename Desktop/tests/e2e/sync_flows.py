@@ -2,6 +2,8 @@
 
 Run sync_flows.py --open-binary /path/to/chrome [--with-negative] [flow ...].
 Each run uses a new profile, a loopback server and the real tab strip.
+For the locked retry, use --native-unlock-socket PATH on a fresh disposable
+macOS or Windows profile. Approve the native unlock prompt when requested.
 """
 
 import argparse
@@ -12,7 +14,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from backend_open import OpenBackend
+from backend_open import OpenBackend, OpenSocketClient
 from fixtures_server import FixtureServer
 from protocol import wait_until
 from scenarios.p0 import (
@@ -43,6 +45,68 @@ def snapshot(records):
 
 class ControlFailure(AssertionError):
     """Only the targeted assertion counts as a successful negative control."""
+
+
+def retry_parent(call, window, source, move, uploaded):
+    parent = remove(source)
+    pending = call("device_sync.apply", records=[parent], uploaded=uploaded)
+    assert pending == {"failed": [source], "uploaded": uploaded}, pending
+    call("input.key", window=window, chord="Enter")
+    assert call("dialog.list", window=window) == []
+    result = call("device_sync.apply", records=[parent], uploaded=uploaded)
+    if result["failed"] != [source]:
+        raise ControlFailure(f"approved parent omitted the promised move: {result}")
+    assert result["uploaded"] == uploaded
+    assert call("tab.get", tab=move["id"])["space"] == source
+    result = call("device_sync.apply", records=[parent, move], uploaded=uploaded)
+    assert not result["failed"] and source not in result["uploaded"], result
+    assert result["uploaded"][move["id"]] != uploaded[move["id"]]
+    assert call("tab.get", tab=move["id"])["space"] == move["cleartext"]["data"]["workspaceUuid"]
+    assert source not in {s["id"] for s in call("sidebar.tree", window=window)["spaces"]}
+
+
+def locked_retry(call):
+    [win] = call("window.list")
+    window, home = win["id"], win["active_space"]
+
+    def lock():
+        return call("ui.state", window=window)["space_lock"]
+
+    def menu(action):
+        def click(selector, button="left"):
+            call("input.click", window=window, button=button,
+                 target={"surface": "sidebar", "selector": selector})
+
+        click("[data-open=space-header]", "right")
+        click("[data-open=space-lock-menu] summary")
+        click(f"[data-open=space-lock-{action}]")
+
+    assert lock()["supported"] and not lock()["enabled"], lock()
+    assert len(call("sidebar.tree", window=window)["spaces"]) == 1
+    source = call("space.create", window=window, name="Protected")["space"]
+    call("space.activate", window=window, space=source)
+    call("tab.open", window=window, url="data:text/html,protected", foreground=True)
+    tab = new_id()
+    pin = record("tab", tab, tabId=tab, workspaceUuid=source, pinned=True,
+                 title="Protected", url="https://example.test/protected")
+    assert not call("device_sync.apply", records=[pin])["failed"]
+    before = {r["id"]: r for r in call("device_sync.project")["records"]}
+    move = record("tab", tab, **dict(before[tab]["data"], workspaceUuid=home))
+    uploaded = snapshot(before)
+    menu("toggle")
+    wait_until(lambda: lock()["enabled"], what="Space opted in")
+    menu("now")
+    wait_until(lambda: lock()["locked"] and lock()["blank"], what="Space locked")
+    result = call("device_sync.apply", records=[remove(source), move], uploaded=uploaded)
+    assert set(result["failed"]) == {source, tab} and result["uploaded"] == uploaded, result
+    assert lock()["locked"] and lock()["requests"] == 0
+    call("space.activate", window=window, space=home)
+    print("Approve the native unlock prompt.", flush=True)
+    call("space.activate", window=window, space=source)
+    wait_until(lambda: not lock()["locked"] and not lock()["pending"], timeout=90, what="unlock")
+    assert lock()["requests"] == 1
+    call("space.activate", window=window, space=home)
+    retry_parent(call, window, source, move, uploaded)
 
 
 class Flows:
@@ -518,6 +582,81 @@ class Flows:
             children=children,
         )
 
+    def check_last_space_retry(self):
+        moved, destination = new_id(), new_id()
+        self.apply(self.tab(moved, "moved", pinned=True))
+        before = self.project()
+        move = record("tab", moved, **dict(before[moved]["data"], workspaceUuid=destination))
+        batch = [remove(self.space)]
+        if not self.negative:
+            batch.append(move)
+        self.held(*batch, uploaded=snapshot(before))
+        assert self.call("dialog.list", window=self.window) == []
+        assert self.project() == before
+        self.apply(record("space", destination, name="Destination"))
+        self.call("space.activate", window=self.window, space=destination)
+        retry_parent(self.call, self.window, self.space, move, snapshot(self.project()))
+
+    def check_space_superseded(self):
+        child = new_id()
+        self.apply(self.tab(child, "child", pinned=True))
+        before = self.project()
+        uploaded = snapshot(before)
+        self.held(remove(self.space), uploaded=uploaded)
+        restored = dict(before[self.space]["data"], name="Restored", children=[])
+        jar = new_id()
+        restore = record("space", self.space, **dict(restored, containerGuid=jar))
+        # A missing Container cannot supersede the hold, even on another retry.
+        self.held(restore, remove(child), uploaded=uploaded)
+        self.held(remove(child), uploaded=uploaded)
+        assert self.project(uploaded) == before
+        batch = [remove(child), restore]
+        if not self.negative:
+            batch.append(record("container", jar, guid=jar, name="New", color="", icon=""))
+        result = self.call("device_sync.apply", records=batch, uploaded=uploaded)
+        self.target(result["failed"], [], "valid replacement releases the child in the same batch")
+        assert child not in result["uploaded"]
+        after = self.project(result["uploaded"])
+        assert child not in after and after[self.space]["data"] == dict(restored, containerGuid=jar)
+
+    def check_space_live_move(self):
+        self.normal(True)
+        source = self.call("space.create", window=self.window, name="Away")["space"]
+        url = self.fixtures.url("p/live")
+        tab = self.call("tab.open", window=self.window, space=source, foreground=True, url=url)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
+        self.call("space.activate", window=self.window, space=self.space)
+        marker = self.call("page.nonce.set", tab=tab)
+        jar = self.call("container.create", name="Destination")["container"]
+        victim, added = new_id(), new_id()
+        self.apply(self.tab(victim, "unrelated", pinned=True))
+        before = self.project()
+        uploaded = snapshot(before)
+        move = dict(before[tab]["data"], workspaceUuid=self.space, containerGuid=jar)
+        siblings = [remove(source), remove(victim), self.tab(added, "added", pinned=True)]
+        batch = [*siblings, record("tab", tab, **move)]
+        self.held(*batch, uploaded=uploaded)
+        self.call("input.key", window=self.window, chord="Enter")
+        assert self.call("dialog.list", window=self.window) == []
+        if self.negative:
+            self.apply(remove(victim))
+        self.held(*batch, uploaded=uploaded)
+        self.target(self.project(), before, "blocked live move leaves siblings untouched")
+        assert self.call("page.nonce.get", tab=tab) == marker
+        self.call("command.run", window=self.window, action="unload-all-other-spaces")
+        assert not self.call("tab.get", tab=tab)["loaded"]
+        unloaded = self.project()
+        # The page can now change Container, but a missing Folder still
+        # blocks the entire retry, including the earlier insert.
+        missing = dict(move, pinned=True, folderId=new_id())
+        self.held(*siblings, record("tab", tab, **missing), uploaded=uploaded)
+        assert self.project() == unloaded
+        acknowledged = self.apply(*batch, uploaded=uploaded)
+        assert {source, victim}.isdisjoint(acknowledged)
+        after = self.project(acknowledged, changed=[self.space, "layout"])
+        assert {source, victim}.isdisjoint(after) and added in after
+        assert after[tab]["data"] == move
+
     def check_space_removal(self):
         self.normal(True)
         initial = self.project()
@@ -660,13 +799,25 @@ class Flows:
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--open-binary", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--open-binary", type=Path)
+    source.add_argument("--native-unlock-socket")
     parser.add_argument("--out-dir", type=Path, default=Path(".re/sync-flows"))
     parser.add_argument("--with-negative", action="store_true")
     parser.add_argument("flows", nargs="*", help=", ".join(flows))
     args = parser.parse_args()
     if not __debug__:
         parser.error("assertions must be enabled")
+    if args.native_unlock_socket:
+        if args.flows or args.with_negative:
+            parser.error("--native-unlock-socket runs only the locked Space retry")
+        client = OpenSocketClient.wait_for(args.native_unlock_socket)
+        try:
+            locked_retry(client.call)
+        finally:
+            client.close()
+        print("locked_retry PASS")
+        return 0
     failed = False
     for name in args.flows or flows:
         flow = flows[name]
