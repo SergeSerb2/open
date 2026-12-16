@@ -1244,12 +1244,12 @@ async function editShortcut(
     return;
 
   const err = res.error ?? '';
-  if (err === 'conflict' && typeof res.confirmation === 'string' &&
-      Array.isArray(res.conflicts) && res.conflicts.length) {
-    const owners = res.conflicts.map(({title, chord}) => `"${title}" (${chord})`);
+  if (err === 'conflict' && typeof res['confirmation'] === 'string' &&
+      Array.isArray(res['conflicts']) && res['conflicts'].length) {
+    const owners = res['conflicts'].map(({title, chord}) => `"${title}" (${chord})`);
     conflictMsg.textContent =
-        `Reassign to "${res.title}"? This will remove all shortcuts from ${owners.join(' and ')}.`;
-    pendingShortcutConfirmation = res.confirmation;
+        `Reassign to "${res['title']}"? This will remove all shortcuts from ${owners.join(' and ')}.`;
+    pendingShortcutConfirmation = res['confirmation'];
     conflictDialog.showModal();
   } else if (err.startsWith('locked-conflict:')) {
     const other = err.slice('locked-conflict:'.length);
