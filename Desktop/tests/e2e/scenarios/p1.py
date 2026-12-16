@@ -2988,7 +2988,11 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         wait_until(lambda: bool(chords_for("library-toggle")), what="Library default restored")
 
         ctx.step("open_reserved_and_rebound_shortcuts")
+        # A reset updates the backend before the panel paints the default
+        # binding and removes the reset button. Wait for that layout first.
+        set_element(b, '.shortcut-row[data-action="library-toggle"]:not(:has(.shortcut-reset))')
         set_click(b, w1, "#shortcuts-search")
+        set_element(b, "#shortcuts-search:focus")
         b.call("input.type", window=w1, text="Library", surface="settings")
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')
 
@@ -3011,6 +3015,15 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             ctx.assert_true("reserved" in alert["text"] and owner in alert["text"],
                             f"{chord} reserved by {owner}", actual=alert)
             ctx.assert_eq(chords_for("library-toggle"), defaults, f"{chord} left Library unchanged")
+
+        # Shift alone cannot bind a printable key. Keep recording so that
+        # the next valid chord works without another click.
+        record("library-toggle", "Shift+x")
+        set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="true"]')
+        ctx.assert_eq(chords_for("library-toggle"), defaults, "Shift alone left Library unchanged")
+        b.call("input.key", window=w1, chord="Accel+Shift+/", surface="settings")
+        wait_until(lambda: chords_for("library-toggle") == ["Accel+Shift+/"],
+                   what="record shifted punctuation after an invalid chord")
 
         # A modified F6 and non-Mac Ctrl+K remain editable.
         record("library-toggle", "Shift+F6")

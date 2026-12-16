@@ -1139,6 +1139,10 @@ function normalizeRecordedKey(ev: KeyboardEvent): string | null {
     return k === ' ' ? 'Space' : k;
   if (k.length === 1 && /[a-zA-Z0-9,\.\-\/\[\]\\;='`]/.test(k))
     return k.toLowerCase();
+  // Shift changes the printable character. The native parser supports both
+  // forms and stores the underlying key and modifiers separately.
+  if (k.length === 1 && '{}<>_+:?~|"'.includes(k))
+    return k;
   if (ev.code.startsWith('Key') && ev.code.length === 4)
     return ev.code.slice(3).toLowerCase();
   if (ev.code.startsWith('Digit') && ev.code.length === 6)
@@ -1194,7 +1198,7 @@ document.addEventListener('keydown', (ev) => {
   }
 
   const key = normalizeRecordedKey(ev);
-  const hasModifier = ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey;
+  const hasModifier = ev.ctrlKey || ev.altKey || ev.metaKey;
   const isFnKey = key !== null && /^F\d+$/.test(key);
   if (!key || (!hasModifier && !isFnKey)) {
     if (key !== null) {
