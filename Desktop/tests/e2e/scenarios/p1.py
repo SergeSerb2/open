@@ -3045,6 +3045,14 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("settings.close")
         ctx.assert_eq(b.call("library.state", window=w1)["open"], False, "Library closed before rebound chord")
         b.call("window.focus", window=w1)
+        b.call("input.key", window=w1, chord="Accel+T")
+        b.call("input.key", window=w1, chord="Tab")
+        b.call("input.type", window=w1, text="open library")
+        expected = "Cmd+Shift+Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
+        wait_until(lambda: b.call("page.eval", target={"surface": "urlbar", "window": w1},
+                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-shortcut]')?.textContent""")
+                   == expected, what="command palette shows the rebound Library shortcut")
+        b.call("input.key", window=w1, chord="Escape")
         for chord in address_keys:
             ctx.assert_eq(b.call("ui.state", window=w1)["urlbar"]["open"], False, "address bar starts closed")
             b.call("input.key", window=w1, chord=chord)

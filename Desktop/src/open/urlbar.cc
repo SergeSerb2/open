@@ -123,8 +123,7 @@ bool Available(Window* window, const Action& action) {
   auto& spaces = WindowSpaces::From(window);
   const auto& data = OpenTabData::From(tab);
   const bool locked = spaces.Locked(spaces.active());
-  if (action.command == IDC_NEW_SPLIT_TAB &&
-      (locked || !data.Visible(spaces) || data.parent() || data.folder()))
+  if (action.command == IDC_NEW_SPLIT_TAB && !CanStartNativeSplit(window))
     return false;
   // Accel+W on a Space blank closes the window. Never advertise that as
   // Close Tab, or offer other actions that require a real document.
@@ -295,6 +294,7 @@ std::vector<Row> Actions(Window* window,
     choices.push_back({score, learned.FindInt(id).value_or(0), std::move(row)});
   };
   if (mode != Mode::kSpaces) {
+    const auto bindings = EffectiveShortcuts(window->GetProfile());
     for (const auto& action : kActions) {
       if (!Available(window, action))
         continue;
@@ -309,7 +309,8 @@ std::vector<Row> Actions(Window* window,
         id = "new-unsynced-window";
       else if (id == "little-window")
         id = "new-little-window";
-      if (const auto* binding = FindShortcut(id))
+      if (auto binding = std::ranges::find(bindings, id, &Binding::action);
+          binding != bindings.end())
         shortcut = binding->Chord(true);
       else if (action.command &&
                GetAcceleratorForCommandId(action.command, &key))

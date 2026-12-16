@@ -318,6 +318,21 @@ std::string SplitLayout(tabs::TabInterface* tab) {
              : "vsep";
 }
 
+bool CanStartNativeSplit(BrowserWindowInterface* window) {
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  if (!active || active->IsSplit() ||
+      window->GetType() != BrowserWindowInterface::TYPE_NORMAL)
+    return false;
+  const auto& spaces = WindowSpaces::From(window);
+  const auto& data = OpenTabData::From(active);
+  // Chromium saves the original index before inserting the new partner.
+  // Blanks and Folder members can move during insertion. Essentials can't
+  // be paired with the new Space-local tab either.
+  return !spaces.little() && !spaces.Locked(spaces.active()) &&
+         data.Visible(spaces) && !data.parent() && !data.folder() &&
+         data.kind() != TabKind::kEssential;
+}
+
 std::string CreateSplit(Panes panes,
                         std::string_view layout,
                         std::optional<split_tabs::SplitTabId> restore) {

@@ -30,6 +30,7 @@ void RestorePreview(BrowserWindowInterface* window);
 void ReturnTabs(BrowserWindowInterface* window, bool transfer);
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
+bool CanStartNativeSplit(BrowserWindowInterface* window);
 std::string CreateSplit(
     Panes panes,
     std::string_view layout,

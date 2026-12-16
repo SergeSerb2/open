@@ -1,19 +1,11 @@
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -1900,6 +1900,17 @@
+@@ -1900,6 +1900,9 @@
                   split_tabs::SplitTabCreatedSource source) {
    TabStripModel* const tab_strip_model = browser->GetTabStripModel();
    const int active_index = tab_strip_model->active_index();
-+  // Native accelerators and menus can bypass Open's address bar. A blank
-+  // has no visible pane, and a new pin inserted ahead of a Folder would
-+  // invalidate active_index before the split is constructed.
-+  auto* active = tab_strip_model->GetActiveTab();
-+  if (!active)
-+    return;
-+  const auto& spaces = open_desktop::WindowSpaces::From(browser);
-+  const auto& data = open_desktop::OpenTabData::From(active);
-+  if (spaces.Locked(spaces.active()) || !data.Visible(spaces) ||
-+      data.parent() || data.folder())
++  // Native accelerators and menus can bypass Open's command palette.
++  if (!open_desktop::CanStartNativeSplit(browser))
 +    return;
    // In Incognito or Enterprise Isolated modes, we can't show the regular Split
    // View NTP so default to the regular NTP which renders special content.
