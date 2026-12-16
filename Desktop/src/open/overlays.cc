@@ -1067,7 +1067,7 @@ class Host : public views::View,
   }
   void DismissUrlbar() override {
     if (bar())
-      CloseUrlbar(view_, true);
+      CloseUrlbar(view_, UrlbarClose::kDismiss);
   }
   void OpenTabMenu(const std::string& id, int x, int y) override {
     auto* sidebar = VisibleSidebar(view_);
@@ -1080,7 +1080,19 @@ class Host : public views::View,
   void OnFocusManagerDestroying(views::FocusManager*) override {
     focus_.Reset();
   }
+  bool RetainDraftOnBlur() {
+    auto* popup = bar();
+    if (popup && (popup->newtab() || popup->in_search_mode()))
+      return false;
+    auto* location = view_->GetLocationBarView();
+    auto* model = location->GetOmniboxController()->edit_model();
+    return GetFrameMode(view_).horizontal && !model->is_keyword_selected() &&
+           !location->GetOmniboxView()->GetText().empty();
+  }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
+    // A nested focus change can supersede this notification.
+    if (now != focus_.GetSource()->GetFocusedView())
+      return;
     auto* field = view_->GetLocationBarView();
     if (field && now == field->omnibox_view() && active() &&
         !Urlbar::CanOpen(window(), /*newtab=*/false)) {
@@ -1097,12 +1109,6 @@ class Host : public views::View,
         (prefs()->GetString("open.urlbar.behavior") == "float" ||
          WindowSpaces::From(window()).little() || view_->IsFullscreen()))
       Open(false);
-    if (field && now && field->Contains(before) && !field->Contains(now) &&
-        !bar() && !WindowSpaces::From(window()).urlbar_only()) {
-      auto* editor = field->GetOmniboxView();
-      if (!GetFrameMode(view_).horizontal || editor->GetText().empty())
-        editor->RevertAll();
-    }
     if (field && field->Contains(before) != field->Contains(now)) {
       if (auto* little = panels.Find("little"))
         little->Update();
@@ -1110,6 +1116,25 @@ class Host : public views::View,
     if (IsCompact(view_) && field &&
         field->Contains(before) != field->Contains(now))
       view_->InvalidateLayout();
+
+    // Native focus can pass through null on the way to the page. Null by
+    // itself also occurs on window deactivation, which keeps the popup open.
+    if (!field || !now || field->Contains(now) ||
+        WindowSpaces::From(window()).urlbar_only())
+      return;
+    const bool page =
+        active() && view_->GetActiveContentsWebView()->Contains(now);
+    if (bar()) {
+      // Clicks inside the popup temporarily focus its WebView.
+      if (page)
+        CloseUrlbar(view_, UrlbarClose::kBlur);
+      return;
+    }
+    auto* model = field->GetOmniboxController()->edit_model();
+    const bool left_editor =
+        field->Contains(before) || (page && model->user_input_in_progress());
+    if (left_editor && !RetainDraftOnBlur())
+      field->GetOmniboxView()->RevertAll();
   }
   bool DoesIntersectRect(const views::View*,
                          const gfx::Rect& rect) const override {
@@ -1345,7 +1370,8 @@ class Host : public views::View,
       panels.Dismiss();
     if (bar()) {
       bool toggle = newtab && bar()->newtab();
-      CloseUrlbar(view_, toggle);
+      CloseUrlbar(view_,
+                  toggle ? UrlbarClose::kDismiss : UrlbarClose::kReplace);
       if (toggle)
         return;
     }
@@ -1479,7 +1505,7 @@ class Host : public views::View,
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
-      CloseUrlbar(view_, false);
+      CloseUrlbar(view_, UrlbarClose::kDiscard);
     CancelOverride();
     CancelKey();
   }
@@ -1989,15 +2015,14 @@ bool FloatingEdit(Window* window) {
   host->bar()->Edit();
   return true;
 }
-void CloseUrlbar(BrowserView* view, bool save, bool blur) {
+void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
   auto* host = Get(view);
   auto* field = view->GetLocationBarView()->GetOmniboxView();
   host->saved_query.clear();
   const bool newtab = host->IsNewTabOpen();
-  const bool retain = blur && !newtab && GetFrameMode(view).horizontal &&
-                      !host->bar()->in_search_mode() &&
-                      !field->GetText().empty();
-  if (save && newtab) {
+  const bool retain = reason == UrlbarClose::kBlur && host->RetainDraftOnBlur();
+  if (newtab &&
+      (reason == UrlbarClose::kDismiss || reason == UrlbarClose::kBlur)) {
     host->saved_query = field->GetText();
     host->clear_query.Start(
         FROM_HERE,
@@ -2021,8 +2046,12 @@ void CloseUrlbar(BrowserView* view, bool save, bool blur) {
     if (auto* omni = loc->omnibox_view())
       omni->SchedulePaint();
   }
-  if (auto* tab = host->active())
-    tab->GetContents()->Focus();
+  // Replacing a popup must not send a page focus request that can arrive
+  // after the new editor has taken focus.
+  if (reason != UrlbarClose::kReplace && host->active() &&
+      !view->GetActiveContentsWebView()->Contains(
+          view->GetFocusManager()->GetFocusedView()))
+    host->active()->GetContents()->Focus();
 }
 bool ImplementsAction(std::string_view id) {
   return id == "unload-all-other-spaces" || FindShortcut(id) ||
@@ -2113,11 +2142,20 @@ bool RunAction(Window* window, std::string_view id) {
     if (active->IsSplit())
       panes = SplitPanes(active);
     if (panes.size() == 1 || id == "new-empty-split-view") {
-      if (active->IsPinned() || panes.size() >= 4 ||
-          OpenTabData::From(active).parent())
+      // A Space blank is a strip selection but cannot participate in a
+      // split. Reject it before NewTab replaces it and changes the selection.
+      const auto& spaces = WindowSpaces::From(window);
+      if (window->GetType() != Window::TYPE_NORMAL || panes.empty() ||
+          panes.size() >= 4 || std::ranges::any_of(panes, [&](auto* pane) {
+            const auto& data = OpenTabData::From(pane);
+            return !data.Visible(spaces) || pane->IsPinned() || data.parent();
+          }))
         return false;
       chrome::NewTab(window, NewTabTypes::kNewTabCommand);
-      panes.push_back(strip->GetActiveTab());
+      auto* created = strip->GetActiveTab();
+      if (!created || std::ranges::contains(panes, created))
+        return false;
+      panes.push_back(created);
     }
     return CreateSplit(panes, id == "split-view-grid"         ? "grid"
                               : id == "split-view-horizontal" ? "hsep"
@@ -2170,7 +2208,18 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
     if (sidebar)
       views::View::ConvertPointToTarget(view, sidebar, &local);
     if (!sidebar || !sidebar->IsDrawn() || !sidebar->HitTestPoint(local))
-      CloseUrlbar(view, true, /*blur=*/true);
+      CloseUrlbar(view, UrlbarClose::kBlur);
+  } else if (pressed && !host->bar() && host->active()) {
+    // A page press can clear native focus before Views reports the page as
+    // focused. Finish the inline edit before that gap, without taking the
+    // click away from the page or treating a window blur as a dismissal.
+    auto* field = view->GetLocationBarView();
+    if (field && field->IsFocusWithin() &&
+        !WindowSpaces::From(host->window()).urlbar_only() &&
+        !host->RetainDraftOnBlur() &&
+        view->GetActiveContentsWebView()->Contains(
+            view->GetEventHandlerForPoint(point)))
+      field->GetOmniboxView()->RevertAll();
   }
   host->last_pointer_ = point;
   if (!IsCompact(view))

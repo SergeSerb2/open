@@ -17,6 +17,44 @@ from review_flows import Flows as BrowserFlows
 from scenarios.p0 import find_folder_in_tree, find_space, flatten_tree_tabs
 
 
+def check_blank_split_shortcuts(call, window, space, *, locked):
+    def tabs():
+        return sorted(t["id"] for t in flatten_tree_tabs(call("sidebar.tree", window=window)))
+
+    original = tabs()
+    assert original, "Expected a real tab outside the blank"
+
+    def unchanged(trigger):
+        state = call("ui.state", window=window)
+        lock = state["space_lock"]
+        assert state["active_space"] == space and lock["blank"] and lock["locked"] == locked, (trigger, state)
+        assert not lock["requests"] and not lock["pending"], (trigger, lock)
+        assert state["content"]["tab"] is None and state["split"] is None, (trigger, state)
+        assert not state["urlbar"]["open"] and state["focus"]["area"] != "urlbar", (trigger, state)
+        current = tabs()
+        assert current == original, (trigger, original, current)
+
+    def rejected(action):
+        try:
+            call("command.run", window=window, action=action)
+        except ProtocolError as error:
+            assert error.code == "rejected" and error.data["reason"] == "unavailable", error
+        else:
+            raise AssertionError(f"Space blank accepted {action}")
+        # A command can report failure after it has already created a tab.
+        unchanged(action)
+
+    unchanged("initial")
+    for chord, action in (("Accel+Shift+8", "new-empty-split-view"),
+                          ("Accel+Alt+G", "split-view-grid"),
+                          ("Accel+Alt+H", "split-view-horizontal"),
+                          ("Accel+Alt+V", "split-view-vertical")):
+        call("input.key", window=window, chord=chord)
+        unchanged(chord)
+        rejected(action)
+    rejected("new-split-view")
+
+
 class Flows(BrowserFlows):
     def key(self, chord):
         self.call("input.key", window=self.window, chord=chord)
@@ -201,24 +239,93 @@ class Flows(BrowserFlows):
         assert self.state()["active_space"] == self.space
         assert not find_folder_in_tree(self.tree(), folder)["collapsed"]
 
+    def layout(self, layout):
+        self.call("settings.open", pane="appearance")
+        settings = self.call("settings.select_layout", layout=layout)
+        assert settings["sidebar_expanded"] and settings["use_single_toolbar"] == (layout == "single"), settings
+        self.call("settings.close")
+
+    def click_page_input(self, page, expected):
+        self.call("input.click", window=self.window,
+                  target={"surface": "page", "tab": page, "selector": "#draft"})
+        wait_until(lambda: not self.bar()["open"], timeout=4, what="address bar blur")
+        assert self.bar()["query"] == expected, self.bar()
+        wait_until(lambda: self.state()["focus"] == {"area": "page", "tab": page},
+                   timeout=4, what="page focus")
+        wait_until(lambda: self.call("page.eval", target={"tab": page},
+                                     js="document.activeElement === document.querySelector('#draft')"),
+                   timeout=4, what="page input focus")
+        assert not self.bar()["open"] and self.bar()["query"] == expected, self.bar()
+
     def check_inline(self):
         page = self.page("inline")
         url = self.fixtures.url("p/inline").removeprefix("http://")
         for layout in ("single", "multiple"):
-            self.call("settings.open", pane="appearance")
-            self.call("settings.select_layout", layout=layout)
-            self.call("settings.close")
+            self.layout(layout)
             self.call("input.click", window=self.window, target={"surface": "urlbar", "tab": page})
             bar = self.bar()
             assert bar["open"] and not bar["floating"] and bar["query"] == url, bar
             self.key("Accel+A")
             self.type("draft query")
             assert self.bar()["query"] == "draft query", self.bar()
-            self.call("input.click", window=self.window,
-                      target={"surface": "page", "tab": page, "selector": "#draft"})
-            wait_until(lambda: not self.bar()["open"], timeout=4, what="inline blur")
             expected = url if layout == "single" else "draft query"
+            self.click_page_input(page, expected)
+            self.type(layout)
+            value = self.call("page.eval", target={"tab": page}, js="document.querySelector('#draft').value")
+            assert value == layout, value
             assert self.bar()["query"] == expected, self.bar()
+            self.call("page.eval", target={"tab": page}, js="document.querySelector('#draft').value = ''")
+
+    def check_dismissal(self):
+        page = self.page("dismissal")
+        url = self.fixtures.url("p/dismissal").removeprefix("http://")
+        # Keep the click outside the centered result list even at its maximum height.
+        self.call("page.eval", target={"tab": page}, js="""
+            document.querySelector('#draft').style.cssText = 'position:fixed;right:10px;bottom:10px'
+        """)
+        for layout in ("single", "multiple"):
+            self.layout(layout)
+            self.query("floating draft")
+            assert self.bar()["floating"]
+            self.click_page_input(page, url if layout == "single" else "floating draft")
+
+            self.key("Accel+L")
+            self.key("Backspace")
+            assert self.bar()["open"] and self.bar()["query"] == ""
+            self.click_page_input(page, url)
+            self.key("Accel+L")
+            self.type("` Space")
+            assert self.bar()["search_mode"] == "spaces"
+            self.click_page_input(page, url)
+
+        self.key("Accel+T")
+        self.type("old draft")
+        self.click_page_input(page, url)
+        self.key("Accel+T")
+        assert self.bar()["newtab"] and self.bar()["query"] == "old draft"
+        self.activate(self.root)
+        assert not self.bar()["open"] and self.state()["content"]["tab"] == self.root
+        self.key("Accel+T")
+        assert self.bar()["newtab"] and self.bar()["query"] == ""
+        self.key("Accel+L")
+        self.type("fresh draft")
+        wait_until(lambda: self.rendered("document.querySelector('[data-open=urlbar-input]')?.value")
+                   == "fresh draft", timeout=4, what="replacement editor rendered")
+        assert self.bar()["query"] == "fresh draft" and not self.bar()["newtab"]
+        assert self.state()["focus"]["area"] == "urlbar"
+        self.key("Escape")
+        assert not self.bar()["open"] and self.state()["focus"]["tab"] == self.root
+
+    def check_blank_splits(self):
+        empty = self.call("space.create", window=self.window, name="Empty")["space"]
+        self.call("space.activate", window=self.window, space=empty)
+        check_blank_split_shortcuts(self.call, self.window, empty, locked=False)
+        self.call("space.activate", window=self.window, space=self.space)
+        self.key("Accel+Shift+8")
+        split = self.state()["split"]
+        assert split and split["layout"] == "vsep" and len(split["panes"]) == 2, split
+        assert {p["tab"] for p in split["panes"]} == {t["id"] for t in flatten_tree_tabs(self.tree())}
+        assert any(p["tab"] == self.root for p in split["panes"]), split
 
     def selection(self, newtab):
         def ready():

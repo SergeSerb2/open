@@ -9,6 +9,7 @@ import argparse
 from backend_open import OpenSocketClient
 from protocol import ProtocolError, wait_until
 from scenarios.p0 import find_folder_in_tree, find_space
+from urlbar_flows import check_blank_split_shortcuts
 
 
 def exercise(client):
@@ -148,6 +149,7 @@ def exercise(client):
     key("Escape")
 
     call("window.focus", window=peer)
+    check_blank_split_shortcuts(call, peer, protected, locked=True)
     for action in (*commands, "focusURLBar", "focusURLBar2"):
         rejected(action, peer)
     for replace in (True, False):

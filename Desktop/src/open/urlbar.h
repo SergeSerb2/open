@@ -59,7 +59,8 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   base::CallbackListSubscription spaces_changed_;
 };
 
-void CloseUrlbar(BrowserView* owner, bool save, bool blur = false);
+enum class UrlbarClose { kDiscard, kDismiss, kBlur, kReplace };
+void CloseUrlbar(BrowserView* owner, UrlbarClose reason);
 void ShowToast(BrowserView* owner,
                std::string id,
                std::string message,

@@ -120,6 +120,11 @@ bool Available(Window* window, const Action& action) {
   auto* tab = window->GetTabStripModel()->GetActiveTab();
   if (!tab || action.command == kUnavailable)
     return false;
+  if (action.command == IDC_NEW_SPLIT_TAB) {
+    const auto& spaces = WindowSpaces::From(window);
+    if (spaces.Locked(spaces.active()) || !OpenTabData::From(tab).Visible(spaces))
+      return false;
+  }
   if (action.command)
     return chrome::SupportsCommand(window, action.command) &&
            chrome::IsCommandEnabled(window, action.command);
@@ -658,7 +663,7 @@ void Urlbar::SpacesChanged() {
   // Lock Now in a peer can hide results without changing this window's tab
   // or causing another autocomplete notification.
   if (!CanOpen(window(), newtab())) {
-    CloseUrlbar(owner(), false);
+    CloseUrlbar(owner(), UrlbarClose::kDiscard);
     return;
   }
   Refresh();
@@ -830,7 +835,7 @@ void Urlbar::ClickNotification(uint32_t revision, uint32_t index) {
 }
 
 void Urlbar::Dismiss() {
-  CloseUrlbar(owner(), true);
+  CloseUrlbar(owner(), UrlbarClose::kDismiss);
 }
 
 bool Urlbar::Key(int code, int mods) {
@@ -915,7 +920,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
     auto* tab = OpenTabData::Find(*picked->tab_id);
     if (!tab || !std::ranges::contains(SidebarTabs(browser), tab) ||
         !CanSwitch(browser, tab) || tab->GetURL().spec() != picked->url) {
-      CloseUrlbar(view, false);
+      CloseUrlbar(view, UrlbarClose::kDiscard);
       return;
     }
   }
@@ -945,7 +950,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
         learned->Remove(row->id);
     }
   }
-  CloseUrlbar(view, false);
+  CloseUrlbar(view, UrlbarClose::kDiscard);
   // Closing destroyed the surface. Only browser-owned state and the copied
   // result are live from here on.
   auto& spaces = WindowSpaces::From(browser);
