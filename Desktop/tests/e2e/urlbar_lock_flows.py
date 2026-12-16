@@ -1,10 +1,11 @@
-"""Address bar and Space Lock on a running disposable macOS profile.
+"""Address bar and Space Lock on a running disposable macOS or Windows profile.
 
 Run with --socket PATH after onboarding, with one expanded, synced window.
 Only Lock This Space and Lock Now are used. No OS prompt should start.
 """
 
 import argparse
+import sys
 
 from backend_open import OpenSocketClient
 from protocol import ProtocolError, wait_until
@@ -115,6 +116,12 @@ def exercise(client):
     parent = folder("OuterMarker")
     child = folder("InnerMarker", parent)
     page("ProtectedMarker")
+    # A new window can take longer to start than the first idle-lock poll
+    # on a headless desktop. Prepare both windows before opting in.
+    peer = call("window.new", synced=True)["window"]
+    page("PeerMarker", peer, space=protected)
+    assert state(peer)["active_space"] == protected
+    call("window.focus", window=window)
     lock_menu(window, "toggle")
     wait_until(lambda: state()["space_lock"]["enabled"], what="Space opted in")
     assert not state()["space_lock"]["locked"]
@@ -133,10 +140,6 @@ def exercise(client):
     call("folder.set_collapsed", folder=child, collapsed=True)
 
     # Keep the picker open in Home while the peer locks its own Space.
-    peer = call("window.new", synced=True)["window"]
-    page("PeerMarker", peer, space=protected)
-    assert state(peer)["active_space"] == protected
-    call("window.focus", window=window)
     call("tab.activate", window=window, tab=root)
     select("InnerMarker", "folder", child)
     lock_menu(peer, "now")
@@ -155,7 +158,8 @@ def exercise(client):
     for replace in (True, False):
         call("pref.set", name="urlbar.replace_newtab", value=replace)
         rejected("new-tab", peer)
-        for chord in ("Accel+T", "Accel+L", "F6", "Accel+K"):
+        native = () if sys.platform == "darwin" else ("Accel+E", "Alt+D")
+        for chord in ("Accel+T", "Accel+L", "F6", "Accel+K", *native):
             key(chord, peer)
             current = state(peer)
             assert not current["urlbar"]["open"] and current["focus"]["area"] != "urlbar", current
