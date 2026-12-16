@@ -2920,7 +2920,10 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             return next(s["chords"] for s in b.call("shortcuts.list") if s["action"] == action)
 
         def record(action: str, chord: str) -> None:
-            set_click(b, w1, f'.shortcut-keycap[data-action="{action}"]')
+            keycap = f'.shortcut-keycap[data-action="{action}"]'
+            set_click(b, w1, keycap)
+            # The click replaces the keycap and clears the last conflict alert.
+            set_element(b, keycap + '[data-recording="true"]:focus')
             b.call("input.key", window=w1, chord=chord, surface="settings")
 
         prompt = "#shortcut-conflict-dialog[open] #shortcut-conflict-msg"
@@ -3013,7 +3016,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         reserved.update(dict.fromkeys(address_keys, "Focus Address Bar"))
         for chord, owner in reserved.items():
             record("library-toggle", chord)
-            alert = set_element(b, "#shortcuts-alert")
+            alert = set_element(b, "#shortcuts-alert:not([hidden])")
             ctx.assert_true("reserved" in alert["text"] and owner in alert["text"],
                             f"{chord} reserved by {owner}", actual=alert)
             ctx.assert_eq(chords_for("library-toggle"), defaults, f"{chord} left Library unchanged")
