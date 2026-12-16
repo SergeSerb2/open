@@ -78,7 +78,7 @@ The script signs from the inside out. It uses Chromium's parts list
 (`chrome/app/app-entitlements.plist`, `helper-renderer-entitlements.plist`,
 `helper-gpu-entitlements.plist`) from the build's tree. `open-agent` gets the
 identifier `io.github.sergeserb2.opendesktop.open-agent` and no entitlements.
-The script uses `--timestamp=none`, so nothing leaves the Mac.
+Ad-hoc signing runs offline. Developer ID signing requests a secure timestamp from Apple for each signature. The script does not submit the DMG for notarization.
 
 | Mode | Options | DMG |
 | --- | --- | --- |

@@ -90,25 +90,27 @@ print(f"updated {count} InfoPlist.strings files")
 PY
 
 # Sign inside out with Chromium's own parts list (chrome/installer/mac/signing/parts.py)
-# and entitlements (chrome/app/*.plist). No timestamp: nothing leaves the Mac.
+# and entitlements (chrome/app/*.plist). Only Developer ID signatures use network timestamps.
+timestamp=--timestamp
 full=restrict,library,kill,runtime helper=restrict,kill,runtime
 if [[ $identity == - ]]; then
   # Ad-hoc signatures carry no Team ID. The hardened runtime always applies
   # library validation, which then refuses the app's own framework ("different
   # Team IDs"), and dyld refuses @executable_path loads in a restricted process
   # without library validation. Ad-hoc builds keep entitlements and kill only.
+  timestamp=--timestamp=none
   full=kill helper=kill
 fi
 ent=$src/chrome/app
 sign() { # path options [entitlements] [identifier]
-  local args=(--force --sign "$identity" --timestamp=none --options "$2")
+  local args=(--force --sign "$identity" "$timestamp" --options "$2")
   [[ -z ${3:-} ]] || args+=(--entitlements "$3")
   [[ -z ${4:-} ]] || args+=(--identifier "$4")
   codesign "${args[@]}" "$1"
 }
 log "sign with identity '$identity'"
 for lib in "$fw/Libraries/"*.dylib; do
-  codesign --force --sign "$identity" --timestamp=none "$lib"
+  codesign --force --sign "$identity" "$timestamp" "$lib"
 done
 sign "$fw/Helpers/chrome_crashpad_handler" "$full"
 sign "$fw/Helpers/app_mode_loader" "$full"
@@ -117,7 +119,7 @@ sign "$fw/Helpers/Chromium Helper.app" "$full"
 sign "$fw/Helpers/Chromium Helper (Renderer).app" "$helper" "$ent/helper-renderer-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (GPU).app" "$helper" "$ent/helper-gpu-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (Alerts).app" "$full"
-codesign --force --sign "$identity" --timestamp=none "$target/$framework"
+codesign --force --sign "$identity" "$timestamp" "$target/$framework"
 sign "$target/Contents/MacOS/open-agent" "$full" "" "$BUNDLE_ID.open-agent"
 sign "$target" "$full" "$ent/app-entitlements.plist"
 
@@ -175,7 +177,7 @@ hdiutil create -quiet -volname "$PRODUCT" -srcfolder "$dest/dmgroot" -fs HFS+ \
   -format UDZO -imagekey zlib-level=9 "$dmg"
 rm -rf "$dest/dmgroot"
 if [[ $identity != - ]]; then
-  codesign --force --sign "$identity" --timestamp=none "$dmg"
+  codesign --force --sign "$identity" "$timestamp" "$dmg"
   codesign --verify --strict "$dmg"
 fi
 hdiutil verify -quiet "$dmg"
@@ -220,5 +222,5 @@ print(f"installed copy matches the staged app: {len(staged)} entries, {files} fi
 PY
 rm -rf "$dest/stage"
 
-shasum -a 256 "$dmg" | tee "$dmg.sha256"
+(cd "$dest" && shasum -a 256 "${dmg##*/}" | tee "${dmg##*/}.sha256")
 log "done"
