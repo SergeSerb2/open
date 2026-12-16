@@ -1,0 +1,77 @@
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -179,4 +179,7 @@
+     data = [ "$root_out_dir/resources.pak" ]
+     data_deps = []
++    if (is_win || is_linux) {
++      data_deps += [ "//open/agent" ]
++    }
+
+     if (is_win || is_linux || is_chromeos) {
+@@ -589,4 +592,5 @@
+       ":chrome_resources",
+       ":chrome_versioned_bundle_data",
++      "//open/agent:agent_bundle",
+     ]
+
+--- a/chrome/installer/linux/BUILD.gn
++++ b/chrome/installer/linux/BUILD.gn
+@@ -124,4 +124,5 @@
+ packaging_files = packaging_files_binaries + [
+                     "common/installer.py",
++                    "$root_out_dir/open-agent",
+                     "$root_out_dir/locales/en-US.pak",
+                     "$root_out_dir/MEIPreload/manifest.json",
+@@ -508,4 +509,5 @@
+   ]
+   public_deps += [
++    "//open/agent",
+     "//chrome:packed_resources",
+     "//chrome/browser/enterprise/connectors/device_trust/key_management/installer/management_service:chrome_management_service",
+--- a/chrome/installer/linux/common/installer.py
++++ b/chrome/installer/linux/common/installer.py
+@@ -598,4 +598,10 @@
+                 f"{progname}.stripped",
+                 progname,
++                ArtifactType.BINARY,
++                StandardPermissions.EXECUTABLE,
++            ),
++            Artifact(
++                "open-agent",
++                "open-agent",
+                 ArtifactType.BINARY,
+                 StandardPermissions.EXECUTABLE,
+--- a/chrome/installer/mini_installer/BUILD.gn
++++ b/chrome/installer/mini_installer/BUILD.gn
+@@ -153,4 +153,5 @@
+     "$root_out_dir/chrome_elf.dll",
+     "$root_out_dir/chrome.exe",
++    "$root_out_dir/open-agent.exe",
+     "$root_out_dir/locales/en-US.pak",
+     "$root_out_dir/setup.exe",
+@@ -192,4 +193,5 @@
+     ":chrome_runtime_deps",
+     ":setup_runtime_deps",
++    "//open/agent",
+     "//chrome",
+     "//chrome:chrome_dll",
+--- a/chrome/installer/mini_installer/chrome.release
++++ b/chrome/installer/mini_installer/chrome.release
+@@ -9,4 +9,5 @@
+ chrome.exe: %(ChromeDir)s\
+ chrome_proxy.exe: %(ChromeDir)s\
++open-agent.exe: %(ChromeDir)s\
+ #
+ # Chrome version dir assembly manifest.
+--- a/chrome/installer/setup/install_worker.cc
++++ b/chrome/installer/setup/install_worker.cc
+@@ -323,4 +323,9 @@
+   }
+
++  install_list->AddMoveTreeWorkItem(
++      src_path.AppendASCII("open-agent.exe"),
++      target_path.AppendASCII("open-agent.exe"), temp_path,
++      WorkItem::MoveTreeOptions{.lenient_deletion = true});
++
+   // Move chrome.exe to new_chrome.exe if the target is in use; otherwise,
+   // delete a pre-existing new_chrome.exe and overwrite the target.
