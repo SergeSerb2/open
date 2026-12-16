@@ -2698,16 +2698,27 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     // Window-modal Views dialogs have a separate Aura host on Windows.
     // Dispatch to the owning window's active modal, as real keyboard input
     // would. The parent host cannot route Enter or Escape to that dialog.
-    auto* owner = BrowserView::GetBrowserViewForBrowser(window);
-    for (auto* widget : views::Widget::GetAllOwnedWidgets(
-             owner->GetWidget()->GetNativeView())) {
+    views::Widget* modal = nullptr;
+    int count = 0;
+    for (views::Widget* widget : views::Widget::GetAllOwnedWidgets(
+             window->GetWindow()->GetNativeWindow())) {
       auto* delegate = widget->widget_delegate();
-      if (!widget->IsClosed() && widget->IsVisible() && widget->IsActive() &&
-          delegate && delegate->AsDialogDelegate() &&
-          delegate->GetModalType() == ui::mojom::ModalType::kWindow) {
-        return std::move(reply).Run(
-            SendKeyNative(widget->GetNativeWindow(), args));
-      }
+      if (widget->IsClosed() || !widget->IsVisible() || !delegate ||
+          !delegate->AsDialogDelegate() ||
+          delegate->GetModalType() != ui::mojom::ModalType::kWindow)
+        continue;
+      ++count;
+      modal = widget;
+      if (widget->IsActive())
+        break;
+    }
+    if (modal) {
+      // Headless windows may lack OS activation. Never choose arbitrarily
+      // between multiple inactive dialogs.
+      if (count > 1 && !modal->IsActive())
+        return std::move(reply).Run(Error("not_visible", "No active modal"));
+      return std::move(reply).Run(
+          SendKeyNative(modal->GetNativeWindow(), args));
     }
 #endif
     auto weak = window->GetWeakPtr();
