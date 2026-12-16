@@ -97,6 +97,7 @@ def exercise(client, mode):
     home = current()["active_space"]
     if mode == "sync-essential":
         shared = call("tab.open", window=window, url="data:text/html,shared")["tab"]
+        wait_for(lambda: call("tab.get", tab=shared)["url"] == "data:text/html,shared", "Essential loaded")
         call("tab.set_kind", tab=shared, kind="essential")
     protected = call("space.create", window=window, name="Protected")["space"]
     other = call("space.create", window=window, name="Other")["space"]
@@ -162,6 +163,24 @@ def exercise(client, mode):
         original = call("tab.get", tab=shared)
         assert original["kind"] == "essential" and original["space"] is None, original
         concealed()
+        # No other Essential is available. Each switch must reuse the lock
+        # blank without opening a normal tab in the protected Space.
+        rows = "document.querySelectorAll('[data-open=tab-list] [role=tab]').length"
+        assert sidebar(rows) == 1
+        for behavior in ("switch", "unload-switch", "reset-unload-switch"):
+            call("pref.set", name="pinned.close_behavior", value=behavior)
+            call("tab.activate", window=window, tab=shared)
+            wait_for(lambda: current()["active_tab"] == shared and call("tab.get", tab=shared)["loaded"],
+                     "only Essential active in locked Space")
+            assert state()["locked"] and not state()["blank"], state()
+            call("input.key", window=window, chord="Accel+W")
+            wait_for(lambda: state()["blank"], f"lock blank after {behavior}")
+            concealed()
+            assert sidebar(rows) == 1, f"hidden tab created by {behavior}"
+            assert current()["active_tab"] is None and current()["active_space"] == protected
+            assert state()["requests"] == 0
+            info = call("tab.get", tab=shared)
+            assert info["kind"] == "essential" and info["loaded"] == (behavior == "switch"), info
         return
     # An inbound pin move must leave the locked tab and its prior digest intact.
     prior = {tab: "prior-digest"}

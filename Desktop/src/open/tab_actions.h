@@ -82,7 +82,7 @@ void ResetPinFromSidebar(BrowserWindowInterface* window,
                          tabs::TabInterface* tab,
                          bool duplicate);
 bool ValidPinnedCloseBehavior(std::string_view behavior);
-bool HandlePinnedClose(tabs::TabInterface* tab);
+bool HandlePinnedClose(tabs::TabInterface* tab, bool from_shortcut = false);
 void CloseTab(tabs::TabInterface* tab);
 void CloseUnpinned(BrowserWindowInterface* window);
 

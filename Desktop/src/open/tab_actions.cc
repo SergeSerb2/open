@@ -66,6 +66,8 @@ void SwitchAway(tabs::TabInterface* tab,
   }
   if (recent) {
     ActivateTab(recent);
+  } else if (spaces.Locked(spaces.active())) {
+    spaces.EnsureBlank(window, /*select=*/true);
   } else {
     chrome::NewTab(window, NewTabTypes::kNewTabCommand);
   }
@@ -1138,53 +1140,58 @@ bool ValidPinnedCloseBehavior(std::string_view behavior) {
          behavior == "reset" || behavior == "close";
 }
 
-bool HandlePinnedClose(tabs::TabInterface* tab) {
+bool HandlePinnedClose(tabs::TabInterface* tab, bool from_shortcut) {
   auto* window = tab->GetBrowserWindowInterface();
   const auto& data = OpenTabData::From(tab);
   if (data.lock_tab() || data.Locked(WindowSpaces::From(window)))
     return true;
   const std::string behavior =
       window->GetProfile()->GetPrefs()->GetString("open.pinned.close_behavior");
-  if (behavior == "close") {
-    return false;
-  }
-  const bool is_essential = OpenTabData::From(tab).kind() == TabKind::kEssential;
-  const bool already_unloaded =
-      tab->GetContents()->GetController().NeedsReload();
-  if (!tab->IsActivated() && !is_essential && already_unloaded &&
-      (behavior == "reset-unload-switch" || behavior == "unload-switch")) {
-    return false;
-  }
-  if (behavior == "reset-unload-switch") {
-    ResetPin(tab, /*unload=*/true);
+  auto targets = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+  const bool close_pending =
+      !from_shortcut &&
+      (behavior == "reset-unload-switch" || behavior == "unload-switch") &&
+      std::ranges::all_of(targets, [](auto* pane) {
+        return !pane->IsActivated() &&
+               OpenTabData::From(pane).kind() != TabKind::kEssential &&
+               pane->GetContents()->GetController().NeedsReload();
+      });
+  if (behavior == "close" || close_pending) {
+    if (from_shortcut || !tab->IsSplit())
+      return false;
+    // A sidebar action targets this split regardless of the strip selection.
+    // Use Chromium's batch close path to preserve its undo history.
+    std::vector<tabs::TabHandle> handles;
+    for (auto* pane : targets)
+      handles.push_back(pane->GetHandle());
+    window->GetTabStripModel()->ExecuteCloseTabsCommand(
+        base::BindRepeating(
+            [](const std::vector<tabs::TabHandle>& tabs) { return tabs; },
+            std::move(handles)),
+        /*delete_groups=*/true);
     return true;
   }
   if (behavior == "unload-switch") {
-    if (auto* preview = OpenTabData::From(tab).glance()) {
-      window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
-    }
     UnloadTab(tab);
     return true;
   }
-  if (behavior == "reset-switch") {
-    if (tab->IsActivated()) {
-      SwitchAway(tab);
+  auto active =
+      std::ranges::find(targets, window->GetTabStripModel()->GetActiveTab());
+  if (active != targets.end()) {
+    if (behavior == "reset") {
+      // Replacing the active contents refreshes the views for all panes.
+      std::iter_swap(active, targets.end() - 1);
+    } else {
+      SwitchAway(*active);
     }
-    ResetPinWithActivation(tab, /*unload=*/false, /*activate_loaded=*/false);
-    return true;
   }
-  if (behavior == "switch") {
-    if (tab->IsActivated()) {
-      SwitchAway(tab);
+  if (behavior != "switch") {
+    const bool unload = behavior != "reset" && behavior != "reset-switch";
+    for (auto* pane : targets) {
+      ResetPinWithActivation(pane, unload,
+                             /*activate_loaded=*/pane->IsActivated());
     }
-    return true;
   }
-  if (behavior == "reset") {
-    ResetPinWithActivation(tab, /*unload=*/false,
-                           /*activate_loaded=*/tab->IsActivated());
-    return true;
-  }
-  ResetPin(tab, /*unload=*/true);
   return true;
 }
 

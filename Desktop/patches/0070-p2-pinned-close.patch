@@ -1,21 +1,32 @@
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -1545,8 +1545,16 @@
+@@ -1545,9 +1545,6 @@
    if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
      return;
    }
 -  if (active_tab->IsPinned() && open_desktop::HandlePinnedClose(active_tab)) {
 -    return;
+-  }
+
+   // If the selection model consists of only the indices of a single split tab,
+   // decide if just the active tab in the split is closed instead of all tabs in
+@@ -1557,6 +1554,19 @@
+       browser->GetTabStripModel()->selection_model().size() ==
+           open_desktop::SplitPanes(active_tab).size();
+
 +  if (active_tab->IsPinned()) {
-+    if (open_desktop::HandlePinnedClose(active_tab)) {
++    if (open_desktop::HandlePinnedClose(active_tab, /*from_shortcut=*/true)) {
 +      return;
 +    }
-+    // Open's explicit Close preference already chose removal. Chromium's
-+    // pinned-tab toast would otherwise consume the first shortcut.
-+    if (browser->GetTabStripModel()->selection_model().size() == 1) {
++    // Explicit Close removes one pin or one whole pinned split. Leave
++    // broader selections to Chromium's normal multi-tab close handling.
++    if (only_active_split_tab_selected ||
++        browser->GetTabStripModel()->selection_model().size() == 1) {
 +      CloseSelectedTabAndRecordTabCountMetric(browser);
 +      return;
 +    }
-   }
-
-   // If the selection model consists of only the indices of a single split tab,
++  }
++
+   if (only_active_split_tab_selected) {
+     RecordTabCloseCount(1);
+     browser->GetTabStripModel()->CloseTab(

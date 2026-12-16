@@ -1,6 +1,6 @@
 """Exercise pinned tab close, undo and reset through the Open Desktop socket.
 
-Run pin_flows.py --open-binary /path/to/chrome [modes essential reset inactive].
+Run pin_flows.py --open-binary /path/to/chrome [modes split essential reset inactive].
 """
 
 import argparse
@@ -15,6 +15,16 @@ from scenarios.p0 import bootstrap_start, find_space, flatten_nodes_tabs, flatte
 from scenarios.p1 import active_tab_id, panel_read
 
 
+# Mode, reset history, keep loaded, keep selected.
+RETAINED_MODES = (
+    ("switch", False, True, False),
+    ("unload-switch", False, False, False),
+    ("reset-switch", True, True, False),
+    ("reset", True, True, True),
+    ("reset-unload-switch", True, False, False),
+)
+
+
 class Pins:
     def __init__(self, browser, fixtures):
         self.browser = browser
@@ -23,12 +33,13 @@ class Pins:
         self.original = fixtures.url("p/pin")
         self.changed = fixtures.url("p/pin-2")
 
-    def open_pin(self, **options):
+    def open_pin(self, url=None, **options):
+        url = url or self.original
         tab = self.call("tab.open", window=self.window, space=self.space,
-                        url=self.original, foreground=True, **options)["tab"]
-        self.browser.wait_for_load(tab, expected_url=self.original)
+                        url=url, foreground=True, **options)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
         self.call("tab.set_kind", tab=tab, kind="pinned")
-        self.check_pin(tab, [self.original], loaded=True, selected=True)
+        self.check_pin(tab, [url], loaded=True, selected=True)
         return tab
 
     def tree(self):
@@ -68,10 +79,10 @@ class Pins:
         rows = [t for t in section if t["id"] == tab]
         assert len(rows) == 1, tree
         info = self.call("tab.get", tab=tab, history=True)
-        changed = not essential and urls[-1] != self.original
+        changed = not essential and urls[-1] != urls[0]
         for state in (rows[0], info):
             assert state["kind"] == kind and state["space"] == (None if essential else self.space), state
-            assert state["pinned_url"] == self.original and state["url"] == urls[-1], state
+            assert state["pinned_url"] == urls[0] and state["url"] == urls[-1], state
             assert state["loaded"] == loaded and state["pinned_changed"] == changed, state
             assert state["active"] == selected, state
         history = info["history"]
@@ -109,13 +120,7 @@ class Pins:
             raise AssertionError("Invalid close behavior accepted")
 
         # Exercise the same pin. The first two modes retain its navigation.
-        for mode, reset, loaded, selected in (
-            ("switch", False, True, False),
-            ("unload-switch", False, False, False),
-            ("reset-switch", True, True, False),
-            ("reset", True, True, True),
-            ("reset-unload-switch", True, False, False),
-        ):
+        for mode, reset, loaded, selected in RETAINED_MODES:
             self.call("pref.set", name="pinned.close_behavior", value=mode)
             if self.call("tab.get", tab=tab)["url"] == self.original:
                 follow_link(self.browser, self.window, tab, self.changed)
@@ -135,6 +140,66 @@ class Pins:
 
         follow_link(self.browser, self.window, tab, self.changed)
         self.close_and_undo(tab, "pinned")
+
+    def split(self):
+        # Close from the unchanged pane. Only its sibling has Back history.
+        unmoved = self.original + "-unmoved"
+        current, sibling = self.open_pin(unmoved), self.open_pin()
+        panes = [current, sibling]
+        split = self.call("split.create", tabs=panes, layout="vsep")["split"]
+        for mode, reset, loaded, selected in RETAINED_MODES:
+            self.call("pref.set", name="pinned.close_behavior", value=mode)
+            self.call("tab.activate", window=self.window, tab=sibling)
+            self.browser.wait_for_load(sibling)
+            if self.call("tab.get", tab=sibling)["url"] == self.original:
+                follow_link(self.browser, self.window, sibling, self.changed)
+            self.call("tab.activate", window=self.window, tab=current)
+            self.selected(current)
+            self.check_pin(current, [unmoved], loaded=True, selected=True)
+            self.check_pin(sibling, [self.original, self.changed], loaded=True, selected=False)
+            nonces = [self.call("page.nonce.set", tab=t) for t in panes]
+            self.call("input.key", window=self.window, chord="Accel+W")
+            self.selected(current if selected else self.other)
+            assert self.ids() == [*panes, self.other], self.tree()
+            urls = [self.original] if reset else [self.original, self.changed]
+            self.check_pin(current, [unmoved], loaded=loaded, selected=selected)
+            self.check_pin(sibling, urls, loaded=loaded, selected=False)
+            for index, pane in enumerate(panes):
+                assert self.call("tab.get", tab=pane)["split"] == {"id": split, "index": index}
+            if loaded:
+                expected = nonces if mode == "switch" else [None, None]
+                assert [self.call("page.nonce.get", tab=t) for t in panes] == expected, mode
+
+        # Explicit close must bypass Chromium's single-pane shortcut.
+        self.call("tab.activate", window=self.window, tab=sibling)
+        self.browser.wait_for_load(sibling, expected_url=self.original)
+        self.call("pref.set", name="pinned.close_behavior", value="close")
+        self.call("input.key", window=self.window, chord="Accel+W")
+        wait_until(lambda: self.ids() == [self.other], what="whole pinned split removed")
+        self.selected(self.other)
+
+        # An ordinary split still loses just its active pane.
+        tab = self.call("tab.open", window=self.window, url=self.original)["tab"]
+        self.browser.wait_for_load(tab, expected_url=self.original)
+        self.call("split.create", tabs=[self.other, tab], layout="vsep")
+        self.call("tab.activate", window=self.window, tab=tab)
+        self.call("input.key", window=self.window, chord="Accel+W")
+        wait_until(lambda: self.ids() == [self.other], what="single ordinary pane removed")
+        self.selected(self.other)
+        assert self.call("tab.get", tab=self.other)["split"] is None
+
+        # A row action can target a non-active member of a larger split.
+        panes = [self.open_pin() for _ in range(3)]
+        self.call("split.create", tabs=panes, layout="vsep")
+        self.call("tab.activate", window=self.window, tab=panes[0])
+        self.call("pref.set", name="pinned.close_behavior", value="reset-unload-switch")
+        self.call("tab.close", tab=panes[1])
+        self.selected(self.other)
+        for pane in panes:
+            self.check_pin(pane, [self.original], loaded=False, selected=False)
+        self.call("tab.close", tab=panes[2])
+        wait_until(lambda: self.ids() == [self.other], what="pending split removed together")
+        self.selected(self.other)
 
     def essential(self):
         tab = self.open_pin()
@@ -219,7 +284,8 @@ class Pins:
 
 
 def main():
-    flows = {"modes": Pins.modes, "essential": Pins.essential, "reset": Pins.reset, "inactive": Pins.inactive}
+    flows = {"modes": Pins.modes, "split": Pins.split, "essential": Pins.essential,
+             "reset": Pins.reset, "inactive": Pins.inactive}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-binary", required=True, type=Path)
     parser.add_argument("--out-dir", type=Path, default=Path(".re/pin-flows"))
