@@ -217,9 +217,15 @@ $p.ExitCode
 - VERIFIED. The WSL share returned error 67. Streamed regular files from Ubuntu `/home/serge/open-desktop/chromium/src` read-only through tar to E: in 42 min 11 s. `robocopy seed-16cd chromium\src /MIR /MT:8 /XD out` took 11 min 43 s. The mirror log reported 1,163,572 files, 110.401 GiB, zero failures and zero mismatches. Removed the temporary duplicate. Restored the Windows copy to the pin and moved untracked extras aside.
 - VERIFIED. From `E:\serge\open\chromium`, `gclient sync --no-history --nohooks` exited 0 in 5 min 9 s. Set Git's OpenSSL backend in the job environment only. Moved the Linux cache at `src\third_party\depot_tools\.cipd_bin` aside. Windows `cipd_bin_setup.bat` and `gclient runhooks` then passed in 53 s. No confirmed Bitdefender or certificate block.
 - VERIFIED. Git Bash ran `Desktop/tools/apply-p2.sh /e/serge/open/chromium/src` in 7 s, 35 patches without fuzz. Moved the Linux `third_party/cpython3/host/bin/python3` aside so GN selected python3.exe. With the Linux x64 args above, GN generated 37,903 targets in 77.932 s.
-- INTERRUPTED. First build stopped after 1 h 8 min 38 s at 8034/59354. The out exclusion omitted fast-glob/out. Restored nested out directories from the DEPS SHA-256 verified node_modules archive. The second build ran 22:28:28–23:47:42 and reached 4451/51321 before the requested stop. Logs are `build-win-1.log` and `build-win-2.log` under `E:\serge\open`. No job remains. Windows binary and P0-01 through P0-26 are NOT VERIFIED.
+- INTERRUPTED. First build stopped after 1 h 8 min 38 s at 8034/59354. The out exclusion omitted fast-glob/out. Restored nested out directories from the DEPS SHA-256 verified node_modules archive. The second build ran 22:28:28–23:47:42 and reached 4451/51321 before the requested stop. Logs are `build-win-1.log` and `build-win-2.log` under `E:\serge\open`.
 
-The checkout is already staged. Resume from `E:\serge\open` with the existing output directory.
+**Windows x64 build verified on 2026-12-15, Vancouver time.** The build used Chromium 160.0.8195.19 and the local MSVC and SDK above. From `E:\serge\open`, run the commands below in a hidden process and redirect each log to a separate file.
+
+- The resumed build ran from 00:21:15 to 19:48:14 and stopped at 46539/46877. Chromium rejected inline definitions on the Windows pipe watcher. After moving them out of line, the remaining 339 actions passed in 6 min 8 s. The first successful link finished at 19:54:57. See `build-win-3.log` and `build-win-4.log`.
+- Merged foundation `069d1670`. In `automation/commands.cc` the shared layout and Aura capture replaced the local platform guards. Patch 0028 now removes the matching Windows guards from 0024. The incremental build took 9 min 34 s including GN regeneration (`build-win-5.log`).
+- The first launch hit Chromium's Windows Ctrl+Alt accelerator check. Open handles Save Page in Aura. Removing the duplicate Windows registration took a 26 s rebuild. The live session reader now uses a duplicate of the exclusive Windows file handle and restores the writer position. That rebuild took 27 s. See `build-win-6.log` and `build-win-7.log`.
+- For `e33b575e`, Git Bash applied all 37 patches with `-F0` to a fresh extract of the affected upstream files. All 245 staged files matched the build tree. The x64 output contains `chrome.exe` (4,018,176 bytes), `chrome.dll` (482,577,920 bytes) and `chrome_renderer.dll` (362,417,664 bytes). C: had 486,754,222,080 bytes free after the build, below 500,000,000,000.
+- Windows Python 3.11.9 uses two named pipe connections for commands and events. The headless 2x window needs an outer size of 1456 × 908 DIP for a 1440 × 900 client area. The SSH session logs DirectComposition access errors. These did not prevent headless window capture.
 
 ```bat
 call env.cmd
@@ -227,5 +233,17 @@ set "PATH=E:\serge\open\toolchains\tsrs-7.1.0-beta.tsrs5\node_modules\@tsrs\win3
 cd /d E:\serge\open\chromium\src
 third_party\ninja\ninja.exe -C out/Open -j 8 chrome
 cd /d E:\serge\open
-python Desktop\tests\e2e\runner.py --backend open --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --scenario all --open-headless
+python -X utf8 Desktop\tests\e2e\runner.py --backend open --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --scenario all --open-headless --with-negative --out-dir .re\p0-win-5
+python -X utf8 Desktop\tests\e2e\review_flows.py --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --out-dir .re\review-win-1
+python -X utf8 Desktop\tests\e2e\review_flows.py --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --out-dir .re\review-win-2 store_cancel
 ```
+
+**Windows headless results on `e33b575e`.** Use UTF-8 for redirected Python output. The default Windows encoding failed on the P0-14 negative control's folder emoji.
+
+| Run on 2026-12-15 | Result | Evidence under `E:\serge\open` |
+| --- | --- | --- |
+| 20:16:36–20:20:04 | P0-01 through P0-26 passed. All 26 negative controls failed at the expected step. No Open checks skipped. | `.re\p0-win-5\results.json` and `results.md` |
+| 20:20:11–20:21:10 | All 18 default review flows passed. | `review-win-1.log` |
+| 20:21:12–20:21:16 | The networked `store_cancel` flow passed. | `review-win-2.log` |
+
+The merged Aura pre-target handler covers Windows. Headless input, Escape, shortcut overrides and popup flows passed. Physical input, native GPU presentation and desktop integration remain unverified. Fixture connections sometimes reset as browsers closed (WinError 10054). No Bitdefender block or quarantine was reported. At 20:21:22 C: had 485,621,223,424 bytes free.
