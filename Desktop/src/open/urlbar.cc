@@ -120,19 +120,24 @@ bool Available(Window* window, const Action& action) {
   auto* tab = window->GetTabStripModel()->GetActiveTab();
   if (!tab || action.command == kUnavailable)
     return false;
-  if (action.command == IDC_NEW_SPLIT_TAB) {
-    const auto& spaces = WindowSpaces::From(window);
-    if (spaces.Locked(spaces.active()) || !OpenTabData::From(tab).Visible(spaces))
-      return false;
-  }
+  auto& spaces = WindowSpaces::From(window);
+  const auto& data = OpenTabData::From(tab);
+  const bool locked = spaces.Locked(spaces.active());
+  if (action.command == IDC_NEW_SPLIT_TAB &&
+      (locked || !data.Visible(spaces) || data.parent() || data.folder()))
+    return false;
+  // Accel+W on a Space blank closes the window. Never advertise that as
+  // Close Tab, or offer other actions that require a real document.
+  if (data.lock_tab() &&
+      (action.command == IDC_CLOSE_TAB || action.command == IDC_DUPLICATE_TAB ||
+       action.command == IDC_SHARING_HUB_SCREENSHOT ||
+       action.command == IDC_FIND || action.command == IDC_PRINT))
+    return false;
   if (action.command)
     return chrome::SupportsCommand(window, action.command) &&
            chrome::IsCommandEnabled(window, action.command);
   auto id = action.id;
-  auto& spaces = WindowSpaces::From(window);
-  const auto& data = OpenTabData::From(tab);
   auto* profile = window->GetProfile();
-  const bool locked = spaces.Locked(spaces.active());
   bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
                   !data.parent() && !data.lock_tab() && !locked;
   if (id == "expand-view")
@@ -312,7 +317,9 @@ std::vector<Row> Actions(Window* window,
       add(Kind::kAction, std::string(action.id), std::string(action.title), {},
           {}, shortcut);
     }
-    if (auto* container = ExtensionsContainer::From(*window)) {
+    auto* tab = window->GetTabStripModel()->GetActiveTab();
+    if (auto* container = ExtensionsContainer::From(*window);
+        container && tab && !OpenTabData::From(tab).lock_tab()) {
       for (const auto& id :
            ToolbarActionsModel::Get(window->GetProfile())->action_ids()) {
         auto* ext = container->GetActionForId(id);
@@ -962,8 +969,9 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else if (picked->kind == Kind::kExtension) {
     auto* container = ExtensionsContainer::From(*browser);
     auto* action = container ? container->GetActionForId(picked->id) : nullptr;
-    if (action &&
-        action->IsEnabled(browser->GetTabStripModel()->GetActiveWebContents()))
+    auto* tab = browser->GetTabStripModel()->GetActiveTab();
+    if (action && tab && !OpenTabData::From(tab).lock_tab() &&
+        action->IsEnabled(tab->GetContents()))
       action->ExecuteUserAction(
           ToolbarActionViewModel::InvocationSource::kCommand);
   } else if (picked->kind == Kind::kFolder) {

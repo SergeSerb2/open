@@ -6,6 +6,7 @@ Each flow has a new profile and a loopback fixture server.
 
 import argparse
 import json
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -53,6 +54,10 @@ def check_blank_split_shortcuts(call, window, space, *, locked):
         unchanged(chord)
         rejected(action)
     rejected("new-split-view")
+    if sys.platform != "darwin":
+        # Chromium also registers this outside the editable Open shortcuts.
+        call("input.key", window=window, chord="Alt+Shift+N")
+        unchanged("native split")
 
 
 class Flows(BrowserFlows):
@@ -315,6 +320,22 @@ class Flows(BrowserFlows):
         assert self.state()["focus"]["area"] == "urlbar"
         self.key("Escape")
         assert not self.bar()["open"] and self.state()["focus"]["tab"] == self.root
+
+    def check_blank_actions(self):
+        empty = self.call("space.create", window=self.window, name="Empty")["space"]
+        self.call("space.activate", window=self.window, space=empty)
+        self.key("Accel+T")
+        self.key("Tab")
+        self.type("close tab")
+        assert not any(r["action"] == "close-tab" for r in self.bar()["results"]), self.bar()
+        self.key("Escape")
+        assert self.state()["space_lock"]["blank"]
+        self.call("space.activate", window=self.window, space=self.space)
+        self.key("Accel+T")
+        self.key("Tab")
+        self.type("close tab")
+        assert self.bar()["results"][0]["action"] == "close-tab"
+        self.key("Escape")
 
     def check_blank_splits(self):
         empty = self.call("space.create", window=self.window, name="Empty")["space"]
