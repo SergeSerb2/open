@@ -125,6 +125,7 @@ class WindowSpaces {
   bool HasLockedSpace() const;
   WindowLockState lock_state;
   bool restoring() const { return restoring_; }
+  bool restoring_blank() const { return restoring_blank_; }
   bool synced() const { return synced_; }
   bool separate_essentials() const { return separate_essentials_; }
   void SetSeparateEssentials(bool separate);
@@ -203,7 +204,7 @@ class WindowSpaces {
                      int moving_count = 1) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
-  std::string Serialize() const;
+  std::string Serialize(BrowserWindowInterface* window) const;
   void BeginRestore(BrowserWindowInterface* window, const std::string& data);
   void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
@@ -261,6 +262,7 @@ class WindowSpaces {
   std::string active_;
   std::string insertion_space_;
   bool restoring_ = false;
+  bool restoring_blank_ = false;
   bool empty_selection_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;

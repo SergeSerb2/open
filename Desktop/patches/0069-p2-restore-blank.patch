@@ -19,7 +19,7 @@
 +    if (auto* active = browser->GetTabStripModel()->GetActiveTab();
 +        spaces.restoring() && active &&
 +        open_desktop::OpenTabData::From(active).lock_tab()) {
-+      bool keep_blank = spaces.empty_selection();
++      bool keep_blank = spaces.restoring_blank();
 +      if (!keep_blank && spaces.HasLockedSpace()) {
 +        const auto& extra = restorable[selection]->extra_data;
 +        const auto it = extra.find(open_desktop::kTabKey);
@@ -39,3 +39,14 @@
      for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
        // The strip activates its first tab even if ADD_ACTIVE was omitted.
        // Insert the saved selection first so a background pin stays unloaded.
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -804,7 +804,7 @@
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateAddWindowExtraDataCommand(
+           browser->GetSessionID(), open_desktop::kWindowKey,
+-          open_desktop::WindowSpaces::From(browser).Serialize()));
++          open_desktop::WindowSpaces::From(browser).Serialize(browser)));
+
+   // Set the visual data for each tab group.
+   TabStripModel* tab_strip = browser->GetTabStripModel();

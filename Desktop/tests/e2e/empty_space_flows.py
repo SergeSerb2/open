@@ -97,6 +97,45 @@ def close_with_locked_sibling(browser, fixtures):
                timeout=8, what="empty window with locked sibling closed")
 
 
+def restore_locked_selection(browser, window, essential, protected, private):
+    call = browser.call
+    call("tab.set_kind", tab=essential, kind="essential")
+    call("tab.activate", window=window, tab=private)
+    tree = call("sidebar.tree", window=window)
+    assert tree["essentials"][0]["id"] == essential and tree["active_space"] == protected, tree
+    assert call("ui.state", window=window)["content"]["tab"] == private
+    wait_durable(browser, [essential, private])
+
+    def lock():
+        return call("ui.state", window=window)["space_lock"]
+
+    lock_menu(call, window, "toggle")
+    wait_until(lambda: lock()["enabled"], what="Space opted in")
+    lock_menu(call, window, "now")
+    wait_until(lambda: lock()["locked"] and lock()["blank"], what="Lock Now blank")
+
+    # Chromium can report index zero for both the omitted blank and the
+    # explicitly selected Essential. Restore each in the same locked Space.
+    for expected in (None, essential):
+        if expected is not None:
+            call("tab.activate", window=window, tab=essential)
+        assert call("ui.state", window=window)["content"]["tab"] == expected
+        browser.quit()
+        browser.relaunch()
+        [restored] = call("window.list")
+        window = restored["id"]
+        assert restored["active_space"] == protected and restored["active_tab"] == expected, restored
+        state = call("ui.state", window=window)
+        assert state["content"]["tab"] == expected, state
+        status = state["space_lock"]
+        assert status["locked"] and status["blank"] == (expected is None), status
+        assert not status["pending"] and status["requests"] == 0, status
+        tree = call("sidebar.tree", window=window)
+        assert tree["essentials"][0]["id"] == essential, tree
+        assert tree["essentials"][0]["active"] == (expected == essential), tree
+        assert private not in [t["id"] for t in flatten_tree_tabs(tree)], tree
+
+
 def exercise(browser, fixtures):
     call = browser.call
     window, home, root = bootstrap_start(browser, fixtures)
@@ -186,6 +225,10 @@ def exercise(browser, fixtures):
     new_tab = wait_until(selected, timeout=5, what="native New Tab")
     assert new_tab not in real and call("tab.get", tab=new_tab)["space"] == empty
     assert len(flatten_tree_tabs(call("sidebar.tree", window=window))) == len(real) + 1
+
+    if not sys.platform.startswith("linux"):
+        restore_locked_selection(browser, window, root, other, second["id"])
+        print("PASS locked Space restores the blank and an explicitly selected Essential")
 
 
 def native_unlock(call):

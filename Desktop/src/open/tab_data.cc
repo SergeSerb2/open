@@ -1016,7 +1016,7 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   Save(tab->GetBrowserWindowInterface());
 }
 
-std::string WindowSpaces::Serialize() const {
+std::string WindowSpaces::Serialize(BrowserWindowInterface* window) const {
   base::ListValue list;
   for (const auto& space : spaces_) {
     auto item = base::DictValue()
@@ -1036,11 +1036,17 @@ std::string WindowSpaces::Serialize() const {
   base::DictValue positions;
   for (const auto& [id, position] : synced_positions_)
     positions.Set(id, static_cast<int>(position));
+  // Chromium maps an omitted blank to index zero, which can also be an
+  // intentionally selected Essential. Keep the protected Space's last tab.
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  const bool locked_blank =
+      Locked(active_) && active && OpenTabData::From(active).lock_tab();
   return base::WriteJson(base::DictValue()
                              .Set("positions", std::move(positions))
                              .Set("synced", synced_)
                              .Set("active", active_)
                              .Set("empty_selection", empty_selection_)
+                             .Set("locked_blank", locked_blank)
                              .Set("spaces", std::move(list)))
       .value();
 }
@@ -1051,6 +1057,9 @@ void WindowSpaces::Restore(Profile* profile, const std::string& data) {
   synced_ = state.FindBool("synced").value_or(true);
   active_ = *state.FindString("active");
   empty_selection_ = state.FindBool("empty_selection").value_or(false);
+  restoring_blank_ =
+      empty_selection_ ||
+      (Locked(active_) && state.FindBool("locked_blank").value_or(false));
   synced_positions_.clear();
   if (auto* positions = state.FindDict("positions"))
     for (auto [key, value] : *positions)
@@ -1082,6 +1091,7 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
 
 void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
   restoring_ = false;
+  restoring_blank_ = false;
   if (!window->GetProfile()->GetPrefs()->GetBoolean(
           "open.spaces.continue_where_left_off")) {
     for (auto& space : spaces_) {
@@ -1107,7 +1117,7 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
   if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
           window->GetProfile())) {
     service->AddWindowExtraData(window->GetSessionID(), kWindowKey,
-                                Serialize());
+                                Serialize(window));
   }
   changed_.Notify();
   NotifyPeers(window);
@@ -1480,7 +1490,7 @@ bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
   // restore. Chromium's replacement selection can be from a different Space.
   return Locked(spaces) ||
          (spaces.restoring() && !lock_tab_ &&
-          (spaces.empty_selection() ||
+          (spaces.restoring_blank() ||
            (spaces.Locked(spaces.active()) && kind_ != TabKind::kEssential)));
 }
 
