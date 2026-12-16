@@ -1090,7 +1090,7 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
--#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
  #include "open/overlays.h"
 -#endif
  
@@ -1112,7 +1112,7 @@
  }
  
  void OmniboxViewViews::UpdatePopup() {
--#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
    if (location_bar_view_ && location_bar_view_->browser() &&
        open_desktop::FloatingEdit(location_bar_view_->browser())) {
      return;
@@ -1125,7 +1125,7 @@
        (state_changes.text_differs || state_changes.keyword_differs)) {
      TextChanged();
    } else if (state_changes.selection_differs) {
--#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
      if (location_bar_view_ && location_bar_view_->browser()) {
        open_desktop::FloatingSelection(location_bar_view_->browser());
      }

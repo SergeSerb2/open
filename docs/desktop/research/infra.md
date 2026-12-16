@@ -191,38 +191,59 @@ The build log and exit file are `build-open-linux-7.log` and `build-open-linux-7
 
 ## Windows x64 on serge-pc
 
-**BLOCKED · 2026-12-14 · Open 97bcf661.** The [pinned Windows instructions](https://chromium.googlesource.com/chromium/src/+/5a8465c2f0d8a642643ed08b19b7070c354b5cad/docs/windows_build_instructions.md) and [main](https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md) agree. The existing toolchain falls short. No source fetch, hooks, patches, GN or build ran. No job remains.
+**VERIFIED · 2026-12-14 19:44 Vancouver · Open 16cd48f6.** Native Windows over SSH. E: had 456.06 GiB free. The existing `E:\serge\open\env.cmd` selects depot_tools `6cd960f098bf518beda9848c4fc0b75ca5124f82` (514 MiB at bootstrap), the local toolchain and Git LF checkout. The unmanaged `chromium\.gclient` selects only `target_os = ["win"]`.
 
-| Windows inventory | Result over SSH |
+| Check | Result |
 | --- | --- |
-| VERIFIED · Get-CimInstance | Windows 11 Pro Insider Preview x64 10.0.26340, i7-12700K (12 cores, 20 threads), 63.8 GiB usable RAM. NTFS free space in GiB was C 365, D 419, E 458. |
-| VERIFIED · vswhere -all -products * and -requires | Only VS 2022 Build Tools 17.14.37516.0 with VCTools and x86/x64 tools. No 2026, NativeDesktop or VC.ATLMFC. |
-| VERIFIED · uninstall registry and Windows Kits\\10 | SDKs 10.0.22621.5040 and 10.0.26100.7705. Missing 10.0.28000.2270 and Debuggers\\x64\\dbghelp.dll. Chromium requires Debugging Tools ≥10.0.26100.3323. |
-| VERIFIED · where.exe, py -0p, Git and registry | Git 2.55.0.windows.2, Python 3.11.9 and 3.12. LongPathsEnabled=0, Git core.longpaths=true. No gclient on PATH or prior Windows checkout found in the build locations checked. |
-| INCONCLUSIVE · Defender exclusions | WinDefend stopped. Get-MpPreference failed with 0x800106ba. No settings changed. |
+| `vswhere.exe -products * -requires Microsoft.VisualStudio.Workload.NativeDesktop Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.ATLMFC` | Visual Studio Community 2026 18.13.12511.8, MSVC 14.52.37025 with `atlmfc\lib\x64\mfc140.lib` |
+| `Get-Item` under `C:\Program Files (x86)\Windows Kits\10` | Found `Include\10.0.28000.0\um\Windows.h` and `Lib\10.0.28000.0\um\x64\kernel32.lib`. Both `bin\10.0.28000.0\x64\rc.exe` and `Debuggers\x64\dbghelp.dll` reported 10.0.28000.2270. |
+| `git ls-remote --tags https://chromium.googlesource.com/chromium/src.git refs/tags/160.0.8195.19` | Returned the requested commit below at 19:50:52. |
 
-**VERIFIED · user files on E:** In `E:\serge\open`, hidden `stage.cmd` and `bootstrap.cmd` exited 0. See `stage.log` and `bootstrap.log` there. Git fetched depot_tools at `6cd960f098bf518beda9848c4fc0b75ca5124f82` (514 MiB after bootstrap). `bootstrap\win_tools.bat` installed Python 3.11.8. `gclient help sync` printed usage and `gclient root` returned `E:\serge\open\chromium`. Its separate `.gclient` uses unmanaged src and `target_os = ["win"]`. `env.cmd` sets PATH, DEPOT_TOOLS_WIN_TOOLCHAIN=0, DEPOT_TOOLS_UPDATE=0 and core.autocrlf=false for that shell only. WSL was read only.
-
-**Admin action · NOT RUN.** In elevated PowerShell install [VS 2026 Community](https://learn.microsoft.com/en-us/visualstudio/releases/2026/release-history) if eligible, then the [exact SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads) with x64 Debugging Tools. The SDK installer manifest lists the feature IDs below. Restart if an installer returns 3010.
+**Initial source fetch failed.** On 2026-12-14 from 19:44:25 to 19:52:42 UTC−07:00 (8 min 17 s), hidden PID 35108 ran the following from `E:\serge\open\chromium`. Git exited 128 and gclient exited 1. No job remains.
 
 ```powershell
-Set-Location $env:TEMP
-curl.exe -fL https://aka.ms/vs/18/stable/vs_community.exe -o vs_community.exe
-if ($LASTEXITCODE) { throw 'VS download failed' }
-$p = Start-Process .\vs_community.exe -Wait -PassThru -ArgumentList '--wait --passive --norestart --add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.ATLMFC --includeRecommended'
-if ($p.ExitCode) { throw "VS exit $($p.ExitCode)" }
-curl.exe -fL 'https://go.microsoft.com/fwlink/?linkid=2370315' -o winsdksetup.exe
-if ($LASTEXITCODE) { throw 'SDK download failed' }
-$p = Start-Process .\winsdksetup.exe -Wait -PassThru -ArgumentList '/quiet /norestart /features OptionId.UWPCPP OptionId.DesktopCPPx86 OptionId.DesktopCPPx64 OptionId.WindowsDesktopDebuggers'
-if ($p.ExitCode) { throw "SDK exit $($p.ExitCode)" }
+Set-Location E:\serge\open\chromium
+$p = Start-Process cmd.exe -WindowStyle Hidden -PassThru -ArgumentList '/d /c call E:\serge\open\env.cmd && call gclient sync --no-history --nohooks --revision src@5a8465c2f0d8a642643ed08b19b7070c354b5cad > E:\serge\open\sync-16cd48f6.log 2>&1'
+$p.WaitForExit()
+$p.ExitCode
 ```
 
-**Resume after checking the installed versions.** Run this batch body hidden with Start-Process and log both streams to `E:\serge\open\sync.log`. Verify src HEAD before applying patches.
+`E:\serge\open\sync-16cd48f6.log` (4,379 bytes) records four failures in `E:\serge\open\chromium\src` at elapsed 02:01, 04:04, 06:08 and 08:11. Each depth-one fetch reported `curl 56 schannel: server closed abruptly (missing close_notify)` and `fatal: expected 'packfile'`. gclient moved its first empty checkout to `chromium\_bad_scm\srcq8hmko6u`. No source pack arrived. **INCONCLUSIVE** on cause. No Bitdefender block or quarantine path appeared in the log. No security settings changed.
+
+**VERIFIED · local staging check only.** On the Linux VM, `patch -p1 -F0 -t -N` applied 0001–0027 followed by 0060–0062 to the 81 affected upstream files at the pin, including the Windows changes. The staging script includes all three later patches. 0060 adds the page surface, window drag and frame activity sources to GN. 0062 supplies the header used by frame activity. All five standalone WebUI projects passed `tsrs --noEmit -p` and `tsrs -p` in a temporary copy.
+
+**PAUSED by user · 2026-12-14 23:47:42 Vancouver · f03943aa.** The merge of 3882fc57 was clean. Resolved patch context overlaps with 0028, 0040 and 0050 in the earlier Windows patches. No renumbering.
+
+- VERIFIED. The WSL share returned error 67. Streamed regular files from Ubuntu `/home/serge/open-desktop/chromium/src` read-only through tar to E: in 42 min 11 s. `robocopy seed-16cd chromium\src /MIR /MT:8 /XD out` took 11 min 43 s. The mirror log reported 1,163,572 files, 110.401 GiB, zero failures and zero mismatches. Removed the temporary duplicate. Restored the Windows copy to the pin and moved untracked extras aside.
+- VERIFIED. From `E:\serge\open\chromium`, `gclient sync --no-history --nohooks` exited 0 in 5 min 9 s. Set Git's OpenSSL backend in the job environment only. Moved the Linux cache at `src\third_party\depot_tools\.cipd_bin` aside. Windows `cipd_bin_setup.bat` and `gclient runhooks` then passed in 53 s. No confirmed Bitdefender or certificate block.
+- VERIFIED. Git Bash ran `Desktop/tools/apply-p2.sh /e/serge/open/chromium/src` in 7 s, 35 patches without fuzz. Moved the Linux `third_party/cpython3/host/bin/python3` aside so GN selected python3.exe. With the Linux x64 args above, GN generated 37,903 targets in 77.932 s.
+- INTERRUPTED. First build stopped after 1 h 8 min 38 s at 8034/59354. The out exclusion omitted fast-glob/out. Restored nested out directories from the DEPS SHA-256 verified node_modules archive. The second build ran 22:28:28–23:47:42 and reached 4451/51321 before the requested stop. Logs are `build-win-1.log` and `build-win-2.log` under `E:\serge\open`.
+
+**Windows x64 build verified on 2026-12-15, Vancouver time.** The build used Chromium 160.0.8195.19 and the local MSVC and SDK above. From `E:\serge\open`, run the commands below in a hidden process and redirect each log to a separate file.
+
+- The resumed build ran from 00:21:15 to 19:48:14 and stopped at 46539/46877. Chromium rejected inline definitions on the Windows pipe watcher. After moving them out of line, the remaining 339 actions passed in 6 min 8 s. The first successful link finished at 19:54:57. See `build-win-3.log` and `build-win-4.log`.
+- Merged foundation `069d1670`. In `automation/commands.cc` the shared layout and Aura capture replaced the local platform guards. Patch 0028 now removes the matching Windows guards from 0024. The incremental build took 9 min 34 s including GN regeneration (`build-win-5.log`).
+- The first launch hit Chromium's Windows Ctrl+Alt accelerator check. Open handles Save Page in Aura. Removing the duplicate Windows registration took a 26 s rebuild. The live session reader now uses a duplicate of the exclusive Windows file handle and restores the writer position. That rebuild took 27 s. See `build-win-6.log` and `build-win-7.log`.
+- For `e33b575e`, Git Bash applied all 37 patches with `-F0` to a fresh extract of the affected upstream files. All 245 staged files matched the build tree. The x64 output contains `chrome.exe` (4,018,176 bytes), `chrome.dll` (482,577,920 bytes) and `chrome_renderer.dll` (362,417,664 bytes). C: had 486,754,222,080 bytes free after the build, below 500,000,000,000.
+- Windows Python 3.11.9 uses two named pipe connections for commands and events. The headless 2x window needs an outer size of 1456 × 908 DIP for a 1440 × 900 client area. The SSH session logs DirectComposition access errors. These did not prevent headless window capture.
 
 ```bat
-call E:\serge\open\env.cmd
-cd /d E:\serge\open\chromium
-call gclient sync --no-history --nohooks --revision src@5a8465c2f0d8a642643ed08b19b7070c354b5cad || exit /b 1
-git -C src rev-parse HEAD
-call gclient runhooks || exit /b 1
+call env.cmd
+set "PATH=E:\serge\open\toolchains\tsrs-7.1.0-beta.tsrs5\node_modules\@tsrs\win32-x64;%PATH%"
+cd /d E:\serge\open\chromium\src
+third_party\ninja\ninja.exe -C out/Open -j 8 chrome
+cd /d E:\serge\open
+python -X utf8 Desktop\tests\e2e\runner.py --backend open --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --scenario all --open-headless --with-negative --out-dir .re\p0-win-5
+python -X utf8 Desktop\tests\e2e\review_flows.py --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --out-dir .re\review-win-1
+python -X utf8 Desktop\tests\e2e\review_flows.py --open-binary E:\serge\open\chromium\src\out\Open\chrome.exe --out-dir .re\review-win-2 store_cancel
 ```
+
+**Windows headless results on `e33b575e`.** Use UTF-8 for redirected Python output. The default Windows encoding failed on the P0-14 negative control's folder emoji.
+
+| Run on 2026-12-15 | Result | Evidence under `E:\serge\open` |
+| --- | --- | --- |
+| 20:16:36–20:20:04 | P0-01 through P0-26 passed. All 26 negative controls failed at the expected step. No Open checks skipped. | `.re\p0-win-5\results.json` and `results.md` |
+| 20:20:11–20:21:10 | All 18 default review flows passed. | `review-win-1.log` |
+| 20:21:12–20:21:16 | The networked `store_cancel` flow passed. | `review-win-2.log` |
+
+The merged Aura pre-target handler covers Windows. Headless input, Escape, shortcut overrides and popup flows passed. Physical input, native GPU presentation and desktop integration remain unverified. Fixture connections sometimes reset as browsers closed (WinError 10054). No Bitdefender block or quarantine was reported. At 20:21:22 C: had 485,621,223,424 bytes free.

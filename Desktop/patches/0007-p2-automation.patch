@@ -5,7 +5,7 @@
  
  #include "chrome/browser/chrome_browser_main.h"
 +
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 +#include "open/automation/server.h"
 +#endif
  
@@ -15,7 +15,7 @@
    main_parts->AddParts(
        std::make_unique<ChromeBrowserMainExtraPartsPerformanceMonitor>());
  
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 +  open_desktop::automation::Register(*main_parts);
 +#endif
    main_parts->AddParts(

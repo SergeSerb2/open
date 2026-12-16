@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -121,10 +122,58 @@ P1_PREFS = frozenset(
 )
 
 
-class OpenSocketClient:
-    """Persistent Protocol v1 NDJSON connection over AF_UNIX stream socket."""
+if sys.platform == "win32":
+    import _winapi
 
-    def __init__(self, sock: socket.socket, timeout: float = 120.0) -> None:
+    class WindowsPipe:
+        """Byte-mode named pipe with bounded overlapped reads and writes."""
+
+        def __init__(self, path: str) -> None:
+            self.handle = _winapi.CreateFile(
+                path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
+                0, 0, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, 0,
+            )
+
+        def settimeout(self, seconds: float) -> None:
+            self.timeout = seconds
+
+        def gettimeout(self) -> float:
+            return self.timeout
+
+        def close(self) -> None:
+            if self.handle is not None:
+                _winapi.CloseHandle(self.handle)
+                self.handle = None
+
+        def _finish(self, op: Any, status: int) -> int:
+            try:
+                if status == _winapi.ERROR_IO_PENDING:
+                    result = _winapi.WaitForSingleObject(op.event, int(self.timeout * 1000))
+                    if result == _winapi.WAIT_TIMEOUT:
+                        raise TimeoutError("Open automation pipe timed out")
+            except BaseException:
+                op.cancel()
+                raise
+            finally:
+                size, error = op.GetOverlappedResult(True)
+            if error:
+                raise OSError(f"Open automation pipe failed with Win32 error {error}")
+            return size
+
+        def recv(self, size: int) -> bytes:
+            op, status = _winapi.ReadFile(self.handle, size, overlapped=True)
+            self._finish(op, status)
+            return op.getbuffer()
+
+        def sendall(self, data: bytes) -> None:
+            if self._finish(*_winapi.WriteFile(self.handle, data, overlapped=True)) != len(data):
+                raise ConnectionError("Short write on Open automation pipe")
+
+
+class OpenSocketClient:
+    """Persistent Protocol v1 NDJSON connection over a Unix socket or Windows pipe."""
+
+    def __init__(self, sock: socket.socket | WindowsPipe, timeout: float = 120.0) -> None:
         self._sock = sock
         self._sock.settimeout(timeout)
         self._buffer = b""
@@ -134,9 +183,7 @@ class OpenSocketClient:
     @classmethod
     def connect(cls, socket_path: str, timeout: float = 120.0) -> "OpenSocketClient":
         if sys.platform == "win32":
-            raise NotImplementedError(
-                f"Windows named pipe client ({socket_path}) requires win32 pipe transport"
-            )
+            return cls(WindowsPipe(socket_path), timeout=timeout)
         if not hasattr(socket, "AF_UNIX"):
             raise OSError("Python build lacks AF_UNIX support")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -309,7 +356,10 @@ class OpenBackend:
         self.log_dir = log_dir
 
         self.profile_dir = Path(tempfile.mkdtemp(prefix="open-e2e-profile-"))
-        self.socket_path = str(self.profile_dir / "automation.sock")
+        self.socket_path = (
+            rf"\\.\pipe\open-e2e-{uuid.uuid4().hex}"
+            if sys.platform == "win32" else str(self.profile_dir / "automation.sock")
+        )
         self._proc: subprocess.Popen[bytes] | None = None
         self._client: OpenSocketClient | None = None
         self._event_client: OpenSocketClient | None = None
@@ -321,9 +371,14 @@ class OpenBackend:
         if not self.binary_path.is_file():
             raise FileNotFoundError(f"Open Desktop binary not found: {self.binary_path}")
 
-        if os.path.exists(self.socket_path):
+        if sys.platform != "win32" and os.path.exists(self.socket_path):
             os.unlink(self.socket_path)
 
+        # Headless Windows includes the native resize frame in --window-size.
+        # At the reference 2x scale it consumes 8 DIP on each side and below.
+        size = "1440,900"
+        if sys.platform == "win32" and "--headless" in self.extra_args and self.scale == 2:
+            size = "1456,908"
         cmd = [
             str(self.binary_path),
             f"--user-data-dir={self.profile_dir}",
@@ -336,7 +391,7 @@ class OpenBackend:
             "--use-mock-keychain",
             "--force-prefers-reduced-motion",
             f"--force-device-scale-factor={self.scale}",
-            "--window-size=1440,900",
+            f"--window-size={size}",
         ]
         if self.dark_mode:
             cmd.append("--force-dark-mode")
