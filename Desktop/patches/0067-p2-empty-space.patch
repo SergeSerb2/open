@@ -76,14 +76,25 @@
    }
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
-@@ -2079,7 +2079,9 @@
+@@ -2079,9 +2079,18 @@
      const auto& space = target.kind() == open_desktop::TabKind::kEssential
                              ? spaces.all().front().id
                              : target.space();
 -    if (data.kind() != open_desktop::TabKind::kEssential &&
+-        data.space() != space && !tab->IsSplit() && !data.glance()) {
+-      data.Move(tab, space);
 +    // The transient blank at the end of the strip has no Space to adopt.
 +    if (!target.lock_tab() &&
 +        data.kind() != open_desktop::TabKind::kEssential &&
-         data.space() != space && !tab->IsSplit() && !data.glance()) {
-       data.Move(tab, space);
++        data.space() != space) {
++      // Clamping a rejected move would still reorder the source run.
++      if (spaces.Locked(space)) {
++        *error = "Cannot move a tab into a locked Space.";
++        return false;
++      }
++      if (!tab->IsSplit() && !data.glance()) {
++        data.Move(tab, space);
++      }
      }
+     *new_index = spaces.ConstrainIndex(*browser->GetTabStripModel(), tab,
+                                        *new_index, tab_index);

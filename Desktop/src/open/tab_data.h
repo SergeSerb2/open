@@ -224,7 +224,7 @@ class WindowSpaces {
   void RenameFolder(BrowserWindowInterface* window,
                     const std::string& id,
                     std::string name);
-  void SetFolderCollapsed(BrowserWindowInterface* window,
+  bool SetFolderCollapsed(BrowserWindowInterface* window,
                           const std::string& id,
                           bool collapsed);
   void CollapseUnloadedFolder(BrowserWindowInterface* window,

@@ -10,6 +10,7 @@ import time
 
 from backend_open import OpenSocketClient
 from protocol import ProtocolError
+from scenarios.p0 import find_folder_in_tree
 
 
 def wait_for(check, description, timeout=8):
@@ -100,6 +101,12 @@ def exercise(client, mode):
     protected = call("space.create", window=window, name="Protected")["space"]
     other = call("space.create", window=window, name="Other")["space"]
     call("space.activate", window=window, space=protected)
+    if mode in ("basic", "native"):
+        pin = call("tab.open", window=window, url="data:text/html,<title>Folder member</title>")["tab"]
+        wait_for(lambda: call("tab.get", tab=pin)["title"] == "Folder member", "Folder member loaded")
+        folder = call("folder.create", tabs=[pin], name="Private folder")["folder"]
+        call("folder.set_collapsed", folder=folder, collapsed=True)
+        assert find_folder_in_tree(call("sidebar.tree", window=window), folder)["collapsed"]
     tab = call("tab.open", window=window, url="data:text/html,<title>private-marker</title>private-marker")["tab"]
     wait_for(lambda: sidebar("document.body.textContent.includes('private-marker')"), "loaded tab")
     lock_menu("toggle")
@@ -135,6 +142,14 @@ def exercise(client, mode):
     lock_menu("now")
     wait_for(lambda: state()["locked"], "Lock Now")
     concealed()
+    if mode in ("basic", "native"):
+        try:
+            call("folder.set_collapsed", folder=folder, collapsed=False)
+        except ProtocolError as error:
+            assert error.code == "rejected" and error.data["reason"] == "space-locked", error
+        else:
+            raise AssertionError("Expanded a locked Folder")
+        concealed()
     if mode == "sync-essential":
         # Demotion would first put the Essential in the locked active Space.
         prior = {shared: "shared-digest"}
@@ -207,6 +222,7 @@ def exercise(client, mode):
 
     checkpoint("Approve the prompt after cycling stops.", settle)
     assert not state()["locked"] and current()["active_tab"] == tab
+    assert find_folder_in_tree(call("sidebar.tree", window=window), folder)["collapsed"]
     peer = call("window.new", synced=True)["window"]
     call("space.activate", window=peer, space=other)
     second = call("tab.open", window=peer, url="data:text/html,<title>second-marker</title>")["tab"]

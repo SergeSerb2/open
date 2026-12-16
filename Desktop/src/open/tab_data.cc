@@ -667,12 +667,14 @@ void WindowSpaces::RenameFolder(BrowserWindowInterface* window,
   SaveFolders(window, folder->space);
 }
 
-void WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
+bool WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
                                       const std::string& id,
                                       bool collapsed) {
   auto* folder = FindMutableFolder(id);
+  if (!folder || Locked(folder->space))
+    return false;
   if (folder->collapsed == collapsed) {
-    return;
+    return true;
   }
   folder->collapsed = collapsed;
   folder->revealed.clear();
@@ -684,6 +686,7 @@ void WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
     }
   }
   SaveFolders(window, folder->space);
+  return true;
 }
 
 void WindowSpaces::CollapseUnloadedFolder(BrowserWindowInterface* window,
@@ -968,8 +971,16 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     tab = parent;
   }
   auto& data = OpenTabData::From(tab);
-  if (restoring_ || transferring_ || closing_ || data.lock_tab() ||
-      data.Locked(*this)) {
+  if (restoring_ || transferring_ || closing_ || data.Locked(*this)) {
+    return;
+  }
+  if (data.lock_tab()) {
+    // Closing the last selectable tab can select the shared blank directly,
+    // without going through ActivateSpace. Keep the unlocked Space usable.
+    if (!empty_selection_ && !Locked(active_) && placeholder_tab_.empty()) {
+      empty_selection_ = true;
+      Save(tab->GetBrowserWindowInterface());
+    }
     return;
   }
   placeholder_tab_.clear();

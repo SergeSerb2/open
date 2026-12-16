@@ -6,6 +6,7 @@ Approve the one native prompt manually. The socket never supplies credentials.
 """
 
 import argparse
+import sys
 from pathlib import Path
 
 from backend_open import OpenBackend, OpenSocketClient
@@ -29,6 +30,73 @@ def check_empty(call, window, space, expected):
     assert current["active_tab"] is None and current["active_space"] == space, current
 
 
+def navigate_url(browser, window, chord, url):
+    call = browser.call
+    call("input.key", window=window, chord=chord)
+    call("input.type", window=window, text=url)
+
+    def ready():
+        bar = call("ui.state", window=window)["urlbar"]
+        return bar["open"] and bar["query"] == url and bar["complete"] and bar["results"]
+
+    wait_until(ready, timeout=5, what=f"URL results for {url}")
+    call("input.key", window=window, chord="Enter")
+    tab = wait_until(lambda: call("ui.state", window=window)["content"]["tab"],
+                     timeout=5, what=f"selected tab for {url}")
+    return browser.wait_for_load(tab, expected_url=url)
+
+
+def lock_menu(call, window, item):
+    def click(selector, button="left"):
+        call("input.click", window=window, button=button,
+             target={"surface": "sidebar", "selector": selector})
+
+    click("[data-open=space-header]", "right")
+    click("[data-open=space-lock-menu] summary")
+    click(f"[data-open=space-lock-{item}]")
+
+
+def close_with_locked_sibling(browser, fixtures):
+    call = browser.call
+    window = call("window.new", synced=False)["window"]
+    tree = call("sidebar.tree", window=window)
+    home = tree["active_space"]
+    [original] = flatten_tree_tabs(tree)
+    protected = call("space.create", window=window, name="Protected")["space"]
+    url = fixtures.url("p/private")
+    private = call("tab.open", window=window, space=protected, url=url)["tab"]
+    loaded = browser.wait_for_load(private, expected_url=url)
+    assert loaded["active"] and loaded["space"] == protected, loaded
+
+    def lock():
+        return call("ui.state", window=window)["space_lock"]
+
+    assert lock()["supported"] and not lock()["enabled"], lock()
+    lock_menu(call, window, "toggle")
+    wait_until(lambda: lock()["enabled"], what="Space opted in")
+    lock_menu(call, window, "now")
+    wait_until(lambda: lock()["locked"] and lock()["blank"], what="locked sibling")
+    call("space.activate", window=window, space=home)
+    assert call("ui.state", window=window)["content"]["tab"] == original["id"]
+
+    def close_last():
+        call("command.run", window=window, action="close-tab")
+        wait_until(lambda: lock()["blank"], what="blank after last selectable tab closed")
+        check_empty(call, window, home, [])
+        assert find_space(call("sidebar.tree", window=window), protected)["locked"]
+        assert lock()["requests"] == 0
+
+    close_last()
+    # The concealed blank looks identical. Only an empty selection routes
+    # current-tab navigation to a new tab and lets Close Tab close the window.
+    opened = navigate_url(browser, window, "Accel+L", fixtures.url("p/reopened"))
+    assert opened["space"] == home and opened["id"] != original["id"], opened
+    close_last()
+    call("command.run", window=window, action="close-tab")
+    wait_until(lambda: all(w["id"] != window for w in call("window.list")),
+               timeout=8, what="empty window with locked sibling closed")
+
+
 def exercise(browser, fixtures):
     call = browser.call
     window, home, root = bootstrap_start(browser, fixtures)
@@ -47,18 +115,7 @@ def exercise(browser, fixtures):
         return call("ui.state", window=window)["content"]["tab"]
 
     def navigate(chord, path):
-        url = fixtures.url(path)
-        key(chord)
-        call("input.type", window=window, text=url)
-
-        def ready():
-            bar = call("ui.state", window=window)["urlbar"]
-            return bar["open"] and bar["query"] == url and bar["complete"] and bar["results"]
-
-        wait_until(ready, timeout=5, what=f"URL results for {url}")
-        key("Enter")
-        tab = wait_until(selected, timeout=5, what=f"selected tab for {url}")
-        return browser.wait_for_load(tab, expected_url=url)
+        return navigate_url(browser, window, chord, fixtures.url(path))
 
     switch(work)
     check_empty(call, window, work, [root])
@@ -118,6 +175,11 @@ def exercise(browser, fixtures):
                    timeout=8, what="unsynced window closed")
         check_empty(call, window, empty, real)
 
+    if not sys.platform.startswith("linux"):
+        close_with_locked_sibling(browser, fixtures)
+        check_empty(call, window, empty, real)
+        print("PASS last selectable tab close with a locked sibling")
+
     # With the overlay disabled, New Tab must create a real tab immediately.
     call("pref.set", name="urlbar.replace_newtab", value=False)
     key("Accel+T")
@@ -137,23 +199,14 @@ def native_unlock(call):
     def lock():
         return call("ui.state", window=window)["space_lock"]
 
-    def click(selector, button="left"):
-        call("input.click", window=window, button=button,
-             target={"surface": "sidebar", "selector": selector})
-
-    def menu(item):
-        click("[data-open=space-header]", "right")
-        click("[data-open=space-lock-menu] summary")
-        click(f"[data-open=space-lock-{item}]")
-
     assert lock()["supported"] and not lock()["enabled"], lock()
     space = call("space.create", window=window, name="Protected")["space"]
     call("space.activate", window=window, space=space)
     check_empty(call, window, space, real)
-    menu("toggle")
+    lock_menu(call, window, "toggle")
     wait_until(lambda: lock()["enabled"], timeout=5, what="opt in")
     check_empty(call, window, space, real)
-    menu("now")
+    lock_menu(call, window, "now")
     wait_until(lambda: lock()["locked"] and lock()["blank"], timeout=5, what="locked blank")
     # Re-enter from a real tab so the unlock handler must resolve the
     # selection again, with no previous tab in this Space to return to.

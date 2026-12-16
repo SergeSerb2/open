@@ -11,7 +11,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import wait_until
+from protocol import ProtocolError, wait_until
 from scenarios.p0 import bootstrap_start, find_space
 
 
@@ -56,6 +56,10 @@ def exercise(browser, fixtures):
     folder = call("folder.create", tabs=[pin], name="private-folder")["folder"]
     normal = page("private-normal")
     if supported:
+        call("extensions.load_unpacked", path=str(fixtures.prepare_test_extension()))
+        fixtures.wait_for_ext(timeout=20)
+        normal_id = call("tab.get", tab=normal)["chrome_tab_id"]
+        home_ids = {call("tab.get", tab=t)["chrome_tab_id"] for t in (root, mover, control)}
         # Observe only document lifetime. A reset, unload or close destroys
         # this listener. No socket access to a protected tab after Lock Now.
         for tab in (pin, normal):
@@ -113,6 +117,34 @@ def exercise(browser, fixtures):
         # Lock in another window so the Library stays open on Home.
         lock_menu(peer, "now")
         wait_until(concealed, what="live Library refreshed to an inert, redacted card")
+
+        def indices():
+            return {t["id"]: t["index"] for t in fixtures.ext_query({"q": "tabs"})
+                    if t["windowId"] == window}
+
+        before = indices()
+        try:
+            call("tab.move", tab=mover, space=protected)
+        except ProtocolError as error:
+            assert error.code == "rejected" and error.data["reason"] == "space-locked", error
+        else:
+            raise AssertionError("tab.move accepted a locked destination")
+        assert indices() == before
+
+        # Aim past two siblings. Clamping the rejected move to the Home run
+        # would change native order even if the Space assignment stayed put.
+        source = min(home_ids, key=before.__getitem__)
+        assert len(home_ids) == 3 and max(before[t] for t in home_ids) < before[normal_id], before
+        fixtures.ext_query({"q": "events"})
+        try:
+            fixtures.ext_query({"q": "move", "id": source, "index": before[normal_id]})
+        except RuntimeError as error:
+            assert "Cannot move a tab into a locked Space." in str(error), error
+        else:
+            raise AssertionError("chrome.tabs.move accepted a locked destination")
+        assert indices() == before
+        events = fixtures.ext_query({"q": "events"})
+        assert not any(e["type"] == "onMoved" and e["tabId"] == source for e in events), events
         assert library(f"""
             !oldCard.isConnected && !oldPin.isConnected &&
             dropTab('{mover}', oldCard) && dropTab('{mover}', oldFolder) &&
@@ -175,7 +207,7 @@ def main():
         exercise(browser, fixtures)
         print(f"PASS Library stale drops and window isolation ({sys.platform})")
         if not sys.platform.startswith("linux"):
-            print("PASS Library Lock Now, redaction, stale clicks and document lifetime")
+            print("PASS Library Lock Now, rejected socket and extension moves, redaction and document lifetime")
     finally:
         browser.close()
         fixtures.close()

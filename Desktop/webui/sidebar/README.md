@@ -37,7 +37,8 @@ Use the sidebar context menu to create a Folder, or a tab's menu to create
 a Folder from tabs and move a tab in or out. A Folder's menu supports rename,
 subfolder creation and unloading its tabs. Click the header to toggle it.
 The switcher selects the last active tab in the chosen Space. Selecting
-an empty Space opens a new tab there.
+an empty Space shows a blank page without adding a tab. Entering a URL
+opens a tab in that Space. Closing the blank closes the window.
 
 On macOS and Windows, open **Lock Space** from a Space header or its
 switcher context menu. **Lock This Space** protects the Space at the next

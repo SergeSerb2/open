@@ -54,7 +54,7 @@ void CycleSpace(BrowserWindowInterface* window, bool next);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
-void MoveTab(tabs::TabInterface* tab, const Space& space);
+bool MoveTab(tabs::TabInterface* tab, const Space& space);
 void MoveTabRelative(tabs::TabInterface* tab,
                      const Space& space,
                      tabs::TabInterface* anchor,

@@ -963,7 +963,9 @@ Dict TabCommand(std::string_view cmd, ModelTab* tab, const Dict& args) {
           "rejected", "Cannot move tab",
           Dict().Set("reason", tab->IsSplit() ? "split" : "essential"));
     }
-    MoveTab(tab, *space);
+    if (!MoveTab(tab, *space))
+      return Error("rejected", "Cannot move tab",
+                   Dict().Set("reason", "space-locked"));
   } else if (cmd == "tab.navigate") {
     GURL url(*args.FindString("url"));
     if (!url.is_valid()) {
@@ -1778,8 +1780,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!owner) {
       return std::move(reply).Run(Error("no_such_folder", id));
     }
-    WindowSpaces::From(owner).SetFolderCollapsed(owner, id,
-                                                 *args.FindBool("collapsed"));
+    if (!WindowSpaces::From(owner).SetFolderCollapsed(
+            owner, id, *args.FindBool("collapsed")))
+      return std::move(reply).Run(Error("rejected", "Cannot change folder",
+                                        Dict().Set("reason", "space-locked")));
     return std::move(reply).Run(Success());
   }
   if (cmd == "shortcuts.list") {

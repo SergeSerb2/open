@@ -700,11 +700,11 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
   return {};
 }
 
-void MoveTab(tabs::TabInterface* tab, const Space& space) {
+bool MoveTab(tabs::TabInterface* tab, const Space& space) {
   auto& data = OpenTabData::From(tab);
   auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
   if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id))
-    return;
+    return false;
   if (space.id != data.space()) {
     // Moving a tab leaves the user in the source Space.
     auto* preview = data.glance();
@@ -718,6 +718,7 @@ void MoveTab(tabs::TabInterface* tab, const Space& space) {
       Place(preview, false);
     }
   }
+  return true;
 }
 
 namespace {
@@ -852,8 +853,8 @@ void MoveTabRelative(tabs::TabInterface* tab,
   if (!order.contains(OpenTabData::Id(tab)))
     return;  // The anchor is not in this window's shared sidebar.
 
-  if (data.space() != space.id)
-    MoveTab(tab, space);
+  if (data.space() != space.id && !MoveTab(tab, space))
+    return;
   if (!folder && !SetTabKind(tab, kind).empty())
     return;
   if (!MoveTabToFolder(tab, folder))
