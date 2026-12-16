@@ -42,6 +42,23 @@
 #include "open/tab_data.h"
 
 namespace open_desktop::automation {
+
+#if BUILDFLAG(IS_WIN)
+PipeOperation::PipeOperation() = default;
+
+PipeOperation::~PipeOperation() {
+  Cancel();
+}
+
+void PipeOperation::OnObjectSignaled(HANDLE) {
+  DWORD bytes = 0;
+  if (!::GetOverlappedResult(pipe_, &operation_, &bytes, FALSE)) {
+    bytes = 0;
+  }
+  std::move(done_).Run(bytes);
+}
+#endif
+
 namespace {
 
 #if BUILDFLAG(IS_WIN)

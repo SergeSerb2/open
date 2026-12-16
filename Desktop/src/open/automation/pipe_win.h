@@ -20,7 +20,8 @@ namespace open_desktop::automation {
 // buffer alive until completion, including during browser shutdown.
 class PipeOperation : public base::win::ObjectWatcher::Delegate {
  public:
-  ~PipeOperation() override { Cancel(); }
+  PipeOperation();
+  ~PipeOperation() override;
 
   OVERLAPPED* Begin(HANDLE pipe, base::OnceCallback<void(DWORD)> done) {
     CHECK(!done_);
@@ -50,12 +51,7 @@ class PipeOperation : public base::win::ObjectWatcher::Delegate {
   bool pending() const { return !!done_; }
 
  private:
-  void OnObjectSignaled(HANDLE) override {
-    DWORD bytes = 0;
-    if (!::GetOverlappedResult(pipe_, &operation_, &bytes, FALSE))
-      bytes = 0;
-    std::move(done_).Run(bytes);
-  }
+  void OnObjectSignaled(HANDLE) override;
 
   base::win::ScopedHandle event_{::CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   base::win::ObjectWatcher watcher_;
