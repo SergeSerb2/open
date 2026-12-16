@@ -38,18 +38,29 @@ on the same stdin stream.
 | --- | --- |
 | `["open",URL]` | Wait for page load. Return only the final origin. Use this first. |
 | `["read"]` | Return `text` with whitespace normalized and an optional `next` offset. |
-| `["changes"]` | Return the first chunk or `{"unchanged":true}` if it matches the last first chunk from read or changes. Changes beyond that chunk require paging. |
+| `["changes"]` | Return the first chunk or `{"unchanged":true}` if its text and `next` match the last first chunk since navigation. Changes beyond that chunk require paging. |
 | `["read","4000"]` | Continue at the decimal offset from `next`. Each chunk holds up to 4,000 UTF-16 units. |
 | `["snapshot"]` | Return up to 80 visible controls in document order, with `ref`, `role`, `name` and optional `checked`. More controls set `truncated`. |
 | `["fill",REF,TEXT]` | Replace a text or search input and dispatch input and change events. Maximum 4,096 UTF-8 bytes. |
 | `["click",REF]` | Activate a link, button, checkbox or radio button. Success means activation was dispatched. |
-| `["wait",TEXT]` | Look for a case-sensitive substring in the first 100,000 units of visible text for up to five seconds. Use after asynchronous changes or link clicks. |
+| `["wait",TEXT]` | Look for a case-sensitive substring in the first 100,000 UTF-16 units of visible text for up to five seconds. Use after asynchronous changes or link clicks. |
+
+Pass `next` back as a decimal string. A chunk can end at 3,999 units to
+keep a surrogate pair together. An offset inside a pair or past the end
+returns `invalid_offset`. An offset at the end returns empty text. Each
+read uses the live page. If the text changes while you page through it,
+start again with `["read"]`.
 
 Actions and waits return `{"ok":true}`. A new snapshot replaces the references.
-A removed, renamed or replaced control can give `{"error":"stale_ref"}`.
-Take a fresh snapshot after each page change. Only the top document is in
-scope. Frames, shadow trees, pop-ups, file pickers and controls that require
-trusted hardware events are outside this interface.
+Navigation, including a history change in the same document, clears them.
+Take a fresh snapshot after a page update. An action returns
+`{"error":"stale_ref"}` if the control was replaced, became unavailable,
+or changed its displayed name, checked state, link or submission destination.
+Selecting a radio button can change another button in the same group.
+
+Only the top document is in scope. Frames, shadow trees, pop-ups, file
+pickers and controls that require trusted hardware events are outside
+this interface.
 
 Input lines must be shorter than 16 KiB. Each command has a 20-second
 browser deadline. Exit status is 0 for success, 1 for a failed command and

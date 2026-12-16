@@ -18,21 +18,21 @@ import (
 )
 
 const help = `open-agent — drive one disposable, headless Open Desktop tab
-  open-agent --isolated read URL       Read the first 4000 characters
+  open-agent --isolated read URL       Read up to 4000 UTF-16 units
   open-agent --isolated snapshot URL   List visible controls and references
   open-agent --isolated run            Keep one browser until EOF
 
 run accepts one JSON array per line and flushes one JSON reply per command.
   ["open","https://example.org/"]   Navigate to an HTTP(S) page
   ["read"]                          Read visible text
-  ["read","4000"]                   Continue at the returned offset
+  ["read","4000"]                   Continue at the returned UTF-16 offset
   ["changes"]                       Read first chunk only if it changed
   ["snapshot"]                      Refresh up to 80 control references
   ["fill","@1","search words"]       Replace a text or search field
   ["click","@2"]                    Activate a control
   ["wait","Results"]                Wait up to 5 seconds for visible text
 
-Use the refs from the latest snapshot. After navigation take a new snapshot.
+Use the latest snapshot. Take a new one after navigation or control changes.
 Use only public, non-sensitive data. No login, profile attachment or raw RPC.
 Stop on the first error. Exit 0 on success, 1 on command failure, 2 on usage errors.`
 

@@ -30,6 +30,36 @@ document.querySelector('button').onclick = () => {
 };
 </script>"""
 NEXT = '<h1>Second page</h1><p>' + 'x' * 4400 + ' done</p>'
+PREFIX = 'a' * 3999
+MIDDLE = '🦊' + 'b' * 3997
+PAGING = f'<p>{PREFIX}{MIDDLE}</p><span hidden>private-marker</span><p>tail</p>'
+LIMIT = '<p>' + 'x' * 99999 + '!</p><p>outside</p>'
+DYNAMIC = """<!doctype html>
+<button id="update">Update</button>
+<input type="checkbox" aria-label="Enable">
+<input type="radio" name="choice" aria-label="A" checked>
+<input type="radio" name="choice" aria-label="B">
+<form action="/private-marker"><button>Send</button></form>
+<input type="text" aria-label="Find">
+<button onclick="history.pushState({}, '', '/route')">Route</button>
+<input type="checkbox" aria-label="All">
+<div id="host"><button id="move">Move</button></div>
+<p id="state">Ready</p>
+<script>
+document.querySelector('#update').onclick = () => setTimeout(() => {
+  const inputs = document.querySelectorAll('input');
+  inputs[0].checked = true;
+  inputs[2].checked = true;
+  document.forms[0].action = '/changed';
+  inputs[3].replaceWith(inputs[3].cloneNode());
+  inputs[4].indeterminate = true;
+  const button = document.querySelector('#move');
+  document.querySelector('#host').attachShadow({mode: 'open'}).append(button);
+  document.querySelector('#state').textContent = 'Updated';
+}, 25);
+</script>"""
+PAGES = {"/next": NEXT, "/paging": PAGING, "/limit": LIMIT, "/dynamic": DYNAMIC,
+         "/label": '<button>' + 'x' * 99 + '🦊</button>'}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -37,7 +67,7 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = (NEXT if self.path.startswith("/next") else HOME).encode()
+        body = PAGES.get(self.path.partition("?")[0], HOME).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -81,6 +111,51 @@ def verify(cli, origin, tmp):
     check(len(outputs) == 2 and "fresh" in json.loads(outputs[1])["text"], "batch")
     check(invoke("--isolated", "run", data='["fill","@1",null]\n'+batch, code=1)
           == b'{"error":"invalid_command"}\n', "continued after invalid input")
+
+    def stream(path, *commands, code=0):
+        data = ''.join(json.dumps(cmd) + '\n' for cmd in (["open", origin + path], *commands))
+        lines = invoke("--isolated", "run", data=data, code=code).splitlines()
+        check(len(lines) == len(commands) + 1 and json.loads(lines[0]) == {"origin": origin},
+              f"unexpected replies for {path}")
+        return [json.loads(line) for line in lines[1:]]
+
+    # The emoji straddles the first boundary. The inserted space before
+    # "tail" is the last unit of the second chunk.
+    pages = stream("/paging", ["read"], ["read", "3999"], ["read", "7999"],
+                   ["changes"], ["read", "8003"], ["read", "8004"], code=1)
+    check(pages == [{"text": PREFIX, "next": 3999}, {"text": MIDDLE + " ", "next": 7999},
+                    {"text": "tail"}, {"unchanged": True}, {"text": ""},
+                    {"error": "invalid_offset"}], "UTF-16 paging or EOF")
+    check(stream("/paging", ["read", "4000"], code=1) == [{"error": "invalid_offset"}],
+          "read started inside a surrogate pair")
+    check(stream("/label", ["snapshot"])[0]["controls"][0]["name"] == "x" * 99,
+          "snapshot split a surrogate pair")
+    check(stream("/limit", ["wait", "!"], ["wait", "o"], code=1) ==
+          [{"ok": True}, {"error": "wait_timeout"}], "wait exceeded its text budget")
+
+    update = (["snapshot"], ["click", "@1"], ["wait", "Updated"])
+    stale = {"error": "stale_ref"}
+    for action in (["click", "@2"], ["click", "@3"], ["click", "@4"],
+                   ["click", "@5"], ["fill", "@6", "test"], ["click", "@8"],
+                   ["click", "@9"]):
+        replies = stream("/dynamic", *update, action, code=1)
+        check(replies[1:] == [{"ok": True}, {"ok": True}, stale],
+              f"stale action after page update: {action}")
+    old, before, _, _, changed, after, click, final, expired = stream(
+        "/dynamic", ["read"], *update, ["changes"], ["snapshot"], ["click", "@11"],
+        ["snapshot"], ["click", "@1"], code=1)
+    check(old == {"text": "Update Send Route Move Ready"} and
+          changed == {"text": "Update Send Route Updated"}, "live text after update")
+    check(len(before["controls"]) == 9 and len(after["controls"]) == 8 and
+          after["controls"][1]["ref"] == "@11", "snapshot after moving a control")
+    for snapshot, expected in ((before, [False, True, False, False]),
+                               (after, [True, False, True, False]),
+                               (final, [False, False, True, False])):
+        check([c["checked"] for c in snapshot["controls"] if "checked" in c] == expected,
+              "snapshot did not reflect live control state")
+    check(click == {"ok": True} and expired == stale, "snapshot reference lifetime")
+    check(stream("/dynamic", ["snapshot"], ["click", "@7"], ["click", "@1"], code=1)[-1]
+          == stale, "ref survived same-document navigation")
 
     start = time.perf_counter()
     proc = subprocess.Popen([cli, "--isolated", "run"], stdin=subprocess.PIPE,

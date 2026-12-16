@@ -15,17 +15,21 @@ function openAgent([command, arg, text], nextRef) {
   function visibleText(root, limit) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let content = '';
-    for (let node; (node = walker.nextNode()) && content.length <= limit;) {
+    for (let node; content.length < limit && (node = walker.nextNode());) {
       if (!node.parentElement || !visible(node.parentElement)) continue;
       const part = node.data.replace(/\s+/g, ' ').trim();
-      if (part) content += (content ? ' ' : '') + part.slice(0, limit + 1 - content.length);
+      if (!part) continue;
+      if (content) content += ' ';
+      content += part.slice(0, limit - content.length);
     }
     return content;
   }
 
+  // codePointAt combines a high surrogate with the following low surrogate.
+  const splitsPair = (s, index) => s.codePointAt(index - 1) > 0xffff;
+
   if (command === 'open') {
-    delete globalThis[key];
-    delete openAgent.last;
+    resetAgentState();
     return {origin: location.origin};
   }
   if (command === 'wait') {
@@ -35,9 +39,11 @@ function openAgent([command, arg, text], nextRef) {
   if (command === 'read' || command === 'changes') {
     const offset = Number(arg || 0);
     let end = offset + 4000;
-    const content = visibleText(document.body, end);
-    if (offset > content.length) return {error: 'invalid_offset'};
-    if (content.length > end && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
+    // Look ahead one unit to detect a split pair or more text.
+    const content = visibleText(document.body, end + 1);
+    if (offset > content.length || splitsPair(content, offset))
+      return {error: 'invalid_offset'};
+    if (splitsPair(content, end)) end--;
     const result = {text: content.slice(offset, end)};
     if (content.length > end) result.next = end;
     if (!offset) {
@@ -55,18 +61,23 @@ function openAgent([command, arg, text], nextRef) {
   }
 
   function describe(el) {
-    if (!el.isConnected || !visible(el) || el.matches(':disabled,[aria-disabled="true"]') ||
+    if (el.getRootNode() !== document || !visible(el) ||
+        el.matches(':disabled,[aria-disabled="true"]') ||
         !el.getClientRects().length) return;
-    let role;
+    let role, destination, method;
     if (el instanceof HTMLAnchorElement) {
       if (!safeURL(el.href) || el.hasAttribute('download') ||
           !['', '_self'].includes(el.target)) return;
       role = 'link';
+      destination = el.href;
     } else if (el instanceof HTMLButtonElement ||
                (el instanceof HTMLInputElement && el.type === 'submit')) {
-      if (el.form && el.type === 'submit' &&
-          (!safeURL(el.hasAttribute('formaction') ? el.formAction : el.form.action) ||
-           !['', '_self'].includes(el.formTarget || el.form.target))) return;
+      if (el.form && el.type === 'submit') {
+        destination = el.hasAttribute('formaction') ? el.formAction : el.form.action;
+        if (!safeURL(destination) ||
+            !['', '_self'].includes(el.formTarget || el.form.target)) return;
+        method = el.hasAttribute('formmethod') ? el.formMethod : el.form.method;
+      }
       role = 'button';
     } else if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type)) {
       role = el.type;
@@ -76,35 +87,39 @@ function openAgent([command, arg, text], nextRef) {
     } else {
       return;
     }
-    const label = el.getAttribute('aria-label') || visibleText(el.labels?.[0] || el, 100) ||
+    const label = el.getAttribute('aria-label') || visibleText(el.labels?.[0] || el, 101) ||
         el.placeholder || el.title || '';
-    const name = label.replace(/\s+/g, ' ').trim().slice(0, 100);
+    const normalized = label.replace(/\s+/g, ' ').trim();
+    const name = normalized.slice(0, splitsPair(normalized, 100) ? 99 : 100);
     if (/password|passcode|secret|token|credit.card|one.time.code|\botp\b/i.test(
         [name, el.name, el.id].join(' '))) return;
-    const info = {role, name};
-    if (role === 'checkbox' || role === 'radio') info.checked = el.checked;
-    return info;
+    const item = {el, role, name, type: el.type, form: el.form, destination, method};
+    if (role === 'checkbox' || role === 'radio') item.checked = el.checked;
+    if (role === 'checkbox') item.indeterminate = el.indeterminate;
+    return item;
   }
 
   if (command === 'snapshot') {
     const refs = globalThis[key] = new Map();
     const controls = [];
     for (const el of document.querySelectorAll('a[href],button,input')) {
-      const info = describe(el);
-      if (!info) continue;
+      const item = describe(el);
+      if (!item) continue;
       if (controls.length === 80) return {controls, truncated: true};
       const ref = '@' + (++nextRef);
-      refs.set(ref, {el, ...info, href: el.href});
-      controls.push({ref, ...info});
+      refs.set(ref, item);
+      // Keep action details private to this document.
+      const {role, name, checked} = item;
+      controls.push({ref, role, name, checked});
     }
     return {controls};
   }
 
   const item = globalThis[key]?.get(arg);
   if (!item) return {error: 'stale_ref'};
-  const {el, role, name, href} = item;
+  const {el, role} = item;
   const current = describe(el);
-  if (current?.role !== role || current.name !== name || el.href !== href)
+  if (!current || Object.keys(item).some(k => item[k] !== current[k]))
     return {error: 'stale_ref'};
   if (command === 'fill' && role === 'textbox') {
     el.value = text;
@@ -119,8 +134,11 @@ function openAgent([command, arg, text], nextRef) {
   return {error: 'wrong_control'};
 }
 
-// A history restoration must not resurrect old references.
-addEventListener('pagehide', () => {
+// A same-document route change can reuse controls. History restoration
+// must not resurrect old references either.
+function resetAgentState() {
   delete globalThis[Symbol.for('open.agent.refs')];
   delete openAgent.last;
-});
+}
+navigation.addEventListener('currententrychange', resetAgentState);
+addEventListener('pagehide', resetAgentState);
