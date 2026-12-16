@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -z "${DPKG_ROOT:-}" ] && command -v apparmor_parser >/dev/null && [ -d /sys/kernel/security/apparmor ]; then
+  apparmor_parser -r /etc/apparmor.d/open-desktop
+fi

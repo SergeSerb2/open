@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Open Desktop
+GenericName=Web Browser
+Type=Application
+Exec=open-desktop %U
+Icon=open-desktop
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=OpenDesktop
