@@ -1,10 +1,11 @@
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -1545,7 +1545,15 @@
+@@ -1545,8 +1545,16 @@
    if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
      return;
    }
 -  if (active_tab->IsPinned() && open_desktop::HandlePinnedClose(active_tab)) {
+-    return;
 +  if (active_tab->IsPinned()) {
 +    if (open_desktop::HandlePinnedClose(active_tab)) {
 +      return;
@@ -15,6 +16,6 @@
 +      CloseSelectedTabAndRecordTabCountMetric(browser);
 +      return;
 +    }
--    return;
    }
 
+   // If the selection model consists of only the indices of a single split tab,

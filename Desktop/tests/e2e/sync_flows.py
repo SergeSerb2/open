@@ -272,7 +272,10 @@ class Flows:
         internal = self.browser.wait_for_load(pane, expected_url="chrome://settings/")
         assert internal["split"] and internal["id"] == pane, internal
         if self.negative:
+            # A WebUI can finish closing after tab.close returns. Project only
+            # after the negative control has actually removed the pane.
             self.call("tab.close", tab=pane)
+            wait_until(lambda: pane not in self.ids(), what="internal pane closed")
         result = self.call("device_sync.project", uploaded=uploaded)
         self.target(result["deleted"], [], "ineligible pane and split still exist")
         hidden = self.project(uploaded, changed=[self.space])
@@ -281,6 +284,7 @@ class Flows:
         self.browser.wait_for_load(pane, expected_url=url)
         assert self.project(uploaded) == before
         self.call("tab.close", tab=pane)
+        wait_until(lambda: pane not in self.ids(), what="restored pane closed")
         self.project(uploaded, changed=[self.space], deleted=[pane, split])
 
     def check_retarget(self):
