@@ -1777,7 +1777,24 @@ svg[filled] {
   background: var(--open-element-bg);
   font-weight: 500;
 
-  svg { width: 15px; height: 15px; }
+  svg {
+    width: 15px;
+    height: 15px;
+  }
   &:hover:enabled { background: var(--open-hover-bg); }
   &:disabled { opacity: 0.6; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-open='tab-background'] {
+    transition: background-color 105ms ease-out, box-shadow 150ms ease-out;
+  }
+
+  [data-open='tab'][selected] > [data-open='tab-background'] {
+    animation: tab-select 190ms cubic-bezier(.24, .82, .28, 1.15);
+  }
+
+  @keyframes tab-select {
+    from { scale: .976 .94; }
+  }
 }

@@ -399,7 +399,19 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   new ResizeObserver(() => markOverflow(sidebar)).observe(sidebar);
 
+  let slide: Animation | undefined;
   return function render(model: SidebarModel): void {
+    if (current && current.activeSpaceId !== model.activeSpaceId) {
+      slide?.cancel();
+      const from = model.spaces.findIndex(item => item.id === current!.activeSpaceId);
+      const to = model.spaces.findIndex(item => item.id === model.activeSpaceId);
+      if (from >= 0 && to >= 0 && !model.spaces[to]!.locked &&
+          !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        // Move only the new list. Never retain the contents of a locked Space.
+        slide = scroll.animate([{opacity: .4, translate: to > from ? "12px" : "-12px"}, {}],
+                               {duration: 195, easing: "cubic-bezier(.2,.8,.27,1)"});
+      }
+    }
     current = model;
     const liveSplits = new Set<string>();
     const liveTabs = new Set<string>();

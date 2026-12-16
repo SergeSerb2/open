@@ -125,3 +125,22 @@ body {
   stroke-linejoin: round;
   opacity: 0.75;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-open='context-menu'],
+  [data-open='context-submenu'][open] {
+    animation: menu-in 135ms cubic-bezier(.16, .8, .24, 1);
+    transform-origin: top left;
+  }
+
+  [data-open='menu-item'] {
+    transition: background-color 70ms ease-out;
+  }
+
+  @keyframes menu-in {
+    from {
+      opacity: 0;
+      scale: .98;
+    }
+  }
+}

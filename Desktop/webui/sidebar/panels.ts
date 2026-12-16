@@ -231,6 +231,7 @@ function importChoices(model: PanelModel, content: HTMLElement) {
     const selected = profiles.find(item => item.selected);
     const option = button(label, () => handler.activate((selected ?? profiles[0]!).id), 'choice');
     option.dataset['source'] = label;
+    option.dataset['id'] = 'source-' + label;
     option.ariaPressed = String(!!selected);
     option.disabled = model.busy;
     group.append(option);
@@ -239,6 +240,7 @@ function importChoices(model: PanelModel, content: HTMLElement) {
         const profile = button(item.detail, () => handler.activate(item.id), 'profile');
         profile.ariaPressed = String(item.selected);
         profile.dataset['profile'] = item.detail;
+        profile.dataset['id'] = 'profile-' + item.id;
         profile.disabled = model.busy;
         group.append(profile);
       }
@@ -254,7 +256,6 @@ function importChoices(model: PanelModel, content: HTMLElement) {
 
 function themePicker(model: PanelModel, content: HTMLElement) {
   const picker = element('div', '', 'theme-picker');
-  const preview = element('div', '', 'space-preview');
   const custom = element('input');
   custom.type = 'color';
   custom.ariaLabel = 'Custom Space color';
@@ -268,10 +269,11 @@ function themePicker(model: PanelModel, content: HTMLElement) {
     }
   }
   custom.oninput = () => apply(custom.value);
-  picker.append(preview);
+
   for (const [index, color] of ['#527966', '#556aac', '#996889', '#ad6745'].entries()) {
     const swatch = button('', () => apply(color), 'swatch');
     swatch.dataset['color'] = color;
+    swatch.dataset['id'] = color;
     swatch.ariaLabel = ['Forest', 'Sky', 'Heather', 'Clay'][index]!;
     swatch.ariaPressed = String(model.accent === color);
     swatch.style.background = color;
@@ -281,11 +283,30 @@ function themePicker(model: PanelModel, content: HTMLElement) {
   content.append(picker);
 }
 
-function welcome(model: PanelModel) {
+const steps = ['import', 'colors', 'search', 'block-ads', 'essentials', 'default-browser', 'finish'];
+let provider = '';
+let favorites: string[] = [];
+
+function preview() {
+  const frame = element('div', '', 'space-preview');
+  frame.ariaHidden = 'true';
+  const rail = element('div', '', 'mini-rail');
+  const pins = element('div', '', 'mini-pins');
+  for (const label of favorites) {
+    pins.append(element('span', label.charAt(0)));
+  }
+  rail.append(element('div', '•••'), pins, element('div', '+  New Tab'));
+  const page = element('div', '', 'mini-page');
+  page.append(mark(), element('div', provider ? 'Search with ' + provider : 'Search or enter address'));
+  frame.append(rail, page);
+  return frame;
+}
+
+function welcome(model: PanelModel, previous?: string) {
   if (model.accent) {
     root.style.setProperty('--space-color', model.accent);
   }
-  if (['splash', 'import'].includes(model.section)) {
+  if (!root.querySelector('.dawn')) {
     const sky = element('div', '', 'dawn');
     sky.ariaHidden = 'true';
     sky.append(element('div', '', 'sun'), element('div', '', 'ridge'),
@@ -293,26 +314,23 @@ function welcome(model: PanelModel) {
     root.append(sky);
   }
   if (model.section === 'splash') {
-    const title = element('h1');
-    for (const [index, char] of Array.from(model.title).entries()) {
-      const span = element('span', char);
-      span.style.animationDelay = (0.8 + index * 0.035) + 's';
-      title.append(char === ' ' && index === 10 ? element('br') : span);
-    }
-    const start = button('Get started', async () => {
+    const start = button('Get started', () => {
       start.disabled = true;
-      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        await Promise.all([...title.querySelectorAll('span'), start].map((node, i) =>
-          node.animate([{opacity: 1}, {opacity: 0, translate: '0 -14px'}],
-                       {duration: 300, delay: i * 12, easing: 'ease-in', fill: 'forwards'}).finished));
-      }
       handler.advance([]);
     }, 'primary');
-    root.append(mark(), title, start);
+    root.append(mark(), element('h1', model.title), start);
+    start.focus();
     return;
   }
+  const step = steps.indexOf(model.section);
   const card = element('div', '', 'wizard');
   const side = element('aside');
+  const progress = element('div', '', 'steps');
+  progress.role = 'img';
+  progress.ariaLabel = 'Step ' + (step + 1) + ' of ' + steps.length;
+  for (const [i, name] of steps.entries()) {
+    progress.append(element('span', '', name === model.section ? 'here' : i < step ? 'done' : ''));
+  }
   const back = button('← Back', () => handler.back());
   back.disabled = !model.backEnabled;
   const descriptions: Record<string, string> = {
@@ -324,12 +342,15 @@ function welcome(model: PanelModel) {
     'default-browser': 'Make Open Desktop your default browser for links from other apps.',
     finish: 'Your Space is ready. You can change these choices in Settings.',
   };
-  side.append(back, element('h1', model.title), element('p', descriptions[model.section]));
+  const heading = element('h1', model.title);
+  heading.tabIndex = -1;
+  side.append(back, progress, heading, element('p', descriptions[model.section]));
   const content = element('section', '', model.section);
   const selected = new Set(model.items.filter(x => x.selected).map(x => Number(x.id)));
   if (model.section === 'import') {
     importChoices(model, content);
   } else if (model.section === 'colors') {
+    content.append(preview());
     themePicker(model, content);
   } else if (model.section === 'block-ads') {
     for (const item of model.items) {
@@ -339,6 +360,12 @@ function welcome(model: PanelModel) {
       content.append(option);
     }
   } else if (model.section === 'essentials' || model.section === 'search') {
+    if (model.section === 'search') {
+      provider = model.items.find(item => item.selected)?.label ?? '';
+    } else {
+      favorites = model.items.filter(item => item.selected).map(item => item.label);
+    }
+    content.append(preview());
     for (const item of model.items) {
       const option = button(item.label, () => {
         if (model.section === 'search') {
@@ -349,6 +376,8 @@ function welcome(model: PanelModel) {
             selected.add(index);
           }
           option.ariaPressed = String(selected.has(index));
+          favorites = model.items.filter(item => selected.has(Number(item.id))).map(item => item.label);
+          content.querySelector('.space-preview')!.replaceWith(preview());
           handler.activate(item.id);
         }
       }, 'choice');
@@ -357,7 +386,10 @@ function welcome(model: PanelModel) {
       content.append(option);
     }
     if (model.section === 'essentials') {
-      side.append(button('Skip', () => handler.advance([])));
+      side.append(button('Skip', () => {
+        favorites = [];
+        handler.advance([]);
+      }));
     }
   } else if (model.section === 'default-browser') {
     content.append(mark(), button('Set as default', () => {
@@ -365,9 +397,12 @@ function welcome(model: PanelModel) {
       handler.advance([]);
     }, 'choice'));
   } else {
-    content.append(mark());
+    content.append(preview());
   }
-  const next = model.section === 'finish' ? 'Start browsing' :
+  // Keep the primary action clear about when a profile will actually be read.
+  const importing = model.section === 'import' &&
+      model.items.some(item => item.selected && item.id !== 'fresh');
+  const next = importing ? 'Import and continue' : model.section === 'finish' ? 'Start browsing' :
       model.section === 'default-browser' ? 'Not now' : 'Continue';
   const advance = button(next, async () => {
     advance.disabled = true;
@@ -380,6 +415,21 @@ function welcome(model: PanelModel) {
   side.append(advance);
   card.append(side, content);
   root.append(card);
+  if (previous !== model.section) {
+    heading.focus({preventScroll: true});
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const direction = steps.indexOf(previous ?? '') > step ? -1 : 1;
+      const easing = 'cubic-bezier(.2,.84,.22,1.06)';
+      if (previous === 'splash') {
+        card.animate([{opacity: 0, transform: 'translateY(18px) scale(.975)'}, {}],
+                     {duration: 360, easing});
+      }
+      for (const [index, node] of [heading, side.querySelector('p')!, content].entries()) {
+        node.animate([{opacity: 0, translate: (direction * 16) + 'px 0'}, {}],
+                     {duration: 260, delay: index * 28, easing, fill: 'backwards'});
+      }
+    }
+  }
 }
 
 function little(model: PanelModel) {
@@ -463,6 +513,7 @@ function render(model: PanelModel) {
   const tabFocus = !!focused?.closest('nav');
   const action = focused instanceof HTMLElement ? focused.dataset['id'] : undefined;
   const scroll = root.querySelector('section')?.scrollTop;
+  const previous = current?.section;
   current = undefined;
   root.dataset['open'] = model.kind;
   root.dataset['page'] = model.section;
@@ -472,12 +523,21 @@ function render(model: PanelModel) {
     root.dataset['layout'] = model.layout;
   }
   root.classList.toggle('right', model.right);
-  root.replaceChildren();
+  const sky = model.kind === 'welcome' && root.querySelector('.dawn');
+  if (sky) {
+    for (const child of Array.from(root.children)) {
+      if (child !== sky) {
+        child.remove();
+      }
+    }
+  } else {
+    root.replaceChildren();
+  }
   switch (model.kind) {
     case 'library': library(model); break;
     case 'settings': settings(model); break;
     case 'about': about(model); break;
-    case 'welcome': welcome(model); break;
+    case 'welcome': welcome(model, previous); break;
     case 'little': little(model); break;
     default:
       root.classList.add('popover');
@@ -500,7 +560,7 @@ function render(model: PanelModel) {
     if (selection !== null) {
       input?.setSelectionRange(selection, selection);
     }
-  } else if (action) {
+  } else if (action && (model.kind !== 'welcome' || !sectionChanged)) {
     root.querySelector<HTMLElement>('[data-id="' + CSS.escape(action) + '"]')?.focus();
   }
   if (!sectionChanged && scroll) {

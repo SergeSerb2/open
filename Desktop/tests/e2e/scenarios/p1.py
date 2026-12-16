@@ -2650,7 +2650,12 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             ctx.assert_true(fx.url("p/import-Default") not in urls, "other profile untouched")
             continue
         if page == "colors":
+            ctx.assert_true(panel_read(b, w1, "welcome",
+                            "!!document.querySelector('.steps[aria-label]')"), "setup progress rendered")
             click('[aria-label="Sky"]')
+            ctx.assert_true(panel_read(b, w1, "welcome", """getComputedStyle(document.querySelector(
+                '.space-preview')).getPropertyValue('--space-color').trim() === '#556aac'"""),
+                            "chosen color reaches the preview")
             state = wait_until(lambda: st if (st := b.call("welcome.state", window=w1)).get("user_color")
                                == 0x556AAC else None, what="theme service applied color")
             ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],
@@ -2667,6 +2672,8 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             wait_until(lambda: panel_read(b, w1, "welcome",
                        """document.querySelector('.choice[data-id="2"]').ariaPressed === 'true'"""),
                        what="Essential selected before Skip")
+            ctx.assert_eq(panel_read(b, w1, "welcome", "document.querySelectorAll('.mini-pins span').length"),
+                          1, "preview adds the chosen Essential")
             skipped = change("aside button:nth-last-child(2)", page)
             ctx.assert_eq(skipped["page_id"], "default-browser", "Skip advances past Essentials")
             change("aside button:first-child", "default-browser")
@@ -2676,6 +2683,8 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             for index in (0, 1):
                 click(f'.choice[data-id="{index}"]')
         if page == "finish":
+            ctx.assert_eq(panel_read(b, w1, "welcome", "document.querySelectorAll('.mini-pins span').length"),
+                          2, "final preview reflects changes after Back")
             click(".primary")
             # The final click destroys the panel and its Mojo channel. Observe
             # completion through the browser before asking for the closed state.

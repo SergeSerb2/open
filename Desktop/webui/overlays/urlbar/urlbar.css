@@ -687,3 +687,30 @@
     box-shadow: 0 0 250px color-mix(in srgb, var(--open-accent), transparent 100%);
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-open='urlbar'][floating]:not([animate-searchmode]) {
+    transform-origin: center 24px;
+    transition: opacity 130ms ease-out, scale 190ms cubic-bezier(.2, .85, .28, 1.08);
+
+    @starting-style {
+      opacity: 0;
+      scale: .982;
+    }
+  }
+
+  [data-open='urlbar-row'] {
+    transition: background-color 85ms ease-out;
+  }
+
+  [data-open='urlbar-row'][selected] [data-open='urlbar-action'] {
+    animation: action-in 140ms ease-out;
+  }
+
+  @keyframes action-in {
+    from {
+      opacity: 0;
+      translate: -4px 0;
+    }
+  }
+}
