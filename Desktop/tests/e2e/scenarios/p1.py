@@ -2653,9 +2653,11 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             ctx.assert_true(panel_read(b, w1, "welcome",
                             "!!document.querySelector('.steps[aria-label]')"), "setup progress rendered")
             click('[aria-label="Sky"]')
-            ctx.assert_true(panel_read(b, w1, "welcome", """getComputedStyle(document.querySelector(
+            # Native input dispatch can return before the renderer handles the click.
+            wait_until(lambda: panel_read(b, w1, "welcome", """document.querySelector(
+                '[aria-label="Sky"]').ariaPressed === 'true' && getComputedStyle(document.querySelector(
                 '.space-preview')).getPropertyValue('--space-color').trim() === '#556aac'"""),
-                            "chosen color reaches the preview")
+                       what="chosen color reaches the preview")
             state = wait_until(lambda: st if (st := b.call("welcome.state", window=w1)).get("user_color")
                                == 0x556AAC else None, what="theme service applied color")
             ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],

@@ -337,6 +337,24 @@ class Flows(BrowserFlows):
         assert self.bar()["results"][0]["action"] == "close-tab"
         self.key("Escape")
 
+    def check_native_split(self):
+        self.call("tab.set_kind", tab=self.root, kind="essential")
+        before = [t["id"] for t in flatten_tree_tabs(self.tree())]
+        if sys.platform != "darwin":
+            self.key("Alt+Shift+N")
+        self.key("Accel+T")
+        self.key("Tab")
+        self.type("new split view")
+        assert not any(r["action"] == "new-split-view" for r in self.bar()["results"])
+        self.key("Escape")
+        assert [t["id"] for t in flatten_tree_tabs(self.tree())] == before
+        assert self.state()["split"] is None
+        ordinary = self.page("split-partner")
+        self.call("command.run", window=self.window, action="new-split-view")
+        split = self.state()["split"]
+        assert split and len(split["panes"]) == 2, split
+        assert ordinary in {p["tab"] for p in split["panes"]}, split
+
     def check_blank_splits(self):
         empty = self.call("space.create", window=self.window, name="Empty")["space"]
         self.call("space.activate", window=self.window, space=empty)

@@ -1,6 +1,6 @@
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -1900,6 +1900,9 @@
+@@ -1902,6 +1902,9 @@
                   split_tabs::SplitTabCreatedSource source) {
    TabStripModel* const tab_strip_model = browser->GetTabStripModel();
    const int active_index = tab_strip_model->active_index();
