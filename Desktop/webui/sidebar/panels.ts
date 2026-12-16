@@ -331,7 +331,21 @@ function welcome(model: PanelModel, previous?: string) {
   for (const [i, name] of steps.entries()) {
     progress.append(element('span', '', name === model.section ? 'here' : i < step ? 'done' : ''));
   }
-  const back = button('← Back', () => handler.back());
+  // Keep navigation single-shot until the browser supplies the next model.
+  // In particular, Back during the closing animation would advance a different
+  // step after the whole welcome surface had already faded out.
+  function leave(): boolean {
+    if (card.inert || !card.isConnected) {
+      return false;
+    }
+    card.inert = true;
+    return true;
+  }
+  const back = button('← Back', () => {
+    if (leave()) {
+      handler.back();
+    }
+  });
   back.disabled = !model.backEnabled;
   const descriptions: Record<string, string> = {
     import: 'Start fresh or bring over data from another browser.',
@@ -387,14 +401,18 @@ function welcome(model: PanelModel, previous?: string) {
     }
     if (model.section === 'essentials') {
       side.append(button('Skip', () => {
-        favorites = [];
-        handler.advance([]);
+        if (leave()) {
+          favorites = [];
+          handler.advance([]);
+        }
       }));
     }
   } else if (model.section === 'default-browser') {
     content.append(mark(), button('Set as default', () => {
-      handler.activate('default');
-      handler.advance([]);
+      if (leave()) {
+        handler.activate('default');
+        handler.advance([]);
+      }
     }, 'choice'));
   } else {
     content.append(preview());
@@ -405,7 +423,9 @@ function welcome(model: PanelModel, previous?: string) {
   const next = importing ? 'Import and continue' : model.section === 'finish' ? 'Start browsing' :
       model.section === 'default-browser' ? 'Not now' : 'Continue';
   const advance = button(next, async () => {
-    advance.disabled = true;
+    if (!leave()) {
+      return;
+    }
     if (model.section === 'finish' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       await root.animate([{opacity: 1}, {opacity: 0}], {duration: 300, fill: 'forwards'}).finished;
     }
