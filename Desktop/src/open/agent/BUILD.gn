@@ -1,0 +1,38 @@
+if (is_mac) {
+  import("//build/util/branding.gni")
+  _browser = chrome_product_full_name
+  _agent = "$target_gen_dir/open-agent"
+} else if (is_win) {
+  _browser = "chrome.exe"
+  _agent = "$root_out_dir/open-agent.exe"
+} else {
+  _browser = "chrome"
+  _agent = "$root_out_dir/open-agent"
+}
+
+action("agent") {
+  script = "build.py"
+  inputs = [
+    "browser.go",
+    "go.mod",
+    "main.go",
+    "page.js",
+    "pipe_unix.go",
+    "pipe_windows.go",
+  ]
+  outputs = [ _agent ]
+  args = [
+    current_os,
+    current_cpu,
+    _browser,
+    rebase_path(_agent, root_build_dir),
+  ]
+}
+
+if (is_mac) {
+  bundle_data("agent_bundle") {
+    sources = [ _agent ]
+    outputs = [ "{{bundle_executable_dir}}/{{source_file_part}}" ]
+    public_deps = [ ":agent" ]
+  }
+}

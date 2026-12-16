@@ -143,6 +143,9 @@ std::vector<ImportSource> FindImportSources() {
     }
   };
   const auto* command = base::CommandLine::ForCurrentProcess();
+  if (command->HasSwitch("open-agent")) {
+    return {};  // Disposable agent sessions must not discover local profiles.
+  }
   if (command->HasSwitch("automation-socket")) {
     // Automated onboarding must never enumerate the host's personal data.
     auto root = command->GetSwitchValuePath("user-data-dir");
