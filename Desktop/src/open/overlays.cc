@@ -1633,6 +1633,18 @@ class Host : public views::View,
       target->ForwardKeyboardEvent(page_key);
       return true;
     }
+#if !BUILDFLAG(IS_MAC)
+    // Chromium retains its own accelerators even when the corresponding
+    // Open action is unbound. Give custom bindings first refusal, then keep
+    // native search/location commands from focusing a locked placeholder.
+    if ((mods == kCtrl && (code == ui::VKEY_K || code == ui::VKEY_E ||
+                           code == ui::VKEY_L)) ||
+        (mods == kAlt && code == ui::VKEY_D)) {
+      return !Urlbar::CanOpen(window(), /*newtab=*/false);
+    }
+    if (mods == kCtrl && code == ui::VKEY_T)
+      return !Urlbar::CanOpen(window(), /*newtab=*/true);
+#endif
     return false;
   }
   void OnInputEventAck(const content::RenderWidgetHost&,

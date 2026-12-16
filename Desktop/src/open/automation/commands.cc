@@ -93,6 +93,7 @@
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
+#include "ui/base/mojom/modal_type.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
@@ -2693,6 +2694,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return std::move(reply).Run(
           Error("invalid_args", "Unsupported input.key surface"));
     }
+#if BUILDFLAG(IS_WIN)
+    // Window-modal Views dialogs have a separate Aura host on Windows.
+    // Dispatch to the owning window's active modal, as real keyboard input
+    // would. The parent host cannot route Enter or Escape to that dialog.
+    auto* owner = BrowserView::GetBrowserViewForBrowser(window);
+    for (auto* widget : views::Widget::GetAllOwnedWidgets(
+             owner->GetWidget()->GetNativeView())) {
+      auto* delegate = widget->widget_delegate();
+      if (!widget->IsClosed() && widget->IsVisible() && widget->IsActive() &&
+          delegate && delegate->AsDialogDelegate() &&
+          delegate->GetModalType() == ui::mojom::ModalType::kWindow) {
+        return std::move(reply).Run(
+            SendKeyNative(widget->GetNativeWindow(), args));
+      }
+    }
+#endif
     auto weak = window->GetWeakPtr();
     auto result = SendKey(window, args);
     if (!weak || !result.FindBool("ok").value())

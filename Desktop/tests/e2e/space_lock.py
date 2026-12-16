@@ -152,6 +152,12 @@ def exercise(client, mode):
             raise AssertionError("Expanded a locked Folder")
         concealed()
     if mode == "sync-essential":
+        if sys.platform != "darwin":
+            for chord in ("Accel+K", "Accel+E"):
+                call("input.key", window=window, chord=chord)
+                ui = call("ui.state", window=window)
+                assert not ui["urlbar"]["open"] and ui["focus"]["area"] != "urlbar", (chord, ui)
+                concealed()
         # Demotion would first put the Essential in the locked active Space.
         prior = {shared: "shared-digest"}
         change = {"id": shared, "cleartext": {"kind": "tab", "data": {
