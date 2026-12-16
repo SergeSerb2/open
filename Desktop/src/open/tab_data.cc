@@ -32,6 +32,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/security_principal.h"
@@ -1120,6 +1121,7 @@ class OpenTabData::Interaction
  public:
   explicit Interaction(tabs::TabInterface& tab)
       : content::WebContentsObserver(tab.GetContents()),
+        pending_restore_(tab.GetContents()->GetUserData(kTabKey) != nullptr),
         discarded_(tab.RegisterWillDiscardContents(
             base::BindRepeating(&Interaction::Reattach,
                                 base::Unretained(this)))) {}
@@ -1132,6 +1134,7 @@ class OpenTabData::Interaction
     return clicked;
   }
   bool focused() const { return focused_; }
+  bool pending_restore() const { return pending_restore_; }
 
  private:
   void Reattach(tabs::TabInterface*,
@@ -1149,7 +1152,9 @@ class OpenTabData::Interaction
 
   void TitleWasSet(content::NavigationEntry*) override { NotifyTabPeers(); }
 
-  void DidFinishNavigation(content::NavigationHandle*) override {
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
+      pending_restore_ = false;
     NotifyTabPeers();
   }
 
@@ -1221,6 +1226,7 @@ class OpenTabData::Interaction
   }
 
   bool focused_ = false;
+  bool pending_restore_;
   base::ScopedObservation<content::RenderWidgetHost,
                           content::RenderWidgetHost::InputEventObserver>
       mouse_{this};
@@ -1505,7 +1511,10 @@ void OpenTabData::Rename(tabs::TabInterface* tab, std::string title) {
 }
 
 bool OpenTabData::Changed(const tabs::TabInterface* tab) const {
-  // Unload without reset retains the committed entry, even with no renderer.
+  // A restored pin starts with no change indicator until its first page
+  // commits. Unloading later preserves the indicator and the committed URL.
+  if (interaction_->pending_restore())
+    return false;
   const GURL& url = tab->GetURL();
   return kind_ == TabKind::kPinned && !url.is_empty() && !url.IsAboutBlank() &&
          !pinned_entry_->virtual_url().EqualsIgnoringRef(url);
