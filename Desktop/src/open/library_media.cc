@@ -108,10 +108,12 @@ void WalkFolder(const base::FilePath& folder,
   }
   --folders_left;
 
-  base::FileEnumerator enumerator(
-      folder, /*recursive=*/false,
-      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES |
-          base::FileEnumerator::SHOW_SYM_LINKS);
+  int file_types =
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES;
+#if !BUILDFLAG(IS_WIN)
+  file_types |= base::FileEnumerator::SHOW_SYM_LINKS;
+#endif
+  base::FileEnumerator enumerator(folder, /*recursive=*/false, file_types);
   std::vector<base::FilePath> subdirs;
   for (base::FilePath entry = enumerator.Next(); !entry.empty();
        entry = enumerator.Next()) {

@@ -6,7 +6,7 @@ Open Desktop Setup is a per-user NSIS installer for x64 Windows. It uses the nat
 
 Run on Windows with NSIS 3.12 and a current native x64 build. Build the WebUI from the same revision as the browser. Include the current `resources.pak` from that build. Setup packages a list of runtime files, the locale packs, and browser resources. It checks the architecture of the main executable, DLLs and CLI before packaging.
 
-For source revision `074f9fb8`, apply the [Windows enumerator patch](../../Desktop/tools/installers/windows/chromium-160-media-enumerator.patch) to the staged Chromium source before compiling. Chromium 160 exposes `SHOW_SYM_LINKS` only on POSIX and Fuchsia. The Windows build uses its existing link check to skip these entries.
+The Windows build uses the link check in `library_media.cc`. Chromium 160 exposes `SHOW_SYM_LINKS` only on POSIX and Fuchsia. The installer built from `074f9fb8` used this same change in its staged source.
 
 ```powershell
 .\Desktop\tools\installers\windows\build.ps1 `
