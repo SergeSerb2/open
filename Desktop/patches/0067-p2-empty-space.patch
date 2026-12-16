@@ -59,10 +59,10 @@
    if (!params->open_container && !params->opener) {
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -1529,6 +1529,14 @@
+@@ -1534,6 +1534,14 @@
+     open_desktop::CloseTab(active_tab);
      return;
    }
-
 +  // Close Tab on an empty Space follows the regular window-close path.
 +  if (open_desktop::OpenTabData::From(active_tab).lock_tab()) {
 +    const auto& spaces = open_desktop::WindowSpaces::From(browser);
