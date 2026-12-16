@@ -26,6 +26,7 @@ run accepts one JSON array per line and flushes one JSON reply per command.
   ["open","https://example.org/"]   Navigate to an HTTP(S) page
   ["read"]                          Read visible text
   ["read","4000"]                   Continue at the returned offset
+  ["changes"]                       Read first chunk only if it changed
   ["snapshot"]                      Refresh up to 80 control references
   ["fill","@1","search words"]       Replace a text or search field
   ["click","@2"]                    Activate a control
@@ -58,7 +59,7 @@ func valid(a []string) bool {
 			_, err := strconv.ParseUint(a[1], 10, 31)
 			return err == nil
 		}
-	case "snapshot":
+	case "snapshot", "changes":
 		return len(a) == 1
 	case "wait":
 		return len(a) == 2 && len(a[1]) > 0 && len(a[1]) <= 512

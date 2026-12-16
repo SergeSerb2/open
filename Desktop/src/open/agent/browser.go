@@ -29,6 +29,7 @@ type Browser struct {
 	input, output          *os.File
 	messages               *bufio.Scanner
 	session, frame, loaded string
+	reader                 string
 	id, ref                int
 }
 
@@ -124,6 +125,9 @@ func (b *Browser) receive() (message, error) {
 	var m message
 	if !b.messages.Scan() || json.Unmarshal(b.messages.Bytes(), &m) != nil {
 		return m, errPipe
+	}
+	if m.Session == b.session && m.Method == "Page.frameNavigated" {
+		b.reader = ""
 	}
 	if m.Session == b.session && m.Method == "Page.lifecycleEvent" && m.Params.Name == "load" {
 		b.loaded = m.Params.LoaderID
@@ -248,6 +252,16 @@ func (b *Browser) command(a []string) (object, error) {
 }
 
 func (b *Browser) page(a []string) (object, error) {
+	// A remote function handle belongs to one document. Reuse it for reads,
+	// never for actions. Navigation can race the frame notification.
+	reading := a[0] == "read" || a[0] == "changes" || a[0] == "wait"
+	if reading && b.reader != "" {
+		result, err := b.readPage(a)
+		if !errors.Is(err, errPage) {
+			return result, err
+		}
+		b.reader = ""
+	}
 	// Reacquire the world after navigation. The document owns the reference map.
 	world, err := b.call("Page.createIsolatedWorld", object{"frameId": b.frame, "worldName": "OpenAgent"})
 	if err != nil {
@@ -255,6 +269,21 @@ func (b *Browser) page(a []string) (object, error) {
 	}
 	if world["executionContextId"] == nil {
 		return nil, errPage
+	}
+	if reading {
+		function, err := b.call("Runtime.callFunctionOn", object{
+			"executionContextId":  world["executionContextId"],
+			"functionDeclaration": "function() { return openAgent }",
+		})
+		if err != nil {
+			return nil, err
+		}
+		remote, _ := function["result"].(object)
+		b.reader, _ = remote["objectId"].(string)
+		if b.reader == "" {
+			return nil, errPage
+		}
+		return b.readPage(a)
 	}
 	// All input is data. The caller cannot supply code, selectors or protocol names.
 	reply, err := b.call("Runtime.callFunctionOn", object{
@@ -264,6 +293,21 @@ func (b *Browser) page(a []string) (object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return b.unpack(reply)
+}
+
+func (b *Browser) readPage(a []string) (object, error) {
+	reply, err := b.call("Runtime.callFunctionOn", object{
+		"objectId": b.reader, "functionDeclaration": "function(a) { return this(a) }",
+		"arguments": []object{{"value": a}}, "returnByValue": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b.unpack(reply)
+}
+
+func (b *Browser) unpack(reply object) (object, error) {
 	value, _ := reply["result"].(object)
 	result, ok := value["value"].(object)
 	if !ok || reply["exceptionDetails"] != nil {

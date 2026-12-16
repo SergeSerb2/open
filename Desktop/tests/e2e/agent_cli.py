@@ -115,13 +115,18 @@ def verify(cli, origin, tmp):
         check(command("click", button) == {"ok": True}, "click")
         check(command("wait", "Matches " + query) == {"ok": True}, "dynamic text")
         samples = []
+        before_reads = size
         for _ in range(30):
             before = time.perf_counter()
             check(query in command("read")["text"], "warm read")
             samples.append(time.perf_counter() - before)
+        full_bytes = size
+        for _ in range(30):
+            check(command("changes") == {"unchanged": True}, "redundant text")
+        delta_bytes = size - full_bytes
         check(command("click", link) == {"ok": True}, "link")
         check(command("wait", "Second page") == {"ok": True}, "follow link")
-        first = command("read")
+        first = command("changes")
         check(len(first["text"]) == 4000, "read budget")
         check(command("read", str(first["next"]))["text"].endswith("done"), "paging")
         check(command("open", url) == {"origin": origin}, "return")
@@ -141,7 +146,7 @@ def verify(cli, origin, tmp):
     check(len(json.loads(invoke("--isolated", "snapshot", url))["controls"]) == 3,
           "one-shot snapshot")
     check(not list(Path(tmp).glob("open-agent-*")), "leftover profiles")
-    print(json.dumps(dict(commands=count, bytes_out=size, cold_open_ms=round(cold*1000, 2),
+    print(json.dumps(dict(commands=count, bytes_out=size, full_bytes=full_bytes-before_reads, delta_bytes=delta_bytes, cold_open_ms=round(cold*1000, 2),
                           warm_reads=len(samples), median_ms=round(statistics.median(samples)*1000, 2),
                           p95_ms=round(sorted(samples)[28]*1000, 2))))
 

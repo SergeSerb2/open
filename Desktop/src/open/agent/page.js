@@ -25,13 +25,14 @@ function openAgent([command, arg, text], nextRef) {
 
   if (command === 'open') {
     delete globalThis[key];
+    delete openAgent.last;
     return {origin: location.origin};
   }
   if (command === 'wait') {
     return visibleText(document.body, 100000).includes(arg) ?
         {ok: true} : {error: 'waiting'};
   }
-  if (command === 'read') {
+  if (command === 'read' || command === 'changes') {
     const offset = Number(arg || 0);
     let end = offset + 4000;
     const content = visibleText(document.body, end);
@@ -39,6 +40,11 @@ function openAgent([command, arg, text], nextRef) {
     if (content.length > end && /[\uD800-\uDBFF]/.test(content[end - 1])) end--;
     const result = {text: content.slice(offset, end)};
     if (content.length > end) result.next = end;
+    if (!offset) {
+      if (command === 'changes' && openAgent.last?.text === result.text &&
+          openAgent.last.next === result.next) return {unchanged: true};
+      openAgent.last = result;
+    }
     return result;
   }
 
@@ -114,4 +120,7 @@ function openAgent([command, arg, text], nextRef) {
 }
 
 // A history restoration must not resurrect old references.
-addEventListener('pagehide', () => { delete globalThis[Symbol.for('open.agent.refs')]; });
+addEventListener('pagehide', () => {
+  delete globalThis[Symbol.for('open.agent.refs')];
+  delete openAgent.last;
+});

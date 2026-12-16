@@ -38,6 +38,7 @@ on the same stdin stream.
 | --- | --- |
 | `["open",URL]` | Wait for page load. Return only the final origin. Use this first. |
 | `["read"]` | Return `text` with whitespace normalized and an optional `next` offset. |
+| `["changes"]` | Return the first chunk or `{"unchanged":true}` if it matches the last first chunk from read or changes. Changes beyond that chunk require paging. |
 | `["read","4000"]` | Continue at the decimal offset from `next`. Each chunk holds up to 4,000 UTF-16 units. |
 | `["snapshot"]` | Return up to 80 visible controls in document order, with `ref`, `role`, `name` and optional `checked`. More controls set `truncated`. |
 | `["fill",REF,TEXT]` | Replace a text or search input and dispatch input and change events. Maximum 4,096 UTF-8 bytes. |
@@ -109,6 +110,6 @@ python3 Desktop/tests/e2e/agent_cli.py out/Open/open-agent
 The last command accepts the packaged CLI path on each OS. It runs a
 loopback fixture, checks isolation across browser launches and exercises
 interactive and batched use, navigation, paging, inputs, stale references
-and refusals. It reports the first open time, warm read timings and output
+and refusals. It compares 30 full reads with 30 unchanged replies. It reports the first open time, warm read timings and output
 bytes. Record the browser build and host with each result. A run against
 stock Chromium establishes transport compatibility only.
