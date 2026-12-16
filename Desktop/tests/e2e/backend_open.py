@@ -373,6 +373,11 @@ class OpenBackend:
         if sys.platform != "win32" and os.path.exists(self.socket_path):
             os.unlink(self.socket_path)
 
+        # Headless Windows includes the native resize frame in --window-size.
+        # At the reference 2x scale it consumes 8 DIP on each side and below.
+        size = "1440,900"
+        if sys.platform == "win32" and "--headless" in self.extra_args and self.scale == 2:
+            size = "1456,908"
         cmd = [
             str(self.binary_path),
             f"--user-data-dir={self.profile_dir}",
@@ -385,7 +390,7 @@ class OpenBackend:
             "--use-mock-keychain",
             "--force-prefers-reduced-motion",
             f"--force-device-scale-factor={self.scale}",
-            "--window-size=1440,900",
+            f"--window-size={size}",
         ]
         if self.dark_mode:
             cmd.append("--force-dark-mode")

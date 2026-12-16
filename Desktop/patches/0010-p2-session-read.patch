@@ -18,7 +18,44 @@
    base::Time timestamp_;
 --- a/components/sessions/core/command_storage_backend.cc
 +++ b/components/sessions/core/command_storage_backend.cc
-@@ -548,6 +548,7 @@
+@@ -173,7 +173,36 @@
+     return reader.Read();
+   }
+
++#if BUILDFLAG(IS_WIN)
++  static ReadResult ReadCurrent(base::File& writer,
++                                scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++    // The writer holds exclusive access on Windows. A duplicate shares its
++    // cursor, so restore it before the next append on this sequence.
++    base::File file = writer.Duplicate();
++    const int64_t pos = file.IsValid() ? file.Seek(base::File::FROM_CURRENT, 0) : -1;
++    if (pos < 0 || file.Seek(base::File::FROM_BEGIN, 0) != 0) {
++      ReadResult error;
++      error.status = ReadStatus::kFileInvalid;
++      return error;
++    }
++    SessionFileReader reader(std::move(file), std::move(encryptor));
++    auto result = reader.Read();
++    CHECK_EQ(writer.Seek(base::File::FROM_BEGIN, pos), pos);
++    return result;
++  }
++#endif
++
+  private:
++#if BUILDFLAG(IS_WIN)
++  SessionFileReader(base::File file,
++                    scoped_refptr<os_crypt_async::Encryptor> encryptor)
++      : buffer_(CommandStorageBackend::kFileReadBufferSize, 0),
++        encryptor_(std::move(encryptor)) {
++    file_ = std::make_unique<base::File>(std::move(file));
++    read_status_ = ReadHeader();
++  }
++#endif
++
+   SessionFileReader(const base::FilePath& path,
+                     scoped_refptr<os_crypt_async::Encryptor> encryptor)
+       : buffer_(CommandStorageBackend::kFileReadBufferSize, 0),
+@@ -548,6 +577,7 @@
    base::UmaHistogramTimes(GetHistogramName("AppendCommands", slice, "Duration"),
                            base::TimeTicks::Now() - start_time);
    if (open_file_) {
@@ -26,7 +63,7 @@
      int64_t file_size = open_file_->file->GetLength();
      if (file_size >= 0) {
        base::UmaHistogramCounts10M(
-@@ -606,6 +607,19 @@
+@@ -606,6 +636,23 @@
    result.commands = std::move(read_result.commands);
    result.status = read_result.status;
    return result;
@@ -36,7 +73,11 @@
 +CommandStorageBackend::ReadCurrentSessionCommands() {
 +  ReadCommandsResult result;
 +  if (open_file_) {
++#if BUILDFLAG(IS_WIN)
++    auto read = SessionFileReader::ReadCurrent(*open_file_->file, encryptor_.get());
++#else
 +    auto read = SessionFileReader::Read(open_file_->path, encryptor_.get());
++#endif
 +    result.commands = std::move(read.commands);
 +    result.status = read.status;
 +  } else {
@@ -46,6 +87,16 @@
  }
  
  void CommandStorageBackend::DeleteLastSession() {
+@@ -748,6 +795,9 @@
+   DCHECK(!path.empty());
+   std::unique_ptr<base::File> file = std::make_unique<base::File>(
+       path, base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_WRITE |
++#if BUILDFLAG(IS_WIN)
++                base::File::FLAG_READ |
++#endif
+                 base::File::FLAG_WIN_EXCLUSIVE_WRITE |
+                 base::File::FLAG_WIN_EXCLUSIVE_READ);
+   if (!file->IsValid()) {
 --- a/components/sessions/core/command_storage_manager.h
 +++ b/components/sessions/core/command_storage_manager.h
 @@ -134,6 +134,11 @@
