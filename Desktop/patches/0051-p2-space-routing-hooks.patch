@@ -1,14 +1,14 @@
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -3,6 +3,7 @@
- // found in the LICENSE file.
+@@ -4,6 +4,7 @@
  
  #include "chrome/browser/chrome_content_browser_client.h"
+ #include "open/container_permissions.h"
 +#include "open/site_features.h"
  
  #include <algorithm>
  #include <iterator>
-@@ -5911,6 +5912,7 @@
+@@ -5926,6 +5927,7 @@
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -37,12 +37,13 @@
  #include "content/public/browser/security_principal.h"
  #include "content/public/browser/site_instance.h"
  
-@@ -1144,6 +1145,24 @@
+@@ -1144,6 +1145,26 @@
      if (!contents_to_navigate_or_insert) {
        if (params->disposition !=
            ui::mojom::WindowOpenDisposition::kCurrentTab) {
 +        std::optional<base::AutoReset<std::string>> routed_space;
-+        if (!params->open_skip_space_routing && !params->opener &&
++        if (!params->open_skip_space_routing && !params->post_data &&
++            !params->opener &&
 +            !(params->tabstrip_add_types & AddTabTypes::ADD_PINNED) &&
 +            (params->disposition ==
 +                 ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
@@ -51,6 +52,7 @@
 +          if (auto route = open_desktop::space_routing::ResolveNewTabRoute(
 +                  params->browser, params->url, params->open_container,
 +                  /*from_external=*/false)) {
++            params->open_skip_space_routing = true;
 +            if (route->use_route_container) {
 +              params->open_container = route->target_container;
 +            }
@@ -62,3 +64,44 @@
          tab_to_insert = std::make_unique<tabs::TabModel>(
              CreateTargetContents(*params, params->url),
              params->browser->GetTabStripModel());
+--- a/chrome/browser/renderer_host/chrome_navigation_ui_data.h
++++ b/chrome/browser/renderer_host/chrome_navigation_ui_data.h
+@@ -116,6 +116,8 @@
+     return env_.has_value() && env_->is_no_state_prefetching;
+   }
+ 
++  bool open_skip_space_routing = false;
++
+   bool is_using_https_as_default_scheme() const {
+     return is_using_https_as_default_scheme_;
+   }
+--- a/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
++++ b/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
+@@ -89,6 +89,8 @@
+     const NavigateParams& params) {
+   auto navigation_ui_data = ChromeNavigationUIData::CloneUnboundOrNew(
+       params.navigation_ui_data.get());
++  if (params.open_skip_space_routing)
++    navigation_ui_data->open_skip_space_routing = true;
+   if (params.is_using_https_as_default_scheme) {
+     navigation_ui_data->set_is_using_https_as_default_scheme(true);
+   }
+--- a/chrome/browser/renderer_host/chrome_navigation_ui_data.cc
++++ b/chrome/browser/renderer_host/chrome_navigation_ui_data.cc
+@@ -160,13 +160,14 @@
+
+ std::unique_ptr<content::NavigationUIData>
+ ChromeNavigationUIData::MaybeCreateForRedispatchedNavigation() {
+-  if (!navigation_initiated_from_sync_) {
++  if (!navigation_initiated_from_sync_ && !open_skip_space_routing) {
+     return nullptr;
+   }
+   // Carry `navigation_initiated_from_sync_` so throttles that re-dispatch a
+   // sync-initiated navigation via `OpenURLParams::FromNavigationHandle()` do
+   // not echo the re-issued navigation back to sync (preventing ping-pong).
+   auto copy = std::make_unique<ChromeNavigationUIData>();
+-  copy->navigation_initiated_from_sync_ = true;
++  copy->navigation_initiated_from_sync_ = navigation_initiated_from_sync_;
++  copy->open_skip_space_routing = open_skip_space_routing;
+   return copy;
+ }

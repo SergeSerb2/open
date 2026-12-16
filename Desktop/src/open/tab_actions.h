@@ -55,6 +55,7 @@ base::expected<std::string, std::string_view> CreateFolder(
     std::string name,
     const Folder* parent);
 bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder);
+void UnloadTab(tabs::TabInterface* tab);
 void UnloadOtherSpaces(BrowserWindowInterface* window);
 void UnloadFolder(BrowserWindowInterface* window, const Folder& folder);
 

@@ -1,4 +1,16 @@
 #include "open/panels.h"
+#include "open/site_control.h"
+#include "base/json/json_writer.h"
+#include "base/base64.h"
+#include "base/strings/stringprintf.h"
+#include "base/task/thread_pool.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "open/little_downloads.h"
+#include "open/sidebar_import.h"
+#include "ui/views/controls/webview/webview.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 
 #include <algorithm>
 #include <array>
@@ -89,9 +101,26 @@ constexpr auto kWelcome =
                           {"import", "Make yourself at home"},
                           {"colors", "Choose a color for your Space"},
                           {"search", "Choose a search engine"},
+                          {"block-ads", "Block intrusive ads?"},
                           {"essentials", "Keep your favorites close"},
                           {"default-browser", "Open links here"},
                           {"finish", "You’re ready to browse"}});
+struct AboutLink {
+  const char* id;
+  const char* label;
+  const char* url;
+};
+constexpr AboutLink kAboutLinks[] = {
+    {"community", "Community", "https://github.com/SergeSerb2/open"},
+    {"notes", "Release notes", "https://github.com/SergeSerb2/open/releases"},
+    {"donate", "Donate", "https://github.com/sponsors/SergeSerb2"},
+    {"issue", "Report an issue",
+     "https://github.com/SergeSerb2/open/issues/new"},
+    {"license", "Licenses", "chrome://credits/"},
+    {"rights", "Rights", "chrome://terms/"},
+    {"privacy", "Privacy policy",
+     "https://github.com/SergeSerb2/open/blob/main/docs/privacy.md"}};
+
 constexpr auto kStarters =
     std::to_array<Label>({{"obsidian.md", "Obsidian"},
                           {"discord.com", "Discord"},
@@ -251,8 +280,29 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     changes_.Init(prefs());
     changes_.Add(kClosed, base::BindRepeating(&Panel::QueryHistory,
                                               base::Unretained(this)));
+  } else if (kind_ == "about") {
+    // SetTryingToQuit(false) clears this pref when a close is vetoed.
+    changes_.Init(g_browser_process->local_state());
+    changes_.Add(
+        prefs::kWasRestarted,
+        base::BindRepeating(&Panel::RestartChanged, weak_.GetWeakPtr()));
   } else if (kind_ == "welcome") {
     section_ = kWelcome[0].id;
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&FindImportSources),
+        base::BindOnce(
+            [](base::WeakPtr<Panel> panel, std::vector<ImportSource> sources) {
+              if (!panel)
+                return;
+              panel->sources_ = std::move(sources);
+              panel->detecting_ = false;
+              if (panel->section_ == "import")
+                panel->Update();
+            },
+            weak_.GetWeakPtr()));
+  } else if (kind_ == "little") {
+    downloads_ = std::make_unique<LittleDownloads>(this);
   }
 }
 
@@ -283,6 +333,10 @@ void Panel::Start() {
   if (kind_ == "settings")
     AddAccelerator(ui::Accelerator(ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR));
   Load(GURL("chrome://open-sidebar/panels.html"));
+  if (kind_ == "about") {
+    updater_ = VersionUpdater::Create(web_contents());
+    CheckForUpdate();
+  }
   if (kind_ == "library")
     QueryHistory();
   if (kind_ != "little")
@@ -475,9 +529,97 @@ void Panel::CopyInfo() {
   Update();
 }
 
+void Panel::RestartChanged() {
+  if (section_ == "restarting" &&
+      !g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+    UpdateStatus(VersionUpdater::NEARLY_UPDATED, 0, false, false, {}, 0, {});
+}
+
+void Panel::CheckForUpdate() {
+  checking_since_ = base::TimeTicks::Now();
+  updater_->CheckForUpdate(
+      base::BindRepeating(&Panel::UpdateStatus, weak_.GetWeakPtr()),
+      base::DoNothing());
+}
+
+void Panel::UpdateStatus(VersionUpdater::Status status,
+                         int progress,
+                         bool,
+                         bool,
+                         const std::string&,
+                         int64_t,
+                         const std::u16string&) {
+  using U = VersionUpdater;
+  update_hold_.Stop();
+  update_action_.clear();
+  switch (status) {
+    case U::DISABLED:
+      section_.clear();
+      update_label_.clear();
+      break;
+    case U::CHECKING:
+      section_ = "checking";
+      update_label_ = "Checking for updates…";
+      break;
+    case U::UPDATED: {
+      auto remaining =
+          base::Milliseconds(1500) - (base::TimeTicks::Now() - checking_since_);
+      if (section_ == "checking" && remaining.is_positive()) {
+        update_hold_.Start(
+            FROM_HERE, remaining,
+            base::BindOnce(&Panel::UpdateStatus, weak_.GetWeakPtr(), status, 0,
+                           false, false, std::string(), 0, std::u16string()));
+        return;
+      }
+      section_ = "up-to-date";
+      update_label_ = "Open Desktop is up to date";
+      break;
+    }
+    case U::NEARLY_UPDATED:
+      section_ = "ready";
+      update_label_ = "Update ready";
+      update_action_ = "Restart to update";
+      break;
+    case U::UPDATING:
+      section_ = progress < 0 ? "applying" : "downloading";
+      update_label_ = progress < 0 ? "Applying update…"
+                                   : "Downloading update · " +
+                                         base::NumberToString(progress) + "%";
+      break;
+    case U::DISABLED_BY_ADMIN:
+    case U::UPDATE_TO_ROLLBACK_VERSION_DISALLOWED:
+      section_ = "blocked";
+      update_label_ = "Updates blocked by policy";
+      break;
+    case U::NEED_PERMISSION_TO_UPDATE:
+    case U::DEFERRED:
+      section_ = "available";
+      update_label_ = "Update available";
+      update_action_ = "Download";
+      break;
+    case U::FAILED:
+    case U::FAILED_DOWNLOAD:
+    case U::FAILED_OFFLINE:
+    case U::FAILED_CONNECTION_TYPE_DISALLOWED:
+    case U::FAILED_HTTP:
+      section_ = "failed";
+      update_label_ = "Update failed";
+      update_action_ = status == U::FAILED_DOWNLOAD ? "Download" : "Try again";
+      break;
+  }
+  Update();
+}
+
 mojom::PanelModelPtr Panel::Model() {
   auto model = mojom::PanelModel::New();
   model->kind = kind_;
+#if BUILDFLAG(IS_MAC)
+  model->platform = "mac";
+#elif BUILDFLAG(IS_WIN)
+  model->platform = "windows";
+#else
+  model->platform = "linux";
+#endif
   model->section = section_;
   model->navigation = Navigation();
   model->right = prefs()->GetBoolean(kRight);
@@ -529,7 +671,22 @@ mojom::PanelModelPtr Panel::Model() {
     }
   } else if (kind_ == "welcome") {
     model->title = kWelcome[step_].text;
-    if (section_ == "essentials") {
+    model->accent = accent_;
+    if (section_ == "import") {
+      model->busy = detecting_ || importing_;
+      model->message = import_error_;
+      if (imported_) {
+        model->message = "Import complete";
+      } else {
+        add("fresh", "Start fresh", "", !source_);
+        for (size_t i = 0; i < sources_.size(); ++i)
+          add(base::NumberToString(i), sources_[i].label, sources_[i].profile,
+              source_ == i);
+      }
+    } else if (section_ == "block-ads") {
+      add("block", "Yes, block intrusive ads", "", block_ads_);
+      add("allow", "No, allow ads", "", !block_ads_);
+    } else if (section_ == "essentials") {
       for (uint32_t i = 0; i < std::size(kStarters); ++i)
         add(base::NumberToString(i), kStarters[i].text, kStarters[i].id,
             std::ranges::contains(essentials_, i));
@@ -548,6 +705,30 @@ mojom::PanelModelPtr Panel::Model() {
     model->title = FindShortcut("glance-expand")->Chord(true);
     auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
     model->back_enabled = tab && tab->GetController().CanGoBack();
+    model->intro = !prefs()->GetBoolean("open.little.intro_dismissed");
+    if (tab && tab->GetVisibleURL().SchemeIsHTTPOrHTTPS() &&
+        !owner()->GetLocationBarView()->IsFocusWithin()) {
+      auto& data =
+          OpenTabData::From(window()->GetTabStripModel()->GetActiveTab());
+      model->navigation.push_back(
+          Item::New("container:", "Default", "", data.container().empty()));
+      for (auto [id, name] : prefs()->GetDict(kContainersPref)) {
+        model->navigation.push_back(Item::New(
+            "container:" + id, name.GetString(), "", id == data.container()));
+      }
+    }
+    for (const auto& item : downloads_->items()) {
+      const bool complete =
+          item->GetState() == download::DownloadItem::COMPLETE;
+      auto status = complete         ? "Complete"
+                    : item->IsDone() ? "Stopped"
+                    : item->PercentComplete() < 0
+                        ? "Downloading"
+                        : base::NumberToString(item->PercentComplete()) + "%";
+      model->downloads.push_back(Item::New(
+          item->GetGuid(), item->GetFileNameToReportUser().AsUTF8Unsafe(),
+          status + " · " + std::string(item->GetURL().host()), complete));
+    }
     if (auto* regular = RegularWindow(profile_)) {
       auto& spaces = WindowSpaces::From(regular);
       for (const auto& space : spaces.all())
@@ -556,13 +737,22 @@ mojom::PanelModelPtr Panel::Model() {
   } else if (kind_ == "about") {
     model->title = "Open Desktop";
     add("copy", AppVersion(), EngineVersion());
-  } else if (kind_ == "site-control") {
-    auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
-    if (tab) {
-      model->title = tab->GetLastCommittedURL().GetHost();
-      add("permissions", "Site permissions");
-    }
+    for (const auto& link : kAboutLinks)
+      add(link.id, link.label, link.url);
+    model->message = update_label_;
+    if (!update_action_.empty())
+      model->navigation.push_back(
+          Item::New("update", update_action_, "",
+                    section_ == "ready" || section_ == "available"));
   } else if (kind_ == "app-menu") {
+    model->max_height =
+        display::Screen::Get()
+            ->GetDisplayNearestWindow(GetWidget()->GetNativeWindow())
+            .work_area()
+            .height();
+#if BUILDFLAG(IS_MAC)
+    model->max_height -= 26;
+#endif
     add("site-control", "Site controls");
     add("library", "Library");
     add("settings", "Settings");
@@ -595,6 +785,22 @@ void Panel::ReadRendered(RenderReply reply) {
     awaiting_page_.push_back(std::move(read));
 }
 
+#if BUILDFLAG(IS_MAC)
+void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds);
+#endif
+
+void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
+  UpdateRects(rects);
+#if BUILDFLAG(IS_MAC)
+  if (kind_ == "little" || kind_ == "app-menu")
+    RaiseNativeView(web_contents());
+  if (kind_ == "app-menu" && !rects.empty()) {
+    const auto& r = *rects.front();
+    SetMenuMaterial(web_contents(), gfx::RectF(r.x, r.y, r.width, r.height));
+  }
+#endif
+}
+
 void Panel::Update() {
   if (page_)
     page_->Update(Model());
@@ -603,12 +809,35 @@ void Panel::Update() {
 void Panel::Activate(const std::string& id) {
   auto* browser = owner() ? window() : nullptr;
   auto* profile = profile_.get();
-  if (kind_ == "about" && id == "copy") {
-    CopyInfo();
+  if (kind_ == "about") {
+    if (id == "copy") {
+      CopyInfo();
+    } else if (id == "update" && !update_action_.empty()) {
+      if (section_ == "ready") {
+        section_ = "restarting";
+        update_label_ = "Restarting…";
+        update_action_.clear();
+        Update();
+        chrome::AttemptRestart();
+      } else if (update_action_ == "Download") {
+        if (auto* target = DialogTarget(profile))
+          NavigateTo(target,
+                     GURL("https://github.com/SergeSerb2/open/releases"));
+      } else {
+        CheckForUpdate();
+      }
+    } else {
+      for (const auto& link : kAboutLinks) {
+        if (id == link.id) {
+          if (auto* target = DialogTarget(profile))
+            NavigateTo(target, GURL(link.url));
+          break;
+        }
+      }
+    }
     return;
   }
-  if (kind_ == "settings" || (kind_ == "about" && id == "credits") ||
-      (kind_ == "site-control" && id == "permissions")) {
+  if (kind_ == "settings" || (kind_ == "about" && id == "credits")) {
     for (const auto& link : kLinks) {
       if (id == link.id) {
         auto* target = browser ? browser : DialogTarget(profile);
@@ -675,13 +904,25 @@ void Panel::Activate(const std::string& id) {
     return;
   }
   if (kind_ == "little") {
-    AdoptLittleTabs(browser, id);
+    if (id == "dismiss-intro") {
+      prefs()->SetBoolean("open.little.intro_dismissed", true);
+      Update();
+    } else if (id.starts_with("container:")) {
+      SwitchLittleContainer(browser, id.substr(10));
+    } else if (id.starts_with("reveal:") || id.starts_with("dismiss:")) {
+      downloads_->Activate(id);
+    } else {
+      AdoptLittleTabs(browser, id);
+    }
     return;
   }
   if (kind_ == "app-menu" && (id == "settings" || id == "about" ||
                               id == "library" || id == "site-control")) {
     Dismiss();
-    if (id == "library")
+    if (id == "site-control") {
+      if (auto* site = site_control::SiteControlController::From(browser))
+        site->Open();
+    } else if (id == "library")
       GetPanels(browser)->ToggleLibrary("");
     else
       GetPanels(browser)->Show(id);
@@ -694,12 +935,38 @@ void Panel::Activate(const std::string& id) {
           !std::erase(essentials_, index))
         essentials_.push_back(index);
     } else if (section_ == "colors") {
-      constexpr auto colors = std::to_array<SkColor>(
-          {0xff527966, 0xff556aac, 0xff996889, 0xffad6745});
-      unsigned index;
-      if (base::StringToUint(id, &index) && index < std::size(colors))
-        ThemeServiceFactory::GetForProfile(profile)->SetUserColor(
-            colors[index]);
+      unsigned rgb;
+      if (id.size() != 6 || !base::HexStringToUInt(id, &rgb))
+        return;
+      auto color = SkColorSetA(rgb, 255);
+      ThemeServiceFactory::GetForProfile(profile)->SetUserColor(color);
+      auto& spaces = WindowSpaces::From(browser);
+      auto* space = spaces.Find(spaces.active());
+      auto channels = base::ListValue()
+                          .Append(int(SkColorGetR(color)))
+                          .Append(int(SkColorGetG(color)))
+                          .Append(int(SkColorGetB(color)));
+      auto primary = base::DictValue()
+                         .Set("isPrimary", true)
+                         .Set("c", std::move(channels));
+      space->theme_json =
+          base::WriteJson(base::DictValue().Set(
+                              "gradientColors",
+                              base::ListValue().Append(std::move(primary))))
+              .value();
+      spaces.UpdateSpace(browser, *space);
+      accent_ = "#" + id;
+    } else if (section_ == "block-ads" && (id == "block" || id == "allow")) {
+      block_ads_ = id == "block";
+      Update();
+    } else if (section_ == "import" && !importing_ && !imported_) {
+      unsigned i;
+      if (id == "fresh")
+        source_.reset();
+      else if (base::StringToUint(id, &i) && i < sources_.size())
+        source_ = i;
+      import_error_.clear();
+      Update();
     } else if (section_ == "search") {
       auto* service = TemplateURLServiceFactory::GetForProfile(profile);
       for (const auto& engine : service->GetTemplateURLs()) {
@@ -712,18 +979,48 @@ void Panel::Activate(const std::string& id) {
     } else if (section_ == "default-browser" && id == "default") {
       base::MakeRefCounted<shell_integration::DefaultBrowserWorker>()
           ->StartSetAsDefault(base::DoNothing());
-    } else if (section_ == "import" && id == "import") {
-      NavigateParams params(browser, GURL("chrome://settings/importData"),
-                            ui::PAGE_TRANSITION_LINK);
-      params.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
-      Navigate(&params);
     }
   }
 }
 
-void Panel::Advance(const std::vector<uint32_t>& essentials) {
-  if (kind_ != "welcome")
+void Panel::FinishImport(std::optional<base::DictValue> data) {
+  importing_ = false;
+  if (data) {
+    if (sources_[*source_].format == ImportSource::kSidebar) {
+      auto result = ImportArcSidebar(window(), *data, nullptr);
+      imported_ = result && result->FindInt("spaces_imported").value() > 0;
+    } else {
+      imported_ =
+          ImportBookmarks(window(), *data->FindList("bookmarks")).has_value();
+    }
+  }
+  if (!imported_) {
+    import_error_ =
+        "Could not import this profile. Close the other browser and try again.";
+    Update();
     return;
+  }
+  Advance({});
+}
+
+void Panel::Advance(const std::vector<uint32_t>& essentials) {
+  if (kind_ != "welcome" || importing_)
+    return;
+  if (section_ == "import" && source_ && !imported_) {
+    importing_ = true;
+    Update();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ReadImportSource, sources_[*source_]),
+        base::BindOnce(&Panel::FinishImport, weak_.GetWeakPtr()));
+    return;
+  }
+  if (section_ == "block-ads") {
+    HostContentSettingsMapFactory::GetForProfile(profile_)
+        ->SetDefaultContentSetting(
+            ContentSettingsType::ADS,
+            block_ads_ ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ALLOW);
+  }
   if (section_ == "essentials") {
     essentials_.clear();
     for (auto index : essentials)
@@ -742,6 +1039,11 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
+    auto* history = HistoryServiceFactory::GetForProfile(
+        profile_, ServiceAccessType::EXPLICIT_ACCESS);
+    history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
+                     ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
+                     history::VisitResponseCodeCategory::kNot404, false);
     content::WebContents::CreateParams params(browser->GetProfile());
     params.initially_hidden = true;
     params.desired_renderer_state =
@@ -757,7 +1059,23 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
                                       &entries);
     auto* web = contents.get();
     strip->AppendWebContents(std::move(contents), false);
-    SetTabKind(tabs::TabInterface::GetFromContents(web), TabKind::kEssential);
+    auto* essential = tabs::TabInterface::GetFromContents(web);
+    SetTabKind(essential, TabKind::kEssential);
+    // Local artwork gives each lazy tab an icon without contacting a site.
+    constexpr auto colors = std::to_array<const char*>(
+        {"7053bf", "5265ca", "007abe", "76286a", "282830", "912135", "393939",
+         "1f6ea5", "157655"});
+    static_assert(std::size(colors) == std::size(kStarters));
+    auto svg = base::StringPrintf(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+        "<rect width='32' height='32' rx='9' fill='#%s'/>"
+        "<text x='16' y='23' text-anchor='middle' fill='white' "
+        "font-family='sans-serif' font-weight='bold' "
+        "font-size='20'>%c</text></svg>",
+        colors[index], app.text[0]);
+    auto& data = OpenTabData::From(essential);
+    data.ApplyIdentity(essential, url, app.text, data.container(),
+                       "data:image/svg+xml;base64," + base::Base64Encode(svg));
   }
   if (starter && !starter->IsPinned())
     (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
@@ -767,7 +1085,7 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
 void Panel::Back() {
   if (kind_ == "little") {
     chrome::ExecuteCommand(window(), IDC_BACK);
-  } else if (kind_ == "welcome" && step_ > 1) {
+  } else if (kind_ == "welcome" && !importing_ && step_ > 1) {
     section_ = kWelcome[--step_].id;
     Update();
   }
@@ -830,6 +1148,8 @@ Panel* Panels::Find(const std::string& kind) const {
 }
 
 Panel* Panels::Show(const std::string& kind) {
+  if (auto* site = site_control::SiteControlController::From(owner_->browser()))
+    site->Close();
   if (kind == "settings" || kind == "about") {
     if (auto* dialog = FindDialog(owner_->browser()->GetProfile(), kind)) {
       dialog->GetWidget()->Activate();
@@ -845,7 +1165,7 @@ Panel* Panels::Show(const std::string& kind) {
     auto* regular = RegularWindow(profile);
     const auto bounds = Centered(
         regular ? BrowserView::GetBrowserViewForBrowser(regular) : owner_.get(),
-        kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 300));
+        kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 398));
     widget->Init(std::move(params));
     // Set the DIP bounds once the native widget has its display scale.
     widget->SetBounds(bounds);
@@ -864,14 +1184,17 @@ Panel* Panels::Show(const std::string& kind) {
     owner_->InvalidateLayout();
     return little_;
   }
+  CloseTabContextMenu(owner_);
   Dismiss();
   if (kind == "library")
     chrome::UpdateCommandEnabled(owner_->browser(),
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, false);
   overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
-  if (kind == "site-control" || kind == "app-menu")
-    PinPopover(owner_, true);
+  if (kind == "app-menu")
+    PinPopover(owner_, PopoverOwner::kAppMenu, true);
+  if (kind == "welcome")
+    owner_->GetWidget()->OnSizeConstraintsChanged();
   overlay_->Start();
   owner_->InvalidateLayout();
   return overlay_;
@@ -886,14 +1209,17 @@ void Panels::Dismiss() {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, true);
   auto removed =
       host_->RemoveChildViewT(std::exchange(overlay_, nullptr).get());
-  if (kind == "site-control" || kind == "app-menu")
-    PinPopover(owner_, false);
+  if (kind == "welcome")
+    owner_->GetWidget()->OnSizeConstraintsChanged();
+  if (kind == "app-menu")
+    PinPopover(owner_, PopoverOwner::kAppMenu, false);
   owner_->InvalidateLayout();
   if (auto* tab = owner_->browser()->GetTabStripModel()->GetActiveWebContents())
     tab->Focus();
 }
 
 bool Panels::ToggleLibrary(const std::string& section) {
+  CloseTabContextMenu(owner_);
   auto* browser = owner_->browser();
   auto* prefs = browser->GetProfile()->GetPrefs();
   if (!prefs->GetBoolean("open.library.enabled") ||
@@ -942,7 +1268,7 @@ void Panels::LayoutChanged() {
 }
 
 void Panels::TabChanged(content::WebContents* contents) {
-  if (Find("library") || Find("site-control") || Find("app-menu"))
+  if (Find("library") || Find("app-menu"))
     Dismiss();
   if (little_)
     little_->Update();

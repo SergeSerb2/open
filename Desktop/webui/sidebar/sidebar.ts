@@ -1,9 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Adapted from Zen Browser:
+//   src/zen/live-folders/ZenLiveFoldersUI.sys.mjs (commit a9b6d24f)
+//
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
 import {mountDrawer} from '../overlays/compact/main.js';
-import type {Folder, Item, SidebarActions, Tab} from './model.js';
+import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
-import type {Item as WireItem, Row, Space} from '../sidebar.mojom-webui.js';
+import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space} from '../sidebar.mojom-webui.js';
 import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 
 const sidebar = Sidebar.getRemote();
@@ -22,6 +29,10 @@ const folderEditor = document.querySelector<HTMLDialogElement>('#folder-editor')
 const folderName = folderEditor.querySelector<HTMLInputElement>('[name=name]')!;
 let saveFolder: (value: string) => void;
 
+const liveFolderEditor = document.querySelector<HTMLDialogElement>('#live-folder-editor')!;
+const liveFolderUrl = liveFolderEditor.querySelector<HTMLInputElement>('[name=url]')!;
+let saveLiveFolderUrl: (value: string) => void;
+
 function editFolder(title: string, value: string, save: (value: string) => void) {
   folderEditor.setAttribute('aria-label', title);
   folderEditor.returnValue = '';
@@ -31,9 +42,24 @@ function editFolder(title: string, value: string, save: (value: string) => void)
   folderName.select();
 }
 
+function editLiveFolderUrl(title: string, value: string, save: (value: string) => void) {
+  liveFolderEditor.setAttribute('aria-label', title);
+  liveFolderEditor.returnValue = '';
+  liveFolderUrl.value = value;
+  saveLiveFolderUrl = save;
+  liveFolderEditor.showModal();
+  liveFolderUrl.select();
+}
+
 folderEditor.addEventListener('close', () => {
   if (folderEditor.returnValue === 'save') {
     saveFolder(folderName.value.trim());
+  }
+});
+
+liveFolderEditor.addEventListener('close', () => {
+  if (liveFolderEditor.returnValue === 'save') {
+    saveLiveFolderUrl(liveFolderUrl.value.trim());
   }
 });
 
@@ -48,6 +74,8 @@ function row(data: Row): Tab {
     unloaded: data.unloaded,
     multiselected: data.multiselected,
     audible: data.audible,
+    muted: data.muted,
+    sublabel: data.sublabel,
     changedUrl: data.changedUrl && {
       favicon: data.changedUrl.faviconUrl,
       title: data.changedUrl.title,
@@ -60,7 +88,89 @@ function item(data: WireItem): Item {
     return row(data.row);
   }
   const folder = data.folder!;
-  return {...folder, kind: 'folder', items: folder.items.map(item)};
+  const liveFolder: LiveFolderState | null =
+    folder.isLiveFolder && folder.liveType !== null && folder.liveUrl !== null ? {
+      type: folder.liveType,
+      url: folder.liveUrl,
+      icon: folder.liveIcon,
+      error: folder.liveError,
+      loading: folder.liveLoading,
+      lastFetchedMs: folder.liveLastFetchedMs,
+      intervalMs: folder.liveIntervalMs,
+      maxItems: folder.liveMaxItems,
+      timeRangeMs: folder.liveTimeRangeMs,
+    } : null;
+  return {
+    id: folder.id,
+    name: folder.name,
+    collapsed: folder.collapsed,
+    revealed: folder.revealed,
+    kind: 'folder',
+    items: folder.items.map(item),
+    liveFolder,
+  };
+}
+
+function mediaCard(data: WireMediaCard): MediaCard {
+  return {
+    tabId: data.tabId,
+    title: data.title,
+    artist: data.artist,
+    favicon: data.faviconUrl,
+    playing: data.playing,
+    muted: data.muted,
+    visible: data.visible,
+    sharing: data.sharing,
+    canPip: data.canPip,
+    inPip: data.inPip,
+    canPlayPause: data.canPlayPause,
+    canPrev: data.canPrev,
+    canNext: data.canNext,
+    canSeek: data.canSeek,
+    hasPosition: data.hasPosition,
+    position: data.position,
+    duration: data.duration,
+    playbackRate: data.playbackRate,
+    hasMic: data.hasMic,
+    hasCamera: data.hasCamera,
+    canMuteMic: data.canMuteMic,
+    canMuteCamera: data.canMuteCamera,
+    micMuted: data.micMuted,
+    cameraMuted: data.cameraMuted,
+  };
+}
+
+const relativeTimeFormat = new Intl.RelativeTimeFormat(undefined, {numeric: 'auto'});
+
+function timeAgo(timestampMs: number): string {
+  if (!timestampMs) {
+    return '-';
+  }
+  const secondsDiff = (timestampMs - Date.now()) / 1000;
+  if (!Number.isFinite(secondsDiff)) {
+    return '-';
+  }
+  const absSeconds = Math.abs(secondsDiff);
+  const ranges: ReadonlyArray<readonly [Intl.RelativeTimeFormatUnit, number]> = [
+    ['day', 86400],
+    ['hour', 3600],
+    ['minute', 60],
+    ['second', 1],
+  ];
+  for (const [unit, secs] of ranges) {
+    if (absSeconds >= secs) {
+      return relativeTimeFormat.format(Math.round(secondsDiff / secs), unit);
+    }
+  }
+  return relativeTimeFormat.format(Math.round(secondsDiff), 'second');
+}
+
+function liveFolderErrorLabel(error: string): string {
+  switch (error) {
+    case 'github-no-auth': return 'Not signed in to GitHub';
+    case 'github-no-filter': return 'Filter is not set';
+    default: return 'Failed to update';
+  }
 }
 
 const actions: SidebarActions = {
@@ -77,6 +187,10 @@ const actions: SidebarActions = {
   openSpaceMenu: id => sidebar.openSpaceMenu(id),
   openLibrary: () => sidebar.openLibrary(),
   createNew: () => sidebar.createNew(),
+  toggleMute: id => sidebar.toggleMute(id),
+  mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
+  mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
+  retryLiveFolder: id => sidebar.retryLiveFolder(id),
 };
 const render = location.hash === '#compact' ?
     mountDrawer(root, actions) : mountSidebar(root, actions);
@@ -256,6 +370,10 @@ page.showSidebar.addListener(model => {
     essentials: model.essentials.map(row),
     pinned,
     tabs: model.tabs.map(row),
+    media: {
+      barVisible: model.mediaBarVisible,
+      cards: model.mediaCards.map(mediaCard),
+    },
   });
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
@@ -278,6 +396,14 @@ page.getRowBounds.addListener(() => {
     const {x, y, width, height} = element.getBoundingClientRect();
     return {id, x, y, width, height, visible: !!width && !!height && element.checkVisibility()};
   });
+  const mediaBar = root.querySelector<HTMLElement>('[data-open=media-controls]');
+  if (mediaBar && !mediaBar.hidden) {
+    const {x, y, width, height} = mediaBar.getBoundingClientRect();
+    rows.push({
+      id: 'media_controls', x, y, width, height,
+      visible: !!width && !!height && mediaBar.checkVisibility(),
+    });
+  }
   const card = root.closest<HTMLElement>('[data-open=compact-card]');
   if (card) {
     const {x, y, width, height} = card.getBoundingClientRect();
@@ -308,7 +434,7 @@ editor.addEventListener('close', () => {
 });
 // Tabs, the menu and New Tab own their action through click (urlbar B28).
 document.addEventListener('mousedown', e => {
-  if (!(e.target as Element).closest('[role=tab], #tab-menu, [data-open=new-tab]')) {
+  if (!(e.target as Element).closest('[role=tab], #tab-menu, #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
     sidebar.dismissUrlbar();
   }
 });
@@ -328,14 +454,45 @@ root.addEventListener('contextmenu', e => {
   const folderId = target.closest('[data-open=folder-label]')
     ?.closest<HTMLElement>('[data-open=folder]')?.dataset['id'];
   menu.replaceChildren();
-  function action(label: string, run: () => void) {
+  function action(label: string, run: () => void, attrs: Record<string, string> = {}) {
     const button = document.createElement('button');
     button.textContent = label;
+    for (const [key, value] of Object.entries(attrs)) {
+      button.setAttribute(key, value);
+    }
     button.onclick = () => {
       menu.hidePopover();
       run();
     };
     menu.append(button);
+    return button;
+  }
+  function separator() {
+    menu.append(document.createElement('hr'));
+  }
+  function submenu(title: string, name: string, open = false): HTMLElement {
+    const details = document.createElement('details');
+    details.dataset['open'] = name;
+    details.open = open;
+    const summary = document.createElement('summary');
+    summary.textContent = title;
+    details.append(summary);
+    menu.append(details);
+    return details;
+  }
+  function subAction(parent: HTMLElement, label: string, run: () => void,
+                     attrs: Record<string, string> = {}) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    for (const [key, value] of Object.entries(attrs)) {
+      button.setAttribute(key, value);
+    }
+    button.onclick = () => {
+      menu.hidePopover();
+      run();
+    };
+    parent.append(button);
+    return button;
   }
   function create(tabs: string[], parent: string|null) {
     const label = parent ? 'New Subfolder' : 'New Folder';
@@ -349,14 +506,101 @@ root.addEventListener('contextmenu', e => {
     return;
   } else if (folderId) {
     const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
+    const live = folder.liveFolder ?? null;
+    if (live) {
+      const status = document.createElement('button');
+      status.disabled = true;
+      status.dataset['open'] = 'lf-status';
+      status.textContent = live.error
+        ? liveFolderErrorLabel(live.error)
+        : `Last fetch: ${timeAgo(live.lastFetchedMs)}`;
+      menu.append(status);
+
+      action('Refresh', () => sidebar.refreshLiveFolder(folder.id),
+             {'data-open': 'lf-refresh'});
+
+      const intervalMenu = submenu('Fetch Interval', 'lf-interval-menu');
+      const MINUTE_MS = 60 * 1000;
+      const HOUR_MS = 60 * MINUTE_MS;
+      const intervals: ReadonlyArray<readonly [string, number]> = [
+        ['15 minutes', 15 * MINUTE_MS],
+        ['30 minutes', 30 * MINUTE_MS],
+        ['1 hour', 1 * HOUR_MS],
+        ['2 hours', 2 * HOUR_MS],
+        ['4 hours', 4 * HOUR_MS],
+        ['8 hours', 8 * HOUR_MS],
+      ];
+      for (const [label, ms] of intervals) {
+        subAction(intervalMenu, label,
+            () => sidebar.updateLiveFolder(folder.id, null, ms, -1, -1), {
+              'data-open': 'lf-interval',
+              'data-value': String(ms),
+              'role': 'menuitemradio',
+              'aria-checked': String(live.intervalMs === ms),
+            });
+      }
+
+      if (live.type === 'rss') {
+        separator();
+        action('Feed URL', () => editLiveFolderUrl('Feed URL', live.url,
+            value => sidebar.updateLiveFolder(folder.id, value, -1, -1, -1)),
+            {'data-open': 'lf-edit-url'});
+
+        const limitMenu = submenu('Item Limit', 'lf-limit-menu');
+        for (const limit of [5, 10, 25, 50]) {
+          subAction(limitMenu, `${limit} items`,
+              () => sidebar.updateLiveFolder(folder.id, null, -1, limit, -1), {
+                'data-open': 'lf-max-items',
+                'data-value': String(limit),
+                'role': 'menuitemradio',
+                'aria-checked': String(live.maxItems === limit),
+              });
+        }
+
+        const rangeMenu = submenu('Time Range', 'lf-range-menu');
+        const DAY_MS = 24 * HOUR_MS;
+        const ranges: ReadonlyArray<readonly [string, number]> = [
+          ['All time', 0],
+          ['Last hour', 1 * HOUR_MS],
+          ['Last 6 hours', 6 * HOUR_MS],
+          ['Last 12 hours', 12 * HOUR_MS],
+          ['Last 24 hours', 24 * HOUR_MS],
+          ['Last 3 days', 3 * DAY_MS],
+        ];
+        for (const [label, ms] of ranges) {
+          subAction(rangeMenu, label,
+              () => sidebar.updateLiveFolder(folder.id, null, -1, -1, ms), {
+                'data-open': 'lf-time-range',
+                'data-value': String(ms),
+                'role': 'menuitemradio',
+                'aria-checked': String(live.timeRangeMs === ms),
+              });
+        }
+      }
+      separator();
+    }
     action('Rename Folder', () => editFolder('Rename Folder', folder.name,
-        value => sidebar.renameFolder(folder.id, value)));
-    action('Unload All Tabs', () => sidebar.unloadFolder(folder.id));
-    if (level < 4) {
-      action('New Subfolder', () => create([], folder.id));
+        value => sidebar.renameFolder(folder.id, value)),
+        {'data-open': 'folder-menu-rename'});
+    action('Unload All Tabs', () => sidebar.unloadFolder(folder.id),
+        {'data-open': 'folder-menu-unload'});
+    if (!live && level < 4) {
+      action('New Subfolder', () => create([], folder.id),
+          {'data-open': 'folder-menu-subfolder'});
+    }
+    if (live) {
+      separator();
+      action('Delete Folder', () => sidebar.deleteFolder(folder.id),
+          {'data-open': 'folder-menu-delete'});
     }
   } else if (foldersAvailable) {
-    action('New Folder', () => create([], null));
+    action('New Folder', () => create([], null), {'data-open': 'menu-new-folder'});
+    const liveMenu = submenu('Live Folder', 'menu-live-folder', true);
+    subAction(liveMenu, 'RSS Feed', () => editLiveFolderUrl('RSS Feed', '',
+        value => {
+          void sidebar.createLiveFolder('rss', value, '');
+        }), {'data-open': 'menu-new-rss-live-folder'});
+    separator();
     action('Unload All Other Spaces', () => sidebar.unloadOtherSpaces());
     action('Share Space as File…', exportSpace);
     action('Import Space…', () => importFile('space'));
@@ -367,8 +611,8 @@ root.addEventListener('contextmenu', e => {
   }
   e.preventDefault();
   menu.showPopover();
-  menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth) + 'px';
-  menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight) + 'px';
+  menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
+  menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
 });
 
 const theme = matchMedia('(prefers-color-scheme: dark)');

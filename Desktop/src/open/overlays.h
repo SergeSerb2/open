@@ -1,10 +1,11 @@
 #ifndef OPEN_OVERLAYS_H_
 #define OPEN_OVERLAYS_H_
 
+#include <memory>
 #include <string_view>
 #include <vector>
 
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -41,7 +42,10 @@ struct FrameMode {
 FrameMode GetFrameMode(views::View* view);
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
-void PinPopover(BrowserView* view, bool pinned);
+enum class PopoverOwner { kAppMenu, kSiteControl };
+void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned);
+class FloatingView;
+void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay);
 void InstallOverlays(BrowserView* view);
 void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);
@@ -55,10 +59,12 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys);
-base::ListValue OpenTabContextMenu(BrowserView* view,
-                                   const std::string& tab_id,
-                                   int x,
-                                   int y);
+base::ListValue OpenTabContextMenu(
+    BrowserView* view,
+    const std::string& tab_id,
+    int x,
+    int y,
+    base::OnceCallback<void(bool)> on_rendered = {});
 void CloseTabContextMenu(BrowserView* view);
 enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
 void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
@@ -74,6 +80,7 @@ bool HandleOverlayEvent(NSEvent* event);
 #endif
 void SetNativeRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects);
+void RaiseNativeView(content::WebContents* contents);
 #endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key);
 void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed);

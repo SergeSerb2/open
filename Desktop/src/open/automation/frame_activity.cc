@@ -99,7 +99,9 @@ void SampleFrameActivity(BrowserWindowInterface* window, Reply reply) {
     });
   }
   if (samples.empty())
-    return std::move(reply).Run(Error("rejected", "No renderer to sample"));
+    return std::move(reply).Run(
+        Error("rejected", "No renderer to sample",
+              base::DictValue().Set("reason", "no-renderer")));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(

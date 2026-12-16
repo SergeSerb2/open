@@ -1,4 +1,5 @@
 #include "open/automation/commands.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
@@ -21,10 +22,11 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/json/string_escape.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_util.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
@@ -64,12 +66,14 @@
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/open_frame_activity.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/automation/extensions.h"
 #include "open/boosts.h"
+#include "open/chrome_views.h"
 #include "open/chromium_revision.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
@@ -84,6 +88,7 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
+#include "ui/base/clipboard/clipboard.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
@@ -138,6 +143,7 @@ constexpr Command kCommands[] = {
     {"settings.close", ""},
     {"popover.open", "window:i kind:s"},
     {"popover.state", "window:i"},
+    {"about.stage_update", ""},
     {"about.open", ""},
     {"about.state", ""},
     {"about.copy_info", ""},
@@ -203,10 +209,16 @@ constexpr Command kCommands[] = {
     {"space_routing.match", "url:s from_external:b?"},
     {"boosts.create",
      "domain:s name:s? custom_css:s? enable_color_boost:b? smart_invert:b? "
-     "zap_selectors:l? active:b?"},
+     "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
+     "auto_theme:b? size_override:n? dot_angle_deg:n? "
+     "secondary_dot_angle_deg_delta:n? "
+     "brightness:n? saturation:n? contrast:n? active:b?"},
     {"boosts.update",
      "domain:s id:s custom_css:s? enable_color_boost:b? smart_invert:b? "
-     "zap_selectors:l? active:b?"},
+     "zap_selectors:l? focus_selectors:l? font_family:s? text_case_override:s? "
+     "auto_theme:b? size_override:n? dot_angle_deg:n? "
+     "secondary_dot_angle_deg_delta:n? "
+     "brightness:n? saturation:n? contrast:n? active:b?"},
     {"boosts.state", "domain:s"},
     {"boosts.import_shared", "domain:s custom_css:s zap_selectors:l?"},
     {"live_folder.create", "window:i type:s url:s name:s?"},
@@ -215,6 +227,8 @@ constexpr Command kCommands[] = {
     {"site_control.open", "window:i"},
     {"site_control.close", "window:i"},
     {"site_control.state", "window:i"},
+    {"site_control.copied_boost", "window:i id:s"},
+    {"site_control.rendered", "window:i selector:s"},
     {"site_control.set_permission", "tab:s permission:s state:s"},
     {"site_control.toggle_permission", "window:i permission:s"},
     {"media.state", "window:i"},
@@ -238,6 +252,7 @@ bool Valid(const Dict& args, std::string_view schema) {
     const char type = field[colon + 1];
     if ((type == 'i' && !v->is_int()) || (type == 's' && !v->is_string()) ||
         (type == 'l' && !v->is_list()) || (type == 'b' && !v->is_bool()) ||
+        (type == 'n' && !v->is_int() && !v->is_double() && !v->is_string()) ||
         (type == 'd' && !v->is_dict())) {
       return false;
     }
@@ -399,6 +414,8 @@ Dict Describe(ModelTab* tab, Window* scope, bool history) {
                data.parent() ? Value(OpenTabData::Id(data.parent())) : Value())
           .Set("glance",
                data.glance() ? Value(OpenTabData::Id(data.glance())) : Value());
+  if (essential)
+    result.Set("icon", data.icon());
   result.Set("pinned_url", pin ? Value(pin->virtual_url().spec()) : Value());
   result.Set("pinned_changed", data.Changed(tab));
   if (auto split = tab->GetSplit()) {
@@ -567,13 +584,11 @@ void Layout(Window* window, Reply reply) {
     add("sidebar", view->vertical_tab_strip_region_view_for_testing());
     sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
   }
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
   // The address toolbar is the row containing the native URL field.
   if (auto* field = view->GetLocationBarView())
     add("toolbar", field->parent());
-#else
-  add("toolbar", view->toolbar());
-#endif
+  else
+    add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
@@ -610,7 +625,8 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              const bool named = id == "space_switcher" || id == "sidebar";
+              const bool named = id == "space_switcher" || id == "sidebar" ||
+                                 id == "media_controls";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
                   base::Uuid::ParseLowercase(id.substr(id.find(':') + 1))
@@ -726,7 +742,7 @@ void CaptureLayout(base::WeakPtr<Window> owner,
           },
           window->GetWeakPtr(), path, scale, std::move(*layout.Find("result")),
           std::move(reply)));
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+#if defined(USE_AURA)
   // Aura's render pass also includes layers outside the window, such as the
   // offscreen address toolbar in Compact Mode.
   request->set_area(
@@ -794,21 +810,6 @@ Dict State(Window* window) {
   List toasts;
   state.Set("toasts", std::move(toasts));
   ReadOverlays(view, state);
-  if (WindowSpaces::From(window).split_limit()) {
-    auto* list = state.FindList("toasts");
-    bool has_split = false;
-    for (const auto& entry : *list) {
-      if (const auto* d = entry.GetIfDict()) {
-        if (const auto* k = d->FindString("kind"); k && *k == "split-limit") {
-          has_split = true;
-          break;
-        }
-      }
-    }
-    if (!has_split) {
-      list->Append(Dict().Set("kind", "split-limit"));
-    }
-  }
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -948,6 +949,16 @@ Dict SidebarTimeout(std::string_view what) {
                Dict().Set("what", what));
 }
 
+Panel* InputPanel(Window* window, std::string_view kind) {
+  if (kind == "about")
+    return FindDialog(window->GetProfile(), "about");
+  if (kind == "welcome" || kind == "app-menu" || kind == "little") {
+    auto* panels = GetPanels(window);
+    return panels ? panels->Find(std::string(kind)) : nullptr;
+  }
+  return nullptr;
+}
+
 void ClickAt(base::WeakPtr<Window> window,
              base::WeakPtr<ModelTab> tab,
              Dict args,
@@ -962,19 +973,63 @@ void ClickAt(base::WeakPtr<Window> window,
         Error("no_such_element", "No matching element"));
   }
   auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
-  const bool sidebar =
-      *args.FindDict("target")->FindString("surface") == "sidebar";
-  auto* target = sidebar ? VisibleSidebar(view) : PageTarget(view, tab.get());
+  const auto& surface = *args.FindDict("target")->FindString("surface");
+  const bool sidebar = surface == "sidebar";
+  if (!view)
+    return std::move(reply).Run(Error("not_visible", "Target window closed"));
+  auto* panel = InputPanel(window.get(), surface);
+  views::View* target = panel;
+  if (surface == "site") {
+    auto* site = site_control::SiteControlController::From(window.get());
+    if (site)
+      target = site->overlay();
+  } else if (sidebar) {
+    target = VisibleSidebar(view);
+  } else if (surface == "page") {
+    target = PageTarget(view, tab.get());
+  }
+  if (geometry.is_string() && geometry.GetString() == "obscured") {
+    return std::move(reply).Run(
+        Error("not_visible", "Target element is obscured"));
+  }
   if (!target || !target->IsDrawn() || !geometry.is_dict()) {
     return std::move(reply).Run(Error("not_visible", "No visible target"));
   }
-  auto bounds = ClientBounds(view, target);
+  const bool direct = panel && panel->kind() == "about";
+  auto bounds = direct ? panel->GetLocalBounds() : ClientBounds(view, target);
   gfx::Point point = bounds.origin();
   point.Offset(geometry.GetDict().FindInt("x").value(),
                geometry.GetDict().FindInt("y").value());
   if (!bounds.Contains(point)) {
     return std::move(reply).Run(
         Error("not_visible", "Center outside viewport"));
+  }
+  // A picker can be laid out before its next animation frame publishes the
+  // native input region. Do not click through it to the page underneath.
+  if (panel && !panel->HitTestPoint(point - bounds.OffsetFromOrigin()))
+    return std::move(reply).Run(
+        Error("not_visible", "Outside panel input region"));
+  if (direct) {
+    // About has its own widget. Embedded panels go through window hit testing.
+    if (!Live(panel->web_contents()))
+      return std::move(reply).Run(
+          Error("not_loaded", "Dialog renderer exited"));
+    // Send the same mouse sequence as the content-drag endpoint.
+    if (args.contains("modifiers") || args.contains("button") ||
+        args.contains("count"))
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected primary click"));
+    auto* host =
+        panel->web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
+    using Input = blink::WebInputEvent;
+    using Mouse = blink::WebMouseEvent;
+    for (auto type : {Input::Type::kMouseDown, Input::Type::kMouseUp})
+      host->ForwardMouseEvent(Mouse(
+          type, gfx::PointF(point), gfx::PointF(point), Mouse::Button::kLeft, 1,
+          type == Input::Type::kMouseUp ? 0 : Input::kLeftButtonDown,
+          base::TimeTicks::Now()));
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("x", point.x()).Set("y", point.y()))));
   }
   auto result = SendClick(window.get(), point, args);
   if (!sidebar || !result.FindBool("ok").value()) {
@@ -1000,6 +1055,8 @@ void Click(Window* window,
            Reply reply,
            bool rendered = false) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  if (!view)
+    return std::move(reply).Run(Error("not_visible", "Window closed"));
   const auto& target = *args.FindDict("target");
   const auto& surface = *target.FindString("surface");
   content::WebContents* contents = tab->GetContents();
@@ -1048,8 +1105,28 @@ void Click(Window* window,
                            Reply done, bool presented) {
                           if (!owner || !target || !presented)
                             return std::move(done).Run(SidebarTimeout("frame"));
-                          Click(owner.get(), target.get(), request,
-                                std::move(done), true);
+                          auto* sb = VisibleSidebar(
+                              BrowserView::GetBrowserViewForBrowser(
+                                  owner.get()));
+                          if (!sb || !sb->IsDrawn())
+                            return std::move(done).Run(
+                                Error("not_visible", "Sidebar hidden"));
+                          content::NotifyOpenReadyForInput(
+                              sb->web_contents()
+                                  ->GetPrimaryMainFrame()
+                                  ->GetRenderWidgetHost(),
+                              base::BindOnce(
+                                  [](base::WeakPtr<Window> w,
+                                     base::WeakPtr<ModelTab> t, Dict req,
+                                     Reply rep, bool ready) {
+                                    if (!w || !t || !ready)
+                                      return std::move(rep).Run(
+                                          SidebarTimeout("input"));
+                                    Click(w.get(), t.get(), req,
+                                          std::move(rep), true);
+                                  },
+                                  owner, target, std::move(request),
+                                  std::move(done)));
                         },
                         window, tab, std::move(args), std::move(reply)));
               },
@@ -1058,12 +1135,64 @@ void Click(Window* window,
     }
     contents = sidebar->web_contents();
     selector = "[role=tab][data-id='" + OpenTabData::Id(tab) + "']";
+  } else if (auto* input_panel = InputPanel(window, surface)) {
+    if (!input_panel->IsDrawn() || !target.FindString("selector"))
+      return std::move(reply).Run(Error("not_visible", "Panel not visible"));
+    contents = input_panel->web_contents();
+    selector = *target.FindString("selector");
+  } else if (surface == "site-button") {
+    auto* bar = view->GetLocationBarView();
+    bar->OnOmniboxHovered(true);
+    view->GetWidget()->LayoutRootViewIfNecessary();
+    auto* button = bar->GetViewByID(kSiteButtonId);
+    if (!button || !button->IsDrawn() || button->size().IsEmpty())
+      return std::move(reply).Run(
+          Error("not_visible", "Sliders button hidden"));
+    auto result =
+        SendClick(window, ClientBounds(view, button).CenterPoint(), args);
+    bar->OnOmniboxHovered(false);
+    return std::move(reply).Run(std::move(result));
+  } else if (surface == "site" && target.FindString("selector")) {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    auto* panel = ctrl ? ctrl->overlay() : nullptr;
+    if (!panel || !panel->IsDrawn())
+      return std::move(reply).Run(Error("not_visible", "Site Control closed"));
+    contents = panel->web_contents();
+    selector = *target.FindString("selector");
   } else if (!PageTarget(view, tab)) {
     return std::move(reply).Run(
         Error("not_visible", "Tab has no visible pane"));
-  } else if (!Live(contents)) {
+  }
+  if (!Live(contents)) {
     return std::move(reply).Run(Error("not_loaded", "Page unloaded"));
-  } else if (surface == "pane") {
+  }
+  if (!rendered) {
+    return contents->GetPrimaryMainFrame()->InsertVisualStateCallback(
+        base::BindOnce(
+            [](base::WeakPtr<content::WebContents> clicked,
+               base::WeakPtr<Window> owner, base::WeakPtr<ModelTab> target,
+               Dict request, Reply done, bool presented) {
+              if (!clicked || !owner || !target || !presented) {
+                return std::move(done).Run(
+                    Error("not_visible", "Page frame not presented"));
+              }
+              content::NotifyOpenReadyForInput(
+                  clicked.get()->GetPrimaryMainFrame()->GetRenderWidgetHost(),
+                  base::BindOnce(
+                      [](base::WeakPtr<Window> w, base::WeakPtr<ModelTab> t,
+                         Dict req, Reply rep, bool ready) {
+                        if (!w || !t || !ready) {
+                          return std::move(rep).Run(
+                              Error("not_visible", "Page not ready for input"));
+                        }
+                        Click(w.get(), t.get(), req, std::move(rep), true);
+                      },
+                      owner, target, std::move(request), std::move(done)));
+            },
+            contents->GetWeakPtr(), window->GetWeakPtr(), tab->GetWeakPtr(),
+            args.Clone(), std::move(reply)));
+  }
+  if (surface == "pane") {
     auto bounds = ClientBounds(view, PageTarget(view, tab));
     auto weak = contents->GetWeakPtr();
     auto result = SendClick(window, bounds.CenterPoint(), args);
@@ -1078,7 +1207,7 @@ void Click(Window* window,
             std::move(reply), std::move(result)));
   } else if (surface == "page" && target.FindString("selector")) {
     selector = *target.FindString("selector");
-  } else {
+  } else if (selector.empty()) {
     return std::move(reply).Run(Error("invalid_args", "Expected click target"));
   }
   std::string script = base::StrCat(
@@ -1086,13 +1215,147 @@ void Click(Window* window,
        base::GetQuotedJSONString(selector),
        "); if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
-       "return {x: Math.floor(r.x+r.width/2), y: Math.floor(r.y+r.height/2)}; "
+       "const x = Math.floor(r.x + r.width / 2);"
+       "const y = Math.floor(r.y + r.height / 2);"
+       "const hit = document.elementFromPoint(x, y);"
+       "if (!hit || (hit !== el && !el.contains(hit))) return 'obscured';"
+       "return {x, y}; "
        "})()"});
   contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
       base::UTF8ToUTF16(script),
       base::BindOnce(&ClickAt, window->GetWeakPtr(), tab->GetWeakPtr(),
                      args.Clone(), std::move(reply)),
       ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+}
+
+void ClickSidebarSelectorAt(base::WeakPtr<Window> window,
+                            Dict args,
+                            Reply reply,
+                            Value geometry) {
+  if (!window) {
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
+  }
+  if (geometry.is_none()) {
+    return std::move(reply).Run(
+        Error("no_such_element", "No matching sidebar element"));
+  }
+  if (geometry.is_string() && geometry.GetString() == "obscured") {
+    return std::move(reply).Run(
+        Error("not_visible", "Sidebar target element is obscured"));
+  }
+  auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
+  auto* sidebar = VisibleSidebar(view);
+  if (!sidebar || !sidebar->IsDrawn() || !geometry.is_dict()) {
+    return std::move(reply).Run(Error("not_visible", "Sidebar element hidden"));
+  }
+  auto bounds = ClientBounds(view, sidebar);
+  gfx::Point point = bounds.origin();
+  point.Offset(geometry.GetDict().FindInt("x").value(),
+               geometry.GetDict().FindInt("y").value());
+  if (!bounds.Contains(point)) {
+    return std::move(reply).Run(
+        Error("not_visible", "Center outside sidebar viewport"));
+  }
+  if (const auto* button = args.FindString("button");
+      !button || *button == "left") {
+    sidebar->RequestFocus();
+  }
+  auto result = SendClick(window.get(), point, args);
+  if (!result.FindBool("ok").value() || !window) {
+    return std::move(reply).Run(std::move(result));
+  }
+  auto* current_sidebar =
+      VisibleSidebar(BrowserView::GetBrowserViewForBrowser(window.get()));
+  if (!current_sidebar || !current_sidebar->web_contents()) {
+    return std::move(reply).Run(std::move(result));
+  }
+  current_sidebar->web_contents()
+      ->GetPrimaryMainFrame()
+      ->InsertVisualStateCallback(base::BindOnce(
+          [](Reply done, Dict click_result, bool) {
+            std::move(done).Run(std::move(click_result));
+          },
+          std::move(reply), std::move(result)));
+}
+
+void ClickSidebarSelector(Window* window,
+                          const Dict& args,
+                          Reply reply,
+                          bool rendered = false) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* sidebar = VisibleSidebar(view);
+  if (!sidebar || !sidebar->IsDrawn() || !sidebar->web_contents()) {
+    return std::move(reply).Run(Error("not_visible", "Sidebar hidden"));
+  }
+  if (!rendered) {
+    return WindowSpaces::From(window).AwaitSidebar(
+        {},
+        base::BindOnce(
+            [](base::WeakPtr<Window> owner, Dict request, Reply done,
+               bool ready) {
+              if (!owner || !ready) {
+                return std::move(done).Run(SidebarTimeout("model"));
+              }
+              auto* sb = VisibleSidebar(
+                  BrowserView::GetBrowserViewForBrowser(owner.get()));
+              if (!sb || !sb->IsDrawn() || !sb->web_contents()) {
+                return std::move(done).Run(
+                    Error("not_visible", "Sidebar hidden"));
+              }
+              sb->web_contents()
+                  ->GetPrimaryMainFrame()
+                  ->InsertVisualStateCallback(base::BindOnce(
+                      [](base::WeakPtr<Window> w, Dict req, Reply cb,
+                         bool presented) {
+                        if (!w || !presented) {
+                          return std::move(cb).Run(SidebarTimeout("frame"));
+                        }
+                        auto* current = VisibleSidebar(
+                            BrowserView::GetBrowserViewForBrowser(w.get()));
+                        if (!current || !current->IsDrawn() ||
+                            !current->web_contents()) {
+                          return std::move(cb).Run(
+                              Error("not_visible", "Sidebar hidden"));
+                        }
+                        content::NotifyOpenReadyForInput(
+                            current->web_contents()
+                                ->GetPrimaryMainFrame()
+                                ->GetRenderWidgetHost(),
+                            base::BindOnce(
+                                [](base::WeakPtr<Window> win, Dict r, Reply c,
+                                   bool input_ready) {
+                                  if (!win || !input_ready) {
+                                    return std::move(c).Run(
+                                        SidebarTimeout("input"));
+                                  }
+                                  ClickSidebarSelector(win.get(), r,
+                                                       std::move(c), true);
+                                },
+                                w, std::move(req), std::move(cb)));
+                      },
+                      owner, std::move(request), std::move(done)));
+            },
+            window->GetWeakPtr(), args.Clone(), std::move(reply)));
+  }
+  const std::string& selector = *args.FindDict("target")->FindString("selector");
+  std::string script = base::StrCat(
+      {"(() => { const el = document.querySelector(",
+       base::GetQuotedJSONString(selector),
+       "); if (!el) return null; const r = el.getBoundingClientRect();"
+       "if (!r.width || !r.height || !el.checkVisibility()) return false;"
+       "const x = Math.floor(r.x + r.width / 2);"
+       "const y = Math.floor(r.y + r.height / 2);"
+       "const hit = document.elementFromPoint(x, y);"
+       "if (!hit || (hit !== el && !el.contains(hit))) return 'obscured';"
+       "return {x, y}; "
+       "})()"});
+  sidebar->web_contents()
+      ->GetPrimaryMainFrame()
+      ->ExecuteJavaScriptInIsolatedWorld(
+          base::UTF8ToUTF16(script),
+          base::BindOnce(&ClickSidebarSelectorAt, window->GetWeakPtr(),
+                         args.Clone(), std::move(reply)),
+          ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
 
 void SavedHistory(
@@ -1249,6 +1512,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     std::optional<std::string> default_ext;
     if (const auto* def = args.FindString("default_external")) {
+      if (base::TrimWhitespaceASCII(*def, base::TRIM_ALL).empty())
+        return std::move(reply).Run(
+            Error("invalid_args", "Empty external route"));
       default_ext = *def;
     }
     const size_t count = space_routing::SaveRules(profile, std::move(rules),
@@ -1289,22 +1555,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (const auto* name = args.FindString("name")) {
       params.name = *name;
     }
-    if (const auto* css = args.FindString("custom_css")) {
-      params.custom_css = *css;
-    }
-    params.enable_color_boost = args.FindBool("enable_color_boost");
-    params.smart_invert = args.FindBool("smart_invert");
-    if (const auto* zaps = args.FindList("zap_selectors")) {
-      std::vector<std::string> list;
-      for (const auto& item : *zaps) {
-        if (!item.is_string()) {
-          return std::move(reply).Run(
-              Error("invalid_args", "Expected string zap_selectors"));
-        }
-        list.push_back(item.GetString());
-      }
-      params.zap_selectors = std::move(list);
-    }
+    if (!boosts::ReadStyleChanges(args, params))
+      return std::move(reply).Run(Error("invalid_args", "Invalid boost style"));
     params.active = args.FindBool("active").value_or(true);
     const auto created = boosts::Create(profile, params);
     auto payload = Dict()
@@ -1325,23 +1577,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     boosts::UpdateParams params;
     params.domain = *args.FindString("domain");
     params.id = *args.FindString("id");
-    if (const auto* css = args.FindString("custom_css")) {
-      params.custom_css = *css;
-    }
-    params.enable_color_boost = args.FindBool("enable_color_boost");
-    params.smart_invert = args.FindBool("smart_invert");
+    if (!boosts::ReadStyleChanges(args, params))
+      return std::move(reply).Run(Error("invalid_args", "Invalid boost style"));
     params.active = args.FindBool("active");
-    if (const auto* zaps = args.FindList("zap_selectors")) {
-      std::vector<std::string> list;
-      for (const auto& item : *zaps) {
-        if (!item.is_string()) {
-          return std::move(reply).Run(
-              Error("invalid_args", "Expected string zap_selectors"));
-        }
-        list.push_back(item.GetString());
-      }
-      params.zap_selectors = std::move(list);
-    }
     auto updated = boosts::Update(profile, params);
     if (!updated.has_value()) {
       return std::move(reply).Run(Error("no_such_element", params.id));
@@ -1377,13 +1615,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     auto sanitized = boosts::ImportShared(*args.FindString("domain"),
                                           *args.FindString("custom_css"), zaps);
+    if (!sanitized)
+      return std::move(reply).Run(
+          Error("invalid_args", "Invalid shared domain or selector"));
     List out_zaps;
-    for (const auto& sel : sanitized.zap_selectors) {
+    for (const auto& sel : sanitized->zap_selectors) {
       out_zaps.Append(sel);
     }
     return std::move(reply).Run(Success(
         Value(Dict()
-                  .Set("sanitized_css", std::move(sanitized.sanitized_css))
+                  .Set("sanitized_css", std::move(sanitized->sanitized_css))
                   .Set("zap_selectors", std::move(out_zaps)))));
   }
   if (cmd == "live_folder.get") {
@@ -1404,7 +1645,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             [](Reply done, bool success) {
               if (!success)
                 return std::move(done).Run(
-                    Error("rejected", "Live Folder refresh failed"));
+                    Error("rejected", "Live Folder refresh failed",
+                          Dict().Set("reason", "refresh-failed")));
               std::move(done).Run(Success(Value(Dict().Set("ok", true))));
             },
             std::move(reply))));
@@ -1519,24 +1761,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                    ApplySidebar(candidate, *args.FindList("records")));
       return std::move(reply).Run(Success(Value(std::move(result))));
     }
-    return std::move(reply).Run(Error("rejected", "No synced window"));
+    return std::move(reply).Run(
+        Error("rejected", "No synced window",
+              Dict().Set("reason", "no-synced-window")));
   }
   if (cmd == "migration.import_bookmarks" ||
       cmd == "migration.import_arc_sidebar" || cmd == "share.serialize_space") {
     if (window->GetProfile()->IsOffTheRecord())
-      return std::move(reply).Run(Error("rejected", "Private window"));
+      return std::move(reply).Run(
+          Error("rejected", "Private window",
+                Dict().Set("reason", "private-window")));
     if (cmd == "migration.import_bookmarks") {
       auto result = ImportBookmarks(window, *args.FindList("tree"));
       if (!result)
         return std::move(reply).Run(
-            Error("rejected", "Invalid tree or bookmarks unavailable"));
+            Error("rejected", "Invalid tree or bookmarks unavailable",
+                  Dict().Set("reason", "invalid-import")));
       return std::move(reply).Run(Success(Value(std::move(*result))));
     }
     if (cmd == "migration.import_arc_sidebar") {
       auto result = ImportArcSidebar(window, *args.FindDict("sidebar_json"),
                                      args.FindString("profile_id"));
       if (!result)
-        return std::move(reply).Run(Error("rejected", "Import limit exceeded"));
+        return std::move(reply).Run(
+            Error("rejected", "Import limit exceeded",
+                  Dict().Set("reason", "import-limit")));
       return std::move(reply).Run(Success(Value(std::move(*result))));
     }
     auto doc = SerializeSpace(window, *args.FindString("space"));
@@ -1560,7 +1809,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* delegate =
         SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
     if (!delegate || kind.empty())
-      return std::move(reply).Run(Error("rejected", "Toast unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Toast unavailable",
+                Dict().Set("reason", "toast-unavailable")));
     std::string message = kind.starts_with("zen-") ? kind.substr(4) : kind;
     if (message.ends_with("-toast"))
       message.resize(message.size() - 6);
@@ -1655,11 +1906,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
       if (name == "boosts.enabled") {
         prefs->SetBoolean(boosts::kBoostsEnabledPref, *value);
-        boosts::ApplyToProfileTabs(
-            ProfileManager::GetLastUsedProfile(), std::nullopt,
-            base::BindOnce([](Reply done) { std::move(done).Run(Success()); },
-                           std::move(reply)));
-        return;
+        return std::move(reply).Run(Success());
       }
       if (name == "media.controls_enabled") {
         prefs->SetBoolean(media_controls::kMediaControlsEnabledPref, *value);
@@ -1667,11 +1914,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       if (name == "spaces.separate_essentials") {
         prefs->SetBoolean(kSeparateEssentialsPref, *value);
-        for (auto* w : GetAllBrowserWindowInterfaces()) {
-          if (auto* spaces = WindowSpaces::MaybeFrom(w)) {
-            spaces->SetSeparateEssentials(*value);
-          }
-        }
         return std::move(reply).Run(Success());
       }
       prefs->SetBoolean(name == "urlbar.replace_newtab"
@@ -1831,6 +2073,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(OpenTab(window, args));
   }
   if (cmd == "live_folder.create") {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        WindowSpaces::From(window).little())
+      return std::move(reply).Run(
+          Error("rejected", "Live Folder unavailable",
+                Dict().Set("reason", "non-normal-window")));
     const auto& type = *args.FindString("type");
     if (type != "rss") {
       return std::move(reply).Run(
@@ -1846,49 +2093,139 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 Dict().Set("reason", "private-window")));
     }
     const auto* name = args.FindString("name");
-    std::string id = live_folders::Create(window, type, url,
-                                          name ? *name : "Live Feed");
+    std::string id =
+        live_folders::Create(window, type, url, name ? *name : std::string());
     return std::move(reply).Run(Success(Value(Dict().Set("folder", id))));
   }
   if (cmd == "site_control.open") {
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
-    return std::move(reply).Run(
-        Success(Value(Dict().Set("open", ctrl->Open()))));
+    if (!ctrl->Open())
+      return std::move(reply).Run(
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "missing-anchor")));
+    return std::move(reply).Run(Success(Value(Dict().Set("open", true))));
   }
   if (cmd == "site_control.close") {
-    if (auto* panels = GetPanels(window); panels && panels->Find("site-control"))
-      return PanelCommand(cmd, window, args, std::move(reply));
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("open", ctrl->Close()))));
   }
+  if (cmd == "site_control.copied_boost") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl || !ctrl->editing())
+      return std::move(reply).Run(Error("not_visible", "Boost editor closed"));
+    // Only expose the fields of this transfer, never unrelated clipboard data.
+    return ui::Clipboard::GetForCurrentThread()->ReadText(
+        ui::ClipboardBuffer::kCopyPaste, std::nullopt,
+        base::BindOnce(
+            [](Reply done, std::string id, std::u16string text) {
+              auto data = base::JSONReader::ReadDict(base::UTF16ToUTF8(text),
+                                                     base::JSON_PARSE_RFC);
+              if (!data || !data->FindString("id") ||
+                  *data->FindString("id") != id)
+                return std::move(done).Run(Success(Value()));
+              Dict result;
+              for (const char* field : {"domain", "custom_css", "version"}) {
+                if (auto* value = data->FindString(field))
+                  result.Set(field, *value);
+              }
+              std::move(done).Run(Success(Value(std::move(result))));
+            },
+            std::move(reply), *args.FindString("id")));
+  }
+  if (cmd == "site_control.rendered") {
+    auto* ctrl = site_control::SiteControlController::From(window);
+    if (!ctrl)
+      return std::move(reply).Run(
+          Error("not_visible", "Site Control unavailable"));
+    auto* panel = ctrl->overlay();
+    if (!panel || !panel->IsDrawn() || !Live(panel->web_contents()))
+      return std::move(reply).Run(Success(Value()));
+    std::string script = base::StrCat(
+        {"(() => {const el=document.querySelector(",
+         base::GetQuotedJSONString(*args.FindString("selector")),
+         "); "
+         "if(!el?.checkVisibility({opacityProperty:true,visibilityProperty:"
+         "true}))"
+         "return null; const {x,y,width,height}=el.getBoundingClientRect();"
+         "if(!width||!height||!el.contains(document.elementFromPoint(x+width/"
+         "2,y+height/2)))"
+         "return null; return "
+         "{x,y,width,height,text:el.innerText,disabled:!!el.disabled,"
+         "state:el.getAttribute('state')};})()"});
+    return panel->web_contents()
+        ->GetPrimaryMainFrame()
+        ->ExecuteJavaScriptInIsolatedWorld(
+            base::UTF8ToUTF16(script),
+            base::BindOnce(
+                [](base::WeakPtr<Window> owner, Reply done, Value geometry) {
+                  // The DOM can change before the frame's solid rectangles
+                  // reach Views. A picker is usable only after both agree.
+                  auto* site =
+                      site_control::SiteControlController::From(owner.get());
+                  if (!site)
+                    return std::move(done).Run(
+                        Error("not_visible", "Site Control unavailable"));
+                  if (geometry.is_dict()) {
+                    const auto& box = geometry.GetDict();
+                    gfx::Point center(box.FindDouble("x").value() +
+                                          box.FindDouble("width").value() / 2,
+                                      box.FindDouble("y").value() +
+                                          box.FindDouble("height").value() / 2);
+                    auto* overlay = site->overlay();
+                    if (overlay && overlay->HitTestPoint(center))
+                      return std::move(done).Run(Success(std::move(geometry)));
+                  }
+                  std::move(done).Run(Success(Value()));
+                },
+                window->GetWeakPtr(), std::move(reply)),
+            ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+  }
   if (cmd == "site_control.state") {
     auto* ctrl = site_control::SiteControlController::From(window);
-    if (!ctrl) {
+    if (!ctrl || !window->GetTabStripModel()->GetActiveWebContents()) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
-    return std::move(reply).Run(Success(Value(ctrl->GetState())));
+    auto state = ctrl->GetState();
+    auto* owner = BrowserView::GetBrowserViewForBrowser(window);
+    if (!owner)
+      return std::move(reply).Run(Error("not_visible", "Window closed"));
+    owner->GetWidget()->LayoutRootViewIfNecessary();
+    auto* pane = owner->GetContentsContainerViewFor(
+        window->GetTabStripModel()->GetActiveWebContents());
+    auto* mark = pane ? pane->GetViewByID(kDeveloperMarkId) : nullptr;
+    state.Set("developer_toolbar_height",
+              mark && mark->IsDrawn() && !mark->size().IsEmpty()
+                  ? mark->parent()->height()
+                  : 0);
+    return std::move(reply).Run(Success(Value(std::move(state))));
   }
   if (cmd == "site_control.toggle_permission") {
     auto* ctrl = site_control::SiteControlController::From(window);
     if (!ctrl) {
       return std::move(reply).Run(
-          Error("rejected", "Site Control unavailable"));
+          Error("rejected", "Site Control unavailable",
+                Dict().Set("reason", "site-control-unavailable")));
     }
     const auto& perm = *args.FindString("permission");
     auto [err, state] = ctrl->TogglePermission(perm);
     if (!err.empty()) {
       return std::move(reply).Run(
-          Error(err, perm, Dict().Set("permission", perm)));
+          Error(err, perm,
+                err == "rejected" ? Dict().Set("reason", "ineligible-origin")
+                                  : Dict().Set("permission", perm)));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("permission", perm).Set("state", state))));
@@ -1896,7 +2233,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "media.state") {
     auto* ctrl = media_controls::MediaControlsController::From(window);
     if (!ctrl) {
-      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Media unavailable",
+                Dict().Set("reason", "media-unavailable")));
     }
     return std::move(reply).Run(Success(Value(ctrl->GetState())));
   }
@@ -1934,6 +2273,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    if (!view || !view->GetIsNormalType()) {
+      return std::move(reply).Run(Error("not_visible", "No browser view"));
+    }
     const std::string action =
         args.FindString("action") ? *args.FindString("action") : "open";
     if (action == "close") {
@@ -1972,25 +2314,49 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                     Error("no_such_window", "Window closed"));
               }
               auto* bview = BrowserView::GetBrowserViewForBrowser(owner.get());
-              int cx = sb.x() + sb.width() / 2;
-              int cy = sb.y() + 260;
-              if (rows) {
-                for (const auto& row : *rows) {
-                  if (row->id == wanted && row->width > 0 && row->height > 0) {
-                    cx = std::round(sb.x() + row->x + row->width / 2.0);
-                    cy = std::round(sb.y() + row->y + row->height / 2.0);
-                    break;
-                  }
+              if (!bview) {
+                return std::move(done).Run(
+                    Error("not_visible", "No browser view"));
+              }
+              if (!rows) {
+                return std::move(done).Run(
+                    Error("not_visible", "Sidebar bounds unavailable"));
+              }
+              bool found = false;
+              int cx = 0;
+              int cy = 0;
+              for (const auto& row : *rows) {
+                if (row->id == wanted && row->visible && row->width > 0 &&
+                    row->height > 0) {
+                  cx = std::round(sb.x() + row->x + row->width / 2.0);
+                  cy = std::round(sb.y() + row->y + row->height / 2.0);
+                  found = true;
+                  break;
                 }
               }
-              auto items = OpenTabContextMenu(bview, tid, cx, cy);
-              std::move(done).Run(Success(Value(
-                  Dict()
-                      .Set("open", true)
-                      .Set("tab", std::move(tid))
-                      .Set("x", cx)
-                      .Set("y", cy)
-                      .Set("items", std::move(items)))));
+              if (!found) {
+                return std::move(done).Run(
+                    Error("not_visible", "Tab row not visible"));
+              }
+              auto payload = Dict()
+                                 .Set("open", true)
+                                 .Set("tab", tid)
+                                 .Set("x", cx)
+                                 .Set("y", cy);
+              auto items_box = std::make_shared<List>();
+              *items_box = OpenTabContextMenu(
+                  bview, tid, cx, cy,
+                  base::BindOnce(
+                      [](Reply reply, Dict result,
+                         std::shared_ptr<List> items, bool rendered) {
+                        if (!rendered) {
+                          return std::move(reply).Run(Error(
+                              "not_visible", "Context menu did not render"));
+                        }
+                        result.Set("items", std::move(*items));
+                        std::move(reply).Run(Success(Value(std::move(result))));
+                      },
+                      std::move(done), std::move(payload), items_box));
             },
             window->GetWeakPtr(), OpenTabData::Id(tab), wanted, sidebar_bounds,
             std::move(reply)),
@@ -2012,9 +2378,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* focused = view->GetFocusManager()->GetFocusedView();
     auto* sidebar = VisibleSidebar(view);
     auto* page = view->GetActiveContentsWebView();
-    auto* web = sidebar && sidebar->Contains(focused) ? sidebar
-                : page->Contains(focused)             ? page
-                                                      : nullptr;
+    auto* ctrl = site_control::SiteControlController::From(window);
+    auto* panel = ctrl ? ctrl->overlay() : nullptr;
+    auto* web = panel && panel->Contains(focused)       ? panel
+                : sidebar && sidebar->Contains(focused) ? sidebar
+                : page->Contains(focused)               ? page
+                                                        : nullptr;
     if (web ? !web->web_contents() ||
                   !web->web_contents()->IsFocusedElementEditable()
             : view->GetWidget()->GetInputMethod()->GetTextInputType() ==
@@ -2049,6 +2418,38 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return EvaluatePopup(*target->FindString("popup"), *args.FindString("js"),
                            std::move(reply));
     }
+    if (cmd == "page.eval" && target->FindString("surface")) {
+      if (!Valid(*target, "surface:s window:i"))
+        return std::move(reply).Run(Error("invalid_args", "Surface target"));
+      auto* win = FindWindow(*target->FindInt("window"));
+      if (!win)
+        return std::move(reply).Run(Error("no_such_window", "Surface target"));
+      const auto& surface = *target->FindString("surface");
+      views::WebView* web =
+          surface == "sidebar"
+              ? VisibleSidebar(BrowserView::GetBrowserViewForBrowser(win))
+              : static_cast<views::WebView*>(InputPanel(win, surface));
+      if (!web || !web->web_contents())
+        return std::move(reply).Run(Error("not_visible", "Surface hidden"));
+      return web->web_contents()
+          ->GetPrimaryMainFrame()
+          ->ExecuteJavaScriptInIsolatedWorld(
+              base::UTF8ToUTF16(*args.FindString("js")),
+              base::BindOnce(
+                  [](Reply done, Value result) {
+                    std::move(done).Run(Success(std::move(result)));
+                  },
+                  std::move(reply)),
+              ISOLATED_WORLD_ID_OPEN_AUTOMATION);
+    }
+    if (cmd == "input.click" && target->FindString("surface") &&
+        *target->FindString("surface") == "sidebar" &&
+        target->FindString("selector") && !target->FindString("tab")) {
+      if (!Valid(*target, "surface:s selector:s")) {
+        return std::move(reply).Run(Error("invalid_args", "Sidebar selector"));
+      }
+      return ClickSidebarSelector(window, args, std::move(reply));
+    }
     if (!Valid(*target,
                cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid target"));
@@ -2069,7 +2470,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     auto* ui =
         sidebar ? SidebarUI::ForContents(sidebar->GetWebContents()) : nullptr;
     if (!ui)
-      return std::move(reply).Run(Error("rejected", "Sidebar unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Sidebar unavailable",
+                Dict().Set("reason", "sidebar-unavailable")));
     return ui->EditTab(
         id, *args.FindString("text"), args.FindBool("commit").value_or(true),
         mojo::WrapCallbackWithDefaultInvokeIfNotRun(
@@ -2077,7 +2480,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 [](std::string tab_id, Reply done, bool accepted) {
                   if (!accepted)
                     return std::move(done).Run(
-                        Error("rejected", "Rename rejected"));
+                        Error("rejected", "Rename rejected",
+                              Dict().Set("reason", "rename-rejected")));
                   auto* current = FindTab(nullptr, tab_id);
                   if (!current)
                     return std::move(done).Run(Error("no_such_tab", tab_id));
@@ -2098,20 +2502,24 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         OpenTabData::From(tab).kind() != TabKind::kEssential ||
         !OpenTabData::From(tab).Visible(
             WindowSpaces::From(tab->GetBrowserWindowInterface())))
-      return std::move(reply).Run(Error("rejected", "Not an integration tab"));
+      return std::move(reply).Run(
+          Error("rejected", "Not an integration tab",
+                Dict().Set("reason", "not-integration-tab")));
     SetCalendarPill(tab, *args.FindBool("enabled"));
     return std::move(reply).Run(
         Success(Value(Dict().Set("pill_enabled", CalendarPill(tab)))));
   }
   if (cmd == "window_drag.drag_content") {
     if (window->GetTabStripModel()->GetActiveTab() != tab)
-      return std::move(reply).Run(Error("rejected", "Tab must be selected"));
+      return std::move(reply).Run(Error("rejected", "Tab must be selected",
+                                        Dict().Set("reason", "inactive-tab")));
     gfx::PointF start(*args.FindInt("x"), *args.FindInt("y"));
     gfx::PointF end(start.x() + *args.FindInt("dx"),
                     start.y() + *args.FindInt("dy"));
     auto* drag = GetWindowDrag(BrowserView::GetBrowserViewForBrowser(window));
     if (!drag)
-      return std::move(reply).Run(Error("rejected", "No content drag host"));
+      return std::move(reply).Run(Error("rejected", "No content drag host",
+                                        Dict().Set("reason", "no-drag-host")));
     return drag->Simulate(start, end,
                           base::BindOnce(
                               [](Reply done, bool started) {
@@ -2128,7 +2536,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     bool visible = page && page->HasPreview();
     if (cmd == "share.overlay_accept") {
       if (!visible || !page->ConfirmShare())
-        return std::move(reply).Run(Error("rejected", "No share preview"));
+        return std::move(reply).Run(
+            Error("rejected", "No share preview",
+                  Dict().Set("reason", "no-share-preview")));
       return std::move(reply).Run(Success(Value(Dict().Set("imported", true))));
     }
     return std::move(reply).Run(Success(Value(
@@ -2145,7 +2555,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     const std::string err =
         site_control::SiteControlController::SetPermission(tab, perm, state);
     if (!err.empty()) {
-      return std::move(reply).Run(Error(err, perm));
+      return std::move(reply).Run(
+          Error(err, perm,
+                err == "rejected" ? Dict().Set("reason", "ineligible-origin")
+                                  : Dict()));
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("permission", perm).Set("state", state))));
@@ -2153,7 +2566,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "media.action") {
     auto* ctrl = media_controls::MediaControlsController::From(window);
     if (!ctrl) {
-      return std::move(reply).Run(Error("rejected", "Media unavailable"));
+      return std::move(reply).Run(
+          Error("rejected", "Media unavailable",
+                Dict().Set("reason", "media-unavailable")));
     }
     const auto& action = *args.FindString("action");
     const std::string err = ctrl->RunAction(tab, action);

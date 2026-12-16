@@ -21,6 +21,13 @@
     <button value="cancel">Cancel</button>
   </form>
 </dialog>
+<dialog id="live-folder-editor">
+  <form method="dialog">
+    <label>Please enter the feed URL<input name="url" type="text" placeholder="https://example.com/feed.xml" maxlength="2048" autocomplete="off" required></label>
+    <button value="save">Save</button>
+    <button value="cancel" formnovalidate>Cancel</button>
+  </form>
+</dialog>
 <div id="tab-menu" popover></div>
 <script type="module" src="sidebar/sidebar.js"></script>
 </html>

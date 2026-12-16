@@ -1,5 +1,7 @@
 #include "open/tab_data.h"
 
+#include "open/live_folders.h"
+
 #include <algorithm>
 #include <array>
 #include <map>
@@ -377,7 +379,8 @@ std::string WindowSpaces::CreateFolder(BrowserWindowInterface* window,
 }
 
 bool WindowSpaces::DeleteEmptyFolder(BrowserWindowInterface* window,
-                                     const std::string& id) {
+                                     const std::string& folder_id) {
+  const std::string id = folder_id;
   const auto* folder = FindFolder(id);
   if (!folder || std::ranges::contains(folders_, id, &Folder::parent))
     return false;
@@ -390,10 +393,13 @@ bool WindowSpaces::DeleteEmptyFolder(BrowserWindowInterface* window,
     }
   }
   const std::string space = folder->space;
+  const bool live = folder->is_live_folder;
   for (auto* owner : peers)
     std::erase_if(From(owner).folders_,
                   [&](const Folder& f) { return f.id == id; });
   SaveFolders(window, space);
+  if (live)
+    live_folders::OnFolderDeleted(window->GetProfile(), id);
   return true;
 }
 
@@ -545,6 +551,10 @@ void WindowSpaces::UngroupFolder(BrowserWindowInterface* window,
 
 void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
                                const std::string& id) {
+  for (const auto& folder : folders_) {
+    if (folder.space == id && folder.is_live_folder)
+      live_folders::OnFolderDeleted(window->GetProfile(), folder.id);
+  }
   auto owners = Peers(window);
   owners.push_back(window);
   for (auto* owner : owners) {
@@ -650,14 +660,13 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
 }
 
 void WindowSpaces::ShowSplitLimit() {
-  limit_timer_.Start(
-      FROM_HERE, base::Seconds(3),
-      base::BindOnce([](WindowSpaces* self) { self->changed_.Notify(); },
-                     base::Unretained(this)));
-  if (split_limit_callback_) {
-    split_limit_callback_.Run();
-  }
+  split_limit_callbacks_.Notify();
   changed_.Notify();
+}
+
+base::CallbackListSubscription WindowSpaces::ObserveSplitLimit(
+    base::RepeatingClosure callback) {
+  return split_limit_callbacks_.Add(std::move(callback));
 }
 
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
@@ -1206,6 +1215,7 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
   }
   if (kind != TabKind::kPinned && folder_) {
     WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
+    LeaveLiveFolder(tab);
     folder_.reset();
   }
   if (kind == TabKind::kEssential) {
@@ -1235,13 +1245,24 @@ void OpenTabData::OnPinned(tabs::TabInterface* tab, bool pinned) {
 void OpenTabData::Move(tabs::TabInterface* tab, const std::string& space) {
   if (folder_) {
     WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
+    LeaveLiveFolder(tab);
     folder_.reset();
   }
   space_ = space;
   Save(tab);
 }
 
+void OpenTabData::LeaveLiveFolder(tabs::TabInterface* tab) {
+  if (!live_folder_item_id_)
+    return;
+  live_folders::RecordDismissal(tab->GetBrowserWindowInterface()->GetProfile(),
+                                *live_folder_item_id_);
+  live_folder_item_id_.reset();
+}
+
 void OpenTabData::SetFolder(tabs::TabInterface* tab, const Folder* folder) {
+  if (!folder || folder_ != folder->id)
+    LeaveLiveFolder(tab);
   WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
   folder_ = folder ? std::make_optional(folder->id) : std::nullopt;
   Save(tab);

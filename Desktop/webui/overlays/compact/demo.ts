@@ -95,6 +95,7 @@ function toModel(): CompactOverlayModel {
     holdReasons,
     acrylic: demoState.acrylic,
     noPadding: false,
+    singleToolbar: true,
     keepHoverMs: 150,
     sidebar: sidebarModel(),
   };

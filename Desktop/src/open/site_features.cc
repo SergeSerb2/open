@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -17,7 +18,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
@@ -57,8 +60,13 @@ class BoostsTabObserver : public content::WebContentsObserver {
                                 base::Unretained(this)))),
         detaching_(tab->RegisterWillDetach(
             base::BindRepeating(&BoostsTabObserver::OnWillDetach,
-                                base::Unretained(this)))) {}
+                                base::Unretained(this)))),
+        window_(tab->GetBrowserWindowInterface()) {}
   ~BoostsTabObserver() override = default;
+
+  const std::optional<std::string>& closing_item() const {
+    return closing_item_;
+  }
 
  private:
   void OnWillDiscard(tabs::TabInterface*,
@@ -69,39 +77,47 @@ class BoostsTabObserver : public content::WebContentsObserver {
 
   void OnWillDetach(tabs::TabInterface* tab,
                     tabs::TabInterface::DetachReason reason) {
-    if (reason != tabs::TabInterface::DetachReason::kDelete) {
-      return;
-    }
-    auto* window = tab->GetBrowserWindowInterface();
-    auto* profile = window ? window->GetProfile() : nullptr;
-    if (!profile || live_folders::IsPruning(profile)) {
-      return;
-    }
-    const auto& live_item = OpenTabData::From(tab).live_folder_item_id();
-    if (live_item.has_value()) {
-      live_folders::RecordDismissal(profile, *live_item);
-    }
+    // TabFeatures destroys OpenTabData before the strip's removal event.
+    if (reason == tabs::TabInterface::DetachReason::kDelete)
+      closing_item_ = OpenTabData::From(tab).live_folder_item_id();
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
-    if (!handle->IsInPrimaryMainFrame() || !handle->HasCommitted() ||
-        handle->IsSameDocument()) {
+    if (!handle->HasCommitted())
+      return;
+    if (!handle->IsInPrimaryMainFrame()) {
+      if (!handle->IsSameDocument() &&
+          handle->GetRenderFrameHost()->GetMainFrame() ==
+              web_contents()->GetPrimaryMainFrame()) {
+        boosts::ApplyToSubframe(handle->GetRenderFrameHost());
+      }
       return;
     }
+    if (handle->IsSameDocument())
+      return;
+    CloseActivePanel();
     boosts::ApplyToWebContents(web_contents());
   }
 
-  void DOMContentLoaded(content::RenderFrameHost* rfh) override {
-    if (rfh == web_contents()->GetPrimaryMainFrame()) {
-      boosts::ApplyToWebContents(web_contents());
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    CloseActivePanel();
+  }
+
+  void CloseActivePanel() {
+    if (window_->GetTabStripModel()->GetActiveWebContents() == web_contents()) {
+      if (auto* site = site_control::SiteControlController::From(window_))
+        site->Close();
     }
   }
 
+  std::optional<std::string> closing_item_;
   base::CallbackListSubscription discarded_;
   base::CallbackListSubscription detaching_;
+  raw_ptr<BrowserWindowInterface> window_;
 };
 
-class WindowSiteFeatures : public TabStripModelObserver {
+class WindowSiteFeatures : public TabStripModelObserver,
+                           public base::SupportsUserData::Data {
  public:
   DECLARE_USER_DATA(WindowSiteFeatures);
 
@@ -120,7 +136,10 @@ class WindowSiteFeatures : public TabStripModelObserver {
         boosts::kBoostsEnabledPref,
         base::BindRepeating(&WindowSiteFeatures::OnBoostsEnabledChanged,
                             base::Unretained(this)));
-
+    live_folders::Initialize(window->GetProfile());
+    theme_changed_ = WindowSpaces::From(window).Observe(base::BindRepeating(
+        &WindowSiteFeatures::OnSpaceChanged, base::Unretained(this)));
+    OnSpaceChanged();
     auto* strip = window->GetTabStripModel();
     strip->AddObserver(this);
     for (auto* tab : *strip) {
@@ -133,13 +152,24 @@ class WindowSiteFeatures : public TabStripModelObserver {
   }
 
  private:
+  void OnBoostsEnabledChanged() {
+    for (auto* tab : *window_->GetTabStripModel())
+      boosts::ApplyToWebContents(tab->GetContents());
+  }
+
+  void OnSpaceChanged() {
+    auto& spaces = WindowSpaces::From(window_);
+    const auto* active = spaces.Find(spaces.active());
+    if (!active || active_theme_ == active->theme_json)
+      return;
+    active_theme_ = active->theme_json;
+    for (auto* tab : *window_->GetTabStripModel())
+      boosts::ApplyAutoTheme(tab->GetContents());
+  }
+
   void OnSeparateEssentialsChanged() {
     WindowSpaces::From(window_).SetSeparateEssentials(
         window_->GetProfile()->GetPrefs()->GetBoolean(kSeparateEssentialsPref));
-  }
-
-  void OnBoostsEnabledChanged() {
-    boosts::ApplyToProfileTabs(window_->GetProfile());
   }
 
   void AttachBoostObserver(tabs::TabInterface* tab) {
@@ -150,16 +180,36 @@ class WindowSiteFeatures : public TabStripModelObserver {
   }
 
   void OnTabStripModelChanged(
-      TabStripModel*,
+      TabStripModel* strip,
       const TabStripModelChange& change,
-      const TabStripSelectionChange&) override {
+      const TabStripSelectionChange& selection) override {
+    if (selection.active_tab_changed() ||
+        change.type() == TabStripModelChange::kReplaced)
+      site_control_.Close();
     if (change.type() == TabStripModelChange::kInserted) {
       for (const auto& item : change.GetInsert()->contents) {
         AttachBoostObserver(item.tab);
       }
+    } else if (change.type() == TabStripModelChange::kReplaced) {
+      auto* tab = change.GetReplace()->tab.get();
+      boost_observers_.erase(tab);
+      AttachBoostObserver(tab);
+      boosts::ApplyToWebContents(tab->GetContents());
     } else if (change.type() == TabStripModelChange::kRemoved) {
       for (const auto& item : change.GetRemove()->contents) {
-        boost_observers_.erase(item.tab);
+        // WillDetach can run before Chromium sets ClosedByUserGesture.
+        auto observer = boost_observers_.extract(item.tab);
+        if (observer.empty())
+          continue;
+        const auto& id = observer.mapped()->closing_item();
+        if (id &&
+            item.tab_detach_reason ==
+                tabs::TabInterface::DetachReason::kDelete &&
+            item.contents->GetClosedByUserGesture() && !strip->closing_all() &&
+            !WindowSpaces::From(window_).closing() &&
+            !browser_shutdown::IsTryingToQuit()) {
+          live_folders::RecordDismissal(window_->GetProfile(), *id);
+        }
       }
     }
   }
@@ -167,6 +217,8 @@ class WindowSiteFeatures : public TabStripModelObserver {
   raw_ptr<BrowserWindowInterface> window_;
   media_controls::MediaControlsController media_controls_;
   site_control::SiteControlController site_control_;
+  std::string active_theme_;
+  base::CallbackListSubscription theme_changed_;
   PrefChangeRegistrar pref_registrar_;
   std::map<tabs::TabInterface*, std::unique_ptr<BoostsTabObserver>>
       boost_observers_;
@@ -175,40 +227,38 @@ class WindowSiteFeatures : public TabStripModelObserver {
 
 DEFINE_USER_DATA(WindowSiteFeatures);
 
-void OpenRoutedInPlaceTab(base::WeakPtr<BrowserWindowInterface> window,
-                          GURL url,
-                          std::string target_space_id) {
-  if (!window) {
+void OpenRoutedTab(base::WeakPtr<BrowserWindowInterface> window,
+                   base::WeakPtr<tabs::TabInterface> source,
+                   GURL url,
+                   std::string target,
+                   bool initial,
+                   bool foreground) {
+  if (!window || !source || source->GetBrowserWindowInterface() != window.get())
     return;
-  }
   auto& spaces = WindowSpaces::From(window.get());
-  const auto* target_space = spaces.Find(target_space_id);
-  if (!target_space) {
+  const auto& data = OpenTabData::From(source.get());
+  auto* from = spaces.Find(data.space());
+  auto* to = spaces.Find(target);
+  if (!from || !to || spaces.closing())
     return;
-  }
-  NavigateParams params(window.get(), url, ui::PAGE_TRANSITION_LINK);
-  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
-  params.open_container = target_space->container;
-  params.open_skip_space_routing = true;
-  auto insertion = spaces.SetInsertionSpace(target_space->id);
-  Navigate(&params);
-}
 
-void MoveInitialRoutedTab(base::WeakPtr<BrowserWindowInterface> window,
-                          base::WeakPtr<tabs::TabInterface> tab,
-                          std::string target_space_id,
-                          bool was_selected) {
-  if (!window || !tab) {
-    return;
-  }
-  auto& spaces = WindowSpaces::From(window.get());
-  const auto* target_space = spaces.Find(target_space_id);
-  if (!target_space) {
-    return;
-  }
-  MoveTab(tab.get(), *target_space);
-  if (was_selected) {
-    ActivateTab(tab.get());
+  NavigateParams params(window.get(), url, ui::PAGE_TRANSITION_LINK);
+  params.disposition =
+      foreground && source->IsActivated()
+          ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+          : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  params.open_container = space_routing::ShouldUseRouteContainer(
+                              data.container(), from->container, false)
+                              ? to->container
+                              : data.container();
+  // Once routed, the entire redirect chain belongs to the chosen Space.
+  params.open_skip_space_routing = true;
+  auto insertion = spaces.SetInsertionSpace(target);
+  Navigate(&params);
+  if (initial && params.navigated_or_inserted_contents && source && window &&
+      source->GetBrowserWindowInterface() == window.get() &&
+      source->GetContents()->GetController().IsInitialNavigation()) {
+    window->GetTabStripModel()->CloseTab(source->GetHandle(), CLOSE_NONE);
   }
 }
 
@@ -218,14 +268,25 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
       : content::NavigationThrottle(registry) {}
   ~SpaceRoutingThrottle() override = default;
 
-  ThrottleCheckResult WillStartRequest() override { return CheckRoute(); }
+  ThrottleCheckResult WillStartRequest() override {
+    // A server can turn POST into GET on redirect. Keep the original
+    // submission and its entire redirect chain in the source tab.
+    skip_chain_ = navigation_handle()->GetRequestMethod() != "GET";
+    return CheckRoute();
+  }
   ThrottleCheckResult WillRedirectRequest() override { return CheckRoute(); }
   const char* GetNameForLogging() override { return "OpenSpaceRoutingThrottle"; }
 
  private:
+  bool skip_chain_ = false;
+
   ThrottleCheckResult CheckRoute() {
     auto* handle = navigation_handle();
-    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument() ||
+    auto* ui =
+        static_cast<ChromeNavigationUIData*>(handle->GetNavigationUIData());
+    if (skip_chain_ || (ui && ui->open_skip_space_routing) ||
+        handle->IsPost() || handle->GetRequestMethod() != "GET" ||
+        !handle->IsInPrimaryMainFrame() || handle->IsSameDocument() ||
         handle->GetRestoreType() != content::RestoreType::kNotRestored ||
         handle->GetReloadType() != content::ReloadType::NONE) {
       return PROCEED;
@@ -260,20 +321,12 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
       return PROCEED;
     }
 
-    const bool is_initial_document =
-        !contents->GetController().CanGoBack() &&
-        (current_url.is_empty() || current_url.IsAboutBlank());
-    if (is_initial_document) {
-      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE,
-          base::BindOnce(&MoveInitialRoutedTab, window->GetWeakPtr(),
-                         tab->GetWeakPtr(), target, tab->IsActivated()));
-      return PROCEED;
-    }
-
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&OpenRoutedInPlaceTab, window->GetWeakPtr(),
-                                  url, target));
+        FROM_HERE,
+        base::BindOnce(&OpenRoutedTab, window->GetWeakPtr(), tab->GetWeakPtr(),
+                       url, target,
+                       contents->GetController().IsInitialNavigation(),
+                       tab->IsActivated()));
     return CANCEL_AND_IGNORE;
   }
 };
@@ -285,18 +338,12 @@ void InitializeSiteFeatures(BrowserWindowInterface* window) {
     return;
   }
   if (!WindowSiteFeatures::Get(window->GetUnownedUserDataHost())) {
-    static auto* registry = new std::map<BrowserWindowInterface*,
-                                         std::unique_ptr<WindowSiteFeatures>>();
-    static auto* close_subs =
-        new std::map<BrowserWindowInterface*, base::CallbackListSubscription>();
-    registry->emplace(window, std::make_unique<WindowSiteFeatures>(window));
-    close_subs->emplace(
-        window,
-        window->RegisterBrowserDidClose(base::BindRepeating(
-            [](BrowserWindowInterface* closing) {
-              registry->erase(closing);
-              close_subs->erase(closing);
-            })));
+    auto& spaces = WindowSpaces::From(window);
+    spaces.site_features = std::make_unique<WindowSiteFeatures>(window);
+    spaces.site_features_close = window->RegisterBrowserDidClose(
+        base::BindRepeating([](BrowserWindowInterface* closing) {
+          WindowSpaces::From(closing).site_features.reset();
+        }));
   }
 }
 

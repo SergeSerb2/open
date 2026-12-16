@@ -1,11 +1,12 @@
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2335,6 +2335,12 @@
+@@ -2335,6 +2335,13 @@
    registry->RegisterBooleanPref("open.welcome.seen", false);
    registry->RegisterIntegerPref("open.little.width", 1200);
    registry->RegisterIntegerPref("open.little.height", 800);
 +  registry->RegisterBooleanPref("open.spaces.separate_essentials", true);
 +  registry->RegisterDictionaryPref("open.space_routing");
++  registry->RegisterDictionaryPref("open.container_permissions");
 +  registry->RegisterBooleanPref("open.boosts.enabled", true);
 +  registry->RegisterDictionaryPref("open.boosts");
 +  registry->RegisterDictionaryPref("open.live_folders");
@@ -15,15 +16,15 @@
  
 --- a/chrome/common/chrome_isolated_world_ids.h
 +++ b/chrome/common/chrome_isolated_world_ids.h
-@@ -29,6 +29,7 @@
+@@ -27,7 +27,7 @@
+   ISOLATED_WORLD_ID_APPLESCRIPT,
+ #endif  // BUILDFLAG(IS_MAC)
  
 -#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
    ISOLATED_WORLD_ID_OPEN_AUTOMATION,
-+  ISOLATED_WORLD_ID_OPEN_BOOSTS,
  #endif
  
-   // Numbers for isolated worlds for extensions are set in
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1048,7 +1048,13 @@
@@ -78,3 +79,745 @@
      open_desktop::InstallSyncPreview(browser_, multi_contents_view_);
      open_desktop::InstallOverlays(this);
    }
+--- a/chrome/common/chrome_render_frame.mojom
++++ b/chrome/common/chrome_render_frame.mojom
+@@ -29,6 +29,11 @@
+ 
+ // Messages sent from chrome to the render frame.
+ interface ChromeRenderFrame {
++  ApplyOpenBoost(blink.mojom.DocumentToken document, string css, float hue,
++                 float rotation, float brightness, float saturation,
++                 float contrast, bool invert) => ();
++
++
+   // Updates the window features of the main frame's render view.
+   SetWindowFeatures(blink.mojom.WindowFeatures window_features);
+ 
+--- a/chrome/renderer/chrome_render_frame_observer.h
++++ b/chrome/renderer/chrome_render_frame_observer.h
+@@ -114,6 +114,10 @@
+       blink::BFCacheStateChange bfcache_change) override;
+ 
+   // chrome::mojom::ChromeRenderFrame:
++  void ApplyOpenBoost(const blink::DocumentToken& document,
++                      const std::string& css, float hue, float rotation,
++                      float brightness, float saturation, float contrast,
++                      bool invert, ApplyOpenBoostCallback callback) override;
+   void SetWindowFeatures(
+       blink::mojom::WindowFeaturesPtr window_features) override;
+   void ExecuteWebUIJavaScript(const std::u16string& javascript) override;
+--- a/chrome/renderer/chrome_render_frame_observer.cc
++++ b/chrome/renderer/chrome_render_frame_observer.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/renderer/chrome_render_frame_observer.h"
++
++#include "open/boost_color.h"
+ 
+ #include <stddef.h>
+ #include <string.h>
+@@ -440,6 +442,29 @@
+ #endif
+ }
+ 
++void ChromeRenderFrameObserver::ApplyOpenBoost(
++    const blink::DocumentToken& token, const std::string& css,
++    float hue, float rotation, float brightness, float saturation,
++    float contrast, bool invert, ApplyOpenBoostCallback callback) {
++  auto document = render_frame()->GetWebFrame()->GetDocument();
++  if (!document.IsNull() && document.Token() == token) {
++    // Color follows the top document, including cross-process subframes.
++    // User CSS belongs only to the matching HTTP(S) main document.
++    if (render_frame()->IsMainFrame() &&
++        GURL(document.Url()).SchemeIsHTTPOrHTTPS()) {
++      const auto key = blink::WebString::FromUtf8("open-boost");
++      document.RemoveInsertedStyleSheet(key, blink::WebCssOrigin::kUser);
++      if (!css.empty()) {
++        document.InsertStyleSheet(blink::WebString::FromUtf8(css), &key,
++                                  blink::WebCssOrigin::kUser);
++      }
++    }
++    blink::SetOpenBoostColor(document, {hue, rotation, brightness, saturation,
++                                        contrast, invert});
++  }
++  std::move(callback).Run();
++}
++
+ void ChromeRenderFrameObserver::SetWindowFeatures(
+     blink::mojom::WindowFeaturesPtr window_features) {
+   render_frame()->GetWebView()->SetWindowFeatures(
+--- a/third_party/blink/renderer/core/paint/frame_painter.cc
++++ b/third_party/blink/renderer/core/paint/frame_painter.cc
+@@ -4,7 +4,11 @@
+ 
+ #include "third_party/blink/renderer/core/paint/frame_painter.h"
+ 
++#include "base/auto_reset.h"
+ #include "base/unguessable_token.h"
++#include "open/boost_paint.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/execution_context/security_context.h"
+@@ -23,6 +27,37 @@
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+ 
+ namespace blink {
++
++namespace {
++class BoostPaintData final : public GarbageCollected<BoostPaintData>,
++                             public Supplement<Document> {
++ public:
++  static constexpr char kSupplementName[] = "OpenBoostPaintData";
++  explicit BoostPaintData(Document& document) : Supplement(document) {}
++  void Trace(Visitor* visitor) const override {
++    Supplement<Document>::Trace(visitor);
++  }
++  std::optional<OpenBoostColor> color;
++};
++}  // namespace
++
++void SetOpenBoostColor(WebDocument web_document, OpenBoostColor color) {
++  Document* document = web_document;
++  auto* data = Supplement<Document>::From<BoostPaintData>(*document);
++  if (color.strength || color.invert) {
++    if (!data) {
++      data = MakeGarbageCollected<BoostPaintData>(*document);
++      Supplement<Document>::ProvideTo(*document, data);
++    }
++    data->color = color;
++  } else if (data) {
++    data->color.reset();
++  } else {
++    return;
++  }
++  if (auto* view = document->GetLayoutView())
++    view->InvalidatePaintForViewAndDescendants();
++}
+ 
+ bool FramePainter::in_paint_contents_ = false;
+ 
+@@ -92,6 +127,9 @@
+ 
+   PaintLayerPainter layer_painter(*root_layer);
+ 
++  const auto* boost = Supplement<Document>::From<BoostPaintData>(*document);
++  base::AutoReset<const OpenBoostColor*> scoped_boost(
++      &CurrentOpenBoost(), boost && boost->color ? &*boost->color : nullptr);
+   layer_painter.Paint(context, paint_flags);
+ 
+   if (is_top_level_painter) {
+--- a/third_party/blink/renderer/platform/graphics/color.cc
++++ b/third_party/blink/renderer/platform/graphics/color.cc
+@@ -24,6 +24,8 @@
+  */
+ 
+ #include "third_party/blink/renderer/platform/graphics/color.h"
++
++#include "open/boost_paint.h"
+ 
+ #include <math.h>
+ 
+@@ -900,9 +902,15 @@
+   CarryForwardAnalogousMissingComponents(analogous);
+ }
+ 
++const OpenBoostColor*& CurrentOpenBoost() {
++  static thread_local const OpenBoostColor* current = nullptr;
++  return current;
++}
++
+ SkColor4f Color::toSkColor4f() const {
+   auto [r, g, b] = ToSRGB(IsBakedGamutMappingEnabled());
+-  return SkColor4f{r, g, b, alpha_};
++  SkColor4f color{r, g, b, alpha_};
++  return CurrentOpenBoost() ? CurrentOpenBoost()->Apply(color) : color;
+ }
+ 
+ SkColor4f
+@@ -910,7 +918,8 @@
+   // Do not apply gamut mapping to gradient stops. Skia will perform
+   // gamut mapping on a per-pixel basis internally.
+   auto [r, g, b] = ToSRGB(/*gamut_map=*/false);
+-  return SkColor4f{r, g, b, alpha_};
++  SkColor4f color{r, g, b, alpha_};
++  return CurrentOpenBoost() ? CurrentOpenBoost()->Apply(color) : color;
+ }
+ 
+ // static
+--- a/components/permissions/permission_context_base.cc
++++ b/components/permissions/permission_context_base.cc
+@@ -49,6 +49,7 @@
+ #include "components/permissions/permission_uma_util.h"
+ #include "components/permissions/permission_util.h"
+ #include "components/permissions/permissions_client.h"
++#include "open/container_permissions.h"
+ #include "components/permissions/request_type.h"
+ #include "components/permissions/resolvers/content_setting_permission_resolver.h"
+ #include "components/permissions/resolvers/geolocation_permission_resolver.h"
+@@ -76,6 +77,12 @@
+ #include "components/permissions/android/android_permission_util.h"
+ #include "ui/android/window_android.h"
+ #endif
++
++namespace open_desktop::container_permissions {
++PAGE_USER_DATA_KEY_IMPL(PageGrants);
++PageGrants::PageGrants(content::Page& page) : PageUserData(page) {}
++PageGrants::~PageGrants() = default;
++}  // namespace open_desktop::container_permissions
+
+ namespace permissions {
+ namespace {
+@@ -587,10 +594,15 @@
+     return;
+   }
+ 
+-  PermissionsClient::Get()
+-      ->GetSettingsMap(browser_context())
+-      ->SetWebsiteSettingDefaultScope(requesting_origin, embedding_origin,
+-                                      content_settings_type(), base::Value());
++  auto* map = PermissionsClient::Get()->GetSettingsMap(browser_context());
++  if (open_desktop::container_permissions::Write(
++          map, open_desktop::container_permissions::current_frame,
++          requesting_origin, embedding_origin, content_settings_type(),
++          std::nullopt)) {
++    return;
++  }
++  map->SetWebsiteSettingDefaultScope(requesting_origin, embedding_origin,
++                                     content_settings_type(), base::Value());
+ }
+
+ bool PermissionContextBase::AlwaysIncludeDeviceStatus() const {
+@@ -609,10 +621,9 @@
+     content::RenderFrameHost* render_frame_host,
+     const GURL& requesting_origin,
+     const GURL& embedding_origin) const {
+-  return PermissionsClient::Get()
+-      ->GetSettingsMap(browser_context())
+-      ->GetPermissionSetting(requesting_origin, embedding_origin,
+-                             content_settings_type());
++  return open_desktop::container_permissions::Read(
++      PermissionsClient::Get()->GetSettingsMap(browser_context()),
++      render_frame_host, requesting_origin, embedding_origin, content_settings_type());
+ }
+ 
+ void PermissionContextBase::DecidePermission(
+@@ -873,6 +884,18 @@
+   CHECK_EQ(request_data.embedding_origin,
+            request_data.embedding_origin.DeprecatedGetOriginAsURL());
+ 
++  auto* frame = content::RenderFrameHost::FromID(
++      request_data.id.global_render_frame_host_id());
++  if (!frame)
++    return;  // A vanished document can no longer grant a permission.
++  if (open_desktop::container_permissions::Write(
++          PermissionsClient::Get()->GetSettingsMap(browser_context()), frame,
++          request_data.requesting_origin, request_data.embedding_origin,
++          content_settings_type(), setting,
++          is_one_time ? std::make_optional(kOneTimePermissionMaximumLifetime)
++                      : std::nullopt)) {
++    return;
++  }
+   content_settings::ContentSettingConstraints constraints;
+   constraints.set_session_model(
+       is_one_time ? content_settings::mojom::SessionModel::ONE_TIME
+--- a/components/permissions/content_setting_permission_context_base.cc
++++ b/components/permissions/content_setting_permission_context_base.cc
+@@ -10,6 +10,7 @@
+ #include "components/content_settings/core/common/content_settings_utils.h"
+ #include "components/permissions/permission_context_base.h"
+ #include "components/permissions/permissions_client.h"
++#include "open/container_permissions.h"
+ 
+ namespace permissions {
+ ContentSettingPermissionContextBase::ContentSettingPermissionContextBase(
+@@ -28,11 +29,7 @@
+     return;
+   }
+
+-  PermissionsClient::Get()
+-      ->GetSettingsMap(browser_context())
+-      ->SetContentSettingDefaultScope(requesting_origin, embedding_origin,
+-                                      content_settings_type(),
+-                                      CONTENT_SETTING_DEFAULT);
++  PermissionContextBase::ResetPermission(requesting_origin, embedding_origin);
+ }
+
+ ContentSetting
+@@ -40,10 +37,9 @@
+     content::RenderFrameHost* render_frame_host,
+     const GURL& requesting_origin,
+     const GURL& embedding_origin) const {
+-  return PermissionsClient::Get()
+-      ->GetSettingsMap(browser_context())
+-      ->GetContentSetting(requesting_origin, embedding_origin,
+-                          content_settings_type());
++  return std::get<ContentSetting>(open_desktop::container_permissions::Read(
++      PermissionsClient::Get()->GetSettingsMap(browser_context()),
++      render_frame_host, requesting_origin, embedding_origin, content_settings_type()));
+ }
+ 
+ PermissionSetting
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1529,6 +1529,10 @@
+     return;
+   }
+ 
++  if (open_desktop::OpenTabData::From(active_tab).live_folder_item_id()) {
++    open_desktop::CloseTab(active_tab);
++    return;
++  }
+   if (open_desktop::RunGlance(browser, open_desktop::GlanceCommand::kClose)) {
+     return;
+   }
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/chrome_content_browser_client.h"
++#include "open/container_permissions.h"
+
+ #include <algorithm>
+ #include <iterator>
+@@ -1052,6 +1053,20 @@
+     return blink::mojom::AutoplayPolicy::kNoUserGestureRequired;
+   }
+
++  auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
++  const GURL& page_url = web_contents->GetLastCommittedURL();
++  if (map && page_url.SchemeIsHTTPOrHTTPS()) {
++    content_settings::SettingInfo info;
++    const auto autoplay = open_desktop::container_permissions::ReadContent(
++        map, web_contents->GetPrimaryMainFrame(), page_url,
++        ContentSettingsType::AUTOPLAY, &info);
++    if (!info.primary_pattern.MatchesAllHosts()) {
++      return autoplay == CONTENT_SETTING_ALLOW
++                 ? blink::mojom::AutoplayPolicy::kNoUserGestureRequired
++                 : blink::mojom::AutoplayPolicy::kUserGestureRequired;
++    }
++  }
++
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+     BUILDFLAG(IS_CHROMEOS)
+   // If a user requests Read Aloud audio playbaback through the "Listen to this
+@@ -1102,12 +1117,12 @@
+       base::FeatureList::IsEnabled(media::kAutoplayBypassForMicCamera)) {
+     const GURL& url = web_contents->GetLastCommittedURL();
+
+-    if (content_settings->GetContentSetting(
+-            url, url, ContentSettingsType::MEDIASTREAM_MIC) ==
+-            CONTENT_SETTING_ALLOW ||
+-        content_settings->GetContentSetting(
+-            url, url, ContentSettingsType::MEDIASTREAM_CAMERA) ==
+-            CONTENT_SETTING_ALLOW) {
++    if (open_desktop::container_permissions::ReadContent(
++            content_settings, web_contents->GetPrimaryMainFrame(), url,
++            ContentSettingsType::MEDIASTREAM_MIC) == CONTENT_SETTING_ALLOW ||
++        open_desktop::container_permissions::ReadContent(
++            content_settings, web_contents->GetPrimaryMainFrame(), url,
++            ContentSettingsType::MEDIASTREAM_CAMERA) == CONTENT_SETTING_ALLOW) {
+       observer->SetPolicyStatus(PolicyStatus::kAllowedByMicCameraPermission);
+       return blink::mojom::AutoplayPolicy::kNoUserGestureRequired;
+     }
+--- a/chrome/browser/content_settings/sound_content_setting_observer.cc
++++ b/chrome/browser/content_settings/sound_content_setting_observer.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/content_settings/sound_content_setting_observer.h"
++#include "open/container_permissions.h"
+
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
+@@ -70,8 +71,16 @@
+                        ->GetLastCommittedURL();
+
+   content_settings::SettingInfo setting_info;
+-  ContentSetting setting = host_content_settings_map_->GetContentSetting(
+-      url, url, ContentSettingsType::SOUND, &setting_info);
++  auto* frame = navigation_handle->GetRenderFrameHost();
++  open_desktop::container_permissions::ReadContent(
++      host_content_settings_map_.get(), frame, url,
++      ContentSettingsType::AUTOPLAY, &setting_info);
++  // An explicit autoplay choice takes precedence over the legacy sound grant.
++  if (!setting_info.primary_pattern.MatchesAllHosts())
++    return;
++  ContentSetting setting = open_desktop::container_permissions::ReadContent(
++      host_content_settings_map_.get(), frame, url, ContentSettingsType::SOUND,
++      &setting_info);
+
+   if (setting != CONTENT_SETTING_ALLOW) {
+     return;
+@@ -107,6 +116,10 @@
+     const ContentSettingsPattern& primary_pattern,
+     const ContentSettingsPattern& secondary_pattern,
+     ContentSettingsTypeSet content_type_set) {
++  if (content_type_set.Contains(ContentSettingsType::AUTOPLAY) &&
++      primary_pattern.Matches(web_contents()->GetLastCommittedURL())) {
++    web_contents()->OnWebPreferencesChanged();
++  }
+   if (!content_type_set.Contains(ContentSettingsType::SOUND))
+     return;
+
+@@ -154,8 +167,9 @@
+
+ ContentSetting SoundContentSettingObserver::GetCurrentContentSetting() {
+   GURL url = web_contents()->GetLastCommittedURL();
+-  return host_content_settings_map_->GetContentSetting(
+-      url, url, ContentSettingsType::SOUND);
++  return open_desktop::container_permissions::ReadContent(
++      host_content_settings_map_.get(), web_contents()->GetPrimaryMainFrame(),
++      url, ContentSettingsType::SOUND);
+ }
+
+ void SoundContentSettingObserver::CheckSoundBlocked(bool is_audible) {
+@@ -192,8 +206,9 @@
+ SoundContentSettingObserver::GetSiteMutedReason() {
+   const GURL url = web_contents()->GetLastCommittedURL();
+   content_settings::SettingInfo info;
+-  host_content_settings_map_->GetWebsiteSetting(
+-      url, url, ContentSettingsType::SOUND, &info);
++  open_desktop::container_permissions::ReadContent(
++      host_content_settings_map_.get(), web_contents()->GetPrimaryMainFrame(),
++      url, ContentSettingsType::SOUND, &info);
+
+   // TODO(crbug.com/570903630): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+--- a/chrome/browser/serial/chrome_serial_delegate.cc
++++ b/chrome/browser/serial/chrome_serial_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/serial/chrome_serial_delegate.h"
++#include "open/permission_scope.h"
+
+ #include <utility>
+
+@@ -67,6 +68,8 @@
+     return false;
+   }
+
++  auto caller =
++      open_desktop::container_permissions::ScopePermissionCaller(frame);
+   return GetChooserContext(frame)->CanRequestObjectPermission(
+       frame->GetMainFrame()->GetLastCommittedOrigin());
+ }
+@@ -78,6 +81,8 @@
+     return false;
+   }
+
++  auto caller =
++      open_desktop::container_permissions::ScopePermissionCaller(frame);
+   return GetChooserContext(frame)->HasPortPermission(
+       frame->GetMainFrame()->GetLastCommittedOrigin(), port);
+ }
+--- a/chrome/browser/usb/chrome_usb_delegate.cc
++++ b/chrome/browser/usb/chrome_usb_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/usb/chrome_usb_delegate.h"
++#include "open/permission_scope.h"
+
+ #include <string_view>
+ #include <utility>
+@@ -344,6 +345,8 @@
+     return false;
+   }
+
++  auto caller =
++      open_desktop::container_permissions::ScopePermissionCaller(frame);
+   return browser_context && GetChooserContext(browser_context)
+                                 ->HasDevicePermission(origin, device_info);
+ }
+--- a/chrome/browser/hid/chrome_hid_delegate.cc
++++ b/chrome/browser/hid/chrome_hid_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "chrome/browser/hid/chrome_hid_delegate.h"
++#include "open/permission_scope.h"
+
+ #include <cstddef>
+ #include <utility>
+@@ -313,6 +314,8 @@
+     content::RenderFrameHost* render_frame_host,
+     const url::Origin& origin,
+     const device::mojom::HidDeviceInfo& device) {
++  auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++      render_frame_host);
+   return browser_context &&
+          GetChooserContext(browser_context)
+              ->HasDevicePermission(origin, device,
+@@ -469,6 +472,8 @@
+
+   auto* browser_context = render_frame_host->GetBrowserContext();
+   auto origin = render_frame_host->GetMainFrame()->GetLastCommittedOrigin();
++  auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++      render_frame_host);
+   if (!CanRequestDevicePermission(browser_context, origin)) {
+     std::move(callback).Run(/*devices=*/{});
+     return;
+--- a/components/blocked_content/popup_blocker.cc
++++ b/components/blocked_content/popup_blocker.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/blocked_content/popup_blocker.h"
++#include "open/container_permissions.h"
+
+ #include <string>
+
+@@ -62,7 +63,9 @@
+       opener_url ? *opener_url : web_contents->GetLastCommittedURL();
+   ContentSetting cs;
+   if (url.is_valid()) {
+-    cs = settings_map->GetContentSetting(url, url, ContentSettingsType::POPUPS);
++    cs = open_desktop::container_permissions::ReadContent(
++        settings_map, web_contents->GetPrimaryMainFrame(), url,
++        ContentSettingsType::POPUPS);
+   } else {
+     cs = settings_map->GetDefaultContentSetting(ContentSettingsType::POPUPS,
+                                                 nullptr);
+--- a/components/blocked_content/popup_opener_tab_helper.cc
++++ b/components/blocked_content/popup_opener_tab_helper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/blocked_content/popup_opener_tab_helper.h"
++#include "open/container_permissions.h"
+
+ #include <utility>
+
+@@ -97,8 +98,9 @@
+   // from the same opener.
+   if (source_id != last_opener_source_id_) {
+     bool user_allows_popups =
+-        settings_map_->GetContentSetting(
+-            url, url, ContentSettingsType::POPUPS) == CONTENT_SETTING_ALLOW;
++        open_desktop::container_permissions::ReadContent(
++            settings_map_.get(), web_contents()->GetPrimaryMainFrame(), url,
++            ContentSettingsType::POPUPS) == CONTENT_SETTING_ALLOW;
+     ukm::builders::Popup_Page(source_id)
+         .SetAllowed(user_allows_popups)
+         .Record(ukm::UkmRecorder::Get());
+--- a/components/permissions/contexts/midi_permission_context.cc
++++ b/components/permissions/contexts/midi_permission_context.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/permissions/contexts/midi_permission_context.h"
++#include "open/container_permissions.h"
+
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/content_settings.h"
+@@ -27,10 +28,10 @@
+     const GURL& requesting_origin,
+     const GURL& embedding_origin) const {
+   if (base::FeatureList::IsEnabled(blink::features::kBlockMidiByDefault)) {
+-    return PermissionsClient::Get()
+-        ->GetSettingsMap(browser_context())
+-        ->GetContentSetting(requesting_origin, embedding_origin,
+-                            ContentSettingsType::MIDI_SYSEX);
++    return std::get<ContentSetting>(open_desktop::container_permissions::Read(
++        PermissionsClient::Get()->GetSettingsMap(browser_context()),
++        render_frame_host, requesting_origin, embedding_origin,
++        ContentSettingsType::MIDI_SYSEX));
+   }
+   return CONTENT_SETTING_ALLOW;
+ }
+--- a/components/permissions/permission_util.cc
++++ b/components/permissions/permission_util.cc
+@@ -28,6 +28,8 @@
+ #include "content/public/browser/permission_result.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/storage_partition_config.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
+@@ -705,6 +707,14 @@
+     const GURL& requesting_origin,
+     content::RenderProcessHost* render_process_host) {
+   DCHECK(render_process_host);
++  // An Open container is the home partition for its own web notifications.
++  if (permission == ContentSettingsType::NOTIFICATIONS &&
++      requesting_origin.SchemeIsHTTPOrHTTPS() &&
++      render_process_host->GetStoragePartition()
++              ->GetConfig()
++              .partition_domain() == "opencontainer") {
++    return false;
++  }
+   switch (GetPermissionDelegationMode(permission)) {
+     case PermissionDelegationMode::kDelegated:
+       return false;
+--- a/components/permissions/permission_manager.cc
++++ b/components/permissions/permission_manager.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/permissions/permission_manager.h"
++#include "open/permission_scope.h"
+
+ #include <algorithm>
+ #include <memory>
+@@ -876,6 +877,8 @@
+
+   GURL canonical_requesting_origin = PermissionUtil::GetCanonicalOrigin(
+       content_settings_type, requesting_origin, embedding_origin);
++  auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++      render_frame_host, render_process_host);
+   content::PermissionResult result = context->GetPermissionStatus(
+       permission_descriptor, render_frame_host,
+       canonical_requesting_origin.DeprecatedGetOriginAsURL(),
+--- a/components/permissions/object_permission_context_base.cc
++++ b/components/permissions/object_permission_context_base.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "components/permissions/object_permission_context_base.h"
++#include "open/container_permissions.h"
+
+ #include <string_view>
+ #include <utility>
+@@ -105,6 +106,13 @@
+   if (!guard_content_settings_type_)
+     return true;
+
++  auto* frame = open_desktop::container_permissions::current_frame;
++  if (frame && open_desktop::container_permissions::IsDeviceGuard(
++                   *guard_content_settings_type_)) {
++    return open_desktop::container_permissions::ReadContent(
++               host_content_settings_map_.get(), frame, origin.GetURL(),
++               *guard_content_settings_type_) == CONTENT_SETTING_ASK;
++  }
+   ContentSetting content_setting =
+       host_content_settings_map_->GetContentSetting(
+           origin.GetURL(), GURL(), *guard_content_settings_type_);
+--- a/content/browser/permissions/permission_service_impl.cc
++++ b/content/browser/permissions/permission_service_impl.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/permissions/permission_service_impl.h"
++#include "open/permission_scope.h"
+
+ #include <stddef.h>
+
+@@ -723,6 +724,8 @@
+     return;
+   }
+
++  auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++      context_->render_frame_host(), context_->render_process_host());
+   GURL requesting_origin(origin_.GetURL());
+   // If the embedding_origin is empty we'll use |origin_| instead.
+   PermissionControllerImpl::FromBrowserContext(browser_context)
+--- a/content/browser/usb/web_usb_service_impl.cc
++++ b/content/browser/usb/web_usb_service_impl.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/usb/web_usb_service_impl.h"
++#include "open/permission_scope.h"
+
+ #include <memory>
+ #include <utility>
+@@ -338,8 +339,13 @@
+     blink::mojom::WebUsbRequestDeviceOptionsPtr options,
+     GetPermissionCallback callback) {
+   auto* delegate = GetContentClient()->browser()->GetUsbDelegate();
+-  if (!delegate ||
+-      !delegate->CanRequestDevicePermission(GetBrowserContext(), origin_)) {
++  const bool can_request = [&] {
++    auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++        render_frame_host_);
++    return delegate &&
++           delegate->CanRequestDevicePermission(GetBrowserContext(), origin_);
++  }();
++  if (!can_request) {
+     std::move(callback).Run(nullptr);
+     return;
+   }
+--- a/content/browser/hid/hid_service.cc
++++ b/content/browser/hid/hid_service.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+
+ #include "content/browser/hid/hid_service.h"
++#include "open/permission_scope.h"
+
+ #include <algorithm>
+ #include <map>
+@@ -464,8 +465,13 @@
+     std::vector<blink::mojom::HidDeviceFilterPtr> exclusion_filters,
+     RequestDeviceCallback callback) {
+   HidDelegate* delegate = GetContentClient()->browser()->GetHidDelegate();
+-  if (!delegate ||
+-      !delegate->CanRequestDevicePermission(GetBrowserContext(), origin_)) {
++  const bool can_request = [&] {
++    auto caller = open_desktop::container_permissions::ScopePermissionCaller(
++        render_frame_host_);
++    return delegate &&
++           delegate->CanRequestDevicePermission(GetBrowserContext(), origin_);
++  }();
++  if (!can_request) {
+     std::move(callback).Run(std::vector<device::mojom::HidDeviceInfoPtr>());
+     return;
+   }
+--- a/third_party/blink/renderer/core/paint/scrollable_area_painter.cc
++++ b/third_party/blink/renderer/core/paint/scrollable_area_painter.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+
+ #include "third_party/blink/renderer/core/paint/scrollable_area_painter.h"
++
++#include "base/auto_reset.h"
++#include "open/boost_paint.h"
+
+ #include <optional>
+
+@@ -219,6 +222,9 @@
+     const PaintInfo& paint_info,
+     const PhysicalOffset& paint_offset,
+     const FragmentData* fragment) {
++  // Keep native scrollbars, corners and resizers out of the page tint.
++  base::AutoReset<const OpenBoostColor*> unfiltered(&CurrentOpenBoost(),
++                                                    nullptr);
+   if (!fragment) {
+     return false;
+   }
+--- a/third_party/blink/renderer/core/html/media/autoplay_policy.cc
++++ b/third_party/blink/renderer/core/html/media/autoplay_policy.cc
+@@ -165,12 +165,11 @@
+ }
+
+ AutoplayPolicy::AutoplayPolicy(HTMLMediaElement* element)
+-    : locked_pending_user_gesture_(false),
++    // Site Control can change the policy after the element is created.
++    // Track gesture unlock independently and consult the live policy below.
++    : locked_pending_user_gesture_(true),
+       element_(element),
+-      autoplay_uma_helper_(MakeGarbageCollected<AutoplayUmaHelper>(element)) {
+-  locked_pending_user_gesture_ =
+-      ComputeLockPendingUserGestureRequired(element->GetDocument());
+-}
++      autoplay_uma_helper_(MakeGarbageCollected<AutoplayUmaHelper>(element)) {}
+
+ void AutoplayPolicy::VideoWillBeDrawnToCanvas() const {
+   autoplay_uma_helper_->VideoWillBeDrawnToCanvas();
+@@ -338,7 +337,8 @@
+     return !IsDocumentAllowedToPlay(element_->GetDocument());
+   }
+
+-  return locked_pending_user_gesture_;
++  return ComputeLockPendingUserGestureRequired(element_->GetDocument()) &&
++         locked_pending_user_gesture_;
+ }
+
+ void AutoplayPolicy::TryUnlockingUserGesture() {

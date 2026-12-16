@@ -408,7 +408,7 @@
      location_bar_view_ = row->AddChildView(std::move(location_bar_view));
      location_bar_ = location_bar_view_;
    } else {
-@@ -1586,6 +1585,29 @@
+@@ -1586,6 +1585,21 @@
    }
  
    if (display_mode_ == DisplayMode::kNormal) {
@@ -427,14 +427,6 @@
 +      location_bar_view_->SetBounds(0, 0, address->width(), 38);
 +      return;
 +    }
-+#if !BUILDFLAG(IS_LINUX)
-+    if (location_bar_view_ && location_bar_view_->parent() != this) {
-+      constexpr int row_height = open_desktop::kAddressToolbarHeight;
-+      location_bar_view_->parent()->SetBounds(0, height() - row_height,
-+                                              width(), row_height);
-+      location_bar_view_->SetBounds(1, 0, width() - 2, row_height + 1);
-+    }
-+#endif
      LayoutCommon();
    }
  

@@ -2,6 +2,7 @@
 #define OPEN_TAB_DATA_H_
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "base/containers/flat_set.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/supports_user_data.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
@@ -22,6 +24,7 @@
 class BrowserWindowInterface;
 class Profile;
 class TabStripModel;
+
 namespace content {
 class BrowserContext;
 class SiteInstance;
@@ -98,6 +101,8 @@ class WindowSpaces {
   void NotifyPeers(BrowserWindowInterface* window) const;
   bool little() const { return little_; }
   void MarkLittle() { little_ = true; }
+  std::unique_ptr<base::SupportsUserData::Data> site_features;
+  base::CallbackListSubscription site_features_close;
   std::string calendar_anchor;
   std::string last_calendar_tab;
   std::map<std::string, std::string> calendar_states;
@@ -123,16 +128,14 @@ class WindowSpaces {
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
   void ShowSplitLimit();
-  void SetSplitLimitCallback(base::RepeatingClosure callback) {
-    split_limit_callback_ = std::move(callback);
-  }
+  base::CallbackListSubscription ObserveSplitLimit(
+      base::RepeatingClosure callback);
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
   base::AutoReset<bool> BeginTransfer() {
     return base::AutoReset<bool>(&transferring_, true);
   }
-  bool split_limit() const { return limit_timer_.IsRunning(); }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
   uint32_t requested_revision() const {
@@ -193,8 +196,7 @@ class WindowSpaces {
   std::string placeholder_tab_;
 
   void CompleteSidebarWait(bool completed);
-  base::OneShotTimer limit_timer_;
-  base::RepeatingClosure split_limit_callback_;
+  base::RepeatingClosureList split_limit_callbacks_;
   base::OneShotTimer sidebar_timeout_;
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;
@@ -295,6 +297,7 @@ class OpenTabData {
   std::string custom_title_;
   std::string icon_;
   std::optional<std::string> folder_;
+  void LeaveLiveFolder(tabs::TabInterface* tab);
   std::optional<std::string> live_folder_item_id_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;

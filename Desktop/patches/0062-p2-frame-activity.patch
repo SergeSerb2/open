@@ -10,10 +10,11 @@
      "session_storage_namespace_handle.h",
 --- /dev/null
 +++ b/content/public/browser/open_frame_activity.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,20 @@
 +#ifndef CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
 +#define CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
 +
++#include "base/functional/callback_forward.h"
 +#include "content/common/content_export.h"
 +
 +namespace content {
@@ -23,6 +24,10 @@
 +// For the automation socket. Reporting is scoped to the sampling interval.
 +CONTENT_EXPORT RenderFrameMetadataProvider* ReportOpenFrameSubmissions(
 +    RenderWidgetHost* host, bool enable);
++// Invokes |callback| with true once |host|'s input router is active (past
++// paint-holding), or false if |host| is destroyed first.
++CONTENT_EXPORT void NotifyOpenReadyForInput(
++    RenderWidgetHost* host, base::OnceCallback<void(bool)> callback);
 +}  // namespace content
 +
 +#endif  // CONTENT_PUBLIC_BROWSER_OPEN_FRAME_ACTIVITY_H_
@@ -36,7 +41,7 @@
  #include "content/public/browser/render_widget_host_observer.h"
  #include "content/public/browser/storage_partition.h"
  #include "content/public/browser/tracked_element_observer.h"
-@@ -2102,6 +2103,13 @@
+@@ -2102,6 +2103,21 @@
    }
  }
 
@@ -45,6 +50,14 @@
 +  auto* provider = RenderWidgetHostImpl::From(host)->render_frame_metadata_provider();
 +  provider->ReportAllFrameSubmissionsForTesting(enable);
 +  return provider;
++}
++
++void NotifyOpenReadyForInput(RenderWidgetHost* host,
++                             base::OnceCallback<void(bool)> callback) {
++  auto wrapped = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), false);
++  RenderWidgetHostImpl::From(host)->SetReadyForInputCallbackForTesting(
++      base::BindOnce(std::move(wrapped), true));
 +}
 +
  void RenderWidgetHostImpl::AddInputEventObserver(

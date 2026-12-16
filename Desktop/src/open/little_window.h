@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "build/build_config.h"
+
 class BrowserWindowInterface;
 class Profile;
 class GURL;
@@ -13,7 +15,17 @@ BrowserWindowInterface* RegularWindow(Profile* profile);
 BrowserWindowInterface* OpenLittleWindow(Profile* profile,
                                          const GURL& url,
                                          const std::string& container);
+BrowserWindowInterface* OpenExternalLittleWindow(Profile* profile,
+                                                 const GURL& url);
+void OpenLittleLinkInBrowser(BrowserWindowInterface* source, const GURL& url);
+void SwitchLittleContainer(BrowserWindowInterface* window,
+                           const std::string& container);
+void ResizeLittleField(BrowserWindowInterface* window, int height);
 void ExpandLittleWindow(BrowserWindowInterface* window);
+void CancelLittleCaller(BrowserWindowInterface* window);
+#if BUILDFLAG(IS_MAC)
+void ObserveLittleCaller();
+#endif
 struct Adoption {
   int window;
   std::string space;

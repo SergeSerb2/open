@@ -113,6 +113,10 @@ base::DictValue SendClick(BrowserWindowInterface* window,
         return Error("not_visible", "Window closed during click");
     }
   }
+  // Headless Aura can retain the Views press capture after a toolbar
+  // button opens a WebView. End the synthetic sequence on release.
+  if (native->HasCapture())
+    native->ReleaseCapture();
   return Success(
       base::Value(base::DictValue().Set("x", point.x()).Set("y", point.y())));
 }

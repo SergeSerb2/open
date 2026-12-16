@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import sqlite3
+import sys
 import time
 from pathlib import Path
 from dataclasses import dataclass
@@ -138,6 +141,33 @@ def p1_02_library_history_closed_tabs(b: Any, fx: FixtureServer, ctx: ScenarioCo
 # =============================================================================
 
 
+def panel_read(b: Any, window: int, surface: str, expression: str) -> Any:
+    return b.call("page.eval", target={"surface": surface, "window": window}, js=expression)
+
+
+def active_tab_id(b: Any, window: int) -> str:
+    return next(w["active_tab"] for w in b.call("window.list") if w["id"] == window)
+
+
+def panel_click(b: Any, window: int, surface: str, selector: str) -> None:
+    wait_until(lambda: panel_read(b, window, surface,
+               f"!!document.querySelector({json.dumps(selector)})?.checkVisibility()"),
+               timeout=6, interval=.05, what=f"visible {surface} {selector}")
+
+    def click_when_drawn():
+        # DOM layout can precede the next native input-region update.
+        try:
+            b.call("input.click", window=window, target={
+                "surface": surface, "tab": active_tab_id(b, window), "selector": selector})
+        except ProtocolError as error:
+            if error.code == "not_visible":
+                return False
+            raise
+        return True
+
+    wait_until(click_when_drawn, timeout=6, interval=.05, what=f"hit-testable {surface} {selector}")
+
+
 def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
     w1, s1, l0 = bootstrap_start(b, fx)
 
@@ -147,6 +177,8 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
 
     ctx.step("after_2")
     url1 = fx.url("p/little-1")
+    if ctx.is_open() and not ctx.negative:
+        container = b.call("container.create", name="Reading")["container"]
     if ctx.negative:
         wl = b.call("window.new", synced=False)["window"]
     else:
@@ -165,6 +197,33 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     ctx.ref("default_height", st2["height"], compare_tol=40.0)
 
     ctx.step("after_3")
+    if ctx.is_open():
+        first = active_tab_id(b, wl)
+        b.wait_for_load(first, expected_url=url1)
+        ctx.assert_true("Little Open" in b.call("little_window.state", window=wl)["window_title"],
+                        "Little Open title suffix")
+        panel_click(b, wl, "little", ".intro button")
+        wait_until(lambda: panel_read(b, wl, "little", "!document.querySelector('.intro')"),
+                   what="introduction dismissed")
+        b.call("input.click", window=wl,
+               target={"surface": "page", "tab": first, "selector": "#save"})
+        wait_until(lambda: panel_read(b, wl, "little", """(() => {
+            const card = document.querySelector('.download');
+            return card?.innerText.includes('receipt.txt') &&
+                   card.innerText.includes('Complete') && card.innerText.includes('fixture.test');
+        })()"""), timeout=10, what="completed download card with name and host")
+        receipt = b.profile_dir / "Default" / "Downloads" / "receipt.txt"
+        ctx.assert_true("Page receipt" in receipt.read_text(), "real downloaded document")
+        panel_click(b, wl, "little", '[aria-label="Dismiss download"]')
+        wait_until(lambda: panel_read(b, wl, "little", "!document.querySelector('.download')"),
+                   what="download card dismissed")
+        ctx.assert_true(receipt.exists(), "dismissing a completed download keeps the file")
+        panel_click(b, wl, "little", ".container")
+        panel_click(b, wl, "little", f'.containers:popover-open [data-id="container:{container}"]')
+        switched = wait_until(lambda: t if (t := active_tab_id(b, wl)) != first else None,
+                              what="reopened in selected container")
+        b.wait_for_load(switched, expected_url=url1)
+        ctx.assert_eq(b.call("tab.get", tab=switched)["container"], container, "container changed")
     url2 = fx.url("p/little-2")
     t_l2 = b.call("tab.open", window=wl, url=url2, foreground=True)["tab"]
     b.wait_for_load(t_l2, expected_url=url2)
@@ -175,7 +234,11 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     )
 
     ctx.step("after_4")
-    b.call("little_window.open_in_space", window=wl, space=s2)
+    if ctx.is_open():
+        panel_click(b, wl, "little", '[aria-label="Choose Space"]')
+        panel_click(b, wl, "little", f'.picker:popover-open [data-space="{s2}"]')
+    else:
+        b.call("little_window.open_in_space", window=wl, space=s2)
     wait_until(
         lambda: all(w["id"] != wl for w in b.call("window.list")),
         timeout=10.0,
@@ -199,6 +262,9 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
     before = b.call("library.state", window=w1)["closed_window_count"]
     little_url = fx.url("p/little-excluded")
     child = b.call("little_window.open", url=little_url)["window"]
+    if ctx.is_open():
+        ctx.assert_true(panel_read(b, child, "little", "!document.querySelector('.intro')"),
+                        "intro dismissal survives closing the window")
     extra_url = fx.url("p/little-closed")
     extra = b.call("tab.open", window=child, url=extra_url, foreground=True)["tab"]
     b.wait_for_load(extra, expected_url=extra_url)
@@ -257,6 +323,25 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
         n0,
         "W1 tab count unchanged after Escape dismiss",
     )
+
+    if ctx.is_open():
+        address = fx.url("p/expanded")
+        field = b.call("little_window.open")["window"]
+        b.call("input.type", window=field, text=address)
+        b.call("input.key", window=field, chord="Enter")
+        def expanded():
+            for win in b.call("window.list"):
+                if win["kind"] == "little" and not b.call("little_window.state", window=win["id"])["urlbar_only"]:
+                    return win
+        full = wait_until(expanded, timeout=10, interval=.1, what="Little Open expanded")
+        b.wait_for_load(full["active_tab"], expected_url=address)
+        state = b.call("little_window.state", window=full["id"])
+        ctx.assert_true(state["height"] > st2["height"], "window grew on navigation")
+        ctx.assert_true(state["open_in_space_visible"], "promotion is available")
+        panel_click(b, full["id"], "little", ".promote")
+        wait_until(lambda: len(b.call("window.list")) == 1, what="promoted window closed")
+        ctx.assert_eq(b.call("tab.get", tab=active_tab_id(b, w1))["url"], address,
+                      "navigation survived promotion")
 
 
 # =============================================================================
@@ -374,10 +459,87 @@ def p1_06_space_routing_in_place_redirect(b: Any, fx: FixtureServer, ctx: Scenar
     ctx.assert_eq(t1_after["url"], origin_url, "origin tab preserved original page")
     ctx.assert_eq(tree3["active_space"], s2, "window switched to S2")
 
+    if ctx.is_open():
+        ctx.step("open_post_routing")
+        b.call("tab.activate", window=w1, tab=t1)
+        post_url = f"{fx.alt_origin}/route-post"
+        b.call("page.eval", target={"tab": t1}, js=f"""(() => {{
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = {json.dumps(post_url)};
+            form.innerHTML = '<input name="payload" value="still here">';
+            document.body.append(form);
+            setTimeout(() => form.submit(), 0);
+            return true;
+        }})()""")
+        b.wait_for_load(t1, expected_url=post_url)
+        body = b.call("page.eval", target={"tab": t1}, js="document.querySelector('#received').textContent")
+        ctx.assert_eq(body, "payload=still+here", "routed POST keeps the original form body")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["space"], s1, "POST stays in its original Space")
+        explicit = b.call("tab.open", window=w1, space=s1, url=dest_url, foreground=False)["tab"]
+        b.wait_for_load(explicit, expected_url=dest_url)
+        ctx.assert_eq(b.call("tab.get", tab=explicit)["space"], s1, "explicit Space bypasses the throttle")
+        routed = b.call("tab.open", window=w1, url=dest_url, foreground=False)["tab"]
+        b.wait_for_load(routed, expected_url=dest_url)
+        ctx.assert_eq(b.call("tab.get", tab=routed)["space"], s2, "background navigation routes to S2")
+        ctx.assert_eq(b.call("sidebar.tree", window=w1)["active_space"], s1, "background routing preserves focus")
+
+        ctx.step("open_background_throttle")
+        source = b.call("tab.open", window=w1, space=s1, url=origin_url, foreground=False)["tab"]
+        b.wait_for_load(source, expected_url=origin_url)
+        background_url = f"{fx.alt_origin}/p/background-in-place"
+        b.call("page.eval", target={"tab": source}, js=f"location.href={json.dumps(background_url)}; true")
+        opened = wait_until(
+            lambda: next((tab for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))
+                          if tab["url"] == background_url and tab["space"] == s2), None),
+            timeout=8, interval=.1, what="background in-place request reopened in Work")
+        ctx.assert_eq(opened["active"], False, "throttle creates a background tab")
+        ctx.assert_eq(b.call("tab.get", tab=source)["url"], origin_url, "background source survives")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["active"], True, "foreground tab retains focus")
+
+        ctx.step("open_redirect_chain")
+        b.call("space_routing.set_rules", rules=[
+            {"reference": "a.test", "open_in": s2, "match_type": "contains"},
+            {"reference": "b.test", "open_in": s1, "match_type": "contains"},
+        ])
+        before = len(flatten_tree_tabs(b.call("sidebar.tree", window=w1)))
+        chain = b.call("tab.open", window=w1, url=f"http://a.test:{fx.port}/route-start", foreground=False)["tab"]
+        b.wait_for_load(chain, expected_url=f"http://a.test:{fx.port}/p/route-end")
+        ctx.assert_eq(b.call("tab.get", tab=chain)["space"], s2, "first rule owns a.test → b.test → a.test")
+        ctx.assert_eq(len(flatten_tree_tabs(b.call("sidebar.tree", window=w1))), before + 1,
+                      "redirects keep the original routed tab")
+        ctx.assert_eq(b.call("tab.get", tab=t1)["active"], True, "redirects preserve focus")
+
 
 # =============================================================================
 # Area 4: Boosts (P1-07 .. P1-08)
 # =============================================================================
+
+
+def site_element(b: Any, window: int, selector: str) -> dict[str, Any]:
+    """Require a visible, hit-testable box in the hosted WebUI."""
+    return wait_until(lambda: b.call("site_control.rendered", window=window, selector=selector),
+                      timeout=8, interval=.08, what=f"rendered Site Control element {selector}")
+
+
+def site_click(b: Any, window: int, tab: str, selector: str) -> None:
+    site_element(b, window, selector)
+    b.call("input.click", window=window, target={"surface": "site", "tab": tab, "selector": selector})
+
+
+def open_site(b: Any, window: int, tab: str) -> dict[str, Any]:
+    b.call("input.click", window=window, target={"surface": "site-button", "tab": tab})
+    return site_element(b, window, "#site-control")
+
+
+def new_editor(b: Any, ctx: ScenarioContext, window: int, tab: str) -> None:
+    panel = open_site(b, window, tab)
+    ctx.assert_eq(panel["width"], 220, "Site Control width at the sliders button")
+    site_click(b, window, tab, "#boost")
+    editor = site_element(b, window, "#boost-editor")
+    ctx.assert_eq(editor["width"], 184, "Boost editor measured width")
+    ctx.assert_eq(site_element(b, window, "#wheel")["height"], 152, "accent picker rendered")
+    ctx.assert_eq(site_element(b, window, "#font-19")["text"], "Aa", "last font choice rendered")
 
 
 def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -413,6 +575,9 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
     bst = b.call("boosts.state", domain="fixture.test")
     ctx.assert_eq(bst["enabled"], True, "boosts enabled")
     ctx.assert_eq(bst["active_id"], created["id"], "active boost ID matches")
+    if ctx.is_open():
+        sheets = b.call("page.eval", target={"tab": t}, js="document.adoptedStyleSheets.length")
+        ctx.assert_eq(sheets, 0, "the page cannot inspect the Boost sheet")
 
     ctx.step("after_4")
     follow_link(b, w1, t, url2)
@@ -426,9 +591,124 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
     indent5 = b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent")
     ctx.assert_eq(indent5, "0px", "cross-domain navigation clears boost")
 
+    if ctx.is_open():
+        from concurrent.futures import ThreadPoolExecutor
+
+        ctx.step("open_same_site_zoom")
+        original_scale = b.call("page.eval", target={"tab": t}, js="devicePixelRatio")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], size_override=1.25)
+        b.call("tab.navigate", tab=t, url=url1)
+        b.wait_for_load(t, expected_url=url1)
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js="devicePixelRatio") == original_scale * 1.25,
+                   timeout=5, interval=.1, what="temporary zoom applied")
+        sibling = url1.replace("fixture.test", "sub.fixture.test")
+        b.call("page.eval", target={"tab": t}, js=f"location.href={json.dumps(sibling)}; true")
+        b.wait_for_load(t, expected_url=sibling)
+        ctx.assert_eq(b.call("page.eval", target={"tab": t}, js="devicePixelRatio"), original_scale,
+                      "same-site navigation to an unboosted host clears temporary zoom")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], size_override=1)
+
+        ctx.step("open_close_during_boost")
+        closing = b.call("tab.open", window=w1, url=url2, space=s1, foreground=True)["tab"]
+        b.wait_for_load(closing, expected_url=url2)
+        # Keep this renderer busy while a second connection submits the change.
+        client = b._event_client
+        assert client is not None
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            b.call("page.eval", target={"tab": closing}, js="""(() => {
+                setTimeout(() => { const end = performance.now() + 800;
+                    while (performance.now() < end) {} }, 0);
+                return true;
+            })()""")
+            future = executor.submit(client.call, "boosts.create", _timeout=8, domain="fixture.test",
+                                     name="Closing tab", custom_css="body { color: teal }")
+            wait_until(lambda: b.call("boosts.state", domain="fixture.test")["active_id"] != created["id"],
+                       timeout=5, interval=0.01, what="Boost saved before closing tab")
+            ctx.assert_true(not future.done(), "Boost reply still pending at close")
+            b.call("tab.close", tab=closing)
+            reply = future.result(timeout=8)
+            ctx.assert_true(bool(reply["id"]), "boosts.create replied despite tab closure")
+        b.call("boosts.update", domain="fixture.test", id=created["id"], active=True)
+
     ctx.step("after_6")
     b.call("tab.navigate", tab=t, url=url1)
     b.wait_for_load(t, expected_url=url1)
+    if ctx.is_open():
+        ctx.step("open_visible_css_editor")
+        new_editor(b, ctx, w1, t)
+        site_click(b, w1, t, "#font-0")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.querySelector('h1')).fontFamily") == "system-ui",
+                   timeout=5, interval=.08, what="System font keyword applied in the page")
+        site_element(b, w1, "#font-5:not([title=undefined])")
+        site_click(b, w1, t, "#case")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.querySelector('h1')).textTransform") == "uppercase",
+                   timeout=5, interval=.08, what="text case from editor applied in the page")
+        site_click(b, w1, t, "#code")
+        ctx.assert_eq(site_element(b, w1, "#code-editor")["width"], 450, "expanded code editor")
+        site_click(b, w1, t, "#css")
+        site_element(b, w1, "#css:focus")
+        b.call("input.type", window=w1, text="body { text-indent: 21px !important; }")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "21px",
+                   timeout=5, interval=.08, what="typed CSS painted without reloading")
+        site_click(b, w1, t, "#back")
+        site_click(b, w1, t, "#close")
+        wait_until(lambda: not b.call("site_control.state", window=w1)["open"],
+                   timeout=5, interval=.08, what="editor closed")
+        open_site(b, w1, t)
+        active = b.call("boosts.state", domain="fixture.test")["active_id"]
+        site_click(b, w1, t, f"#toggle-{active}[state=enabled]")
+        site_element(b, w1, f"#toggle-{active}[state=disabled]")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "0px",
+                   timeout=5, interval=.08, what="visible Boost switch removed CSS")
+        site_click(b, w1, t, f"#toggle-{active}")
+        site_element(b, w1, f"#toggle-{active}[state=enabled]")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "21px",
+                   timeout=5, interval=.08, what="visible Boost switch restored CSS")
+
+        ctx.step("open_visible_boost_transfer")
+        site_click(b, w1, t, f"#edit-{active}")
+        site_click(b, w1, t, "#boost-share")
+        ctx.assert_eq(site_element(b, w1, "#transfer-submit")["text"], "Copy Boost",
+                      "share form exposes a local transfer")
+        site_click(b, w1, t, "#transfer-submit")
+        copied = wait_until(lambda: b.call("site_control.copied_boost", window=w1, id=active),
+                            timeout=5, interval=.08, what="Boost JSON on the clipboard")
+        ctx.assert_eq(copied, {"domain": "fixture.test", "version": "1",
+                               "custom_css": "body { text-indent: 21px !important; }"},
+                      "Copy Boost wrote the edited style")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#rename")
+        site_element(b, w1, "#rename-input:focus")
+        b.call("input.key", window=w1, chord="Escape")
+        site_element(b, w1, "#boost-name")
+        b.call("page.eval", target={"tab": t}, js="history.pushState(null, '', '#edit'); true")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#reset")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "0px",
+                   timeout=5, interval=.08, what="reset cleared the custom style")
+        site_click(b, w1, t, "#boost-name")
+        site_click(b, w1, t, "#receive")
+        site_click(b, w1, t, "#received")
+        site_element(b, w1, "#received:focus")
+        b.call("input.type", window=w1, text=json.dumps({
+            "domain": "fixture.test", "name": "Shared", "zap_selectors": [],
+            "custom_css": "body { text-indent: 17px !important; }",
+        }))
+        site_click(b, w1, t, "#transfer-submit")
+        wait_until(lambda: b.call("page.eval", target={"tab": t},
+                                  js="getComputedStyle(document.body).textIndent") == "17px",
+                   timeout=5, interval=.08, what="received style applied to the real page")
+        site_click(b, w1, t, "#close")
+        wait_until(lambda: not b.call("site_control.state", window=w1)["open"],
+                   timeout=5, interval=.08, what="received Boost editor closed")
+
+        ctx.step("after_6")
     b.call("pref.set", name="boosts.enabled", value=False)
     wait_until(
         lambda: b.call("page.eval", target={"tab": t}, js="getComputedStyle(document.body).textIndent") == "0px",
@@ -499,13 +779,75 @@ def p1_08_boosts_zap_and_import_sanitization(b: Any, fx: FixtureServer, ctx: Sce
         what="un-zapped element visible again",
     )
 
+    if ctx.is_open():
+        ctx.step("open_visible_zap")
+        new_editor(b, ctx, w1, t)
+        site_click(b, w1, t, "#zap")
+        site_element(b, w1, "#zap-bar")
+        site_element(b, w1, "#selection")
+        b.call("input.click", window=w1, target={"surface": "page", "tab": t, "selector": "#ad-banner"})
+        site_click(b, w1, t, "#zap-this")
+        display = "getComputedStyle(document.getElementById('ad-banner')).display"
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == "none",
+                   timeout=5, interval=.08, what="picked banner hidden in the page")
+        # A secondary press enters the button without activating Unhide.
+        site_element(b, w1, "#unhide-0")
+        b.call("input.click", window=w1, button="right",
+               target={"surface": "site", "tab": t, "selector": "#unhide-0"})
+        preview = "document.getElementById('ad-banner').hasAttribute('open-zap-unhide')"
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=preview),
+                   timeout=5, interval=.08, what="hover temporarily revealed the banner")
+        active = b.call("boosts.state", domain="fixture.test")["active_id"]
+        b.call("site_control.close", window=w1)
+        wait_until(lambda: not b.call("page.eval", target={"tab": t}, js=preview),
+                   timeout=5, interval=.08, what="closing the editor removed the preview")
+        ctx.assert_eq(b.call("page.eval", target={"tab": t}, js=display), "none",
+                      "the saved Zap still applies")
+        open_site(b, w1, t)
+        # The Edit affordance appears when the pointer enters its row.
+        site_click(b, w1, t, f"#toggle-{active}[state=enabled]")
+        site_click(b, w1, t, f"#toggle-{active}[state=disabled]")
+        site_click(b, w1, t, f"#edit-{active}")
+        site_click(b, w1, t, "#zap")
+        site_click(b, w1, t, "#unhide-0")
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == disp1,
+                   timeout=5, interval=.08, what="numbered Zap control restored banner")
+        site_click(b, w1, t, "#done")
+        site_click(b, w1, t, "#focus")
+        site_element(b, w1, "#selection")
+        b.call("input.click", window=w1, target={"surface": "page", "tab": t, "selector": "#keep-me"})
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == "none",
+                   timeout=5, interval=.08, what="Focus hides sibling")
+        ctx.assert_ne(b.call("page.eval", target={"tab": t},
+                             js="getComputedStyle(document.getElementById('keep-me')).display"),
+                      "none", "Focus keeps chosen element visible")
+        site_click(b, w1, t, "#focus")
+        wait_until(lambda: b.call("page.eval", target={"tab": t}, js=display) == disp1,
+                   timeout=5, interval=.08, what="Focus restores siblings")
+        site_click(b, w1, t, "#close")
+
     ctx.step("after_4")
-    san = b.call(
-        "boosts.import_shared",
-        domain="fixture.test",
-        custom_css="@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }",
-        zap_selectors=["#ad-banner", "#bad { color: red }"],
-    )
+    css = "@import url(https://evil.test/x.css); body { background: url(https://evil.test/a.png); color: green; }"
+    selectors = ["#ad-banner", "#bad { color: red }"]
+    if ctx.is_open():
+        def reject(**args):
+            try:
+                b.call("boosts.import_shared", custom_css=css, **args)
+            except ProtocolError as error:
+                ctx.assert_eq(error.code, "invalid_args", "invalid Boost returns a protocol error")
+            else:
+                ctx.assert_true(False, "invalid shared Boost accepted", actual=args)
+
+        reject(domain="fixture.test", zap_selectors=selectors)
+        reject(domain="fixture.test", zap_selectors=["#" + "a" * 4096])
+        for invalid in ["a), html :is(b", "body, .ad", "a[", ":is(b", "[title='x]", "a[(])"]:
+            reject(domain="fixture.test", zap_selectors=[invalid])
+        for invalid in [".", "..", "---", "-bad.example", "bad-.example", "a..b", "[::g]"]:
+            reject(domain=invalid)
+        selectors = ["#ad-banner", ':is(.ad, [title="x,y"])']
+        imported = b.call("boosts.import_shared", domain="[0:0:0:0:0:0:0:1]", custom_css=css, zap_selectors=selectors)
+        ctx.assert_eq(imported["zap_selectors"], selectors, "nested commas and IPv6 are valid")
+    san = b.call("boosts.import_shared", domain="fixture.test", custom_css=css, zap_selectors=selectors)
     ctx.assert_true("@import" not in san["sanitized_css"].lower(), "@import stripped", actual=san["sanitized_css"])
     ctx.assert_true("url(" not in san["sanitized_css"].lower(), "url() stripped", actual=san["sanitized_css"])
     ctx.assert_true(
@@ -550,6 +892,288 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         actual=lf2["items"],
     )
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_live_folder_visible_ui")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+
+        # Verify the rendered folder row for fid in the sidebar DOM.
+        row_info = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const f = document.querySelector('[data-open="folder"][data-id={json.dumps(fid)}]');
+                if (!f) return null;
+                const r = f.getBoundingClientRect();
+                const name = f.querySelector('[data-open="folder-name"]')?.textContent || '';
+                const rss = f.querySelector('g.live-rss-glyph');
+                return {{
+                    visible: r.width > 0 && r.height > 0 && f.checkVisibility(),
+                    width: r.width, height: r.height,
+                    live: f.hasAttribute('live-folder'),
+                    collapsed: f.hasAttribute('collapsed'),
+                    name,
+                    rssVisible: rss ? getComputedStyle(rss).display !== 'none' : false,
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered Live Folder row in sidebar",
+        )
+        ctx.assert_eq(row_info["live"], True, "rendered folder has live-folder attribute")
+        ctx.assert_eq(row_info["collapsed"], True, "rendered live folder starts collapsed")
+        ctx.assert_eq(row_info["name"], "News", "rendered live folder displays name")
+        ctx.assert_eq(row_info["rssVisible"], True, "rendered live folder displays fallback RSS icon")
+
+        # Drive creation from the visible sidebar context menu (RSS URL dialog).
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '[data-open="space-scroll"]'}, button="right")
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"menu-new-rss-live-folder\"]'))"),
+            timeout=4.0,
+            interval=0.1,
+            what="sidebar context menu shows Live Folder RSS Feed option",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="menu-new-rss-live-folder"]'})
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"),
+            timeout=4.0,
+            interval=0.1,
+            what="RSS URL dialog opened",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor input[name="url"]'})
+        b.call("input.type", window=w1, text=fx.url("rss-rich.xml"))
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor button[value="save"]'})
+
+        rich_fid = wait_until(
+            lambda: sb_eval("""(() => {
+                for (const f of document.querySelectorAll('[data-open="folder"][live-folder]')) {
+                    const name = f.querySelector('[data-open="folder-name"]')?.textContent || '';
+                    if (name === 'Rich Desk Feed') return f.dataset.id;
+                }
+                return null;
+            })()"""),
+            timeout=10.0,
+            interval=0.2,
+            what="UI-created RSS Live Folder fetched feed title",
+        )
+        # Wait for feed favicon and all 6 items to arrive.
+        rich_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["item_count"] == 6 and st.get("icon") else None,
+            timeout=8.0,
+            interval=0.2,
+            what="Rich Desk Feed fetched 6 items and feed favicon",
+        )
+        ctx.assert_true(str(rich_meta["icon"]).startswith("data:image/svg+xml;base64,"),
+                        "feed favicon fetched as data URI", actual=rich_meta["icon"])
+        icon_href = wait_until(
+            lambda: sb_eval(f"""document.querySelector('[data-open="folder"][data-id={json.dumps(rich_fid)}] g.icon > image')?.getAttribute('href') || ''"""),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered folder icon displays fetched feed favicon",
+        )
+        ctx.assert_true(icon_href.startswith("data:image/svg+xml;base64,"),
+                        "rendered SVG image href uses fetched feed favicon", actual=icon_href)
+
+        # Click rendered folder label to expand and verify item sublabel DOM.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'[data-open="folder"][data-id="{rich_fid}"] > [data-open="folder-label"]'})
+        sub_info = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const f = document.querySelector('[data-open="folder"][data-id={json.dumps(rich_fid)}]');
+                const tabs = f ? Array.from(f.querySelectorAll('[data-open="folder-items"] [data-open="tab"]')) : [];
+                if (tabs.length < 6) return null;
+                const first = tabs[0];
+                const sub = first.querySelector('[data-open="tab-sublabel"]');
+                const r = first.getBoundingClientRect();
+                return {{
+                    count: tabs.length,
+                    collapsed: f.hasAttribute('collapsed'),
+                    visible: r.width > 0 && r.height > 0 && first.checkVisibility(),
+                    showSublabel: first.hasAttribute('show-sublabel'),
+                    sublabelText: sub?.textContent || '',
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="expanded Live Folder renders child rows with sublabels",
+        )
+        ctx.assert_eq(sub_info["collapsed"], False, "clicking folder label expanded Live Folder")
+        ctx.assert_eq(sub_info["showSublabel"], True, "managed Live Folder item sets show-sublabel")
+        ctx.assert_eq(sub_info["sublabelText"], "Reporter A", "managed item renders author sublabel")
+
+        # Open Live Folder context menu via real right-click and verify options.
+        rich_label_sel = f'[data-open="folder"][data-id="{rich_fid}"] > [data-open="folder-label"]'
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        menu_items = wait_until(
+            lambda: sb_eval("""(() => {
+                const m = document.querySelector('#tab-menu:popover-open');
+                if (!m) return null;
+                return {
+                    status: Boolean(m.querySelector('[data-open="lf-status"]')),
+                    refresh: Boolean(m.querySelector('[data-open="lf-refresh"]')),
+                    interval: Boolean(m.querySelector('[data-open="lf-interval-menu"]')),
+                    editUrl: Boolean(m.querySelector('[data-open="lf-edit-url"]')),
+                    limit: Boolean(m.querySelector('[data-open="lf-limit-menu"]')),
+                    range: Boolean(m.querySelector('[data-open="lf-range-menu"]')),
+                    deleteBtn: Boolean(m.querySelector('[data-open="folder-menu-delete"]')),
+                    subfolder: Boolean(m.querySelector('[data-open="folder-menu-subfolder"]')),
+                };
+            })()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="Live Folder context menu rendered all Zen options",
+        )
+        ctx.assert_eq(menu_items["status"], True, "context menu has last-fetched status")
+        ctx.assert_eq(menu_items["refresh"], True, "context menu has Refresh")
+        ctx.assert_eq(menu_items["interval"], True, "context menu has Fetch Interval")
+        ctx.assert_eq(menu_items["editUrl"], True, "context menu has Feed URL")
+        ctx.assert_eq(menu_items["limit"], True, "context menu has Item Limit")
+        ctx.assert_eq(menu_items["range"], True, "context menu has Time Range")
+        ctx.assert_eq(menu_items["deleteBtn"], True, "context menu has Delete Folder")
+        ctx.assert_eq(menu_items["subfolder"], False, "Live Folder hides New Subfolder")
+
+        # Set Item Limit to 5 via real clicks in the context menu, then restore 10.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="5"]'})
+        wait_until(
+            lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 5 and st["item_count"] == 5,
+            timeout=6.0,
+            interval=0.15,
+            what="Item Limit 5 pruned items from 6 to 5",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-limit-menu\"]'))"), timeout=4.0, interval=0.1, what="limit menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="10"]'})
+        wait_until(
+            lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 10 and st["item_count"] == 6,
+            timeout=6.0,
+            interval=0.15,
+            what="Item Limit 10 restored all 6 items",
+        )
+
+        # Set Time Range to Last hour (3600000ms) -> filters out 2h-old Old Story 6.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-range-menu\"]'))"), timeout=4.0, interval=0.1, what="range menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-range-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-time-range"][data-value="3600000"]'})
+        tr_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["time_range_ms"] == 3600000 and st["item_count"] == 5 else None,
+            timeout=6.0,
+            interval=0.15,
+            what="Time Range 1h filtered out Old Story 6",
+        )
+        ctx.assert_true(
+            all(not it["url"].endswith("/p/rich-old") for it in tr_meta["items"]),
+            "Old Story 6 filtered by Time Range",
+            actual=tr_meta["items"],
+        )
+
+        # Click Refresh menu entry -> updates last_fetched_ms.
+        prev_fetched = tr_meta["last_fetched_ms"]
+        time.sleep(0.05)
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-refresh\"]'))"), timeout=4.0, interval=0.1, what="refresh menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-refresh"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["last_fetched_ms"] > prev_fetched,
+            timeout=6.0,
+            interval=0.15,
+            what="Refresh menu item fetched and updated last_fetched_ms",
+        )
+
+        # Set Fetch Interval to 15 minutes via real clicks in the context menu.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-interval-menu\"]'))"), timeout=4.0, interval=0.1, what="interval menu visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval-menu"] > summary'})
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval"][data-value="900000"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["interval_ms"] == 900000,
+            timeout=5.0,
+            interval=0.1,
+            what="Fetch Interval updated to 15 minutes",
+        )
+
+        # Rename Folder via context menu -> updates folder name in model and DOM.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-rename\"]'))"), timeout=4.0, interval=0.1, what="rename menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-rename"]'})
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#folder-editor[open]'))"), timeout=4.0, interval=0.1, what="folder rename dialog opened")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#folder-editor input[name="name"]'})
+        b.call("input.key", window=w1, chord="Accel+A")
+        b.call("input.type", window=w1, text="Renamed Desk")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#folder-editor button[value="save"]'})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["name"] == "Renamed Desk",
+            timeout=5.0,
+            interval=0.1,
+            what="Rename Folder updated name",
+        )
+
+        # Unload All Tabs via context menu -> unloads a loaded child tab.
+        sample_tab = b.call("live_folder.get", folder=rich_fid)["items"][0]
+        b.call("tab.activate", window=w1, tab=sample_tab["tab"])
+        b.wait_for_load(sample_tab["tab"], expected_url=sample_tab["url"])
+        b.call("tab.activate", window=w1, tab=l0)
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-unload\"]'))"), timeout=4.0, interval=0.1, what="unload menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-unload"]'})
+        wait_until(
+            lambda: b.call("tab.get", tab=sample_tab["tab"])["loaded"] is False,
+            timeout=5.0,
+            interval=0.1,
+            what="Unload All Tabs unloaded managed tab",
+        )
+
+        # Edit Feed URL to a slow feed, then immediately edit again to rss-alt.xml while in flight:
+        # verifies URL edit fetches new feed AND cancels/ignores stale in-flight response.
+        def _edit_feed_url(new_url: str) -> None:
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+            wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-edit-url\"]'))"), timeout=4.0, interval=0.1, what="edit URL menu item visible")
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-edit-url"]'})
+            wait_until(lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"), timeout=4.0, interval=0.1, what="edit URL dialog opened")
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor input[name="url"]'})
+            b.call("input.key", window=w1, chord="Accel+A")
+            b.call("input.type", window=w1, text=new_url)
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor button[value="save"]'})
+
+        _edit_feed_url(fx.url("rss-slow.xml?delay=1200"))
+        wait_until(
+            lambda: b.call("live_folder.get", folder=rich_fid)["loading"] is True,
+            timeout=4.0,
+            interval=0.05,
+            what="slow feed refresh started in flight",
+        )
+        _edit_feed_url(fx.url("rss-alt.xml"))
+        alt_meta = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["url"] == fx.url("rss-alt.xml")
+            and sorted(it["url"] for it in st["items"]) == [fx.url("p/alt-1"), fx.url("p/alt-2")] else None,
+            timeout=6.0,
+            interval=0.1,
+            what="URL edit fetched rss-alt.xml immediately",
+        )
+        time.sleep(1.5)
+        after_slow = b.call("live_folder.get", folder=rich_fid)
+        ctx.assert_eq(
+            sorted(it["url"] for it in after_slow["items"]),
+            [fx.url("p/alt-1"), fx.url("p/alt-2")],
+            "stale in-flight slow feed response did not overwrite edited URL items",
+        )
+        ctx.assert_eq(alt_meta["url"], fx.url("rss-alt.xml"), "edited feed URL persisted")
+
+        # Delete UI-created Live Folder via context menu before continuing.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
+        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-delete\"]'))"), timeout=4.0, interval=0.1, what="delete menu item visible")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-delete"]'})
+        wait_until(
+            lambda: sb_eval(f"!document.querySelector('[data-open=\"folder\"][data-id={json.dumps(rich_fid)}]')"),
+            timeout=5.0,
+            interval=0.1,
+            what="UI-created Live Folder removed from DOM on delete",
+        )
+        try:
+            b.call("live_folder.get", folder=rich_fid)
+        except ProtocolError as pe:
+            ctx.assert_eq(pe.code, "no_such_folder", "deleted Live Folder removed from C++ service")
+        else:
+            raise ScenarioFailure(ctx.current_step, "assert", "deleted Live Folder still returned by live_folder.get")
+
     ctx.step("after_3")
     item1 = next(it for it in lf2["items"] if it["url"].endswith("/p/rss-1"))
     b.call("tab.close", tab=item1["tab"])
@@ -567,6 +1191,40 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
     lf4 = b.call("live_folder.get", folder=fid)
     ctx.assert_eq(lf4["item_count"], 1, "removed feed item pruned from folder")
     ctx.assert_true(lf4["items"][0]["url"].endswith("/p/rss-2"), "only rss-2 remains", actual=lf4["items"])
+
+    if ctx.is_open():
+        ctx.step("open_window_close_and_restart")
+        item = lf4["items"][0]
+        w2 = b.call("window.new", synced=True)["window"]
+        b.call("window.focus", window=w2)
+        b.call("tab.activate", window=w2, tab=item["tab"])
+        b.wait_for_load(item["tab"], expected_url=item["url"])
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 1, "peer still lists live item")
+        b.call("window.close", window=w2)
+        wait_until(lambda: b.call("tab.get", tab=item["tab"], window=w1)["live_in_window"] == w1,
+                   timeout=10, interval=0.1, what="live item returned from closed window")
+        wait_durable(b, [item["tab"]])
+        b.quit()
+        b.relaunch()
+        b.call("live_folder.refresh", folder=fid)
+        restored = b.call("live_folder.get", folder=fid)
+        ctx.assert_eq([it["url"] for it in restored["items"]], [item["url"]],
+                      "window close and quit preserve live items and explicit dismissals")
+        # Force a fresh insertion so a restored tab cannot conceal a dismissal.
+        fx.rss_drop_ids.update({"rss-1", "rss-2"})
+        b.call("live_folder.refresh", folder=fid)
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 0, "empty feed pruned")
+        fx.rss_drop_ids.difference_update({"rss-1", "rss-2"})
+        b.call("live_folder.refresh", folder=fid)
+        fresh = b.call("live_folder.get", folder=fid)
+        ctx.assert_eq([it["url"] for it in fresh["items"]], [item["url"]], "live item can return after restart")
+        restored_window = b.call("window.list")[0]["id"]
+        restored_tab = fresh["items"][0]["tab"]
+        b.call("tab.activate", tab=restored_tab, window=restored_window)
+        b.wait_for_load(restored_tab, expected_url=item["url"])
+        b.call("input.key", window=restored_window, chord="Accel+W")
+        b.call("live_folder.refresh", folder=fid)
+        ctx.assert_eq(b.call("live_folder.get", folder=fid)["item_count"], 0, "Accel+W dismisses the item")
 
 
 def p1_10_live_folder_http_error_preserves_tabs(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -588,6 +1246,66 @@ def p1_10_live_folder_http_error_preserves_tabs(b: Any, fx: FixtureServer, ctx: 
     lf3 = b.call("live_folder.get", folder=fid)
     ctx.assert_eq(lf3["error"], "failed-fetch", "HTTP 503 enters failed-fetch error state")
     ctx.assert_eq(lf3["item_count"], 2, "existing managed tabs preserved during fetch error")
+
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_live_folder_error_ui_and_retry")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        btn_sel = f'[data-open="folder"][data-id="{fid}"] > [data-open="folder-reset"][live-folder-action="{fid}"]'
+        err_btn = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(btn_sel)});
+                if (!btn) return null;
+                const r = btn.getBoundingClientRect();
+                const svg = btn.querySelector('.live-folder-error-icon');
+                return {{
+                    visible: r.width > 0 && r.height > 0 && btn.checkVisibility(),
+                    error: btn.getAttribute('data-error'),
+                    iconVisible: svg ? getComputedStyle(svg).display !== 'none' : false,
+                }};
+            }})()""")) and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="visible Live Folder error indicator button",
+        )
+        ctx.assert_eq(err_btn["error"], "failed-fetch", "error button reflects failed-fetch state")
+        ctx.assert_eq(err_btn["iconVisible"], True, "error warning SVG is visible")
+
+        # Recover feed and click the visible error retry button with real input.click.
+        fx.rss_flaky_fail = False
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": btn_sel})
+        wait_until(
+            lambda: b.call("live_folder.get", folder=fid)["error"] is None,
+            timeout=8.0,
+            interval=0.15,
+            what="clicking error indicator retried fetch and cleared error",
+        )
+        wait_until(
+            lambda: sb_eval(f"!document.querySelector({json.dumps(btn_sel)})"),
+            timeout=5.0,
+            interval=0.1,
+            what="error indicator cleared from sidebar DOM after retry",
+        )
+
+        # Failed first fetch with empty name must keep name empty (no hostname fallback),
+        # then populate real feed title once a retry succeeds.
+        fx.rss_flaky_fail = True
+        unnamed_fid = b.call("live_folder.create", window=w1, type="rss", url=fx.url("rss-flaky"), name="")["folder"]
+        unnamed_err = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=unnamed_fid))["error"] == "failed-fetch" and not st["loading"] else None,
+            timeout=6.0,
+            interval=0.1,
+            what="unnamed Live Folder failed first fetch",
+        )
+        ctx.assert_eq(unnamed_err["name"], "", "failed first fetch does not invent hostname as folder name")
+        fx.rss_flaky_fail = False
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'[data-open="folder"][data-id="{unnamed_fid}"] > [data-open="folder-reset"][live-folder-action="{unnamed_fid}"]'})
+        unnamed_ok = wait_until(
+            lambda: st if (st := b.call("live_folder.get", folder=unnamed_fid))["error"] is None and st["name"] == "Flaky Feed" else None,
+            timeout=6.0,
+            interval=0.1,
+            what="retry populated real feed title on previously unnamed Live Folder",
+        )
+        ctx.assert_eq(unnamed_ok["name"], "Flaky Feed", "successful fetch populated feed title")
 
 
 # =============================================================================
@@ -621,6 +1339,43 @@ def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: Scenario
         "loaded test extension appears in Site Control",
         actual=st2["addons"],
     )
+
+    if ctx.is_open():
+        ctx.step("open_visible_extensions")
+        b.call("site_control.close", window=w1)
+        panel = open_site(b, w1, t)
+        ctx.assert_eq(panel["width"], 220, "Site Control width")
+        tile = site_element(b, w1, "#addon-" + ext_id)
+        ctx.assert_eq([tile["width"], tile["height"]], [44, 32], "installed extension tile geometry")
+        ctx.assert_eq(site_element(b, w1, "#security")["text"], "Not Secure", "HTTP identity rendered")
+        protection = site_element(b, w1, "#permission-site-protection[state=allow] small")
+        ctx.assert_eq(protection["text"], "Enabled", "Tracking Protection is on by default")
+        site_click(b, w1, t, "#permission-site-protection[state=allow]")
+        site_click(b, w1, t, "#permission-site-protection[state=block]")
+        site_element(b, w1, "#permission-site-protection[state=allow]")
+        fx.ext_query({"q": "events"})
+        site_click(b, w1, t, "#addon-" + ext_id)
+        wait_until(lambda: {"type": "action", "url": url} in fx.ext_query({"q": "events"}),
+                   timeout=5, interval=.08, what="extension received action.onClicked for this tab")
+        open_site(b, w1, t)
+        site_click(b, w1, t, "#actions")
+        site_element(b, w1, "#menu-manage")
+        b.call("input.key", window=w1, chord="Escape")
+        site_element(b, w1, "#site-control")
+        wait_until(lambda: not b.call("site_control.rendered", window=w1, selector="#actions-menu"),
+                   timeout=5, interval=.08, what="Escape dismissed only the menu")
+        b.call("input.key", window=w1, chord="Accel+T")
+        ctx.assert_eq(b.call("ui.state", window=w1)["urlbar"]["open"], True, "URL bar opened")
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False,
+                      "floating URL bar closed Site Control")
+        b.call("input.key", window=w1, chord="Escape")
+        open_site(b, w1, t)
+        site_click(b, w1, t, "#actions")
+        site_click(b, w1, t, "#menu-manage")
+        wait_until(lambda: any(tab["url"].startswith("chrome://extensions")
+                               for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+                   timeout=8, interval=.08, what="Manage Extensions opened Chromium's extension manager")
+        b.call("tab.activate", window=w1, tab=t)
 
     ctx.step("after_3")
     b.call("site_control.close", window=w1)
@@ -660,6 +1415,228 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
     geo3 = next((p for p in st3["permissions"] if p["id"] == "geo"), None)
     ctx.assert_true(geo3 is not None and geo3["state"] == "block", "geo block persisted on reopen", actual=geo3)
     b.call("site_control.close", window=w1)
+
+    if ctx.is_open():
+        ctx.step("open_permission_container_boundary")
+        a = b.call("container.create", name="Container A")["container"]
+        other = b.call("container.create", name="Container B")["container"]
+        ta = b.call("tab.open", window=w1, url=url, container=a, foreground=True)["tab"]
+        b.wait_for_load(ta, expected_url=url)
+        b.call("site_control.set_permission", tab=ta, permission="geo", state="allow")
+        b.call("site_control.open", window=w1)
+        granted = b.call("site_control.state", window=w1)["permissions"]
+        ctx.assert_true({"id": "geo", "state": "allow"} in granted, "A has an explicit geo grant", actual=granted)
+        tb = b.call("tab.open", window=w1, url=url, container=other, foreground=True)["tab"]
+        b.wait_for_load(tb, expected_url=url)
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False, "switch closes Site Control")
+        b.call("site_control.open", window=w1)
+        separate = b.call("site_control.state", window=w1)["permissions"]
+        ctx.assert_true(all(p["id"] != "geo" for p in separate),
+                        "B sees neither A's grant nor the default container block", actual=separate)
+        dest = fx.url("p/site-perm-next")
+        b.call("tab.navigate", tab=tb, url=dest)
+        b.wait_for_load(tb, expected_url=dest)
+        ctx.assert_eq(b.call("site_control.state", window=w1)["open"], False, "navigation closes Site Control")
+
+        # Loopback is a secure context on both platforms. Probe the page APIs
+        # without a simulated gesture or a browser-wide permission override.
+        secure = f"http://127.0.0.1:{fx.port}/media"
+
+        def evaluate(tab, js):
+            return b.call("page.eval", target={"tab": tab}, js=js)
+
+        def result(tab, key):
+            return wait_until(lambda: evaluate(tab, f"document.body.dataset.{key}"),
+                              timeout=6, interval=.08, what=f"page result for {key}")
+
+        def choose(tab, permission, state):
+            b.call("site_control.set_permission", tab=tab, permission=permission, state=state)
+
+        def query(tab):
+            evaluate(tab, """delete document.body.dataset.status;
+                navigator.permissions.query({name:'geolocation'}).then(s => {
+                    window.geoStatus = s;
+                    s.onchange = () => { document.body.dataset.changed = s.state };
+                    document.body.dataset.status = s.state;
+                }); true""")
+            return result(tab, "status")
+
+        ctx.step("open_permission_runtime")
+        for tab in (t, ta, tb):
+            b.call("tab.navigate", tab=tab, url=secure)
+            b.wait_for_load(tab, expected_url=secure)
+        choose(t, "geo", "block")
+        choose(ta, "geo", "block")
+        ctx.assert_eq(query(ta), "denied", "A explicitly denies geolocation")
+        ctx.assert_eq(query(tb), "prompt", "B inherits neither block")
+        choose(ta, "geo", "default")
+        ctx.assert_eq(result(ta, "changed"), "prompt", "PermissionStatus changes in A")
+        ctx.assert_eq(query(tb), "prompt", "B remains undecided")
+        ctx.assert_eq(evaluate(tb, "document.body.dataset.changed || 'none'"), "none", "no event in B")
+        ctx.assert_eq(query(ta), "prompt", "reset clears only A")
+        ctx.assert_eq(query(t), "denied", "default container keeps its block")
+
+        ctx.step("open_visible_permission_enforcement")
+        b.call("tab.activate", window=w1, tab=ta)
+        choose(ta, "geo", "allow")
+        choose(ta, "desktop-notification", "allow")
+        # An OS location prompt is independent of the browser's site grant.
+        # Notifications expose both ends of the grant directly to this page.
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "A has a real grant")
+        open_site(b, w1, ta)
+
+        def toolbar_height():
+            return b.call("site_control.state", window=w1)["developer_toolbar_height"]
+
+        ctx.assert_eq(toolbar_height(), 40, "local pane shows the Developer Toolbar")
+        page_height = evaluate(ta, "window.innerHeight")
+        site_click(b, w1, ta, "#permission-developer-mode[state=allow]")
+        site_element(b, w1, "#permission-developer-mode[state=block]")
+        ctx.assert_eq(toolbar_height(), 0, "Developer Toolbar removed from pane")
+        wait_until(lambda: evaluate(ta, "window.innerHeight") == page_height + 40,
+                   timeout=5, interval=.08, what="page gained the toolbar's 40 pixels")
+        site_click(b, w1, ta, "#permission-developer-mode[state=block]")
+        site_element(b, w1, "#permission-developer-mode[state=allow]")
+        ctx.assert_eq(toolbar_height(), 40, "Developer Toolbar restored to pane")
+        wait_until(lambda: evaluate(ta, "window.innerHeight") == page_height,
+                   timeout=5, interval=.08, what="page returned to its original height")
+        site_click(b, w1, ta, "#permission-geo[state=allow]")
+        row = site_element(b, w1, "#permission-geo[state=block]")
+        ctx.assert_eq(row["height"], 34, "permission control has a full badge hit target")
+        ctx.assert_eq(query(ta), "denied", "visible row blocks geolocation in A")
+        ctx.assert_eq(query(tb), "prompt", "visible row does not change B")
+        site_click(b, w1, ta, "#permission-geo[state=block]")
+        site_element(b, w1, "#permission-geo[state=allow]")
+        ctx.assert_true({"id": "geo", "state": "allow"} in b.call("site_control.state", window=w1)["permissions"],
+                        "visible row restores the site grant")
+        site_click(b, w1, ta, "#permission-desktop-notification[state=allow]")
+        site_element(b, w1, "#permission-desktop-notification[state=block]")
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "denied", "visible control revokes A's grant")
+        ctx.assert_eq(evaluate(tb, "Notification.permission"), "default", "B remains undecided")
+        site_click(b, w1, ta, "#permission-desktop-notification[state=block]")
+        site_element(b, w1, "#permission-desktop-notification[state=allow]")
+        ctx.assert_eq(evaluate(ta, "Notification.permission"), "granted", "visible control restores A's grant")
+        b.call("site_control.close", window=w1)
+        choose(ta, "geo", "default")
+        b.call("tab.activate", window=w1, tab=tb)
+
+        ctx.step("open_tracking_protection")
+        # Both hosts are trustworthy loopback origins, but they are different
+        # sites. Seed an unpartitioned SameSite=None cookie as first party.
+        seed = f"http://localhost:{fx.port}/cookie-seed"
+        for tab in (t, ta, tb):
+            b.call("tab.navigate", tab=tab, url=seed)
+            b.wait_for_load(tab, expected_url=seed)
+            ctx.assert_eq(evaluate(tab, "document.cookie"), "probe=present",
+                          "first-party cookies work with protection enabled")
+            b.call("tab.navigate", tab=tab, url=secure)
+            b.wait_for_load(tab, expected_url=secure)
+
+        def probe(tab, expected):
+            evaluate(tab, f"""(() => {{
+              delete document.body.dataset.cookieProbe;
+              const frame = document.createElement('iframe');
+              window.addEventListener('message', function receive(event) {{
+                if (event.source !== frame.contentWindow) return;
+                window.removeEventListener('message', receive);
+                document.body.dataset.cookieProbe = event.data;
+                frame.remove();
+              }});
+              frame.src = 'http://localhost:{fx.port}/cookie-probe';
+              document.body.append(frame);
+            }})(); true""")
+            ctx.assert_eq(result(tab, "cookieProbe"), expected, "cross-site Cookie header")
+
+        for tab in (t, ta, tb):
+            probe(tab, "absent")
+        for tab, isolated in ((ta, (t, tb)), (t, (ta, tb))):
+            b.call("tab.activate", window=w1, tab=tab)
+            open_site(b, w1, tab)
+            site_click(b, w1, tab, "#permission-site-protection[state=allow]")
+            site_element(b, w1, "#permission-site-protection[state=block]")
+            probe(tab, "received")
+            for other_tab in isolated:
+                probe(other_tab, "absent")
+            site_click(b, w1, tab, "#permission-site-protection[state=block]")
+            site_element(b, w1, "#permission-site-protection[state=allow]")
+            probe(tab, "absent")
+            b.call("site_control.close", window=w1)
+        b.call("tab.activate", window=w1, tab=tb)
+
+        ctx.step("open_permission_embedding")
+        choose(ta, "desktop-notification", "allow")
+        for tab, expected in ((ta, "granted"), (tb, "prompt")):
+            evaluate(tab, """navigator.permissions.query({name:'notifications'}).then(s => {
+                    document.body.dataset.notifications = s.state;
+                }); true""")
+            ctx.assert_eq(result(tab, "notifications"), expected, "only A has a notification grant")
+            if tab == tb:
+                choose(tb, "desktop-notification", "block")
+            evaluate(tab, "document.dispatchEvent(new Event('check-worker'))")
+            ctx.assert_eq(result(tab, "worker"), "granted" if tab == ta else "denied",
+                          "service worker uses its own partition")
+            choose(tab, "sensors", "allow" if tab == ta else "block")
+            evaluate(tab, """navigator.permissions.query({name:'accelerometer'}).then(s => {
+                    document.body.dataset.sensors = s.state;
+                }); true""")
+            ctx.assert_eq(result(tab, "sensors"), "granted" if tab == ta else "denied",
+                          "sensor access follows the container rule")
+        parent_url = f"http://localhost:{fx.port}/p/parent"
+        parent = b.call("tab.open", window=w1, url=parent_url, container=a, foreground=True)["tab"]
+        b.wait_for_load(parent, expected_url=parent_url)
+        evaluate(parent, f"""(() => {{
+            const frame = document.createElement('iframe');
+            addEventListener('message', e => {{
+                if (e.source === frame.contentWindow && e.origin === 'http://127.0.0.1:{fx.port}')
+                    document.body.dataset.embedded = e.data;
+            }});
+            frame.src = 'http://127.0.0.1:{fx.port}/permission-frame';
+            document.body.append(frame);
+            return true;
+        }})()""")
+        ctx.assert_eq(result(parent, "embedded"), "denied", "grant does not cross embedding origins")
+
+        ctx.step("open_popup_runtime")
+        choose(ta, "popup", "allow")
+        choose(tb, "popup", "block")
+        for tab, expected in ((ta, True), (tb, False)):
+            b.call("tab.activate", window=w1, tab=tab)
+            allowed = evaluate(tab, """(() => {
+                const popup = window.open('about:blank');
+                if (popup) popup.close();
+                return !!popup;
+            })()""")
+            ctx.assert_eq(allowed, expected, "window.open respects the container popup rule")
+
+        ctx.step("open_media_runtime")
+        for tab, state in ((ta, "allow"), (tb, "block")):
+            b.call("tab.activate", window=w1, tab=tab)
+            choose(tab, "autoplay", state)
+            choose(tab, "sound", state)
+            evaluate(tab, """document.querySelector('audio').play().then(
+                () => { document.body.dataset.play = 'playing' },
+                e => { document.body.dataset.play = e.name }); true""")
+            ctx.assert_eq(result(tab, "play"), "playing" if tab == ta else "NotAllowedError",
+                          "unprompted audio playback follows autoplay")
+            if tab == tb:
+                b.call("input.click", window=w1, target={"surface": "page", "tab": tab, "selector": "#play"})
+            card = wait_until(lambda: next((c for c in b.call("media.state", window=w1)["cards"]
+                                           if c["tab"] == tab and c["playing"]), None),
+                              timeout=6, interval=.1, what="playing audio session")
+            ctx.assert_eq(card["muted"], tab == tb, "sound rule controls actual WebContents mute")
+        cards = b.call("media.state", window=w1)["cards"]
+        ctx.assert_eq(next(c["muted"] for c in cards if c["tab"] == ta), False,
+                      "B's sound block leaves A playing unmuted")
+
+        ctx.step("open_developer_mode_unlocked")
+        b.call("tab.activate", window=w1, tab=t)
+        b.call("tab.navigate", tab=t, url=url)
+        b.wait_for_load(t, expected_url=url)
+        open_site(b, w1, t)
+        ctx.assert_eq(toolbar_height(), 0, "a non-local site defaults to disabled")
+        site_click(b, w1, t, "#permission-developer-mode[state=block]")
+        site_element(b, w1, "#permission-developer-mode[state=allow]")
+        ctx.assert_eq(toolbar_height(), 40, "visiting a local host unlocked the switch elsewhere")
 
 
 # =============================================================================
@@ -701,6 +1678,255 @@ def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: Sce
     ctx.assert_eq(c0["artist"], "Tester", "media card displays MediaSession artist")
     ctx.assert_eq(c0["playing"], True, "media card playing")
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_media_bar_visible_ui")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        card_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        dom_card = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const bar = document.querySelector('[data-open="media-controls"]');
+                const card = document.querySelector({json.dumps(card_sel)});
+                if (!bar || bar.hidden || !card) return null;
+                const br = bar.getBoundingClientRect();
+                const cr = card.getBoundingClientRect();
+                return {{
+                    barVisible: br.width > 0 && br.height > 0 && bar.checkVisibility(),
+                    cardVisible: cr.width > 0 && cr.height > 0 && card.checkVisibility(),
+                    barWidth: br.width, barHeight: br.height,
+                    title: card.querySelector('[data-open="media-title"]')?.textContent || '',
+                    artist: card.querySelector('[data-open="media-artist"]')?.textContent || '',
+                    playing: card.classList.contains('playing'),
+                    muted: card.hasAttribute('muted'),
+                    playDisabled: card.querySelector('[data-open="media-playpause"]')?.disabled,
+                    nextDisabled: card.querySelector('[data-open="media-next"]')?.disabled,
+                    prevDisabled: card.querySelector('[data-open="media-prev"]')?.disabled,
+                }};
+            }})()""")) and info["barVisible"] and info["cardVisible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media bar and card in sidebar DOM",
+        )
+        ctx.assert_true(dom_card["barWidth"] > 100 and dom_card["barHeight"] >= 28,
+                        "media bar has non-trivial rendered geometry", actual=dom_card)
+        ctx.assert_eq(dom_card["title"], "Track One", "rendered media card title matches")
+        ctx.assert_eq(dom_card["artist"], "Tester", "rendered media card artist matches")
+        ctx.assert_eq(dom_card["playing"], True, "rendered media card has playing state")
+        ctx.assert_eq(dom_card["playDisabled"], False, "play/pause button enabled")
+        ctx.assert_eq(dom_card["nextDisabled"], False, "nexttrack button enabled")
+        ctx.assert_eq(dom_card["prevDisabled"], False, "previoustrack button enabled")
+
+        layout = b.call("ui.layout", window=w1)
+        mc_region = layout["regions"].get("media_controls")
+        ctx.assert_true(mc_region is not None and mc_region["visible"] and mc_region["height"] >= 28,
+                        "ui.layout reports visible media_controls region", actual=mc_region)
+
+        # Click rendered nexttrack button via real input.click and verify page handler fired.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-next"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('next-count').textContent") == "1",
+            timeout=5.0,
+            interval=0.1,
+            what="real click on media-next triggered MediaSession nexttrack handler",
+        )
+
+        # Click rendered mute button via real input.click -> mutes, click again -> unmutes.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.hasAttribute('muted') === true"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered mute click set muted attribute",
+        )
+        ctx.assert_eq(next(c for c in b.call("media.state", window=w1)["cards"] if c["tab"] == a)["muted"], True,
+                      "C++ model agrees mute toggled on via visible button")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.hasAttribute('muted') === false"),
+            timeout=5.0,
+            interval=0.1,
+            what="second mute click unmuted card",
+        )
+
+        # Verify playing tab row shows Zen's speaker audio indicator and click toggles mute without switching tabs.
+        tab_audio_sel = f'[data-open="tab"][data-id="{a}"] [data-open="tab-audio"]'
+        audio_btn = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const row = document.querySelector('[data-open="tab"][data-id={json.dumps(a)}]');
+                const btn = row?.querySelector('[data-open="tab-audio"]');
+                if (!row || !btn) return null;
+                const r = btn.getBoundingClientRect();
+                const playingIcon = btn.querySelector('.icon-playing');
+                const mutedIcon = btn.querySelector('.icon-muted');
+                return {{
+                    audible: row.hasAttribute('audible'),
+                    muted: row.hasAttribute('muted'),
+                    visible: r.width > 0 && r.height > 0 && btn.checkVisibility(),
+                    playingShown: playingIcon ? getComputedStyle(playingIcon).display !== 'none' : false,
+                    mutedShown: mutedIcon ? getComputedStyle(mutedIcon).display !== 'none' : false,
+                }};
+            }})()""")) and info["audible"] and info["visible"] else None,
+            timeout=5.0,
+            interval=0.1,
+            what="playing tab row displays speaker audio button",
+        )
+        ctx.assert_eq(audio_btn["playingShown"], True, "tab audio button displays playing speaker icon")
+        ctx.assert_eq(audio_btn["mutedShown"], False, "tab audio button hides muted icon while unmuted")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": tab_audio_sel})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const row = document.querySelector('[data-open="tab"][data-id={json.dumps(a)}]');
+                const mutedIcon = row?.querySelector('[data-open="tab-audio"] .icon-muted');
+                return Boolean(row?.hasAttribute('muted')) && mutedIcon && getComputedStyle(mutedIcon).display !== 'none';
+            }})()"""),
+            timeout=5.0,
+            interval=0.1,
+            what="clicking tab audio button muted tab and switched to muted speaker icon",
+        )
+        ctx.assert_eq(b.call("ui.state", window=w1)["content"]["tab"], b_tab,
+                      "clicking tab audio button did not switch active tab")
+        ctx.assert_eq(next(c for c in b.call("media.state", window=w1)["cards"] if c["tab"] == a)["muted"], True,
+                      "tab audio button click updated C++ mute state")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": tab_audio_sel})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector('[data-open=\"tab\"][data-id={json.dumps(a)}]')?.hasAttribute('muted') === false"),
+            timeout=5.0,
+            interval=0.1,
+            what="second tab audio button click unmuted tab",
+        )
+
+        # Click rendered play/pause button via real input.click -> assert real fixture <audio>.paused transitions.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.classList.contains('playing') === false")
+            and b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="rendered play/pause click paused fixture audio element",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: sb_eval(f"document.querySelector({json.dumps(card_sel)})?.classList.contains('playing') === true")
+            and b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="second play/pause click resumed fixture audio element",
+        )
+
+        # Pause tab A temporarily to isolate seek, PiP hide, and disabled-actions checks.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="tab A paused before seek/PiP checks",
+        )
+        b.call("media.action", window=w1, tab=a, action="close")
+
+        # Seekable + PiP tab: verify real seek updates audio.currentTime and PiP hides the media bar.
+        seek_url = fx.url("media?title=Seekable&artist=DJ&seek=1&pip=1")
+        seek_tab = b.call("tab.open", window=w1, url=seek_url, space=s1, foreground=True)["tab"]
+        b.wait_for_load(seek_tab, expected_url=seek_url)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": seek_tab, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        seek_card_sel = f'[data-open="media-card"][data-tab-id="{seek_tab}"]'
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(seek_card_sel)})?.checkVisibility())"),
+            timeout=6.0,
+            interval=0.1,
+            what="seekable media card visible",
+        )
+        # Focus within card to reveal progress bar, click center (50% of 5s = 2.5s), verify audio.currentTime moved.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{seek_card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const bar = document.querySelector({json.dumps(seek_card_sel + ' [data-open="media-progress-bar"]')});
+                const soh = bar?.closest('.show-on-hover');
+                if (!bar || !soh || bar.disabled) return false;
+                const r = bar.getBoundingClientRect();
+                return r.width > 20 && r.height > 0 && bar.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="seek progress bar revealed and enabled",
+        )
+        b.call("page.eval", target={"tab": seek_tab}, js="document.getElementById('player').currentTime = 0.05; true")
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{seek_card_sel} [data-open="media-progress-bar"]'})
+        seeked_time = wait_until(
+            lambda: t if (t := b.call("page.eval", target={"tab": seek_tab}, js="document.getElementById('player').currentTime")) >= 2.0 else None,
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media-progress-bar moved fixture audio.currentTime",
+        )
+        ctx.assert_true(2.0 <= seeked_time <= 4.9, "seek updated audio.currentTime near midpoint", actual=seeked_time)
+
+        # Enter Picture-in-Picture on seek_tab -> backgrounding it must hide the media bar; exiting PiP restores it.
+        b.call("tab.activate", tab=seek_tab, window=w1)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": seek_tab, "selector": "#enter-pip"})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": seek_tab}, js="Boolean(document.pictureInPictureElement)") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="seek_tab entered Picture-in-Picture",
+        )
+        b.call("tab.activate", tab=b_tab, window=w1)
+        time.sleep(0.8)
+        ctx.assert_eq(b.call("media.state", window=w1)["bar_visible"], False,
+                      "PiP hides media bar even when tab is backgrounded")
+        ctx.assert_eq(sb_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"), True,
+                      "media bar stays hidden in DOM while tab is in PiP")
+        b.call("page.eval", target={"tab": seek_tab}, js="document.exitPictureInPicture(); true")
+        wait_until(
+            lambda: b.call("media.state", window=w1)["bar_visible"] is True
+            and sb_eval(f"Boolean(document.querySelector({json.dumps(seek_card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="exiting PiP restored media bar for background playing tab",
+        )
+        b.call("tab.close", tab=seek_tab)
+
+        # Minimal MediaSession tab (no next/prev/seek handlers): unsupported actions must be disabled.
+        min_url = fx.url("media?title=Minimal&artist=Solo&minimal=1")
+        min_tab = b.call("tab.open", window=w1, url=min_url, space=s1, foreground=True)["tab"]
+        b.wait_for_load(min_tab, expected_url=min_url)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": min_tab, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        min_card_sel = f'[data-open="media-card"][data-tab-id="{min_tab}"]'
+        min_btns = wait_until(
+            lambda: info if (info := sb_eval(f"""(() => {{
+                const c = document.querySelector({json.dumps(min_card_sel)});
+                if (!c || !c.checkVisibility()) return null;
+                return {{
+                    playDisabled: Boolean(c.querySelector('[data-open="media-playpause"]')?.disabled),
+                    nextDisabled: Boolean(c.querySelector('[data-open="media-next"]')?.disabled),
+                    prevDisabled: Boolean(c.querySelector('[data-open="media-prev"]')?.disabled),
+                    seekDisabled: Boolean(c.querySelector('[data-open="media-progress-bar"]')?.disabled),
+                    posHidden: c.hasAttribute('media-position-hidden'),
+                }};
+            }})()""")) else None,
+            timeout=6.0,
+            interval=0.1,
+            what="minimal media card rendered",
+        )
+        ctx.assert_eq(min_btns["playDisabled"], False, "supported play/pause stays enabled")
+        ctx.assert_eq(min_btns["nextDisabled"], True, "unsupported nexttrack button is disabled")
+        ctx.assert_eq(min_btns["prevDisabled"], True, "unsupported previoustrack button is disabled")
+        ctx.assert_eq(min_btns["seekDisabled"], True, "unsupported seek progress bar is disabled")
+        b.call("tab.close", tab=min_tab)
+
+        # Resume tab A so the remainder of P1-13 proceeds with tab A playing in background.
+        b.call("tab.activate", tab=a, window=w1)
+        b.call("input.click", window=w1, target={"surface": "page", "tab": a, "selector": "#play"})
+        time.sleep(0.3)
+        b.call("tab.activate", tab=b_tab, window=w1)
+        wait_until(
+            lambda: any(c["tab"] == a and c["visible"] for c in b.call("media.state", window=w1)["cards"]),
+            timeout=6.0,
+            interval=0.15,
+            what="tab A media card visible again for after_3",
+        )
+
     ctx.step("after_3")
     b.call("media.action", window=w1, tab=a, action="mute")
     ms3 = b.call("media.state", window=w1)
@@ -715,6 +1941,71 @@ def p1_13_media_card_metadata_and_visibility(b: Any, fx: FixtureServer, ctx: Sce
         interval=0.15,
         what="media card hidden when playing tab becomes active",
     )
+    if ctx.is_open() and not ctx.negative:
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        wait_until(
+            lambda: sb_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media bar hidden in sidebar DOM when playing tab is active",
+        )
+        # Switch away again and click card body (media-info) to focus playing tab A.
+        b.call("tab.activate", tab=b_tab, window=w1)
+        card_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="media card reappeared after switching away",
+        )
+        # Focus within media bar via mute button so show-on-hover media-info reveals, then click card body.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const info = document.querySelector({json.dumps(card_sel + ' [data-open="media-info"]')});
+                const soh = info?.closest('.show-on-hover');
+                if (!info || !soh) return false;
+                const r = info.getBoundingClientRect();
+                return r.width > 0 && r.height > 10 && info.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="media info area revealed on focus-within",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-info"]'})
+        wait_until(
+            lambda: b.call("ui.state", window=w1)["content"]["tab"] == a,
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media card body activated playing tab A",
+        )
+        # Switch away again and verify keyboard Enter on role=button media-info activates tab A.
+        b.call("tab.activate", tab=b_tab, window=w1)
+        wait_until(
+            lambda: sb_eval(f"Boolean(document.querySelector({json.dumps(card_sel)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="media card reappeared for keyboard test",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{card_sel} [data-open="media-mute"]'})
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const info = document.querySelector({json.dumps(card_sel + ' [data-open="media-info"]')});
+                if (!info) return false;
+                info.focus();
+                return document.activeElement === info;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="focused media-info role=button",
+        )
+        b.call("input.key", window=w1, chord="Enter")
+        wait_until(
+            lambda: b.call("ui.state", window=w1)["content"]["tab"] == a,
+            timeout=5.0,
+            interval=0.1,
+            what="Enter on media-info role=button activated playing tab A",
+        )
 
 
 def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> None:
@@ -755,6 +2046,107 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ctx.ref("front_title", vis[0]["title"])
     ctx.ref("back_title", vis[1]["title"])
 
+    if ctx.is_open() and not ctx.negative:
+        ctx.step("open_media_stack_dom")
+        sb_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": w1}, js=js)
+        stack = wait_until(
+            lambda: info if (info := sb_eval("""(() => {
+                const bar = document.querySelector('[data-open="media-controls"]');
+                if (!bar || bar.hidden) return null;
+                const cards = Array.from(bar.querySelectorAll('[data-open="media-card"]'));
+                if (cards.length !== 2) return null;
+                return {
+                    behind: bar.style.getPropertyValue('--open-media-stack-behind'),
+                    cards: cards.map(c => ({
+                        tabId: c.dataset.tabId,
+                        title: c.querySelector('[data-open="media-title"]')?.textContent || '',
+                        stackedBehind: c.hasAttribute('stacked-behind'),
+                        zIndex: Number(c.style.zIndex),
+                        peekLevel: c.style.getPropertyValue('--open-media-card-peek-level'),
+                    })),
+                };
+            })()""")) else None,
+            timeout=5.0,
+            interval=0.1,
+            what="2 stacked media cards rendered in sidebar DOM",
+        )
+        ctx.assert_eq(stack["behind"], "1", "toolbar sets --open-media-stack-behind=1 for 2 cards")
+        ctx.assert_eq(stack["cards"][0]["title"], "Second", "front DOM card is newest session")
+        ctx.assert_eq(stack["cards"][0]["stackedBehind"], False, "front DOM card is not stacked-behind")
+        ctx.assert_eq(stack["cards"][1]["title"], "First", "back DOM card is older session")
+        ctx.assert_eq(stack["cards"][1]["stackedBehind"], True, "back DOM card has stacked-behind")
+        ctx.assert_true(stack["cards"][0]["zIndex"] > stack["cards"][1]["zIndex"],
+                        "front DOM card z-index exceeds back card", actual=stack["cards"])
+
+        # Covered back card click must fail hit-test with protocol error and never hit front tab B.
+        front_sel = f'[data-open="media-card"][data-tab-id="{b_tab}"]'
+        back_sel = f'[data-open="media-card"][data-tab-id="{a}"]'
+        try:
+            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        except ProtocolError as pe:
+            ctx.assert_eq(pe.code, "not_visible", "covered back card click rejected as obscured")
+        else:
+            raise ScenarioFailure(ctx.current_step, "assert", "covered back card click unexpectedly succeeded")
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused"),
+            False,
+            "rejected back card click did not pause front tab B",
+        )
+
+        # Expand stack via front card click: front card pauses B only; then back card pauses A only.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{front_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="front card paused tab B player",
+        )
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused"),
+            False,
+            "front card click left tab A playing",
+        )
+        # Focus-within expands the stack so back card A is now topmost at its own button center.
+        wait_until(
+            lambda: sb_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(back_sel + ' [data-open="media-playpause"]')});
+                if (!btn) return false;
+                const r = btn.getBoundingClientRect();
+                const hit = document.elementFromPoint(Math.floor(r.x + r.width / 2), Math.floor(r.y + r.height / 2));
+                return Boolean(hit && (hit === btn || btn.contains(hit)));
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="expanded stack uncovered back card play/pause button",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is True,
+            timeout=5.0,
+            interval=0.1,
+            what="back card paused its own tab A player",
+        )
+        # Resume B via front card -> A stays paused; then resume A via back card.
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{front_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": b_tab}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="front card resumed tab B player",
+        )
+        ctx.assert_eq(
+            b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused"),
+            True,
+            "front card resume left tab A paused",
+        )
+        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": f'{back_sel} [data-open="media-playpause"]'})
+        wait_until(
+            lambda: b.call("page.eval", target={"tab": a}, js="document.getElementById('player').paused") is False,
+            timeout=5.0,
+            interval=0.1,
+            what="back card resumed tab A player",
+        )
+
     ctx.step("after_4")
     b.call("tab.close", tab=b_tab)
 
@@ -765,6 +2157,56 @@ def p1_14_media_stack_and_tab_close(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ms4 = wait_until(_one_card, timeout=5.0, interval=0.15, what="1 media card left after closing tab B")
     vis4 = [x for x in ms4["cards"] if x["visible"]]
     ctx.assert_eq(vis4[0]["title"], "First", "only First card remains after closing B")
+
+    if ctx.is_open():
+        ctx.step("open_resume_and_transfer")
+        def card(window, playing):
+            return wait_until(lambda: next((item for item in b.call("media.state", window=window)["cards"]
+                                           if item["tab"] == a and item["playing"] == playing), None),
+                              timeout=5, interval=.05, what="media session playback state")
+
+        for playing in (False, True, False, True):
+            b.call("media.action", window=w1, tab=a, action="toggle")
+            ctx.assert_eq(card(w1, playing)["visible"], True, "quick pause and resume retain the card")
+        peer = b.call("window.new", synced=True)["window"]
+        b.call("tab.activate", window=peer, tab=a)
+        ctx.assert_eq(b.call("tab.get", tab=a)["live_in_window"], peer, "playing tab moved")
+        b.call("tab.activate", window=peer, tab=c)
+        wait_until(lambda: card(peer, True)["visible"], timeout=6, interval=.1, what="card in destination window")
+        ctx.assert_eq(card(peer, True)["title"], "First", "moved session retains its metadata")
+
+        # Verify clicking rendered close button dismisses card in both DOM and C++.
+        peer_eval = lambda js: b.call("page.eval", target={"surface": "sidebar", "window": peer}, js=js)
+        peer_card = f'[data-open="media-card"][data-tab-id="{a}"]'
+        wait_until(
+            lambda: peer_eval(f"Boolean(document.querySelector({json.dumps(peer_card)})?.checkVisibility())"),
+            timeout=5.0,
+            interval=0.1,
+            what="rendered media card visible in destination window",
+        )
+        # Click mute first to focus within media-controls and reveal show-on-hover close button.
+        b.call("input.click", window=peer, target={"surface": "sidebar", "selector": f'{peer_card} [data-open="media-mute"]'})
+        wait_until(
+            lambda: peer_eval(f"""(() => {{
+                const btn = document.querySelector({json.dumps(peer_card + ' [data-open="media-close"]')});
+                const soh = btn?.closest('.show-on-hover');
+                if (!btn || !soh) return false;
+                const r = btn.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && btn.checkVisibility() && parseFloat(getComputedStyle(soh).opacity) >= 0.99;
+            }})()"""),
+            timeout=4.0,
+            interval=0.1,
+            what="media close button revealed on focus-within",
+        )
+        b.call("input.click", window=peer, target={"surface": "sidebar", "selector": f'{peer_card} [data-open="media-close"]'})
+        wait_until(
+            lambda: peer_eval("Boolean(document.querySelector('[data-open=\"media-controls\"]')?.hidden)"),
+            timeout=5.0,
+            interval=0.1,
+            what="clicking media-close hid media bar in DOM",
+        )
+        ctx.assert_eq(b.call("media.state", window=peer)["bar_visible"], False,
+                      "clicking media-close dismissed card in C++ model")
 
 
 # =============================================================================
@@ -798,8 +2240,15 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
 
     ctx.step("after_2")
     pages_seen: list[str] = []
+    if ctx.is_open():
+        ctx.assert_eq(st1["stage"], "splash", "first launch starts with the introduction")
     if st1["stage"] == "splash":
-        b.call("welcome.advance", window=w1)
+        if ctx.is_open():
+            ctx.assert_true(panel_read(b, w1, "welcome", "!!document.querySelector('.dawn .sun')"),
+                            "splash artwork rendered")
+            panel_click(b, w1, "welcome", ".primary")
+        else:
+            b.call("welcome.advance", window=w1)
         st2 = wait_until(
             lambda: st if (st := b.call("welcome.state", window=w1))["stage"] == "pages" else None,
             timeout=6.0,
@@ -819,12 +2268,115 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         if cur["page_id"]:
             pages_seen.append(cur["page_id"])
         sel = [0, 1] if cur["page_id"] and "essential" in cur["page_id"].lower() else None
-        b.call("welcome.advance", window=w1, select_essentials=sel)
-        cur = b.call("welcome.state", window=w1)
+        if ctx.is_zen():
+            b.call("welcome.advance", window=w1, select_essentials=sel)
+            cur = b.call("welcome.state", window=w1)
+            continue
+
+        def click(selector: str) -> None:
+            panel_click(b, w1, "welcome", selector)
+
+        def change(selector: str, old_page: str) -> dict:
+            click(selector)
+            return wait_until(lambda: state if (state := b.call("welcome.state", window=w1))["page_id"]
+                              != old_page else None, timeout=8, interval=.05, what=f"left {old_page}")
+
+        page = cur["page_id"]
+        if page == "import":
+            ctx.assert_true(panel_read(b, w1, "welcome", """document.querySelector(
+                '[data-source="Start fresh"]').ariaPressed === 'true'"""), "import starts opt-in")
+            broken = ["Firefox"]
+            if sys.platform == "darwin":
+                broken.append("Safari")
+            for browser in broken:
+                click(f'[data-source="Import from {browser}"]:enabled')
+                click(".primary:enabled")
+                wait_until(lambda: panel_read(b, w1, "welcome", """document.querySelector(
+                    '.import [role=status]')?.textContent.startsWith('Could not import this profile.')"""),
+                    what=f"visible {browser} import error")
+                ctx.assert_eq(b.call("welcome.state", window=w1)["page_id"], "import",
+                              "failed import stays on source selection")
+            click('[data-source="Import from Chrome"]:enabled')
+            click('[data-profile="Work"]')
+            cur = change(".primary", page)
+            urls = [tab["url"] for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))]
+            ctx.assert_true(fx.url("p/import-Work") in urls, "selected Chrome bookmark imported", actual=urls)
+            ctx.assert_true(fx.url("p/import-Default") not in urls, "other profile untouched")
+            continue
+        if page == "colors":
+            click('[aria-label="Sky"]')
+            state = wait_until(lambda: st if (st := b.call("welcome.state", window=w1)).get("user_color")
+                               == 0x556AAC else None, what="theme service applied color")
+            ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],
+                          "Space stores the chosen color")
+        if page == "search":
+            provider = panel_read(b, w1, "welcome", """document.querySelector(
+                '.search .choice[aria-pressed=false]').dataset.id""")
+            ctx.assert_ne(provider, cur["search_provider"], "choose a different provider")
+            click(f'.search [data-id="{provider}"]')
+            wait_until(lambda: b.call("welcome.state", window=w1)["search_provider"] == provider,
+                       what="browser search service changed default")
+        if page == "essentials":
+            click('.choice[data-id="2"]')
+            wait_until(lambda: panel_read(b, w1, "welcome",
+                       """document.querySelector('.choice[data-id="2"]').ariaPressed === 'true'"""),
+                       what="Essential selected before Skip")
+            skipped = change("aside button:nth-last-child(2)", page)
+            ctx.assert_eq(skipped["page_id"], "default-browser", "Skip advances past Essentials")
+            change("aside button:first-child", "default-browser")
+            ctx.assert_eq(panel_read(b, w1, "welcome",
+                          "document.querySelectorAll('.essentials [aria-pressed=true]').length"),
+                          0, "Skip clears the previous selection")
+            for index in (0, 1):
+                click(f'.choice[data-id="{index}"]')
+        if page == "finish":
+            click(".primary")
+            # The final click destroys the panel and its Mojo channel. Observe
+            # completion through the browser before asking for the closed state.
+            wait_until(lambda: len(b.call("sidebar.tree", window=w1)["essentials"]) == 2,
+                       what="selected Essentials created")
+            cur = b.call("welcome.state", window=w1)
+            continue
+        cur = change(".primary", page)
+        if page == "search":
+            # The reference skips this optional page when the add-on is unavailable.
+            # Exercise both choices in Open before rejoining the common sequence.
+            ctx.assert_eq(cur["page_id"], "block-ads", "ad choice shown")
+            ctx.assert_true(panel_read(b, w1, "welcome", """document.querySelector(
+                '[data-id="block"]').ariaPressed === 'true'"""), "blocking is preselected")
+            click('[data-id="allow"]')
+            allowed = change(".primary", "block-ads")
+            ctx.assert_eq(allowed["ads_blocked"], False, "allow applied in the browser")
+            change("aside button:first-child", "essentials")
+            click('[data-id="block"]')
+            cur = change(".primary", "block-ads")
+            ctx.assert_eq(cur["ads_blocked"], True, "blocking enabled in the browser")
     ctx.assert_eq(cur["active"], False, "welcome wizard finished")
     ctx.assert_eq(cur["rendered"], False, "wizard no longer rendered")
     ctx.assert_eq(cur["chrome_hidden"], False, "main browser chrome restored after welcome")
     ctx.assert_non_empty(pages_seen, "walked through welcome pages")
+    if ctx.is_open():
+        ctx.assert_eq(pages_seen, ["import", "colors", "search", "essentials", "default-browser", "finish"],
+                      "all common pages visited in order")
+        tree = b.call("sidebar.tree", window=w1)
+        ctx.assert_eq(sorted(tab["url"] for tab in tree["essentials"]),
+                      ["https://discord.com/", "https://obsidian.md/"], "two real Essentials")
+        ctx.assert_true(any(node.get("name") == "Open basics" for space in tree["spaces"]
+                            for node in space["pinned"]), "starter folder created")
+        ctx.assert_eq(cur["search_provider"], provider, "selected search provider survives completion")
+        for tab in tree["essentials"]:
+            prefix, encoded = tab["icon"].split(",", 1)
+            ctx.assert_eq(prefix, "data:image/svg+xml;base64", "Essential has a local SVG favicon")
+            ctx.assert_true(base64.b64decode(encoded, validate=True).startswith(b"<svg "),
+                            "favicon contains SVG artwork")
+        # Quit to flush the history backend before reading this disposable profile.
+        b.quit()
+        history = (b.profile_dir / "Default" / "History").as_uri() + "?mode=ro"
+        with sqlite3.connect(history, uri=True) as db:
+            for tab in tree["essentials"]:
+                visits = db.execute("SELECT visits.transition & 255 FROM visits "
+                                    "JOIN urls ON visits.url=urls.id WHERE urls.url=?", (tab["url"],))
+                ctx.assert_eq(visits.fetchall(), [(1,)], "one typed history visit per Essential")
     ctx.ref("pages_count", len(pages_seen))
 
 
@@ -1230,6 +2782,55 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
     ctx.ref("right_anchor_position", st4["anchor_position"])
     ctx.assert_ne(st4["anchor_position"], left_anchor, "popover anchor position flips when sidebar moves right")
 
+    if ctx.is_open():
+        b.call("site_control.close", window=w1)
+        for layout, right, expected in (("single", True, "bottomright topright"),
+                                        ("single", False, "bottomleft topleft"),
+                                        ("multiple", True, "topleft topleft")):
+            if layout == "multiple":
+                b.call("settings.open")
+                b.call("settings.select_layout", layout=layout)
+                b.call("settings.close")
+            b.call("pref.set", name="sidebar.on_right", value=right)
+            b.call("input.key", window=w1, chord="Alt+F")
+            menu = wait_until(lambda: st if (st := b.call("popover.state", window=w1))["open"]
+                              else None, what="App Menu shown")
+            ctx.assert_eq(menu["anchor_position"], expected, "menu aligns toward content")
+            ctx.assert_true(panel_read(b, w1, "app-menu", """(() => {
+                const m = document.querySelector('main');
+                const r = m.getBoundingClientRect();
+                const reserve = m.dataset.platform === 'mac' ? 26 : 0;
+                return r.top >= 0 && r.bottom <= innerHeight &&
+                    parseFloat(getComputedStyle(m).getPropertyValue('--available')) === screen.availHeight - reserve &&
+                    getComputedStyle(m).overflowY === 'auto';
+            })()"""), "menu fits work area and scrolls")
+            if layout == "multiple":
+                ctx.assert_true(panel_read(b, w1, "app-menu", """(() => {
+                    const r = document.querySelector('main').getBoundingClientRect();
+                    return r.top === 8 && r.left === 8;
+                })()"""), "multiple toolbar menu uses the top left corner")
+            panel_click(b, w1, "app-menu", '[data-id="about"]')
+            wait_until(lambda: b.call("about.state")["rendered"], what="menu opened About")
+            b.call("about.close")
+            ctx.assert_eq(b.call("popover.state", window=w1)["open"], False, "menu released after click")
+
+        # Keep the same menu and constrain its real display work area.
+        b.quit()
+        b.extra_args = [arg for arg in b.extra_args if not arg.startswith("--screen-info=")]
+        b.extra_args.append("--screen-info={1440x130}")
+        b.relaunch()
+        small = b.call("window.list")[0]["id"]
+        b.call("popover.open", window=small, kind="app-menu")
+        ctx.assert_true(panel_read(b, small, "app-menu", """(() => {
+            const m = document.querySelector('main');
+            const reserve = m.dataset.platform === 'mac' ? 26 : 0;
+            const max = Math.min(screen.availHeight - reserve, innerHeight - 16);
+            if (m.offsetHeight !== max || m.scrollHeight <= m.clientHeight) return false;
+            m.scrollTop = m.scrollHeight;
+            return m.scrollTop > 0 && m.lastElementChild.getBoundingClientRect().bottom <=
+                m.getBoundingClientRect().bottom;
+        })()"""), "constrained menu clamps and scrolls to its last command")
+
 
 # =============================================================================
 # Area 13: About (P1-23)
@@ -1241,6 +2842,8 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
 
     ctx.step("after_1")
     if not ctx.negative:
+        if ctx.is_open() and sys.platform != "darwin":
+            b.call("about.stage_update")
         b.call("about.open")
     st1 = b.call("about.state")
     ctx.assert_eq(st1["open"], True, "About dialog open")
@@ -1263,6 +2866,40 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
     ctx.assert_eq(cp["copied_hint_visible"], True, "Copied hint shown after clicking version")
     lines = [ln for ln in cp["clipboard_text"].splitlines() if ln.strip()]
     ctx.assert_eq(len(lines), 4, "copied build info has 4 lines", )
+
+    if ctx.is_open():
+        ctx.assert_eq(panel_read(b, w1, "about", "document.querySelectorAll('footer a[href]').length"),
+                      7, "all About links rendered")
+        ctx.assert_eq(panel_read(b, w1, "about", "document.querySelector('[data-id=privacy]').href"),
+                      "https://github.com/SergeSerb2/open/blob/main/docs/privacy.md",
+                      "About points to the Open privacy policy")
+        before = active_tab_id(b, w1)
+        panel_click(b, w1, "about", '[data-id="license"]')
+        opened = wait_until(lambda: t if (t := active_tab_id(b, w1)) != before else None,
+                            what="license opened in browser tab")
+        b.wait_for_load(opened, expected_url="chrome://credits/")
+        ctx.assert_true(b.call("about.state")["rendered"], "link preserved dialog")
+        update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
+            const state = document.querySelector('main').dataset.page;
+            const update = document.querySelector('.update');
+            if (!state || update?.dataset.state !== state || !update.textContent) return null;
+            return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
+        })()"""), timeout=12, what="platform updater returned a visible state")
+        if sys.platform == "darwin":
+            labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
+                      "ready": "Update ready", "blocked": "Updates blocked by policy",
+                      "failed": "Update failed", "available": "Update available",
+                      "applying": "Applying update…"}
+            if update[0] == "downloading":
+                ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
+                                "updater shows download progress", actual=update)
+            else:
+                ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
+            if update[0] == "failed":
+                ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+        else:
+            ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
+                          "installed update reaches About through the platform updater")
 
     ctx.step("after_4")
     cl = b.call("about.close")
