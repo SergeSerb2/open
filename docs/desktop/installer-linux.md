@@ -20,6 +20,7 @@ Run these commands from the directory with one build and its checksum.
 ```sh
 sha256sum -c open-desktop_*_amd64.deb.sha256
 sudo apt install ./open-desktop_*_amd64.deb
+open-desktop --version
 open-agent --help
 ```
 
@@ -37,7 +38,7 @@ its `.pak.info` files together. The shared branding script uses the matching
 Chromium GRIT tools to update only staged copies of the resource packs.
 Use an amd64 Ubuntu build host with dpkg-dev, zstd and the runtime libraries.
 For a distribution Go toolchain without a LICENSE in GOROOT, set GO_COPYRIGHT
-to its installed copyright file. This build uses Debian revision 2. Set
+to its installed copyright file. This build uses Debian revision 3. Set
 `DEB_REVISION` to a higher number for subsequent builds of the same versions.
 
 Verification also needs `appstream`, `desktop-file-utils`, `xvfb`, `xauth`,

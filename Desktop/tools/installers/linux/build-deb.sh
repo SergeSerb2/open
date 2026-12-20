@@ -28,7 +28,9 @@ install -m644 "$out"/{resources.pak,chrome_100_percent.pak,chrome_200_percent.pa
 install -m644 "$out"/locales/*.pak "$app/locales/"
 cp -R "$out"/{resources,MEIPreload,hyphen-data} "$app/"
 python3 -B "$branding/brand-paks.py" --out-dir "$out" --stage "$app"
-install -m755 "$linux/open-desktop" "$root/usr/bin/"
+sed -e "s/@PRODUCT_VERSION@/$OPEN_DESKTOP_VERSION/" -e "s/@CHROMIUM_VERSION@/$CHROMIUM_TAG/" \
+  "$linux/open-desktop" > "$root/usr/bin/open-desktop"
+chmod 755 "$root/usr/bin/open-desktop"
 ln -s ../../opt/open-desktop/open-agent "$root/usr/bin/open-agent"
 icons="$root/usr/share/icons/hicolor"
 for size in 16 24 32 48 64 96 128 256 512; do
@@ -50,7 +52,7 @@ if [[ -f "$(go env GOROOT)/LICENSE" ]]; then
 else
   install -m644 "$GO_COPYRIGHT" "$doc/go-copyright"
 fi
-version="$OPEN_DESKTOP_VERSION+${CHROMIUM_TAG}-${DEB_REVISION:-2}"
+version="$OPEN_DESKTOP_VERSION+${CHROMIUM_TAG}-${DEB_REVISION:-3}"
 printf 'Source: open-desktop\n\nPackage: open-desktop\nArchitecture: amd64\n' > debian/control
 deps=$(dpkg-shlibdeps -O "$app"/{chrome,chrome_crashpad_handler,libEGL.so,libGLESv2.so,libvulkan.so.1,libvk_swiftshader.so})
 [[ "$deps" == shlibs:Depends=lib* ]]

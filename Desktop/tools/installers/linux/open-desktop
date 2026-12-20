@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+  echo "Open Desktop @PRODUCT_VERSION@ (Chromium @CHROMIUM_VERSION@)"
+  exit 0
+fi
 prefix=$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")
 export CHROME_DESKTOP=open-desktop.desktop
 export CHROME_WRAPPER="$(readlink -f "$0")"
