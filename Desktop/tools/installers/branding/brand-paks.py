@@ -3,14 +3,14 @@
 
 import argparse
 from pathlib import Path
-import re
 import struct
 import sys
 
 HERE = Path(__file__).resolve().parent
 PRODUCT = b"Open Desktop"
 CREDITS = {"IDS_ABOUT_VERSION_COPYRIGHT", "IDS_ABOUT_VERSION_COMPANY_NAME",
-           "IDS_VERSION_UI_LICENSE", "IDS_ABOUT_TERMS_OF_SERVICE"}
+           "IDS_VERSION_UI_LICENSE", "IDS_ABOUT_TERMS_OF_SERVICE",
+           "IDS_SETTINGS_GLIC_INLINE_CUE_MENU_PREVIEW_TEXT"}
 
 
 def write_pack(grit, path, pack):
@@ -23,14 +23,17 @@ def write_pack(grit, path, pack):
     temporary.replace(path)
 
 
-def brand_locales(grit, out, stage):
+def brand_locales(grit, maps, stage):
+    # Some product messages live in feature-specific GRDs, e.g. extension
+    # prompts. Only change translations of strings naming the app in English.
+    english = maps / "locales" / ("en.pak" if (stage / "en.lproj").is_dir() else "en-US.pak")
+    reference = grit.ReadDataPack(str(english)).resources
+    info = Path(str(english) + ".info").read_text(encoding="utf-8")
     names = {}
-    for header in ("chrome/grit/branded_strings.h",
-                   "components/strings/grit/components_branded_strings.h"):
-        data = (out / "gen" / header).read_text(encoding="utf-8")
-        for name, number in re.findall(r"^#define (IDS_\w+) (\d+)$", data, re.M):
-            if name not in CREDITS:
-                names[name] = int(number)
+    for line in info.splitlines():
+        name, number, _ = line.split(",", 2)
+        if name not in CREDITS and b"Chromium" in reference.get(int(number), b""):
+            names[name] = int(number)
 
     paths = sorted((stage / "locales").glob("*.pak")) + sorted(stage.glob("*.lproj/locale.pak"))
     count = 0
@@ -39,7 +42,8 @@ def brand_locales(grit, out, stage):
         strings = pack.resources
         if names["IDS_PRODUCT_NAME"] not in strings:
             # Sparse grammatical gender overrides do not include a product name.
-            if not re.search(r"_(FEMININE|MASCULINE|NEUTER)\.", path.as_posix()):
+            if not any(f"_{suffix}." in path.as_posix()
+                       for suffix in ("FEMININE", "MASCULINE", "NEUTER")):
                 raise ValueError(f"Missing product name in {path}")
         else:
             if strings[names["IDS_PRODUCT_NAME"]] != b"Chromium":
@@ -102,7 +106,7 @@ def main():
     from grit.format import data_pack
 
     maps = out / "gen/repack" if (stage / "en.lproj").is_dir() else out
-    brand_locales(data_pack, out, stage)
+    brand_locales(data_pack, maps, stage)
     for filename in ("chrome_100_percent.pak", "chrome_200_percent.pak", "resources.pak"):
         brand_logos(data_pack, maps, stage / filename)
 
