@@ -50,3 +50,17 @@ for name, width, height in (("welcome", 164, 314), ("header", 150, 57)):
                         ((art.width - side) // 2, (50 if name == "welcome" else 7) * 4))
     art.convert("RGB").resize((width, height), Image.Resampling.LANCZOS).save(
         ROOT / f"windows/{name}.bmp")
+
+# Chromium uses two fixed-size wordmarks, each with light and dark variants.
+# Keep text as artwork so the target machine needs no font installation.
+for width, height, size in ((97, 22, 11), (171, 32, 20)):
+    for color, suffix in (("#213b46", ""), ("#ffffff", "-white")):
+        svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">
+            <text x="{height+3}" y="{height/2+size*.34}" fill="{color}"
+                  font-family="Liberation Sans" font-size="{size}" font-weight="bold">Open Desktop</text>
+        </svg>'''
+        art = render(svg, width*4, height*4)
+        art.alpha_composite(render(icon, height*4, height*4))
+        for scale in (1, 2):
+            w, h = width * scale, height * scale
+            art.resize((w, h), Image.Resampling.LANCZOS).save(ROOT / f"{w}x{h}{suffix}.png")
