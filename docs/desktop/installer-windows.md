@@ -22,13 +22,17 @@ Set `-AgentPath` to the current CLI. Omit it to package `open-agent.exe` from `-
 
 The output is `Open-Desktop-<version>-windows-x64-setup.exe` with a `.sha256` sidecar. The script refuses to replace either file. It produces unsigned builds and includes no update service. A signed release needs payload signing after branding, uninstaller signing during packaging and a signed final installer before calculating its checksum.
 
-## Install and remove
+## Install, update and remove
 
 Setup installs into `%LOCALAPPDATA%\Open Desktop\Application` and adds **Open Desktop** to Start and Installed apps. The finish page offers to launch the browser and an optional desktop shortcut. Setup leaves the default browser and file associations alone.
 
 Launch from Start, the desktop shortcut or `Open Desktop.lnk` in the installation folder. These shortcuts use `%LOCALAPPDATA%\Open Desktop\User Data`. The internal `Browser\chrome.exe` needs an explicit `--user-data-dir` for direct launches. Run `Browser\open-agent.exe --help` for CLI usage. Isolated CLI runs create and remove temporary profiles.
 
-Close the browser and CLI, then use **Installed apps** or `Uninstall.exe`. Uninstall keeps your profile and extra files. Setup refuses an existing installation, destination or Start shortcut. Uninstall the previous copy before installing again. If extra files keep the application folder in place, move them to a safe location first.
+To update or reinstall, close Open Desktop and the CLI, open the new Setup program and choose **Update**. Setup stages the new files on the same drive. It backs up each file it replaces and restores those files if a replacement fails. Leave room for another copy of the browser during the update. Your profile, extra files and existing shortcuts stay in place.
+
+If you already removed the old app, choose **Install**. Setup can reuse a leftover Start shortcut that points to the expected browser and profile. If that shortcut points elsewhere, rename it in Start before installing. Setup also stops if it cannot identify an existing application folder or the registration belongs to another installation.
+
+To remove the app, close the browser and CLI, then use **Installed apps** or `Uninstall.exe`. Uninstall keeps your profile and extra files.
 
 ## Verify without user integration
 
@@ -44,7 +48,21 @@ if ((Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { th
 $browser = "$destination\Browser\chrome.exe"
 New-Item -ItemType Directory "$destination\User Data"
 Set-Content "$destination\User Data\preserve.txt" 'profile data'
-if (!(Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { throw 'Destination reused' }
+# Hold a late payload file open to exercise rollback after earlier replacements.
+function Get-InstallHashes {
+    Get-ChildItem -LiteralPath $destination -Recurse -File | Sort-Object FullName |
+        ForEach-Object { $_.FullName + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash }
+}
+$before = Get-InstallHashes
+$held = [IO.File]::Open("$destination\Browser\resources.pak", 'Open', 'Read', 'Read')
+try {
+    if (!(Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { throw 'Ignored locked file' }
+} finally {
+    $held.Dispose()
+}
+if (Compare-Object $before (Get-InstallHashes)) { throw 'Rollback changed files' }
+if ((Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { throw 'Update failed' }
+if ((Get-Content "$destination\User Data\preserve.txt") -ne 'profile data') { throw 'Lost profile' }
 python -B Desktop\tests\e2e\installed_brand.py --open-binary $browser
 if ($LASTEXITCODE) { throw 'Browser identity failed' }
 python -B Desktop\tests\e2e\agent_cli.py "$destination\Browser\open-agent.exe"

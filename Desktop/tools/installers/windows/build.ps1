@@ -85,6 +85,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $branding "windows\$asset") -Destination $stage
     }
     $install = New-Object 'System.Collections.Generic.List[string]'
+    $replace = New-Object 'System.Collections.Generic.List[string]'
     $remove = New-Object 'System.Collections.Generic.List[string]'
     $directories = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($relative in ($files | Sort-Object -Unique)) {
@@ -100,10 +101,13 @@ try {
         $directory = 'Browser'
         $parent = Split-Path $relative
         if ($parent) { $directory += "\$parent" }
-        $install.Add(('SetOutPath "$INSTDIR\{0}"' -f $directory))
-        $install.Add('IfErrors install_failed')
+        $install.Add(('SetOutPath "$Stage\new\{0}"' -f $directory))
+        $install.Add('IfErrors rollback')
         $install.Add(('File "Payload\{0}"' -f $relative))
-        $install.Add('IfErrors install_failed')
+        $install.Add('IfErrors rollback')
+        $replace.Add(('Push "Browser\{0}"' -f $relative))
+        $replace.Add('Call ReplaceFile')
+        $replace.Add('IfErrors rollback')
         $remove.Add(('Delete "$INSTDIR\Browser\{0}"' -f $relative))
         while ($directory) {
             [void] $directories.Add($directory)
@@ -111,10 +115,19 @@ try {
         }
     }
     $remove.Add('IfErrors uninstall_failed')
-    foreach ($directory in ($directories | Sort-Object Length -Descending)) {
-        # Leave directories with user-created content in place.
-        $remove.Add(('RMDir "$INSTDIR\{0}"' -f $directory))
+    $prepare = foreach ($directory in ($directories | Sort-Object Length)) {
+        '!insertmacro PrepareDirectory "{0}"' -f $directory
     }
+    $check = foreach ($directory in ($directories | Sort-Object Length)) {
+        '!insertmacro CheckDirectory "{0}" uninstall_failed' -f $directory
+    }
+    Set-Content -LiteralPath (Join-Path $stage 'CheckDirs.nsh') -Value $check -Encoding UTF8
+    $emptyDirs = foreach ($directory in ($directories | Sort-Object Length -Descending)) {
+        'RMDir "$INSTDIR\{0}"' -f $directory
+    }
+    $remove.Add('!include "RemoveEmptyDirs.nsh"')
+    Set-Content -LiteralPath (Join-Path $stage 'RemoveEmptyDirs.nsh') -Value $emptyDirs -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $stage 'ReplacePayload.nsh') -Value ($prepare + $replace) -Encoding UTF8
     $remove.Add('ClearErrors')
     Set-Content -LiteralPath (Join-Path $stage 'InstallPayload.nsh') -Value $install -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $stage 'RemovePayload.nsh') -Value $remove -Encoding UTF8
