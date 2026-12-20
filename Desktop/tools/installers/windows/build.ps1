@@ -2,12 +2,15 @@
 param(
     [Parameter(Mandatory)] [string] $BuildDir,
     [Parameter(Mandatory)] [string] $OutputDir,
-    [Parameter(Mandatory)] [string] $MakeNsis
+    [Parameter(Mandatory)] [string] $MakeNsis,
+    [string] $AgentPath = (Join-Path $BuildDir 'open-agent.exe')
 )
 
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path -LiteralPath $BuildDir).ProviderPath
 $compiler = (Resolve-Path -LiteralPath $MakeNsis).ProviderPath
+$agent = (Resolve-Path -LiteralPath $AgentPath).ProviderPath
+$branding = Join-Path $PSScriptRoot '..\branding'
 $versions = Join-Path $PSScriptRoot '..\..\..\VERSIONS'
 $versionLine = Select-String -LiteralPath $versions -Pattern '^OPEN_DESKTOP_VERSION=(\d+\.\d+\.\d+)$'
 if (-not $versionLine) { throw "Missing product version in $versions" }
@@ -16,8 +19,7 @@ $chromiumLine = Select-String -LiteralPath $versions -Pattern '^CHROMIUM_TAG=(\d
 if (-not $chromiumLine) { throw "Missing Chromium version in $versions" }
 $chromiumVersion = $chromiumLine.Matches[0].Groups[1].Value
 
-function Assert-X64([string] $Name) {
-    $path = Join-Path $build $Name
+function Assert-X64([string] $path) {
     $reader = New-Object System.IO.BinaryReader([IO.File]::OpenRead($path))
     try {
         if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Missing MZ header in $path" }
@@ -31,7 +33,8 @@ function Assert-X64([string] $Name) {
     }
 }
 
-'chrome.exe', 'chrome.dll', 'chrome_renderer.dll', 'open-agent.exe' | ForEach-Object { Assert-X64 $_ }
+'chrome.exe', 'chrome.dll', 'chrome_renderer.dll' | ForEach-Object { Assert-X64 (Join-Path $build $_) }
+Assert-X64 $agent
 $browser = Get-Item -LiteralPath (Join-Path $build 'chrome.exe')
 if ($browser.VersionInfo.ProductVersion -ne $chromiumVersion) {
     throw "Expected Chromium $chromiumVersion, found $($browser.VersionInfo.ProductVersion) in $($browser.FullName)"
@@ -62,6 +65,9 @@ foreach ($folder in 'hyphen-data', 'resources') {
 }
 
 $output = [IO.Path]::GetFullPath($OutputDir)
+if ($output -eq $build -or $output.StartsWith("$build\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Choose a packaging directory outside the Chromium build.'
+}
 [void] [IO.Directory]::CreateDirectory($output)
 $baseName = "Open-Desktop-$version-windows-x64-setup.exe"
 $artifact = Join-Path $output $baseName
@@ -75,6 +81,9 @@ try {
     [void] [IO.Directory]::CreateDirectory($stage)
     # Relative include paths keep source paths out of the compiled uninstaller.
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OpenDesktop.nsi') -Destination $stage
+    foreach ($asset in 'OpenDesktop.ico', 'header.bmp', 'welcome.bmp') {
+        Copy-Item -LiteralPath (Join-Path $branding "windows\$asset") -Destination $stage
+    }
     $install = New-Object 'System.Collections.Generic.List[string]'
     $remove = New-Object 'System.Collections.Generic.List[string]'
     $directories = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -85,12 +94,14 @@ try {
         $destination = Join-Path $stage "Payload\$relative"
         [void] [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
         $source = Join-Path $build $relative
+        if ($relative -eq 'open-agent.exe') { $source = $agent }
         if ($relative -eq 'LICENSE') { $source = Join-Path $build '..\..\LICENSE' }
         Copy-Item -LiteralPath $source -Destination $destination
         $directory = 'Browser'
         $parent = Split-Path $relative
         if ($parent) { $directory += "\$parent" }
         $install.Add(('SetOutPath "$INSTDIR\{0}"' -f $directory))
+        $install.Add('IfErrors install_failed')
         $install.Add(('File "Payload\{0}"' -f $relative))
         $install.Add('IfErrors install_failed')
         $remove.Add(('Delete "$INSTDIR\Browser\{0}"' -f $relative))
@@ -108,9 +119,17 @@ try {
     Set-Content -LiteralPath (Join-Path $stage 'InstallPayload.nsh') -Value $install -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $stage 'RemovePayload.nsh') -Value $remove -Encoding UTF8
 
+    $payload = Join-Path $stage 'Payload'
+    & python -B "$branding\brand-paks.py" --out-dir $build --stage $payload
+    if ($LASTEXITCODE -ne 0) { throw "Pack branding exited $LASTEXITCODE" }
+    & python -B "$PSScriptRoot\brand-browser.py" $payload $version
+    if ($LASTEXITCODE -ne 0) { throw "Windows resource branding exited $LASTEXITCODE" }
+    $bytes = (Get-ChildItem -LiteralPath $payload -File -Recurse | Measure-Object Length -Sum).Sum
+    $sizeKiB = [Math]::Ceiling($bytes / 1024)
+
     Push-Location -LiteralPath $stage
     try {
-        & $compiler '/V3' "/DVERSION=$version" "/DOUTPUT=$baseName" 'OpenDesktop.nsi'
+        & $compiler '/V3' "/DVERSION=$version" "/DSIZE_KIB=$sizeKiB" "/DOUTPUT=$baseName" 'OpenDesktop.nsi'
         if ($LASTEXITCODE -ne 0) { throw "MakeNSIS exited $LASTEXITCODE" }
     } finally {
         Pop-Location

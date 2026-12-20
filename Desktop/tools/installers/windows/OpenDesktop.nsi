@@ -6,30 +6,67 @@ SetCompressor /SOLID zlib
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "x64.nsh"
+!include "Win\COM.nsh"
 
 !define PRODUCT "Open Desktop"
+!define PUBLISHER "Open Desktop contributors"
 !define INSTALL_ROOT "$LOCALAPPDATA\Open Desktop\Application"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Open Desktop"
+!define BROWSER "$INSTDIR\Browser\chrome.exe"
+!define LINK "$INSTDIR\Open Desktop.lnk"
+!define START_LINK "$SMPROGRAMS\Open Desktop.lnk"
+!define DESKTOP_LINK "$DESKTOP\Open Desktop.lnk"
 
 Name "${PRODUCT}"
-BrandingText "${PRODUCT}"
+BrandingText "${PRODUCT} ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "${INSTALL_ROOT}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "Copyright Open Desktop contributors"
-
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "English"
+VIAddVersionKey "LegalCopyright" "Copyright ${PUBLISHER}"
 
 Var Disposable
 Var BrowserProfile
+
+!define MUI_ICON "OpenDesktop.ico"
+!define MUI_UNICON "OpenDesktop.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "welcome.bmp"
+
+!define MUI_WELCOMEPAGE_TITLE "Welcome to Open Desktop"
+!define MUI_WELCOMEPAGE_TEXT "Install Open Desktop for your Windows account.$\r$\n$\r$\nYour bookmarks, passwords and settings stay in a separate profile. Setup keeps your current default browser.$\r$\n$\r$\nSelect Install to begin."
+!insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_HEADER_TEXT "Installing Open Desktop"
+!define MUI_PAGE_HEADER_SUBTEXT "Copying your browser and its language files."
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "Open Desktop is ready"
+!define MUI_FINISHPAGE_TEXT "You can launch Open Desktop from the Start menu whenever you like."
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Open Desktop"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchBrowser
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create a desktop shortcut"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION AddDesktopShortcut
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishOptions
+!insertmacro MUI_PAGE_FINISH
+
+!define MUI_PAGE_HEADER_TEXT "Remove Open Desktop?"
+!define MUI_PAGE_HEADER_SUBTEXT "Close Open Desktop before you continue."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes the app and its shortcuts. Your profile, including bookmarks, passwords and settings, stays on this computer."
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "Open Desktop was removed"
+!define MUI_FINISHPAGE_TEXT "Your browser profile is still on this computer. You can close Setup now."
+!insertmacro MUI_UNPAGE_FINISH
+!insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
@@ -44,15 +81,12 @@ Function .onInit
   ClearErrors
   ${GetOptions} "$0" "/NOINTEGRATION" $1
   ${If} ${Errors}
-    ${If} $INSTDIR != "${INSTALL_ROOT}"
-      Goto refused
-    ${EndIf}
+    StrCmp "$INSTDIR" "${INSTALL_ROOT}" 0 refused
     ClearErrors
     EnumRegValue $0 HKCU "${UNINSTALL_KEY}" 0
-    ${IfNot} ${Errors}
-      Goto refused
-    ${EndIf}
-    IfFileExists "$SMPROGRAMS\${PRODUCT}.lnk" refused
+    IfErrors +2
+    Goto refused
+    IfFileExists "${START_LINK}" refused
     StrCpy $BrowserProfile "$LOCALAPPDATA\Open Desktop\User Data"
   ${Else}
     StrCmp "$INSTDIR" "${INSTALL_ROOT}" refused
@@ -64,9 +98,37 @@ Function .onInit
   Return
 
   refused:
-    MessageBox MB_OK|MB_ICONSTOP "Choose a new disposable destination, or uninstall the existing Open Desktop before installing again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Setup cannot replace an existing installation or Start shortcut. Uninstall Open Desktop first. Your profile will be kept. For /NOINTEGRATION, specify a new folder with /D." /SD IDOK
     SetErrorLevel 1
     Abort
+FunctionEnd
+
+Function FinishOptions
+  ${If} $Disposable == 1
+    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:Use Open Desktop.lnk in the installation folder to launch this copy."
+    SendMessage $mui.FinishPage.Run ${BM_SETCHECK} ${BST_UNCHECKED} 0
+    ShowWindow $mui.FinishPage.ShowReadme ${SW_HIDE}
+  ${ElseIf} ${FileExists} "${DESKTOP_LINK}"
+    EnableWindow $mui.FinishPage.ShowReadme 0
+  ${EndIf}
+FunctionEnd
+
+Function LaunchBrowser
+  SetOutPath "$INSTDIR\Browser"
+  ExecShell "open" "${LINK}"
+  IfErrors 0 +2
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Could not launch Open Desktop. Try the shortcut in $INSTDIR."
+FunctionEnd
+
+Function AddDesktopShortcut
+  ${If} $Disposable != 1
+    System::Call 'kernel32::CopyFileW(w "${LINK}", w "${DESKTOP_LINK}", i 1) i.r0'
+    ${If} $0 == 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Could not add the desktop shortcut. You can launch Open Desktop from Start."
+    ${Else}
+      WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut" 1
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section "Open Desktop"
@@ -83,11 +145,9 @@ Section "Open Desktop"
   IfErrors install_failed
 
   !include "InstallPayload.nsh"
-  IfErrors install_failed
 
   SetOutPath "$INSTDIR\Browser"
-  ClearErrors
-  CreateShortcut "$INSTDIR\${PRODUCT}.lnk" "$INSTDIR\Browser\chrome.exe" '--user-data-dir="$BrowserProfile" --no-default-browser-check'
+  CreateShortcut "${LINK}" "${BROWSER}" '--user-data-dir="$BrowserProfile" --no-default-browser-check' "${BROWSER}" 0 SW_SHOWNORMAL "" "Open Desktop"
   IfErrors install_failed
 
   ${If} $Disposable != 1
@@ -95,12 +155,16 @@ Section "Open Desktop"
     IfErrors install_failed
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Browser\chrome.exe"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" '"${BROWSER}",0'
+    WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" ${SIZE_KIB}
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-    CopyFiles /SILENT "$INSTDIR\${PRODUCT}.lnk" "$SMPROGRAMS"
     IfErrors install_failed
+    System::Call 'kernel32::CopyFileW(w "${LINK}", w "${START_LINK}", i 1) i.r0'
+    StrCmp $0 0 install_failed
   ${EndIf}
   Goto installed
 
@@ -110,21 +174,66 @@ Section "Open Desktop"
   installed:
 SectionEnd
 
+; Keep a shortcut that the user has since redirected to another application.
+Function un.RemoveShortcut
+  Pop $3
+  IfFileExists "$3" 0 done
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("$3",0).r2'
+      ${IUnknown::Release} $1 ""
+      ${If} $2 == 0
+        ${IShellLink::GetPath} $0 '(.r4,${NSIS_MAX_STRLEN},0,4).r2'
+        ${If} $2 == 0
+        ${AndIf} $4 == "${BROWSER}"
+          Delete "$3"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+  done:
+FunctionEnd
+
+; A loaded executable image denies write access. Check before removing any
+; files, including language packs that a running browser may still need.
+!macro CheckClosed File
+  ${If} ${FileExists} "$INSTDIR\Browser\${File}"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\Browser\${File}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
+    StrCmp $0 -1 uninstall_failed
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64
   SetOutPath "$TEMP"
+  !insertmacro CheckClosed "chrome.exe"
+  !insertmacro CheckClosed "chrome.dll"
+  !insertmacro CheckClosed "open-agent.exe"
   ClearErrors
   !include "RemovePayload.nsh"
 
-  Delete "$INSTDIR\${PRODUCT}.lnk"
+  Push "${LINK}"
+  Call un.RemoveShortcut
   IfErrors uninstall_failed
 
   ${If} $INSTDIR == "${INSTALL_ROOT}"
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     ${If} $0 == $INSTDIR
+      ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcut"
       ClearErrors
-      Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+      ${If} $0 == 1
+        Push "${DESKTOP_LINK}"
+        Call un.RemoveShortcut
+        IfErrors uninstall_failed
+      ${EndIf}
+      Push "${START_LINK}"
+      Call un.RemoveShortcut
+      IfErrors uninstall_failed
       DeleteRegKey HKCU "${UNINSTALL_KEY}"
       IfErrors uninstall_failed
     ${EndIf}

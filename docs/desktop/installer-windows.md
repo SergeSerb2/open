@@ -1,45 +1,61 @@
 # Windows x64 installer
 
-Open Desktop Setup is a per-user NSIS installer for x64 Windows. It uses the native Chromium build at `E:\serge\open\chromium\src\out\Open`. The build supplies the browser, its WebUI resources and the adjacent `open-agent.exe`. The product version comes from [Desktop/VERSIONS](../../Desktop/VERSIONS).
+Open Desktop Setup installs the browser and the local CLI for the current Windows user. The NSIS bootstrapper is 32-bit and requires native x64 Windows. The browser and CLI are x64.
 
-## Build
+## Build on Windows
 
-Run on Windows with NSIS 3.12 and a current native x64 build. Build the WebUI from the same revision as the browser. Include the current `resources.pak` from that build. Setup packages a list of runtime files, the locale packs, and browser resources. It checks the architecture of the main executable, DLLs and CLI before packaging.
-
-The Windows build uses the link check in `library_media.cc`. Chromium 160 exposes `SHOW_SYM_LINKS` only on POSIX and Fuchsia. The installer built from `074f9fb8` used this same change in its staged source.
+Use NSIS 3.12, Python 3.11 with `pefile` (verified with 2024.8.26) and the complete native Chromium output. Build the browser and WebUI together. Keep the generated headers, `.pak.info` maps, English locale and matching Chromium `tools/grit` in place. The product and engine versions come from [Desktop/VERSIONS](../../Desktop/VERSIONS).
 
 ```powershell
 .\Desktop\tools\installers\windows\build.ps1 `
   -BuildDir E:\serge\open\chromium\src\out\Open `
+  -AgentPath E:\serge\open\installers\inputs\open-agent.exe `
   -OutputDir E:\serge\open\installers\artifacts `
   -MakeNsis E:\tools\nsis-3.12\makensis.exe
 ```
 
-The script writes `Open-Desktop-<version>-windows-x64-setup.exe` and its `.sha256` file. It refuses to replace an existing artifact. The NSIS setup program uses a 32-bit bootstrapper and checks for native x64 Windows. The browser and CLI are native x64.
+Set `-AgentPath` to the current CLI. Omit it to package `open-agent.exe` from `-BuildDir`. Choose a new output directory outside the build. The script checks the architecture and engine version, copies the runtime files into staging, then applies the following changes.
 
-The packaging script produces unsigned artifacts. Check the available Authenticode signing identity and distribution requirements before a release. This installer has no update service.
+- `brand-paks.py` uses the build's GRIT maps to brand the copied locale and resource packs.
+- `brand-browser.py` updates the product metadata and eight icon sizes with the Windows resource API. Explorer reads the named `IDR_MAINFRAME` group in `chrome.exe`. The running browser loads group 101 from `chrome.dll` through Chromium's `chrome/browser/win/app_icon.cc` and `chrome/app/chrome_dll_resource.h`. The script checks every resource after writing and keeps the engine file version. It refuses signed inputs for these two files.
+- NSIS uses the same `OpenDesktop.ico`, the 164 × 314 welcome image and the 150 × 57 header for Setup and Uninstall.
+
+The output is `Open-Desktop-<version>-windows-x64-setup.exe` with a `.sha256` sidecar. The script refuses to replace either file. It produces unsigned builds and includes no update service. A signed release needs payload signing after branding, uninstaller signing during packaging and a signed final installer before calculating its checksum.
 
 ## Install and remove
 
-Setup installs into `%LOCALAPPDATA%\Open Desktop\Application`. It adds an **Open Desktop** Start menu shortcut and a per-user Installed apps entry. Launch from the Start menu or the **Open Desktop** shortcut inside the installation folder. Both shortcuts set the profile path to `%LOCALAPPDATA%\Open Desktop\User Data`. Setup creates no default browser or file associations. The Chromium executable is an internal entry point. Any direct launch of `Browser\chrome.exe` needs an explicit `--user-data-dir` to select the Open Desktop profile.
+Setup installs into `%LOCALAPPDATA%\Open Desktop\Application` and adds **Open Desktop** to Start and Installed apps. The finish page offers to launch the browser and an optional desktop shortcut. Setup leaves the default browser and file associations alone.
 
-Run `Browser\open-agent.exe --help` from the installation folder to use the CLI. Its isolated runs create and remove their own temporary profiles.
+Launch from Start, the desktop shortcut or `Open Desktop.lnk` in the installation folder. These shortcuts use `%LOCALAPPDATA%\Open Desktop\User Data`. The internal `Browser\chrome.exe` needs an explicit `--user-data-dir` for direct launches. Run `Browser\open-agent.exe --help` for CLI usage. Isolated CLI runs create and remove temporary profiles.
 
-Use **Installed apps** or run `Uninstall.exe` in the installation folder. Uninstall removes the files and entries that Setup created. It keeps the Open Desktop profile and any extra files. Uninstall the existing copy before installing a new build in the same location.
+Close the browser and CLI, then use **Installed apps** or `Uninstall.exe`. Uninstall keeps your profile and extra files. Setup refuses an existing installation, destination or Start shortcut. Uninstall the previous copy before installing again. If extra files keep the application folder in place, move them to a safe location first.
 
-## Verify on a build host
+## Verify without user integration
 
-Run the same Setup executable with `/NOINTEGRATION` and a new disposable destination. This mode creates the installation shortcut and uninstaller. It keeps the test profile inside the destination and skips the Start menu and Installed apps entries.
+Use `/S /NOINTEGRATION` with a new disposable directory. Put `/D=` last, without quotes around the path. Setup creates the local shortcut and uninstaller and directs that shortcut to `User Data` inside the disposable directory. It skips Start, the desktop and Installed apps. Run these commands from the repository root.
 
 ```powershell
-$destination = 'E:\serge\open\installers\disposable-check'
+$destination = 'E:\serge\open\installers\disposable check'
 $setup = 'E:\serge\open\installers\artifacts\Open-Desktop-0.1.0-windows-x64-setup.exe'
-Start-Process $setup -Wait -PassThru -ArgumentList "/S /NOINTEGRATION /D=$destination"
-python Desktop\tests\e2e\agent_cli.py "$destination\Browser\open-agent.exe"
-python Desktop\tests\e2e\runner.py --backend open --open-headless `
-  --open-binary "$destination\Browser\chrome.exe" --suite p1 --scenario P1-15 `
-  --with-negative --out-dir E:\serge\open\installers\welcome-check
-Start-Process "$destination\Uninstall.exe" -Wait -PassThru -ArgumentList '/S'
+$options = "/S /NOINTEGRATION /D=$destination"
+if ((Get-FileHash $setup).Hash -ne (Get-Content "$setup.sha256").Split(' ')[0]) { throw 'Checksum mismatch' }
+Get-AuthenticodeSignature $setup
+if ((Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { throw 'Install failed' }
+$browser = "$destination\Browser\chrome.exe"
+New-Item -ItemType Directory "$destination\User Data"
+Set-Content "$destination\User Data\preserve.txt" 'profile data'
+if (!(Start-Process $setup -Wait -PassThru -ArgumentList $options).ExitCode) { throw 'Destination reused' }
+python -B Desktop\tests\e2e\installed_brand.py --open-binary $browser
+if ($LASTEXITCODE) { throw 'Browser identity failed' }
+python -B Desktop\tests\e2e\agent_cli.py "$destination\Browser\open-agent.exe"
+if ($LASTEXITCODE) { throw 'CLI failed' }
+python -B Desktop\tests\e2e\runner.py --backend open --open-headless `
+  --open-binary $browser --suite p1 --scenario P1-15 --with-negative `
+  --out-dir E:\serge\open\installers\welcome-check
+if ($LASTEXITCODE) { throw 'Welcome flow failed' }
+if ((Start-Process "$destination\Uninstall.exe" -Wait -PassThru -ArgumentList '/S').ExitCode) { throw 'Uninstall failed' }
+if ((Get-Content "$destination\User Data\preserve.txt") -ne 'profile data' -or
+    @(Get-ChildItem -Force $destination).Count -ne 1) { throw 'Unexpected uninstall result' }
 ```
 
-Check both Setup and Uninstall exit codes. Check that Uninstall removed the browser and CLI. Remove the disposable profile and destination after the check.
+Check that P1-15 passed and its negative control failed at the expected step. Confirm the integration entries stayed unchanged. Remove the disposable profile and directory when finished.
