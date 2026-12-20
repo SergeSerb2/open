@@ -3,4 +3,4 @@ set -eu
 prefix=$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")
 export CHROME_DESKTOP=open-desktop.desktop
 export CHROME_WRAPPER="$(readlink -f "$0")"
-exec "$prefix/opt/open-desktop/chrome" --user-data-dir="${XDG_CONFIG_HOME:-$HOME/.config}/open-desktop" --class=OpenDesktop "$@"
+exec "$prefix/opt/open-desktop/chrome" --user-data-dir="${XDG_CONFIG_HOME:-$HOME/.config}/open-desktop" --class=open-desktop "$@"
