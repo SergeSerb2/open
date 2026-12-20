@@ -9,8 +9,8 @@ source app and the Chromium out directory.
 
 | Part | Source |
 | --- | --- |
-| Browser | An existing `out/<dir>/Chromium.app` (APFS clone, then changed) |
-| WebUI | The build's own WebUI sources plus one Desktop/webui change, merged three ways |
+| Browser | An existing `out/<dir>/Chromium.app` (copied without extended attributes) |
+| WebUI | The build's WebUI, optionally updated with a compatible staged change |
 | `Contents/MacOS/open-agent` | The Go CLI from `Desktop/src/open/agent/build.py mac arm64 Chromium` |
 | Identity | Bundle ID `io.github.sergeserb2.opendesktop`, name `Open Desktop` |
 | Profile | `~/Library/Application Support/Open Desktop` (`CrProductDirName`) |
@@ -20,23 +20,55 @@ The identity keeps Open Desktop apart from native Open
 Chromium (`org.chromium.Chromium`, `~/Library/Application Support/Chromium`).
 Nested bundle IDs take the new prefix the same way a build with this ID would
 make them (`.framework`, `.helper`, `.helper.renderer`,
-`.framework.AlertNotificationService`). The permission texts in every
-`InfoPlist.strings` say "Open Desktop".
+`.framework.AlertNotificationService`). The app and helpers have Open Desktop display
+names. English permission descriptions explain each request. Other languages
+keep their translations with the new product name. HTTP, HTTPS and file
+handlers remain. The package drops the stock `chromium:` direct-launch claim.
+
+## Finder and Dock
+
+`artwork.swift` fits each supplied Mac PNG to the system continuous-corner
+mask. This avoids an extra gray tile around the icon on the M5.
+`iconutil` compiles the ten 1× and 2× entries into one ICNS. The browser,
+Alerts helper and volume use the same bytes. Both app bundles drop
+`Assets.car` and `CFBundleIconName` so the compiled catalog cannot override
+the icon. Chromium's download tile draws `NSImageNameApplicationIcon` in
+`chrome/browser/ui/cocoa/dock_icon.mm`.
+
+The installer uses a two-resolution TIFF made from `branding/mac/dawn.png`,
+with a drag instruction and arrow. `finder.py` writes the 720 × 460 icon view
+to the mounted HFS+ volume with `ds-store`. It uses `mac-alias` to point Finder
+at the background file on that volume. The Applications shortcut links to
+`/Applications`. The script mounts with `-nobrowse -noautoopen` and checks
+the layout, background alias and custom volume icon after UDZO conversion.
+It never drives Finder.
 
 ## Steps
 
-1. Export the WebUI change from a Git checkout. Use the commits that came
-   after the build:
+Use Xcode tools and Python 3.14+ on the Mac. Keep the entire sibling
+`branding/` directory. Install the two Finder metadata libraries in a private
+environment. These dependencies run only during packaging.
+
+```sh
+/opt/homebrew/bin/python3 -m venv venv
+export PYTHON="$PWD/venv/bin/python"
+"$PYTHON" -m pip install -r Desktop/tools/installers/mac/requirements.txt
+heavy="$HOME/Library/Caches/OpenRE/scripts/heavy.sh"
+```
+
+1. Skip steps 1 and 2 for a matching build or existing staged WebUI.
+   To apply one later WebUI change, export both trees from Git.
 
    ```sh
+   mkdir before after
    git archive <commit>^ Desktop/webui | tar xf - -C before
    git archive <commit> Desktop/webui | tar xf - -C after
    ```
 
-2. Stage the WebUI resources on the Mac:
+2. Stage the WebUI resources on the Mac.
 
    ```sh
-   python3 Desktop/tools/installers/mac/stage-webui.py \
+   "$heavy" "$PYTHON" Desktop/tools/installers/mac/stage-webui.py \
      --out-dir <src>/out/Open --before before --after after \
      --tsrs <tsrs binary> --dest webui
    ```
@@ -49,14 +81,14 @@ make them (`.framework`, `.helper`, `.helper.renderer`,
    module must come out byte-identical to the build's `tsc` and `minified`
    output. This proves that the toolchain matches the build.
 
-3. Package, sign, make the DMG and check the result:
+3. Package from the original Chromium output and choose a new destination
+   outside that tree. Omit `--webui` to use the build's unchanged WebUI.
 
    ```sh
-   ~/Library/Caches/OpenRE/scripts/heavy.sh bash \
+   "$heavy" bash \
      Desktop/tools/installers/mac/package.sh \
      --app <src>/out/Open/Chromium.app --out-dir <src>/out/Open \
-     --agent open-agent --webui webui/resources --dest <new dir> \
-     [--identity "<Developer ID Application identity>"]
+     --agent open-agent --webui webui/resources --dest out
    ```
 
    `repack-pak.py` finds each resource by `resource_path` in the build's
@@ -64,11 +96,26 @@ make them (`.framework`, `.helper`, `.helper.renderer`,
    entry only when the entry holds exactly the build's input for that path.
    It keeps zstd compression. It stops if the V8 WebUI code cache has the ID.
 
-4. Run the real CLI flow against the installed copy:
+   After repacking, `branding/brand-paks.py` uses the build's GRIT resource
+   maps to brand the staged strings and logos before signing.
+
+4. Run the real flows against the copy from the read-only DMG. Use a short
+   temporary home for the automation socket and early Crashpad files.
 
    ```sh
-   python3 Desktop/tests/e2e/agent_cli.py \
-     "<new dir>/installed/Open Desktop.app/Contents/MacOS/open-agent"
+   set -e
+   bin="$PWD/out/installed/Open Desktop.app/Contents/MacOS"
+   tests=Desktop/tests/e2e
+   temp=$(mktemp -d /tmp/open-dmg.XXXXXX)
+   trap 'rm -rf "$temp"' EXIT
+   run() {
+     "$heavy" env HOME="$temp" CFFIXED_USER_HOME="$temp" TMPDIR="$temp" \
+       "$PYTHON" "$@"
+   }
+   OPEN_HEAVY_EXCLUSIVE=1 run "$tests/agent_cli.py" "$bin/open-agent"
+   run "$tests/installed_brand.py" --open-binary "$bin/Chromium"
+   run "$tests/runner.py" --backend open --open-headless --open-binary "$bin/Chromium" \
+     --suite p1 --scenario P1-15 --with-negative --out-dir out/p1-15
    ```
 
 ## Signing
@@ -103,7 +150,50 @@ Chromium's files, the hardened-runtime state for the mode, the
 `/Applications` link in the DMG and a hash of every file in the installed copy
 against the staged app.
 
-## Build of 2026-12-15
+## M5 package of 2026-12-19
+
+This is a local arm64 package with the December 15 browser. The packaging
+checkout starts at `cdd31fd3` and includes the shared branding changes
+`2931fc80` and `d493e9b4`. It does not contain a fresh native build of that
+checkout.
+
+The M5 had 17 GiB free during preflight. Its earlier native build scripts
+stop below 20 GiB (`ui-welcome-r1/mac.sh` and
+`lib-settings-stage/recover_build.py`). On `src-sync`,
+`third_party/ninja/ninja -n -d explain -C out/Open chrome` required regeneration
+because `open/webui/panels/BUILD.gn` was missing. Replaying the current patches
+on clean inputs in a separate directory found 116 differing or missing files.
+The existing dependency log referenced 20 of the changed headers from 565
+targets. The shared build was left in place.
+
+| Item | Evidence |
+| --- | --- |
+| DMG | `~/Developer/open-desktop/dmg-cdd31fd3/out/Open-Desktop-0.1.0-chromium-160.0.8195.19-macos-arm64.dmg`, 241,444,461 bytes |
+| SHA-256 | `ac54f526000ce48c532b71c988c68808764c436252666c8b4315b6866de600c3` |
+| Browser | `~/Developer/open-desktop/src-sync/out/Open/Chromium.app`, framework built December 15 at 12:21, SHA-256 `8306e8de45f3010beea36f4d097f0f79d75532af5a666df665855289f01b25ad` before signing |
+| WebUI | Six previously staged resources in `~/Developer/open-desktop/dmg-mac/webui/resources` from the `e1f7a5a8` change. All 42 Open WebUI entries matched the December 15 installed copy byte for byte. |
+| CLI | Supplied mac arm64 binary, SHA-256 `157ccfe850a010a6200079d4eb543f431ce946a9835a0f638b3183780aba8f3f` before signing |
+| Signing | Ad hoc, `flags=0x202(adhoc,kill)`. Unsigned DMG. No notarization. |
+
+VERIFIED on the M5 by the commands above. See `dmg-cdd31fd3/out.log`
+and the logs in `dmg-cdd31fd3/out/`.
+
+- Packaging branded 57 locale packs and 21 logos. All three app copies passed
+  deep strict verification, 13 Mach-O checks, six entitlement checks and 58
+  localized metadata checks. The installed copy matched all 662 staged entries
+  including 336 file hashes.
+- `hdiutil verify` passed. The mounted image had the two visible items at
+  (195, 185) and (525, 185). `NSWorkspace.icon(forFile:)` resolved the sunrise
+  for the volume, Alerts helper and both app paths. The mounted and copied
+  app icons rendered identically at 256 px. `iconutil -c iconset` read ten entries.
+- `agent_cli.py` passed 74 commands. `installed_brand.py` found the Open Desktop
+  product name, visible 171 px logo and Chromium credits. P1-15 passed in
+  3.51 seconds. Its negative control failed at the declared `after_1` step.
+
+NOT VERIFIED on screen. No Finder or Dock windows were driven, no app
+was installed into `/Applications`, and no default browser change was made.
+
+## Previous package of 2026-12-15
 
 | Item | Value |
 | --- | --- |
@@ -133,15 +223,15 @@ Results on the M5, installed copy:
   still passes `--no-first-run`. Whether import discovery runs in a CLI
   session of this build is not verified. A full rebuild needs a source tree
   at one commit and an out directory that is not shared.
-- **Chromium names stay inside the bundle.** The executable is `Chromium`,
-  the helpers are `Chromium Helper …`, the icon is Chromium's, and strings
-  compiled into the browser say "Chromium". The Keychain service name
+- **Internal names remain.** The executable is `Chromium` as required by
+  the CLI. Helpers and the framework retain their compiled paths. Compiled
+  strings can still contain "Chromium". The Keychain service name
   "Chromium Safe Storage" is compiled in. A normal launch probably asks for
   access to the stock Chromium item when that item exists (not verified: no
   GUI launch was made). The CLI uses
   `--use-mock-keychain` and does not touch the Keychain.
 - **Crash database outside the profile.** Chromium opens its Crashpad
   database in `~/Library/Application Support/Open Desktop/Crashpad` before
-  it reads `--user-data-dir`. CLI runs also create this folder.
+  it reads `--user-data-dir`. The verification commands redirect it to the temporary home.
 - The DMG is not signed in ad-hoc mode and is not notarized. A downloaded
   copy is quarantined, and Gatekeeper blocks it.

@@ -10,6 +10,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 desktop=$(cd "$here/../../.." && pwd)
 source "$desktop/VERSIONS"
+branding="$here/../branding"
+export PYTHONDONTWRITEBYTECODE=1
 
 BUNDLE_ID=io.github.sergeserb2.opendesktop
 PRODUCT="Open Desktop"
@@ -38,14 +40,20 @@ version=$("$pb" -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist
 [[ $version == "$CHROMIUM_TAG" ]] || { echo "app is Chromium $version, VERSIONS pins $CHROMIUM_TAG" >&2; exit 1; }
 [[ $(lipo -archs "$agent") == arm64 ]] || { echo "$agent is not an arm64 Mach-O" >&2; exit 1; }
 
+"$python" -c 'import ds_store, mac_alias'
 mkdir -p "$dest/stage"
 dest=$(cd "$dest" && pwd)
 target="$dest/stage/$PRODUCT.app"
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 
-log "clone $app"
-cp -cR "$app" "$target"   # APFS clone: no extra space until a file changes
-xattr -cr "$target"
+log "build native artwork"
+art="$dest/art"
+mkdir -p "$art/AppIcon.iconset"
+swift "$here/artwork.swift" "$branding/mac/dawn.png" "$art/dawn.tiff" "$art/AppIcon.iconset"
+iconutil -c icns "$art/AppIcon.iconset" -o "$art/VolumeIcon.icns"
+
+log "copy $app"
+cp -RX "$app" "$target"   # Independent copy without source extended attributes
 fw="$target/$framework/Versions/$version"
 
 if [[ -n $webui ]]; then
@@ -54,40 +62,18 @@ if [[ -n $webui ]]; then
     --pak "$fw/Resources/resources.pak"
 fi
 
+"$python" -B "$branding/brand-paks.py" --out-dir "$out" --stage "$fw/Resources"
+
 log "add open-agent"
 cp "$agent" "$target/Contents/MacOS/open-agent"
 chmod 755 "$target/Contents/MacOS/open-agent"
 
 log "set identity $BUNDLE_ID, profile dir ~/Library/Application Support/$PRODUCT"
-plist="$target/Contents/Info.plist"
-"$pb" -c "Set :CFBundleIdentifier $BUNDLE_ID" \
-      -c "Set :CFBundleName $PRODUCT" \
-      -c "Set :CFBundleDisplayName $PRODUCT" \
-      -c "Add :CrProductDirName string $PRODUCT" \
-      -c "Add :OpenDesktopVersion string $OPEN_DESKTOP_VERSION" "$plist"
-# Nested bundle IDs derive from the outer one, as a build with this ID would.
-for nested in "$fw/Resources/Info.plist" "$fw/Helpers/"*.app/Contents/Info.plist; do
-  id=$("$pb" -c 'Print :CFBundleIdentifier' "$nested")
-  [[ $id == org.chromium.Chromium.* ]] || { echo "unexpected nested ID $id" >&2; exit 1; }
-  "$pb" -c "Set :CFBundleIdentifier $BUNDLE_ID${id#org.chromium.Chromium}" "$nested"
-done
-# Localized name and permission texts name the product.
-"$python" - "$target/Contents/Resources" "$PRODUCT" <<'PY'
-import json, plistlib, subprocess, sys
-from pathlib import Path
-resources, product = Path(sys.argv[1]), sys.argv[2]
-count = 0
-for strings in sorted(resources.glob("*.lproj/InfoPlist.strings")):
-    data = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", str(strings)]))
-    for key in data:
-        if key in ("CFBundleDisplayName", "CFBundleName") or key.endswith("UsageDescription"):
-            data[key] = data[key].replace("Chromium", product)
-    strings.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
-    count += 1
-if count < 50:
-    raise SystemExit(f"only {count} InfoPlist.strings files")
-print(f"updated {count} InfoPlist.strings files")
-PY
+bundle() {
+  "$python" "$here/bundle.py" "$1" "$2" "$2/$framework/Versions/$version" \
+    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION"
+}
+bundle write "$target"
 
 # Sign inside out with Chromium's own parts list (chrome/installer/mac/signing/parts.py)
 # and entitlements (chrome/app/*.plist). Only Developer ID signatures use network timestamps.
@@ -125,6 +111,8 @@ sign "$target" "$full" "$ent/app-entitlements.plist"
 
 verify_app() { # app
   local a=$1 f="$1/$framework/Versions/$version" item
+  [[ $(lipo -archs "$a/Contents/MacOS/Chromium") == arm64 ]]
+  bundle verify "$a"
   codesign --verify --deep --strict "$a"
   # Every Mach-O file in the bundle must carry a valid signature.
   local machos=0
@@ -170,29 +158,44 @@ verify_app "$target"
 
 dmg="$dest/Open-Desktop-$OPEN_DESKTOP_VERSION-chromium-$version-macos-arm64.dmg"
 log "create $dmg"
-mkdir "$dest/dmgroot"
-cp -cR "$target" "$dest/dmgroot/$PRODUCT.app"
-ln -s /Applications "$dest/dmgroot/Applications"
-hdiutil create -quiet -volname "$PRODUCT" -srcfolder "$dest/dmgroot" -fs HFS+ \
-  -format UDZO -imagekey zlib-level=9 "$dmg"
-rm -rf "$dest/dmgroot"
+mnt="$dest/mnt"
+mkdir "$mnt"
+attach() {
+  hdiutil attach -nobrowse -noautoopen -mountpoint "$mnt" "$@"
+  trap 'hdiutil detach "$mnt"' EXIT
+}
+detach() {
+  hdiutil detach "$mnt"
+  trap - EXIT
+}
+# Write Finder metadata on the actual volume so its background alias survives conversion.
+rw="$dest/writable.dmg"
+size=$(du -sm "$target" | cut -f1)
+hdiutil create -volname "$PRODUCT" -size "$((size + 128))m" -fs HFS+ "$rw"
+attach "$rw"
+ditto "$target" "$mnt/$PRODUCT.app"
+ln -s /Applications "$mnt/Applications"
+mkdir "$mnt/.background"
+cp "$art/dawn.tiff" "$mnt/.background/"
+cp "$art/VolumeIcon.icns" "$mnt/.VolumeIcon.icns"
+SetFile -a C "$mnt"
+"$python" "$here/finder.py" write "$mnt" "$art"
+detach
+hdiutil convert "$rw" -format UDZO -imagekey zlib-level=9 -o "$dmg"
+rm "$rw"
 if [[ $identity != - ]]; then
   codesign --force --sign "$identity" "$timestamp" "$dmg"
   codesign --verify --strict "$dmg"
 fi
-hdiutil verify -quiet "$dmg"
+hdiutil verify "$dmg"
 
 log "mount read-only and install into $dest/installed"
-mnt="$dest/mnt"
-mkdir "$mnt"
-hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg"
-trap 'hdiutil detach -quiet "$mnt" 2>/dev/null || true' EXIT
-[[ $(readlink "$mnt/Applications") == /Applications ]]
+attach -readonly "$dmg"
+"$python" "$here/finder.py" verify "$mnt" "$art"
 verify_app "$mnt/$PRODUCT.app"
 mkdir "$dest/installed"
 ditto "$mnt/$PRODUCT.app" "$dest/installed/$PRODUCT.app"
-hdiutil detach -quiet "$mnt"
-trap - EXIT
+detach
 rmdir "$mnt"
 verify_app "$dest/installed/$PRODUCT.app"
 # Compare without following symlinks: paths, link targets, modes and contents.
