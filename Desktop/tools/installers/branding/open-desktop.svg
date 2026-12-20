@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Open Desktop</title>
+  <defs>
+    <linearGradient id="tile" x2=".32" y2="1">
+      <stop stop-color="#608496"/>
+      <stop offset=".46" stop-color="#285c64"/>
+      <stop offset="1" stop-color="#082e37"/>
+    </linearGradient>
+    <linearGradient id="sky" x2=".22" y2="1">
+      <stop stop-color="#528892"/>
+      <stop offset=".47" stop-color="#efac80"/>
+      <stop offset=".74" stop-color="#ffdf96"/>
+    </linearGradient>
+    <linearGradient id="frame" x2=".5" y2="1">
+      <stop stop-color="#fffdf4"/>
+      <stop offset=".65" stop-color="#fff2cb"/>
+      <stop offset="1" stop-color="#ffcd86"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".38"/>
+      <stop offset=".54" stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="#001722" stop-opacity=".55"/>
+    </linearGradient>
+    <clipPath id="window"><path d="M36 105V58a28 28 0 0 1 56 0v47Z"/></clipPath>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#tile)"/>
+  <rect x="5" y="5" width="118" height="118" rx="29" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  <path fill="#00202d" opacity=".37" d="M28 109V63a36 36 0 0 1 72 0v46Z"/>
+  <path fill="url(#frame)" d="M28 105V58a36 36 0 0 1 72 0v47Z"/>
+  <g clip-path="url(#window)">
+    <path fill="url(#sky)" d="M36 29h56v76H36z"/>
+    <circle cx="74" cy="59" r="12" fill="#fff9cc"/>
+    <path fill="#659594" d="M33 61Q46 59 59 72T96 67v39H33Z"/>
+    <path fill="#174952" d="M34 90C48 88 70 64 96 70v38H34Z"/>
+    <path fill="url(#frame)" d="M34 92Q65 90 93 75v31H34Z"/>
+  </g>
+</svg>
