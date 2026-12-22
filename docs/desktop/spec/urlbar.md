@@ -2,6 +2,16 @@
 
 Source dirs: `src/zen/urlbar/`, `src/zen/common/styles/zen-omnibox.css`, `src/browser/components/urlbar/`, `src/browser/themes/shared/urlbar-css.patch`, `src/browser/themes/shared/urlbar/view-proton-css.patch`, `prefs/zen/zen-urlbar.yaml`, `prefs/firefox/urlbar.yaml`. Zen tests: 6 files (see [../zen-browser-tests.md#area-urlbar](../zen-browser-tests.md#area-urlbar); related command/workspace provider tests: 2 files at [../zen-browser-tests.md#area-ub-actions](../zen-browser-tests.md#area-ub-actions)).
 
+## Where Open differs (decision 22)
+
+This file describes the reference browser. Open has one centered command bar for
+Cmd/Ctrl+T and Cmd/Ctrl+L; a click on the address pill keeps the anchored edit.
+Open does not implement B6 (`float`), B17, B21, B22 and B25, or the prefs
+`zen.urlbar.behavior`, `zen.urlbar.show-pinned`, `zen.urlbar.show-sponsored`,
+`zen.urlbar.hide-one-offs`, `browser.urlbar.shortcuts.workspaces` and
+`zen.theme.acrylic-urlbar`. The search mode glow is gone too. The bar's own rules
+are in `Desktop/webui/overlays/README.md`.
+
 ## Behaviors
 
 B1. Opening a new tab without a URL, without clipboard search, and with `where === "tab"` while `zen.urlbar.replace-newtab` is enabled and welcome onboarding is inactive → opens the floating address bar with `zen-newtab="true"`, marks `#tabs-newtab-button` with `in-urlbar="true"`, clears `_visuallySelected` on the current tab, and restores the last unsubmitted query if within the clear timer. (`src/zen/urlbar/ZenUrlbarController.mjs:191-269`)

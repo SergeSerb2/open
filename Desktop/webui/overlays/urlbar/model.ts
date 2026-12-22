@@ -1,98 +1,143 @@
-// Open Desktop floating URL/command bar overlay: data model and actions.
-//
-// The browser creates this transparent WebUI on demand when the floating URL
-// bar opens (new tab Ctrl/Cmd+T or focus Ctrl/Cmd+L) and tears it down on
-// dismiss (ARCHITECTURE.md §3). Input outside the solid bar passes through to
-// the page.
+// Command bar: the words and glyph names that a browser model stands for.
 
-export type UrlbarSearchModeKind = "actions" | "spaces";
+import {ResultKind, SearchMode} from '../../overlays.mojom-webui.js';
+import type {UrlbarModel, UrlbarResult} from '../../overlays.mojom-webui.js';
+import type {Glyph} from './render.js';
 
-export interface UrlbarSearchMode {
-  readonly kind: UrlbarSearchModeKind;
-  // Pill label shown before the input ("Actions" or "Spaces").
-  readonly label: string;
+export const kKindNames: Record<ResultKind, string> = {
+  [ResultKind.kHistory]: 'history',
+  [ResultKind.kBookmark]: 'bookmark',
+  [ResultKind.kSearch]: 'search',
+  [ResultKind.kPage]: 'page',
+  [ResultKind.kSwitchTab]: 'switch-tab',
+  [ResultKind.kSwitchSplit]: 'switch-split',
+  [ResultKind.kAction]: 'action',
+  [ResultKind.kSpace]: 'space',
+  [ResultKind.kExtension]: 'extension',
+  [ResultKind.kFolder]: 'folder',
+  [ResultKind.kSearchWord]: 'search-word',
+};
+
+const kKindGlyphs: Record<ResultKind, Glyph> = {
+  [ResultKind.kHistory]: 'globe',
+  [ResultKind.kBookmark]: 'star',
+  [ResultKind.kSearch]: 'search',
+  [ResultKind.kPage]: 'globe',
+  [ResultKind.kSwitchTab]: 'globe',
+  [ResultKind.kSwitchSplit]: 'split',
+  [ResultKind.kAction]: 'command',
+  [ResultKind.kSpace]: 'command',
+  [ResultKind.kExtension]: 'puzzle',
+  [ResultKind.kFolder]: 'folder',
+  [ResultKind.kSearchWord]: 'search',
+};
+
+// Glyphs of actions and search words, by the id that the browser sends.
+const kIdGlyphs: Record<string, Glyph> = {
+  'compact-mode-toggle': 'sidebar',
+  'tabs-right': 'sidebar',
+  'theme-picker': 'drop',
+  'library': 'library',
+  'new-split-view': 'split',
+  'expand-view': 'expand',
+  'expand-folders': 'expand',
+  'collapse-folders': 'collapse',
+  'new-space': 'plus',
+  'new-folder': 'folder',
+  'copy-url': 'link',
+  'key_preferences': 'sliders',
+  'key_privatebrowsing': 'glasses',
+  'key_newNavigator': 'window',
+  'blank-window': 'window',
+  'little-window': 'window',
+  'pin-tab': 'pin',
+  'unpin-tab': 'pin',
+  'pinned-tab-reset-shortcut': 'undo',
+  'space-routing': 'route',
+  'new-boost': 'brush',
+  'space-forward': 'right',
+  'space-backward': 'left',
+  'next-tab': 'right',
+  'previous-tab': 'left',
+  'close-tab': 'close',
+  'key_restoreLastClosedTabOrWindowOrSession': 'undo',
+  'duplicate-tab': 'copy',
+  'key_reload': 'reload',
+  'reload-no-cache': 'reload',
+  'reset-zoom': 'search',
+  'screenshot': 'camera',
+  'add-essential': 'star',
+  'remove-essential': 'star',
+  'bookmark-page': 'star',
+  'key_find': 'search',
+  'key_openAddons': 'puzzle',
+  'appearance-system': 'contrast',
+  'appearance-light': 'sun',
+  'appearance-dark': 'moon',
+  'printKb': 'printer',
+  'mute-site': 'speaker',
+  'passwords': 'key',
+  'clear-data': 'trash',
+  'dev-tools': 'code',
+  'view-source': 'code',
+  '@tabs': 'tab',
+  '@history': 'clock',
+  '@bookmarks': 'star',
+};
+
+export function glyphFor(row: UrlbarResult): Glyph {
+  return kIdGlyphs[row.id] ?? kKindGlyphs[row.kind];
 }
 
-export type UrlbarResultKind =
-  | "top-site"
-  | "history"
-  | "bookmark"
-  | "search"
-  | "switch-tab"
-  | "action"
-  | "space"
-  | "extension"
-  | "folder";
-
-// Own vector glyphs drawn by render.ts when a result has no favicon URL.
-export type UrlbarGlyph = "search" | "globe" | "close" | "forward" | "folder" | "sparkle" | "tab";
-
-export interface UrlbarResultBadge {
-  readonly text: string;
-  // Optional emoji/char prefix or image URL.
-  readonly icon: string | null;
-  // Space accent color override (CSS color string), or null to inherit.
-  readonly accentColor: string | null;
+interface ModeText {
+  label: string;
+  glyph: Glyph;
+  placeholder: string;
+  // Shown in place of the results when nothing matches.
+  none: string;
 }
 
-export interface UrlbarResult {
-  readonly id: string;
-  readonly kind: UrlbarResultKind;
-  readonly title: string;
-  // Secondary URL text shown after the em-dash separator, if any.
-  readonly url: string | null;
-  // Action cue on the right (e.g. "Switch to Tab"), if any.
-  readonly actionLabel: string | null;
-  // Favicon URL (chrome://favicon2/… or data URI), or null to use glyph.
-  readonly favicon: string | null;
-  readonly glyph: UrlbarGlyph | null;
-  // Optional tinted Space/extension pill (.urlbarView-prettyName).
-  readonly badge: UrlbarResultBadge | null;
-  // Optional keyboard shortcut pill (.urlbarView-shortcutContent).
-  readonly shortcut: string | null;
-  readonly selected: boolean;
+export function modeText(model: UrlbarModel): ModeText|null {
+  switch (model.mode) {
+    case SearchMode.kNone:
+      return null;
+    case SearchMode.kCommands:
+      return {label: 'Commands', glyph: 'command', placeholder: 'Search commands',
+              none: 'No command matches'};
+    case SearchMode.kTabs:
+      return {label: 'Tabs', glyph: 'tab', placeholder: 'Search open tabs',
+              none: 'No open tab matches'};
+    case SearchMode.kHistory:
+      return {label: 'History', glyph: 'clock', placeholder: 'Search history',
+              none: 'Nothing in your history matches'};
+    case SearchMode.kBookmarks:
+      return {label: 'Bookmarks', glyph: 'star', placeholder: 'Search bookmarks',
+              none: 'No bookmark matches'};
+    case SearchMode.kSite:
+      return {label: model.site, glyph: 'puzzle', placeholder: `Search ${model.site}`,
+              none: ''};
+  }
 }
 
-export interface UrlbarNotificationButton {
-  readonly id: string;
-  readonly label: string;
-}
-
-export interface UrlbarNotification {
-  readonly title: string;
-  readonly description: string | null;
-  readonly buttons: readonly UrlbarNotificationButton[];
-}
-
-export interface UrlbarSelection {
-  readonly start: number;
-  readonly end: number;
-}
-
-export interface UrlbarModel {
-  readonly open: boolean;
-  readonly floating: boolean;
-  // Opened via new-tab shortcut (Cmd/Ctrl+T); submitting navigates in a new tab.
-  readonly newtab: boolean;
-  readonly value: string;
-  readonly placeholder: string;
-  // Text selection range to apply when the browser populates the input (e.g. Cmd/Ctrl+L).
-  readonly selection: UrlbarSelection | null;
-  readonly searchMode: UrlbarSearchMode | null;
-  readonly results: readonly UrlbarResult[];
-  readonly notification: UrlbarNotification | null;
-  // Translucent backdrop blur when acrylic URL bar is enabled.
-  readonly acrylic: boolean;
-}
-
-export interface UrlbarActions {
-  setQuery(value: string): void;
-  selectResult(index: number): void;
-  pickResult(id: string): void;
-  submit(value: string): void;
-  toggleCommandsMode(): void;
-  enterSpacesMode(initialQuery: string): void;
-  clearSearchMode(): void;
-  dismiss(): void;
-  clickNotificationButton(id: string): void;
+// One quiet line under the input, or null when the results speak for themselves.
+export function statusText(model: UrlbarModel, online: boolean): {glyph: Glyph, text: string}|null {
+  if (!online) {
+    return {glyph: 'offline',
+            text: 'You’re offline. Open tabs, history and bookmarks still work.'};
+  }
+  if (model.results.length > 0) {
+    return null;
+  }
+  const mode = modeText(model);
+  if (mode) {
+    // Without text, only the tab list can be empty. Elsewhere the placeholder
+    // already says what to type.
+    const text = model.value ? mode.none :
+        model.mode === SearchMode.kTabs ? 'No other tabs are open' : '';
+    return text ? {glyph: mode.glyph, text} : null;
+  }
+  return model.value ? null : {
+    glyph: 'command',
+    text: 'Type an address or a search. Press Tab for commands.',
+  };
 }
