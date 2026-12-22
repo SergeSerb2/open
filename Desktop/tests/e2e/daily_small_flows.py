@@ -197,6 +197,53 @@ class Flows:
         )
         self.call("library.toggle", window=self.window)
 
+    def collapsed_folder_hover(self):
+        t1 = self._open_loopback("p/fold-a", space=self.space, foreground=False)
+        t2 = self._open_loopback("p/fold-b", space=self.space, foreground=False)
+        folder = self.call("folder.create", tabs=[t1, t2], name="Reading")["folder"]
+        self.call("folder.toggle", folder=folder)
+        # Verify hover preview opens after 400ms and clicking activates t2.
+        wait_until(
+            lambda: self.call(
+                "page.eval",
+                target={"surface": "sidebar", "window": self.window},
+                js=f"""(() => {{
+                  const f = document.querySelector('[data-open="folder"][data-id="{folder}"]');
+                  return Boolean(f && f.hasAttribute('collapsed'));
+                }})()""",
+            ),
+            timeout=5, what="folder collapsed",
+        )
+        self.call(
+            "page.eval",
+            target={"surface": "sidebar", "window": self.window},
+            js=f"""(() => {{
+              const label = document.querySelector('[data-open="folder"][data-id="{folder}"] > [data-open="folder-label"]');
+              label.dispatchEvent(new PointerEvent('pointerover', {{bubbles: true}}));
+              return true;
+            }})()""",
+        )
+        wait_until(
+            lambda: self.call(
+                "page.eval",
+                target={"surface": "sidebar", "window": self.window},
+                js="Boolean(document.querySelector('[data-open=\"folder-preview\"]:not([hidden])'))",
+            ),
+            timeout=5, what="folder hover preview visible",
+        )
+        self.call(
+            "page.eval",
+            target={"surface": "sidebar", "window": self.window},
+            js=f"""(() => {{
+              document.querySelector('[data-open="folder-preview-item"][data-id="{t2}"]').click();
+              return true;
+            }})()""",
+        )
+        wait_until(
+            lambda: self.call("tab.get", tab=t2)["active"],
+            timeout=5, what="clicking preview item activated tab",
+        )
+
 
 FLOWS = [name for name in vars(Flows) if not name.startswith("_")]
 

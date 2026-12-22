@@ -301,6 +301,79 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       rmSync(root, {recursive: true, force: true});
     }
   },
+
+  async collapsed_folder_hover() {
+    const {openDemo} = await import('./browser.mjs');
+    const page = await openDemo('state=folders', {width: 240, height: 700, scale: 2, reducedMotion: true});
+    try {
+      const box = await page.evaluate(`(() => {
+        const label = document.querySelector('[data-open="folder"][data-id="folder-reading"] > [data-open="folder-label"]');
+        const r = label.getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+      })()`);
+      // Hover the collapsed folder; should not open before 400ms, should open after 400ms.
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: box.x, y: box.y});
+      await sleep(200);
+      assert.equal(await page.evaluate('document.querySelector("[data-open=folder-preview]").hidden'), true,
+          'preview must not appear before 400ms');
+      await sleep(300);
+      await waitFor(page, '!document.querySelector("[data-open=folder-preview]").hidden', 'folder preview shown');
+      const items = await page.evaluate(`(() => [...document.querySelectorAll('[data-open="folder-preview-item"]')].map(el => ({
+        id: el.dataset.id,
+        title: el.querySelector('[data-open="folder-preview-title"]').textContent.trim(),
+      })))()`);
+      assert.equal(items.length, 2, JSON.stringify(items));
+      await capture(page, 'item4-collapsed-folder-hover.png');
+
+      // Moving to the preview keeps it open; leaving closes it after 200ms.
+      const itemBox = await page.evaluate(`(() => {
+        const r = document.querySelector('[data-open="folder-preview-item"]').getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+      })()`);
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: itemBox.x, y: itemBox.y});
+      await sleep(250);
+      assert.equal(await page.evaluate('document.querySelector("[data-open=folder-preview]").hidden'), false,
+          'preview stays open while pointer is over it');
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 10, y: 10});
+      await sleep(100);
+      assert.equal(await page.evaluate('document.querySelector("[data-open=folder-preview]").hidden'), false,
+          'preview stays open briefly before 200ms hide delay');
+      await sleep(180);
+      assert.equal(await page.evaluate('document.querySelector("[data-open=folder-preview]").hidden'), true,
+          'preview hides after 200ms leave delay');
+
+      // Hover again and click an item -> activates that tab and closes preview.
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: box.x, y: box.y});
+      await waitFor(page, '!document.querySelector("[data-open=folder-preview]").hidden', 'folder preview re-shown');
+      const targetId = items[1].id;
+      await clickCenter(page, `[data-open="folder-preview-item"][data-id="${targetId}"]`);
+      await waitFor(page, 'document.querySelector("[data-open=folder-preview]").hidden', 'preview closed on click');
+      const activated = await page.evaluate(`(() => {
+        const sp = demo.fixture.spaces.find(s => s.space.id === demo.fixture.activeSpaceId);
+        const f = sp.pinned.find(item => item.kind === 'folder' && item.id === 'folder-reading');
+        return Boolean(f.items.find(t => t.id === ${JSON.stringify(targetId)})?.active);
+      })()`);
+      assert.equal(activated, true, 'clicking preview item activated the tab');
+
+      // Not while dragging.
+      await page.evaluate('document.documentElement.setAttribute("dragging-tab", "")');
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 10, y: 10});
+      await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: box.x, y: box.y});
+      await sleep(500);
+      assert.equal(await page.evaluate('document.querySelector("[data-open=folder-preview]").hidden'), true,
+          'preview must not appear while dragging');
+      await page.evaluate('document.documentElement.removeAttribute("dragging-tab")');
+
+      // Keyboard: Right arrow opens the collapsed folder.
+      await page.evaluate('document.querySelector(\'[data-open="folder"][data-id="folder-reading"] > [data-open="folder-label"]\').focus()');
+      await page.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
+      await page.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
+      await waitFor(page, '!document.querySelector(\'[data-open="folder"][data-id="folder-reading"]\').hasAttribute("collapsed")',
+          'Right arrow expanded collapsed folder');
+    } finally {
+      await page.close();
+    }
+  },
 };
 
 const selected = process.argv.slice(2);

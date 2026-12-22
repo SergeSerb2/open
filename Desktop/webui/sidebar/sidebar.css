@@ -1630,6 +1630,70 @@ svg[filled] {
   box-shadow: var(--open-lifted-shadow);
 }
 
+[data-open='folder-preview'] {
+  position: absolute;
+  z-index: 10;
+  inset-inline: 8px;
+  max-height: min(260px, calc(100% - 16px));
+  overflow-y: auto;
+  background: var(--open-sail);
+  color: var(--open-text);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: var(--open-lifted-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+[data-open='folder-preview-item'] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--open-radius-button);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  &:active,
+  &[selected] {
+    background: var(--open-active-bg);
+  }
+}
+
+[data-open='folder-preview-icon'] {
+  flex: none;
+  width: var(--open-size-item-small);
+  height: var(--open-size-item-small);
+  border-radius: 4px;
+  background: center / contain no-repeat;
+
+  &[blank]::before {
+    display: block;
+    content: '';
+    width: 100%;
+    height: 100%;
+    background: var(--open-icon);
+    mask: var(--open-page-icon) center / contain no-repeat;
+  }
+}
+
+[data-open='folder-preview-title'] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #calendar-preview button {
   display: block;
   width: 100%;

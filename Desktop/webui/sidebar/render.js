@@ -46,6 +46,73 @@ const kLibraryPaths = [
     "M10.25 2.75a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0Z",
     "M13 5.25v3.5l3-1.75Z",
 ];
+const kCheckPath = "M3.25 8.5 6.5 11.75 12.75 4.75";
+const kDoneCheckMs = 900;
+const kFolderHoverShowMs = 400;
+const kFolderHoverHideMs = 200;
+function createDownloadRing() {
+    const svg = document.createElementNS(kSvgNs, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.dataset["open"] = "library-ring";
+    for (const name of ["library-ring-track", "library-ring-arc"]) {
+        const circle = document.createElementNS(kSvgNs, "circle");
+        circle.setAttribute("cx", "12");
+        circle.setAttribute("cy", "12");
+        circle.setAttribute("r", "11");
+        circle.dataset["open"] = name;
+        svg.append(circle);
+    }
+    return svg;
+}
+function formatRemaining(seconds) {
+    if (seconds < 60) {
+        const count = Math.max(1, Math.round(seconds));
+        return `${count} ${count === 1 ? "second" : "seconds"} left`;
+    }
+    if (seconds < 3600) {
+        const count = Math.round(seconds / 60);
+        return `${count} ${count === 1 ? "minute" : "minutes"} left`;
+    }
+    const count = Math.round(seconds / 3600);
+    return `${count} ${count === 1 ? "hour" : "hours"} left`;
+}
+function formatLibraryLabel(dl) {
+    if (!dl) {
+        return "Library";
+    }
+    if (dl.ring === "running") {
+        const count = dl.activeCount === 1 ? "1 download" : `${dl.activeCount} downloads`;
+        const time = dl.remainingSeconds >= 0 ? `, ${formatRemaining(dl.remainingSeconds)}` : "";
+        return `Library, ${count}${time}`;
+    }
+    if (dl.ring === "paused") {
+        const count = dl.activeCount === 1 ? "1 download" : `${dl.activeCount} downloads`;
+        return `Library, ${count} paused`;
+    }
+    if (dl.badge === "done") {
+        return dl.filename ? `Library, download finished: ${dl.filename}` : "Library, download finished";
+    }
+    if (dl.badge === "warning") {
+        const reason = dl.needsAnswer ? "download needs attention" : "download failed";
+        return dl.filename ? `Library, ${reason}: ${dl.filename}` : `Library, ${reason}`;
+    }
+    return "Library";
+}
+function formatDownloadAnnouncement(dl) {
+    switch (dl.eventKind) {
+        case "started":
+            return dl.eventFilename ? `Download started: ${dl.eventFilename}` : "Download started";
+        case "finished":
+            return dl.eventFilename ? `Download finished: ${dl.eventFilename}` : "Download finished";
+        case "failed":
+            return dl.eventFilename ? `Download failed: ${dl.eventFilename}` : "Download failed";
+        case "needs-answer":
+            return dl.eventFilename ? `Download needs attention: ${dl.eventFilename}` : "Download needs attention";
+        default:
+            return "";
+    }
+}
 function el(tag, name, attrs = {}) {
     const element = document.createElement(tag);
     element.dataset["open"] = name;
@@ -115,6 +182,7 @@ function updateTab(tab, data, kind, duplicate, selected, resumes) {
     toggle(tab, "audible", data.audible);
     toggle(tab, "muted", muted);
     toggle(tab, "agent", !!data.agent);
+    toggle(tab, "unread", !!data.unread);
     find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
     const sublabel = data.sublabel || (data.changedUrl ? resetHint(duplicate) : "");
     toggle(tab, "custom-sublabel", Boolean(data.sublabel));
@@ -122,7 +190,7 @@ function updateTab(tab, data, kind, duplicate, selected, resumes) {
     toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
     tab.setAttribute("aria-selected", String(data.active));
     tab.setAttribute("aria-label", data.title + (data.peek ? `, Peek: ${data.peek.title}` : "") +
-        (data.agent ? ", used by an agent" : ""));
+        (data.agent ? ", used by an agent" : "") + (data.unread ? ", new" : ""));
     tab.tabIndex = data.active ? 0 : -1;
     const icon = find(tab, "tab-icon");
     setIcon(icon, data.favicon);
@@ -164,6 +232,18 @@ function liveFolderErrorTooltip(error) {
 }
 function descendantTabs(items) {
     return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
+}
+function findFolder(items, id) {
+    for (const item of items) {
+        if (item.kind !== "folder")
+            continue;
+        if (item.id === id)
+            return item;
+        const nested = findFolder(item.items, id);
+        if (nested)
+            return nested;
+    }
+    return null;
 }
 // A Space without an icon shows the first letter of its name.
 function spaceIcon(space) {
@@ -307,16 +387,32 @@ export function mountSidebar(sidebar, actions) {
     update.append("Update ready", el("span", "update-action"));
     update.lastElementChild.textContent = "Restart";
     const library = el("button", "library", { "aria-label": "Library" });
-    library.append(glyph(kLibraryPaths, "0 0 20 20", true));
+    const libraryIcon = glyph(kLibraryPaths, "0 0 20 20", true);
+    libraryIcon.dataset["open"] = "library-icon";
+    const libraryCheck = glyph([kCheckPath], "0 0 16 16", false);
+    libraryCheck.dataset["open"] = "library-check";
+    const libraryRing = createDownloadRing();
+    const libraryDot = el("span", "library-dot", { "aria-hidden": "true" });
+    library.append(libraryIcon, libraryCheck, libraryRing, libraryDot);
     const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
     const createNew = el("button", "create-new", { "aria-label": "Create new" });
     createNew.append(glyph([kPlusPath]));
     const footer = el("div", "sidebar-footer");
     footer.append(library, switcher, createNew);
+    const downloadStatus = el("div", "download-status", {
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true",
+    });
     const notice = el("div", "store-notice", { role: "status" });
     const noticeText = el("span", "store-notice-text");
     notice.append(noticeText);
-    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
+    const folderPreview = el("aside", "folder-preview", {
+        role: "region",
+        "aria-label": "Folder tabs",
+        hidden: "",
+    });
+    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus, folderPreview);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -328,7 +424,88 @@ export function mountSidebar(sidebar, actions) {
     // What each row shows.
     const drawn = new WeakMap();
     let drawnMedia = "";
+    let drawnDownloads = "";
+    let doneCheckTimer;
+    let doneCheckActive = false;
+    let lastCompleteSeq = 0;
+    let lastAnnouncedSeq = 0;
     let current = null;
+    function applyDownloadAttrs(dl) {
+        const ring = dl?.ring ?? "none";
+        const badge = dl?.badge ?? "none";
+        const checking = ring === "none" && badge === "done" && doneCheckActive;
+        const indeterminate = ring !== "none" && (dl?.progress ?? -1) < 0;
+        if (ring === "none") {
+            library.removeAttribute("data-dl-ring");
+        }
+        else {
+            setAttr(library, "data-dl-ring", ring);
+        }
+        toggle(library, "data-dl-indeterminate", indeterminate);
+        toggle(library, "data-dl-check", checking);
+        const shownBadge = badge === "done" && checking ? "none" : badge;
+        if (shownBadge === "none") {
+            library.removeAttribute("data-dl-badge");
+        }
+        else {
+            setAttr(library, "data-dl-badge", shownBadge);
+        }
+        if (checking) {
+            library.style.setProperty("--dl-progress", "1");
+        }
+        else if (ring !== "none" && !indeterminate && dl) {
+            const clamped = Math.max(0, Math.min(1, dl.progress));
+            library.style.setProperty("--dl-progress", String(clamped));
+        }
+        else if (library.style.getPropertyValue("--dl-progress")) {
+            library.style.removeProperty("--dl-progress");
+        }
+        const label = formatLibraryLabel(dl);
+        setAttr(library, "aria-label", label);
+        if (label === "Library") {
+            library.removeAttribute("title");
+        }
+        else {
+            setAttr(library, "title", label);
+        }
+    }
+    function updateDownloads(dl) {
+        const key = JSON.stringify(dl ?? null);
+        if (key === drawnDownloads) {
+            return;
+        }
+        drawnDownloads = key;
+        if (dl && dl.eventSeq > lastAnnouncedSeq && dl.eventKind !== "none") {
+            lastAnnouncedSeq = dl.eventSeq;
+            const text = formatDownloadAnnouncement(dl);
+            if (text) {
+                setText(downloadStatus, text);
+            }
+        }
+        const ring = dl?.ring ?? "none";
+        const badge = dl?.badge ?? "none";
+        if (ring === "none" && badge === "done" && dl && dl.justCompleted && dl.completeSeq > lastCompleteSeq) {
+            lastCompleteSeq = dl.completeSeq;
+            doneCheckActive = true;
+            window.clearTimeout(doneCheckTimer);
+            doneCheckTimer = window.setTimeout(() => {
+                doneCheckTimer = undefined;
+                doneCheckActive = false;
+                applyDownloadAttrs(current?.downloads ?? null);
+            }, kDoneCheckMs);
+        }
+        else if (ring !== "none" || badge !== "done") {
+            if (doneCheckTimer !== undefined) {
+                window.clearTimeout(doneCheckTimer);
+                doneCheckTimer = undefined;
+            }
+            doneCheckActive = false;
+            if (dl && dl.completeSeq > lastCompleteSeq) {
+                lastCompleteSeq = dl.completeSeq;
+            }
+        }
+        applyDownloadAttrs(dl);
+    }
     // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
     // the pointer is anywhere in the sidebar.
     // A snapshot can update the hovered row while the modifier is still down.
@@ -369,6 +546,136 @@ export function mountSidebar(sidebar, actions) {
         model: () => current,
         layoutEssentials: () => layoutEssentials(shownPages),
     }, actions);
+    let folderHoverShowTimer;
+    let folderHoverHideTimer;
+    let previewFolderId = "";
+    function isDragging() {
+        return drag.active || document.documentElement.hasAttribute("dragging-tab");
+    }
+    function hideFolderPreview() {
+        window.clearTimeout(folderHoverShowTimer);
+        window.clearTimeout(folderHoverHideTimer);
+        folderHoverShowTimer = undefined;
+        folderHoverHideTimer = undefined;
+        previewFolderId = "";
+        folderPreview.hidden = true;
+        folderPreview.replaceChildren();
+    }
+    function scheduleHideFolderPreview() {
+        window.clearTimeout(folderHoverHideTimer);
+        if (!previewFolderId) {
+            return;
+        }
+        folderHoverHideTimer = window.setTimeout(() => {
+            folderHoverHideTimer = undefined;
+            hideFolderPreview();
+        }, kFolderHoverHideMs);
+    }
+    function showFolderPreview(folderId) {
+        if (isDragging() || !current) {
+            hideFolderPreview();
+            return;
+        }
+        const folder = findFolder(current.pinned, folderId);
+        const folderEl = folderRows.get(folderId);
+        if (!folder || !folder.collapsed || !folderEl || !folderEl.isConnected ||
+            folderEl.closest('[data-open="space-page"][inert]')) {
+            hideFolderPreview();
+            return;
+        }
+        const tabs = descendantTabs(folder.items);
+        if (tabs.length === 0) {
+            hideFolderPreview();
+            return;
+        }
+        previewFolderId = folderId;
+        folderPreview.dataset["folderId"] = folderId;
+        const nodes = tabs.map(tab => {
+            const item = el("button", "folder-preview-item", {
+                type: "button",
+                "data-id": tab.id,
+            });
+            toggle(item, "selected", tab.active);
+            const icon = el("span", "folder-preview-icon");
+            setIcon(icon, tab.favicon);
+            const title = el("span", "folder-preview-title");
+            title.textContent = tab.title;
+            item.append(icon, title);
+            item.addEventListener("click", event => {
+                event.stopPropagation();
+                hideFolderPreview();
+                actions.activate(tab.id, event.altKey);
+            });
+            return item;
+        });
+        folderPreview.replaceChildren(...nodes);
+        folderPreview.hidden = false;
+        const label = find(folderEl, "folder-label");
+        const anchor = label.getBoundingClientRect();
+        const host = sidebar.getBoundingClientRect();
+        const height = folderPreview.offsetHeight;
+        const below = anchor.bottom - host.top + 4;
+        const top = below + height <= host.height - 8
+            ? below
+            : Math.max(8, anchor.top - host.top - height - 4);
+        folderPreview.style.top = `${Math.round(top)}px`;
+    }
+    folderPreview.addEventListener("pointerenter", () => {
+        window.clearTimeout(folderHoverHideTimer);
+        folderHoverHideTimer = undefined;
+    });
+    folderPreview.addEventListener("pointerleave", () => {
+        scheduleHideFolderPreview();
+    });
+    sidebar.addEventListener("pointerover", event => {
+        const label = event.target.closest('[data-open="folder-label"]');
+        if (!label || label.contains(event.relatedTarget) || event.buttons || isDragging()) {
+            return;
+        }
+        const folderEl = label.closest('[data-open="folder"]');
+        if (!folderEl || !folderEl.hasAttribute("collapsed") ||
+            folderEl.closest('[data-open="space-page"][inert]')) {
+            return;
+        }
+        const folderId = folderEl.dataset["id"];
+        if (!folderId) {
+            return;
+        }
+        window.clearTimeout(folderHoverHideTimer);
+        folderHoverHideTimer = undefined;
+        if (previewFolderId === folderId) {
+            return;
+        }
+        window.clearTimeout(folderHoverShowTimer);
+        folderHoverShowTimer = window.setTimeout(() => {
+            folderHoverShowTimer = undefined;
+            showFolderPreview(folderId);
+        }, kFolderHoverShowMs);
+    });
+    sidebar.addEventListener("pointerout", event => {
+        const label = event.target.closest('[data-open="folder-label"]');
+        if (!label || label.contains(event.relatedTarget)) {
+            return;
+        }
+        window.clearTimeout(folderHoverShowTimer);
+        folderHoverShowTimer = undefined;
+        const next = event.relatedTarget;
+        if (next && folderPreview.contains(next)) {
+            return;
+        }
+        scheduleHideFolderPreview();
+    });
+    sidebar.addEventListener("pointerdown", event => {
+        if (!event.target.closest('[data-open="folder-preview"]')) {
+            hideFolderPreview();
+        }
+    }, true);
+    sidebar.addEventListener("dragstart", hideFolderPreview, true);
+    sidebar.addEventListener("scroll", event => {
+        if (previewFolderId && !folderPreview.contains(event.target)) {
+            hideFolderPreview();
+        }
+    }, true);
     // Every action is a button (the folder label is role="button"); a click
     // elsewhere on a tab row activates the tab.
     sidebar.addEventListener("click", event => {
@@ -390,7 +697,10 @@ export function mountSidebar(sidebar, actions) {
                 }
                 return actions.unloadFolder(folderId);
             }
-            case "folder-label": return actions.toggleFolder(button.closest('[data-open="folder"]').dataset["id"]);
+            case "folder-label": {
+                hideFolderPreview();
+                return actions.toggleFolder(button.closest('[data-open="folder"]').dataset["id"]);
+            }
             case "new-tab": return actions.newTab();
             case "clear-tabs": return actions.closeUnpinned();
             case "space-unlock": return actions.requestSpaceUnlock?.();
@@ -398,7 +708,14 @@ export function mountSidebar(sidebar, actions) {
             case "agent-continue": return actions.continueAgent?.(current.activeSpaceId);
             case "space-actions": return actions.openSpaceMenu(current.activeSpaceId);
             case "space-button": return actions.switchSpace(button.dataset["id"]);
-            case "library": return actions.openLibrary();
+            case "library": {
+                const dl = current?.downloads;
+                if (dl?.needsAnswer) {
+                    return actions.openLibrary("warning");
+                }
+                const openDownloads = Boolean(dl && (dl.ring !== "none" || dl.badge !== "none"));
+                return actions.openLibrary(openDownloads ? "downloads" : undefined);
+            }
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
         }
@@ -406,18 +723,29 @@ export function mountSidebar(sidebar, actions) {
             actions.activate(tabId, event.altKey);
         }
     });
-    // Enter or Space activates a focused tab or toggles a folder.
+    // Enter or Space activates a focused tab or toggles a folder;
+    // Right arrow opens a collapsed folder.
     sidebar.addEventListener("keydown", event => {
+        const target = event.target;
+        if (event.key === "ArrowRight" && target.matches('[data-open="folder-label"]')) {
+            const folder = target.closest('[data-open="folder"]');
+            if (folder?.hasAttribute("collapsed")) {
+                event.preventDefault();
+                hideFolderPreview();
+                actions.toggleFolder(folder.dataset["id"]);
+            }
+            return;
+        }
         if (event.key !== "Enter" && event.key !== " ") {
             return;
         }
-        const target = event.target;
         if (target.matches('[data-open="tab"]')) {
             event.preventDefault();
             actions.activate(target.dataset["id"]);
         }
         else if (target.matches('[data-open="folder-label"]')) {
             event.preventDefault();
+            hideFolderPreview();
             actions.toggleFolder(target.closest('[data-open="folder"]').dataset["id"]);
         }
     });
@@ -680,6 +1008,7 @@ export function mountSidebar(sidebar, actions) {
             drawnMedia = media;
             mediaControls.render(model.media);
         }
+        updateDownloads(model.downloads);
         place(switcher, model.spaces.map(item => {
             let button = spaceButtons.get(item.id);
             if (!button) {
@@ -720,6 +1049,14 @@ export function mountSidebar(sidebar, actions) {
         }
         if (switched || recounted) {
             layoutSwitcher();
+        }
+        if (previewFolderId) {
+            if (switched || isDragging()) {
+                hideFolderPreview();
+            }
+            else {
+                showFolderPreview(previewFolderId);
+            }
         }
     }
     return {
