@@ -174,12 +174,14 @@ function little(model: PanelModel) {
 
 // Only the first start needs the setup and its balloon.
 let welcome: Welcome|undefined;
-let ready = Promise.resolve();
-async function setUp(model: PanelModel) {
-  const {Welcome} = await import('./welcome/welcome.js');
-  welcome ??= new Welcome(root, handler);
-  welcome.update(model);
+let ready: Promise<void>|undefined;
+function setUp(model: PanelModel) {
   current = model;
+  welcome?.update(model);
+  ready ??= import('./welcome/welcome.js').then(({Welcome}) => {
+    welcome = new Welcome(root, handler);
+    welcome.update(current!);
+  });
 }
 
 function render(model: PanelModel) {
@@ -197,7 +199,7 @@ function render(model: PanelModel) {
   }
   root.classList.toggle('right', model.right);
   if (model.kind === 'welcome') {
-    ready = setUp(model);
+    setUp(model);
     return;
   }
   root.replaceChildren();
