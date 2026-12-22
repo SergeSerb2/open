@@ -246,8 +246,10 @@ const flows = {
     assert.equal(await page.index(), 1);
     assert.equal(await page.active(), 'work');
     assert.deepEqual(await page.settled(), [], 'a click is not a swipe');
-    const steps = await page.evaluate('trace.slice(1).map(([, at], i) => Math.abs(at - trace[i][1]))');
-    assert(Math.max(...steps) < 0.9, `largest step ${Math.max(...steps)} pages`);
+    // A jump is faster than any part of a slide (peak 0.05 pages per ms).
+    const speed = await page.evaluate(
+        'Math.max(...trace.slice(1).map(([now, at], i) => Math.abs(at - trace[i][1]) / Math.max(now - trace[i][0], 16)))');
+    assert(speed < 0.08, `fastest step ${speed} pages per ms`);
 
     // A swipe during the slide of a click.
     await page.enter('home');
@@ -272,7 +274,7 @@ const flows = {
     await click('archive');
     await page.rest();
     assert.equal(await page.index(), 11);
-    return `turned at ${turn.toFixed(2)}, largest step ${Math.max(...steps).toFixed(2)} pages; swipe stopped at ${at}`;
+    return `turned at ${turn.toFixed(2)}, fastest step ${speed.toFixed(3)} pages per ms; swipe stopped at ${at}`;
   },
 
   // Browser updates during a swipe change rows, not the pager.

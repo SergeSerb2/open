@@ -270,9 +270,7 @@ export class SpacePager {
         const x = Math.abs(event.deltaX);
         const y = Math.abs(event.deltaY);
         const list = event.target.closest('[data-open="space-scroll"][overflowing]');
-        // macOS drops the smaller axis itself from 2:1 on.
-        const railed = navigator.platform.includes("Mac") && x >= 2 * y;
-        if (!event.cancelable || event.ctrlKey || !y || x <= y || !list || railed || this.pages.length < 2 ||
+        if (!event.cancelable || event.ctrlKey || !y || x <= y || !list || this.pages.length < 2 ||
             this.element.hasAttribute("swiping")) {
             return;
         }
