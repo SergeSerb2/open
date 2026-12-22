@@ -472,6 +472,11 @@ void Control::DidStartNavigation(content::NavigationHandle* handle) {
 }
 
 void Control::ReadyToCommitNavigation(content::NavigationHandle* handle) {
+  // The old page cancels its requests when it learns of the new one, and then
+  // nothing waits any more that the agent could hear of.
+  if (action_ && handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
+    Drop("no_answer");
+  }
   // Page tools (WebMCP) are off for the person's own pages, and for an agent
   // that cannot use them.
   if (held() && !handle->IsSameDocument() && action_->session &&
