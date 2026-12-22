@@ -300,6 +300,7 @@ void AttachPeek(const LinkRoute& route, content::WebContents* page) {
   PeekOrigin::Set(page, OpenTabData::Id(from), route.link);
   PeekOrigin::Of(page)->in_place = route.in_place;
   PeekStack::Push(source ? source : from, peek);
+  PeekStack::HideOffers(peek->GetBrowserWindowInterface());
   ActivateTab(peek);
 }
 

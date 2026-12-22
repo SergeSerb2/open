@@ -31,6 +31,8 @@ class PeekStack {
   // closes its Peeks.
   static void Close(tabs::TabInterface* source);
   static void CloseDismissed(BrowserWindowInterface* window);
+  // Takes the Undo messages away. A new Peek has its buttons in that place.
+  static void HideOffers(BrowserWindowInterface* window);
   static void CloseAll(BrowserWindowInterface* window);
 
   // The strip is about to remove `tab`. Its open Peeks stay as normal tabs, and
