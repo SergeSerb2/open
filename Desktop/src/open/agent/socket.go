@@ -13,7 +13,7 @@ import (
 
 const socketVersion = 1
 
-// How long one tool call waits for the person to answer the prompt. Clients
+// How long one tool call waits for the person to answer a question. Clients
 // give up on a call after about a minute.
 const patience = 45 * time.Second
 
@@ -25,13 +25,15 @@ type connected struct {
 	replies      chan reply
 	greeted      bool // Hello is sent and has no answer yet.
 	ready        bool
+	pending      bool // The last command waits for the person's answer.
 	id           int
 }
 
 type reply struct {
-	ID     int
-	Result object
-	Error  string
+	ID      int
+	Result  object
+	Error   string
+	Waiting bool // Open asks the person first. The answer follows.
 }
 
 func agentFolder() (string, error) {
@@ -114,6 +116,7 @@ func (c *connected) send(command string, args object) error {
 }
 
 func (c *connected) receive(limit time.Duration, late string) (object, error) {
+	c.pending = false
 	deadline := time.After(limit)
 	for {
 		select {
@@ -123,6 +126,13 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 				return nil, fault{code: "stopped"}
 			case r.ID != c.id:
 				continue // The answer to a command that timed out.
+			case r.Waiting:
+				c.pending, late = true, "waiting_for_person"
+				deadline = time.After(patience)
+				continue
+			}
+			c.pending = false
+			switch {
 			case r.Error != "":
 				return nil, fault{code: r.Error}
 			case r.Result == nil:
@@ -163,6 +173,14 @@ func (c *connected) do(command string, args object) (object, error) {
 		if err := c.greet(); err != nil {
 			return nil, err
 		}
+	}
+	if c.pending {
+		if _, err := c.receive(patience, "waiting_for_person"); err != nil {
+			c.pending = err == error(fault{code: "waiting_for_person"})
+			return nil, err
+		}
+		// The earlier step is done now. Doing this one too could do it twice.
+		return nil, fault{code: "allowed_now"}
 	}
 	if err := c.send(command, args); err != nil {
 		return nil, err
