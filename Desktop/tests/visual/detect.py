@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Judge recorded journeys. Usage: detect.py CLIP_DIR...   (writes verdict.json)
+
+A clip fails on:
+  flicker  an area changes and returns to its earlier pixels within 130 ms, and
+           the change is not content that moved in from next to it
+  jump     the same, but the content moved away and came back
+  flash    an area turns one flat color that is in neither the settled picture
+           before the step nor the one after it
+  vanish   the page's magenta frame disappears while the step has it before and after
+  reverse  an edge of the page or window moves back against its own direction
+  lag      the page's edge trails the window's edge by more than 8 points
+
+A clip with none of these passes only if the capture saw enough to say so: no two
+captured frames in the moving part may be more than 2 refreshes (17 ms at 120 Hz)
+apart. Otherwise it is INCONCLUSIVE."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import sys
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+TILE = 4
+AWAY, BACK = 16, 5  # Tile color distance that counts as changed, and as returned.
+RETURN_MS = 130
+MIN_TILES = 40  # 640 px: a caret or a one-pixel line is smaller.
+FLASH_TILES = 500
+LZ4 = 0x100
+
+_lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+_lib.compression_decode_buffer.restype = ctypes.c_size_t
+
+
+class Clip:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.index = json.loads((path / "index.json").read_text())
+        self.steps = json.loads((path / "steps.json").read_text())
+        self.w, self.h = self.index["width"], self.index["height"]
+        self.scale = self.index["scale"]
+        self.cell = int(self.index["ticker"]["cell"])
+
+    def frames(self):
+        """Yield (refresh number, ns, BGR picture without the ticker strip)."""
+        size = self.w * self.h * 4
+        now, delta = np.zeros(size, np.uint8), np.empty(size, np.uint8)
+        data = np.memmap(self.path / "frames.bin", np.uint8, "r")
+        last = None
+        for row in self.index["frames"]:
+            part = np.ascontiguousarray(data[row["offset"]:row["offset"] + row["length"]])
+            got = _lib.compression_decode_buffer(
+                delta.ctypes.data_as(ctypes.c_void_p), ctypes.c_size_t(size),
+                part.ctypes.data_as(ctypes.c_void_p), ctypes.c_size_t(len(part)), None, LZ4)
+            if got != size:
+                raise RuntimeError(f"{self.path}: damaged frame")
+            now ^= delta
+            picture = now.reshape(self.h, self.w, 4)
+            y = self.h - self.cell // 2
+            lit = picture[y, self.cell // 2: self.cell * 16: self.cell, 1] > 128
+            count = int(np.dot(lit, 1 << np.arange(16)))
+            if last is not None and count < last - 1000:
+                count += 1 << 16
+            last = count
+            yield count, row["display"] * self.index["ns_per_tick"], picture[: self.h - self.cell, :, :3].copy()
+
+
+def tiles(picture: np.ndarray) -> np.ndarray:
+    h, w = picture.shape[:2]
+    return cv2.resize(picture, (w // TILE, h // TILE), interpolation=cv2.INTER_AREA)
+
+
+def distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return cv2.absdiff(a, b).max(axis=2)
+
+
+def areas(mask: np.ndarray, least: int):
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    for n in range(1, count):
+        x, y, w, h, size = stats[n]
+        if size >= least and w > 2 and h > 2:
+            yield labels == n, (int(x), int(y), int(w), int(h)), int(size)
+
+
+def shift(old: np.ndarray, new: np.ndarray, box: tuple[int, int, int, int]):
+    """Best move (dx, dy) that explains `new` inside box from `old`, or None."""
+    pad, reach = 12, 110
+    x, y, w, h = (v * TILE for v in box)
+    H, W = new.shape[:2]
+    x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
+    X0, Y0, X1, Y1 = max(0, x0 - reach), max(0, y0 - reach), min(W, x1 + reach), min(H, y1 + reach)
+    patch = new[y0:y1, x0:x1]
+    fit = cv2.matchTemplate(old[Y0:Y1, X0:X1], patch, cv2.TM_SQDIFF) / patch.size
+    still = max(float(fit[y0 - Y0, x0 - X0]), 1e-3)
+    best, _, at, _ = cv2.minMaxLoc(fit)
+    if best > 0.25 * still:
+        return None
+    return X0 + at[0] - x0, Y0 + at[1] - y0
+
+
+def edges(picture: np.ndarray) -> dict[str, float] | None:
+    """Page frame and window edges, in captured pixels."""
+    p = picture.astype(np.int16)
+    out = {}
+    ring = (p[:, :, 0] > 190) & (p[:, :, 2] > 190) & (p[:, :, 1] < 110)
+    cols, rows = ring.sum(0), ring.sum(1)
+    if cols.max() > 60 and rows.max() > 60:
+        xs, ys = np.flatnonzero(cols > 0.5 * cols.max()), np.flatnonzero(rows > 0.5 * rows.max())
+        out |= {"page_left": xs[0], "page_right": xs[-1], "page_top": ys[0], "page_bottom": ys[-1]}
+        # While a page slides, one of its sides can be outside the window.
+        if xs[-1] - xs[0] < 60:
+            del out["page_left"], out["page_right"]
+            out["page_part"] = xs[0]
+    h, w = ring.shape
+    for line, low, high in ((p[h // 2], "window_left", "window_right"), (p[:, w // 2], "window_top", "window_bottom")):
+        b, g, r = line[:, 0], line[:, 1], line[:, 2]
+        inside = np.flatnonzero(~((abs(g - 0.556 * b) < 8) & (abs(r - 0.25 * b) < 8)))
+        if len(inside) > 100:
+            out |= {low: inside[0], high: inside[-1]}
+    return {k: float(v) for k, v in out.items()}
+
+
+def judge(path: Path) -> dict:
+    clip = Clip(path)
+    counts, times, small, lines, events = [], [], [], [], []
+    recent: deque = deque()  # (n, ns, picture, tiles, changed tiles)
+    for n, (count, ns, picture) in enumerate(clip.frames()):
+        t = tiles(picture)
+        changed = distance(t, recent[-1][3]) > AWAY if recent else np.zeros(t.shape[:2], bool)
+        counts.append(count)
+        times.append(ns)
+        small.append(t)
+        lines.append(edges(picture) if changed.any() or not lines else lines[-1])
+        recent.append([n, ns, picture, t, changed])
+        while ns - recent[1][1] > RETURN_MS * 1e6 if len(recent) > 1 else False:
+            recent.popleft()
+        if changed.any():
+            for k in range(1, len(recent) - 1):
+                before, start = recent[k - 1], recent[k]
+                if start[4].sum() < MIN_TILES:
+                    continue
+                mask = start[4] & (distance(t, before[3]) < BACK)
+                if mask.sum() < MIN_TILES:
+                    continue
+                for area, box, size in areas(mask, MIN_TILES):
+                    start[4] &= ~area
+                    come = shift(before[2], start[2], box)
+                    kind = "flicker"
+                    if come:
+                        go = shift(recent[-2][2], picture, box)
+                        if not go or come[0] * go[0] + come[1] * go[1] >= 0:
+                            continue  # Content passed over this place.
+                        kind = "jump"
+                    peak = int(distance(start[3], before[3])[area].max())
+                    flat = start[3][area].std(axis=0).max() < 6
+                    color = [int(v) for v in start[3][area].mean(axis=0)[::-1]]
+                    events.append({"kind": kind, "frame": start[0], "until": n, "ms": round((ns - start[1]) / 1e6, 1),
+                                   "box": [v * TILE for v in box], "pixels": size * TILE * TILE, "peak": peak,
+                                   "flat_color": color if flat else None, "moved": come})
+    counts, times, small = np.array(counts), np.array(times), np.array(small)
+    steps = clip.steps["steps"]
+    found = []
+    for i, step in enumerate(steps):
+        end = steps[i + 1]["sent"] if i + 1 < len(steps) else clip.steps["ended"]
+        found.append(judge_step(clip, step, end, counts, times, small, lines, events))
+    first = steps[0]["sent"] if steps else 0
+    stray = [e for e in events if times[e["frame"]] < first]
+    verdicts = [s["verdict"] for s in found]
+    result = {
+        "journey": clip.steps["journey"], "browser": clip.steps["browser"], "version": clip.steps["version"],
+        "error": clip.steps.get("error"), "not_driven": clip.steps.get("not_driven"),
+        "frames": len(times), "refreshes": int(counts[-1] - counts[0] + 1),
+        "captured_fps": round((len(times) - 1) / ((times[-1] - times[0]) / 1e9), 1),
+        "missed_refreshes": int(counts[-1] - counts[0] + 1 - len(times)),
+        "verdict": "FAIL" if "FAIL" in verdicts else "INCONCLUSIVE" if "INCONCLUSIVE" in verdicts or not verdicts else "PASS",
+        "steps": found, "before_first_step": stray,
+    }
+    (path / "verdict.json").write_text(json.dumps(result, indent=1))
+    np.savez_compressed(path / "track.npz", counts=counts, times=times)
+    return result
+
+
+def place(area) -> tuple[float, float, int]:
+    _, (x, y, w, h), size = area
+    return (x + w / 2) * TILE, (y + h / 2) * TILE, size
+
+
+def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
+    inside = np.flatnonzero((times >= step["sent"]) & (times < end))
+    out = {"name": step["name"], "events": [], "verdict": "INCONCLUSIVE"}
+    if len(inside) < 2:
+        return out | {"note": "no frames"}
+    a, z = max(0, inside[0] - 1), inside[-1]
+    before, after = small[a], small[z]
+    moving = [n for n in inside if n > 0 and (distance(small[n], small[n - 1]) > 1).sum() >= 12]
+    out |= {"first_frame": int(a), "last_frame": int(z)}
+    if not moving:
+        return out | {"note": "nothing changed on screen"}
+    first, last = moving[0], moving[-1]
+    gaps = np.diff(counts[max(0, first - 1): last + 1])
+    out |= {
+        "first_change": int(first), "last_change": int(last),
+        "input_to_first_ms": round((times[first] - step["sent"]) / 1e6, 1),
+        "input_to_last_ms": round((times[last] - step["sent"]) / 1e6, 1),
+        "changed_frames": len(moving), "longest_gap_refreshes": int(gaps.max()),
+        "missed_refreshes": int((gaps - 1).sum()),
+    }
+    found = [e for e in events if inside[0] <= e["frame"] <= z]
+
+    # Flat areas in colors the settled pictures do not have.
+    low = np.minimum(before, after).astype(np.int16) - 20
+    high = np.maximum(before, after).astype(np.int16) + 20
+    flash = None
+    for n in range(first, last + 1):
+        t = small[n].astype(np.int16)
+        strange = ((t < low) | (t > high)).any(axis=2)
+        hit = None
+        if strange.sum() >= FLASH_TILES:
+            # A flat area has almost no local change of color.
+            flat = cv2.morphologyEx(small[n], cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) < 6
+            hit = max(areas(strange & flat, FLASH_TILES), key=lambda c: c[2], default=None)
+        if hit and flash and flash["until"] == n - 1:
+            flash["until"] = n
+            flash["path"].append(place(hit))
+            if hit[2] * TILE * TILE > flash["pixels"]:
+                flash |= {"pixels": hit[2] * TILE * TILE, "box": [v * TILE for v in hit[1]]}
+        elif hit:
+            color = [int(v) for v in small[n][hit[0]].mean(axis=0)[::-1]]
+            flash = {"kind": "flash", "frame": n, "until": n, "box": [v * TILE for v in hit[1]],
+                     "pixels": hit[2] * TILE * TILE, "flat_color": color, "path": [place(hit)]}
+            found.append(flash)
+    # A flash stays in place. A flat thing that keeps its size and travels is an
+    # object that moves across the page.
+    for e in [e for e in found if e["kind"] == "flash"]:
+        (x0, y0, s0), (x1, y1, s1) = (path := e.pop("path"))[len(path) // 4], path[-1 - len(path) // 4]
+        if abs(x1 - x0) + abs(y1 - y0) > 24 and 0.6 < s1 / s0 < 1.6:
+            found.remove(e)
+        else:
+            e["ms"] = round((times[min(e["until"] + 1, len(times) - 1)] - times[e["frame"]]) / 1e6, 1)
+
+    # Edges of the page and the window.
+    track = lines[a: z + 1]
+    if "page_left" in track[0] and "page_left" in track[-1]:
+        gone = [a + n for n, e in enumerate(track) if "page_left" not in e and "page_part" not in e]
+        if gone:
+            found.append({"kind": "vanish", "frame": gone[0], "until": gone[-1], "frames": len(gone),
+                          "ms": round((times[min(gone[-1] + 1, len(times) - 1)] - times[gone[0]]) / 1e6, 1)})
+    out["edges"] = {}
+    for name in ("page_left", "page_right", "page_top", "page_bottom", "window_left", "window_right", "window_bottom"):
+        at = [(a + n, e[name]) for n, e in enumerate(track) if name in e]
+        if len(at) < 3:
+            continue
+        x = np.array([v for _, v in at]) / clip.scale
+        total = x[-1] - x[0]
+        if x.max() - x.min() < 4:
+            continue
+        jumps = np.abs(np.diff(x))
+        out["edges"][name] = {"from": x[0], "to": x[-1], "positions": len(np.unique(x)), "largest_step": float(jumps.max())}
+        if step["name"].endswith("resize"):  # The split drag goes both ways.
+            continue
+        toward = np.sign(total) if abs(total) >= 4 else np.sign(x[np.argmax(abs(x - x[0]))] - x[0])
+        s = x * toward
+        back = np.maximum.accumulate(s) - s
+        if back.max() >= 6:
+            n = int(back.argmax())
+            found.append({"kind": "reverse", "edge": name, "frame": at[n][0], "until": at[n][0], "points": float(back.max())})
+    for page, window in (("page_right", "window_right"), ("page_bottom", "window_bottom")):
+        gap = [(a + n, (e[window] - e[page]) / clip.scale) for n, e in enumerate(track) if page in e and window in e]
+        if len(gap) < 3 or window not in out["edges"]:
+            continue
+        rest = gap[-1][1]
+        late = [(n, abs(g - rest)) for n, g in gap if abs(g - rest) > 8]
+        if late:
+            worst = max(late, key=lambda v: v[1])
+            found.append({"kind": "lag", "edge": page, "frame": worst[0], "until": worst[0], "points": round(worst[1], 1),
+                          "frames": len(late)})
+    out["events"] = [e | {k: int(v) for k, v in e.items() if isinstance(v, np.integer)} for e in sorted(found, key=lambda e: e["frame"])]
+    out["verdict"] = "FAIL" if found else "PASS" if out["longest_gap_refreshes"] <= 2 else "INCONCLUSIVE"
+    return out
+
+
+def line(result: dict) -> str:
+    text = [f"{result['journey']:15} {result['browser']:5} {result['verdict']:12} {result['captured_fps']:5} fps"
+            f" missed {result['missed_refreshes']}/{result['refreshes']}"
+            + (f"  ERROR {result['error']}" if result["error"] else "")
+            + (f"  NOT DRIVEN {result['not_driven']}" if result["not_driven"] else "")]
+    for s in result["steps"]:
+        kinds: dict[str, int] = {}
+        for e in s["events"]:
+            kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+        text.append(f"    {s['name']:16} {s['verdict']:12} first {s.get('input_to_first_ms', '-')} last {s.get('input_to_last_ms', '-')} ms"
+                    f" gap {s.get('longest_gap_refreshes', '-')} {kinds or ''} {s.get('note', '')}")
+    return "\n".join(text)
+
+
+if __name__ == "__main__":
+    cv2.setNumThreads(1)
+    with ProcessPoolExecutor(4) as pool:
+        for r in pool.map(judge, map(Path, sys.argv[1:])):
+            print(line(r), flush=True)

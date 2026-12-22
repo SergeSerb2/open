@@ -1,0 +1,320 @@
+"""The journeys. Each one runs the same steps in both browsers.
+
+`setup` prepares state and is not recorded. Every `yield` in `steps` names the
+step that follows and stamps the clock just before its input is sent."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from typing import Any
+
+from drivers import WINDOW, NotDriven
+
+CONTENT = (800, 420)  # A neutral pointer position over the page.
+
+
+def rest(seconds: float = 0.9) -> None:
+    time.sleep(seconds)
+
+
+class Journey:
+    limit = 20.0
+    restart = False
+
+    def setup(self, b: Any, url: str) -> None:
+        b.t = [b.tab(f"{url}/{name}") for name in "ab"]
+
+    def steps(self, b: Any, url: str) -> Iterator[str]:
+        raise NotImplementedError
+
+
+class SidebarToggle(Journey):
+    """Accel+S: turn Compact Mode on (sidebar closes) and off (it opens)."""
+
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"close-{i}"
+            b.key("Accel+S")
+            rest()
+            yield f"open-{i}"
+            b.key("Accel+S")
+            rest()
+
+
+class CompactHover(Journey):
+    """Pointer to the window edge reveals the sidebar; leaving hides it."""
+
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.move(*CONTENT)
+        b.key("Accel+S")
+        rest(1.2)
+
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"reveal-{i}"
+            b.move(2, 420, 150)
+            rest(0.3)
+            b.move(90, 420, 60)
+            rest(0.7)
+            yield f"hide-{i}"
+            b.move(*CONTENT, 200)
+            rest(1.3)
+
+
+class CompactKey(Journey):
+    """Accel+Alt+S shows and hides the floating sidebar."""
+
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.key("Accel+S")
+        rest(1.2)
+
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"show-{i}"
+            b.key("Accel+Alt+S")
+            rest()
+            yield f"hide-{i}"
+            b.key("Accel+Alt+S")
+            rest()
+
+
+class SidebarResize(Journey):
+    def steps(self, b, url):
+        x, y = b.sidebar_edge()
+        yield "wider"
+        b.drag([(x, y), (x + 120, y)], 500)
+        rest()
+        x, y = b.sidebar_edge()
+        yield "narrower"
+        b.drag([(x, y), (x - 100, y)], 500)
+        rest()
+
+
+class Spaces(Journey):
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.space = b.call("space.create", window=b.window, name="Second")["space"]
+        b.tab(f"{url}/d", space=b.space, foreground=False)
+        rest(0.5)
+        for chord in ("Ctrl+2", "Ctrl+1"):  # Load both Spaces once.
+            b.key(chord)
+            rest(1.0)
+
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"to-second-{i}"
+            b.key("Ctrl+2")
+            rest(1.0)
+            yield f"to-first-{i}"
+            b.key("Ctrl+1")
+            rest(1.0)
+
+
+class Tabs(Journey):
+    def steps(self, b, url):
+        yield "open"
+        tab = b.tab(f"{url}/c")
+        rest()
+        yield "select"
+        b.call("input.click", window=b.window, target={"surface": "sidebar", "tab": b.t[0]})
+        rest()
+        yield "select-back"
+        b.call("input.click", window=b.window, target={"surface": "sidebar", "tab": tab})
+        rest()
+        yield "close"
+        b.key("Accel+W")
+        rest()
+
+
+class TabDrag(Journey):
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.t.append(b.tab(f"{url}/c"))
+
+    def order(self, b):
+        rows = b.call("sidebar.tree", window=b.window)["spaces"][0]["tabs"]
+        return [r["tab"]["id"] for r in rows if r["type"] == "tab"]
+
+    def steps(self, b, url):
+        before = self.order(b)
+        rows = [b.center(f"tab:{t}") for t in b.t]
+        top, low = min(rows, key=lambda p: p[1]), max(rows, key=lambda p: p[1])
+        yield "drag-down"
+        b.drag([top, (top[0], top[1] + 12), (low[0], low[1] + 12)], 350)
+        rest()
+        if self.order(b) == before:
+            raise NotDriven("dragging a tab row did not change the tab order")
+
+
+class Folder(Journey):
+    def setup(self, b, url):
+        super().setup(b, url)
+        extra = [b.tab(f"{url}/{name}") for name in "cd"]
+        b.folder = b.call("folder.create", tabs=extra, name="Folder")["folder"]
+        b.call("tab.activate", window=b.window, tab=b.t[0])
+        b.call("folder.set_collapsed", folder=b.folder, collapsed=True)
+        rest(0.6)
+
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"expand-{i}"
+            b.call("folder.set_collapsed", folder=b.folder, collapsed=False)
+            rest()
+            yield f"collapse-{i}"
+            b.call("folder.set_collapsed", folder=b.folder, collapsed=True)
+            rest()
+
+
+class PinnedClose(Journey):
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.call("tab.set_kind", tab=b.t[1], kind="pinned")
+        b.call("tab.activate", window=b.window, tab=b.t[1])
+        rest(0.6)
+
+    def steps(self, b, url):
+        yield "close-pinned"
+        b.key("Accel+W")
+        rest(1.1)
+        yield "reopen-pinned"
+        b.call("input.click", window=b.window, target={"surface": "sidebar", "tab": b.t[1]})
+        rest(1.1)
+
+
+class AddressBar(Journey):
+    def steps(self, b, url):
+        for i in (1, 2):
+            yield f"open-{i}"
+            b.key("Accel+T")
+            rest()
+            yield f"close-{i}"
+            b.key("Escape")
+            rest()
+
+
+class SplitView(Journey):
+    def steps(self, b, url):
+        yield "create"
+        b.call("split.create", tabs=b.t, layout="vsep")
+        rest(1.2)
+        x, y = b.split_edge()
+        yield "resize"
+        b.drag([(x, y), (x + 150, y), (x - 100, y)], 400)
+        rest()
+        yield "close"
+        b.key("Accel+Alt+U")
+        rest()
+
+
+class Glance(Journey):
+    def open(self, b):
+        b.call("input.click", window=b.window, target={"surface": "page", "tab": b.t[0], "selector": "a#g"},
+               modifiers=[b.glance_key])
+
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.call("pref.set", name="glance.activation_modifiers", value="alt")
+        b.glance_key = "Alt"
+        b.call("tab.activate", window=b.window, tab=b.t[0])
+        rest(0.6)
+
+    def steps(self, b, url):
+        yield "open"
+        self.open(b)
+        rest(1.2)
+        if not b.ui().get("glance"):
+            raise NotDriven("the link did not open in Glance")
+        yield "close"
+        b.key("Escape")
+        rest(1.0)
+        if b.ui().get("glance"):
+            b.key("Escape")  # Zen asks for a second Escape when the page has focus.
+            rest(1.0)
+        yield "open-again"
+        self.open(b)
+        rest(1.2)
+        yield "expand"
+        b.run("glance-expand")
+        rest(1.2)
+
+
+class WindowResize(Journey):
+    def steps(self, b, url):
+        x, y, w, h = WINDOW
+        yield "smaller"
+        b.frame(x, y, w - 320, h - 160, 600)
+        rest()
+        yield "larger"
+        b.frame(x, y, w, h, 600)
+        rest()
+
+
+class Launch(Journey):
+    """First launch on an empty profile, recorded from before the process starts."""
+
+    restart = True
+
+    def setup(self, b, url):
+        pass
+
+
+class Restore(Journey):
+    """Quit with tabs open, then record the next launch."""
+
+    restart = True
+
+
+class Control(Journey):
+    """Known faults and known clean motion, seen through the real capture.
+
+    detect.py must fail every `bad-` step and must not fail a `good-` step."""
+
+    SETUP = """(() => { window.play = (ms, f) => { const s = performance.now(); requestAnimationFrame(function g(t) {
+      const p = Math.min(1, Math.max(0, t - s) / ms); f(p, 1 - (1 - p) ** 3); if (p < 1) requestAnimationFrame(g); }); };
+      window.frames_ = (n, on, off) => requestAnimationFrame(function g() {
+        if (n-- > 0) { on(); requestAnimationFrame(g); } else off(); });
+      window.box = document.getElementById('box'); window.edge = document.getElementById('edge');
+      const p = window.panel = document.createElement('div');
+      p.style = 'position:fixed;top:120px;left:0;width:300px;height:400px;transform:translateX(-400px);' +
+        'background:#f0e0c0;font-size:22px'; p.innerText = 'Row of text\\n'.repeat(12);
+      const v = window.veil = document.createElement('div');
+      v.style = 'position:fixed;inset:0;background:#e8e8e8;visibility:hidden'; document.body.append(p, v); return 1; })()"""
+    STEPS = {
+        "bad-flash-1-frame": "frames_(1, () => box.style.background = '#fff', () => box.style.background = '')",
+        "bad-flash-3-frames": "frames_(3, () => box.style.background = '#fff', () => box.style.background = '')",
+        "bad-blank-page": "frames_(5, () => veil.style.visibility = 'visible', () => veil.style.visibility = 'hidden')",
+        "bad-jump": "frames_(3, () => box.style.transform = 'translateX(40px)', () => box.style.transform = '')",
+        "bad-reverse": "play(300, (p, e) => edge.style.left = (p > .4 && p < .6 ? 20 : 120 * e) + 'px')",
+        "good-move": "play(350, (p, e) => box.style.transform = `translateX(${500 * e}px)`)",
+        "good-fade": "play(300, p => box.style.opacity = 1 - p)",
+        "good-slide-in": "play(250, (p, e) => panel.style.transform = `translateX(${-400 + 400 * e}px)`)",
+        "good-slide-out": "play(250, (p, e) => panel.style.transform = `translateX(${-400 * e}px)`)",
+    }
+
+    def steps(self, b, url):
+        b.call("page.eval", target={"tab": b.t[1]}, js=self.SETUP)
+        rest(0.4)
+        for name, script in self.STEPS.items():
+            yield name
+            b.call("page.eval", target={"tab": b.t[1]}, js=f"(() => {{ {script}; return 1; }})()")
+            rest(0.7)
+        # The page's right edge stays behind while the window grows and shrinks.
+        b.call("page.eval", target={"tab": b.t[1]},
+               js="(() => { addEventListener('resize', () => { edge.style.right = '70px'; clearTimeout(window.late);"
+                  "window.late = setTimeout(() => edge.style.right = '0', 120); }); return 1; })()")
+        x, y, w, h = WINDOW
+        yield "bad-lag"
+        b.frame(x, y, w - 200, h, 300)
+        rest()
+
+
+ALL = {
+    "launch": Launch, "sidebar-toggle": SidebarToggle, "compact-hover": CompactHover,
+    "compact-key": CompactKey, "sidebar-resize": SidebarResize, "spaces": Spaces, "tabs": Tabs,
+    "tab-drag": TabDrag, "folder": Folder, "pinned-close": PinnedClose, "address-bar": AddressBar,
+    "split-view": SplitView, "glance": Glance, "window-resize": WindowResize, "restore": Restore,
+}
+CONTROL = {"control": Control}
