@@ -8,6 +8,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <utility>
 
 #include "base/command_line.h"
 #include "base/no_destructor.h"
@@ -29,8 +30,10 @@
 #include "base/timer/timer.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
@@ -796,29 +799,32 @@ constexpr int kAlt = Event::kAltKey;
 constexpr int kCtrl = Event::kControlKey;
 // Retain only window state while hidden. Each child owns a single WebContents.
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-// The global binding belongs to the last active regular browser. Linux
+// The global binding belongs to the Profile of the last active regular
+// browser, so it outlives that browser's windows. Linux
 // deliberately uses the in-app binding only (prefs/zen/static.yaml:11-15).
-class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer {
+class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
+                             public ProfileObserver {
  public:
   static LittleShortcut& Get() {
     static base::NoDestructor<LittleShortcut> shortcut;
     return *shortcut;
   }
 
-  void SetOwner(Window* window) {
+  void SetProfile(Profile* profile) {
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("headless"))
       return;
     auto* listener = ui::GlobalAcceleratorListener::GetInstance();
     if (!listener || listener->IsShortcutHandlingSuspended())
       return;
-    owner_ = window ? window->GetWeakPtr() : nullptr;
-    if (!window || !window->GetProfile()->GetPrefs()->GetBoolean(
-                       "open.keyboard.global_shortcuts")) {
+    profile_.Reset();
+    if (!profile ||
+        !profile->GetPrefs()->GetBoolean("open.keyboard.global_shortcuts")) {
       if (registered_)
         listener->UnregisterAccelerators(this);
       registered_ = false;
       return;
     }
+    profile_.Observe(profile);
     if (!registered_) {
 #if BUILDFLAG(IS_MAC)
       ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
@@ -830,9 +836,15 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer {
   }
   void OnKeyPressed(const ui::Accelerator&) override;
   void ExecuteCommand(const std::string&, const std::string&) override {}
+  void OnProfileWillBeDestroyed(Profile*) override {
+    profile_.Reset();
+    if (std::exchange(registered_, false))
+      ui::GlobalAcceleratorListener::GetInstance()->UnregisterAccelerators(
+          this);
+  }
 
  private:
-  base::WeakPtr<Window> owner_;
+  base::ScopedObservation<Profile, ProfileObserver> profile_{this};
   bool registered_ = false;
 };
 #endif
@@ -966,7 +978,7 @@ class Host : public views::View,
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
       if (WindowSpaces::From(window()).synced() &&
           !window()->GetProfile()->IsOffTheRecord())
-        LittleShortcut::Get().SetOwner(window());
+        LittleShortcut::Get().SetProfile(window()->GetProfile());
 #endif
     }
   }
@@ -995,7 +1007,7 @@ class Host : public views::View,
     auto action = [](Host* host, bool disable) {
       if (disable) {
         host->prefs()->SetBoolean("open.keyboard.global_shortcuts", false);
-        LittleShortcut::Get().SetOwner(nullptr);
+        LittleShortcut::Get().SetProfile(nullptr);
       }
       host->prefs()->SetBoolean("open.little.shortcut_notice_dismissed", true);
       host->view_->GetLocationBarView()->GetOmniboxView()->SetFocus(false);
@@ -1377,8 +1389,13 @@ class Host : public views::View,
       if (toggle)
         return;
     }
-    auto value =
-        newtab ? saved_query : base::UTF8ToUTF16(active()->GetURL().spec());
+    const auto& url = active()->GetURL();
+    // The blank page's internal address is not something the user can edit.
+    const bool blank = url == chrome::kChromeUINewTabURL ||
+                       url == chrome::kChromeUINewTabPageURL;
+    auto value = newtab  ? saved_query
+                 : blank ? std::u16string()
+                         : base::UTF8ToUTF16(url.spec());
     AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), 0)
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
@@ -1811,13 +1828,15 @@ Host* Get(views::View* view) {
 }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
-  if (!owner_ || !owner_->GetTabStripModel()->GetActiveTab())
-    return;
-  if (owner_->GetWindow()->IsActive()) {
-    RunAction(owner_.get(), "new-little-window");
+  auto* profile = profile_.GetSource();
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile || !window->GetWindow()->IsActive())
+      continue;
+    // Little and unsynced windows keep the in-app binding's behavior too.
+    RunAction(window, "new-little-window");
     return;
   }
-  if (auto* child = OpenExternalLittleWindow(owner_->GetProfile(), GURL()))
+  if (auto* child = OpenExternalLittleWindow(profile, GURL()))
     ::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(child))
         ->ShowShortcutNotice();
 }
@@ -2157,10 +2176,7 @@ bool RunAction(Window* window, std::string_view id) {
     const auto now = base::TimeTicks::Now();
     if (now >= host->quit_confirm_deadline) {
       host->quit_confirm_deadline = now + base::Seconds(2);
-      const std::string chord = binding ? binding->Chord(true) : "Quit";
-      ShowToast(view, "quit-confirm",
-                "Press " + chord + " again to quit",
-                "Confirm before quitting with shortcut");
+      ShowToast(view, "quit-confirm", " again to quit", binding->Chord(true));
       return true;
     }
     host->quit_confirm_deadline = {};

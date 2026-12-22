@@ -54,6 +54,8 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   std::unique_ptr<AutocompleteController> autocomplete_;
   std::string selected_;
   bool select_default_ = false;
+  // The selection is the automatic one, not the user's choice.
+  bool default_selected_ = false;
   uint32_t revision_ = 0;
   std::vector<Button> buttons_;
   base::CallbackListSubscription spaces_changed_;

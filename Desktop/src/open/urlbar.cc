@@ -13,6 +13,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
@@ -643,6 +644,7 @@ void Urlbar::Edit() {
   model_->value = base::UTF16ToUTF8(value);
   selected_.clear();
   select_default_ = true;
+  default_selected_ = false;
   if (model_->mode == Mode::kNone) {
     auto* client =
         owner()->GetLocationBarView()->GetOmniboxController()->client();
@@ -674,6 +676,8 @@ void Urlbar::SpacesChanged() {
     CloseUrlbar(owner(), UrlbarClose::kDiscard);
     return;
   }
+  // A result that a lock hides must not hand Enter to another destination.
+  default_selected_ = false;
   Refresh();
 }
 
@@ -749,17 +753,22 @@ void Urlbar::Refresh() {
     rows = std::move(suggestions);
   }
   model_->results = std::move(rows);
-  // A missing selection stays unselected until the next edit or explicit
-  // selection. Never submit a different destination at the old index.
+  // A missing choice of the user stays unselected until the next edit or
+  // explicit selection. Never submit a different destination at the old
+  // index. A later autocomplete pass can also replace the automatic default,
+  // which then moves to the new first result so that Enter still works.
   if (!selected_.empty() &&
       !std::ranges::contains(model_->results, selected_,
-                             &mojom::UrlbarResult::id))
+                             &mojom::UrlbarResult::id)) {
     selected_.clear();
+    select_default_ = default_selected_;
+  }
   if (select_default_ && !model_->results.empty() &&
       ((model_->mode == Mode::kCommands && field()->GetText().size() > 1) ||
        (model_->mode == Mode::kNone && !model_->value.empty()))) {
     selected_ = model_->results.front()->id;
     select_default_ = false;
+    default_selected_ = true;
   }
   Update();
 }
@@ -803,6 +812,7 @@ void Urlbar::SelectResult(const std::string& id) {
     return;
   selected_ = id;
   select_default_ = false;
+  default_selected_ = false;
   Update();
 }
 void Urlbar::ClearSearchMode() {
@@ -991,7 +1001,13 @@ void Urlbar::Accept(const std::string& id, int mods) {
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");
     const bool empty = active->GetURL() == chrome::kChromeUINewTabURL ||
                        active->GetURL() == chrome::kChromeUINewTabPageURL;
-    const bool create_tab = (newtab && !empty) || other_host;
+    // Alt+Enter, and Cmd+Enter on macOS, ask for a new tab.
+#if BUILDFLAG(IS_MAC)
+    const bool new_tab_key = mods & (Event::kAltKey | Event::kMetaKey);
+#else
+    const bool new_tab_key = mods & Event::kAltKey;
+#endif
+    const bool create_tab = ((newtab || new_tab_key) && !empty) || other_host;
     if (!CanOpen(browser, create_tab))
       return;
     NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);
