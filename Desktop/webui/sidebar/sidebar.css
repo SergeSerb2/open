@@ -220,8 +220,9 @@ svg[filled] {
   overflow: hidden;
   position: relative;
 
-  /* A Space becomes active: for 300 ms the sun stands behind its cloth. The
-     color itself follows the fingers (space-pager.ts). */
+  /* A Space becomes active and rests for 200 ms: for 300 ms the sun stands
+     behind its cloth. A fast swipe rests less on the Spaces between, so they
+     stay dark. The color itself follows the fingers (space-pager.ts). */
   @media not (prefers-reduced-motion: reduce) {
     &[active]::before {
       content: '';
@@ -230,16 +231,11 @@ svg[filled] {
       z-index: -1;
       pointer-events: none;
       /* A deep flame in dark: a brighter light takes quiet text below 4.5:1 in
-         the first frame, on the cloth and on a hovered row. */
-      background: radial-gradient(120% 60% at 50% 30%, light-dark(rgb(255 240 190 / 0.9), rgb(230 80 20 / 0.13)), transparent);
-      /* No hard line where the page meets the toolbar. */
-      mask-image: linear-gradient(transparent, black 160px);
+         the first frame, on the cloth and on a hovered row. The glow ends
+         below the toolbar, so no line shows and it needs no mask. */
+      background: radial-gradient(130% 45% at 50% 45%, light-dark(rgb(255 240 190 / 0.9), rgb(230 80 20 / 0.13)), transparent);
       opacity: 0;
-      transition: opacity 300ms ease-out;
-
-      @starting-style {
-        opacity: 1;
-      }
+      animation: open-light 300ms 200ms;
     }
   }
 }
@@ -247,7 +243,14 @@ svg[filled] {
 /* The next swipe ends the light. Without data-open in the selector: every
    element has it, so each swipe would compute the style of the whole page. */
 [moving='fingers'] [active]::before {
-  transition: none;
+  animation-duration: 0s;
+  animation-delay: 0s;
+}
+
+@keyframes open-light {
+  25% {
+    opacity: 1;
+  }
 }
 
 /* Space header (.zen-current-workspace-indicator, zen-workspaces.css:166-310) */

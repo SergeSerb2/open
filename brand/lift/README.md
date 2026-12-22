@@ -31,7 +31,7 @@ One file has the roles: `Desktop/webui/sidebar/tokens.css`. Every page that the 
 | Seam | The line between pinned and today tabs is a row of stitches. | A seam is where two cloths meet. |
 | Active tab | A piece of sail (light), or a lighter cloth (dark). | It is the brightest thing in the sidebar. |
 | Focus ring | 2 px, sky. | One ring for every control. |
-| Space light | One warm glow, 300 ms, after a Space has opened. Off with Reduce Motion. | The burner lights the balloon for a moment. |
+| Space light | One warm glow, 300 ms, after a Space has opened and rests for 200 ms. A new swipe ends it. Off with Reduce Motion. | The burner lights the balloon for a moment. |
 
 Nothing repeats, and nothing runs when the window is idle. Do not add a second palette to a page: use a role, or add a role to `tokens.css`.
 

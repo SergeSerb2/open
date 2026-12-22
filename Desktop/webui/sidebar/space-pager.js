@@ -227,7 +227,6 @@ export class SpacePager {
         this.blend(index);
         if (page.id !== this.target) {
             this.target = page.id;
-            this.setMoving(true); // The fingers are done: the new Space gets its light.
             void this.commit(page.id);
         }
         this.setMoving(false);

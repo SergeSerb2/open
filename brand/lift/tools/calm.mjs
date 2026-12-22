@@ -14,7 +14,8 @@ const swipe = (page, x, speed = 600) => page.send('Input.synthesizeScrollGesture
 // Each frame: the scroll position, and the running lights.
 const watch = `window.ticks = []; window.ticking = true; window.lights = new Set();
   requestAnimationFrame(function tick(now) {
-    const running = document.getAnimations().filter(a => a.effect.pseudoElement === '::before' && a.effect.target.dataset.open === 'space');
+    const running = document.getAnimations().filter(a => a.effect.pseudoElement === '::before' && a.effect.target.dataset.open === 'space' &&
+        a.effect.getComputedTiming().progress !== null);
     running.forEach(a => lights.add(a));
     ticks.push([now, pager.scrollLeft, running.length]);
     if (ticking) requestAnimationFrame(tick);
@@ -23,10 +24,13 @@ const stop = `ticking = false, {ticks, lights: lights.size, idle: document.getAn
   lasts: Math.max(0, ...[...lights].map(a => a.effect.getTiming().duration))}`;
 const weave = `getComputedStyle(document.querySelector('[data-open=space-themes]'), '::after').backgroundImage.startsWith('url(')`;
 
+// Resolves when the pager stands and no light runs.
+const rest = `new Promise(function wait(done) { setTimeout(() => pager.hasAttribute('moving') || document.getAnimations().some(a => a.timeline === document.timeline) ? wait(done) : done(), 100); })`;
+
 async function open(options) {
   const page = await openDemo('state=pager', {scale: 2, ...options});
   await sleep(500);
-  await page.evaluate("demo.actions.switchSpace('music'), new Promise(resolve => setTimeout(resolve, 900))");
+  await page.evaluate(`demo.actions.switchSpace('music'), ${rest}`);
   await page.evaluate(watch);
   return page;
 }
@@ -38,18 +42,23 @@ jobs.push(async () => {
   const page = await open();
   await swipe(page, -140);
   await sleep(900);
+  // Work inside the open Space is no reason for a light.
+  await page.evaluate(`document.querySelector('[data-open=space][active] [data-open=tab]:not([selected])').click(),
+      document.querySelector('[data-open=space][active] [data-open=folder-label]')?.click(), new Promise(resolve => setTimeout(resolve, 700))`);
   const {ticks, lights, idle, lasts} = await page.evaluate(stop);
-  check('one swipe, one light', lights === 1 && lasts === 300, `${lights} light, ${lasts} ms`);
+  check('one swipe, one light, also after a tab and a folder click', lights === 1 && lasts === 300, `${lights} light, ${lasts} ms`);
   check('no light while the pages move', moving(ticks).every(([,, n]) => !n));
   check('nothing runs when idle', idle === 0, `${idle} animations`);
   await page.close();
 });
 jobs.push(async () => {
   const page = await open();
-  for (const x of [-140, -140, -140, -140]) await swipe(page, x, 2400);
+  // Four flicks, with the pause that a hand makes between them.
+  for (const x of [-140, -140, -140, -140]) { await sleep(120); await swipe(page, x, 2400); }
   await sleep(900);
   const {ticks, lights} = await page.evaluate(stop);
-  check('fast swipe through four Spaces: no light while the pages move', moving(ticks).every(([,, n]) => !n), `${lights} light`);
+  const longest = ticks.slice(1).reduce(([most, since], [now, x], i) => x === ticks[i][1] ? [most, since] : [i && since ? Math.max(most, now - since) : most, now], [0, 0])[0];
+  check('fast swipe through four Spaces: only the last one gets the light', lights === 1 || longest > 200, `${lights} light, longest rest ${Math.round(longest)} ms`);
   await page.close();
 });
 jobs.push(async () => {
@@ -77,10 +86,11 @@ const less = async ([name, value]) => {
   await page.close();
 };
 const still = async scale => {
-  // The rows are hidden, so only the cloth and its weave stay in the picture.
+  // Only the cloth and its weave stay in the picture.
   const page = await openDemo('state=pager', {scale});
   await sleep(400);
-  await page.evaluate("demo.actions.switchSpace('research'), document.head.insertAdjacentHTML('beforeend', '<style>[data-open=space-pager], [data-open=space-pager] * { visibility: hidden !important }</style>'), new Promise(function wait(done) { setTimeout(() => pager.hasAttribute('moving') || document.getAnimations().some(a => a.timeline === document.timeline) ? wait(done) : done(), 100); })");
+  await page.evaluate(`demo.actions.switchSpace('research'), document.head.insertAdjacentHTML('beforeend',
+      '<style>* { visibility: hidden !important } [data-open^=space-theme] { visibility: visible !important }</style>'), ${rest}`);
   const shots = [];
   for (const top of [0, 7, 133.5]) {
     await page.evaluate(`document.querySelector('[data-open=space][active] [data-open=space-scroll]').scrollTop = ${top}, new Promise(resolve => setTimeout(resolve, 200))`);
