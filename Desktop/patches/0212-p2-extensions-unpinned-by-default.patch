@@ -1,0 +1,39 @@
+--- a/chrome/browser/ui/ui_features.cc
++++ b/chrome/browser/ui/ui_features.cc
+@@ -247,7 +247,7 @@
+ 
+ // When enabled, newly installed extensions are pinned to the toolbar by
+ // default.
+-BASE_FEATURE(kExtensionsPinnedByDefault, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kExtensionsPinnedByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+@@ -136,6 +136,14 @@
+ }
+ 
+ gfx::Rect ToolbarActionView::GetAnchorBoundsInScreen() const {
++  if (!IsDrawn() || size().IsEmpty()) {
++    if (const views::Widget* widget = GetWidget()) {
++      if (const views::View* site =
++              widget->GetRootView()->GetViewByID(open_desktop::kSiteButtonId)) {
++        return site->GetAnchorBoundsInScreen();
++      }
++    }
++  }
+   gfx::Rect bounds = GetBoundsInScreen();
+   bounds.Inset(GetToolbarInkDropInsets(this));
+   return bounds;
+--- a/chrome/browser/ui/webui/extensions/extensions_ui_prefs.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui_prefs.cc
+@@ -14,7 +14,7 @@
+       prefs::kExtensionsUIDeveloperMode, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+   registry->RegisterBooleanPref(
+-      prefs::kExtensionsPinnedByDefault, true,
++      prefs::kExtensionsPinnedByDefault, false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ }
+ 
