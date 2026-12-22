@@ -1101,8 +1101,8 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       if (!std::ranges::contains(failed, Value(id)))
         next.Remove(id);
     }
-    for (const auto& [kind, items] : batch) {
-      for (auto* r : items) {
+    for (const auto& [kind, records_for_kind] : batch) {
+      for (auto* r : records_for_kind) {
         const auto& id = *r->FindString("id");
         if (!std::ranges::contains(failed, Value(id)))
           next.Set(
