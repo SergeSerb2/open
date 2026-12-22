@@ -1,0 +1,88 @@
+# Open Desktop for Mac arm64
+
+**NOT VERIFIED end to end.** This is the build procedure under investigation.
+A checkout log or a successful patch run alone does not qualify a build.
+
+Run from the repository root on the Linux coordinator with `ssh m5` and
+`boat` signed in. The M5 needs the existing unmanaged Mac `.gclient`,
+the pinned `depot_tools` under `~/Developer/open-desktop`, Xcode with
+SDK 27.2, Homebrew Python, and the installed OpenRE queue scripts.
+Reserve `~/Developer/open-desktop/src` and its `out/Open` for this build.
+The script owns the patched paths and the complete `src/open` overlay.
+
+## Start
+
+```sh
+mkdir -p .re/mac
+rev=$(git rev-parse HEAD)
+log=.re/mac/build-$rev-$(date +%s).log
+setsid python3 -u Desktop/tools/remote/build-mac.py "$rev" >"$log" 2>&1 </dev/null &
+echo "$! $log"
+tail -f "$log"
+```
+
+Use `--stage prepare` to stop after GN generation without reserving machines.
+Use `--stage proof` to force a new object comparison. The default command
+prepares, checks for a proof receipt, runs the proof if needed and requests
+`chrome`. The expected last line on success is
+`/Users/serge/Developer/open-desktop/src/out/Open/Chromium.app`.
+
+The coordinator archives the requested commit's Desktop inputs and stages
+the calling kit separately. The sync checks both pins in
+[VERSIONS](../../Desktop/VERSIONS), clones the tag at depth one, runs
+`gclient sync --no-history --nohooks` with two jobs, then runs hooks with
+one job. Preparation reconstructs patch inputs from Git, runs
+[apply-p2.sh](../../Desktop/tools/apply-p2.sh) with zero fuzz, and copies
+changed files by checksum. It also installs the pinned Darwin arm64 tsrs
+inside the build directory.
+
+[args.gn](../../Desktop/tools/remote/args.gn) requests a non-official,
+non-component arm64 release with proprietary codecs, no symbols, PGO or
+ThinLTO, and one link at a time. Plan for about 34 GB for the checkout
+([previous measurement](research/mac-host.md)) plus an estimated 25–35 GiB
+for output and temporary files.
+
+## Checks before a full build
+
+- Each heavy M5 stage starts in its own session under exclusive `heavy.sh`,
+  `taskpolicy -b` and `nice -n 10`. The watchdog requires load1 below 8,
+  memory pressure below 2 and at least 45 GiB free. It pauses the stage
+  at pressure 2 or higher or load1 above 20. It resumes below 2 and 8
+  respectively. It kills the stage below 25 GiB free. It checks kernel
+  session IDs before signaling any process.
+- Chromium pins Siso `253ebfc3d644e5234cd410d225fc164a93f9d733`.
+  Its [local executor](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/exec_local.go)
+  gives named pools separate limits. The [builder](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/builder.go)
+  acquires a global step slot before dispatch. The kit sets
+  `SISO_LIMITS=step=6` along with stricter limits for individual pools.
+  This also limits remote concurrency. The watchdog samples Siso children
+  and nested Python counts every half second. Inspect the peak counts in
+  the log. Sampling alone can miss short processes.
+- The proof requires four new remote object records in Siso metrics, two
+  C++ and two Objective-C++. It replays their Ninja commands serially
+  on the M5 and checks each pair with `cmp`. The coordinator rejects a
+  proof without a local action sample. Keep the proof log and object hashes.
+- The scheduler and worker use large machines, each billed at twice the
+  default rate. The kit uses `--no-env --no-monitoring --no-snapshots`.
+  Check `boat billing` before and after each wave. Keep the cumulative
+  charge under 200 included hours. Never enable extra starts or top up.
+
+## Resume
+
+The coordinator prints the M5 directory under `~/Developer/open-desktop/climb`.
+Read its `prepare.log`, `proof.log` or `build.log`. A pause is automatic.
+Do not launch a second copy while the first is active. Check
+`ssh m5 '~/Library/Caches/OpenRE/scripts/queue.sh'`. A final `guard=0`
+means that stage exited successfully.
+
+After a coordinator interruption, check the detached stage and the unique
+`open-mac=...` label printed in the Linux log. When the wave ends, verify
+cleanup with `boat list --label "$label"` and `boat list`. If the coordinator
+was killed before cleanup, delete only that run's sandboxes with
+`boat delete --yes --label "$label"` and repeat both checks.
+
+When the stage has exited and the wave is gone, run the same command
+again. Keep the completed checkout and `out/Open` for incremental builds.
+If the initial clone stopped before Git wrote HEAD, first move only the
+incomplete clone from this run aside. A mismatch on a completed checkout
+requires checking the pin before proceeding. Do not reset another tree.
