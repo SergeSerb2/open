@@ -20,6 +20,7 @@
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "content/public/browser/web_contents.h"
+#include "open/chrome_views.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "ui/compositor/layer.h"
