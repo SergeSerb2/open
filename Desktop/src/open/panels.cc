@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
@@ -42,9 +43,12 @@
 #include "base/auto_reset.h"
 #include "base/barrier_callback.h"
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/tag_converters.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/numerics/safe_conversions.h"
@@ -74,12 +78,14 @@
 #include "chrome/browser/shell_integration.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -99,7 +105,15 @@
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/tab_restore_service.h"
+#include "components/spellcheck/browser/pref_names.h"
+#include "components/spellcheck/common/spellcheck_common.h"
+#include "components/spellcheck/common/spellcheck_features.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/translate/core/browser/translate_prefs.h"
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/spellchecker/spellcheck_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_service.h"
+#endif
 #include "components/universal_optout/prefs.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -151,6 +165,7 @@
 #include "ui/display/screen.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/shell_dialogs/selected_file_info.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_observer.h"
@@ -249,7 +264,7 @@ struct Setting {
 constexpr Setting kSettings[] = {
     {"general", "restore-session", "Open previous windows and tabs"},
     {"general", "continue-where-left-off",
-     "Continue where you left off in each Space",
+     "Select the last active tab in each Space",
      "open.spaces.continue_where_left_off"},
     {"general", "check-default-browser",
      "Always check if Open Desktop is your default browser",
@@ -260,6 +275,8 @@ constexpr Setting kSettings[] = {
      kNewsPref},
     {"general", "library", "Enable Library", "open.library.enabled"},
     {"general", "downloads", "Download location"},
+    {"general", "download-prompt", "Ask where to save each file",
+     prefs::kPromptForDownload},
     {"general", "sync", "Device Sync"},
     {"general", "updates", "Updates"},
     {"appearance", "layout", "Browser layout"},
@@ -299,8 +316,10 @@ constexpr Setting kSettings[] = {
     {"links", "little", "New Little Open Window"},
     {"search", "default-search", "Default search engine"},
     {"search", "search", "Manage search engines"},
-    {"language", "app-language", "Browser language"},
-    {"language", "languages", "Website languages"},
+    {"language", "app-language", "Display language"},
+    {"language", "languages", "Preferred languages"},
+    {"language", "spellcheck", "Check for spelling errors",
+     spellcheck::prefs::kSpellCheckEnable},
     {"agents", "agents", "Agents that can use Open"},
     {"advanced", "window-drag", "Drag window from top content area",
      "open.window_drag.enabled"},
@@ -313,10 +332,8 @@ constexpr Setting kSettings[] = {
     {"advanced", "hardware", "Use hardware acceleration when available",
      prefs::kHardwareAccelerationModeEnabled}};
 
-constexpr Label kLinks[] = {{"downloads", "settings/downloads"},
-                            {"containers", "settings/content/all"},
+constexpr Label kLinks[] = {{"containers", "settings/content/all"},
                             {"search", "settings/searchEngines"},
-                            {"languages", "settings/languages"},
                             {"more", "settings/"},
                             {"privacy", "settings/privacy"},
                             {"passwords", "password-manager/"},
@@ -324,6 +341,68 @@ constexpr Label kLinks[] = {{"downloads", "settings/downloads"},
                             {"accessibility", "settings/accessibility"},
                             {"extensions-shortcuts", "extensions/shortcuts"},
                             {"credits", "credits/"}};
+
+bool IsPrefLocked(const PrefService* pref_service, std::string_view path) {
+  const auto* pref = pref_service ? pref_service->FindPreference(path) : nullptr;
+  return pref && !pref->IsUserModifiable();
+}
+
+bool IsFileSelectionAllowed(const PrefService* profile_prefs) {
+  if (profile_prefs &&
+      profile_prefs->FindPreference(prefs::kAllowFileSelectionDialogs) &&
+      !profile_prefs->GetBoolean(prefs::kAllowFileSelectionDialogs)) {
+    return false;
+  }
+  return ChromeSelectFilePolicy::FileSelectDialogsAllowed();
+}
+
+base::flat_set<std::string> StringListPrefSet(const PrefService* pref_service,
+                                              std::string_view path) {
+  base::flat_set<std::string> out;
+  if (!pref_service || !pref_service->FindPreference(path))
+    return out;
+  for (const auto& entry : pref_service->GetList(path)) {
+    if (entry.is_string() && !entry.GetString().empty())
+      out.insert(entry.GetString());
+  }
+  return out;
+}
+
+std::vector<std::string> ReadPreferredLanguageCodes(
+    const PrefService* pref_service) {
+  std::vector<std::string> out;
+  if (!pref_service ||
+      !pref_service->FindPreference(language::prefs::kAcceptLanguages)) {
+    return out;
+  }
+  base::flat_set<std::string> seen;
+  for (std::string& code : base::SplitString(
+           pref_service->GetString(language::prefs::kAcceptLanguages), ",",
+           base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    if (seen.insert(code).second)
+      out.push_back(std::move(code));
+  }
+  return out;
+}
+
+std::vector<translate::TranslateLanguageInfo> GetSupportedLanguageInfoList(
+    const std::string& active_locale) {
+  std::vector<translate::TranslateLanguageInfo> infos;
+  translate::TranslatePrefs::GetLanguageInfoList(
+      active_locale, /*translate_allowed=*/false, &infos);
+  return infos;
+}
+
+std::vector<std::string> ReadSupportedPreferredLanguageCodes(
+    const PrefService* pref_service,
+    const base::flat_set<std::string>& supported_codes) {
+  std::vector<std::string> out;
+  for (std::string& code : ReadPreferredLanguageCodes(pref_service)) {
+    if (supported_codes.contains(code))
+      out.push_back(std::move(code));
+  }
+  return out;
+}
 
 std::string CurrentLayout(PrefService* prefs) {
   if (!prefs->GetBoolean(kSidebarExpanded))
@@ -731,7 +810,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     section_ = "general";
     changes_.Init(prefs());
     auto watch = [&](const char* pref) {
-      if (prefs()->FindPreference(pref)) {
+      if (prefs()->FindPreference(pref) && !changes_.IsObserved(pref)) {
         changes_.Add(pref, base::BindRepeating(&Panel::Update,
                                                base::Unretained(this)));
       }
@@ -762,9 +841,37 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch(prefs::kRestoreOnStartup);
     watch(prefs::kPromptForDownload);
     watch(prefs::kDownloadDefaultDirectory);
+    watch(prefs::kAllowFileSelectionDialogs);
+    watch(language::prefs::kAcceptLanguages);
+    watch(language::prefs::kSelectedLanguages);
+    watch(language::prefs::kForcedLanguages);
+    watch(spellcheck::prefs::kSpellCheckEnable);
+    watch(spellcheck::prefs::kSpellCheckDictionaries);
+    watch(spellcheck::prefs::kSpellCheckForcedDictionaries);
+    watch(spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
     watch("open.device_sync.normal_tabs");
     watch("open.pinned.close_behavior");
     watch(universal_optout::prefs::kUniversalOptOutEnabled);
+    if (auto* local = g_browser_process->local_state()) {
+      local_changes_.Init(local);
+      auto watch_local = [&](const char* pref) {
+        if (local->FindPreference(pref) && !local_changes_.IsObserved(pref)) {
+          local_changes_.Add(
+              pref, base::BindRepeating(&Panel::Update, base::Unretained(this)));
+        }
+      };
+      watch_local(language::prefs::kApplicationLocale);
+      watch_local(prefs::kAllowFileSelectionDialogs);
+      watch_local(prefs::kHardwareAccelerationModeEnabled);
+    }
+#if BUILDFLAG(IS_WIN)
+    if (spellcheck::UseBrowserSpellChecker()) {
+      if (auto* service = SpellcheckServiceFactory::GetForContext(profile_)) {
+        service->InitializeDictionaries(base::BindOnce(
+            &Panel::OnSpellcheckDictionariesInitialized, weak_.GetWeakPtr()));
+      }
+    }
+#endif
     CheckDefaultBrowser();
     if (auto* collection = ProfileBrowserCollection::GetForProfile(profile_))
       browsers_.Observe(collection);
@@ -862,6 +969,10 @@ Panel::~Panel() {
     if (auto* tracker = DownloadTracker::For(profile_)) {
       tracker->SetDownloadsViewVisible(this, false);
     }
+  }
+  if (select_folder_dialog_) {
+    select_folder_dialog_->ListenerDestroyed();
+    select_folder_dialog_ = nullptr;
   }
   if (restore_)
     restore_->RemoveObserver(this);
@@ -1708,8 +1819,9 @@ std::string Panel::BuildSettingsPayload() const {
   // Prefs snapshot
   Dict p;
   p.Set("update_automatic", update.automatic);
-  p.Set("restore_session", prefs()->GetInteger(prefs::kRestoreOnStartup) ==
-                               SessionStartupPref::kPrefValueLast);
+  p.Set("restore_session",
+        SessionStartupPref::GetStartupPref(profile_).ShouldRestoreLastSession());
+  p.Set("restore_session_managed", SessionStartupPref::TypeIsManaged(prefs()));
   p.Set("continue_where_left_off",
         prefs()->GetBoolean("open.spaces.continue_where_left_off"));
   p.Set("check_default_browser",
@@ -1724,7 +1836,12 @@ std::string Panel::BuildSettingsPayload() const {
   p.Set("download_dir_name",
         dl_dir.BaseName().empty() ? dl_dir.AsUTF8Unsafe()
                                   : dl_dir.BaseName().AsUTF8Unsafe());
+  p.Set("download_dir_managed",
+        IsPrefLocked(prefs(), prefs::kDownloadDefaultDirectory) ||
+            !IsFileSelectionAllowed(prefs()));
   p.Set("download_prompt", prefs()->GetBoolean(prefs::kPromptForDownload));
+  p.Set("download_prompt_managed",
+        IsPrefLocked(prefs(), prefs::kPromptForDownload));
   p.Set("sync_normal_tabs",
         prefs()->GetBoolean("open.device_sync.normal_tabs"));
   p.Set("sidebar_on_right", prefs()->GetBoolean(kRight));
@@ -1774,6 +1891,19 @@ std::string Panel::BuildSettingsPayload() const {
   if (locale.empty())
     locale = g_browser_process->GetApplicationLocale();
   p.Set("app_locale", locale);
+  p.Set("app_locale_managed",
+        IsPrefLocked(local, language::prefs::kApplicationLocale));
+  const bool preferred_langs_managed =
+      IsPrefLocked(prefs(), language::prefs::kSelectedLanguages) ||
+      IsPrefLocked(prefs(), language::prefs::kAcceptLanguages);
+  p.Set("preferred_languages_managed", preferred_langs_managed);
+  p.Set("spellcheck_enabled",
+        prefs()->GetBoolean(spellcheck::prefs::kSpellCheckEnable));
+  p.Set("spellcheck_enabled_managed",
+        IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckEnable));
+  const bool spellcheck_dicts_managed =
+      IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckDictionaries);
+  p.Set("spellcheck_dictionaries_managed", spellcheck_dicts_managed);
   payload.Set("prefs", std::move(p));
 
   // Containers
@@ -1817,6 +1947,12 @@ std::string Panel::BuildSettingsPayload() const {
 
   // Locales
   const std::string active_locale = g_browser_process->GetApplicationLocale();
+  std::string display_language = base::UTF16ToUTF8(
+      l10n_util::GetDisplayNameForLocale(active_locale, active_locale,
+                                         /*is_for_ui=*/true));
+  if (display_language.empty())
+    display_language = active_locale;
+  payload.Set("display_language", display_language);
   const std::string saved_locale = g_browser_process->local_state()->GetString(
       language::prefs::kApplicationLocale);
   List locales;
@@ -1835,6 +1971,120 @@ std::string Panel::BuildSettingsPayload() const {
   add_locale(active_locale);
   add_locale(saved_locale);
   payload.Set("locales", std::move(locales));
+
+  // Preferred website languages & spellcheck
+  const std::vector<translate::TranslateLanguageInfo> lang_infos =
+      GetSupportedLanguageInfoList(active_locale);
+  std::map<std::string_view, const translate::TranslateLanguageInfo*>
+      info_by_code;
+  base::flat_set<std::string> supported_codes;
+  for (const auto& info : lang_infos) {
+    info_by_code.emplace(info.code, &info);
+    supported_codes.insert(info.code);
+  }
+  const base::flat_set<std::string> spellcheck_supported(
+      spellcheck::SpellCheckLanguages());
+  const auto forced_langs =
+      StringListPrefSet(prefs(), language::prefs::kForcedLanguages);
+  const auto spell_user =
+      StringListPrefSet(prefs(), spellcheck::prefs::kSpellCheckDictionaries);
+  const auto spell_forced = StringListPrefSet(
+      prefs(), spellcheck::prefs::kSpellCheckForcedDictionaries);
+  const auto spell_blocked = StringListPrefSet(
+      prefs(), spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
+
+  auto language_names = [&](const std::string& code)
+      -> std::pair<std::string, std::string> {
+    if (auto it = info_by_code.find(code); it != info_by_code.end())
+      return {it->second->display_name, it->second->native_display_name};
+    std::string display = base::UTF16ToUTF8(
+        l10n_util::GetDisplayNameForLocale(code, active_locale, false));
+    std::string native = base::UTF16ToUTF8(
+        l10n_util::GetDisplayNameForLocale(code, code, false));
+    if (display.empty())
+      display = code;
+    if (native.empty())
+      native = display;
+    return {std::move(display), std::move(native)};
+  };
+
+  List preferred_list;
+  base::flat_set<std::string> preferred_seen;
+  for (const std::string& code :
+       ReadSupportedPreferredLanguageCodes(prefs(), supported_codes)) {
+    preferred_seen.insert(code);
+    auto [display_name, native_name] = language_names(code);
+    const bool sc_forced = spell_forced.contains(code);
+    const bool sc_blocked = spell_blocked.contains(code);
+    const bool sc_user = spell_user.contains(code);
+    preferred_list.Append(
+        Dict()
+            .Set("code", code)
+            .Set("display_name", std::move(display_name))
+            .Set("native_display_name", std::move(native_name))
+            .Set("forced", forced_langs.contains(code))
+            .Set("supports_spellcheck",
+                 IsSpellcheckLanguageSupported(code, spellcheck_supported))
+            .Set("spellcheck_enabled", (sc_user && !sc_blocked) || sc_forced)
+            .Set("spellcheck_managed",
+                 sc_forced || sc_blocked || spellcheck_dicts_managed)
+            .Set("spellcheck_forced", sc_forced)
+            .Set("spellcheck_blocked", sc_blocked));
+  }
+
+  List available_list;
+  for (const auto& info : lang_infos) {
+    available_list.Append(
+        Dict()
+            .Set("code", info.code)
+            .Set("display_name", info.display_name)
+            .Set("native_display_name", info.native_display_name)
+            .Set("supports_spellcheck",
+                 IsSpellcheckLanguageSupported(info.code,
+                                               spellcheck_supported)));
+  }
+
+  List spellcheck_extra;
+  base::flat_set<std::string> extra_seen;
+  auto append_extra_dict = [&](const std::string& code) {
+    if (preferred_seen.contains(code) || !extra_seen.insert(code).second)
+      return;
+    const bool sc_forced = spell_forced.contains(code);
+    const bool sc_blocked = spell_blocked.contains(code);
+    const bool sc_user = spell_user.contains(code);
+    const bool supported =
+        IsSpellcheckLanguageSupported(code, spellcheck_supported);
+    if (!sc_forced && (!supported || sc_blocked))
+      return;
+    auto [display_name, native_name] = language_names(code);
+    spellcheck_extra.Append(
+        Dict()
+            .Set("code", code)
+            .Set("display_name", std::move(display_name))
+            .Set("native_display_name", std::move(native_name))
+            .Set("supports_spellcheck", supported)
+            .Set("spellcheck_enabled", (sc_user && !sc_blocked) || sc_forced)
+            .Set("spellcheck_managed",
+                 sc_forced || sc_blocked || spellcheck_dicts_managed)
+            .Set("spellcheck_forced", sc_forced)
+            .Set("spellcheck_blocked", sc_blocked));
+  };
+  for (const auto& entry :
+       prefs()->GetList(spellcheck::prefs::kSpellCheckForcedDictionaries)) {
+    if (entry.is_string())
+      append_extra_dict(entry.GetString());
+  }
+  for (const auto& entry :
+       prefs()->GetList(spellcheck::prefs::kSpellCheckDictionaries)) {
+    if (entry.is_string())
+      append_extra_dict(entry.GetString());
+  }
+
+  payload.Set("languages", Dict()
+                               .Set("preferred", std::move(preferred_list))
+                               .Set("available", std::move(available_list))
+                               .Set("spellcheck_extra",
+                                    std::move(spellcheck_extra)));
 
   // Shortcuts
   const auto& policies = prefs()->GetDict(kShortcutConflictPref);
@@ -3018,6 +3268,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
     if (*key == "update_automatic" && val->is_bool()) {
       updates::SetAutomatic(val->GetBool());
     } else if (*key == "restore_session" && val->is_bool()) {
+      if (SessionStartupPref::TypeIsManaged(prefs()))
+        return std::move(callback).Run(JsonError("managed-by-policy"));
       prefs()->SetInteger(prefs::kRestoreOnStartup,
                           val->GetBool() ? SessionStartupPref::kPrefValueLast
                                          : SessionStartupPref::kPrefValueNewTab);
@@ -3032,11 +3284,18 @@ void Panel::HandleSettingsCommand(const std::string& action,
     } else if (*key == "library_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.library.enabled", val->GetBool());
     } else if (*key == "download_prompt" && val->is_bool()) {
+      if (IsPrefLocked(prefs(), prefs::kPromptForDownload))
+        return std::move(callback).Run(JsonError("managed-by-policy"));
       prefs()->SetBoolean(prefs::kPromptForDownload, val->GetBool());
     } else if (*key == "download_dir" && val->is_string()) {
-      prefs()->SetFilePath(prefs::kDownloadDefaultDirectory,
-                           base::FilePath::FromUTF8Unsafe(val->GetString()));
-      prefs()->SetBoolean(prefs::kPromptForDownload, false);
+      if (IsPrefLocked(prefs(), prefs::kDownloadDefaultDirectory))
+        return std::move(callback).Run(JsonError("managed-by-policy"));
+      const base::FilePath dir =
+          base::FilePath::FromUTF8Unsafe(val->GetString());
+      if (dir.empty())
+        return std::move(callback).Run(JsonError("invalid-value"));
+      prefs()->SetFilePath(prefs::kDownloadDefaultDirectory, dir);
+      prefs()->SetFilePath(prefs::kSaveFileDefaultDirectory, dir);
     } else if (*key == "sync_normal_tabs" && val->is_bool()) {
       prefs()->SetBoolean("open.device_sync.normal_tabs", val->GetBool());
     } else if (*key == "sidebar_on_right" && val->is_bool()) {
@@ -3105,13 +3364,239 @@ void Panel::HandleSettingsCommand(const std::string& action,
             prefs::kHardwareAccelerationModeEnabled, val->GetBool());
       }
     } else if (*key == "app_locale" && val->is_string()) {
+#if !BUILDFLAG(IS_WIN)
+      return std::move(callback).Run(JsonError("unsupported-on-platform"));
+#else
+      if (IsPrefLocked(g_browser_process->local_state(),
+                       language::prefs::kApplicationLocale)) {
+        return std::move(callback).Run(JsonError("managed-by-policy"));
+      }
       g_browser_process->local_state()->SetString(
           language::prefs::kApplicationLocale, val->GetString());
+#endif
+    } else if (*key == "spellcheck_enabled" && val->is_bool()) {
+      if (IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckEnable))
+        return std::move(callback).Run(JsonError("managed-by-policy"));
+#if !BUILDFLAG(IS_MAC)
+      const auto lang_infos = GetSupportedLanguageInfoList(
+          g_browser_process->GetApplicationLocale());
+      base::flat_set<std::string> supported_codes;
+      for (const auto& info : lang_infos)
+        supported_codes.insert(info.code);
+      const base::flat_set<std::string> hunspell(
+          spellcheck::SpellCheckLanguages());
+      const auto sc_codes = CollectSpellcheckLanguageCodes(
+          ReadSupportedPreferredLanguageCodes(prefs(), supported_codes),
+          hunspell);
+      if (val->GetBool() && sc_codes.empty())
+        return std::move(callback).Run(JsonError("no-supported-languages"));
+      prefs()->SetBoolean(spellcheck::prefs::kSpellCheckEnable, val->GetBool());
+      SyncSingleSpellcheckDictionary(sc_codes, val->GetBool());
+#else
+      prefs()->SetBoolean(spellcheck::prefs::kSpellCheckEnable, val->GetBool());
+#endif
     } else {
       return std::move(callback).Run(JsonError("unknown-pref"));
     }
     Update();
     return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.downloads.choose_dir") {
+    if (IsPrefLocked(prefs(), prefs::kDownloadDefaultDirectory) ||
+        !IsFileSelectionAllowed(prefs())) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    SelectDownloadFolder();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.languages.add") {
+    if (IsPrefLocked(prefs(), language::prefs::kSelectedLanguages) ||
+        IsPrefLocked(prefs(), language::prefs::kAcceptLanguages)) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    std::vector<std::string> codes;
+    if (const auto* list = data.FindList("codes")) {
+      for (const auto& entry : *list) {
+        if (entry.is_string() && !entry.GetString().empty())
+          codes.push_back(entry.GetString());
+      }
+    } else if (const auto* single = data.FindString("code");
+               single && !single->empty()) {
+      codes.push_back(*single);
+    }
+    if (codes.empty())
+      return std::move(callback).Run(JsonError("invalid-args"));
+    const auto lang_infos = GetSupportedLanguageInfoList(
+        g_browser_process->GetApplicationLocale());
+    base::flat_set<std::string> supported_codes;
+    for (const auto& info : lang_infos)
+      supported_codes.insert(info.code);
+    auto translate_prefs = ChromeTranslateClient::CreateTranslatePrefs(prefs());
+    bool added_any = false;
+    for (const auto& code : codes) {
+      if (!supported_codes.contains(code))
+        continue;
+      if (auto parsed =
+              base::i18n::LanguageTagConverter::GetInstance().FromString(
+                  code)) {
+        translate_prefs->AddToLanguageList(*parsed, /*force_blocked=*/false);
+        added_any = true;
+      }
+    }
+    if (!added_any)
+      return std::move(callback).Run(JsonError("invalid-language"));
+#if !BUILDFLAG(IS_MAC)
+    const base::flat_set<std::string> hunspell(
+        spellcheck::SpellCheckLanguages());
+    const auto sc_codes = CollectSpellcheckLanguageCodes(
+        ReadSupportedPreferredLanguageCodes(prefs(), supported_codes),
+        hunspell);
+    if (prefs()->GetBoolean(spellcheck::prefs::kSpellCheckEnable))
+      SyncSingleSpellcheckDictionary(sc_codes, true);
+#endif
+    Update();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.languages.remove") {
+    const auto* code = data.FindString("code");
+    if (!code || code->empty())
+      return std::move(callback).Run(JsonError("invalid-args"));
+    if (IsPrefLocked(prefs(), language::prefs::kSelectedLanguages) ||
+        IsPrefLocked(prefs(), language::prefs::kAcceptLanguages)) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    if (StringListPrefSet(prefs(), language::prefs::kForcedLanguages)
+            .contains(*code)) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    const auto lang_infos = GetSupportedLanguageInfoList(
+        g_browser_process->GetApplicationLocale());
+    base::flat_set<std::string> supported_codes;
+    for (const auto& info : lang_infos)
+      supported_codes.insert(info.code);
+    const auto supported_preferred =
+        ReadSupportedPreferredLanguageCodes(prefs(), supported_codes);
+    if (!std::ranges::contains(supported_preferred, *code))
+      return std::move(callback).Run(JsonError("invalid-language"));
+    if (supported_preferred.size() <= 1)
+      return std::move(callback).Run(JsonError("last-language"));
+    auto parsed =
+        base::i18n::LanguageTagConverter::GetInstance().FromString(*code);
+    if (!parsed)
+      return std::move(callback).Run(JsonError("invalid-language"));
+    auto translate_prefs = ChromeTranslateClient::CreateTranslatePrefs(prefs());
+    translate_prefs->RemoveFromLanguageList(*parsed);
+    if (!IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckDictionaries)) {
+      ScopedListPrefUpdate update(prefs(),
+                                  spellcheck::prefs::kSpellCheckDictionaries);
+      update->EraseValue(base::Value(*code));
+    }
+#if !BUILDFLAG(IS_MAC)
+    const base::flat_set<std::string> hunspell(
+        spellcheck::SpellCheckLanguages());
+    const auto sc_codes = CollectSpellcheckLanguageCodes(
+        ReadSupportedPreferredLanguageCodes(prefs(), supported_codes),
+        hunspell);
+    if (sc_codes.empty()) {
+      if (!IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckEnable))
+        prefs()->SetBoolean(spellcheck::prefs::kSpellCheckEnable, false);
+    } else if (prefs()->GetBoolean(spellcheck::prefs::kSpellCheckEnable)) {
+      SyncSingleSpellcheckDictionary(sc_codes, true);
+    }
+#endif
+    Update();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.languages.move") {
+    const auto* code = data.FindString("code");
+    const auto* dir = data.FindString("direction");
+    if (!code || code->empty() || !dir)
+      return std::move(callback).Run(JsonError("invalid-args"));
+    if (IsPrefLocked(prefs(), language::prefs::kSelectedLanguages) ||
+        IsPrefLocked(prefs(), language::prefs::kAcceptLanguages)) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    const auto forced_langs =
+        StringListPrefSet(prefs(), language::prefs::kForcedLanguages);
+    if (forced_langs.contains(*code))
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    auto where = translate::TranslatePrefs::kNone;
+    if (*dir == "up")
+      where = translate::TranslatePrefs::kUp;
+    else if (*dir == "down")
+      where = translate::TranslatePrefs::kDown;
+    else if (*dir == "top")
+      where = translate::TranslatePrefs::kTop;
+    else
+      return std::move(callback).Run(JsonError("invalid-direction"));
+    const auto lang_infos = GetSupportedLanguageInfoList(
+        g_browser_process->GetApplicationLocale());
+    base::flat_set<std::string> supported_codes;
+    std::vector<std::string> supported_vec;
+    supported_vec.reserve(lang_infos.size());
+    for (const auto& info : lang_infos) {
+      supported_codes.insert(info.code);
+      supported_vec.push_back(info.code);
+    }
+    std::vector<std::string> movable;
+    for (const std::string& lang :
+         ReadSupportedPreferredLanguageCodes(prefs(), supported_codes)) {
+      if (!forced_langs.contains(lang))
+        movable.push_back(lang);
+    }
+    const auto it = std::ranges::find(movable, *code);
+    if (it == movable.end())
+      return std::move(callback).Run(JsonError("invalid-language"));
+    const size_t pos = static_cast<size_t>(it - movable.begin());
+    if ((where == translate::TranslatePrefs::kUp ||
+         where == translate::TranslatePrefs::kTop) &&
+        pos == 0) {
+      return std::move(callback).Run(JsonError("out-of-range"));
+    }
+    if (where == translate::TranslatePrefs::kDown && pos + 1 >= movable.size())
+      return std::move(callback).Run(JsonError("out-of-range"));
+    auto translate_prefs = ChromeTranslateClient::CreateTranslatePrefs(prefs());
+    translate_prefs->RearrangeLanguage(*code, where, /*offset=*/1,
+                                       supported_vec);
+    Update();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.languages.set_spellcheck") {
+#if BUILDFLAG(IS_MAC)
+    return std::move(callback).Run(JsonError("unsupported-on-mac"));
+#else
+    const auto* code = data.FindString("code");
+    const auto enabled = data.FindBool("enabled");
+    if (!code || code->empty() || !enabled)
+      return std::move(callback).Run(JsonError("invalid-args"));
+    if (IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckDictionaries) ||
+        StringListPrefSet(prefs(),
+                          spellcheck::prefs::kSpellCheckForcedDictionaries)
+            .contains(*code) ||
+        StringListPrefSet(prefs(),
+                          spellcheck::prefs::kSpellCheckBlocklistedDictionaries)
+            .contains(*code)) {
+      return std::move(callback).Run(JsonError("managed-by-policy"));
+    }
+    const base::flat_set<std::string> hunspell(
+        spellcheck::SpellCheckLanguages());
+    if (*enabled && !IsSpellcheckLanguageSupported(*code, hunspell))
+      return std::move(callback).Run(JsonError("unsupported-language"));
+    {
+      ScopedListPrefUpdate update(prefs(),
+                                  spellcheck::prefs::kSpellCheckDictionaries);
+      update->EraseValue(base::Value(*code));
+      if (*enabled)
+        update->Append(*code);
+    }
+    Update();
+    return std::move(callback).Run(JsonOk());
+#endif
   }
 
   if (action == "settings.retry_protected_media") {
@@ -3502,6 +3987,132 @@ void Panel::HandleSettingsCommand(const std::string& action,
   std::move(callback).Run(JsonError("unknown-settings-action"));
 }
 
+bool Panel::IsSpellcheckLanguageSupported(
+    const std::string& code,
+    const base::flat_set<std::string>& hunspell_supported) const {
+  if (hunspell_supported.contains(code))
+    return true;
+#if BUILDFLAG(IS_WIN)
+  if (win_dictionaries_initialized_ && spellcheck::UseBrowserSpellChecker()) {
+    if (auto* service = SpellcheckServiceFactory::GetForContext(profile_)) {
+      if (service->UsesWindowsDictionary(code))
+        return true;
+    }
+  }
+#endif
+  return false;
+}
+
+#if !BUILDFLAG(IS_MAC)
+std::vector<std::string> Panel::CollectSpellcheckLanguageCodes(
+    const std::vector<std::string>& supported_preferred,
+    const base::flat_set<std::string>& hunspell_supported) const {
+  std::vector<std::string> out;
+  base::flat_set<std::string> seen;
+  const auto spell_forced = StringListPrefSet(
+      prefs(), spellcheck::prefs::kSpellCheckForcedDictionaries);
+  const auto spell_blocked = StringListPrefSet(
+      prefs(), spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
+  const auto spell_user =
+      StringListPrefSet(prefs(), spellcheck::prefs::kSpellCheckDictionaries);
+  for (const std::string& code : supported_preferred) {
+    if (IsSpellcheckLanguageSupported(code, hunspell_supported) ||
+        spell_forced.contains(code)) {
+      if (seen.insert(code).second)
+        out.push_back(code);
+    }
+  }
+  auto add_extra = [&](const std::string& code) {
+    if (!seen.contains(code)) {
+      const bool forced = spell_forced.contains(code);
+      const bool blocked = spell_blocked.contains(code);
+      const bool supported =
+          IsSpellcheckLanguageSupported(code, hunspell_supported);
+      if (forced || (supported && !blocked)) {
+        seen.insert(code);
+        out.push_back(code);
+      }
+    }
+  };
+  for (const auto& entry :
+       prefs()->GetList(spellcheck::prefs::kSpellCheckForcedDictionaries)) {
+    if (entry.is_string())
+      add_extra(entry.GetString());
+  }
+  for (const auto& entry :
+       prefs()->GetList(spellcheck::prefs::kSpellCheckDictionaries)) {
+    if (entry.is_string() && spell_user.contains(entry.GetString()))
+      add_extra(entry.GetString());
+  }
+  return out;
+}
+
+void Panel::SyncSingleSpellcheckDictionary(
+    const std::vector<std::string>& spellcheck_codes,
+    bool enabled) {
+  if (spellcheck_codes.size() != 1)
+    return;
+  if (IsPrefLocked(prefs(), spellcheck::prefs::kSpellCheckDictionaries))
+    return;
+  const std::string& single = spellcheck_codes.front();
+  if (StringListPrefSet(prefs(),
+                        spellcheck::prefs::kSpellCheckForcedDictionaries)
+          .contains(single) ||
+      StringListPrefSet(prefs(),
+                        spellcheck::prefs::kSpellCheckBlocklistedDictionaries)
+          .contains(single)) {
+    return;
+  }
+  ScopedListPrefUpdate update(prefs(),
+                              spellcheck::prefs::kSpellCheckDictionaries);
+  update->EraseValue(base::Value(single));
+  if (enabled)
+    update->Append(single);
+}
+#endif
+
+#if BUILDFLAG(IS_WIN)
+void Panel::OnSpellcheckDictionariesInitialized() {
+  win_dictionaries_initialized_ = true;
+  Update();
+}
+#endif
+
+void Panel::SelectDownloadFolder() {
+  if (select_folder_dialog_ ||
+      IsPrefLocked(prefs(), prefs::kDownloadDefaultDirectory) ||
+      !IsFileSelectionAllowed(prefs())) {
+    return;
+  }
+  auto* contents = web_contents();
+  select_folder_dialog_ = ui::SelectFileDialog::Create(
+      this, std::make_unique<ChromeSelectFilePolicy>(contents));
+  ui::SelectFileDialog::FileTypeInfo info;
+  info.allowed_paths = ui::SelectFileDialog::FileTypeInfo::NATIVE_PATH;
+  base::FilePath current =
+      prefs()->GetFilePath(prefs::kDownloadDefaultDirectory);
+  if (current.empty())
+    base::PathService::Get(chrome::DIR_DEFAULT_DOWNLOADS, &current);
+  gfx::NativeWindow parent =
+      contents ? contents->GetTopLevelNativeWindow() : gfx::NativeWindow();
+  select_folder_dialog_->SelectFile(
+      ui::SelectFileDialog::SELECT_FOLDER, u"Download location", current, &info,
+      0, base::FilePath::StringType(), parent, nullptr);
+}
+
+void Panel::FileSelected(const ui::SelectedFileInfo& file, int index) {
+  select_folder_dialog_ = nullptr;
+  if (IsPrefLocked(prefs(), prefs::kDownloadDefaultDirectory))
+    return;
+  prefs()->SetFilePath(prefs::kDownloadDefaultDirectory, file.path());
+  prefs()->SetFilePath(prefs::kSaveFileDefaultDirectory, file.path());
+  Update();
+}
+
+void Panel::FileSelectionCanceled() {
+  select_folder_dialog_ = nullptr;
+}
+
 void Panel::Activate(const std::string& id) {
   auto* browser = owner() ? window() : nullptr;
   auto* profile = profile_.get();
@@ -3588,9 +4199,10 @@ void Panel::Activate(const std::string& id) {
           Update();
         }
       } else {
-        for (const auto& row : kSettings)
-          if (id == row.id && row.pref)
+        for (const auto& row : kSettings) {
+          if (id == row.id && row.pref && !IsPrefLocked(prefs(), row.pref))
             prefs()->SetBoolean(row.pref, !prefs()->GetBoolean(row.pref));
+        }
       }
     }
     return;
