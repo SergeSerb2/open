@@ -45,6 +45,13 @@ bool IsAllowedServerUrl(const GURL& url, bool allow_loopback_http) {
 
 }  // namespace
 
+TranslateConfig::TranslateConfig() = default;
+TranslateConfig::TranslateConfig(const TranslateConfig&) = default;
+TranslateConfig& TranslateConfig::operator=(const TranslateConfig&) = default;
+TranslateConfig::TranslateConfig(TranslateConfig&&) = default;
+TranslateConfig& TranslateConfig::operator=(TranslateConfig&&) = default;
+TranslateConfig::~TranslateConfig() = default;
+
 TranslateConfig GetConfig() {
   TranslateConfig config;
   std::string raw_url(kTranslateModelBaseUrl);

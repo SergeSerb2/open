@@ -89,11 +89,23 @@ class TranslateModelStore : public ModelBackend, public ProfileObserver {
 
  private:
   struct CachedManifestData {
+    CachedManifestData();
+    CachedManifestData(CachedManifestData&&);
+    CachedManifestData& operator=(CachedManifestData&&);
+    ~CachedManifestData();
+
     Manifest manifest;
     base::Time fetched_at;
   };
 
   struct FileDownloadJob {
+    FileDownloadJob();
+    FileDownloadJob(const FileDownloadJob&);
+    FileDownloadJob& operator=(const FileDownloadJob&);
+    FileDownloadJob(FileDownloadJob&&);
+    FileDownloadJob& operator=(FileDownloadJob&&);
+    ~FileDownloadJob();
+
     std::string pair;
     std::string version;
     std::string gemm_precision;
@@ -124,6 +136,12 @@ class TranslateModelStore : public ModelBackend, public ProfileObserver {
       base::OnceCallback<void(mojom::TranslateErrorCode, std::string)>;
 
   struct ManifestWaiter {
+    ManifestWaiter();
+    ManifestWaiter(bool user_initiated, ManifestCallback callback);
+    ManifestWaiter(ManifestWaiter&&);
+    ManifestWaiter& operator=(ManifestWaiter&&);
+    ~ManifestWaiter();
+
     bool user_initiated = false;
     ManifestCallback callback;
   };

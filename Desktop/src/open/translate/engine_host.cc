@@ -478,8 +478,8 @@ void TranslateEngineHost::EnsureWebContents() {
   Observe(web_contents_.get());
   TranslateEngineUI::AttachHost(web_contents_.get(), this);
 
-  content::NavigationController::LoadURLParams load_params(
-      GURL(kTranslateEngineUrl));
+  content::NavigationController::LoadURLParams load_params{
+      GURL(kTranslateEngineUrl)};
   load_params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
   web_contents_->GetController().LoadURLWithParams(load_params);
 

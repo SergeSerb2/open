@@ -50,12 +50,12 @@ class TranslateController
    public:
     virtual void OnTranslateStateChanged(
         content::WebContents* contents,
-        const mojom::TranslateBarModel& model) {}
-    virtual void OnTranslateBarRequested(content::WebContents* contents) {}
-    virtual void OnTranslateBarDismissed(content::WebContents* contents) {}
+        const mojom::TranslateBarModel& model);
+    virtual void OnTranslateBarRequested(content::WebContents* contents);
+    virtual void OnTranslateBarDismissed(content::WebContents* contents);
     virtual void OnTranslateBarSolidRects(
         content::WebContents* contents,
-        const std::vector<mojom::SolidRectPtr>& rects) {}
+        const std::vector<mojom::SolidRectPtr>& rects);
   };
 
   ~TranslateController() override;
@@ -123,6 +123,11 @@ class TranslateController
   explicit TranslateController(content::WebContents* contents);
 
   struct PendingSubBatch {
+    PendingSubBatch();
+    PendingSubBatch(PendingSubBatch&&);
+    PendingSubBatch& operator=(PendingSubBatch&&);
+    ~PendingSubBatch();
+
     uint64_t session_id = 0;
     uint64_t batch_id = 0;
     uint64_t engine_request_id = 0;

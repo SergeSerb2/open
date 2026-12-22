@@ -25,6 +25,13 @@ struct ManifestFile {
 };
 
 struct ManifestModel {
+  ManifestModel();
+  ManifestModel(const ManifestModel&);
+  ManifestModel& operator=(const ManifestModel&);
+  ManifestModel(ManifestModel&&);
+  ManifestModel& operator=(ManifestModel&&);
+  ~ManifestModel();
+
   std::string pair;
   std::string from;
   std::string to;

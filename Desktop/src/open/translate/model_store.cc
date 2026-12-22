@@ -54,6 +54,8 @@ constexpr char kVocabFileName[] = "vocab.spm";
 constexpr char kManifestCacheFile[] = "manifest.json";
 constexpr char kManifestSigCacheFile[] = "manifest.json.sig";
 constexpr char kManifestMetaCacheFile[] = "manifest_meta.json";
+constexpr base::TimeDelta kManifestRequestTimeout = base::Seconds(30);
+constexpr base::TimeDelta kFileDownloadTimeout = base::Minutes(5);
 
 constexpr net::NetworkTrafficAnnotationTag kTranslateDownloadAnnotation =
     net::DefineNetworkTrafficAnnotation("open_translate_model_download", R"(
@@ -705,6 +707,35 @@ std::unique_ptr<ModelBackend> TranslateModelStore::Create(Profile* profile) {
   return std::make_unique<TranslateModelStore>(profile);
 }
 
+TranslateModelStore::CachedManifestData::CachedManifestData() = default;
+TranslateModelStore::CachedManifestData::CachedManifestData(
+    CachedManifestData&&) = default;
+TranslateModelStore::CachedManifestData&
+TranslateModelStore::CachedManifestData::operator=(CachedManifestData&&) =
+    default;
+TranslateModelStore::CachedManifestData::~CachedManifestData() = default;
+
+TranslateModelStore::FileDownloadJob::FileDownloadJob() = default;
+TranslateModelStore::FileDownloadJob::FileDownloadJob(const FileDownloadJob&) =
+    default;
+TranslateModelStore::FileDownloadJob&
+TranslateModelStore::FileDownloadJob::operator=(const FileDownloadJob&) =
+    default;
+TranslateModelStore::FileDownloadJob::FileDownloadJob(FileDownloadJob&&) =
+    default;
+TranslateModelStore::FileDownloadJob&
+TranslateModelStore::FileDownloadJob::operator=(FileDownloadJob&&) = default;
+TranslateModelStore::FileDownloadJob::~FileDownloadJob() = default;
+
+TranslateModelStore::ManifestWaiter::ManifestWaiter() = default;
+TranslateModelStore::ManifestWaiter::ManifestWaiter(bool user_initiated_arg,
+                                                    ManifestCallback cb)
+    : user_initiated(user_initiated_arg), callback(std::move(cb)) {}
+TranslateModelStore::ManifestWaiter::ManifestWaiter(ManifestWaiter&&) = default;
+TranslateModelStore::ManifestWaiter&
+TranslateModelStore::ManifestWaiter::operator=(ManifestWaiter&&) = default;
+TranslateModelStore::ManifestWaiter::~ManifestWaiter() = default;
+
 TranslateModelStore::ActiveDownload::ActiveDownload() = default;
 TranslateModelStore::ActiveDownload::~ActiveDownload() {
   loader.reset();
@@ -1129,6 +1160,7 @@ void TranslateModelStore::FetchRemoteManifest(bool is_background_refresh,
 
   auto loader = network::SimpleURLLoader::Create(
       CreateAnonymousRequest(manifest_url), kTranslateDownloadAnnotation);
+  loader->SetTimeoutDuration(kManifestRequestTimeout);
   network::SimpleURLLoader* raw_loader = loader.get();
   const uint64_t loader_id = next_manifest_loader_id_++;
   manifest_loaders_.emplace(loader_id, std::move(loader));
@@ -1179,6 +1211,7 @@ void TranslateModelStore::OnManifestBodyFetched(
 
   auto sig_loader = network::SimpleURLLoader::Create(
       CreateAnonymousRequest(sig_url), kTranslateDownloadAnnotation);
+  sig_loader->SetTimeoutDuration(kManifestRequestTimeout);
   network::SimpleURLLoader* raw_sig_loader = sig_loader.get();
   const uint64_t sig_loader_id = next_manifest_loader_id_++;
   manifest_loaders_.emplace(sig_loader_id, std::move(sig_loader));
@@ -1462,6 +1495,7 @@ void TranslateModelStore::StartNextDownloadJob(uint64_t download_id) {
 
   dl->loader = network::SimpleURLLoader::Create(
       CreateAnonymousRequest(job.url), kTranslateDownloadAnnotation);
+  dl->loader->SetTimeoutDuration(kFileDownloadTimeout);
   dl->loader->SetOnDownloadProgressCallback(
       base::BindRepeating(&TranslateModelStore::OnFileDownloadProgress,
                           weak_factory_.GetWeakPtr(), download_id));
