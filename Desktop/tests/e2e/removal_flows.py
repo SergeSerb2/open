@@ -74,16 +74,13 @@ class Flows(peek_flows.Flows):
         self.shows(tabs[2])
 
     def check_peek(self):
-        """A Peek closes, and a source page closes together with its Peek."""
-        source = self.source("essential")
-        self.click(source, "#cross")
-        self.close(self.peek(source, self.other + "/p/alt"))
-        self.shows(source)
-        self.click(source, "#cross")
-        peek = self.peek(source, self.other + "/p/alt")
-        self.call("tab.close", tab=source)
-        wait_until(lambda: self.gone(source) and self.gone(peek), timeout=5, what="both tabs left")
-        assert not self.state()["glance"], self.state()
+        """A source page closes together with the Peek on it and one that waits for Undo."""
+        root, [low, top] = self.stack(2)
+        self.call("tab.close", tab=top)
+        wait_until(lambda: self.undo_offers() == [top], timeout=3, what="Undo offered")
+        self.call("tab.close", tab=root)
+        wait_until(lambda: all(map(self.gone, (root, low, top))), timeout=3, what="all three left")
+        assert not self.state()["glance"] and not self.undo_offers(), self.state()
 
     def check_picture(self):
         """The page that closes is still visible while it leaves."""
