@@ -6,7 +6,7 @@
 //   node Desktop/tests/webui/setup_flows.mjs --build DIR
 //       only writes the page: serve DIR and open panels.html?step=0
 import assert from 'node:assert/strict';
-import {cpSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,11 +15,16 @@ import {build} from './build.mjs';
 
 const here = path => fileURLToPath(new URL(path, import.meta.url));
 const kSteps = ['splash', 'import', 'colors', 'search', 'block-ads', 'essentials', 'default-browser', 'finish'];
+// What chrome://open-sidebar allows.
+const kPolicy = "default-src 'self'; child-src 'none'; object-src 'none'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; " +
+    "require-trusted-types-for 'script'; trusted-types";
 const kKeys = {Enter: 13, Escape: 27, Tab: 9, ArrowDown: 40, ' ': 32};
 
 function write(root) {
   build(here('../../webui'), root);
   cpSync(here('setup_browser.js'), join(root, 'overlays.mojom-webui.js'));
+  const page = join(root, 'panels.html');
+  writeFileSync(page, readFileSync(page, 'utf8').replace('<title>', `<meta http-equiv="Content-Security-Policy" content="${kPolicy}">\n<title>`));
 }
 
 async function open(root, query, reducedMotion = true) {
@@ -115,6 +120,19 @@ const flows = {
     await page.closed();
     assert.equal((await page.calls()).match(/advance import/g).length, 3);
   },
+  // Without another browser there is no list, and the button says what it does.
+  async alone(page) {
+    await page.until('document.querySelector(".import .primary")?.textContent === "Start fresh"', 'the button');
+    assert(await page.evaluate('!document.querySelector(".card")'), 'no list');
+    assert(await page.evaluate('document.querySelector("#hint").textContent.startsWith("We found no other browser")'), 'the hint');
+    await page.until('Array.from(document.fonts).some(font => font.family.includes("Dela Gothic One") && font.status === "loaded")', 'the font');
+    await page.key('Enter');
+    await page.until('document.querySelector(".colors")', 'colors');
+    assert.equal(await page.calls(), 'advance import');
+  },
+  async looking(page) {
+    assert(await page.evaluate('document.querySelector(".import .primary").disabled && !document.querySelector(".card")'), 'nothing to answer yet');
+  },
   // Skip from a review or a chosen source imports nothing.
   async refused(page) {
     await page.key('Enter');
@@ -164,7 +182,7 @@ const flows = {
     assert.equal(asked, [...kSteps.slice(index, 7).map(step => 'advance ' + step), 'land', 'advance finish', 'closed'].join('|'));
   }])),
 };
-const kQuery = name => name === 'settings' ? 'step=1&only' : name.startsWith('skip-') ? 'step=' + kSteps.indexOf(name.slice(5)) : 'step=0';
+const kQuery = name => name === 'settings' ? 'step=1&only' : name === 'alone' || name === 'looking' ? 'step=1&' + name : name.startsWith('skip-') ? 'step=' + kSteps.indexOf(name.slice(5)) : 'step=0';
 
 const args = process.argv.slice(2);
 if (args[0] === '--build') {
