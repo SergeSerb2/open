@@ -32,18 +32,14 @@ struct TranslateLanguage {
   string name;
 };
 
-// Text units exchanged between the page isolated world and TranslateController.
-// Translated text is plain data or indexed inline tags (<a i="0">, <b i="1">);
-// the page side must build DOM nodes from it and never write raw innerHTML.
-struct TranslatePiece {
-  uint32 id;
-  string text;
-};
-
-struct TranslatedPiece {
-  uint32 id;
-  string text;
-};
+// ---------------------------------------------------------------------------
+// 1. Page side <-> Controller
+//
+// The browser pulls text from the primary main HTTP(S) document through
+// ChromeRenderFrame.ExecuteOpenTranslateScript in ISOLATED_WORLD_ID_OPEN_TRANSLATE
+// (driven by open_desktop::translate::PageSide). A page renderer has no Mojo
+// interface to call into the browser.
+// ---------------------------------------------------------------------------
 
 // Verified model files streamed read-only from the browser process to the
 // sandboxed engine renderer.
@@ -89,33 +85,6 @@ struct TranslateBarModel {
   string error_message;
   // True when translating through English as an intermediate language.
   bool using_pivot;
-};
-
-// ---------------------------------------------------------------------------
-// 1. Page side <-> Controller
-//
-// Bound per primary main RenderFrame. A page can never talk to the engine
-// directly; TranslateController validates every session and mediates batches.
-// ---------------------------------------------------------------------------
-
-// Implemented in the page renderer's isolated world (ISOLATED_WORLD_ID_OPEN_TRANSLATE).
-interface TranslatePage {
-  Start(uint64 session_id, string source_lang, string target_lang,
-        bool html_mode);
-  ApplyBatch(uint64 session_id, uint64 batch_id, array<TranslatedPiece> pieces);
-  Cancel(uint64 session_id);
-  Revert(uint64 session_id);
-};
-
-// Implemented in the browser process by TranslateController.
-interface TranslatePageHost {
-  AttachPage(pending_remote<TranslatePage> page);
-  // Micro-batches of 8-16 pieces (visible viewport first, lazy scroll & SPA).
-  TranslateBatch(uint64 session_id, uint64 batch_id,
-                 array<TranslatePiece> pieces, bool html_mode);
-  ReportProgress(uint64 session_id, uint32 completed_pieces,
-                 uint32 total_pieces);
-  ReportError(uint64 session_id, TranslateErrorCode code, string detail);
 };
 
 // ---------------------------------------------------------------------------

@@ -46,16 +46,6 @@ export interface TranslateLanguage {
   name: string;
 }
 
-export interface TranslatePiece {
-  id: number;
-  text: string;
-}
-
-export interface TranslatedPiece {
-  id: number;
-  text: string;
-}
-
 export interface TranslateModelBuffers {
   model: BigBuffer;
   lex: BigBuffer;
