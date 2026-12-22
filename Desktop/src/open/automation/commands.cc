@@ -1516,6 +1516,13 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "Address bar hidden"));
     return std::move(reply).Run(
         SendClick(window, ClientBounds(view, bar).CenterPoint(), args));
+  } else if (surface == "start") {
+    auto* pane = PageTarget(view, tab);
+    auto* line = pane ? pane->GetViewByID(kStartLineId) : nullptr;
+    if (!line || !line->IsDrawn())
+      return std::move(reply).Run(Error("not_visible", "No start page"));
+    return std::move(reply).Run(
+        SendClick(window, ClientBounds(view, line).CenterPoint(), args));
   } else if (surface == "little-close") {
     auto* close = view->GetViewByID(kLittleCloseId);
     if (!close || !close->IsDrawn())
@@ -3580,12 +3587,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                 std::move(reply));
     }
     if (!Valid(*target,
-               cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {
+               cmd == "page.eval" ? "tab:s" : "surface:s tab:s? selector:s?")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid target"));
     }
   }
-  const auto& id = *(target ? *target : args).FindString("tab");
-  auto* tab = FindTab(window, id);
+  // Without a tab a click is in the selected one, which can be the blank of an
+  // empty Space.
+  const auto* named = (target ? *target : args).FindString("tab");
+  const std::string id = named ? *named : std::string();
+  auto* tab =
+      named ? FindTab(window, id) : window->GetTabStripModel()->GetActiveTab();
   if (!tab) {
     return std::move(reply).Run(
         Error("no_such_tab", cmd, Dict().Set("tab", id)));

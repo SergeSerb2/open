@@ -310,6 +310,7 @@ class StartPage : public views::View, public content::WebContentsObserver {
     GetViewAccessibility().SetDescription(std::u16string(kLineText));
     line_ = AddChildView(std::make_unique<Line>(base::BindRepeating(
         &StartPage::OpenBar, base::Unretained(this))));
+    line_->SetID(kStartLineId);
     messages_ = AddChildView(std::make_unique<views::View>());
     messages_
         ->SetLayoutManager(std::make_unique<views::BoxLayout>(

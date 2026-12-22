@@ -144,6 +144,8 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
                           "title": "…", "detail": "…", "hint": "…", "selected": false, "url": "…|null",
                           "tab": "OpenTabId|null", "action": "…|null", "space": "SpaceId|null"}]},
   "content": {"tab": "OpenTabId", "live": true},
+  "start_page": {"shown": false, "line": false, "fills_window": false, "focused": false, "keys": ["⌘", "L"],
+                 "private_note": false, "line_center": {"x": 0, "y": 0}},
   "split": {"id": "SplitId", "layout": "vsep", "panes": [{"tab": "OpenTabId", "active": true}]},
   "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false, "depth": 1},
   "focus": {"area": "page|urlbar|sidebar|glance|popup|none", "tab": "OpenTabId|null"},
@@ -152,6 +154,8 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 ```
 
 `urlbar.query` is what the user typed; `urlbar.text` adds an inline completion. `tab_site` is the site that Tab would search. `split` and `glance` are `null` when not shown. `content.live` is false when the window shows a placeholder preview for a tab whose live page is in another window (window sync).
+
+`start_page` (Open only) is the page that the window draws in the active pane when nothing is open there. `line` is false in Little Open, which shows only the cloth. `fills_window` is false in a split and beside a side panel or the Library. `line_center` is in window coordinates.
 
 ### Layout
 
@@ -253,6 +257,9 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `{surface: "pane", tab}` | The tab's content pane (split or single) |
 | `{surface: "page", tab, selector}` | The first element matching the CSS selector in the tab's page |
 | `{surface: "toast", tab, selector}` | Open only. An element of the toasts; `tab` is the active tab |
+| `{surface: "start", [tab]}` | Open only. The line of the start page |
+
+Open only: without `tab` the target is in the selected tab. A window with an empty Space has no tab with an ID.
 
 ### 7.6 Extensions and dialogs
 

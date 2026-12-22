@@ -23,6 +23,9 @@ class View;
 // the same.
 namespace open_desktop {
 
+// The line in the start page of a pane, for tests.
+inline constexpr int kStartLineId = 819561;
+
 // A handler for content::BrowserURLHandler. Chromium's new tab pages load
 // nothing. A policy and an extension that the person installed come first.
 bool RewriteNewTab(GURL* url, content::BrowserContext* context);
