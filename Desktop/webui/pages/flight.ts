@@ -1,4 +1,4 @@
-// The flight of "What is new". A place on the way is a number: 0 is the whole
+// The flight of "What's new". A place on the way is a number: 0 is the whole
 // balloon with the version on its sail, and each change is one stop after it.
 
 import {clamp, mix, smooth} from '../lift/math.js';

@@ -10,6 +10,7 @@ export interface Basics {
   keys: Record<Move, readonly string[]>;  // as the person has set them
   spaces: number;
   done: readonly Move[];
+  quiet: boolean;                         // the computer saves energy
 }
 
 export type Kind = 'new'|'better'|'fixed';
@@ -27,10 +28,4 @@ export interface Release {
   title: string;
   summary: string;
   changes: readonly Change[];
-}
-
-export interface News {
-  theme: SpaceTheme|null;
-  releases: readonly Release[];         // the newest first
-  quiet: boolean;                       // the computer saves energy: still pictures
 }

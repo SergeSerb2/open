@@ -1,4 +1,4 @@
-// The pictures on the sail of "What is new": a poster for the version and one
+// The pictures on the sail of "What's new": a poster for the version and one
 // for each change. A release brings only words, so the posters are made of
 // cloth: large letters on simple shapes, in the dyes of the balloon.
 

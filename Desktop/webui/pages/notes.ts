@@ -1,12 +1,13 @@
-// "What is new": a flight with one stop for each change, and then the same
+// "What's new": a flight with one stop for each change, and then the same
 // changes as a plain list. The words come from the release content file.
 
 import {clamp} from '../lift/math.js';
 import {button, element} from '../overlays/elements.js';
+import type {SpaceTheme} from '../sidebar/model.js';
 import '../welcome/face.js';
 
 import {balloon, keys, shape, wear} from './draw.js';
-import type {Change, Kind, News, Release} from './model.js';
+import type {Change, Kind, Release} from './model.js';
 import {banner, poster, ready, sewn} from './poster.js';
 import {rope} from './rope.js';
 import {Stage} from './stage.js';
@@ -34,15 +35,29 @@ export class Notes {
   private label = element('span');
   private list = element('section', '', 'list');
   private stage: Stage|undefined;
+  private scene = element('div', '', 'scene');
+  private pictures: HTMLCanvasElement[] = [];
+  private version = '';
+  private quiet = false;
+  private tired = false;      // no graphics card, or a slow one
   private calm = matchMedia('(prefers-reduced-motion: reduce)');
   private dark = matchMedia('(prefers-color-scheme: dark)');
 
   constructor(private root: HTMLElement) {}
 
-  async show(model: News) {
-    const release = model.releases[0]!, changes = stops(release);
-    wear(model.theme);
-    document.title = `What is new in Open ${release.version}`;
+  // The cloth of the Space, and whether the computer saves energy.
+  update(theme: SpaceTheme|null, quiet: boolean) {
+    wear(theme);
+    this.quiet = quiet;
+    this.settle();
+  }
+
+  // The newest release first. The flight shows the last one with something new;
+  // small repairs after it are in the list.
+  async show(releases: readonly Release[]) {
+    const release = releases.find(({kind}) => kind === 'feature') ?? releases[0]!, changes = stops(release);
+    this.version = release.version;
+    document.title = `What’s new in Open ${release.version}`;
     const cover = element('section', '', 'stop cover');
     const words = this.card(release.title, release.summary, 'h1'), when = element('p', '', 'when');
     when.append(element('b', `Open ${release.version}`), ` ${day(release.date)}`);
@@ -55,7 +70,7 @@ export class Notes {
       stop.append(card);
       return stop;
     })];
-    this.fill(release, model.releases.slice(1));
+    this.fill(release, releases.filter(other => other !== release));
     const way = element('nav'), line = shape('svg', {'aria-hidden': 'true', class: 'line'}, shape('line', {x1: '50%', x2: '50%', y1: 0, y2: '100%'}), shape('line', {class: 'twist', x1: '50%', x2: '50%', y1: 0, y2: '100%'}));
     way.ariaLabel = 'Stops of the flight';
     this.knots = [`Open ${release.version}`, ...changes.map(({title}) => title), 'The plain list'].map((name, i) => {
@@ -69,61 +84,64 @@ export class Notes {
       shape('path', {class: 'outer', d: 'M10 1C11 7 18 10 18 17.500A8 8 0 0 1 2 17.500C2 13 5 12 5.5 8 8 9 10 6 10 1Z'}),
       shape('path', {class: 'inner', d: 'M10 12C10.5 15 13.5 16 13.5 19.500A3.5 3.5 0 0 1 6.5 19.500C6.5 17 9.5 15.5 10 12Z'}));
     this.next.append(flame, this.label, keys(['Space']));
-    const scene = element('div', '', 'scene'), canvas = element('canvas');
-    canvas.ariaHidden = 'true';
-    scene.append(canvas);
-    this.root.replaceChildren(scene, ...this.sections, way, this.next, this.list);
+    this.root.replaceChildren(this.scene, ...this.sections, way, this.next, this.list);
     document.addEventListener('keydown', event => this.key(event));
     addEventListener('scroll', () => this.moved(), {passive: true});
     addEventListener('resize', () => this.moved());
     this.moved();
 
     await ready();
-    const pictures = [banner(release.version), ...changes.map(({title}, i) => poster(title, i))];
-    pictures.forEach((picture, i) => {
+    this.pictures = [banner(release.version), ...changes.map(({title}, i) => poster(title, i))];
+    this.pictures.forEach((picture, i) => {
       const sail = element('div', '', 'sail');
       picture.ariaHidden = 'true';
       sail.append(picture);
       this.sections[i]!.prepend(sail);
     });
-    if (this.calm.matches || model.quiet) {
-      this.still();
-    } else {
-      this.fly(canvas, release, pictures);
+    for (const section of this.sections) {
+      rope(section, Array.from(section.querySelectorAll<HTMLElement>('.sail')));
     }
-    this.calm.addEventListener('change', () => this.still());
+    this.settle();
+    this.calm.addEventListener('change', () => this.settle());
+    // Nothing is drawn or built before somebody looks at the tab.
+    document.addEventListener('visibilitychange', () => this.settle());
   }
 
-  // Nothing is drawn or built before somebody looks at the tab.
-  private fly(canvas: HTMLCanvasElement, release: Release, pictures: HTMLCanvasElement[]) {
-    const begin = () => {
-      if (document.hidden || this.root.classList.contains('still')) {
-        return;
-      }
-      document.removeEventListener('visibilitychange', begin);
-      try {
-        this.stage = new Stage(canvas, {
-          pictures, greeting: sewn(release.version), night: this.dark.matches, goal: () => this.place(),
-          covered: () => this.list.getBoundingClientRect().top <= 0,
-          failed: () => this.still(),
-        });
-        void this.stage.begin();
-      } catch {
-        this.still();
-      }
-    };
-    document.addEventListener('visibilitychange', begin);
-    begin();
-  }
-
-  // Still pictures: each poster hangs on a rope in front of the sky.
-  private still() {
-    if (!this.root.classList.contains('still')) {
+  // Either the flight, or still pictures: then each poster hangs on a rope in
+  // front of the sky. The person keeps the place on the way.
+  private settle() {
+    if (!this.pictures.length) {
+      return;
+    }
+    const still = this.calm.matches || this.quiet || this.tired;
+    if (still !== this.root.classList.contains('still')) {
+      const stop = this.at();
+      this.root.classList.toggle('still', still);
+      scrollTo({top: this.top(stop), behavior: 'instant'});
+    }
+    if (still) {
       this.stage?.close();
-      this.root.classList.add('still');
-      for (const section of this.sections) {
-        rope(section, Array.from(section.querySelectorAll<HTMLElement>('.sail')));
-      }
+      this.stage = undefined;
+    } else if (!this.stage && !document.hidden) {
+      this.fly();
+    }
+  }
+
+  private fly() {
+    const canvas = element('canvas'), stop = () => {
+      this.tired = true;
+      this.settle();
+    };
+    canvas.ariaHidden = 'true';
+    this.scene.replaceChildren(canvas);
+    try {
+      this.stage = new Stage(canvas, {
+        pictures: this.pictures, greeting: sewn(this.version), night: this.dark.matches, goal: () => this.place(),
+        covered: () => this.list.getBoundingClientRect().top <= 0, failed: stop,
+      });
+      void this.stage.begin();
+    } catch {
+      stop();
     }
   }
 
@@ -172,10 +190,13 @@ export class Notes {
     return Math.min(this.knots.length - 1, Math.round(scrollY / this.sections[0]!.offsetHeight));
   }
 
+  private top(stop: number) {
+    return (this.sections[stop] ?? this.list).offsetTop;
+  }
+
   private go(stop: number) {
-    const to = clamp(stop, 0, this.knots.length - 1), last = to === this.knots.length - 1;
     this.stage?.fire();
-    scrollTo({top: last ? this.list.offsetTop : this.sections[to]!.offsetTop, behavior: this.calm.matches ? 'instant' : 'smooth'});
+    scrollTo({top: this.top(clamp(stop, 0, this.knots.length - 1)), behavior: this.calm.matches ? 'instant' : 'smooth'});
   }
 
   private moved() {

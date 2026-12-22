@@ -1,4 +1,4 @@
-/* "What is new". The scene stays in the window while the stops scroll over it.
+/* "What's new". The scene stays in the window while the stops scroll over it.
    A still sky is behind it, for the time before the first live picture and for
    everybody who gets no live one. */
 
@@ -29,11 +29,14 @@ main { position: relative; }
   padding: 0 var(--side) 0;
 }
 
-.stop > .sail { display: none; }
+.stop > .sail,
+.stop > .rope { display: none; }
 
 /* --- Still pictures -------------------------------------------------------------- */
 
 .still {
+  .stop > .rope { display: block; }
+
   .stop {
     isolation: isolate;
     height: 100vh;

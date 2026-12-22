@@ -66,6 +66,7 @@ interface SettingsPrefs {
   hw_accel_enabled: boolean;
   app_locale: string;
   update_automatic: boolean;
+  news_after_update: boolean;
 }
 
 interface ContainerItem {
@@ -684,10 +685,15 @@ function buildPanesOnce(): void {
               'update-automatic', 'Automatic updates',
               'Downloads updates and installs them when you quit',
               'update_automatic'),
-          makeButtonRow('Check for updates', 'Check now', 'settings.open_about'),
-          makeButtonRow('Release notes', 'Open', 'settings.release_notes'));
+          makeButtonRow('Check for updates', 'Check now', 'settings.open_about'));
       updCard.appendChild(updItems);
     }
+    updCard.append(
+        makeToggleRow(
+            'news-after-update', 'Open What’s new after an update',
+            'Only when a version brings new features',
+            'news_after_update'),
+        makeButtonRow('What’s new', 'Open', 'settings.release_notes'));
     pane.appendChild(updCard);
 
     panesRoot.appendChild(pane);

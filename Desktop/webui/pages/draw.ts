@@ -3,6 +3,7 @@
 import {element} from '../overlays/elements.js';
 import {DYE} from '../lift/tokens.js';
 import type {SpaceTheme} from '../sidebar/model.js';
+import type {SpaceTheme as WireTheme} from '../sidebar.mojom-webui.js';
 
 type Values = Record<string, string|number>;
 
@@ -22,6 +23,12 @@ export function keys(caps: readonly string[]): HTMLElement {
   const box = element('span', '', 'keys');
   box.append(...caps.map(cap => element('kbd', cap)));
   return box;
+}
+
+// A theme as the browser sends it.
+export function cloth(theme: WireTheme|null): SpaceTheme|null {
+  const css = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
+  return theme && {light: css(theme.light), dark: css(theme.dark), accentLight: css(theme.accentLight), accentDark: css(theme.accentDark)};
 }
 
 // The page wears the cloth of its Space.

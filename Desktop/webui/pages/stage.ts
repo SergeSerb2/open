@@ -1,4 +1,4 @@
-// Runs the balloon behind "What is new". It draws only while the tab is seen
+// Runs the balloon behind "What's new". It draws only while the tab is seen
 // and something moves, and it stops for good when the computer is too slow.
 
 import {FLEET} from '../lift/fleet.js';

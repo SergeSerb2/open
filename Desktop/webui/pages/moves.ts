@@ -15,28 +15,33 @@ const MOVES: Array<[Move, string, string]> = [
   ['space', 'Change your Space', 'Every Space has its own tabs and its own color.'],
   ['peek', 'Peek at a link', 'Look at a page without leaving this one. Esc closes it.'],
   ['split', 'Two pages at once', 'Put a second tab next to the one you are reading.'],
-  ['compact', 'Hide the sidebar', 'The page gets the whole window. The same keys bring it back.'],
+  ['compact', 'Hide the sidebar', 'The page gets the whole window.'],
 ];
-const ALONE: [string, string] = ['Make a second Space', 'It has its own tabs and its own color. This takes you there:'];
+const ALONE = ['Make a second Space', 'It has its own tabs and its own color.', ' This takes you there:'] as const;
+const BACK = [' The same keys bring it back.', ' Click here again to bring it back.'] as const;
 const FILM = 3400;   // milliseconds of the longest small film
 
 export class Moves {
   private sails = new Map<Move, HTMLElement>();
   private calm = matchMedia('(prefers-reduced-motion: reduce)');
   private touring = false;
+  private quiet = false;
 
-  constructor(private root: HTMLElement, private attempt: (move: Move) => void) {}
+  constructor(private root: HTMLElement, private attempt: (move: Move) => void) {
+    wear(null);
+    this.build();
+  }
 
   update(model: Basics) {
     wear(model.theme);
-    if (!this.sails.size) {
-      this.build();
-    }
+    this.quiet = model.quiet;
     for (const [move, sail] of this.sails) {
-      const alone = move === 'space' && model.spaces < 2, [, title, text] = MOVES.find(([id]) => id === move)!;
+      const alone = move === 'space' && model.spaces < 2, [, title, text] = MOVES.find(([id]) => id === move)!, caps = model.keys[move];
       sail.querySelector('h2 button')!.textContent = alone ? ALONE[0] : title;
-      sail.querySelector('p')!.textContent = alone ? ALONE[1] : text;
-      sail.querySelector('.keys')!.replaceWith(keys(model.keys[move]));
+      // The words must be true without a shortcut, too.
+      const more = move === 'compact' ? BACK[caps.length ? 0 : 1] : '';
+      sail.querySelector('p')!.textContent = alone ? ALONE[1] + (caps.length ? ALONE[2] : '') : text + more;
+      sail.querySelector('.keys')!.replaceWith(keys(caps));
       this.mark(sail, model.done.includes(move));
     }
   }
@@ -45,11 +50,11 @@ export class Moves {
     const hello = element('header'), list = element('ol');
     const title = element('h1', 'Hello from up here.');
     hello.append(title, element('p', 'Five small moves that are worth knowing. This page stays in your sidebar, so there is no hurry.'));
-    for (const [move, name] of MOVES) {
+    for (const [move, name, about] of MOVES) {
       const item = element('li'), sail = element('div', '', 'sail'), text = element('div', '', 'text'), heading = element('h2');
       heading.append(button(name, () => this.attempt(move)));
       sail.append(view(move), seam());
-      text.append(heading, keys([]), element('p'));
+      text.append(heading, keys([]), element('p', about));
       item.append(sail, balloon(), text);
       const play = () => this.play(item);
       item.addEventListener('pointerenter', play);
@@ -69,7 +74,7 @@ export class Moves {
   private async tour() {
     this.touring = true;
     for (const sail of this.sails.values()) {
-      if (!this.touring || document.hidden) {
+      if (!this.touring || this.quiet || document.hidden) {
         return;
       }
       this.show(sail);
