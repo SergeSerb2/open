@@ -119,6 +119,14 @@ export enum Kind {
   kEssential = 2,
 }
 
+export interface MoveTarget {
+  section: Kind;
+  space: string | null;
+  folder: string | null;
+  neighbor: string | null;
+  before: boolean;
+}
+
 export interface SidebarPageRemote {}
 
 export class SidebarPageCallbackRouter {
@@ -146,6 +154,10 @@ export interface SidebarRemote {
   dropLink(id: string, url: string): Promise<{ accepted: boolean }>;
   setKind(id: string, kind: Kind): Promise<{ accepted: boolean }>;
   move(id: string, spaceId: string): void;
+  moveItems(
+    ids: string[],
+    target: MoveTarget,
+  ): Promise<{ error: string | null }>;
   newTab(): void;
   dismissUrlbar(): void;
   closeUnpinned(): void;

@@ -64,13 +64,24 @@ source_set("surfaces") {
   ]
 }
 
+# The profile target reads this file, so it must not depend on Chromium code.
+source_set("sidebar_file") {
+  sources = [
+    "sidebar_file.cc",
+    "sidebar_file.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
 source_set("tab_data") {
   sources = [
+    "sidebar_store.h",
     "space_lock.h",
     "tab_data.cc",
     "tab_data.h",
   ]
   public_deps = [
+    ":sidebar_file",
     "//base",
     "//components/sessions",
     "//content/public/browser",
@@ -79,7 +90,9 @@ source_set("tab_data") {
   ]
   deps = [
     "//chrome/browser/profiles:profile",
+    "//chrome/common",
     "//net",
+    "//services/network/public/mojom",
     "//third_party/blink/public/common",
     "//chrome/browser/sessions",
     "//chrome/browser/ui/browser_window",
@@ -93,6 +106,7 @@ source_set("tab_actions") {
   sources = [
     "sidebar_import.cc",
     "sidebar_import.h",
+    "sidebar_store.cc",
     "device_sync.cc",
     "device_sync.h",
     "share.cc",
@@ -107,6 +121,10 @@ source_set("tab_actions") {
   ]
   public_deps = [ ":tab_data" ]
   deps = [
+    "//chrome/browser/lifetime",
+    "//chrome/common",
+    "//components/sessions",
+    "//components/split_tabs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
     "//chrome/browser/profiles:profile",
