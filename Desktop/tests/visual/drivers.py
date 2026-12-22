@@ -122,6 +122,10 @@ class Open(Shared, backend_open.OpenBackend):
             self.move(*p, ms)
         self.point("up")
 
+    def close_page(self, tab: str) -> None:
+        """The page itself ends, without the wait for Undo."""
+        self.call("page.eval", target={"tab": tab}, js="setTimeout(() => window.close()); true")
+
     def unsplit(self) -> None:
         self.key("Accel+Alt+U")
 
@@ -220,6 +224,9 @@ class Zen(Shared, backend_zen.ZenBackend):
             mouse.pointer_move(*map(int, p), origin="viewport", duration=ms)
         mouse.pointer_up(button=0)
         self._client.actions.perform([mouse.dict])
+
+    def close_page(self, tab: str) -> None:
+        self.call("tab.close", tab=tab)
 
     def unsplit(self) -> None:
         # On a Mac, Accel+Alt+U is Firefox's View Source.
