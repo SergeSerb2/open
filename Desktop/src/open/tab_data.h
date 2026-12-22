@@ -413,6 +413,7 @@ class OpenTabData {
   void SetGrid(tabs::TabInterface* tab, bool grid);
   // Shared non-session blank. Check WindowSpaces::Locked for lock policy.
   static std::unique_ptr<content::WebContents> CreateLockTab(Profile* profile);
+  static bool IsLockTab(const content::WebContents* contents);
   bool lock_tab() const { return lock_tab_; }
   bool Locked(const WindowSpaces& spaces) const;
   bool BlocksSelection(const WindowSpaces& spaces) const;

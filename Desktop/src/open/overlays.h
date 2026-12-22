@@ -44,6 +44,8 @@ struct FrameMode {
   bool welcome;
   bool urlbar_only;
   int library_width = 0;
+  // The start page has the whole page area. It has no gap around it.
+  bool start_page = false;
 };
 FrameMode GetFrameMode(views::View* view);
 // A Mac browser fullscreen window keeps its sidebar. Content fullscreen
@@ -77,6 +79,8 @@ struct SidebarPlacement {
 };
 SidebarPlacement GetSidebarPlacement(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
+// Opens the address bar where the line of the start page is.
+bool OpenBarFromStart(BrowserWindowInterface* window);
 class Urlbar;
 Urlbar* FloatingUrlbar(BrowserView* view);
 views::WebView* FloatingToasts(BrowserView* view);

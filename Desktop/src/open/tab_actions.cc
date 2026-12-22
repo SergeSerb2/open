@@ -36,6 +36,7 @@
 #include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
+#include "open/start_page.h"
 #include "ui/base/base_window.h"
 #include "ui/base/accelerators/accelerator.h"
 
@@ -44,6 +45,17 @@ namespace {
 
 bool creating_unsynced_window = false;
 bool creating_little_window = false;
+
+void ShowEmpty(BrowserWindowInterface* window, const Space& space) {
+  auto& spaces = WindowSpaces::From(window);
+  spaces.ClearPlaceholder(window);
+  spaces.SelectEmpty(space);
+  spaces.calendar_anchor.clear();
+  spaces.EnsureBlank(window, /*select=*/true);
+  // Empty-to-empty switches reuse the selected contents. There may be no
+  // native activation notification to publish the new Space.
+  spaces.Save(window);
+}
 
 // Selects another tab before `tab` leaves the Space together with `leaving`.
 void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
@@ -66,7 +78,7 @@ void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
   } else if (spaces.Locked(spaces.active())) {
     spaces.EnsureBlank(window, /*select=*/true);
   } else {
-    chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+    ShowStart(window);
   }
 }
 
@@ -144,6 +156,16 @@ bool ValidSpace(const std::string& name,
                 const std::optional<std::string>& icon) {
   return !base::TrimWhitespaceASCII(name, base::TRIM_ALL).empty() &&
          name.size() <= 400 && (!icon || icon->size() <= 64);
+}
+
+void ShowStart(BrowserWindowInterface* window) {
+  auto* spaces = WindowSpaces::MaybeFrom(window);
+  if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL || !spaces ||
+      spaces->little() || !OwnsNewTab(window->GetProfile())) {
+    chrome::AddTabAt(window, GURL(), -1, true);
+    return;
+  }
+  ShowEmpty(window, *spaces->Find(spaces->active()));
 }
 
 void InitializeWindow(BrowserWindowInterface* window) {
@@ -754,13 +776,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     if (essential)
       spaces.Selected(last);
   } else {
-    spaces.ClearPlaceholder(window);
-    spaces.SelectEmpty(space);
-    spaces.calendar_anchor.clear();
-    spaces.EnsureBlank(window, /*select=*/true);
-    // Empty-to-empty switches reuse the selected contents. There may be no
-    // native activation notification to publish the new Space.
-    spaces.Save(window);
+    ShowEmpty(window, space);
   }
 }
 
@@ -812,7 +828,7 @@ bool DeleteSpace(BrowserWindowInterface* window,
     auto* owner = tab->GetBrowserWindowInterface();
     auto* strip = owner->GetTabStripModel();
     if (strip->count() == 1)
-      chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+      ShowStart(owner);
     strip->CloseTab(handle, close_types);
   }
   // A page can veto close in beforeunload. Retain the Space if any owned

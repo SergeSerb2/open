@@ -136,7 +136,7 @@ void CloseRemoteTab(tabs::TabInterface* tab, const Archived& archived) {
     Archive::For(owner->GetProfile())->File(tab, it->second);
   auto* strip = owner->GetTabStripModel();
   if (strip->count() == 1)
-    chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+    ShowStart(owner);
   strip->CloseTab(tab->GetHandle(), CLOSE_NONE);
 }
 

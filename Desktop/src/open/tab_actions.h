@@ -68,6 +68,9 @@ void TakeTab(BrowserWindowInterface* window,
 void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);
+// Shows the start page of the active Space in a window that has nothing else to
+// show. The new tab page of an extension opens in a tab instead.
+void ShowStart(BrowserWindowInterface* window);
 void InitializeWindow(BrowserWindowInterface* window);
 bool CreatingLittleWindow();
 BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little = false);
