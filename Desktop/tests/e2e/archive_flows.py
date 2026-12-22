@@ -501,10 +501,13 @@ class Flows:
         tab = self.open("stale")
         self.advance(13)
         self.gone(tab)
+        entry = self.row("p/stale")
+        assert (entry["id"], entry["reason"]) == (tab, UNUSED), entry
         self.call("input.key", window=self.window, chord="Accel+Shift+T")
         reopened = wait_until(lambda: (t := active_tab_id(self.browser, self.window))
                              and t != self.root and t, timeout=5, what="reopened tab selected")
         self.browser.wait_for_load(reopened, expected_url=self.fixtures.url("p/stale"))
+        assert reopened == tab, (reopened, tab)
         assert not self.rows(text="stale"), "the reopened tab stayed in the Archive"
 
     def restored_then_closed(self):

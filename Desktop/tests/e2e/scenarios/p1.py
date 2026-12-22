@@ -327,7 +327,8 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             )
 
         # 5) Downloads section: live slow download -> Pause -> Cancel via real UI clicks.
-        dl_url = fx.url("download-trigger")
+        # Plain HTTP on fixture.test needs a review before Pause is available.
+        dl_url = f"{fx.loopback_origin}/download-trigger"
         dl_tab = b.call("tab.open", window=w1, url=dl_url, space=s1, foreground=True)["tab"]
         b.wait_for_load(dl_tab, expected_url=dl_url)
         b.call("input.click", window=w1, target={"surface": "page", "tab": dl_tab, "selector": "#start-download"})

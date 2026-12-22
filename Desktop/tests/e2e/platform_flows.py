@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
@@ -292,13 +293,14 @@ class Flows:
             proxy.close()
 
     def update_check(self, name, *args):
-        """Click Update on the extensions page. Return the hosts it contacts."""
-        proxy = RecordingProxy()
-        try:
-            # Without components, only the extension updater uses the hosts.
-            with self.open(name, *proxy.args, "--disable-component-update", *args) as (browser, fixtures):
+        """Verify actual requests even when HTTP/2 reuses the install connection."""
+        extension = PINNED_EXTENSION["chrome_store_id"]
+        with (tempfile.TemporaryDirectory(prefix="open-e2e-update-") as temp,
+              contextlib.closing(RecordingProxy()) as proxy):
+            log = Path(temp) / "net.json"
+            with self.open(name, *proxy.args, "--disable-component-update",
+                           f"--log-net-log={log}", *args) as (browser, fixtures):
                 window, _, _ = bootstrap_start(browser, fixtures)
-                extension = PINNED_EXTENSION["chrome_store_id"]
                 dialog = browser.call("extensions.install_from_store", id=extension)["dialog"]
                 browser.call("dialog.respond", dialog=dialog, button="accept")
                 wait_until(lambda: extension in [e["id"] for e in browser.call("extensions.list")],
@@ -308,23 +310,49 @@ class Flows:
                           "?.querySelector('extensions-toolbar')?.shadowRoot?.querySelector('#updateNow')")
                 wait_until(lambda: browser.call("page.eval", target={"tab": tab}, js=f"!!{button}"),
                            timeout=15, what="Update button")
-                time.sleep(5)  # Let the requests of the installation end.
+                time.sleep(5)
                 before = len(proxy.hosts)
+                clicked_ms = time.time_ns() // 1_000_000
                 browser.call("page.eval", target={"tab": tab}, js=f"{button}.click(); true")
-                deadline = time.monotonic() + 20
-                while time.monotonic() < deadline:
-                    if UPDATE_HOSTS & set(proxy.hosts[before:]):
-                        break
-                    time.sleep(.2)
-                return set(proxy.hosts[before:]) & UPDATE_HOSTS
-        finally:
-            proxy.close()
+                time.sleep(20)
+                browser.quit()  # Flush NetLog before reading it.
+            new_hosts = set(proxy.hosts[before:]) & UPDATE_HOSTS
+            trace = json.loads(log.read_text())
+
+        # Match the request, extension ID and response on the same URLRequest.
+        types = trace["constants"]["logEventTypes"]
+        offset = int(trace["constants"]["timeTickOffset"])
+        requests = {}
+        checks = {}
+        success = set()
+        for event in trace["events"]:
+            source = event["source"]["id"]
+            params = event.get("params", {})
+            if event["type"] == types["URL_REQUEST_START_JOB"] and params.get("method") == "POST":
+                if urlsplit(params["url"]).hostname in UPDATE_HOSTS:
+                    requests[source] = int(event["time"]) + offset
+            if source not in requests:
+                continue
+            headers = params.get("headers", [])
+            if event["type"] == types["HTTP_TRANSACTION_READ_RESPONSE_HEADERS"]:
+                if headers and headers[0].split()[1] == "200":
+                    success.add(source)
+            elif event["type"] in (types["HTTP_TRANSACTION_SEND_REQUEST_HEADERS"],
+                                   types["HTTP_TRANSACTION_HTTP2_SEND_REQUEST_HEADERS"],
+                                   types["HTTP_TRANSACTION_QUIC_SEND_REQUEST_HEADERS"]):
+                fields = dict(h.lower().split(": ", 1) for h in headers if ": " in h)
+                if extension in fields.get("x-goog-update-appid", "").split(","):
+                    checks[source] = fields["x-goog-update-interactivity"]
+        if "--disable-background-networking" in args:
+            assert not requests and not new_hosts, (requests, new_hosts)
+            return
+        assert any(checks.get(i) == "bg" for i in success), "No successful background update check"
+        assert any(checks.get(i) == "fg" and requests[i] >= clicked_ms for i in success), (
+            "No successful update check after the click", checks, requests, success)
 
     def check_extension_updates(self):
-        assert self.update_check("extension-updates"), "No update request left the browser"
-        # The old global switch is the negative control: it stops the request.
-        blocked = self.update_check("extension-updates-control", "--disable-background-networking")
-        assert not blocked, blocked
+        self.update_check("extension-updates")
+        self.update_check("extension-updates-control", "--disable-background-networking")
 
     def check_container_session_cookies(self):
         """Containers follow the default container's rule in both startup modes."""
@@ -527,8 +555,8 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
         """An open side panel changes only the page edge that it touches."""
         gap = 8  # DIP between Open's page and the window
         with (tempfile.TemporaryDirectory(prefix="open-e2e-panel-") as temp,
-              # Without --test-type, Chromium's flag warning supplies a bar.
-              self.open("side-panel", omit_args=("--test-type",)) as (browser, fixtures)):
+              # Request Chromium's global automation bar across tab changes.
+              self.open("side-panel", "--enable-automation") as (browser, fixtures)):
             call = browser.call
             Path(temp, "manifest.json").write_text(json.dumps({
                 "manifest_version": 3, "name": "Side panel probe", "version": "1",
