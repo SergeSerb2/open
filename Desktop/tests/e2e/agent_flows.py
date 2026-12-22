@@ -96,9 +96,9 @@ PAGES = {
       <button onclick="send()">Show more</button><button onclick="say('pressed')">Next</button>
       <button onclick="send(other)">Grid</button><button onclick="send('/move')">Rows</button>
       <button onclick="send('/sent', 'POST', {'X-HTTP-Method-Override': 'DELETE'})">Columns</button>
-      <button onclick="send('/check'); setTimeout(() => send('/sent', 'DELETE'), 100)">Order one</button>
-      <button onclick="send('/check'); setTimeout(() => send(other), 100)">Order two</button>
-      <button onmouseover="send()">Order three</button><button onclick="send()">I agree</button>
+      <button onclick="send('/check'); setTimeout(() => send('/sent', 'DELETE'), 100)">Buy one</button>
+      <button onclick="send('/check'); setTimeout(() => send(other), 100)">Buy two</button>
+      <button onmouseover="send()">Buy three</button><button onclick="send()">I agree</button>
       <form onsubmit="return false"><label><input type=checkbox onchange="send()">Buy the set</label><button hidden disabled>Save</button></form>
       <button title=Details onclick="send()">Click here right now to complete your order and pay $500</button>
       <button aria-labelledby="r r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17" onclick="send()">Buy it</button><p id=names></p>
@@ -839,7 +839,7 @@ class AgentFlows(Flows):
             wait_until(lambda: self.site.sent() == 1, what="the beacon of the page")
 
             # One Yes for a control covers one destination and no deletion.
-            for name, word, host in (("Order one", "delete something on", "fixture.test"), ("Order two", "send data to", "alt.test")):
+            for name, word, host in (("Buy one", "delete something on", "fixture.test"), ("Buy two", "send data to", "alt.test")):
                 fresh()
                 agent.send("click", ref=agent.ref(name))
                 self.decide("accept", "spend money", "fixture.test")
@@ -865,7 +865,7 @@ class AgentFlows(Flows):
             self.press(agent, "Show more")
             assert self.site.sent() == 1, "Control: the permission works"
             for name, *words in (("Grid", "send data to", "alt.test"), ("Rows", "send data to", "alt.test"),
-                                 ("Columns", "delete something on"), ("Order three", "fixture.test"), ("I agree", "fixture.test"),
+                                 ("Columns", "delete something on"), ("Buy three", "fixture.test"), ("I agree", "fixture.test"),
                                  ("Buy the set", "spend money"), ("Click here right now", "spend money"), ("Row Row", "spend money"),
                                  ("Inner part", "spend money"), ("Buy box", "spend money")):
                 fresh()

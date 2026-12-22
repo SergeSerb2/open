@@ -22,7 +22,7 @@ namespace {
 // Korean match anywhere.
 constexpr char16_t kPay[] =
     u"buy buys purchas* pay pays payment* checkout check_out =order "
-    u"place_order order_now reorder preorder subscribe donat* renew* bid "
+    u"place_order order_now reorder preorder subscribe =subscription donat* renew* bid "
     u"bids =book book_now booking reserve rent sell trade invest transfer* "
     u"withdraw* deposit* upgrade acheter achetez achat* payer payez regler "
     u"reglez paiement* commander commandez =commande abonner abonnez "
