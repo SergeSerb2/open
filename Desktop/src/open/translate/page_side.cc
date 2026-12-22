@@ -10,9 +10,11 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
+#include "chrome/grit/open_desktop_resources.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "ui/base/resource/resource_bundle.h"
 #include "url/gurl.h"
 
 namespace open_desktop::translate {
@@ -117,8 +119,8 @@ PageSide::~PageSide() {
 
 // static
 std::string PageSide::LoadPageScript() {
-  // Bundled TypeScript resource is wired in the page-script commit.
-  return std::string();
+  return ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
+      IDR_OPEN_DESKTOP_TRANSLATE_PAGE_JS);
 }
 
 void PageSide::Start(uint64_t session_id,
