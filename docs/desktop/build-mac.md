@@ -86,3 +86,32 @@ again. Keep the completed checkout and `out/Open` for incremental builds.
 If the initial clone stopped before Git wrote HEAD, first move only the
 incomplete clone from this run aside. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.
+
+## Identity and media
+
+Use `--verify` on the build command for the real app checks. The Linux
+coordinator needs FFmpeg with libx264 and AAC. After the wave closes,
+it generates a two-second local MP4. The M5 runs the app with a disposable
+profile, a mock keychain, component updates disabled and muted output.
+The check requires a matching socket `hello` and version page, positive
+`canPlayType` and `MediaSource.isTypeSupported` for H.264
+(`avc1.42E01E`), AAC (`mp4a.40.2`) and both together, plus playback to
+the end with decoded audio bytes and video frames.
+
+Patch 0072 changes only the two Mac identifiers in Chromium's BRANDING.
+At the Chromium pin, `build/util/branding.gni` reads them with `version.py`.
+The plist templates under `chrome/app` use the bundle ID with the suffixes
+in `content/public/app/mac_helpers.gni`. The app-mode template uses
+`chrome/app_shim/BUILD.gn`. At runtime `SetUpBundleOverrides` in
+`chrome/app/chrome_main_mac.mm` takes the outer bundle identifier and
+`GetBundleIdentifierForShim` appends the app ID and optional profile.
+The version header supplies both identifiers to
+`ChromeWebAuthenticationDelegate::TouchIdAuthenticatorConfigForProfile`
+in `chrome/browser/webauthn/chrome_web_authentication_delegate.cc`.
+Checking the resulting group string in the framework does not prove
+keychain entitlement or access. The installer validates compiled bundle
+IDs and still sets display names.
+
+`enable_widevine=true` and `bundle_widevine_cdm=false` enable host support
+only. Keep `checkout_src_internal` off. The Mac module dependency in
+Chromium's DEPS requires that internal checkout. No DRM playback is tested.

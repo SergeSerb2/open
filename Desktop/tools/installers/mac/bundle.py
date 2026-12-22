@@ -28,9 +28,12 @@ def brand(contents):
     plist = contents / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
     original = info["CFBundleIdentifier"]
-    if original.split(".")[:3] != ["org", "chromium", "Chromium"]:
+    if contents == app / "Contents":
+        valid = original == identifier
+    else:
+        valid = original.startswith(identifier + ".")
+    if not valid:
         sys.exit(f"Unexpected bundle ID {original}")
-    info["CFBundleIdentifier"] = identifier + original.removeprefix("org.chromium.Chromium")
     for key in ("CFBundleName", "CFBundleDisplayName"):
         if key in info:
             info[key] = info[key].replace("Chromium", product)

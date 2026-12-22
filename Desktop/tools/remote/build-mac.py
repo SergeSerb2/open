@@ -5,9 +5,12 @@ import json
 import re
 import shlex
 import signal
-import sys
 import subprocess
+import sys
+import tempfile
 import time
+
+from pathlib import Path
 
 from farm import KIT, boat, wave
 
@@ -45,8 +48,12 @@ def ticket(stage, directory, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit")
+    parser.add_argument("--verify", action="store_true",
+                        help="launch and check the built app after worker cleanup")
     parser.add_argument("--stage", choices=["prepare", "proof", "build"], default="build")
     args = parser.parse_args()
+    if args.verify and args.stage != "build":
+        parser.error("--verify requires the build stage")
     sha = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
                                    args.commit + "^{commit}"], text=True).strip()
     directory = f"climb/{sha[:12]}-{time.time_ns()}"
@@ -54,7 +61,8 @@ def main():
     mac(f"mkdir -p {directory}/kit")
     mac(f"tar -xf - -C {directory}", input=subprocess.check_output(
         ["git", "archive", sha, "Desktop/VERSIONS", "Desktop/patches",
-         "Desktop/tools/apply-p2.sh", "Desktop/src/open", "Desktop/webui"]))
+         "Desktop/tools/apply-p2.sh", "Desktop/src/open", "Desktop/webui",
+         "Desktop/tests/e2e/backend_open.py", "Desktop/tests/e2e/protocol.py"]))
     mac(f"tar -xf - -C {directory}/kit", input=subprocess.check_output(
         ["tar", "-C", KIT, "--exclude=__pycache__", "-cf", "-", "."]))
     ticket("prepare", directory, f"{ROOT}/{directory}/Desktop")
@@ -72,6 +80,18 @@ def main():
             mac(f"echo {directory} > {proof}")
         if args.stage == "build":
             ticket("compile", directory, "build", f"{directory}/build")
+    if args.verify:
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "codec.mp4"
+            subprocess.run([
+                "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=48000", "-t", "2", "-threads", "2",
+                "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", clip,
+            ], check=True)
+            mac(f"cat > {directory}/codec.mp4", input=clip.read_bytes())
+        ticket("verify", directory)
     if args.stage == "build":
         print(f"{ROOT}/src/out/Open/Chromium.app")
 
