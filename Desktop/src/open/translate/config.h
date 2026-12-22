@@ -14,6 +14,13 @@ inline constexpr char kPublicKeySwitch[] = "open-translate-public-key";
 inline constexpr char kMinSerialSwitch[] = "open-translate-min-serial";
 
 struct TranslateConfig {
+  TranslateConfig();
+  TranslateConfig(const TranslateConfig&);
+  TranslateConfig& operator=(const TranslateConfig&);
+  TranslateConfig(TranslateConfig&&);
+  TranslateConfig& operator=(TranslateConfig&&);
+  ~TranslateConfig();
+
   GURL model_base_url;
   std::array<uint8_t, 32> manifest_public_key{};
   uint64_t min_manifest_serial = 1;

@@ -97,6 +97,39 @@ PairPlan::PairPlan(PairPlan&&) = default;
 PairPlan& PairPlan::operator=(PairPlan&&) = default;
 PairPlan::~PairPlan() = default;
 
+uint64_t ModelBackend::CachedManifestSerialForTesting() const {
+  return 0;
+}
+
+std::string ModelBackend::LastManifestErrorForTesting() const {
+  return std::string();
+}
+
+bool EngineBackend::SimulateCrashForTesting() {
+  return false;
+}
+
+void TranslateController::Observer::OnTranslateStateChanged(
+    content::WebContents*,
+    const mojom::TranslateBarModel&) {}
+
+void TranslateController::Observer::OnTranslateBarRequested(
+    content::WebContents*) {}
+
+void TranslateController::Observer::OnTranslateBarDismissed(
+    content::WebContents*) {}
+
+void TranslateController::Observer::OnTranslateBarSolidRects(
+    content::WebContents*,
+    const std::vector<mojom::SolidRectPtr>&) {}
+
+TranslateController::PendingSubBatch::PendingSubBatch() = default;
+TranslateController::PendingSubBatch::PendingSubBatch(PendingSubBatch&&) =
+    default;
+TranslateController::PendingSubBatch&
+TranslateController::PendingSubBatch::operator=(PendingSubBatch&&) = default;
+TranslateController::PendingSubBatch::~PendingSubBatch() = default;
+
 void SetModelBackendFactory(ModelBackendFactory factory) {
   g_model_backend_factory = factory;
 }
@@ -629,7 +662,7 @@ std::string TranslateController::CurrentPageHost() const {
     return std::string();
   }
   const GURL& url = web_contents()->GetLastCommittedURL();
-  return url.SchemeIsHTTPOrHTTPS() ? url.host() : std::string();
+  return url.SchemeIsHTTPOrHTTPS() ? std::string(url.host()) : std::string();
 }
 
 void TranslateController::ObserveTranslateDriver() {
@@ -701,6 +734,9 @@ void TranslateController::RestoreFromBackForwardCache() {
   if (doc_state->state == mojom::TranslateState::kTranslating) {
     state_ = has_applied_translations_ ? mojom::TranslateState::kTranslated
                                        : mojom::TranslateState::kOffered;
+  } else if (doc_state->state == mojom::TranslateState::kDownloading ||
+             doc_state->state == mojom::TranslateState::kNeedsDownload) {
+    state_ = mojom::TranslateState::kOffered;
   } else {
     state_ = doc_state->state;
   }
@@ -720,6 +756,13 @@ void TranslateController::RestoreFromBackForwardCache() {
     }
   }
   NotifyBar();
+  // page.ts stops its observers on pagehide when entering BFCache, so restart
+  // a live session for translated pages so lower blocks translate on scroll.
+  if (state_ == mojom::TranslateState::kTranslated && IsFeatureAvailable() &&
+      !source_lang_.empty() && !target_lang_.empty() &&
+      source_lang_ != target_lang_) {
+    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
+  }
 }
 
 void TranslateController::SyncDocumentState() {
@@ -1008,7 +1051,7 @@ void TranslateController::NotifyBar() {
   }
   SyncDocumentState();
   auto model = BuildBarModel();
-  if (bar_page_remote_.is_bound()) {
+  if (bar_open_ && bar_page_remote_.is_bound()) {
     bar_page_remote_->Update(model.Clone());
   }
   for (Observer& observer : observers_) {

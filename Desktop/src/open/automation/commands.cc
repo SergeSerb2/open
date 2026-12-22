@@ -3988,13 +3988,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     } else if (action == "dismiss") {
       controller->Dismiss();
     } else if (action == "select_languages") {
-      const auto* source = args.FindString("source");
-      const auto* target = args.FindString("target");
-      if (!source || !target) {
+      const auto* source_lang = args.FindString("source");
+      const auto* target_lang = args.FindString("target");
+      if (!source_lang || !target_lang) {
         return std::move(reply).Run(
             Error("invalid_args", "Expected source and target"));
       }
-      controller->SelectLanguages(*source, *target);
+      controller->SelectLanguages(*source_lang, *target_lang);
     } else if (action == "set_always_lang") {
       auto enabled = args.FindBool("enabled");
       if (!enabled) {

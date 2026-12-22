@@ -105,6 +105,13 @@ bool ParseManifestFile(const base::DictValue& dict,
 
 }  // namespace
 
+ManifestModel::ManifestModel() = default;
+ManifestModel::ManifestModel(const ManifestModel&) = default;
+ManifestModel& ManifestModel::operator=(const ManifestModel&) = default;
+ManifestModel::ManifestModel(ManifestModel&&) = default;
+ManifestModel& ManifestModel::operator=(ManifestModel&&) = default;
+ManifestModel::~ManifestModel() = default;
+
 Manifest::Manifest() = default;
 Manifest::Manifest(const Manifest&) = default;
 Manifest& Manifest::operator=(const Manifest&) = default;
@@ -174,7 +181,7 @@ GURL ResolveManifestFileUrl(const GURL& base_url,
   GURL root = base_url;
   if (!root.path().empty() && root.path().back() != '/') {
     GURL::Replacements repl;
-    std::string slashed = root.path() + "/";
+    std::string slashed = std::string(root.path()) + "/";
     repl.SetPathStr(slashed);
     root = root.ReplaceComponents(repl);
   }

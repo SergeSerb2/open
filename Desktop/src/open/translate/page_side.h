@@ -57,7 +57,7 @@ class PageSide : public content::WebContentsObserver {
     virtual void OnPageError(uint64_t session_id,
                              mojom::TranslateErrorCode code,
                              std::string detail) = 0;
-    virtual void OnPageNextTimeout(uint64_t session_id) {}
+    virtual void OnPageNextTimeout(uint64_t session_id);
   };
 
   PageSide(content::WebContents* contents, Delegate* delegate);

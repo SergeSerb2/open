@@ -122,6 +122,8 @@ std::string BuildMethodCall(std::string_view method, uint64_t session_id) {
 
 }  // namespace
 
+void PageSide::Delegate::OnPageNextTimeout(uint64_t session_id) {}
+
 PageSide::PageSide(content::WebContents* contents, Delegate* delegate)
     : content::WebContentsObserver(contents), delegate_(delegate) {}
 

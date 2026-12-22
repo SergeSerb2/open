@@ -83,8 +83,8 @@ class ModelBackend {
   virtual void ListInstalled(
       base::OnceCallback<void(std::vector<InstalledModelInfo>)> callback) = 0;
 
-  virtual uint64_t CachedManifestSerialForTesting() const { return 0; }
-  virtual std::string LastManifestErrorForTesting() const { return {}; }
+  virtual uint64_t CachedManifestSerialForTesting() const;
+  virtual std::string LastManifestErrorForTesting() const;
 };
 
 // Profile-scoped sandboxed engine renderer host (Step B).
@@ -101,7 +101,7 @@ class EngineBackend {
   virtual void CancelRequest(uint64_t request_id) = 0;
   virtual void CancelAll() = 0;
   virtual void TeardownNow() = 0;
-  virtual bool SimulateCrashForTesting() { return false; }
+  virtual bool SimulateCrashForTesting();
 };
 
 using ModelBackendFactory = std::unique_ptr<ModelBackend> (*)(Profile*);
