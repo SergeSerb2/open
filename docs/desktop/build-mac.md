@@ -137,7 +137,9 @@ requires checking the pin before proceeding. Do not reset another tree.
 ## Check tab closure and state
 
 Use `--flows` for the initial M5 checks. The first launch creates a normal
-tab and three pins, closes the normal tab and the middle pin, quits, then
+tab and three pins. It sets `pinned.close_behavior=close` in the temporary
+profile because the default resets and unloads a pin. It closes the normal
+tab and the middle pin, quits, then
 checks the two remaining pins after a restart. The next two tickets run
 `state_store_flows.py` and `archive_flows.py`. Each suite has a separate
 screen lock and disposable profiles. Agent actions stay off. Inspect

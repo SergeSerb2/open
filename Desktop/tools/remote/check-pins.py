@@ -17,6 +17,9 @@ try:
     hello = browser.launch()
     print("hello", hello["product"], hello["arch"], hello["engine"])
     flow = Flows(browser, fixtures, False)
+    # The default close command resets and unloads a pin. Exercise the
+    # preference that removes the pin from the store on the first close.
+    flow.call("pref.set", name="pinned.close_behavior", value="close")
     normal = flow.page("close-normal")
     pins = [flow.page("pin-" + str(i)) for i in range(3)]
     for tab in pins:
@@ -28,9 +31,10 @@ try:
     before = pinned()
     if set(before) != set(pins) or len(before) != 3:
         sys.exit("could not create the three pins")
-    for tab in (normal, pins[1]):
+    for kind, tab in (("normal", normal), ("pinned", pins[1])):
         flow.call("tab.close", tab=tab)
-        wait_until(lambda: all(t["id"] != tab for t in flow.tabs()), what="tab closed")
+        wait_until(lambda: all(t["id"] != tab for t in flow.tabs()), what=f"{kind} tab closed")
+        print("closed", kind, tab)
     expected = [tab for tab in before if tab != pins[1]]
     print("closed normal and middle pin, remaining pins", pinned())
     flow.restart()
