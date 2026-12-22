@@ -1222,8 +1222,7 @@ class Host : public views::View,
       DismissOnBlur();
     if (field && now == field->omnibox_view() && !bar() && active() &&
         !WindowSpaces::From(window()).urlbar_only() &&
-        (prefs()->GetString("open.urlbar.behavior") == "float" ||
-         WindowSpaces::From(window()).little() || view_->IsFullscreen()))
+        (WindowSpaces::From(window()).little() || view_->IsFullscreen()))
       Open(false);
     if (field && field->Contains(before) != field->Contains(now)) {
       if (auto* little = panels.Find("little"))

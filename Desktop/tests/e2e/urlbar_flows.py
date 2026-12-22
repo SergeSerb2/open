@@ -5,7 +5,6 @@ Each flow has a new profile and a loopback fixture server.
 """
 
 import argparse
-import json
 import sys
 import time
 import traceback
@@ -298,10 +297,6 @@ class Flows(BrowserFlows):
             self.key("Backspace")
             assert self.bar()["open"] and self.bar()["query"] == ""
             self.click_page_input(page, url)
-            self.key("Accel+L")
-            self.type("` Space")
-            assert self.bar()["search_mode"] == "spaces"
-            self.click_page_input(page, url)
 
         self.key("Accel+T")
         self.type("old draft")
@@ -445,14 +440,6 @@ class Flows(BrowserFlows):
         assert self.bar()["search_mode"] == "commands"
         self.type("Meridian")
         assert [r["space"] for r in self.bar()["results"]] == [other]
-        self.key("Escape")
-        self.key("Accel+L")
-        self.type("` Meridian")
-        bar = self.bar()
-        assert bar["search_mode"] == "spaces" and bar["query"] == "Meridian", bar
-        assert [r["space"] for r in bar["results"]] == [other]
-        self.key("Enter")
-        assert self.state()["active_space"] == other
 
     def click_popup(self, selector):
         def click():
@@ -466,35 +453,6 @@ class Flows(BrowserFlows):
                 return False
 
         wait_until(click, timeout=4, what=f"clickable {selector}")
-
-    def check_options(self):
-        self.call("space.create", window=self.window, name="Outpost")
-        self.query("Outpost")
-        shown = "document.querySelector('[data-open=urlbar-spaces]').checkVisibility()"
-        assert not self.rendered(shown)
-        assert self.rendered("!!document.querySelector('[data-open=urlbar][acrylic]')")
-        self.key("Escape")
-        self.call("pref.set", name="theme.acrylic_urlbar", value=False)
-        self.call("pref.set", name="urlbar.hide_one_offs", value=False)
-        self.query("Outpost")
-        assert self.rendered(shown)
-        assert not self.rendered("!!document.querySelector('[data-open=urlbar][acrylic]')")
-        self.click_popup("[data-open=urlbar-spaces]")
-        wait_until(lambda: self.bar()["search_mode"] == "spaces", timeout=4, what="Spaces shortcut")
-        assert self.bar()["results"][0]["type"] == "space"
-        self.key("Escape")
-        self.call("pref.set", name="urlbar.shortcuts.spaces", value=False)
-        self.query("` Outpost")
-        assert not self.rendered(shown) and self.bar()["search_mode"] is None
-        self.key("Escape")
-        self.call("pref.set", name="urlbar.behavior", value="default")
-        self.query("inline placement")
-        assert not self.bar()["floating"]
-        assert self.rendered("!!document.querySelector('[data-open=urlbar]:not([floating])')")
-        self.key("Escape")
-        self.call("pref.set", name="urlbar.behavior", value="float")
-        self.call("input.click", window=self.window, target={"surface": "urlbar", "tab": self.root})
-        wait_until(lambda: self.bar()["floating"], timeout=4, what="always float on click")
 
     def check_notification(self):
         self.query("notification")
@@ -525,43 +483,6 @@ class Flows(BrowserFlows):
         self.page("privatetitle")
         self.activate(self.root)
         assert self.sidebar("page privatetitle") == []
-
-    def check_top_sites(self):
-        tab = self.call("tab.open", window=self.window, url="chrome://new-tab-page/")["tab"]
-        self.browser.wait_for_load(tab)
-        url = self.fixtures.url("p/shortcut")
-
-        def evaluate(expression):
-            return self.call("page.eval", target={"tab": tab}, js=expression)
-
-        tiles = "document.querySelector('ntp-app')?.shadowRoot?.querySelector('cr-most-visited')?.shadowRoot"
-        wait_until(lambda: evaluate(f"{tiles}?.querySelector('#addShortcut')?.checkVisibility()"),
-                   timeout=5, what="New Tab shortcut button")
-        evaluate(f"{tiles}.querySelector('#addShortcut').click()")
-        wait_until(lambda: evaluate(f"{tiles}?.querySelector('#dialogInputUrl')?.checkVisibility()"),
-                   timeout=4, what="shortcut dialog")
-        evaluate(f"""(() => {{
-          const tiles = {tiles};
-          for (const [selector, value] of [['#dialogInputName', 'Pinned shortcut'],
-                                           ['#dialogInputUrl', {json.dumps(url)}]]) {{
-            const input = tiles.querySelector(selector).shadowRoot.querySelector('input');
-            input.value = value;
-            input.dispatchEvent(new Event('input', {{bubbles: true, composed: true}}));
-          }}
-        }})()""")
-        wait_until(lambda: evaluate(f"!!{tiles}.querySelector('.action-button:not([disabled])')"),
-                   timeout=4, what="valid shortcut")
-        evaluate(f"{tiles}.querySelector('.action-button').click()")
-        wait_until(lambda: evaluate(f"!!{tiles}.querySelector('a[href={json.dumps(url)}]')"),
-                   timeout=4, what="saved shortcut")
-        self.activate(self.root)
-        for pinned in (True, False, True):
-            self.call("pref.set", name="urlbar.show_pinned", value=pinned)
-            self.key("Accel+T")
-            wait_until(lambda: self.bar()["complete"], timeout=4, what="Top Sites")
-            rows = [r["url"] for r in self.bar()["results"] if r["type"] == "top-site"]
-            assert rows.count(url) == int(pinned), rows
-            self.key("Escape")
 
     def check_pinned(self):
         tab = self.page("pin")

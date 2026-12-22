@@ -8,8 +8,8 @@ struct SolidRect {
   float height;
 };
 
-enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kTopSite, kExtension, kFolder };
-enum SearchMode { kNone, kCommands, kSpaces };
+enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kExtension, kFolder };
+enum SearchMode { kNone, kCommands };
 struct UrlbarResult {
   string id;
   ResultKind kind;
@@ -30,10 +30,6 @@ struct UrlbarNotification {
 };
 struct UrlbarModel {
   UrlbarNotification? notification;
-  SolidRect? anchor;
-  bool single_toolbar;
-  bool acrylic;
-  bool show_spaces;
   bool newtab;
   string value;
   uint32 start;
@@ -56,7 +52,6 @@ interface UrlbarHandler {
   // Opens the native field's edit menu at a point in the page.
   ShowEditMenu(int32 x, int32 y);
   ClearSearchMode();
-  SearchSpaces();
   ClickNotification(uint32 revision, uint32 index);
   Dismiss();
   SetSolidRects(array<SolidRect> rects);

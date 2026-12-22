@@ -10,7 +10,6 @@ const kinds: Record<ResultKind, UrlbarResultKind> = {
   [ResultKind.kSwitchTab]: 'switch-tab',
   [ResultKind.kAction]: 'action',
   [ResultKind.kSpace]: 'space',
-  [ResultKind.kTopSite]: 'top-site',
   [ResultKind.kExtension]: 'extension',
   [ResultKind.kFolder]: 'folder',
 };
@@ -42,13 +41,6 @@ input.addEventListener('contextmenu', event => {
   handler.focusField(input.selectionStart!, input.selectionEnd!);
   handler.showEditMenu(Math.round(event.clientX), Math.round(event.clientY));
 });
-const bar = document.querySelector<HTMLElement>('[data-open=urlbar]')!;
-const spaces = document.createElement('button');
-spaces.dataset['open'] = 'urlbar-spaces';
-spaces.textContent = 'Spaces';
-spaces.hidden = true;
-spaces.addEventListener('click', () => handler.searchSpaces());
-bar.querySelector('[data-open=urlbar-notification]')!.before(spaces);
 const field = document.createElement('div');
 field.dataset['open'] = 'urlbar-field';
 const overlay = document.createElement('span');
@@ -60,19 +52,11 @@ input.replaceWith(field);
 field.append(input, overlay);
 watchSurface('[data-open=urlbar]', handler);
 page.update.addListener(model => {
-  spaces.hidden = !model.showSpaces || model.mode !== SearchMode.kNone;
-  bar.toggleAttribute('single-toolbar', model.singleToolbar);
-  if (model.anchor) {
-    const {x, y, width} = model.anchor;
-    bar.style.setProperty('--anchor-left', x + 'px');
-    bar.style.setProperty('--anchor-top', y + 'px');
-    bar.style.setProperty('--anchor-width', width + 'px');
-  }
   render({
-    open: true, floating: !model.anchor, newtab: model.newtab, value: model.value,
+    open: true, newtab: model.newtab, value: model.value,
     placeholder: 'Search or enter address', selection: model,
     searchMode: model.mode === SearchMode.kCommands ? {kind: 'actions', label: 'Actions'} :
-        model.mode === SearchMode.kSpaces ? {kind: 'spaces', label: 'Spaces'} : null,
+        null,
     results: model.results.map(row => ({
       ...row, kind: kinds[row.kind],
       url: row.kind === ResultKind.kSearch || row.title === row.url ? null : row.url,
@@ -89,7 +73,6 @@ page.update.addListener(model => {
         id: `${model.notification!.revision}/${index}`, label,
       })),
     },
-    acrylic: model.acrylic,
   });
   prefix.data = model.value.slice(0, model.start);
   selection.textContent = model.value.slice(model.start, model.end);

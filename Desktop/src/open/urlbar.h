@@ -49,9 +49,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void ShowEditMenu(int32_t x, int32_t y) override;
   void RunEditMenu(const gfx::Point& screen);
   void ClearSearchMode() override;
-  void SearchSpaces() override;
   void ClickNotification(uint32_t revision, uint32_t index) override;
-  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
 
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;

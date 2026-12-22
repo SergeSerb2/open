@@ -2214,12 +2214,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "tabs.rename_tabs",
         "urlbar.open_pinned_in_new_tab",
         "urlbar.suggest_openpage",
-        "urlbar.show_pinned",
         "urlbar.quick_actions",
-        "urlbar.hide_one_offs",
-        "urlbar.shortcuts.spaces",
         "urlbar.enable_overrides",
-        "theme.acrylic_urlbar",
         "view.enable_loading_indicator",
         "integrations.enabled",
         "integrations.google_calendar.enabled",
@@ -2246,14 +2242,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           static_cast<int>(
               *value ? content_settings::CookieControlsMode::kBlockThirdParty
                      : content_settings::CookieControlsMode::kIncognitoOnly));
-      return std::move(reply).Run(Success());
-    }
-    if (name == "urlbar.behavior") {
-      auto* value = args.FindString("value");
-      if (!value || (*value != "default" && *value != "float" &&
-                     *value != "floating-on-type"))
-        return std::move(reply).Run(Error("invalid_args", "Unknown behavior"));
-      prefs->SetString("open." + name, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "urlbar.wait_to_clear") {

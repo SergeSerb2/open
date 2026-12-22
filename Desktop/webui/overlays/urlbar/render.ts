@@ -10,7 +10,6 @@ import type { UrlbarActions, UrlbarGlyph, UrlbarModel, UrlbarResult } from "./mo
 const kSvgNs = "http://www.w3.org/2000/svg";
 const kFloatingMinHeight = 333;
 const kFloatingMaxWidth = 750;
-const kSearchModeAnimMs = 1000;
 
 // Own 16x16 SVG paths (hard rule 1: no reference icons).
 const kGlyphPaths: Record<UrlbarGlyph | "info", readonly string[]> = {
@@ -185,12 +184,7 @@ function updateRow(refs: RowRefs, item: UrlbarResult, index: number): void {
   }
 }
 
-interface ViewsActions extends Pick<UrlbarActions, "pickResult" | "clearSearchMode" | "dismiss" | "clickNotificationButton"> {
-  selectResult(id: string): void;
-  focusField(start: number, end: number): void;
-}
-
-export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsActions): (model: UrlbarModel) => void {
+export function mountUrlbar(host: HTMLElement, actions: UrlbarActions): (model: UrlbarModel) => void {
   host.dataset["open"] = "urlbar-overlay";
 
   const bar = el("section", "urlbar", {
@@ -233,8 +227,6 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
 
   const rowCache = new Map<string, RowRefs>();
   let current: UrlbarModel | null = null;
-  let lastSearchModeKey: string | null = null;
-  let searchModeTimer: number | null = null;
 
   // Dynamic floating geometry (ZenUIManager.mjs:381-392).
   const positionBar = (): void => {
@@ -245,7 +237,7 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
   window.addEventListener("resize", positionBar);
   new ResizeObserver(positionBar).observe(bar);
 
-  if ("focusField" in actions) {
+  {
     input.readOnly = true;
     input.tabIndex = -1;
     // Mouse capture can end outside the input, including over popup chrome.
@@ -259,65 +251,6 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
       }
     });
   }
-
-  input.addEventListener("input", () => {
-    if (!("setQuery" in actions)) return;
-    const val = input.value;
-    // Backtick + space enters Spaces search mode (urlbar.md B17, P0-23).
-    if (current !== null && current.searchMode === null && val.startsWith("` ")) {
-      actions.enterSpacesMode(val.slice(2));
-      return;
-    }
-    actions.setQuery(val);
-  });
-
-  input.addEventListener("keydown", event => {
-    if (!("submit" in actions) || current === null) {
-      return;
-    }
-    const count = current.results.length;
-    const selectedIndex = current.results.findIndex(r => r.selected);
-
-    if (event.key === "Escape") {
-      event.preventDefault();
-      actions.dismiss();
-      return;
-    }
-    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && input.value === "") {
-      // Unmodified Tab on empty input toggles Commands search mode (urlbar.md B16, P0-22).
-      event.preventDefault();
-      actions.toggleCommandsMode();
-      return;
-    }
-    if (event.key === "Backspace" && input.value === "" && current.searchMode !== null) {
-      event.preventDefault();
-      actions.clearSearchMode();
-      return;
-    }
-    if (event.key === "ArrowDown" || (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "n")) {
-      if (count > 0) {
-        event.preventDefault();
-        actions.selectResult((selectedIndex + 1) % count);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp" || (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "p")) {
-      if (count > 0) {
-        event.preventDefault();
-        actions.selectResult(selectedIndex <= 0 ? count - 1 : selectedIndex - 1);
-      }
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      const picked = selectedIndex >= 0 ? current.results[selectedIndex] : undefined;
-      if (picked) {
-        actions.pickResult(picked.id);
-      } else {
-        actions.submit(input.value);
-      }
-    }
-  });
 
   resultsList.addEventListener("click", event => {
     const row = (event.target as Element).closest<HTMLElement>('[data-open="urlbar-row"]');
@@ -340,15 +273,11 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
 
     bar.hidden = !model.open;
     bar.toggleAttribute("open", model.open);
-    bar.toggleAttribute("floating", model.floating);
     bar.toggleAttribute("newtab", model.newtab);
-    bar.toggleAttribute("acrylic", model.acrylic);
     bar.toggleAttribute("no-results", model.results.length === 0);
     bar.toggleAttribute("has-notification", model.notification !== null);
     bar.setAttribute("aria-expanded", String(model.open));
 
-    // Search mode pill and glow/pulse animation on mode transitions.
-    const nextModeKey = model.searchMode ? `${model.searchMode.kind}:${model.searchMode.label}` : null;
     if (model.searchMode !== null) {
       modePill.hidden = false;
       modePill.textContent = model.searchMode.label;
@@ -358,20 +287,6 @@ export function mountUrlbar(host: HTMLElement, actions: UrlbarActions | ViewsAct
       modePill.textContent = "";
       modePill.removeAttribute("mode");
     }
-
-    if (wasOpen && nextModeKey !== lastSearchModeKey && nextModeKey !== null) {
-      if (searchModeTimer !== null) {
-        window.clearTimeout(searchModeTimer);
-      }
-      bar.removeAttribute("animate-searchmode");
-      void bar.offsetWidth;
-      bar.setAttribute("animate-searchmode", "");
-      searchModeTimer = window.setTimeout(() => {
-        bar.removeAttribute("animate-searchmode");
-        searchModeTimer = null;
-      }, kSearchModeAnimMs);
-    }
-    lastSearchModeKey = nextModeKey;
 
     input.placeholder = model.placeholder;
     if (input.value !== model.value) {

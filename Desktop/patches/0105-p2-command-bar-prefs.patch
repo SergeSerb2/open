@@ -1,0 +1,15 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2324,12 +2324,7 @@
+   registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);
+   registry->RegisterBooleanPref("open.urlbar.suggest_openpage", true);
+   registry->RegisterBooleanPref("open.urlbar.quick_actions", true);
+-  registry->RegisterBooleanPref("open.urlbar.show_pinned", true);
+-  registry->RegisterBooleanPref("open.urlbar.hide_one_offs", true);
+-  registry->RegisterBooleanPref("open.urlbar.shortcuts.spaces", true);
+   registry->RegisterBooleanPref("open.urlbar.enable_overrides", false);
+-  registry->RegisterBooleanPref("open.theme.acrylic_urlbar", true);
+-  registry->RegisterStringPref("open.urlbar.behavior", "floating-on-type");
+   registry->RegisterIntegerPref("open.urlbar.wait_to_clear", 45000);
+   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
+   registry->RegisterDictionaryPref("open.shortcut_conflicts");

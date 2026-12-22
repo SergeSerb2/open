@@ -34,7 +34,6 @@
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/webui_url_constants.h"
-#include "components/ntp_tiles/custom_links_store.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
 #include "components/omnibox/browser/autocomplete_input.h"
@@ -297,7 +296,7 @@ std::vector<Row> Actions(Window* window,
     row->shortcut = shortcut;
     choices.push_back({score, learned.FindInt(id).value_or(0), std::move(row)});
   };
-  if (mode != Mode::kSpaces) {
+  {
     const auto bindings = EffectiveShortcuts(window->GetProfile());
     for (const auto& action : kActions) {
       if (!Available(window, action))
@@ -524,8 +523,6 @@ const char* Type(Kind kind) {
     case Kind::kAction:
     case Kind::kExtension:
       return "action";
-    case Kind::kTopSite:
-      return "top-site";
     case Kind::kSearch:
       return "search";
     case Kind::kSwitchTab:
@@ -607,11 +604,6 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
 
 Urlbar::Urlbar(BrowserView* owner, bool newtab) : UrlbarBase(owner) {
   model_->newtab = newtab;
-  auto* prefs = window()->GetProfile()->GetPrefs();
-  model_->acrylic = prefs->GetBoolean("open.theme.acrylic_urlbar");
-  model_->show_spaces = !window()->GetProfile()->IsOffTheRecord() &&
-                        !prefs->GetBoolean("open.urlbar.hide_one_offs") &&
-                        prefs->GetBoolean("open.urlbar.shortcuts.spaces");
   auto* client = owner->GetLocationBarView()->GetOmniboxController()->client();
   autocomplete_ = std::make_unique<AutocompleteController>(
       client->CreateAutocompleteProviderClient(),
@@ -636,14 +628,7 @@ void Urlbar::Open(const std::u16string& value) {
       base::BindRepeating(&Urlbar::SpacesChanged, base::Unretained(this)));
 }
 void Urlbar::Edit() {
-  std::u16string value = field()->GetText();
-  if (model_->mode == Mode::kNone && value.starts_with(u"` ") &&
-      window()->GetProfile()->GetPrefs()->GetBoolean(
-          "open.urlbar.shortcuts.spaces")) {
-    model_->mode = Mode::kSpaces;
-    value.erase(0, 2);
-    field()->SetUserText(value, false);
-  }
+  const std::u16string value = field()->GetText();
   model_->value = base::UTF16ToUTF8(value);
   selected_.clear();
   select_default_ = true;
@@ -691,27 +676,9 @@ void Urlbar::Refresh() {
     std::vector<Row> suggestions;
     std::map<std::string, int> occurrences;
     std::set<GURL> open_urls;
-    std::set<GURL> pinned;
-    auto* profile = window()->GetProfile();
-    if (text.empty() && !profile->IsOffTheRecord()) {
-      auto* prefs = profile->GetPrefs();
-      ntp_tiles::CustomLinksStore store(prefs);
-      for (const auto& link : store.RetrieveLinks()) {
-        if (link.is_most_visited || !link.url.SchemeIsHTTPOrHTTPS() ||
-            !pinned.insert(link.url).second ||
-            !prefs->GetBoolean("open.urlbar.show_pinned"))
-          continue;
-        auto row = mojom::UrlbarResult::New();
-        row->kind = Kind::kTopSite;
-        row->id = "site:" + link.url.spec();
-        row->title = base::UTF16ToUTF8(link.title);
-        row->url = link.url.spec();
-        suggestions.push_back(std::move(row));
-      }
-    }
     for (const auto& match : autocomplete_->result()) {
       const auto& url = match.destination_url;
-      if (!url.is_valid() || url.SchemeIs("javascript") || pinned.contains(url))
+      if (!url.is_valid() || url.SchemeIs("javascript"))
         continue;
       const bool open = match.type == omnibox::AutocompleteMatchType::kOpenTab;
       if (open || match.has_tab_match.value_or(false))
@@ -729,8 +696,7 @@ void Urlbar::Refresh() {
       row->kind = search ? Kind::kSearch
                   : match.type == omnibox::AutocompleteMatchType::kBookmarkTitle
                       ? Kind::kBookmark
-                  : model_->value.empty() ? Kind::kTopSite
-                                          : Kind::kHistory;
+                      : Kind::kHistory;
       row->title = base::UTF16ToUTF8(search || match.description.empty()
                                          ? match.contents
                                          : match.description);
@@ -776,25 +742,7 @@ void Urlbar::Refresh() {
   Update();
 }
 
-void Urlbar::OnBoundsChanged(const gfx::Rect& previous_bounds) {
-  UrlbarBase::OnBoundsChanged(previous_bounds);
-  if (page_)
-    Update();
-}
-
 void Urlbar::Update() {
-  auto* location = owner()->GetLocationBarView();
-  const auto frame = GetFrameMode(owner());
-  const auto& behavior =
-      window()->GetProfile()->GetPrefs()->GetString("open.urlbar.behavior");
-  model_->single_toolbar = !frame.horizontal;
-  model_->anchor.reset();
-  if (behavior == "default" && !frame.little && !owner()->IsFullscreen()) {
-    auto bounds = location->GetBoundsInScreen();
-    bounds.Offset(-GetBoundsInScreen().OffsetFromOrigin());
-    model_->anchor = mojom::SolidRect::New(bounds.x(), bounds.y(),
-                                           bounds.width(), bounds.height());
-  }
   auto range = field()->GetSelectionBounds();
   model_->start = range.GetMin();
   model_->end = range.GetMax();
@@ -835,13 +783,6 @@ void Urlbar::SelectResult(const std::string& id) {
 void Urlbar::ClearSearchMode() {
   field()->SetFocus(false);
   model_->mode = Mode::kNone;
-  Edit();
-}
-void Urlbar::SearchSpaces() {
-  if (!model_->show_spaces)
-    return;
-  field()->SetFocus(false);
-  model_->mode = Mode::kSpaces;
   Edit();
 }
 
@@ -914,9 +855,6 @@ bool Urlbar::Key(int code, int mods) {
   if (code == ui::VKEY_RETURN) {
     if (!selected_.empty())
       Accept(selected_, mods);
-    else if (select_default_ && model_->mode == Mode::kSpaces &&
-             !model_->results.empty())
-      PickResult(model_->results.front()->id);
     return true;
   }
   return false;
@@ -1057,16 +995,14 @@ base::DictValue Urlbar::State() const {
   return base::DictValue()
       .Set("open", true)
       .Set("newtab", newtab())
-      .Set("floating", !model_->anchor)
+      .Set("floating", true)
       .Set("query", model_->value)
       .Set("complete", model_->mode != Mode::kNone || autocomplete_->done())
       .Set("selection_start", static_cast<int>(model_->start))
       .Set("selection_end", static_cast<int>(model_->end))
-      .Set("search_mode",
-           model_->mode == Mode::kNone
-               ? base::Value()
-               : base::Value(model_->mode == Mode::kCommands ? "commands"
-                                                             : "spaces"))
+      .Set("search_mode", model_->mode == Mode::kNone
+                              ? base::Value()
+                              : base::Value("commands"))
       .Set("results", std::move(results));
 }
 BEGIN_METADATA(Urlbar)

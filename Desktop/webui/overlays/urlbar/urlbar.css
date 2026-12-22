@@ -92,64 +92,6 @@
     display: none;
   }
 
-  /* Search-mode switch pulse + glow ring (ZenUrlbarController.mjs:437-449,
-     zen-omnibox.css:290-299, zen-animations.css:72-92). */
-  &[animate-searchmode] {
-    @media not (prefers-reduced-motion: reduce) {
-      animation: open-urlbar-mode-pulse 0.25s ease;
-    }
-
-    &::before {
-      position: absolute;
-      content: '';
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      border-radius: inherit;
-      pointer-events: none;
-
-      @media not (prefers-reduced-motion: reduce) {
-        animation: open-urlbar-searchmode 1s ease-out forwards;
-      }
-    }
-  }
-}
-
-[data-open='urlbar']:not([floating]) {
-  --inline-width: var(--anchor-width);
-  min-width: 0;
-  width: var(--inline-width);
-  left: clamp(0px, var(--anchor-left), 100% - var(--inline-width));
-  top: max(0px, var(--anchor-top) - 5px);
-  translate: none;
-  border-radius: 10px;
-  font-size: 1em;
-
-  & > [data-open='urlbar-input-container'] {
-    height: 48px;
-  }
-
-  &[single-toolbar] {
-    --inline-width: min(90%, 40rem);
-
-    & > [data-open='urlbar-input-container'] {
-      height: 52px;
-    }
-  }
-}
-
-[data-open='urlbar-spaces'] {
-  margin: 0 12px 12px;
-  padding: 6px 12px;
-  border: none;
-  border-radius: 8px;
-  background: var(--open-urlbar-dialog-bg);
-  color: inherit;
-}
-
-/* The opaque backing follows the same border box through layout and resize. */
-[data-open='urlbar'][acrylic] {
-  background: light-dark(white, #1a1a1a);
 }
 
 /* Backdrop surface (.urlbar-background, zen-omnibox.css:264-288) */
@@ -163,12 +105,6 @@
   outline: 0.5px solid var(--open-urlbar-floating-outline-color);
   outline-offset: var(--open-urlbar-outline-offset);
 
-  [data-open='urlbar'][acrylic] > & {
-    @media not (prefers-reduced-transparency: reduce) {
-      background-color: light-dark(rgba(255, 255, 255, 0.94), rgba(26, 26, 26, 0.85));
-      backdrop-filter: blur(40px);
-    }
-  }
 }
 
 /* ==========================================================================
@@ -662,34 +598,8 @@
    Animations (zen-animations.css:72-92, ZenUrlbarController.mjs:437-449)
    ========================================================================== */
 
-@keyframes open-urlbar-mode-pulse {
-  0% {
-    scale: 1;
-  }
-  50% {
-    scale: 0.98;
-  }
-  100% {
-    scale: 1;
-  }
-}
-
-@keyframes open-urlbar-searchmode {
-  0% {
-    box-shadow: 0 0 20px
-      color-mix(
-        in srgb,
-        color-mix(in srgb, var(--open-accent), var(--open-text) 20%),
-        light-dark(rgba(0, 0, 0, 0.3), transparent) 50%
-      );
-  }
-  100% {
-    box-shadow: 0 0 250px color-mix(in srgb, var(--open-accent), transparent 100%);
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  [data-open='urlbar'][floating]:not([animate-searchmode]) {
+  [data-open='urlbar'] {
     transform-origin: center 24px;
     transition: opacity 130ms ease-out, scale 190ms cubic-bezier(.2, .85, .28, 1.08);
 

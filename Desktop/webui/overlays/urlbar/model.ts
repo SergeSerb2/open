@@ -5,16 +5,15 @@
 // dismiss (ARCHITECTURE.md §3). Input outside the solid bar passes through to
 // the page.
 
-export type UrlbarSearchModeKind = "actions" | "spaces";
+export type UrlbarSearchModeKind = "actions";
 
 export interface UrlbarSearchMode {
   readonly kind: UrlbarSearchModeKind;
-  // Pill label shown before the input ("Actions" or "Spaces").
+  // Pill label shown before the input ("Actions").
   readonly label: string;
 }
 
 export type UrlbarResultKind =
-  | "top-site"
   | "history"
   | "bookmark"
   | "search"
@@ -71,7 +70,6 @@ export interface UrlbarSelection {
 
 export interface UrlbarModel {
   readonly open: boolean;
-  readonly floating: boolean;
   // Opened via new-tab shortcut (Cmd/Ctrl+T); submitting navigates in a new tab.
   readonly newtab: boolean;
   readonly value: string;
@@ -81,17 +79,12 @@ export interface UrlbarModel {
   readonly searchMode: UrlbarSearchMode | null;
   readonly results: readonly UrlbarResult[];
   readonly notification: UrlbarNotification | null;
-  // Translucent backdrop blur when acrylic URL bar is enabled.
-  readonly acrylic: boolean;
 }
 
 export interface UrlbarActions {
-  setQuery(value: string): void;
-  selectResult(index: number): void;
+  selectResult(id: string): void;
+  focusField(start: number, end: number): void;
   pickResult(id: string): void;
-  submit(value: string): void;
-  toggleCommandsMode(): void;
-  enterSpacesMode(initialQuery: string): void;
   clearSearchMode(): void;
   dismiss(): void;
   clickNotificationButton(id: string): void;
