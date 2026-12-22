@@ -141,6 +141,7 @@
 #include "open/content_card.h"
 #include "open/basics.h"
 #include "open/little_window.h"
+#include "open/media_controls.h"
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/pages.h"
@@ -329,6 +330,9 @@ constexpr Setting kSettings[] = {
      "open.view.enable_loading_indicator"},
     {"advanced", "gpc", "Send Global Privacy Control signal"},
     {"advanced", "protected-media", "Play protected media"},
+    {"advanced", "auto-pip",
+     "Open videos in Picture in Picture when you leave the tab",
+     media_controls::kAutoPipEnabledPref},
     {"advanced", "recommended", "Use recommended performance settings",
      kRecommended},
     {"advanced", "hardware", "Use hardware acceleration when available",
@@ -1933,6 +1937,7 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean(universal_optout::prefs::kUniversalOptOutEnabled));
   auto media_module = protected_media::ReadModule();
   p.Set("protected_media_enabled", *media_module.FindBool("enabled"));
+  p.Set("auto_pip", prefs()->GetBoolean(media_controls::kAutoPipEnabledPref));
   payload.Set("protected_media", std::move(media_module));
   p.Set("recommended_perf", prefs()->GetBoolean(kRecommended));
   auto* local = g_browser_process->local_state();
@@ -3416,6 +3421,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
                           val->GetBool());
     } else if (*key == "protected_media_enabled" && val->is_bool()) {
       protected_media::SetEnabled(val->GetBool());
+    } else if (*key == "auto_pip" && val->is_bool()) {
+      prefs()->SetBoolean(media_controls::kAutoPipEnabledPref, val->GetBool());
     } else if (*key == "recommended_perf" && val->is_bool()) {
       SetRecommended(val->GetBool());
     } else if (*key == "hw_accel_enabled" && val->is_bool()) {

@@ -2989,7 +2989,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (name == "urlbar.replace_newtab" ||
         name == "privacy.query_stripping.strip_on_share.enabled" ||
         name == "boosts.enabled" || name == "media.controls_enabled" ||
-        name == "spaces.separate_essentials") {
+        name == "media.auto_pip" || name == "spaces.separate_essentials") {
       auto value = args.FindBool("value");
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
@@ -2999,6 +2999,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       }
       if (name == "media.controls_enabled") {
         prefs->SetBoolean(media_controls::kMediaControlsEnabledPref, *value);
+        return std::move(reply).Run(Success());
+      }
+      if (name == "media.auto_pip") {
+        prefs->SetBoolean(media_controls::kAutoPipEnabledPref, *value);
         return std::move(reply).Run(Success());
       }
       if (name == "spaces.separate_essentials") {
