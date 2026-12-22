@@ -1,6 +1,5 @@
 #!/bin/bash
-# Run on a fresh prep sandbox. Cache the artifacts on the coordinator
-# before deleting the sandbox. See build-mac.md for the transfer commands.
+# Run on one fresh large sandbox. The coordinator keeps the verified export.
 set -euo pipefail
 source "$HOME/e3/VERSIONS"
 sudo mkdir -p /opt/e3
@@ -11,8 +10,12 @@ test "$(git -C src rev-parse HEAD)" = "$CHROMIUM_COMMIT"
 mkdir export
 tar -C src/.git -cf - shallow objects/pack | zstd -1 -T1 -o export/chromium.tar.zst
 (cd export && sha256sum chromium.tar.zst > manifest)
-(cd src && find . -path ./.git -prune -o -type f \( -name '*.cc' -o -name '*.cpp' -o -name '*.c' -o -name '*.m' -o -name '*.mm' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.inl' \) -print0) > src-inputs
-tar -C src --null -T src-inputs -cf - | zstd -T1 -2 -o export/sources.zst
+git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git depot_tools
+git -C depot_tools fetch -q --depth 1 origin "$DEPOT_TOOLS_COMMIT"
+git -C depot_tools checkout -q --detach "$DEPOT_TOOLS_COMMIT"
+bash ~/e3/boat-deps.sh
+bash ~/e3/export.sh
+bash ~/e3/seed-inputs.sh
 # NativeLink's stock 64 KiB batch size throttles uploads across the tunnel.
 git clone -q --depth 1 --branch v1.8.3 https://github.com/TraceMachina/nativelink.git nativelink-src
 cd nativelink-src

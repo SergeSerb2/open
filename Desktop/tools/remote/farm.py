@@ -1,10 +1,12 @@
 """Own one ephemeral NativeLink wave on the Linux coordinator."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import signal
 from pathlib import Path
+import re
 import secrets
 import shlex
 import subprocess
@@ -59,8 +61,37 @@ def check_budget(reserved, baseline):
         raise RuntimeError("check included hours and extra-starts")
 
 
+def download_parts(sandbox, pack):
+    boat("scp", f"{sandbox}:/opt/e3/export/mac.sha256", pack / "mac.sha256")
+
+    def download(line):
+        expected, name = line.split()
+        if not re.fullmatch(r"mac\.part\.\d{4}", name):
+            raise ValueError(name)
+        path = pack / name
+
+        def valid():
+            with path.open("rb") as f:
+                return hashlib.file_digest(f, "sha256").hexdigest() == expected
+
+        if path.exists() and valid():
+            return
+        for _ in range(3):
+            try:
+                boat("scp", f"{sandbox}:/opt/e3/export/{name}", path)
+                if valid():
+                    print("received", name, flush=True)
+                    return
+            except subprocess.CalledProcessError:
+                time.sleep(2)
+        raise RuntimeError("transfer failed " + name)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(download, (pack / "mac.sha256").read_text().splitlines()))
+
+
 def bootstrap(cache, versions, baseline):
-    ttl = 3600
+    ttl = 4 * 3600
     check_budget(2 * ttl, baseline)
     label = "open-mac=" + secrets.token_hex(8)
     print("bootstrap", label, flush=True)
@@ -70,9 +101,13 @@ def bootstrap(cache, versions, baseline):
         sandbox = new(label, "open-mac-prep", ttl, {
             "e3/VERSIONS": versions,
             "e3/bootstrap.sh": KIT / "bootstrap.sh",
+            "e3/boat-deps.sh": KIT / "boat-deps.sh",
+            "e3/export.sh": KIT / "export.sh",
+            "e3/seed-inputs.sh": KIT / "seed-inputs.sh",
         })
         subprocess.run(["boat", "--no-update", "ssh", sandbox, "bash ~/e3/bootstrap.sh"],
                        check=True)
+        download_parts(sandbox, pack)
         for dest, files in ((pack, ["chromium.tar.zst", "manifest"]),
                             (cache, ["sources.zst", "nativelink-batch4m", "scheduler.sha256"])):
             for f in files:

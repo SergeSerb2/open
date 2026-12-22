@@ -3,7 +3,7 @@
 **NOT VERIFIED end to end.** This is the build procedure under investigation.
 A checkout log or a successful patch run alone does not qualify a build.
 
-Run from the repository root on the Linux coordinator with `ssh m5` and
+Run from the repository root on the Linux coordinator with Python 3.11+, `ssh m5` and
 `boat` signed in. The M5 needs the existing unmanaged Mac `.gclient`,
 the pinned `depot_tools` under `~/Developer/open-desktop`, Xcode with
 SDK 27.2, Homebrew Python and zstd, and the installed OpenRE queue scripts.
@@ -25,13 +25,21 @@ tail -f "$log"
 ```
 
 Run `--bootstrap` once. This starts a fresh Linux sandbox with no inherited
-environment. It checks out the pinned Chromium tag at depth one, compresses
-its Git pack, collects source inputs and builds NativeLink v1.8.3 with a
-4 MiB batch limit. The coordinator copies the artifacts, checks their hashes
-and deletes the sandbox. With no existing checkout, the M5 downloads the
-pack over a loopback SSH tunnel and verifies the checksum and shallow commit.
-The M5 alone runs Mac hooks. Keep the cache private. Omit `--bootstrap`
-on subsequent runs. Keep the original budget file for all retries.
+environment. It checks out the pinned Chromium tag at depth one. On Linux,
+`gclient sync -j2 --no-history --nohooks --noprehooks` selects only macOS and
+arm64. The Mac host overrides select the right DEPS conditions. The CIPD
+wrapper expands package names for the checkout only. The script checks
+the architecture of GN, Ninja, Siso and Clang before export.
+
+The sandbox compresses the shallow root Git pack and writes the remaining
+tree and dependencies in 128 MiB parts. It also builds NativeLink v1.8.3
+with a 4 MiB batch limit and collects source files for the scheduler cache.
+The coordinator keeps this private snapshot in `.re/mac/wave`, checks its
+hashes and deletes the sandbox. The M5 downloads verified parts over a
+loopback SSH tunnel, extracts them into a staging directory, checks the
+shallow boundary and commit, and runs Mac hooks with one job. It never
+clones Chromium. Omit `--bootstrap` on subsequent runs. Keep the original
+budget file for all retries. Use a new cache directory for a new pin.
 
 Use `--stage prepare` to stop after GN generation. Without `--bootstrap`,
 this stage uses no workers.
@@ -42,10 +50,9 @@ prepares, checks for a proof receipt, runs the proof if needed and requests
 
 The coordinator archives the requested commit's Desktop inputs and stages
 the calling kit separately. The sync checks both pins in
-[VERSIONS](../../Desktop/VERSIONS), requires a shallow checkout, runs
-`gclient sync --no-history --nohooks` with two jobs, then runs hooks with
-one job. Git uses two pack threads, a 16 MiB window and delta cache, and
-a 64 MiB mapped pack limit. Preparation reconstructs patch inputs from Git, runs
+[VERSIONS](../../Desktop/VERSIONS), requires a shallow checkout and limits
+Mac Git to two pack threads, a 16 MiB window and delta cache, and a 64 MiB
+mapped pack limit. Preparation reconstructs patch inputs from Git, runs
 [apply-p2.sh](../../Desktop/tools/apply-p2.sh) with zero fuzz, and copies
 changed files by checksum. It also installs the pinned Darwin arm64 tsrs
 inside the build directory.
@@ -106,8 +113,7 @@ was killed before cleanup, delete only that run's sandboxes with
 When the stage has exited and the wave is gone, run the command again
 with a new log name and the same budget start. Omit `--bootstrap` if its
 checks finished. Keep `--cache` and `--budget-start` unchanged. Keep the completed checkout and `out/Open` for incremental builds.
-If the initial clone stopped before Git wrote HEAD, first move only the
-incomplete clone from this run aside. A mismatch on a completed checkout
+The download reuses each part whose checksum still matches. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.
 
 ## Identity and media

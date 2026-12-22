@@ -26,11 +26,13 @@ def mac(cmd, **kwargs):
 
 @contextmanager
 def checkout_source(directory, cache):
-    if not cache or mac("test -d src && echo yes || echo no") == "yes":
+    if mac("test -d src && echo yes || echo no") == "yes":
         yield
         return
+    if not cache:
+        raise SystemExit("Fresh Mac checkout requires --cache and an export from --bootstrap")
     pack = cache / "cache"
-    subprocess.run(["sha256sum", "-c", "manifest"], cwd=pack, check=True)
+    subprocess.run(["sha256sum", "-c", "--quiet", "manifest", "mac.sha256"], cwd=pack, check=True)
     server = subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1",
                                "--directory", pack, "51029"])
     tunnel = subprocess.Popen(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
