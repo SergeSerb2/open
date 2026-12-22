@@ -789,6 +789,10 @@ void Layout(Window* window, Reply reply) {
   reply_layout.Set("buttons", WindowButtonFrames(widget));
   reply_layout.Set("fullscreen", view->IsFullscreen());
   reply_layout.Set("screen", MacScreenGeometry(view));
+  auto* focused_view = view->GetFocusManager()->GetFocusedView();
+  const bool side_panel_focused = view->side_panel() && focused_view &&
+                                  view->side_panel()->Contains(focused_view);
+  reply_layout.Set("side_panel_focused", side_panel_focused);
   reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
   reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif

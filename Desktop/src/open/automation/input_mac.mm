@@ -390,6 +390,10 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       {"create-shortcut", IDC_CREATE_SHORTCUT},
       {"translate", IDC_SHOW_TRANSLATE},
       {"reading-mode", IDC_SHOW_READING_MODE},
+      {"search-tabs", IDC_TAB_SEARCH},
+      {"new-tab-to-right", IDC_NEW_TAB_TO_RIGHT},
+      {"pin-tab", IDC_WINDOW_PIN_TAB},
+      {"move-tab-to-window", IDC_MOVE_TAB_TO_NEW_WINDOW},
       {"web-store", IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE},
       {"passwords", IDC_SHOW_PASSWORD_MANAGER},
       {"payments", IDC_SHOW_PAYMENT_METHODS},
@@ -427,7 +431,11 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
                    : entry.tag == tag) {
         // Validates the item, then uses its real target and action.
         [top.submenu update];
-        if (entry.hidden || !entry.enabled)
+        // New Tab to the Right and New Tab Below share their command ID.
+        // Dispatch only the variant that the menu actually presents.
+        if (entry.hidden)
+          continue;
+        if (!entry.enabled)
           return Error("not_visible", "The menu bar item is disabled");
         [top.submenu
             performActionForItemAtIndex:[top.submenu indexOfItem:entry]];
