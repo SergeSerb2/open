@@ -16,7 +16,7 @@ The browser holds the dragged IDs. The drag data has only a marker, so a web pag
 
 ## Rules
 
-1. A drop is one `MoveItems` call. The page keeps no order. It leaves the gap open until the model with the new order arrives. Then it swaps the gap for the real rows in one frame. If the browser refuses, the rows go back and a screen reader hears why.
+1. A drop is one `MoveItems` call. The page keeps no order. It leaves the gap open until the model with the result arrives. Each model has a serial number, and the reply names the first model with the result. So a drop that changes nothing also ends. Then it swaps the gap for the real rows in one frame. If the browser refuses, the rows go back and a screen reader hears why.
 2. The page measures the rows at the start and after each model. A pointer event does arithmetic only. It writes `translate` on the rows between the old and the new gap, and on nothing else.
 3. The target is the gap nearest to the dragged row in the *closed* list, which is the list without the dragged rows. It does not depend on the motion under way, so it cannot flicker.
 4. Where a folder ends, two gaps have the same position: inside and after the folder. The upper part of the zone is inside. The slot shows the depth.
@@ -32,8 +32,8 @@ The browser holds the dragged IDs. The drag data has only a marker, so a web pag
 - **Page area.** The preview fills the half of the pane under the pointer that is nearest to it. Zen takes a drop only within a quarter of the edge; here each point of the pane is a target. The web page does not resize until the drop. The tab first moves next to the tab of that pane with `MoveItems`, because a split needs one section, Space and folder. A split has four panes at most. Folders and Essentials take no part, and no preview shows.
 - **Pane handle.** Drag the empty part of a pane header onto another pane to swap them. A frame shows the pane that it will swap with.
 - **No Open window under the pointer.** The drop makes a new window with its own Spaces there, as in Zen. An Essential stays, and the new window opens its page again. Escape makes no window: the mouse button is still down when the drag ends. A folder does not make a window.
-- **Another window.** Synced windows share one sidebar, so the drop is one `MoveItems` call. From or to an unsynced window of the same profile, the browser moves the tab between the windows first. Another profile, or private to normal, is refused and shows no gap.
-- **Links, text and files.** The browser reads them from its own copy of the drop (`sidebar_drop.h`). The page sends only the position, so it cannot make up a drop and learns no file path. Text goes through the same rules as the command bar: an address or a search. `javascript:` and `data:` links do not open. The tabs open in the background.
+- **Another window.** Synced windows share one sidebar, so the drop is one `MoveItems` call. From or to an unsynced window of the same profile, the browser moves the tab between the windows first. The page asks the browser once per entry what the drag holds. It accepts the drag while it waits, so a fast drop is not lost. Another profile, or private to normal, is refused and shows no gap.
+- **Links, text and files.** The browser reads them from its own copy of the drop (`sidebar_drop.h`). The page sends only the position, so it cannot make up a drop and learns no file path. Text goes through the same rules as the command bar: an address or a search. Links and text open only a scheme that each web page may open (Chromium's `IsWebSafeScheme`), and no `data:` page. The navigation has an opaque initiator, so sites and extensions see it as a link from another site. Files open when Chromium's tab strip would open them: a file type that the browser shows, or an unknown one. As in Chromium, there is no limit on the number. The 12 Essentials are checked before a page loads. The tabs open in the background.
 
 ## Limits
 
@@ -41,7 +41,7 @@ The browser holds the dragged IDs. The drag data has only a marker, so a web pag
 - Linux: X11 does not report the mouse button after a drag, so Escape outside all windows cannot be told from a drop, and it makes a window. Wayland does not report where a drop outside all windows ends. Both NOT VERIFIED.
 - macOS centers the picture of a system drag on the pointer. Patch 0136 puts it where the row was, and stops the picture from sliding back.
 - Windows and Linux can find the target page after the drag loop ends. The reply would then call a drop on the sidebar canceled. NOT VERIFIED there; on macOS the drop comes first.
-- The native part is not built yet. The flows that need the real mouse are listed in `Desktop/tests/e2e/drag_flows.py`.
+- The native part is not tested in the real browser yet. The flows that need the real mouse are listed in `Desktop/tests/e2e/drag_flows.py`.
 
 ## Code
 

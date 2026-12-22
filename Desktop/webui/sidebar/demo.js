@@ -14,15 +14,20 @@
 //   ?state=drag
 //          -> folders, a split, Essentials, a locked Space and 200 tabs in
 //             "Long" (drag.ts).
+//   ?state=lift
+//          -> five Spaces for the Lift look (brand/lift/README.md).
 //   ?side=left (default) | right
+//   ?brand=none (default) | lift
+//          -> loads tokens-lift.css, a proposal that no build packages.
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
 import { mountSidebar } from "./render.js";
 const kOptions = {
     theme: ["light", "dark"],
-    state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag"],
+    state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "lift"],
     side: ["left", "right"],
+    brand: ["none", "lift"],
 };
 const kNotes = "Notes — Ben Capture";
 const kHome = "Home — Ben Capture";
@@ -107,6 +112,7 @@ function dragSpaces() {
     home.splice(6, 0, tab("Left pane", { favicon: kIconBlue, splitId: "split" }), tab("Right pane", { favicon: kIconGreen, splitId: "split" }));
     return {
         essentials: tabs("Essential", 4),
+        containers: { last: tabs("Last essential", 1) },
         spaces: [
             { space: { id: "empty", name: "Empty", icon: "🌱" }, theme: kThemes[2], pinned: [], tabs: [] },
             {
@@ -127,12 +133,53 @@ function dragSpaces() {
             },
             { space: { id: "long", name: "Long", icon: "📚" }, theme: kThemes[4], pinned: tabs("Long pin", 3), tabs: tabs("Long tab", 200), resume: "" },
             { space: { id: "vault", name: "Vault", icon: "🔒", locked: true }, theme: kThemes[6], pinned: [], tabs: tabs("Secret", 3) },
-            { space: { id: "last", name: "Last", icon: "🗄️" }, theme: kThemes[5], pinned: tabs("Last pin", 1), tabs: tabs("Last tab", 2) },
+            { space: { id: "last", name: "Last", icon: "🗄️" }, theme: kThemes[5], container: "last", pinned: tabs("Last pin", 1), tabs: tabs("Last tab", 2) },
         ],
         activeSpaceId: "home",
     };
 }
+// The Lift dyes as the browser resolves them (brand/lift/tokens.py --json).
+const kCloth = {
+    sun: { light: "#fde8bd", dark: "#3c301a", accentLight: "#f9b939", accentDark: "#f9b939" },
+    sky: { light: "#d4e7f7", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
+    meadow: { light: "#cee1d4", dark: "#192f20", accentLight: "#2b7d44", accentDark: "#2b7d44" },
+    flame: { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
+    dusk: { light: "#e0d8fb", dark: "#352569", accentLight: "#6941ea", accentDark: "#6941ea" },
+};
+function liftSpaces() {
+    // Without the brand, the same rows with today's nearest colors.
+    const lift = read("brand") === "lift";
+    const themes = lift ? [kCloth.sun, kCloth.sky, kCloth.meadow, kCloth.flame, kCloth.dusk]
+        : [kThemes[1], kThemes[4], kThemes[2], kThemes[0], kThemes[9]];
+    const names = ["Morning", "Work", "Garden", "Kitchen", "Night"];
+    const icons = ["🌤️", "💼", "🌱", "🍳", "🌙"];
+    const kWave = favicon("#1a7f8e", 'path d="M1 10q3.5-6 7 0t7 0v5H1z"');
+    const kLeaf = favicon("#2b7d44", 'path d="M2 14C2 5 7 2 14 2c0 8-4 12-12 12z"');
+    const kNote = favicon("#8a4fd0", 'path d="M6 2h8v3H8v7a3 3 0 1 1-2-2.800z"');
+    const kDrop = favicon("#c2410c", 'path d="M8 1c4 5 5 7 5 9a5 5 0 0 1-10 0c0-2 1-4 5-9z"');
+    const pages = names.map((name, index) => ({
+        space: { id: name.toLowerCase(), name, icon: icons[index] },
+        theme: themes[index],
+        pinned: [
+            tab("Launch field", { favicon: kWave }),
+            {
+                kind: "folder", id: `folder-${index}`, name: "Plans", collapsed: false, revealed: [],
+                items: [tab("Cloud base", { favicon: kIconBlue }), tab("Crew list", { favicon: kIconOrange })],
+            },
+            tab("Wind map", { favicon: kIconGreen, unloaded: true }),
+        ],
+        tabs: [
+            tab("Wind at six: almost none", { favicon: kDrop, active: index === 0 }),
+            tab("Fabric samples", { favicon: kNote }),
+            tab("Knots, step by step", { favicon: kIconGreen }),
+            tab("How to fold an envelope", { favicon: kLeaf }),
+        ],
+    }));
+    const essentials = [kIconBlue, kNote, kIconOrange, kLeaf, kWave, kIconGreen].map((icon, i) => tab(`Essential ${i + 1}`, { favicon: icon }));
+    return { essentials, spaces: pages, activeSpaceId: "morning", hover: "Knots, step by step" };
+}
 const kFixtures = {
+    lift: liftSpaces,
     default: () => oneSpace([], [tab(kNotes), tab(kHome, { active: true })]),
     essentials: () => oneSpace([], [tab(kNotes), tab(kHome, { active: true })], Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`))),
     pinned: () => oneSpace([tab(kWork), tab(kHome, { active: true }), tab(kGlance)], [tab(kSplitLeft), tab(kNotes)]),
@@ -198,6 +245,13 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 document.documentElement.setAttribute("side", read("side"));
+if (read("brand") === "lift") {
+    document.documentElement.setAttribute("brand", "lift");
+    const sheet = document.createElement("link");
+    sheet.rel = "stylesheet";
+    sheet.href = "tokens-lift.css";
+    document.head.append(sheet);
+}
 export const fixture = kFixtures[state]();
 function activeSpace() {
     return fixture.spaces.find(data => data.space.id === fixture.activeSpaceId);
@@ -229,11 +283,13 @@ function pageOf(data) {
     sentPages.set(page.id, page);
     return page;
 }
+let serial = 0;
 function model() {
     const space = activeSpace();
     const container = space.container ?? "";
     const essentials = new Map(Object.entries({ "": fixture.essentials, ...fixture.containers }));
     return {
+        serial,
         essentials: essentials.get(container),
         pages: fixture.spaces.map(pageOf),
         otherEssentials: new Map([...essentials].filter(([key]) => key !== container)),
@@ -261,8 +317,11 @@ export function updateTab(id, change) {
         data.tabs = visit(data.tabs);
     }
 }
+function everyEssential() {
+    return [...fixture.essentials, ...Object.values(fixture.containers ?? {}).flat()];
+}
 function everyTab() {
-    return [...fixture.essentials, ...Object.values(fixture.containers ?? {}).flat(), ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
+    return [...everyEssential(), ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
 }
 function enterSpace(id) {
     const left = activeSpace();
@@ -330,8 +389,14 @@ function put(items, target) {
     if (target.section === "essential" && rest.length + items.length > 12) {
         return "essentials-limit";
     }
+    // The default place: new arrivals go to the top of the tabs. Among the pinned
+    // items they go below the other tabs and above the folders.
     let index = rest.length;
-    if (target.neighbor !== null) {
+    if (target.neighbor === null && target.section !== "essential" && items[0].kind === "tab") {
+        index = target.section === "normal" || everyEssential().includes(items[0]) ? 0
+            : rest.map(item => item.kind).lastIndexOf("tab") + 1;
+    }
+    else if (target.neighbor !== null) {
         index = rest.findIndex(item => item.id === target.neighbor);
         if (index < 0) {
             return "invalid-neighbor";
@@ -347,11 +412,17 @@ function put(items, target) {
     const drop = (list) => list.filter(item => !ids.has(item.id))
         .map(item => item.kind === "folder" ? { ...item, items: item.id === folder?.id ? rest : drop(item.items) } : item);
     fixture.essentials = drop(fixture.essentials);
+    for (const [key, tabs] of Object.entries(fixture.containers ?? {})) {
+        fixture.containers[key] = drop(tabs);
+    }
     for (const entry of fixture.spaces) {
         entry.pinned = drop(entry.pinned);
         entry.tabs = drop(entry.tabs);
     }
-    if (target.section === "essential") {
+    if (target.section === "essential" && container) {
+        fixture.containers[container] = rest;
+    }
+    else if (target.section === "essential") {
         fixture.essentials = rest;
     }
     else if (!folder) {
@@ -364,8 +435,9 @@ async function answer(ids, items, target) {
     const error = native.refuse || put(items, target);
     native.moves.push({ ids, target, error });
     if (error) {
-        return error;
+        return { error, shown: 0 };
     }
+    const shown = serial + 1;
     if (native.modelFirst) {
         update();
         await wait(native.delay);
@@ -373,7 +445,7 @@ async function answer(ids, items, target) {
     else {
         void wait(native.delay).then(update);
     }
-    return null;
+    return { error: null, shown };
 }
 function updateAgent(id, agent) {
     const data = fixture.spaces.find(item => item.space.id === id);
@@ -427,6 +499,10 @@ export const actions = {
         update();
     },
     toggleFolder(id) {
+        // As sidebar_ui.cc ToggleFolder.
+        if (!fixture.spaces.some(data => !data.space.locked && findFolder(data.pinned, id))) {
+            return;
+        }
         const visit = (items) => items.map(item => {
             if (item.kind !== "folder") {
                 return item;
@@ -490,7 +566,16 @@ export const actions = {
     },
 };
 const view = document.querySelector('[data-demo="sidebar-view"]');
-export const { render, moveSelected } = mountSidebar(view, actions);
+// The answer to a question about a drag is a message from the browser. It takes
+// time, also for an action that a flow puts in place of the one above.
+const late = (ask) => ask && (async (...args) => {
+    const answer = await ask(...args);
+    await wait(native.delay);
+    return answer;
+});
+export const { render, moveSelected } = mountSidebar(view, new Proxy(actions, {
+    get: (_, name) => name === "dragOffer" ? late(actions.dragOffer) : name === "dragOut" ? late(actions.dragOut) : actions[name],
+}));
 // The URL field stand-in shows its buttons while the pointer is anywhere in
 // the column, as the sidebar's implicit hover does.
 new MutationObserver(() => document.body.toggleAttribute("implicit-hover", view.hasAttribute("implicit-hover"))).observe(view, {
@@ -498,6 +583,7 @@ new MutationObserver(() => document.body.toggleAttribute("implicit-hover", view.
     attributeFilter: ["implicit-hover"],
 });
 export function update() {
+    serial++;
     render(model());
 }
 update();

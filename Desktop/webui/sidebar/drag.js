@@ -119,7 +119,8 @@ export class TabDrag {
     steps = Promise.resolve();
     stepped = null;
     rendered = () => { };
-    asked = 0;
+    // Tabs from another window are over the sidebar, and the browser says which.
+    entry = null;
     constructor(parts, actions) {
         this.parts = parts;
         this.actions = actions;
@@ -129,9 +130,16 @@ export class TabDrag {
         sidebar.append(this.layer, this.status);
         sidebar.addEventListener("pointerdown", event => this.onDown(event));
         window.addEventListener("pointermove", event => this.onMove(event));
-        window.addEventListener("pointerup", () => this.onUp());
-        window.addEventListener("pointercancel", () => this.onLost());
-        sidebar.addEventListener("lostpointercapture", () => this.onLost());
+        window.addEventListener("pointerup", event => this.onUp(event));
+        window.addEventListener("pointercancel", event => this.onLost(event));
+        sidebar.addEventListener("lostpointercapture", event => this.onLost(event));
+        // A native menu would take the release.
+        window.addEventListener("contextmenu", event => {
+            if (this.session) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        }, true);
         sidebar.addEventListener("click", event => {
             if (this.swallowClick) {
                 this.swallowClick = false;
@@ -178,6 +186,9 @@ export class TabDrag {
     }
     // --- Pointer --------------------------------------------------------------
     onDown(event) {
+        if (this.session?.phase === "inside") {
+            return;
+        }
         this.swallowClick = false;
         if (event.button !== 0 || event.pointerType === "touch") {
             return;
@@ -187,10 +198,13 @@ export class TabDrag {
         }
         const target = event.target;
         const row = target.closest('[data-open="tab"], [data-open="folder-label"]');
-        this.press = row && !target.closest("button, input, [inert]") ? { row, x: event.clientX, y: event.clientY } : null;
+        this.press = row && !target.closest("button, input, [inert]") ? { row, pointer: event.pointerId, x: event.clientX, y: event.clientY } : null;
     }
     onMove(event) {
         const { press } = this;
+        if (event.pointerId !== (press ?? this.session)?.pointer) {
+            return;
+        }
         if (press) {
             if (!event.buttons || !press.row.isConnected) {
                 this.press = null;
@@ -221,15 +235,19 @@ export class TabDrag {
         const past = Math.max(this.bounds.left - event.clientX, event.clientX - this.bounds.right, window.screenY - event.screenY, event.screenY - window.screenY - window.outerHeight);
         return past > kLeave;
     }
-    onUp() {
-        this.press = null;
-        if (this.session?.phase === "inside") {
+    onUp(event) {
+        if (event.pointerId === this.press?.pointer) {
+            this.press = null;
+        }
+        else if (this.session?.phase === "inside" && event.pointerId === this.session.pointer) {
             void this.commit();
         }
     }
-    onLost() {
-        this.press = null;
-        if (this.session?.phase === "inside") {
+    onLost(event) {
+        if (event.pointerId === this.press?.pointer) {
+            this.press = null;
+        }
+        else if (this.session?.phase === "inside" && event.pointerId === this.session.pointer) {
             this.cancel();
         }
     }
@@ -251,7 +269,7 @@ export class TabDrag {
         const rect = shown.getBoundingClientRect();
         const card = new Card(shown, ids.length, press.x - rect.left, press.y - rect.top, rect.width, rect.height);
         this.begin({
-            phase: "inside", ids, lead, folder: label, split: split !== null, card, section: row.closest('[data-open="tab-list"]') ? "normal" : "pinned",
+            phase: "inside", pointer: press.pointer, ids, lead, folder: label, split: split !== null, card, section: row.closest('[data-open="tab-list"]') ? "normal" : "pinned",
             title: ids.length > 1 ? `${ids.length} tabs` : label ? row.querySelector('[data-open="folder-name"]').textContent : row.getAttribute("aria-label"),
             startX: press.x, x: event.clientX, y: event.clientY, grabY: press.y - rect.top,
         });
@@ -267,7 +285,8 @@ export class TabDrag {
         const page = this.parts.page();
         this.finishLanding();
         this.session = {
-            ...start, space: page.id, scroll: page.scroll, scrollTop: page.scroll.scrollTop, opened: new Set(), target: null, order: "",
+            ...start, space: page.id, scroll: page.scroll, scrollTop: page.scroll.scrollTop, opened: new Set(), target: null, order: "", shown: Infinity,
+            left: false, dropped: false,
         };
         this.parts.sidebar.setAttribute("dragging", start.phase);
         document.documentElement.toggleAttribute("dragging-tab", true);
@@ -285,10 +304,13 @@ export class TabDrag {
         const end = await this.actions.dragOut(session.ids, {
             x: event.clientX, y: event.clientY, grabX: card.grabX, grabY: card.grabY, width: card.width, height: card.height,
         });
-        if (this.session !== session || session.phase === "dropping" || end === "dropped") {
+        if (this.session !== session || session.phase === "dropping") {
             return;
         }
-        if (end === "back") {
+        if (end === "dropped" && !session.left) {
+            session.dropped = true;
+        }
+        else if (end !== "moved") {
             this.cancel();
         }
         else {
@@ -306,45 +328,74 @@ export class TabDrag {
         if (!tabs && !["text/uri-list", "text/plain", "Files"].some(type => types.includes(type))) {
             return;
         }
-        const { session } = this;
-        if (!session) {
-            void this.greet(event, tabs);
-            return;
+        if (!this.session) {
+            if (tabs) {
+                this.ask(event);
+                return;
+            }
+            this.greet({ ids: [], folder: false, split: false }, event.clientX, event.clientY);
         }
+        const session = this.session;
         if (session.phase !== "outside" && session.phase !== "guest") {
             return;
         }
+        session.left = false;
         session.x = event.clientX;
         session.y = event.clientY;
         this.aim();
         event.preventDefault();
         event.dataTransfer.dropEffect = !session.target ? "none" : session.ids.length ? "move" : "copy";
     }
-    // A drag from another window or application enters.
-    async greet(event, tabs) {
-        let offer = { ids: [], folder: false, split: false };
-        if (tabs) {
-            const turn = ++this.asked;
-            offer = await this.actions.dragOffer?.() ?? null;
-            if (turn !== this.asked) {
-                return;
-            }
+    // Tabs of another window enter. The browser says which, and the page asks
+    // once. Until it knows, it takes the drag, so that an early drop counts.
+    ask(event) {
+        const at = { x: event.clientX, y: event.clientY };
+        if (this.entry) {
+            Object.assign(this.entry, at);
         }
-        if (offer && !this.session) {
-            this.begin({
-                ...offer, lead: "", phase: "guest", card: null, section: offer.folder ? "pinned" : "normal", title: offer.ids.length === 1 ? "Tab" : offer.ids.length ? `${offer.ids.length} tabs` : "Link",
-                startX: event.clientX, x: event.clientX, y: event.clientY, grabY: 20,
-            });
+        else {
+            this.entry = { ...at, dropped: false, refused: false };
+            void this.learn(this.entry);
+        }
+        if (!this.entry.refused) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
         }
     }
+    async learn(entry) {
+        const offer = await this.actions.dragOffer?.();
+        if (this.entry !== entry) {
+            return;
+        }
+        if (offer || entry.dropped) {
+            this.entry = null;
+        }
+        else {
+            entry.refused = true;
+        }
+        if (offer) {
+            this.greet(offer, entry.x, entry.y);
+            if (entry.dropped) {
+                void this.commit();
+            }
+        }
+    }
+    greet(offer, x, y) {
+        this.begin({
+            ...offer, lead: "", pointer: 0, phase: "guest", card: null, section: offer.folder ? "pinned" : "normal",
+            title: offer.ids.length === 1 ? "Tab" : offer.ids.length ? `${offer.ids.length} tabs` : "Link",
+            startX: x, x, y, grabY: 20,
+        });
+    }
     onDragLeave() {
-        this.asked++;
+        this.entry = null;
         const { session } = this;
-        if (session?.phase === "outside") {
+        if (session?.phase === "outside" && !session.dropped) {
+            session.left = true;
             this.stopDwell();
             this.retarget(null);
         }
-        else if (session?.phase === "guest") {
+        else if (session?.phase === "outside" || session?.phase === "guest") {
             this.cancel();
         }
     }
@@ -353,6 +404,10 @@ export class TabDrag {
         if (session?.phase === "outside" || session?.phase === "guest") {
             event.preventDefault();
             void this.commit(event.dataTransfer);
+        }
+        else if (this.entry) {
+            event.preventDefault();
+            this.entry.dropped = true;
         }
     }
     // --- Target ---------------------------------------------------------------
@@ -365,6 +420,7 @@ export class TabDrag {
             return;
         }
         const { sidebar, pager, switcher } = this.parts;
+        this.icons = [...switcher.children].map(button => ({ rect: button.getBoundingClientRect(), button }));
         if (pager.hasAttribute("moving")) {
             this.measured = "";
             return;
@@ -385,7 +441,6 @@ export class TabDrag {
             this.list.reset();
             this.parts.layoutEssentials();
             this.bounds = sidebar.getBoundingClientRect();
-            this.icons = [...switcher.children].map(button => ({ rect: button.getBoundingClientRect(), button }));
             this.list.measure(page.scroll, page.id, { ids, folder: session.folder });
             this.tiles.bind(this.parts.essentials(), ids, Math.max(1, session.ids.length));
             this.readHeader();
@@ -617,7 +672,7 @@ export class TabDrag {
         session.order = orderOf(this.parts.model());
         this.setPhase("dropping");
         this.closeOpened(target.target.folder);
-        const error = session.ids.length || !data
+        const { error, shown } = session.ids.length || !data
             ? await this.actions.moveItems(session.ids, target.target)
             : await this.actions.openDropped(target.target, data);
         if (this.session !== session) {
@@ -628,6 +683,18 @@ export class TabDrag {
             this.say(`${session.title} cannot move there`);
             this.goBack(true);
         }
+        else if (this.parts.model().serial >= shown) {
+            this.arrive();
+        }
+        else {
+            session.shown = shown;
+        }
+    }
+    arrive(seen = this.look()) {
+        const session = this.session;
+        const page = this.parts.page().id;
+        this.say(`${session.title} moved`);
+        this.end(page === (session.target.target.space ?? page), () => { }, seen);
     }
     // Moves the selected tabs one place among their siblings, for the keyboard.
     step(down, id) {
@@ -683,12 +750,12 @@ export class TabDrag {
         const position = rest.indexOf(next) + (down ? 2 : 1);
         const order = orderOf(this.parts.model());
         this.stepped = { id: item.id, at: performance.now() };
-        const error = await this.actions.moveItems(moving.map(unit => unit[0].id), {
+        const { error, shown } = await this.actions.moveItems(moving.map(unit => unit[0].id), {
             section: list.section, space: list.section === "essential" ? null : activeSpaceId, folder: list.folder, neighbor: next[0].id, before: !down,
         });
         this.say(error ? `${title} cannot move` : `${title}, ${position} of ${units.length} in ${list.name}`);
         // The next step starts from the new order.
-        while (!error && orderOf(this.parts.model()) === order) {
+        while (!error && orderOf(this.parts.model()) === order && this.parts.model().serial < shown) {
             await new Promise(resolve => this.rendered = resolve);
         }
     }
@@ -829,14 +896,13 @@ export class TabDrag {
             const seen = this.look();
             draw();
             this.tiles.restore();
-            if (orderOf(this.parts.model()) === session.order) {
-                if (this.shape !== shapeOf(this.parts.model())) {
-                    this.measure();
-                }
-                return;
+            const model = this.parts.model();
+            if (orderOf(model) !== session.order || model.serial >= session.shown) {
+                this.arrive(seen);
             }
-            this.say(`${session.title} moved`);
-            this.end(this.parts.page().id === (session.target.target.space ?? this.parts.page().id), () => { }, seen);
+            else if (this.shape !== shapeOf(model)) {
+                this.measure();
+            }
         }
         else if (session) {
             draw();
@@ -872,7 +938,7 @@ export class TabDrag {
 // Every ID in its place.
 function orderOf(model) {
     const ids = (items) => items.map(item => item.kind === "tab" ? item.id : [item.id, ids(item.items)]);
-    return JSON.stringify([ids(model.essentials), ids(model.pinned), ids(model.tabs), model.activeSpaceId,
+    return JSON.stringify([ids(model.essentials), [...model.otherEssentials ?? []].map(([key, tabs]) => [key, ids(tabs)]), ids(model.pinned), ids(model.tabs), model.activeSpaceId,
         model.pages?.map(page => [page.id, ids(page.pinned), ids(page.tabs)])]);
 }
 // All that decides where the rows are.

@@ -200,10 +200,14 @@ function place({section, space, folder, neighbor, before}: MoveTarget): WireMove
 const actions: SidebarActions = {
   activate: (id, split) => split ? sidebar.toggleSplit(id) : sidebar.activate(id),
   close: id => sidebar.close(id),
-  moveItems: async (ids, target) => (await sidebar.moveItems([...ids], place(target))).error,
-  openDropped: async target => (await sidebar.openDropped(place(target))).error,
+  moveItems: (ids, target) => sidebar.moveItems([...ids], place(target)),
+  openDropped: target => sidebar.openDropped(place(target)),
   dragOut: async (ids, picture) => {
-    const { end } = await sidebar.dragOut([...ids], picture);
+    const { x, y, grabX, grabY, width, height } = picture;
+    const { end } = await sidebar.dragOut([...ids], {
+      x: Math.round(x), y: Math.round(y), grabX: Math.round(grabX), grabY: Math.round(grabY),
+      width: Math.round(width), height: Math.round(height),
+    });
     return end === DragEnd.kDropped ? "dropped" : end === DragEnd.kMoved ? "moved" : "back";
   },
   dragOffer: async () => (await sidebar.getDrag()).offer,
@@ -451,8 +455,8 @@ page.showSidebar.addListener(model => {
     }
   }
   collect(pinned, 0);
-  const focused = document.activeElement?.matches('[role=tab]');
   render({
+    serial: model.serial,
     spaces,
     activeSpaceId: activeSpace,
     authPending,
@@ -487,10 +491,6 @@ page.showSidebar.addListener(model => {
   calendar.update(model.calendarContexts, pills, calendarAnchor);
   if (model.revision) {
     void slideEnd().then(() => sidebar.rendered(model.revision));
-  }
-  if (focused) {
-    // The page may still be out of view; the pager brings it in.
-    root.querySelector<HTMLElement>('[aria-selected=true]')?.focus({preventScroll: true});
   }
 });
 page.getRowBounds.addListener(async () => {
