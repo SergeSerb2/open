@@ -1,4 +1,5 @@
-// Every color of the Lift world. The shared design tokens replace this list.
+// The colors of the big balloon, before a person picks one. The pages and the
+// Spaces take theirs from sidebar/tokens.css.
 
 import type {Vec} from './math.js';
 

@@ -95,12 +95,12 @@ export class Away {
     from: new Float32Array(LINES * 4), to: new Float32Array(LINES * 4), brass: new Float32Array(BRASSES * 4), next: new Float32Array(BRASSES * 4)};
 
   constructor(private device: Device, private parts: Parts, private tall: number) {
-    const {gl} = device;
     this.hull = device.grid(128, HEM + 96);
     this.fleet = device.grid(FLEET_COLUMNS, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(SAIL_CELLS[0], SAIL_CELLS[1]);
-    this.page = device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE);
+    // White cloth until there is a picture.
+    this.page = device.picture(new ImageData(new Uint8ClampedArray([255, 252, 245, 255]), 1, 1), 1, 1);
   }
 
   show(picture: TexImageSource, width: number, height: number) {

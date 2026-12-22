@@ -174,6 +174,7 @@ function little(model: PanelModel) {
 
 // Only the first start needs the setup and its balloon.
 let welcome: Welcome|undefined;
+let ready = Promise.resolve();
 async function setUp(model: PanelModel) {
   const {Welcome} = await import('./welcome/welcome.js');
   welcome ??= new Welcome(root, handler);
@@ -196,7 +197,7 @@ function render(model: PanelModel) {
   }
   root.classList.toggle('right', model.right);
   if (model.kind === 'welcome') {
-    void setUp(model);
+    ready = setUp(model);
     return;
   }
   root.replaceChildren();
@@ -234,7 +235,8 @@ document.addEventListener('keydown', event => {
 page.update.addListener(render);
 // Ordered after Update on the same Mojo pipe. Require a completed render and
 // a laid-out control specific to this surface, including the selected pane.
-page.readRendered.addListener(() => {
+page.readRendered.addListener(async () => {
+  await ready;
   const selectors: Record<string, string> = {
     welcome: '.primary',
     about: '.version',

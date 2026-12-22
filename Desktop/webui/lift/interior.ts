@@ -193,13 +193,15 @@ out vec4 outColor;
 void main() {
   vec2 at = vec2(vWord.x, 1. - vWord.y);
   float ink = textureLod(uWords, at, 0.).a;
-  // The words keep some light off the cloth behind them.
-  float shade = textureLod(uWords, at, 3.2).a * .62 + textureLod(uWords, at, 5.).a * .55 + textureLod(uWords, at, 6.2).a * .7;
+  // The words keep the light off the cloth behind them, so that they can be
+  // read on a white stripe too.
+  float near = textureLod(uWords, at, 3.2).a * .9 + textureLod(uWords, at, 5.).a * 1.3 + textureLod(uWords, at, 6.2).a * 1.2;
+  float shade = .86 * (1. - exp(-3.8 * near));
   vec3 s = toSun(vPlace);
   vec4 m = textureLod(uSunMap, s.xy / uHalf * .5 + .5, 2.2);
   vec3 beam = m.rgb * smoothstep(0., .02, s.z - m.a) * uSunLight;
   // Never darker than a reader needs.
   vec3 light = max(vec3(.90), .34 + beam * .62 + uRoom[0] * .55);
   float a = ink * uShown;
-  outColor = vec4(film(uInk * light) * a, a + (1. - a) * min(shade, .74) * uShown);
+  outColor = vec4(film(uInk * light) * a, a + (1. - a) * shade * uShown);
 }`;

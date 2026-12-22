@@ -29,6 +29,12 @@
 
 class PrefService;
 class Profile;
+namespace ui {
+class LayerTreeOwner;
+}
+namespace viz {
+class CopyOutputResult;
+}
 namespace views {
 class Widget;
 }
@@ -75,6 +81,7 @@ class Panel : public PanelBase,
   mojom::PanelModelPtr Model();
   const std::string& kind() const { return kind_; }
   const std::string& section() const { return section_; }
+  bool settled() const { return settled_; }
   bool customizing() const { return customizing_; }
   bool copied() const { return copied_.IsRunning(); }
   bool HasSection(const std::string& section) const;
@@ -98,6 +105,7 @@ class Panel : public PanelBase,
   void SelectLayout(const std::string& layout) override;
   void Advance(const std::vector<uint32_t>& essentials) override;
   void Back() override;
+  void Land(LandCallback callback) override;
   void Command(const std::string& action,
                const std::string& payload,
                CommandCallback callback) override;
@@ -128,6 +136,9 @@ class Panel : public PanelBase,
                              CommandCallback callback);
   void RestartChanged();
   void CheckForUpdate();
+  void Settle();
+  void Portray();
+  void Portrayed(std::unique_ptr<viz::CopyOutputResult> result);
   void UpdateStatus(VersionUpdater::Status status,
                     int progress,
                     bool,
@@ -194,6 +205,10 @@ class Panel : public PanelBase,
   int zen_percent_ = 0;
   std::optional<ZenImportResult> zen_result_;
   bool block_ads_ = true;
+  // The choices of the setup are in the window below it.
+  bool settled_ = false;
+  LandCallback landing_;
+  std::unique_ptr<ui::LayerTreeOwner> portrait_;
   std::string accent_;
 
   raw_ptr<Profile> profile_;

@@ -17,8 +17,9 @@ export interface Scene {
   dye(colors: readonly string[]): void;
   answer(how: Answer): void;
   sound(on: boolean): void;
-  // Lifts off and ends as the browser window.
-  land(picture: HTMLImageElement): Promise<void>;
+  // Lifts off and ends as the browser window. The picture of the window can
+  // come during the flight.
+  land(picture: Promise<HTMLImageElement|undefined>): Promise<void>;
   close(): void;
 }
 
@@ -29,7 +30,9 @@ export type Answer = 'air'|'fire'|'weight';
 const FIRST = .9;        // the film second of the first picture
 const OPEN = 10.6;       // here the room is full
 const ARRIVAL = 15.2;    // seconds from the burner to the window
-const SLOW = 40;         // milliseconds per picture that are too many
+const READY = 4000;      // milliseconds until the balloon must be there
+const TRIAL = 1500;      // then it has this time to show
+const SMOOTH = 38;       // this many pictures
 const STRIDE = .55;      // metres from one question to the next
 const FACE = .45;        // tangent of half the angle that sees the window
 
@@ -58,7 +61,8 @@ class Live implements Scene {
   private walked = 0;    // metres from the place where the person stood first
   private greeting = 1;
   private last = 0;
-  private pictures: number[] = [];
+  private pictures = 0;
+  private trial = 0;     // milliseconds that the pictures count
   private worked = 0;    // when the last piece of work was done
   private busy = 0;      // when the person last touched something
   private air = 0;
@@ -88,12 +92,8 @@ class Live implements Scene {
     }, {signal});
     document.addEventListener('visibilitychange', () => this.sound(this.loud), {signal});
     // The graphics process can end. Its pictures are gone then.
-    lift.canvas.addEventListener('webglcontextlost', () => {
-      if (!this.gone) {
-        this.close();
-        this.giveUp();
-      }
-    }, {signal});
+    lift.canvas.addEventListener('webglcontextlost', () => this.fail(), {signal});
+    setTimeout(() => lift.awake || document.hidden || this.fail(), READY);
     this.pose();
     lift.begin().then(() => requestAnimationFrame(now => this.frame(now)));
   }
@@ -140,7 +140,7 @@ class Live implements Scene {
     this.noise?.play(on);
   }
 
-  async land(picture: HTMLImageElement) {
+  async land(picture: Promise<HTMLImageElement|undefined>) {
     this.say();
     // The burner starts at once. What is still missing is built under the flame.
     this.fire = 1;
@@ -150,7 +150,11 @@ class Live implements Scene {
     if (this.gone) {
       return;
     }
-    this.lift.show(picture, picture.naturalWidth, picture.naturalHeight);
+    void picture.then(image => {
+      if (image && !this.gone) {
+        this.lift.show(image, image.naturalWidth, image.naturalHeight);
+      }
+    });
     await new Promise<void>(over => this.flight = {at: 0, over});
   }
 
@@ -190,10 +194,7 @@ class Live implements Scene {
       return;
     }
     requestAnimationFrame(next => this.frame(next));
-    const seconds = this.last ? Math.min((now - this.last) / 1000, .05) : 0;
-    if (this.last) {
-      this.watch(now - this.last);
-    }
+    const gap = this.last ? now - this.last : 0, seconds = Math.min(gap / 1000, .05);
     this.last = now;
     this.pace = mix(this.pace, this.question >= 0 && this.at < OPEN - 1 ? 2.4 : 1, 1 - Math.exp(-seconds * 4));
     if (this.flight) {
@@ -219,6 +220,7 @@ class Live implements Scene {
     }
     this.noise?.follow(this.lift.weather, this.at, this.hand ? 1 : 0);
     this.lift.frame(seconds);
+    this.watch(gap);
   }
 
   // Inside, the rest is needed at once. The world outside is built while the
@@ -238,10 +240,18 @@ class Live implements Scene {
 
   // A computer that is too slow for the scene gets the still pictures.
   private watch(gap: number) {
-    if (!this.lift.awake || this.pictures.length > 40) {
-      return;
+    if (this.lift.awake && this.trial < TRIAL) {
+      // A hidden page has long gaps too.
+      this.trial += Math.min(gap, 250);
+      this.pictures++;
+      if (this.trial >= TRIAL && this.pictures < SMOOTH) {
+        this.fail();
+      }
     }
-    if (this.pictures.push(gap) === 40 && this.pictures.sort((a, b) => a - b)[20]! > SLOW) {
+  }
+
+  private fail() {
+    if (!this.gone) {
       this.close();
       this.giveUp();
     }

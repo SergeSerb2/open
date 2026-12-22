@@ -25,6 +25,7 @@
 
   > section {
     position: absolute;
+    isolation: isolate;
     inset: auto auto 72px 28px;
     width: min(620px, calc(100% - 56px));
     max-height: calc(100% - 100px);
@@ -41,11 +42,22 @@
   .words {
     width: fit-content;
     padding-inline-start: 6px;
-    text-shadow: 0 0 2px var(--shade), 0 1px 14px var(--shade), 0 1px 30px var(--shade);
+    position: relative;
+  }
+
+  /* The shade that lets the words be read on a white stripe. */
+  &.still .words::before {
+    content: '';
+    position: absolute;
+    inset: -28px -44px -26px -60px;
+    z-index: -1;
+    background: color-mix(in srgb, var(--shade) 64%, transparent);
+    border-radius: 60px;
+    filter: blur(22px);
   }
 
   /* The scene shows the same words in the light of the room. */
-  .sewn .words { color: transparent; text-shadow: none; }
+  .sewn .words { color: transparent; }
 
   .words h1:focus { outline: none; box-shadow: none; }
 

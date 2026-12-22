@@ -36,6 +36,7 @@ export class Welcome {
   private scene: Scene|undefined;
   private picked = new Set<number>();
   private away = false;       // the person skipped, or the last picture is over
+  private over: Animation|undefined;
   private place = element('div', '', 'scene');
   private step = element('section');
   private tags = element('div', '', 'tags');
@@ -252,17 +253,19 @@ export class Welcome {
   }
 
   // The browser puts everything in its place below this page and sends a
-  // picture of itself. The balloon carries it up, and it becomes the window.
+  // picture of itself. The balloon carries it, and it becomes the window.
   private async land() {
     this.root.classList.add('flight');
-    this.name.focus();
-    const {image} = await this.handler.land();
-    if (image && !this.away) {
-      const picture = new Image();
-      picture.src = image;
-      await picture.decode();
-      await this.scene!.land(picture);
-    }
+    const picture = this.handler.land().then(async ({image}) => {
+      if (!image) {
+        return undefined;
+      }
+      const view = new Image();
+      view.src = image;
+      await view.decode();
+      return view;
+    });
+    await this.scene!.land(picture);
     if (!this.away) {
       this.leave();
     }
@@ -279,18 +282,28 @@ export class Welcome {
       this.name.textContent = 'The import has to end first…';
       return;
     }
-    const over = this.root.animate([{opacity: 1}, {opacity: 0}], {duration: calm.matches ? 0 : FADE, fill: 'forwards'});
-    over.onfinish = () => {
+    if (this.over) {
+      return;
+    }
+    if (state?.stage === 'found') {
+      handler.back();
+    }
+    if (state && (!state.stage || state.stage === 'found')) {
+      handler.activate('fresh');
+    }
+    for (let i = STEPS.indexOf(model.section); i < STEPS.length - 1; i++) {
+      handler.advance([]);
+    }
+    // The window gets ready below, so it is there when this page fades.
+    const landed = this.root.classList.contains('flight');
+    if (!landed) {
+      void handler.land();
+    }
+    this.over = this.root.animate(
+        [{opacity: 1}, {opacity: 0}], {delay: landed ? 0 : 160, duration: calm.matches ? 0 : FADE, fill: 'forwards'});
+    this.over.onfinish = () => {
       this.scene!.close();
-      if (state?.stage === 'found') {
-        handler.back();
-      }
-      if (state && !state.stage) {
-        handler.activate('fresh');
-      }
-      for (let i = STEPS.indexOf(model.section); i < STEPS.length; i++) {
-        handler.advance([]);
-      }
+      handler.advance([]);
     };
   }
 

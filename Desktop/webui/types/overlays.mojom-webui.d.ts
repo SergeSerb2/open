@@ -192,11 +192,16 @@ export interface PanelModel {
 
 export interface PanelPageRemote {}
 
+export interface PanelRendered {
+  rendered: boolean;
+  anchorPosition: string;
+}
+
 export class PanelPageCallbackRouter {
   $: { bindNewPipeAndPassRemote(): PanelPageRemote };
   update: { addListener(cb: (model: PanelModel) => void): number };
   readRendered: {
-    addListener(cb: () => { rendered: boolean; anchorPosition: string }): number;
+    addListener(cb: () => PanelRendered | Promise<PanelRendered>): number;
   };
 }
 
