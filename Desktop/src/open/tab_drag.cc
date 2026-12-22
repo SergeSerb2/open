@@ -628,7 +628,7 @@ std::vector<GURL> LinksOf(Profile* profile, const content::DropData& drop) {
   std::erase_if(urls, [](const GURL& url) {
     return !url.is_valid() || url.SchemeIs(url::kDataScheme) ||
            !content::ChildProcessSecurityPolicy::GetInstance()->IsWebSafeScheme(
-               url.scheme());
+               std::string(url.scheme()));
   });
   return urls;
 }
