@@ -2,7 +2,7 @@
 
 Source dirs: `src/zen/about/`. Zen tests: 1 file (see ../zen-browser-tests.md#area-about).
 
-Note: User-visible branding, URLs, and engine strings in Open Desktop replace Zen/Firefox text with Open Desktop's own identity (doorway-and-sun mark, Open Desktop name, Chromium engine version, Open Desktop links) per `docs/desktop/GOAL.md` and `AGENTS.md`.
+Note: User-visible branding, URLs, and engine strings in Open Desktop replace Zen/Firefox text with Open Desktop's own identity (Twist balloon mark, DECISIONS 41, Open Desktop name, Chromium engine version, Open Desktop links) per `docs/desktop/GOAL.md` and `AGENTS.md`.
 
 ## Behaviors
 

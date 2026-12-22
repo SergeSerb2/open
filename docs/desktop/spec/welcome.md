@@ -2,7 +2,7 @@
 
 Source dirs: `src/zen/welcome/`, `src/zen/common/modules/ZenStartup.mjs`. Zen tests: 1 file (see ../zen-browser-tests.md#area-welcome).
 
-Note: Per `AGENTS.md` and `docs/desktop/GOAL.md`, onboarding and the Welcome experience keep Open's own identity (doorway-and-sun mark, Open branding, and Chrome Web Store ad blocker equivalent) while matching Zen 1.26b's onboarding flow, layout, and visual quality.
+Note: Per `AGENTS.md` and `docs/desktop/GOAL.md`, onboarding and the Welcome experience keep Open's own identity (Twist balloon mark, DECISIONS 41, Open branding, and Chrome Web Store ad blocker equivalent) while matching Zen 1.26b's onboarding flow, layout, and visual quality.
 
 ## Behaviors
 

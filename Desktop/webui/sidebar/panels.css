@@ -258,21 +258,7 @@ small,
   width: 80px;
   height: 80px;
   margin-bottom: 8px;
-  border-radius: 24px;
-  background: radial-gradient(circle at 64% 42%, #ffe29b 0 14%, transparent 15%),
-              linear-gradient(155deg, #476476, #153d3a);
-  position: relative;
-  overflow: hidden;
-}
-
-.mark::after {
-  content: '';
-  position: absolute;
-  inset: 17% 20% 0;
-  border-radius: 40px 40px 0 0;
-  border: 5px solid #fff9e6;
-  border-bottom: 0;
-  background: linear-gradient(160deg, transparent 55%, #fff9e6 56%);
+  background: url(mark.png) center / contain no-repeat;
 }
 
 [data-open=about] {
@@ -671,10 +657,7 @@ kbd {
 .mini-page .mark {
   width: 40px;
   height: 40px;
-  border-radius: 12px;
 }
-
-.mini-page .mark::after { border-width: 3px; }
 
 .mini-page > :last-child {
   padding: 6px 12px;

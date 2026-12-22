@@ -1,0 +1,131 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.07843,0.31373,0.70588,1.00000",
+      "srgb:1.00000,0.86275,0.68235,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "name": "front",
+          "image-name-specializations": [
+            {
+              "value": "front.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "front-dark.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "name": "balloon",
+          "image-name-specializations": [
+            {
+              "value": "balloon.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "balloon-dark.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "name": "clouds",
+          "image-name-specializations": [
+            {
+              "value": "clouds.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "clouds-dark.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": false,
+          "name": "sky",
+          "image-name-specializations": [
+            {
+              "value": "sky.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "sky-dark.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "sky-tinted.png"
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
