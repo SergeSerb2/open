@@ -54,8 +54,10 @@ void SidebarReveal::PositionWindowButtons() {
   NSWindow* window = view_->GetNativeWindow().GetNativeNSWindow();
   const auto mode = GetFrameMode(view_);
   if (mode.little) {
-    // The Back button is fixed to the leading edge of this WebUI.
-    if (auto* little = GetPanels(view_->browser())->Find("little")) {
+    // The Back button is fixed to the leading edge of this WebUI. The first
+    // layout comes before the window is registered, and so before its panels.
+    auto* panels = GetPanels(view_->browser());
+    if (auto* little = panels ? panels->Find("little") : nullptr) {
       little->SetProperty(views::kViewIgnoredByLayoutKey, true);
       auto bounds = view_->GetLocalBounds();
       bounds.Inset(gfx::Insets::TLBR(0, CaptionWidth(view_), 0, 0));
