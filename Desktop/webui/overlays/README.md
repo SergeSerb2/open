@@ -43,7 +43,7 @@ gets a WebContents only when shown. Its receiver belongs to that WebContents.
 Opening the same URL in a tab does not grant access to the window. The page
 reports solid client rectangles after layout and during finite animations. It
 reports none before its first model. The browser draws the surface from the
-first frame that has a solid rectangle, so a first paint is never visible.
+frame that holds the first report, so a first paint is never visible.
 Views and AppKit hit-test the same clipped regions. The browser passes other
 points through to the underlying view.
 

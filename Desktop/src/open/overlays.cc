@@ -165,8 +165,13 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
   }
   rects_ = std::move(regions);
   SetInputRects(web_contents(), rects_);
-  if (!rects_.empty())
-    RevealSurface(this);
+  RevealSurface(this);
+}
+
+void FloatingView::Conceal() {
+  rects_.clear();
+  SetInputRects(web_contents(), rects_);
+  ConcealSurface(this);
 }
 
 void FloatingView::Remove() {
@@ -174,8 +179,7 @@ void FloatingView::Remove() {
 }
 
 void FloatingView::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
-  UpdateRects({});
-  ConcealSurface(this);
+  Conceal();
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(
                      [](base::WeakPtr<content::WebContents> web) {

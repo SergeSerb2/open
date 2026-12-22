@@ -24,7 +24,9 @@ class FloatingView : public views::WebView, public views::ViewTargeterDelegate {
                          const gfx::Rect& rect) const override;
 
  protected:
+  // The page's report of its solid areas. The first one also reveals it.
   void UpdateRects(const std::vector<mojom::SolidRectPtr>& rects);
+  void Conceal();
   void Remove();
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
@@ -41,9 +43,8 @@ class FloatingPage : public FloatingView, public Handler {
   void Load(const GURL& url) {
     auto* web = GetWebContents(url);
     SetTransparentBackground(web);
-    ConcealSurface(this);
     OverlayPipe<Handler>::Attach(web, this);
-    UpdateRects({});
+    Conceal();
     LoadInitialURL(url);
   }
 

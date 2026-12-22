@@ -1,6 +1,6 @@
 import type {SolidRect} from '../overlays.mojom-webui.js';
 
-// The browser draws a surface from its first solid area on. A page has no
+// The browser draws a surface from its first report on. A page has no
 // content of its own before its first `update`, so it reports nothing until then.
 export function watchSurface(
     selector: string, handler: {setSolidRects(rects: SolidRect[]): void},
