@@ -73,7 +73,8 @@ function manySpaces() {
         const count = name === "Research" ? 200 : 4 + index;
         const tabs = Array.from({ length: count }, (_, i) => tab(`${name} tab ${i + 1}`, { favicon: i % 2 ? kIconGreen : kIconOrange, unloaded: i % 3 === 2 }));
         return {
-            space: { id: name.toLowerCase(), name, icon: icons[index], locked: name === "Vault" },
+            space: { id: name.toLowerCase(), name, icon: icons[index], locked: name === "Vault",
+                agent: name === "Travel" ? { name: "Claude Code", paused: false } : null },
             // "Home" has the default theme.
             ...(index ? { theme: kThemes[index - 1] } : {}),
             ...(name === "Client" || name === "Lab" ? { container: "client" } : {}),
@@ -83,7 +84,7 @@ function manySpaces() {
         };
     });
     const travel = spaces[2];
-    travel.tabs = travel.tabs.map(item => ({ ...item, active: item.id === travel.resume }));
+    travel.tabs = travel.tabs.map((item, index) => ({ ...item, active: item.id === travel.resume, agent: index === 0 }));
     return {
         essentials: Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`, { favicon: kIconBlue })),
         containers: { client: [tab("Client mail", { favicon: kIconOrange }), tab("Client chat", { favicon: kIconGreen })] },
@@ -237,7 +238,14 @@ function color(id) {
     const theme = fixture.spaces.find(data => data.space.id === id).theme;
     return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
 }
+function updateAgent(id, agent) {
+    const data = fixture.spaces.find(item => item.space.id === id);
+    data.space = { ...data.space, agent };
+    update();
+}
 export const actions = {
+    stopAgent: id => updateAgent(id, null),
+    continueAgent: id => updateAgent(id, { ...activeSpace().space.agent, paused: false }),
     activate(id) {
         for (const item of everyTab()) {
             updateTab(item.id, current => ({ ...current, active: current.id === id, unloaded: current.id === id ? false : current.unloaded, multiselected: false }));

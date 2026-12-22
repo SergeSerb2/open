@@ -18,6 +18,7 @@ export interface Row {
   muted: boolean;
   splitId: string | null;
   sublabel: string | null;
+  agent: boolean;
 }
 
 export interface Folder {
@@ -70,12 +71,18 @@ export interface Item {
   folder?: Folder;
 }
 
+export interface SpaceAgent {
+  name: string;
+  paused: boolean;
+}
+
 export interface Space {
   id: string;
   name: string;
   icon: string | null;
   lockEnabled: boolean;
   locked: boolean;
+  agent: SpaceAgent | null;
 }
 
 export interface SidebarModel {
@@ -208,6 +215,8 @@ export interface SidebarRemote {
   toggleSpaceLock(id: string): void;
   lockSpacesNow(): void;
   requestSpaceUnlock(): void;
+  stopAgent(spaceId: string): void;
+  continueAgent(spaceId: string): void;
   openSpaceMenu(id: string): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;
