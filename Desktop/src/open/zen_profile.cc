@@ -49,6 +49,8 @@ constexpr size_t kMaxUrl = 64 * 1024;
 constexpr size_t kMaxName = 400;
 constexpr size_t kMaxTitle = 1024;
 constexpr size_t kMaxIcon = 64 * 1024;
+// All icons together, with their addresses. Many tabs can name one icon.
+constexpr size_t kMaxIcons = 32 * 1024 * 1024;
 // The history service deletes older visits.
 constexpr base::TimeDelta kHistoryAge = base::Days(90);
 
@@ -290,7 +292,7 @@ class SidebarReader {
   // Nothing is used unless all of it can be used.
   std::optional<ZenSidebar> Read() {
     const auto* tabs = source_->FindList("tabs");
-    if (!tabs || tabs->size() > kMaxTabs || !ReadSpaces() || !ReadFolders())
+    if (!tabs || !ReadSpaces() || !ReadFolders())
       return std::nullopt;
     for (const auto& tab : *tabs) {
       if (!tab.is_dict() || !ReadTab(tab.GetDict()))
@@ -332,9 +334,11 @@ class SidebarReader {
     std::string split;
   };
 
+  // Each window of a session repeats the Spaces, the folders and the synced
+  // tabs. The limits count an item once.
   bool ReadSpaces() {
     const auto* rows = source_->FindList("spaces");
-    if (!rows || rows->empty() || rows->size() > kMaxSpaces)
+    if (!rows || rows->empty())
       return false;
     std::string first;
     for (const auto& value : *rows) {
@@ -344,6 +348,8 @@ class SidebarReader {
         return false;
       if (spaces_.contains(source))
         continue;
+      if (spaces_.size() == kMaxSpaces)
+        return false;
       if (first.empty())
         first = source;
       const auto id = StableId("space", source);
@@ -374,15 +380,17 @@ class SidebarReader {
     if (!rows)
       return !source_->contains("folders") ||
              source_->Find("folders")->is_none();
-    if (rows->size() > kMaxFolders)
-      return false;
     for (const auto& value : *rows) {
       const auto* row = value.GetIfDict();
       const auto source = row ? Text(*row, "id") : std::string();
       if (source.empty())
         return false;
+      if (folders_.contains(source))
+        continue;
+      if (folders_.size() == kMaxFolders)
+        return false;
       auto name = Clean(Text(*row, "name"), kMaxName);
-      folders_.try_emplace(
+      folders_.emplace(
           source,
           SourceFolder{StableId("folder", source), Text(*row, "workspaceId"),
                        name.empty() ? "Folder" : std::move(name),
@@ -497,8 +505,11 @@ class SidebarReader {
       source = key + base::NumberToString(copies_[key]++);
     }
     const auto id = StableId("tab", source);
-    if (!tabs_.insert(id).second)
+    if (tabs_.contains(id))
       return true;
+    if (tabs_.size() == kMaxTabs)
+      return false;
+    tabs_.insert(id);
 
     const auto title = Clean(Text(*entry, "title"), kMaxTitle);
     auto row = Dict()
@@ -856,16 +867,23 @@ void ReadIcons(const Path& path, ZenProfile& profile) {
   CopiedDatabase icons(path);
   if (!icons.ok())
     return;
+  // The file can repeat a page or an icon any number of times. Each address
+  // gets one page, and each page a few candidates.
   std::map<int64_t, GURL> pages;
   sql::Statement page_rows(icons->GetReadonlyStatement(
-      "SELECT id,page_url FROM moz_pages_w_icons"));
-  while (page_rows.Step()) {
-    if (auto it = wanted.find(page_rows.ColumnString(1)); it != wanted.end())
-      pages.emplace(page_rows.ColumnInt64(0), it->second);
+      "SELECT id,page_url FROM moz_pages_w_icons WHERE length(page_url)<=?"));
+  page_rows.BindInt64(0, kMaxUrl);
+  while (!wanted.empty() && page_rows.Step()) {
+    if (auto it = wanted.find(page_rows.ColumnString(1)); it != wanted.end()) {
+      pages.emplace(page_rows.ColumnInt64(0), std::move(it->second));
+      wanted.erase(it);
+    }
   }
+  size_t total = 0;
   sql::Statement rows(icons->GetReadonlyStatement(
-      "SELECT i.icon_url,i.data FROM moz_icons_to_pages m JOIN moz_icons i ON "
-      "i.id=m.icon_id WHERE m.page_id=? AND length(i.data) BETWEEN 8 AND ? "
+      "SELECT i.icon_url,i.data FROM (SELECT icon_id FROM moz_icons_to_pages "
+      "WHERE page_id=? LIMIT 32) m JOIN moz_icons i ON i.id=m.icon_id "
+      "WHERE length(i.data) BETWEEN 8 AND ? AND length(i.icon_url)<=? "
       "ORDER BY abs(i.width-32),i.id"));
   constexpr auto kPng =
       std::to_array<uint8_t>({0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'});
@@ -873,12 +891,16 @@ void ReadIcons(const Path& path, ZenProfile& profile) {
     rows.Reset(/*clear_bound_vars=*/true);
     rows.BindInt64(0, id);
     rows.BindInt64(1, kMaxIcon);
+    rows.BindInt64(2, kMaxUrl);
     while (rows.Step()) {
       auto png = rows.ColumnBlobAsVector(1);
       GURL icon(rows.ColumnString(0));
       if (icon.is_valid() && icon.SchemeIsHTTPOrHTTPS() &&
           png.size() > kPng.size() &&
           std::ranges::equal(base::span(png).first(kPng.size()), kPng)) {
+        total += png.size() + icon.spec().size();
+        if (total > kMaxIcons)
+          return;
         profile.icons.push_back({page, std::move(icon), std::move(png)});
         break;
       }

@@ -10,6 +10,7 @@
     "rootDirs": [".", "./sidebar", "./panels", "./types"]
   },
   "files": [
+    "panels/archive.ts",
     "panels/common.ts",
     "panels/icons.ts",
     "panels/library.ts",

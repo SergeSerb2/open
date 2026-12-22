@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@
 namespace open_desktop {
 
 inline constexpr size_t kMaxFolderDepth = 5;
+inline constexpr size_t kMaxSplitPanes = 4;
 
 // The disk copy of a profile's sidebar. It depends on //base only, because
 // ProfileImpl starts to read it before any window can need it. All file work is
@@ -79,19 +81,21 @@ class SidebarFile : public base::SupportsUserData::Data {
   const std::string& id() const { return id_; }
 
   // Replaces the document and writes it. A failed write is tried again until
-  // it succeeds. Returns false and keeps the old document if the new one is
-  // inconsistent, or if the file on disk must not be replaced.
-  bool Write(base::DictValue document);
-  // Reports that the last good document stays, until a later one is good.
-  void ReportInconsistent();
-  // Tries a failed write again now.
+  // it succeeds, at the latest when the profile goes away. Returns false and
+  // keeps the old document if the file on disk must not be replaced, if the new
+  // document is inconsistent, or if it lacks a stored pin, split or pane whose
+  // ID is not in `released`. The last two are Open's own mistakes, so error()
+  // reports them until a later document is good.
+  bool Write(base::DictValue document,
+             const std::set<std::string>& released = {});
+  // Writes the newest document now if it is not known to be on disk.
   void Flush();
   // True once a good file is on disk.
   bool durable() const { return durable_; }
   uint64_t dirty_generation() const { return dirty_; }
   uint64_t committed_generation() const { return committed_; }
   // Why the newest document is not on disk.
-  Error error() const { return error_; }
+  Error error() const { return rejected_ ? Error::kInconsistent : error_; }
   // Runs when durable() or error() changes.
   void set_observer(base::RepeatingClosure observer) {
     observer_ = std::move(observer);
@@ -108,6 +112,7 @@ class SidebarFile : public base::SupportsUserData::Data {
 
   explicit SidebarFile(base::FilePath path);
   void OnRead(ReadResult result);
+  void SetRejected(bool rejected);
   void Submit();
   void OnWritten(uint64_t generation, Error error);
 
@@ -122,7 +127,10 @@ class SidebarFile : public base::SupportsUserData::Data {
   std::optional<base::DictValue> document_;
   uint64_t dirty_ = 0;
   uint64_t committed_ = 0;
+  // The result of the newest finished write.
   Error error_ = Error::kNone;
+  // The windows show something that must not replace the document.
+  bool rejected_ = false;
   base::OneShotTimer retry_;
   base::TimeDelta retry_delay_;
   base::WeakPtrFactory<SidebarFile> weak_{this};
