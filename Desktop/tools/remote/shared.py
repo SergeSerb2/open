@@ -39,7 +39,8 @@ def prepare():
     out = Path("out/Open")
     shutil.copyfile(__file__, out / "open-link.py")
     (out / "open-link.log").write_text("")
-    binding = re.compile(rb"(?m)^[ \t]+pool\s*=\s*([^\n]+)$")
+    # A blank line would end the rule before its remaining bindings.
+    binding = re.compile(rb"(?m)^[ \t]+pool[ \t]*=[ \t]*([^\n]+)\n")
     pools = {b"console", b"build_toolchain_action_pool",
              b"build_toolchain_apple_bundle_pool", b"build_toolchain_link_pool"}
     changed = links = 0
@@ -73,6 +74,8 @@ def prepare():
             changed += 1
     if not changed or links != 1:
         raise RuntimeError("incomplete shared M5 graph")
+    subprocess.run(["third_party/ninja/ninja", "-C", out, "-t", "rules"],
+                   stdout=subprocess.DEVNULL, check=True)
     print("shared M5 manifests", changed, "local slots 1 + scanner 1")
 
 

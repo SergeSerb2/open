@@ -19,15 +19,17 @@ cmp "$kit/args.gn" out/Open/args.gn
 if [[ -f "$kit/shared-m5" ]]; then
   cmp "$kit/shared.py" out/Open/open-link.py
   grep -Fq 'open-link.py link' out/Open/toolchain.ninja
-  find out/Open -name '*.ninja' -type f -print0 |
-    xargs -0 awk '/^[[:space:]]+pool[[:space:]]*=/ {print FILENAME; exit 1}'
 fi
 # Siso creates a separate semaphore per Ninja pool, capped by local_jobs.
 # Mac GN declares action, apple_bundle and link. The other three slots
 # are default, console and scanner. Reject rules which would route local
 # work through a separate rewrapper semaphore. Siso's native REAPI uses
 # remote_wrapper on the worker, independent of use_remote_exec_wrapper.
-find out/Open -name '*.ninja' -type f -print0 | xargs -0 awk '/^pool / {print $2}' | LC_ALL=C sort > "$log/pools"
+find out/Open -name '*.ninja' -type f -print0 |
+  xargs -0 awk -v shared="$(test -f "$kit/shared-m5" && echo 1 || echo 0)" '
+    /^pool / {print $2}
+    shared && /^[[:space:]]+pool[[:space:]]*=/ {print FILENAME; exit 1}
+  ' | LC_ALL=C sort > "$log/pools"
 cat "$log/pools"
 printf '%s\n' build_toolchain_action_pool build_toolchain_apple_bundle_pool build_toolchain_link_pool |
   cmp - "$log/pools"
