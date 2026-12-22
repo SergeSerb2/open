@@ -686,7 +686,7 @@ class Flows(BrowserFlows):
             self.key("Enter")
             self.browser.wait_for_load(self.root, expected_url=url)
             assert not self.bar()["open"] and self.state()["content"]["tab"] == self.root
-        # A bar that opens while the last one fades takes its place in front.
+        # A bar that opens while the last one fades stays and works.
         for chord, newtab in (("Accel+L", False), ("Accel+T", True)):
             self.key("Accel+L")
             self.key("Escape")
@@ -721,9 +721,16 @@ class Flows(BrowserFlows):
         self.call("input.type", window=peer, text="closing")
         assert self.call("ui.state", window=peer)["urlbar"]["open"]
         self.call("tab.close", tab=self.call("ui.state", window=peer)["content"]["tab"])
-        wait_until(lambda: peer not in [w["id"] for w in self.call("window.list")]
-                   or not self.call("ui.state", window=peer)["urlbar"]["open"],
-                   timeout=5, what="end of the other bar")
+
+        def ended():
+            try:
+                return not self.call("ui.state", window=peer)["urlbar"]["open"]
+            except ProtocolError as error:
+                if error.code != "no_such_window":
+                    raise
+                return True
+
+        wait_until(ended, timeout=5, what="end of the other bar")
         # Negative control: a tab that is not shown leaves the bar open.
         behind = self.page("behind")
         self.activate(self.root)
