@@ -119,12 +119,12 @@ export class Device {
     return program;
   }
 
-  texture(width: number, height: number, format: number, filter: number, wrap: number, data?: Float32Array): WebGLTexture {
+  texture(width: number, height: number, format: number, filter: number, wrap: number, data?: Float32Array, levels = 99): WebGLTexture {
     const {gl} = this;
     const texture = gl.createTexture();
     this.textures.push(texture);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    const mips = filter === gl.LINEAR_MIPMAP_LINEAR ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1;
+    const mips = filter === gl.LINEAR_MIPMAP_LINEAR ? Math.min(levels, Math.floor(Math.log2(Math.max(width, height))) + 1) : 1;
     gl.texStorage2D(gl.TEXTURE_2D, mips, format, width, height);
     if (data) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, data);
@@ -136,9 +136,9 @@ export class Device {
     return texture;
   }
 
-  target(width: number, height: number, format: number, filter: number, wrap: number, depth = false): Target {
+  target(width: number, height: number, format: number, filter: number, wrap: number, depth = false, levels?: number): Target {
     const {gl} = this;
-    const texture = this.texture(width, height, format, filter, wrap);
+    const texture = this.texture(width, height, format, filter, wrap, undefined, levels);
     const frame = gl.createFramebuffer();
     this.frames.push(frame);
     gl.bindFramebuffer(gl.FRAMEBUFFER, frame);

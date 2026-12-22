@@ -43,7 +43,7 @@ export interface Eye {
 
 const SUN_SIZE = 1024, SUN_HALF = 15.5;
 const SUN_CENTER: Vec = [0, 11, 5];
-const CELLS: [number, number] = [288, 176];
+const CELLS: [number, number] = [240, 144];
 const FAR_CELLS: [number, number] = [160, 96];
 
 // The scene keeps its speed on a large display: above this it draws fewer
@@ -114,7 +114,7 @@ export class Lift {
     this.farSheet = device.grid(FAR_CELLS[0], FAR_CELLS[1]);
     this.disc = device.grid(48, 6);
     this.cord = device.grid(128, 1);
-    this.sunMap = device.target(SUN_SIZE, SUN_SIZE, gl.RGBA16F, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE, true);
+    this.sunMap = device.target(SUN_SIZE, SUN_SIZE, gl.RGBA16F, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE, true, 5);
     this.creases = device.target(1024, 1024, gl.RGBA8, gl.LINEAR_MIPMAP_LINEAR, gl.REPEAT);
     if (aniso) {
       gl.bindTexture(gl.TEXTURE_2D, this.creases.texture);
@@ -230,7 +230,7 @@ export class Lift {
       if (away) {
         away.step(touch, this.weather, this.time);
       } else {
-        this.cloth.step({...this.air(), ...touch}, 8);
+        this.cloth.step({...this.air(), ...touch}, 6);
       }
       this.owed -= STEP;
     }
@@ -300,7 +300,10 @@ export class Lift {
 
   private drawOutside(away: Away) {
     const look = this.look();
-    away.drawSky(look);
+    // The flat window hides everything behind it.
+    if (look.weather.calm < 1) {
+      away.drawSky(look);
+    }
     this.clear();
     away.draw(look);
   }

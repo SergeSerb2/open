@@ -101,7 +101,7 @@ void main() {
 
 // Other people's balloons: envelope, basket and lines in one shape. Rows 0-3
 // are the basket, the others the envelope.
-export const FLEET_ROWS = 34;
+export const FLEET_ROWS = 28;
 export const FLEET_VERTEX = `
 layout(location = 0) in vec2 aCell;
 ${EYE}${HULL_SHAPE}
@@ -308,6 +308,10 @@ vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), 
 void main() {
   vec4 page = texture(uPage, vec2(vAt.x, 1. - vAt.y));
   if (page.a < .5) discard;
+  if (uCalm >= 1.) {
+    outColor = vec4(page.rgb, 1.);
+    return;
+  }
   vec3 ink = linear(page.rgb);
   vec3 view = normalize(uEye - vPlace), n = normalize(vAcross);
   if (dot(n, view) < 0.) n = -n;
@@ -327,13 +331,18 @@ void main() {
   float shine = pow(max(dot(n, normalize(view + uSunward)), 0.), 24.) * .05;
   c = film(c + uDaylight * shine);
   // Brass rings hold the lines.
-  for (int i = 0; i < 7; i++) {
-    float e = ${EYELETS.map((e, i) => (i < 6 ? `i == ${i} ? ${e} : ` : `${e}`)).join('')};
-    vec2 d = (vAt - vec2(e, .985)) * uSpan;
-    float r = length(d), s = fwidth(r);
+  if (m.y > uSpan.y - .4) {
+    vec2 d = vec2(9.);
+    for (int i = 0; i < 7; i++) {
+      float e = ${EYELETS.map((e, i) => (i < 6 ? `i == ${i} ? ${e} : ` : `${e}`)).join('')};
+      vec2 to = (vAt - vec2(e, .985)) * uSpan;
+      if (dot(to, to) < dot(d, d)) d = to;
+    }
+    float r = length(d), s = max(w.x, w.y);
     float ring = smoothstep(.10 + s, .10, r) * smoothstep(.052 - s, .052, r);
-    c = mix(c, film(vec3(1., .60, .20) * (.35 + 1.1 * max(0., dot(normalize(vec3(d.x, -.06, d.y) * sign(r - .076) + vec3(0., -.4, 0.)), uSunward)))), ring * (1. - uCalm));
-    c = mix(c, vec3(.16, .30, .42), smoothstep(.052, .052 - s, r) * (1. - uCalm));
+    float metal = .35 + 1.1 * max(0., dot(normalize(vec3(d.x, -.06, d.y) * sign(r - .076) + vec3(0., -.4, 0.)), uSunward));
+    c = mix(c, film(vec3(1., .60, .20) * metal), ring);
+    c = mix(c, vec3(.16, .30, .42), smoothstep(.052, .052 - s, r));
   }
   outColor = vec4(mix(c, page.rgb, uCalm * uCalm), 1.);
 }`;

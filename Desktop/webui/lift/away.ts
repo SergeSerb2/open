@@ -51,7 +51,7 @@ export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, ta
   yield;
   const sky = device.program('sky', FULL, OUTSIDE);
   yield;
-  const backdrop = device.program('backdrop', FULL, BACKDROP);
+  const backdrop = device.program('backdrop', FULL.replace('0., 1.)', '1., 1.)'), BACKDROP);
   yield;
   const hull = device.program('hull', HULL_VERTEX, HULL_CLOTH);
   yield;
@@ -106,7 +106,7 @@ export class Away {
   }
 
   step(values: Uniforms, weather: Weather, time: number) {
-    this.parts.sail.step({...values, uTime: time, uWind: weather.wind, uCalm: weather.calm, uTall: this.tall}, 8);
+    this.parts.sail.step({...values, uTime: time, uWind: weather.wind, uCalm: weather.calm, uTall: this.tall}, 5);
   }
 
   // Sky and clouds, small. They have no hard edges.
@@ -123,30 +123,26 @@ export class Away {
     device.fill();
   }
 
-  // Sky, clouds and the other balloons, on the page.
-  drawFar({weather: w, time, shared}: Look): Uniforms {
-    const {device, device: {gl}, parts} = this;
+  // The front comes first and the sky last, so that hidden parts cost nothing.
+  draw({weather: w, eye, time, size, shared}: Look) {
+    const {device, device: {gl}, parts, tall} = this;
     const common = {
       ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
       uFlame: scale([1, .46, .12], w.flame * 3.4 + .25), uHull: HULL,
     };
-    parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
-    device.fill();
     gl.enable(gl.DEPTH_TEST);
-    parts.fleet.use({...common, uFleet: this.rigging.fleet, uHues: this.rigging.hues});
-    device.draw(this.fleet, FLEET.length);
-    return common;
-  }
-
-  draw(look: Look) {
-    const {device, device: {gl}, parts, tall} = this, {weather: w, eye, size} = look;
-    const common = this.drawFar(look);
-    parts.hull.use({...common, uCells: [128, 96], uSewn: 0});
-    device.draw(this.hull);
     parts.sheet.use({
       ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: this.page, uCalm: w.calm, uSpan: [WIDE, tall],
       uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
     device.draw(this.sheet);
+    parts.hull.use({...common, uCells: [128, 96], uSewn: 0});
+    device.draw(this.hull);
+    parts.fleet.use({...common, uFleet: this.rigging.fleet, uHues: this.rigging.hues});
+    device.draw(this.fleet, FLEET.length);
+    gl.depthFunc(gl.LEQUAL);
+    parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
+    device.fill();
+    gl.depthFunc(gl.LESS);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
