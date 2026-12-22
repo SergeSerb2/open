@@ -957,8 +957,11 @@ function updateDownloadsView(): void {
     const row = el('div', 'list-row download-row');
     row.dataset['guid'] = item.guid;
     row.dataset['state'] = item.state;
+    const deleted = item.state === 'complete' && !item.file_exists;
     if (item.needs_answer)
       row.dataset['needsAnswer'] = 'true';
+    if (deleted)
+      row.dataset['deleted'] = 'true';
 
     if ((item.state === 'in_progress' || item.state === 'paused') &&
         !item.needs_answer) {
@@ -986,8 +989,12 @@ function updateDownloadsView(): void {
     const sub = el('span', 'row-sub');
     const badge = el(
         'span', 'dl-badge',
-        item.needs_answer ? 'needs review' : item.state.replace('_', ' '));
-    badge.dataset['state'] = item.needs_answer ? 'warning' : item.state;
+        item.needs_answer ? 'needs review' :
+        deleted ? 'Deleted' :
+        item.state.replace('_', ' '));
+    badge.dataset['state'] = item.needs_answer ? 'warning' :
+                             deleted ? 'deleted' :
+                             item.state;
     sub.appendChild(badge);
     const metaParts: string[] = [];
     if (item.total_bytes > 0)
@@ -1002,7 +1009,8 @@ function updateDownloadsView(): void {
     main.appendChild(sub);
 
     main.addEventListener('click', () => {
-      void runCommand(handler, 'downloads.open', {guid: item.guid});
+      if (!deleted)
+        void runCommand(handler, 'downloads.open', {guid: item.guid});
     });
 
     const actions = el('div', 'row-actions');

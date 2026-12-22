@@ -583,6 +583,16 @@ body {
   color: var(--open-flame);
 }
 
+.dl-badge[data-state='deleted'] {
+  background: var(--open-element-bg);
+  color: var(--open-text-quiet);
+}
+
+.download-row[data-deleted='true'] .row-title {
+  color: var(--open-text-quiet);
+  text-decoration: line-through;
+}
+
 .download-row[data-needs-answer='true'] {
   flex-wrap: wrap;
 }

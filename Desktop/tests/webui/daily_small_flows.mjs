@@ -84,6 +84,74 @@ const flows = {
       rmSync(root, {recursive: true, force: true});
     }
   },
+
+  async downloads_deleted() {
+    const root = mkdtempSync(join(tmpdir(), 'open-daily-small-'));
+    let page;
+    try {
+      build(here('../../webui'), root);
+      page = await openPage('library.html', {
+        root, width: 760, height: 640, scale: 2, reducedMotion: true,
+        media: {'prefers-color-scheme': 'light'},
+      });
+      await waitFor(page, 'typeof window.send === "function"', 'library loaded');
+      const payload = {
+        mac: true,
+        otr: false,
+        section: 'downloads',
+        history: {sort: 'date', when: 0, closed_tabs: false, entries: []},
+        downloads: {
+          items: [
+            {
+              guid: 'dl-present', id: 1, filename: 'report.pdf', url: 'https://example.com/report.pdf',
+              host: 'example.com', state: 'complete', paused: false,
+              received_bytes: 12000, total_bytes: 12000, percent: 100, speed: 0,
+              start_time_ms: Date.now(), end_time_ms: Date.now(),
+              file_exists: true, open_when_complete: false, can_resume: false, file_group: 'documents',
+            },
+            {
+              guid: 'dl-missing', id: 2, filename: 'old-installer.dmg', url: 'https://example.com/old.dmg',
+              host: 'example.com', state: 'complete', paused: false,
+              received_bytes: 54000, total_bytes: 54000, percent: 100, speed: 0,
+              start_time_ms: Date.now() - 1000, end_time_ms: Date.now() - 1000,
+              file_exists: false, open_when_complete: false, can_resume: false, file_group: 'other',
+            },
+          ],
+        },
+        media: {enabled: false, folders_pref: '', loading: false, roots: [], items: []},
+        boosts: {enabled: true, items: []},
+        space_routing: {default_external: 'most-recent-space', rules: [], spaces: [], containers: []},
+      };
+      await page.evaluate(`window.send('update', ${JSON.stringify({
+        kind: 'library',
+        section: 'downloads',
+        query: '',
+        customizing: false,
+        navigation: [
+          {id: 'history', label: 'History', detail: '', selected: true},
+          {id: 'downloads', label: 'Downloads', detail: '', selected: true},
+        ],
+        items: [],
+        payload: JSON.stringify(payload),
+      })})`);
+      await waitFor(page, 'document.querySelectorAll(".download-row").length === 2', 'download rows');
+      const rows = await page.evaluate(`(() => [...document.querySelectorAll('.download-row')].map(r => ({
+        guid: r.dataset.guid,
+        deleted: r.dataset.deleted || null,
+        badge: r.querySelector('.dl-badge').textContent.trim(),
+        badgeState: r.querySelector('.dl-badge').dataset.state,
+        hasShow: Boolean(r.querySelector('.dl-show')),
+      })))()`);
+      assert.deepEqual(rows, [
+        {guid: 'dl-present', deleted: null, badge: 'complete', badgeState: 'complete', hasShow: true},
+        {guid: 'dl-missing', deleted: 'true', badge: 'Deleted', badgeState: 'deleted', hasShow: false},
+      ]);
+      await capture(page, 'item2-downloads-deleted.png');
+    } finally {
+      await page?.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
 };
 
 const selected = process.argv.slice(2);

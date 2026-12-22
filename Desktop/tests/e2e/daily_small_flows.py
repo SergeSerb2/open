@@ -15,6 +15,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import wait_until
 from scenarios.p0 import bootstrap_start
+from scenarios.p1 import panel_read
 
 
 def _install_video(browser, window, tab, *, width=320, height=180, muted=False):
@@ -130,6 +131,32 @@ class Flows:
         time.sleep(1.0)
         assert not self._in_pip(tab_v), "auto PiP opened while pref disabled"
         self.call("pref.set", name="media.auto_pip", value=True)
+
+    def downloads_deleted(self):
+        dl_dir = self.browser.profile_dir / "dl-test"
+        dl_dir.mkdir(exist_ok=True)
+        self.call("pref.set", name="download.default_directory", value=str(dl_dir))
+        self.call("tab.open", window=self.window, url=self.fixtures.url("download/missing-check.txt"),
+                  space=self.space, foreground=True)
+        dl_file = dl_dir / "missing-check.txt"
+        wait_until(lambda: dl_file.exists() and dl_file.stat().st_size > 0, timeout=10,
+                   what="download finished on disk")
+        # Remove the file externally before opening Library Downloads.
+        dl_file.unlink()
+        self.call("library.toggle", window=self.window, tab="downloads")
+        wait_until(
+            lambda: panel_read(
+                self.browser, self.window, "library",
+                """(() => {
+                  const row = [...document.querySelectorAll('.download-row')]
+                    .find(r => r.textContent.includes('missing-check.txt'));
+                  return row ? row.querySelector('.dl-badge')?.textContent?.trim() : '';
+                })()""",
+            ) == "Deleted",
+            timeout=10,
+            what="Deleted badge shown after background existence check",
+        )
+        self.call("library.toggle", window=self.window)
 
 
 FLOWS = [name for name in vars(Flows) if not name.startswith("_")]

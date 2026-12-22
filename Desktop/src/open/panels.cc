@@ -1050,6 +1050,8 @@ void Panel::Start() {
     QueryHistory();
     if (section_ == "media")
       ScanMedia();
+    else if (section_ == "downloads" && download_manager_)
+      download_manager_->CheckForHistoryFilesRemoval();
   } else if (kind_ == "settings") {
     Load(GURL("chrome://open-sidebar/settings.html"));
     update_changes_ = updates::Observe(
@@ -1149,6 +1151,8 @@ void Panel::SelectSection(const std::string& section) {
       QueryHistory();
     } else if (section_ == "media") {
       ScanMedia();
+    } else if (section_ == "downloads" && download_manager_) {
+      download_manager_->CheckForHistoryFilesRemoval();
     }
   }
   Update();
@@ -1171,6 +1175,8 @@ void Panel::ShowSectionTemporarily(const std::string& section) {
     QueryHistory();
   } else if (section_ == "media") {
     ScanMedia();
+  } else if (section_ == "downloads" && download_manager_) {
+    download_manager_->CheckForHistoryFilesRemoval();
   }
   Update();
 }
