@@ -1,0 +1,421 @@
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
+@@ -169,7 +169,16 @@
+   // ExtensionsContainerViews:
+   void UpdateSidePanelState(bool is_active) override;
+ 
++  static constexpr int kSidebarRowHeight = 34;
++
++  bool IsSidebarRowMode() const;
++  bool IsNarrowRailMode() const;
++  bool HasPinnedExtensions() const;
++  int GetSidebarRowHeight() const;
++  void SyncOpenLayoutMode();
++
+   // ToolbarIconContainerView:
++  bool GetHighlighted() const override;
+   void UpdateAllIcons() override;
+   bool GetDropFormats(int* formats,
+                       std::set<ui::ClipboardFormatType>* format_types) override;
+@@ -337,9 +346,14 @@
+   // Updates the `request_access_button_` given the current `web_contents`.
+   void UpdateRequestAccessButton(content::WebContents& web_contents);
+ 
++  // Updates the sidebar extension row visibility and layout.
++  void UpdateSidebarRowState();
++
+   // Maybe displays the In-Product-Help with a specific priority order.
+   void MaybeShowIPH();
+ 
++  bool in_sidebar_row_mode_ = false;
++
+   // Tracks the previously active web contents to differentiate tab switches
+   // from navigations.
+   base::WeakPtr<content::WebContents> active_web_contents_;
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -18,6 +18,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "open/overlays.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -517,6 +518,10 @@
+ 
+ bool ExtensionsToolbarDesktop::ShouldForceVisibility(
+     const std::string& extension_id) const {
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    return false;
++  }
++
+   if (popped_out_action_.has_value() &&
+       popped_out_action_.value() == extension_id) {
+     return true;
+@@ -726,12 +731,7 @@
+ }
+ 
+ gfx::Size ExtensionsToolbarDesktop::GetToolbarActionSize() {
+-  constexpr gfx::Size kDefaultSize(28, 28);
+-  BrowserView* const browser_view =
+-      BrowserView::GetBrowserViewForBrowser(browser_);
+-  return browser_view
+-             ? browser_view->toolbar_button_provider()->GetToolbarButtonSize()
+-             : kDefaultSize;
++  return gfx::Size(28, 28);
+ }
+ 
+ void ExtensionsToolbarDesktop::MovePinnedActionBy(const std::string& action_id,
+@@ -845,6 +845,7 @@
+   }
+ 
+   ReorderAllChildViews();
++  UpdateSidebarRowState();
+   UpdateContainerVisibility();
+ }
+ 
+@@ -852,6 +853,7 @@
+     const ToolbarActionsModel::ActionId& action_id) {
+   CreateActionViewForId(action_id);
+   ReorderAllChildViews();
++  UpdateSidebarRowState();
+ 
+   // Auto hide mode should not become visible due to extensions being added,
+   // only due to user interaction.
+@@ -878,6 +880,7 @@
+   }
+ 
+   drop_weak_ptr_factory_.InvalidateWeakPtrs();
++  UpdateSidebarRowState();
+   UpdateContainerVisibilityAfterAnimation();
+   UpdateControlsVisibility();
+ }
+@@ -917,6 +920,8 @@
+     UpdateIconVisibility(it.first);
+   }
+   ReorderAllChildViews();
++  UpdateSidebarRowState();
++  UpdateContainerVisibility();
+ 
+   drop_weak_ptr_factory_.InvalidateWeakPtrs();
+ }
+@@ -1122,11 +1127,10 @@
+ }
+ 
+ size_t ExtensionsToolbarDesktop::WidthToIconCount(int x_offset) {
+-  const int element_padding =
+-      GetLayoutConstant(LayoutConstant::kToolbarElementPadding);
++  constexpr int kElementPadding = 2;
+   size_t unclamped_count =
+-      std::max((x_offset + element_padding) /
+-                   (GetToolbarActionSize().width() + element_padding),
++      std::max((x_offset + kElementPadding) /
++                   (GetToolbarActionSize().width() + kElementPadding),
+                0);
+   return std::min(unclamped_count,
+                   toolbar_view_model_->GetAllActionIds().size());
+@@ -1175,7 +1179,91 @@
+   }
+ }
+ 
++bool ExtensionsToolbarDesktop::IsSidebarRowMode() const {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (!browser_view) {
++    return false;
++  }
++  const auto mode = open_desktop::GetFrameMode(browser_view);
++  if (mode.little || mode.welcome || mode.rail) {
++    return false;
++  }
++  const auto placement = open_desktop::GetSidebarPlacement(browser_view);
++  return !mode.horizontal || placement.card;
++}
++
++bool ExtensionsToolbarDesktop::IsNarrowRailMode() const {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (!browser_view) {
++    return false;
++  }
++  const auto mode = open_desktop::GetFrameMode(browser_view);
++  return !mode.little && !mode.welcome && mode.rail;
++}
++
++bool ExtensionsToolbarDesktop::HasPinnedExtensions() const {
++  return !toolbar_view_model_->GetPinnedActionIds().empty();
++}
++
++int ExtensionsToolbarDesktop::GetSidebarRowHeight() const {
++  return (IsSidebarRowMode() && HasPinnedExtensions()) ? kSidebarRowHeight : 0;
++}
++
++bool ExtensionsToolbarDesktop::GetHighlighted() const {
++  if (IsSidebarRowMode()) {
++    return false;
++  }
++  return ToolbarIconContainerView::GetHighlighted();
++}
++
++void ExtensionsToolbarDesktop::SyncOpenLayoutMode() {
++  const bool sidebar_row = IsSidebarRowMode();
++  if (in_sidebar_row_mode_ != sidebar_row) {
++    in_sidebar_row_mode_ = sidebar_row;
++    extensions_button_->SetProperty(views::kViewIgnoredByLayoutKey,
++                                    sidebar_row);
++    extensions_button_->SetVisible(!sidebar_row);
++    if (request_access_button_) {
++      request_access_button_->SetProperty(views::kViewIgnoredByLayoutKey,
++                                          sidebar_row);
++      if (sidebar_row) {
++        request_access_button_->SetVisible(false);
++      }
++    }
++    if (close_side_panel_button_) {
++      close_side_panel_button_->SetProperty(views::kViewIgnoredByLayoutKey,
++                                            sidebar_row);
++      if (sidebar_row) {
++        close_side_panel_button_->SetVisible(false);
++      }
++    }
++    for (const auto& it : icons_) {
++      UpdateIconVisibility(it.first);
++    }
++    UpdateHighlight();
++    GetAnimatingLayoutManager()->ResetLayout();
++  }
++  UpdateContainerVisibility();
++}
++
++void ExtensionsToolbarDesktop::UpdateSidebarRowState() {
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_)) {
++    open_desktop::InvalidateSidebarHeader(browser_view);
++  }
++}
++
+ bool ExtensionsToolbarDesktop::ShouldContainerBeVisible() const {
++  if (IsNarrowRailMode()) {
++    return false;
++  }
++
++  if (IsSidebarRowMode()) {
++    return HasPinnedExtensions();
++  }
++
+   // The container (and extensions-menu button) should not be visible if we have
+   // no extensions.
+   if (!toolbar_view_model_->HasAnyExtensions()) {
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1411,10 +1411,12 @@
+ #endif
+ 
+     auto& top = layout.children.at(views().top_container);
++    const int ext_row_h =
++        open_desktop::SidebarExtensionRowHeight(views().browser_view);
+     top.bounds = gfx::Rect(strip.bounds.x() + kPadding,
+                            strip.bounds.y() + (placement.card ? 3 : 0),
+                            width - 2 * kPadding,
+-                           open_desktop::kSidebarHeaderHeight);
++                           open_desktop::kSidebarHeaderHeight + ext_row_h);
+     if (horizontal || mode.little) {
+       const int space = mode.little ? 0 : width;
+       const int height = mode.little ? 52 : open_desktop::kSidebarHeaderHeight;
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -553,9 +553,12 @@
+   const auto placement = open_desktop::GetSidebarPlacement(browser_view());
+   if (placement.card ||
+       !open_desktop::GetFrameMode(browser_view()).horizontal) {
++    const int ext_row_h =
++        open_desktop::SidebarExtensionRowHeight(browser_view());
+     available.Inset(gfx::Insets::TLBR(
+-        open_desktop::kSidebarHeaderHeight + (placement.card ? 2 : 0), 0, 0,
+-        0));
++        open_desktop::kSidebarHeaderHeight + ext_row_h +
++            (placement.card ? 2 : 0),
++        0, 0, 0));
+   }
+ 
+   // Just so that there's never a zero-size tabstrip.
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+@@ -39,8 +39,11 @@
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/native_theme/native_theme.h"
++#include "open/chrome_views.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/flood_fill_ink_drop_ripple.h"
+ #include "ui/views/animation/ink_drop.h"
++#include "ui/views/animation/ink_drop_highlight.h"
+ #include "ui/views/animation/ink_drop_impl.h"
+ #include "ui/views/animation/ink_drop_host.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+@@ -80,8 +83,26 @@
+       delegate_(delegate) {
+   ConfigureInkDrop(this);
+   views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 8);
+-  views::InkDrop::Get(this)->SetHighlightOpacity(0.07f);
+-  views::InkDrop::Get(this)->SetVisibleOpacity(0.10f);
++  views::InkDrop::Get(this)->SetCreateHighlightCallback(base::BindRepeating(
++      [](views::View* host) {
++        const SkColor fg =
++            open_desktop::QuietInkColor(open_desktop::IsDarkTheme(host));
++        auto highlight = std::make_unique<views::InkDropHighlight>(
++            gfx::SizeF(host->size()), SkColorSetA(fg, SK_AlphaOPAQUE));
++        highlight->set_visible_opacity(0x12 / 255.f);
++        return highlight;
++      },
++      this));
++  views::InkDrop::Get(this)->SetCreateRippleCallback(base::BindRepeating(
++      [](views::View* host) -> std::unique_ptr<views::InkDropRipple> {
++        const SkColor fg =
++            open_desktop::QuietInkColor(open_desktop::IsDarkTheme(host));
++        return std::make_unique<views::FloodFillInkDropRipple>(
++            views::InkDrop::Get(host), host->size(),
++            host->GetLocalBounds().CenterPoint(),
++            SkColorSetA(fg, SK_AlphaOPAQUE), 0x1e / 255.f);
++      },
++      this));
+   SetHideInkDropWhenShowingContextMenu(false);
+   SetShowInkDropWhenHotTracked(true);
+   SetID(VIEW_ID_BROWSER_ACTION);
+--- a/chrome/browser/ui/views/toolbar/toolbar_icon_container_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_icon_container_view.h
+@@ -43,7 +43,7 @@
+ 
+   views::View* main_item() { return main_item_; }
+ 
+-  bool GetHighlighted() const;
++  virtual bool GetHighlighted() const;
+ 
+   // views::View:
+   void OnThemeChanged() override;
+@@ -63,6 +63,7 @@
+ 
+  protected:
+   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
++  void UpdateHighlight();
+ 
+  private:
+   // Responsible for painting a roundrect border for the owning view.
+@@ -95,8 +96,6 @@
+   // views::WidgetObserver:
+   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
+ 
+-  void UpdateHighlight();
+-
+   // Called by |button| when its ink drop highlighted state changes.
+   void OnButtonHighlightedChanged(views::Button* button);
+ 
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -189,6 +189,7 @@
+   ExtensionsToolbarDesktop* extensions_container_for_testing() const {
+     return extensions_container_;
+   }
++  int GetSidebarExtensionRowHeight() const;
+   ToolbarButton* forward_button() const { return forward_; }
+   // Returns the Views extensions (puzzle piece) button, or null if the toolbar
+   // doesn't host the Views extensions container (e.g. when
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1429,6 +1429,11 @@
+                                : nullptr;
+ }
+ 
++int ToolbarView::GetSidebarExtensionRowHeight() const {
++  return extensions_container_ ? extensions_container_->GetSidebarRowHeight()
++                               : 0;
++}
++
+ views::LabelButton* ToolbarView::GetGlicButton() {
+   return glic_button_view_;
+ }
+@@ -1608,7 +1613,16 @@
+     }
+     constexpr int row_height = open_desktop::kAddressToolbarHeight;
+     constexpr int btn = 28;
+-    const int top_y = std::max(0, (height() - row_height - btn) / 2);
++    const auto mode = open_desktop::GetFrameMode(browser_view_);
++    const auto placement = open_desktop::GetSidebarPlacement(browser_view_);
++    const bool in_sidebar = !mode.horizontal || placement.card;
++    const bool sidebar_ext_row = in_sidebar && !mode.rail;
++    if (extensions_container_) {
++      extensions_container_->SyncOpenLayoutMode();
++    }
++    const int ext_row_h = sidebar_ext_row ? GetSidebarExtensionRowHeight() : 0;
++    const int base_h = std::max(row_height, height() - ext_row_h);
++    const int top_y = std::max(0, (base_h - row_height - btn) / 2);
+     auto place = [&](views::View* v, int x, int y, int w, int h, bool vis) {
+       if (!v) return;
+       v->SetVisible(vis);
+@@ -1618,8 +1632,6 @@
+     int start = 0;
+     bool show_menu = true;
+ #if BUILDFLAG(IS_MAC)
+-    const auto mode = open_desktop::GetFrameMode(browser_view_);
+-    const auto placement = open_desktop::GetSidebarPlacement(browser_view_);
+     if (!browser_view_->IsFullscreen() &&
+         (!mode.right || (mode.horizontal && !placement.over_page))) {
+       start = std::max(0, open_desktop::CaptionWidth(browser_view_) -
+@@ -1632,20 +1644,7 @@
+       start += btn;
+     place(sidebar_toggle_, start, top_y, std::max(0, width() - start), btn, true);
+     open_desktop::UpdateTopRowControls(sidebar_toggle_, in_split);
+-    int ext_w = 0;
+-    if (extensions_container_ && extensions_container_->GetVisible()) {
+-      ext_w = std::min(extensions_container_->GetPreferredSize().width(),
+-                       std::max(0, width() - 72));
+-      place(extensions_container_, width() - ext_w,
+-            height() - row_height + (row_height - btn) / 2, ext_w, btn, true);
+-    }
+-    const int addr_w = std::max(0, width() - ext_w);
+-    place(addr_row, 0, height() - row_height, addr_w, row_height, true);
+-    // The header already has the sidebar padding. A painted tab has one
+-    // margin on both sides and the space page has another on the left.
+-    const bool in_sidebar =
+-        !open_desktop::GetFrameMode(browser_view_).horizontal ||
+-        open_desktop::GetSidebarPlacement(browser_view_).card;
++    const int addr_y = base_h - row_height;
+ #if BUILDFLAG(IS_MAC)
+     // On Mac the horizontal row already follows the page edges.
+     const int margin = in_sidebar ? 2 : 0;
+@@ -1653,8 +1652,34 @@
+     const int margin = in_sidebar ? 2 : 1;
+ #endif
+     const int left = in_sidebar ? 2 * margin : margin;
++    int ext_w = 0;
++    if (!sidebar_ext_row && !mode.rail && extensions_container_ &&
++        extensions_container_->GetVisible()) {
++      ext_w = std::min(extensions_container_->GetPreferredSize().width(),
++                       std::max(0, width() - 72));
++      place(extensions_container_, width() - ext_w,
++            addr_y + (row_height - btn) / 2, ext_w, btn, true);
++    }
++    const int addr_w = std::max(0, width() - ext_w);
++    place(addr_row, 0, addr_y, addr_w, row_height, true);
+     place(location_bar_view_, left, 0, std::max(0, addr_w - left - margin),
+           row_height + 1, true);
++    if (sidebar_ext_row && extensions_container_) {
++      if (ext_row_h > 0) {
++        // Matches LocationBarView::GetLocalBoundsWithoutEndcaps() text inset.
++        constexpr int kPillTextInset = 10;
++        const int row_left = left + kPillTextInset;
++        const int row_w = std::max(0, width() - margin - row_left);
++        place(extensions_container_, row_left, addr_y + row_height + 4, row_w,
++              btn, true);
++      } else {
++        extensions_container_->SetVisible(false);
++        extensions_container_->SetBounds(0, 0, 0, 0);
++      }
++    } else if (mode.rail && extensions_container_) {
++      extensions_container_->SetVisible(false);
++      extensions_container_->SetBounds(0, 0, 0, 0);
++    }
+     return;
+   }
+ 
