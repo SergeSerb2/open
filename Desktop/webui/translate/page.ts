@@ -1559,16 +1559,17 @@
     writeRun(block, piece, piece.parent, piece.originalNodes, parsed);
   }
 
-  // normalize() transfers adjacent text into one survivor. Match the entire
-  // written run before restoring it, without resurrecting removed nodes.
-  function restoreMergedRuns(block: Block): void {
+  function restoreNormalizedText(block: Block): void {
+    const merged = new Set<Node>();
     for (const [parent, children] of block.children) {
+      // Only restore merged text when the whole written run still matches.
       for (let i = 0; i < children.length;) {
         const first = children[i++]!;
         if (!(first instanceof Text) || parentNode(first) !== parent) {
           continue;
         }
         const value = block.text.get(first)!;
+        const start = i;
         let original = value.original;
         let expected = value.expected;
         while (i < children.length) {
@@ -1583,6 +1584,26 @@
         }
         if (expected !== value.expected && data(first) === expected) {
           setData.call(first, original);
+          for (let j = start; j < i; ++j) {
+            merged.add(children[j]!);
+          }
+        }
+      }
+
+      // normalize() also drops text we emptied. Put it back unless the
+      // survivor already contains its words. Never reattach moved text.
+      let before: Node | null = null;
+      for (let i = children.length - 1; i >= 0; --i) {
+        const child = children[i]!;
+        if (parentNode(child) === parent) {
+          before = child;
+        } else if (child instanceof Text && parentNode(child) === null &&
+                   data(child) === '' && !merged.has(child)) {
+          const value = block.text.get(child)!;
+          if (value.original && value.expected === '') {
+            Node.prototype.insertBefore.call(parent, child, before);
+            before = child;
+          }
         }
       }
     }
@@ -1592,7 +1613,7 @@
     blocks.delete(block.root);
     roots.delete(block.ref);
     totalEnqueuedPieces -= block.count;
-    restoreMergedRuns(block);
+    restoreNormalizedText(block);
     for (const id of block.pending) {
       readyQueue.delete(id);
       piecesById.delete(id);
@@ -1886,7 +1907,12 @@
         }
         for (const added of record.addedNodes) {
           if (isConnected(added)) {
-            scanStack.push({node: added, walkSiblings: false});
+            // Moving a subtree need not change any of its translated blocks.
+            if (added instanceof Element && isAncestorSkipped(parentNode(added))) {
+              releaseSubtree(added);
+            } else {
+              scanStack.push({node: added, walkSiblings: false});
+            }
           }
           if (!(added instanceof Element && isBlockOrBreakTag(localName(added)))) {
             charge = true;
@@ -1926,7 +1952,8 @@
       const block = blocks.get(root);
       if (block) {
         if (!current(block)) {
-          retry(block, charge);
+          // New child blocks are independent only after this answer lands.
+          retry(block, charge || block.pending.size > 0);
         }
       } else if (suppressed(root)) {
         retries.get(root)!.last = performance.now();

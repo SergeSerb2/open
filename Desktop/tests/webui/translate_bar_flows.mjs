@@ -1245,6 +1245,34 @@ async function flowPartialFailureShowOriginal() {
   }
 }
 
+async function flowReopenWithAppliedText() {
+  const page = await openBar();
+  try {
+    // Replay the models the controller retains on partial failure and on
+    // Back when the pair has disappeared from the language list.
+    for (const model of [
+      makeModel({state: State.kFailed, errorCode: Err.kEngineCrashed,
+                 translatedPieces: 2, totalPieces: 5}),
+      makeModel({state: State.kTranslated, canTranslate: false,
+                 sourceLanguages: [], targetLanguages: [],
+                 translatedPieces: 5, totalPieces: 5}),
+    ]) {
+      await clearCalls(page);
+      await push(page, model);
+      await page.evaluate(`document.querySelector('[data-action=close]').click()`);
+      assert.equal((await calls(page, 'dismiss')).length, 1);
+      await page.evaluate("window.send('close')");
+      await settle(page);
+      await push(page, model);
+      await page.evaluate(`document.querySelector('[data-action=original]').click()`);
+      assert.equal((await calls(page, 'showOriginal')).length, 1);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function flowInPlaceProgressPreservesFocusAndClick() {
   const page = await openBar('', {width: 640, height: 280});
   try {
@@ -1375,6 +1403,7 @@ const flows = [
   ['rtl_and_left_side', flowRtlAndLeftSide],
   ['contrast_light_and_dark', flowContrastLightAndDark],
   ['partial_failure_show_original', flowPartialFailureShowOriginal],
+  ['reopen_with_applied_text', flowReopenWithAppliedText],
   ['in_place_progress_preserves_focus_and_click', flowInPlaceProgressPreservesFocusAndClick],
   ['capture_comparison_sheets', captureComparisonSheets],
 ];

@@ -748,6 +748,69 @@ async function run() {
   }
 
   try {
+    await living('move_into_editor_restores_subtree',
+        '<div id="wrap"><section><p id="p">Bonjour</p></section></div>' +
+        '<p id="q">Salut</p><div contenteditable><div id="box"></div></div>',
+        async ({main, drain, revert}) => {
+          await drain();
+          assert.equal(await main('[p,q].every(n => n.textContent.includes("EN:"))'), true);
+          await main('box.append(wrap, q)');
+          assert.equal(await main('box.textContent'), 'BonjourSalut');
+          await main("p.firstChild.appendData(' Marie')");
+          await revert();
+          assert.equal(await main('box.textContent'), 'Bonjour MarieSalut');
+        });
+
+    await living('slow_engine_busy_chat', '<div id="chat">Discussion</div>',
+        async ({main, next, apply, pull, revert}) => {
+          let batch = await next();
+          // Empty child blocks change the snapshot without adding engine work.
+          await main(`window.ticker = setInterval(() => {
+            chat.append(document.createElement('p'));
+          }, 40)`);
+          let attempts = 0;
+          try {
+            while (batch && attempts < 8) {
+              assert.equal(batch.pieces[0].text, 'Discussion');
+              attempts++;
+              await sleep(120);
+              await apply(batch);
+              batch = await pull(350);
+            }
+          } finally {
+            await main('clearInterval(ticker)');
+          }
+          assert.ok(attempts > 1 && !batch, 'Unbounded retries: ' + attempts);
+          assert.equal(await main('chat.firstChild.data'), 'Discussion');
+          const settled = await pull(4500);
+          assert.equal(settled?.pieces[0].text, 'Discussion');
+          await apply(settled);
+          assert.match(await main('chat.firstChild.data'), /EN:/);
+          await revert();
+          assert.equal(await main('chat.firstChild.data'), 'Discussion');
+        });
+
+    await living('normalize_empty_translation_gap',
+        '<p id="p">Bonjour <b>monde</b> entier</p><p id="q">Encore <b>un</b> mot</p>' +
+        '<p id="r">Une</p><script>r.append(" autre", " petite", " phrase")</script>',
+        async ({main, next, apply, revert}) => {
+          await main('window.tail = p.lastChild; void 0');
+          const batch = await next();
+          assert.equal(batch.pieces.length, 3);
+          await apply(batch, batch.pieces.map(piece => {
+            if (piece.text.includes('Bonjour')) return 'Hello <b i="0">world</b>';
+            if (piece.text.includes('Encore')) return 'Another <b i="0">one</b> word';
+            return 'OK';
+          }));
+          assert.equal(await main("tail.data === '' && q.lastChild.data === ' word'"), true);
+          await main('p.normalize(); q.lastChild.remove(); r.normalize()');
+          await revert();
+          assert.equal(await main('p.innerHTML'), 'Bonjour <b>monde</b> entier');
+          assert.equal(await main('p.lastChild === tail'), true);
+          assert.equal(await main('q.innerHTML'), 'Encore <b>un</b>');
+          assert.equal(await main('r.textContent'), 'Une autre petite phrase');
+        });
+
     await living('live04_hover_keeps_translation', '<p id="p">Bonjour</p>',
         async ({main, drain, pull}) => {
           await drain();

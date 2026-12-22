@@ -634,7 +634,7 @@ void TranslateController::Dismiss() {
   }
   if (state_ == mojom::TranslateState::kOffered ||
       state_ == mojom::TranslateState::kNeedsDownload ||
-      state_ == mojom::TranslateState::kFailed) {
+      (state_ == mojom::TranslateState::kFailed && !has_applied_translations_)) {
     state_ = mojom::TranslateState::kNone;
   }
   if (web_contents()) {
@@ -855,6 +855,13 @@ void TranslateController::OnPairPlanned(uint64_t token,
                                         mojom::TranslateErrorCode error,
                                         std::string detail) {
   if (token != plan_token_) {
+    return;
+  }
+  // The restored document is still translated even if new text cannot be
+  // translated. Keep its language switch so Show original stays available.
+  if (resume && has_applied_translations_ &&
+      (error != mojom::TranslateErrorCode::kNone || !plan.supported ||
+       plan.legs.empty() || !plan.installed)) {
     return;
   }
   if (error != mojom::TranslateErrorCode::kNone) {
