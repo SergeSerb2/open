@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 class Profile;
 
@@ -16,21 +17,40 @@ std::optional<Level> ParseLevel(std::string_view name);
 // actions works in a real build: --enable-features=OpenAgentActions.
 Level MostLevel();
 
+// One agent, or one program that the person refused. The key says who it is.
+// A name says nothing, because any program can send any name.
 struct Entry {
+  std::string id;
+  std::string name;  // No two agents have the same.
   Level level = Level::kOff;
-  std::string key;  // SHA-256 in hex. Empty: ask the person again.
+  std::string key;    // SHA-256 in hex. Empty for a refused program.
+  bool ask = false;   // The person pressed Stop.
   std::string program;
+  std::string parent;
   double last = 0;  // Milliseconds since the Unix epoch.
   std::string space;
-};
-std::optional<Entry> Load(Profile* profile, const std::string& name);
-void Save(Profile* profile, const std::string& name, const Entry& entry);
 
+  bool blocked() const { return key.empty(); }
+};
+std::vector<Entry> LoadAll(Profile* profile);
+std::optional<Entry> Load(Profile* profile, const std::string& id);
+void Save(Profile* profile, const Entry& entry);
+void Erase(Profile* profile, const std::string& id);
+
+// After two refusals within ten minutes, new programs get no question until the
+// person turns the questions on again in Settings.
+bool AsksNewPrograms(Profile* profile);
+void SetAsksNewPrograms(Profile* profile, bool ask);
+
+std::string NewId();
 std::string NewKey();
 std::string HashKey(std::string_view key);
 
-// A name that another program sent, safe to show to the person.
-std::string CleanName(std::string_view name);
+// Text from another program or a page, safe to show to the person: no line
+// breaks, invisible characters or changes of the text direction.
+std::string CleanText(std::string_view text, size_t max);
+// True if a person can take one name for the other.
+bool LookAlike(const std::string& a, const std::string& b);
 
 }  // namespace open_desktop::agents
 

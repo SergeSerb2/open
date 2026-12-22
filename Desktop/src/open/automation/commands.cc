@@ -263,7 +263,7 @@ constexpr Command kCommands[] = {
     {"protected_media.respond", "tab:s button:s"},
     {"protected_media.set_enabled", "enabled:b"},
     {"agents.state", ""},
-    {"agents.respond", "button:s level:s?"},
+    {"agents.respond", "button:s level:s? remember:b?"},
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
@@ -2227,7 +2227,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!agents::Prompt::Respond(
             *args.FindString("button"),
             agents::ParseLevel(level ? *level : "read")
-                .value_or(agents::Level::kOff)))
+                .value_or(agents::Level::kOff),
+            args.FindBool("remember").value_or(false)))
       return std::move(reply).Run(
           Error("no_such_element", "No such answer in the prompt", Dict()));
     return std::move(reply).Run(Success(Value(Dict())));

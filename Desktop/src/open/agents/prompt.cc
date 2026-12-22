@@ -1,19 +1,22 @@
 #include "open/agents/prompt.h"
 
 #include <utility>
-#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
-#include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/values.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_observer.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/scoped_picture_in_picture_occlusion_observation.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/models/dialog_model.h"
 #include "ui/base/models/dialog_model_field.h"
 #include "ui/base/models/simple_combobox_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/views/controls/button/checkbox.h"
 #include "ui/views/controls/combobox/combobox.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/widget/widget.h"
@@ -24,11 +27,11 @@ namespace open_desktop::agents {
 namespace {
 
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kLevelField);
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kRememberField);
 
-class NativePrompt : public Prompt {
+class NativePrompt : public Prompt, public PictureInPictureOcclusionObserver {
  public:
-  NativePrompt(Answer answer, base::OnceClosure gone)
-      : answer_(std::move(answer)), gone_(std::move(gone)) {
+  explicit NativePrompt(Callback callback) : callback_(std::move(callback)) {
     open_ = this;
   }
   ~NativePrompt() override {
@@ -41,37 +44,35 @@ class NativePrompt : public Prompt {
     }
   }
 
-  void Show(BrowserWindowInterface* window,
-            const std::string& name,
-            const base::FilePath& program,
-            const base::FilePath& parent) {
-    std::vector<ui::SimpleComboboxModel::Item> levels;
-    levels.emplace_back(u"Read pages");
-    if (MostLevel() > Level::kRead) {
-      levels.emplace_back(u"Interact: also click, type and upload");
-      levels.emplace_back(u"Full: also your other Spaces and cookies");
+  void Show(BrowserWindowInterface* window, const Question& question) {
+    text_ = base::JoinString(question.text, "\n");
+    ui::DialogModel::Builder builder;
+    builder.SetInternalName("OpenAgentPrompt")
+        .SetTitle(base::UTF8ToUTF16(question.title));
+    for (const auto& line : question.text) {
+      builder.AddParagraph(ui::DialogModelLabel(base::UTF8ToUTF16(line)));
+    }
+    if (question.levels) {
+      std::vector<ui::SimpleComboboxModel::Item> levels;
+      levels.emplace_back(u"Read pages");
+      if (MostLevel() > Level::kRead) {
+        levels.emplace_back(u"Interact: also click, type and upload");
+        levels.emplace_back(u"Full: also your other Spaces and cookies");
+      }
+      builder.AddCombobox(
+          kLevelField, u"It can",
+          std::make_unique<ui::SimpleComboboxModel>(std::move(levels)));
+    }
+    if (!question.remember.empty()) {
+      builder.AddCheckbox(
+          kRememberField,
+          ui::DialogModelLabel(base::UTF8ToUTF16(question.remember)));
     }
     auto model =
-        ui::DialogModel::Builder()
-            .SetInternalName("OpenAgentPrompt")
-            .SetTitle(base::UTF8ToUTF16(
-                base::StrCat({"Let “", name, "” use Open?"})))
-            .AddParagraph(ui::DialogModelLabel(
-                u"It gets its own Space and works there with your sign-ins. "
-                u"You can watch it, take over or stop it at any time."))
-            .AddParagraph(ui::DialogModelLabel(base::StrCat(
-                {u"Program: ", program.LossyDisplayName(), u"\nStarted by: ",
-                 parent.LossyDisplayName()})))
-            .AddCombobox(
-                kLevelField, u"It can",
-                std::make_unique<ui::SimpleComboboxModel>(std::move(levels)))
-            .AddParagraph(ui::DialogModelLabel(
-                u"Any program can use any name. Allow this only if you just "
-                u"started this agent. Open does not ask yet before an agent "
-                u"sends, buys or deletes something with a button."))
-            .AddOkButton(base::BindOnce(&NativePrompt::Allow,
-                                        weak_.GetWeakPtr()),
-                         ui::DialogModel::Button::Params().SetLabel(u"Allow"))
+        builder
+            .AddOkButton(
+                base::BindRepeating(&NativePrompt::Allow, weak_.GetWeakPtr()),
+                ui::DialogModel::Button::Params().SetLabel(u"Allow"))
             .AddCancelButton(
                 base::BindOnce(&NativePrompt::Refuse, weak_.GetWeakPtr()),
                 ui::DialogModel::Button::Params().SetLabel(u"Don’t Allow"))
@@ -79,70 +80,84 @@ class NativePrompt : public Prompt {
                 base::BindOnce(&NativePrompt::Refuse, weak_.GetWeakPtr()))
             .SetDialogDestroyingCallback(
                 base::BindOnce(&NativePrompt::Gone, weak_.GetWeakPtr()))
-            .OverrideDefaultButton(ui::mojom::DialogButton::kNone)
+            .OverrideDefaultButton(ui::mojom::DialogButton::kCancel)
             .SetEnableInputProtection(true)
             .SetIsAlertDialog()
             .DisableCloseOnDeactivate()
             .Build();
     model_ = model.get();
-    widget_ =
-        chrome::ShowBrowserModal(window, std::move(model))->GetWeakPtr();
+    widget_ = chrome::ShowBrowserModal(window, std::move(model))->GetWeakPtr();
+    // A video window floats over every other window, and a page draws in it.
+    PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
+    cover_.Observe(widget_.get());
+    limit_.Start(FROM_HERE, base::Minutes(2),
+                 base::BindOnce(&views::Widget::Close, widget_));
   }
 
   // Null after the answer.
   static NativePrompt* Open() {
     return open_ && open_->model_ && open_->widget_ ? open_ : nullptr;
   }
+  const std::string& text() const { return text_; }
   views::DialogDelegate* dialog() {
     return widget_->widget_delegate()->AsDialogDelegate();
   }
-  views::Combobox* levels() {
+  template <typename View>
+  View* Find(ui::ElementIdentifier id) {
     return views::ElementTrackerViews::GetInstance()
-        ->GetFirstMatchingViewAs<views::Combobox>(
-            kLevelField, views::ElementTrackerViews::GetContextForWidget(
-                             widget_.get()));
+        ->GetFirstMatchingViewAs<View>(
+            id, views::ElementTrackerViews::GetContextForWidget(widget_.get()));
   }
 
  private:
-  void Allow() {
-    const size_t index =
-        model_->GetComboboxByUniqueId(kLevelField)->selected_index();
-    level_ = static_cast<Level>(index + 1);
-    answered_ = true;
+  bool Allow() {
+    if (covered_) {
+      return false;  // The person cannot see the question.
+    }
+    answer_.allowed = answer_.given = true;
+    if (auto* levels = Find<views::Combobox>(kLevelField)) {
+      answer_.level = static_cast<Level>(*levels->GetSelectedIndex() + 1);
+    }
+    auto* remember = Find<views::Checkbox>(kRememberField);
+    answer_.remember = remember && remember->GetChecked();
+    return true;
   }
-  void Refuse() { answered_ = true; }
+  void Refuse() { answer_.given = true; }
 
   // Runs last, after the button's callback.
   void Gone() {
     model_ = nullptr;
-    if (answered_) {
-      std::move(answer_).Run(level_);
-    } else {
-      std::move(gone_).Run();
+    limit_.Stop();
+    std::move(callback_).Run(answer_);
+  }
+
+  // PictureInPictureOcclusionObserver:
+  void OnOcclusionStateChanged(bool occluded) override {
+    covered_ = occluded;
+    if (occluded) {
+      PictureInPictureWindowManager::ExitPictureInPictureSoon();
     }
   }
 
   static inline NativePrompt* open_ = nullptr;
+  Callback callback_;
   Answer answer_;
-  base::OnceClosure gone_;
-  std::optional<Level> level_;
-  bool answered_ = false;
+  std::string text_;
+  bool covered_ = false;
   raw_ptr<ui::DialogModel> model_ = nullptr;
   base::WeakPtr<views::Widget> widget_;
+  ScopedPictureInPictureOcclusionObservation cover_{this};
+  base::OneShotTimer limit_;
   base::WeakPtrFactory<NativePrompt> weak_{this};
 };
 
 }  // namespace
 
 std::unique_ptr<Prompt> Prompt::Show(BrowserWindowInterface* window,
-                                     const std::string& name,
-                                     const base::FilePath& program,
-                                     const base::FilePath& parent,
-                                     Answer answer,
-                                     base::OnceClosure gone) {
-  auto prompt =
-      std::make_unique<NativePrompt>(std::move(answer), std::move(gone));
-  prompt->Show(window, name, program, parent);
+                                     const Question& question,
+                                     Callback answer) {
+  auto prompt = std::make_unique<NativePrompt>(std::move(answer));
+  prompt->Show(window, question);
   return prompt;
 }
 
@@ -151,14 +166,27 @@ base::Value Prompt::Read() {
   if (!prompt) {
     return base::Value();
   }
-  return base::Value(
-      base::DictValue()
-          .Set("title", prompt->dialog()->GetWindowTitle())
-          .Set("level", LevelName(static_cast<Level>(
-                            *prompt->levels()->GetSelectedIndex() + 1))));
+  base::DictValue state;
+  state.Set("title", prompt->dialog()->GetWindowTitle());
+  state.Set("text", prompt->text());
+  state.Set("default", prompt->dialog()->GetDefaultDialogButton() ==
+                               static_cast<int>(
+                                   ui::mojom::DialogButton::kCancel)
+                           ? "cancel"
+                           : "other");
+  if (auto* levels =
+          prompt->Find<views::Combobox>(kLevelField)) {
+    state.Set("level", LevelName(static_cast<Level>(
+                           *levels->GetSelectedIndex() + 1)));
+  }
+  if (auto* remember =
+          prompt->Find<views::Checkbox>(kRememberField)) {
+    state.Set("remember", remember->GetText());
+  }
+  return base::Value(std::move(state));
 }
 
-bool Prompt::Respond(const std::string& button, Level level) {
+bool Prompt::Respond(const std::string& button, Level level, bool remember) {
   auto* prompt = NativePrompt::Open();
   if (!prompt) {
     return false;
@@ -170,7 +198,17 @@ bool Prompt::Respond(const std::string& button, Level level) {
   if (button != "accept" || level == Level::kOff || level > MostLevel()) {
     return false;
   }
-  prompt->levels()->SetSelectedIndex(static_cast<size_t>(level) - 1);
+  if (auto* levels =
+          prompt->Find<views::Combobox>(kLevelField)) {
+    levels->SetSelectedIndex(static_cast<size_t>(level) - 1);
+  }
+  if (remember) {
+    auto* box = prompt->Find<views::Checkbox>(kRememberField);
+    if (!box) {
+      return false;
+    }
+    box->SetChecked(true);
+  }
   prompt->dialog()->AcceptDialog();
   return true;
 }

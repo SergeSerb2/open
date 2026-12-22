@@ -3,6 +3,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "open/agents/control.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 #include "url/gurl.h"
@@ -39,7 +41,7 @@ class Page : public content::DevToolsAgentHostClient,
              public content::WebContentsObserver,
              public ui::SelectFileDialog::Listener {
  public:
-  Page(content::WebContents* contents, std::string agent);
+  explicit Page(content::WebContents* contents);
   ~Page() override;
 
   void Run(const std::string& command, const Dict& args, Reply reply);
@@ -68,6 +70,14 @@ class Page : public content::DevToolsAgentHostClient,
     int clicks = 1;
   };
   class Download;
+  // What the browser knows about a control before it presses.
+  struct Step {
+    std::string ask, done;       // "click “Send”" and "clicked “Send”"
+    std::vector<std::string> about;  // Lines for the question.
+    std::string reason;          // Empty: no question is necessary.
+    bool clear = false;          // The name says what the control does.
+    bool operator==(const Step&) const = default;
+  };
 
   // content::DevToolsAgentHostClient:
   void DispatchProtocolMessage(content::DevToolsAgentHost* host,
@@ -81,6 +91,7 @@ class Page : public content::DevToolsAgentHostClient,
   // content::WebContentsObserver:
   void DidStopLoading() override;
   void WebContentsDestroyed() override;
+  void PrimaryPageChanged(content::Page& page) override;
 
   // ui::SelectFileDialog::Listener:
   void FileSelected(const ui::SelectedFileInfo& file, int index) override;
@@ -106,6 +117,10 @@ class Page : public content::DevToolsAgentHostClient,
   void Start(std::string command, Dict args);
   void Finish(Dict result);
   void Done(Dict);
+  // Finishes after an action. A page answers an event at once in most cases,
+  // so this waits a moment for the request that needs the person.
+  void Settle(Dict result);
+  void Report(Dict result);
 
   // Bound to the running command. Nothing runs after its reply.
   template <typename Method, typename... Args>
@@ -121,8 +136,8 @@ class Page : public content::DevToolsAgentHostClient,
 
   void ReadFrame(size_t index);
   void OnTree(size_t index, Dict result);
+  void OpenDocument(size_t index, base::OnceCallback<void(Target)> next);
   void MarkFrame(size_t index);
-  void MarkDocument(size_t index, Dict document);
   void OnMarked(size_t index);
   void OnOwner(size_t index, Dict result);
   Dict Trim(const Dict& node, int document) const;
@@ -143,15 +158,36 @@ class Page : public content::DevToolsAgentHostClient,
   void Aim(Button button, Target control, Dict quads);
   void Point(Button button, Target control, gfx::PointF at);
   void OnPointed(Button button, Target control, gfx::PointF at, Dict over);
+  // Reads the control and opens the window for its requests.
+  void Watch(std::string_view done, Target control, base::OnceClosure next);
+  Step Judge(std::string_view ask,
+             std::string_view done,
+             const Dict& facts,
+             bool enter) const;
+  // Continues with `next`, or asks the person first. After an answer it runs
+  // `again`, because the page can be different then.
+  void Decide(Step step, base::OnceClosure next, base::OnceClosure again);
+  void AskPerson(Question question, base::OnceCallback<void(Answer)> next);
+  void ShowQuestion(Question question,
+                    base::OnceCallback<void(Answer)> next,
+                    base::ScopedClosureRunner turn);
+  void OnAnswer(base::OnceCallback<void(Answer)> next, Answer answer);
+  void ClosePrompt();
+  Control& control() const { return Control::For(web_contents()); }
   void Press(Button button, std::string session, gfx::PointF at, int step);
   void Mouse(const std::string& session,
              std::string_view type,
              gfx::PointF at,
              Dict params,
              Next next);
+  void Select(base::ListValue options, Target control);
   void Type(std::string text, Target control);
+  void Focus(std::string text, Target control);
   void Insert(std::string text, std::string session, Dict);
   void Key(const std::string& session, std::string name, int modifiers);
+  void FindFocus(std::string name, int modifiers);
+  void OnFocus(std::string name, int modifiers, Dict facts);
+  void FindFocusAgain(std::string name, int modifiers);
   void Scroll(Dict args);
   void Wheel(std::string to, Target over, Dict quads, Dict metrics);
   void SaveFile(Target link);
@@ -161,8 +197,8 @@ class Page : public content::DevToolsAgentHostClient,
   void SetFiles(const std::vector<ui::SelectedFileInfo>& files);
   void ListTools();
   void CallTool(std::string id, base::Value input);
+  void StartTool(std::string id, base::Value input);
 
-  const std::string agent_;
   scoped_refptr<content::DevToolsAgentHost> host_;
   // The page first, then its frames in other processes.
   std::vector<std::string> sessions_;
@@ -183,6 +219,10 @@ class Page : public content::DevToolsAgentHostClient,
   std::unique_ptr<Download> download_;
   scoped_refptr<ui::SelectFileDialog> picker_;
   Target field_;
+  std::optional<Step> allowed_;  // The step that the person allowed.
+  bool asking_ = false;
+  std::unique_ptr<Prompt> prompt_;
+  base::ScopedClosureRunner turn_;
   base::OneShotTimer timeout_;
   // A hidden page handles input seconds late. This keeps it awake while the
   // agent works.

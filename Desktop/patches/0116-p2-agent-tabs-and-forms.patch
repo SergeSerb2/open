@@ -4,7 +4,7 @@
  #include <utility>
  #include <vector>
  
-+#include "open/agents/agents.h"
++#include "open/agents/guard.h"
  #include "base/base_switches.h"
  #include "base/byte_size.h"
  #include "base/check.h"
@@ -12,10 +12,19 @@
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
    open_desktop::MaybeAddSpaceRoutingThrottle(registry);
-+  open_desktop::agents::MaybeAddFormThrottle(registry);
++  open_desktop::agents::MaybeHoldNavigation(registry);
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+@@ -7082,6 +7084,8 @@
+     network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+     bool is_for_network_service) {
++  open_desktop::agents::MaybeHoldRequests(browser_context, frame, type,
++                                          request_initiator, factory_builder);
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   auto* web_request_api =
+       extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
 @@ -3,6 +3,7 @@
