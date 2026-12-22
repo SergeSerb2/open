@@ -95,7 +95,11 @@ export class Lift {
   private owed = 0;
 
   constructor(readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', {alpha: false, antialias: true, depth: true, powerPreference: 'high-performance'})!;
+    // A computer without a real GPU gets no context.
+    const gl = canvas.getContext('webgl2', {alpha: false, antialias: true, depth: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true});
+    if (!gl) {
+      throw new Error('This computer has no WebGL2.');
+    }
     gl.getExtension('EXT_color_buffer_float');
     const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
     this.gl = gl;

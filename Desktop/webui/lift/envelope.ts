@@ -143,12 +143,13 @@ vec4 move(ivec2 c, vec3 now, vec3 before, vec4 rest) {
   // The seams and the crew keep the balloon in place.
   float down = smoothstep(.55, .95, -cos(a - PI)) * hang;
   p = mix(p, goal, mix(.010, mix(.022, .10, down), fill));
-  // The hand: a push along the line of sight, and a drag along the cloth.
+  // The hand: a push along the line of sight, and a drag along the cloth. The
+  // ring of the crown holds, so nothing bends around the point.
   vec3 to = now - uEye;
   float far = dot(to, uRay);
   float off = length(to - uRay * far);
   float reach = .35 + .105 * far;
-  float hand = exp(-off * off / (reach * reach)) * step(0., far) * uPress;
+  float hand = exp(-off * off / (reach * reach)) * step(0., far) * uPress * (1. - smoothstep(12., 19., rest.y));
   p += (uRay * .0052 * far + uStroke * far * .35) * hand;
   // The cloth lies on the grass, and on the person.
   vec3 head = p - uEye;

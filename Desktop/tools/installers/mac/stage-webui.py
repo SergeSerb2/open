@@ -46,7 +46,7 @@ def resource_source(repo_path):
         if name.endswith(".ts") and name[:-3] in SIDEBAR_MODULES:
             return "sidebar/" + name
         return name if name in SIDEBAR_ROOT else None
-    if parts[0] == "overlays" and Path(rel).suffix in {".ts", ".css", ".html"}:
+    if parts[0] in {"lift", "overlays", "welcome"} and Path(rel).suffix in {".ts", ".css", ".html", ".webp"}:
         return rel
     return None
 

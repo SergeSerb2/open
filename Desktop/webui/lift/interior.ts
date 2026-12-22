@@ -199,7 +199,7 @@ void main() {
   vec4 m = textureLod(uSunMap, s.xy / uHalf * .5 + .5, 2.2);
   vec3 beam = m.rgb * smoothstep(0., .02, s.z - m.a) * uSunLight;
   // Never darker than a reader needs.
-  vec3 light = max(vec3(.80), .34 + beam * .62 + uRoom[0] * .55);
+  vec3 light = max(vec3(.90), .34 + beam * .62 + uRoom[0] * .55);
   float a = ink * uShown;
   outColor = vec4(film(uInk * light) * a, a + (1. - a) * min(shade, .74) * uShown);
 }`;

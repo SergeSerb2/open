@@ -1,27 +1,14 @@
 import type {PanelModel} from './overlays.mojom-webui.js';
 import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
+import {button, element} from './overlays/elements.js';
 import {watchSurface} from './overlays/surface.js';
-import {clothPicker} from './sidebar/cloths.js';
+import type {Welcome} from './welcome/welcome.js';
 
 const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
 const root = document.querySelector('main')!;
 let current: PanelModel|undefined;
 watchSurface('main, .picker, .back-button, .intro, .download, .container', handler, page.update);
-
-function element<K extends keyof HTMLElementTagNameMap>(
-    tag: K, text = '', className = ''): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
-function button(label: string, run: () => void, style = '') {
-  const node = element('button', label, style);
-  node.onclick = run;
-  return node;
-}
 
 function closeButton() {
   const close = button('×', () => handler.dismiss(), 'close');
@@ -73,349 +60,6 @@ function about(model: PanelModel) {
     links.append(link);
   }
   root.append(links);
-}
-
-function importChoices(model: PanelModel, content: HTMLElement) {
-  const groups = new Map<string, PanelModel['items']>();
-  for (const item of model.items) {
-    const profiles = groups.get(item.label) ?? [];
-    profiles.push(item);
-    groups.set(item.label, profiles);
-  }
-  for (const [label, profiles] of groups) {
-    const group = element('div', '', 'source');
-    const selected = profiles.find(item => item.selected);
-    const option = button(label, () => handler.activate((selected ?? profiles[0]!).id), 'choice');
-    option.dataset['source'] = label;
-    option.dataset['id'] = 'source-' + label;
-    option.ariaPressed = String(!!selected);
-    option.disabled = model.busy;
-    group.append(option);
-    if (profiles.length > 1 && selected) {
-      for (const item of profiles) {
-        const profile = button(item.detail, () => handler.activate(item.id), 'profile');
-        profile.ariaPressed = String(item.selected);
-        profile.dataset['profile'] = item.detail;
-        profile.dataset['id'] = 'profile-' + item.id;
-        profile.disabled = model.busy;
-        group.append(profile);
-      }
-    }
-    content.append(group);
-  }
-  if (model.message || model.busy) {
-    const status = element('p', model.busy ? 'Reading profiles…' : model.message, 'note');
-    status.role = 'status';
-    content.append(status);
-  }
-}
-
-interface ImportCounts {
-  spaces: number;
-  folders: number;
-  essentials: number;
-  pins: number;
-  tabs: number;
-}
-
-interface ImportState {
-  // The panel has only the import step.
-  only: boolean;
-  // The chosen profile has a review stage before the import.
-  review: boolean;
-  stage?: 'found'|'progress'|'result';
-  sidebar?: ImportCounts&{on: boolean, older: boolean, splits: number, containers: number};
-  bookmarks?: {on: boolean, count: number};
-  history?: {on: boolean, count: number};
-  percent?: number;
-  added?: ImportCounts&{bookmarks: number, history: number};
-  present?: number;
-  failed?: string[];
-  skipped?: Array<{what: string, count: number}>;
-}
-
-function counted(count: number, one: string, many = one + 's') {
-  return count.toLocaleString() + ' ' + (count === 1 ? one : many);
-}
-
-function sidebarCounts(counts: ImportCounts) {
-  return [
-    counts.spaces && counted(counts.spaces, 'Space'),
-    counts.essentials && counted(counts.essentials, 'Essential'),
-    counts.pins && counted(counts.pins, 'pinned tab'),
-    counts.folders && counted(counts.folders, 'folder'),
-    counts.tabs && counted(counts.tabs, 'tab'),
-  ].filter(text => typeof text === 'string');
-}
-
-function importFound(state: ImportState, content: HTMLElement) {
-  const part = (id: string, label: string, detail: string, on?: boolean) => {
-    const row = button('', () => handler.activate(id), 'choice part');
-    row.role = 'checkbox';
-    row.ariaChecked = String(!!on);
-    row.disabled = on === undefined;
-    row.dataset['id'] = id;
-    row.append(element('strong', label), element('span', detail));
-    content.append(row);
-  };
-  const {sidebar, bookmarks, history} = state;
-  const missing = 'Could not be read in this profile';
-  part('sidebar', 'Sidebar', sidebar ? [
-    ...sidebarCounts(sidebar),
-    ...(sidebar.splits ? [counted(sidebar.splits, 'split view')] : []),
-    ...(sidebar.containers ? [counted(sidebar.containers, 'container')] : []),
-  ].join(', ') || 'Nothing to import' : missing, sidebar?.on);
-  part('bookmarks', 'Bookmarks', bookmarks ? counted(bookmarks.count, 'bookmark') : missing,
-       bookmarks?.on);
-  part('history', 'History',
-       history ? counted(history.count, 'page') + ' from the last 90 days' : missing, history?.on);
-  if (sidebar?.older) {
-    content.append(element('p', 'The newest sidebar file is damaged. This is an older copy.', 'note'));
-  }
-  content.append(element(
-      'p', 'Passwords, cookies and extensions stay in the other browser. ' +
-          'What is already in Open does not change.', 'note'));
-}
-
-function importProgress(state: ImportState, content: HTMLElement) {
-  const bar = element('progress');
-  bar.max = 100;
-  bar.value = state.percent ?? 0;
-  bar.ariaLabel = 'Import progress';
-  content.append(bar, element('p', 'Importing… ' + bar.value + '%', 'note'));
-}
-
-function importResult(state: ImportState, content: HTMLElement) {
-  const list = (title: string, rows: string[]) => {
-    if (rows.length) {
-      const items = element('ul');
-      items.append(...rows.map(row => element('li', row)));
-      content.append(element('h2', title), items);
-    }
-  };
-  const added = state.added!;
-  const rows = [
-    ...sidebarCounts(added),
-    ...(added.bookmarks ? [counted(added.bookmarks, 'bookmark')] : []),
-    ...(added.history ? [counted(added.history, 'page') + ' in History'] : []),
-  ];
-  list('Imported', rows.length ? rows : ['Nothing new']);
-  const names: Record<string, string> = {
-    sidebar: 'The sidebar was not imported. Nothing in it changed.',
-    bookmarks: 'The bookmarks were not imported.',
-    history: 'The history was not imported.',
-  };
-  list('Did not work', (state.failed ?? []).map(part => names[part]!));
-  list('Skipped', [
-    ...(state.present ? [counted(state.present, 'item') + ' already in Open'] : []),
-    ...(state.skipped ?? []).map(({what, count}) => what + ': ' + count.toLocaleString()),
-  ]);
-  list('Not imported', [
-    'Passwords: export them to a file in the other browser, import the file in Open’s ' +
-        'password manager, then delete the file.',
-    'Cookies: sign in to your sites again.',
-    'Extensions: install them again from the Chrome Web Store.',
-  ]);
-}
-
-const steps = ['import', 'colors', 'search', 'block-ads', 'essentials', 'default-browser', 'finish'];
-let provider = '';
-let favorites: string[] = [];
-
-function preview() {
-  const frame = element('div', '', 'space-preview');
-  frame.ariaHidden = 'true';
-  const rail = element('div', '', 'mini-rail');
-  const pins = element('div', '', 'mini-pins');
-  for (const label of favorites) {
-    pins.append(element('span', label.charAt(0)));
-  }
-  rail.append(element('div', '•••'), pins, element('div', '+  New Tab'));
-  const page = element('div', '', 'mini-page');
-  page.append(mark(), element('div', provider ? 'Search with ' + provider : 'Search or enter address'));
-  frame.append(rail, page);
-  return frame;
-}
-
-function welcome(model: PanelModel, previous?: string) {
-  if (model.accent) {
-    root.style.setProperty('--space-color', model.accent);
-  }
-  if (!root.querySelector('.dawn')) {
-    const sky = element('div', '', 'dawn');
-    sky.ariaHidden = 'true';
-    sky.append(element('div', '', 'sun'), element('div', '', 'ridge'),
-               element('div', '', 'ridge near'));
-    root.append(sky);
-  }
-  if (model.section === 'splash') {
-    const start = button('Get started', () => {
-      start.disabled = true;
-      handler.advance([]);
-    }, 'primary');
-    root.append(mark(), element('h1', model.title), start);
-    start.focus();
-    return;
-  }
-  const step = steps.indexOf(model.section);
-  const card = element('div', '', 'wizard');
-  const side = element('aside');
-  const progress = element('div', '', 'steps');
-  progress.role = 'img';
-  progress.ariaLabel = 'Step ' + (step + 1) + ' of ' + steps.length;
-  for (const [i, name] of steps.entries()) {
-    progress.append(element('span', '', name === model.section ? 'here' : i < step ? 'done' : ''));
-  }
-  // Keep navigation single-shot until the browser supplies the next model.
-  // In particular, Back during the closing animation would advance a different
-  // step after the whole welcome surface had already faded out.
-  function leave(): boolean {
-    if (card.inert || !card.isConnected) {
-      return false;
-    }
-    card.inert = true;
-    return true;
-  }
-  const back = button('← Back', () => {
-    if (leave()) {
-      handler.back();
-    }
-  });
-  back.disabled = !model.backEnabled;
-  const transfer: ImportState|undefined =
-      model.section === 'import' && model.payload ? JSON.parse(model.payload) : undefined;
-  const descriptions: Record<string, string> = {
-    import: 'Start fresh or bring over data from another browser.',
-    colors: 'Pick a color to make your browser feel like yours.',
-    search: 'Use this search engine from the address bar.',
-    'block-ads': 'Use built-in protection on sites that show intrusive or misleading ads.',
-    essentials: 'Choose the sites you want at the top of every Space.',
-    'default-browser': 'Make Open Desktop your default browser for links from other apps.',
-    finish: 'Your Space is ready. You can change these choices in Settings.',
-  };
-  const heading = element('h1', model.title);
-  heading.tabIndex = -1;
-  const stages = {
-    found: 'This is what we found. Choose what to import.',
-    progress: 'Keep this window open until the import ends.',
-    result: transfer?.failed?.length ? 'To try again, open Settings and choose Import.' :
-        transfer?.added?.tabs || transfer?.added?.pins ? 'Imported tabs load when you open them.' :
-                                                         'The import is complete.',
-  };
-  if (transfer?.only) {
-    // The empty row keeps the heading in place.
-    progress.replaceChildren();
-    progress.role = 'none';
-    progress.ariaLabel = null;
-  }
-  side.append(back, progress, heading,
-              element('p', transfer?.stage ? stages[transfer.stage] :
-                          transfer?.only   ? 'Choose the browser to import from.' :
-                                             descriptions[model.section]));
-  const content = element('section', '', model.section);
-  const selected = new Set(model.items.filter(x => x.selected).map(x => Number(x.id)));
-  if (transfer?.stage === 'found') {
-    importFound(transfer, content);
-  } else if (transfer?.stage === 'progress') {
-    importProgress(transfer, content);
-  } else if (transfer?.stage === 'result') {
-    importResult(transfer, content);
-  } else if (model.section === 'import') {
-    importChoices(model, content);
-  } else if (model.section === 'colors') {
-    content.append(preview(), clothPicker(model.accent, color => {
-      root.style.setProperty('--space-color', color);
-      handler.activate(color.slice(1));
-    }));
-  } else if (model.section === 'block-ads') {
-    for (const item of model.items) {
-      const option = button(item.label, () => handler.activate(item.id), 'choice');
-      option.dataset['id'] = item.id;
-      option.ariaPressed = String(item.selected);
-      content.append(option);
-    }
-  } else if (model.section === 'essentials' || model.section === 'search') {
-    if (model.section === 'search') {
-      provider = model.items.find(item => item.selected)?.label ?? '';
-    } else {
-      favorites = model.items.filter(item => item.selected).map(item => item.label);
-    }
-    content.append(preview());
-    for (const item of model.items) {
-      const option = button(item.label, () => {
-        if (model.section === 'search') {
-          handler.activate(item.id);
-        } else {
-          const index = Number(item.id);
-          if (!selected.delete(index)) {
-            selected.add(index);
-          }
-          option.ariaPressed = String(selected.has(index));
-          favorites = model.items.filter(item => selected.has(Number(item.id))).map(item => item.label);
-          content.querySelector('.space-preview')!.replaceWith(preview());
-          handler.activate(item.id);
-        }
-      }, 'choice');
-      option.dataset['id'] = item.id;
-      option.ariaPressed = String(item.selected);
-      content.append(option);
-    }
-    if (model.section === 'essentials') {
-      side.append(button('Skip', () => {
-        if (leave()) {
-          favorites = [];
-          handler.advance([]);
-        }
-      }));
-    }
-  } else if (model.section === 'default-browser') {
-    content.append(mark(), button('Set as default', () => {
-      if (leave()) {
-        handler.activate('default');
-        handler.advance([]);
-      }
-    }, 'choice'));
-  } else {
-    content.append(preview());
-  }
-  // Keep the primary action clear about when a profile will actually be read.
-  const importing = model.section === 'import' &&
-      model.items.some(item => item.selected && item.id !== 'fresh');
-  const next = transfer?.stage === 'found' || transfer?.stage === 'progress' ? 'Import' :
-      importing && transfer?.review ? 'Continue' :
-      importing && transfer?.only ? 'Import' :
-      transfer?.only ? 'Done' :
-      importing ? 'Import and continue' : model.section === 'finish' ? 'Start browsing' :
-      model.section === 'default-browser' ? 'Not now' : 'Continue';
-  const advance = button(next, async () => {
-    if (!leave()) {
-      return;
-    }
-    if (model.section === 'finish' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      await root.animate([{opacity: 1}, {opacity: 0}], {duration: 300, fill: 'forwards'}).finished;
-    }
-    handler.advance(model.section === 'essentials' ? Array.from(selected) : []);
-  }, 'primary');
-  advance.disabled = model.busy || (transfer?.stage === 'found' &&
-      ![transfer.sidebar, transfer.bookmarks, transfer.history].some(part => part?.on));
-  side.append(advance);
-  card.append(side, content);
-  root.append(card);
-  if (previous !== model.section) {
-    heading.focus({preventScroll: true});
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const direction = steps.indexOf(previous ?? '') > step ? -1 : 1;
-      const easing = 'cubic-bezier(.2,.84,.22,1.06)';
-      if (previous === 'splash') {
-        card.animate([{opacity: 0, transform: 'translateY(18px) scale(.975)'}, {}],
-                     {duration: 360, easing});
-      }
-      for (const [index, node] of [heading, side.querySelector('p')!, content].entries()) {
-        node.animate([{opacity: 0, translate: (direction * 16) + 'px 0'}, {}],
-                     {duration: 260, delay: index * 28, easing, fill: 'backwards'});
-      }
-    }
-  }
 }
 
 // Another Profile has its own cookies and logins, so the page loads again.
@@ -528,12 +172,20 @@ function little(model: PanelModel) {
   }
 }
 
+// Only the first start needs the setup and its balloon.
+let welcome: Welcome|undefined;
+async function setUp(model: PanelModel) {
+  const {Welcome} = await import('./welcome/welcome.js');
+  welcome ??= new Welcome(root, handler);
+  welcome.update(model);
+  current = model;
+}
+
 function render(model: PanelModel) {
   const focused = document.activeElement;
   const sectionChanged = current?.section !== model.section;
   const action = focused instanceof HTMLElement ? focused.dataset['id'] : undefined;
   const scroll = root.querySelector('section')?.scrollTop;
-  const previous = current?.section;
   current = undefined;
   root.dataset['open'] = model.kind;
   root.dataset['page'] = model.section;
@@ -543,19 +195,13 @@ function render(model: PanelModel) {
     root.dataset['layout'] = model.layout;
   }
   root.classList.toggle('right', model.right);
-  const sky = model.kind === 'welcome' && root.querySelector('.dawn');
-  if (sky) {
-    for (const child of Array.from(root.children)) {
-      if (child !== sky) {
-        child.remove();
-      }
-    }
-  } else {
-    root.replaceChildren();
+  if (model.kind === 'welcome') {
+    void setUp(model);
+    return;
   }
+  root.replaceChildren();
   switch (model.kind) {
     case 'about': about(model); break;
-    case 'welcome': welcome(model, previous); break;
     case 'little': little(model); break;
     default:
       root.classList.add('popover');
@@ -568,7 +214,7 @@ function render(model: PanelModel) {
         root.append(command);
       }
   }
-  if (action && (model.kind !== 'welcome' || !sectionChanged)) {
+  if (action) {
     root.querySelector<HTMLElement>('[data-id="' + CSS.escape(action) + '"]')?.focus();
   }
   if (!sectionChanged && scroll) {
@@ -581,10 +227,7 @@ function render(model: PanelModel) {
 }
 
 document.addEventListener('keydown', event => {
-  if (!current) {
-    return;
-  }
-  if (event.key === 'Escape') {
+  if (current && current.kind !== 'welcome' && event.key === 'Escape') {
     handler.dismiss();
   }
 });
