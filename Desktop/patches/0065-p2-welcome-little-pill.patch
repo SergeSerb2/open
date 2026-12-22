@@ -127,9 +127,9 @@
 +                              url_formatter::kFormatUrlOmitTrivialSubdomains
 +                        : url_formatter::kFormatUrlOmitNothing),
 +            base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
-+        text->SetColor(open_desktop::IsDarkTheme(GetNativeTheme())
-+                           ? SkColorSetRGB(150, 153, 154)
-+                           : SkColorSetRGB(102, 105, 108));
++        text->SetColor(
++            open_desktop::QuietInkColor(
++                open_desktop::IsDarkTheme(GetNativeTheme())));
 +        text->SetElideBehavior(gfx::FADE_TAIL);
 +        const int overflow = text->GetContentWidth() - bounds.width();
 +        // The normal field has a gutter on each side. Keep this much

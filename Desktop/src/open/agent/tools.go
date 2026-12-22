@@ -350,7 +350,7 @@ func place(state object) string {
 			where = u.Scheme + ":"
 		}
 	}
-	return fmt.Sprintf("%s %q", where, clip(str(state, "title"), 80))
+	return fmt.Sprintf("%s %q", where, clip(unlike(str(state, "title")), 80))
 }
 
 func origin(address string) string {
@@ -838,7 +838,7 @@ func (a *agent) find(tab, ref string) (control, error) {
 
 func (a *agent) check(c control) error {
 	now, err := a.do("node", object{"tab": c.tab, "node": c.node})
-	if err == nil && (now["ignored"] == true || identity(now) != c.identity) {
+	if err == nil && (now["ignored"] == true || identity(unlikeRefs(now)) != c.identity) {
 		err = fault{code: "stale_ref"}
 	}
 	return err

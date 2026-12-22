@@ -16,18 +16,12 @@
  */
 
 :root {
-  color-scheme: light;
   font-family: var(--open-font-ui);
   font-size: var(--open-font-size-ui);
 
   --open-element-separation: 8px;
   --open-toast-padding: 6px;
   --open-toast-max-height: 42px;
-  --open-toast-shadow: light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.4)) 0 0 22px 2px;
-  --open-toast-shortcut-bg: light-dark(oklch(1 0 0 / 40%), oklch(1 0 0 / 10%));
-  --open-toast-text: light-dark(rgba(0, 0, 0, 0.8), rgba(255, 255, 255, 0.8));
-  --open-toast-button-bg: light-dark(rgb(241 240 238), rgb(56 56 60));
-  --open-toast-button-fg: light-dark(rgb(46 52 54), rgb(255 255 255));
 
   /* Motion spring(bounce=0.2, duration=0.5s) normalized from Zen 1.26b rAF
      capture (.re/zen-capture/measure.json animations.toast_reuse phase 2:
@@ -67,10 +61,6 @@
   );
   /* Motion default easeOut (design-system.md §4.1, measure.json toast_hide). */
   --open-motion-ease-out: cubic-bezier(0, 0, 0.58, 1);
-}
-
-:root[scheme='dark'] {
-  color-scheme: dark;
 }
 
 *,
@@ -129,13 +119,9 @@
   padding: var(--open-toast-padding);
   border: 0;
   border-radius: 14px;
-  background: linear-gradient(
-    to bottom,
-    var(--open-accent) -40%,
-    color-mix(in srgb, var(--open-accent), #0f0f0f 20%)
-  );
-  box-shadow: var(--open-toast-shadow);
-  color: var(--open-toast-text);
+  background: var(--open-sail);
+  box-shadow: var(--open-lifted-shadow);
+  color: var(--open-text);
   font-size: 14px;
   font-weight: 600;
   transform-origin: top center;
@@ -170,7 +156,7 @@
 /* Inline shortcut keycap badge (.zen-toast label span, zen-popup.css:355-363) */
 [data-open='toast-shortcut'] {
   display: inline;
-  background: var(--open-toast-shortcut-bg);
+  background: var(--open-element-bg);
   border-radius: 4px;
   padding: 5px 7px;
   font-size: 12px;
@@ -181,7 +167,7 @@
 
 [data-open='toast-description'] {
   margin: 0 4px;
-  opacity: 0.6;
+  color: var(--open-text-quiet);
   font-size: smaller;
   font-weight: 500;
 
@@ -203,10 +189,10 @@
   height: 28px;
   padding: 0 8px;
   margin: 0;
-  border: 1px solid light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.25));
+  border: 1px solid var(--open-line);
   border-radius: 0;
-  background: var(--open-toast-button-bg);
-  color: var(--open-toast-button-fg);
+  background: transparent;
+  color: inherit;
   font: inherit;
   cursor: pointer;
 
@@ -252,7 +238,7 @@
     padding: 0 10px;
     border: 0;
     border-radius: 8px;
-    background: var(--open-toast-shortcut-bg);
+    background: var(--open-element-bg);
     color: inherit;
     font-size: 13px;
 

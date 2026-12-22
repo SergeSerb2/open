@@ -13,6 +13,7 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -43,18 +44,17 @@ class Page : public content::DevToolsAgentHostClient,
              public content::WebContentsObserver,
              public ui::SelectFileDialog::Listener {
  public:
-  explicit Page(content::WebContents* contents);
+  Page(Session& session, content::WebContents* contents);
   ~Page() override;
 
   void Run(const std::string& command, const Dict& args, Reply reply);
   // Ends the running command with this code.
   void Fail(std::string code);
-  // The agent's button or key is down, or what it caused is not settled.
-  bool pressing() const { return pressing_; }
 
  private:
   using Next = base::OnceCallback<void(Dict)>;
   struct Call {
+    std::string session;
     Next next;
     std::string error;
   };
@@ -83,12 +83,13 @@ class Page : public content::DevToolsAgentHostClient,
     bool deletes = false;
     url::Origin site;
     std::optional<url::Origin> to;  // Null: nobody knows where the form goes.
+    std::string session;            // Of the control's frame.
     bool operator==(const Step&) const = default;
     // The same control still does the same. Text around it can change.
     bool IsSame(const Step& other) const {
       return ask == other.ask && reason == other.reason &&
              ordinary == other.ordinary && deletes == other.deletes &&
-             site == other.site && to == other.to;
+             site == other.site && to == other.to && session == other.session;
     }
   };
   // The event that ends a press.
@@ -121,6 +122,8 @@ class Page : public content::DevToolsAgentHostClient,
   void Prepare(const std::string& session);
   void OnPrepared(std::string session, Dict);
   void Handle(Dict message);
+  // Null `result`: the call failed.
+  void OnReply(Call call, Dict* result);
   void HandleEvent(std::string_view method,
                    const std::string& session,
                    const Dict& params);
@@ -191,6 +194,8 @@ class Page : public content::DevToolsAgentHostClient,
   void OnNode(Dict args, Dict result);
   void CoverSecrets(size_t index);
   void Shoot(Dict metrics);
+  // Gives the picture only if every cover is still there.
+  void CheckCovers(size_t index, std::string image);
   void Click(Button button, Target control);
   void Aim(Button button, Target control, Dict quads);
   void Point(Button button, Target control, gfx::PointF at);
@@ -247,6 +252,7 @@ class Page : public content::DevToolsAgentHostClient,
                Target document,
                base::OnceCallback<void(Step)> next,
                Dict facts);
+  // Without a `step`, the key is one that presses nothing.
   void Key(const std::string& session,
            std::string name,
            int modifiers,
@@ -263,6 +269,7 @@ class Page : public content::DevToolsAgentHostClient,
   std::string GrantFor(const Dict& tool) const;
   void StartTool(Dict tool, base::Value input);
 
+  const raw_ref<Session> session_;  // It owns this object.
   scoped_refptr<content::DevToolsAgentHost> host_;
   // The page first, then its frames in other processes.
   std::vector<std::string> sessions_;
@@ -277,7 +284,7 @@ class Page : public content::DevToolsAgentHostClient,
   bool dialog_ = false;    // The person has to answer the page's dialog.
   bool pressing_ = false;  // A press can close the page.
   std::optional<Held> held_;
-  bool acted_ = false;  // The command began an action.
+  scoped_refptr<Action> action_;  // What the command began.
   int asked_ = 0;
   bool mark_ = false;
   bool shooting_ = false;

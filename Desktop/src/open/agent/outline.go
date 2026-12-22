@@ -106,11 +106,25 @@ func (o *outline) text() string {
 	return strings.Join(out, "\n")
 }
 
+// "(@" is always one of our references. So no text of a page can look like a
+// control, or like one of another line.
+func unlike(text string) string { return strings.ReplaceAll(text, "(@", "( @") }
+
+// Every node of a page comes through here first.
+func unlikeRefs(n object) object {
+	for key, value := range n {
+		if s, ok := value.(string); ok {
+			n[key] = unlike(s)
+		}
+	}
+	return n
+}
+
 func (o *outline) frame(f object) {
 	nodes := map[string]object{}
 	all := list(f["nodes"])
 	for _, n := range all {
-		nodes[str(n, "id")] = n
+		nodes[str(n, "id")] = unlikeRefs(n)
 	}
 	if len(all) > 0 {
 		o.walk(all[0], nodes)
@@ -143,8 +157,6 @@ func (o *outline) add(s string) {
 		if s == o.last {
 			return // The label of the control before it.
 		}
-		// Only a real control can look like one.
-		s = strings.ReplaceAll(s, "(@", "( @")
 	}
 	o.parts, o.last = append(o.parts, s), ""
 }

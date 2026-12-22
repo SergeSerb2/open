@@ -257,7 +257,7 @@ export interface SidebarRemote {
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;
-  createSpace(name: string, icon: string | null): void;
+  createSpace(name: string, icon: string | null, color: number): void;
   renameSpace(id: string, name: string): void;
   renameTab(id: string, text: string): Promise<{ accepted: boolean }>;
   calendar(id: string, action: string): void;

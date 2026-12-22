@@ -267,7 +267,8 @@ interface Sidebar {
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);
   CreateNew();
-  CreateSpace(string name, string? icon);
+  // `color` is 0xRRGGBB.
+  CreateSpace(string name, string? icon, uint32 color);
   RenameSpace(string id, string name);
   RenameTab(string id, string text) => (bool accepted);
   Calendar(string id, string action);

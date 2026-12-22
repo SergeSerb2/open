@@ -15,11 +15,28 @@ const kTypes = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function openDemo(query, {width = 186, height = 700, scale = 1, reducedMotion = false} = {}) {
+// Opens the sidebar demo. `media` sets media features, for example {'prefers-contrast': 'more'}.
+export async function openDemo(query, options = {}) {
+  const page = await openPage('sidebar/demo.html?' + query, options);
+  // `demo` is the module of the page; `$` finds one element by data-open name.
+  await page.evaluate(`(async () => {
+    window.demo = await import('./demo.js');
+    window.$ = (name, root = document) => root.querySelector('[data-open="' + name + '"]');
+    window.pager = $('space-pager');
+    window.frames = count => new Promise(function step(resolve) {
+      count-- ? requestAnimationFrame(() => step(resolve)) : resolve();
+    });
+  })()`);
+  return page;
+}
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
+
+export async function openPage(path, {root = kRoot, width = 186, height = 700, scale = 1, reducedMotion = false, media = {}} = {}) {
   const server = createServer((request, response) => {
     const path = normalize(new URL(request.url, 'http://x').pathname);
     response.setHeader('content-type', kTypes[extname(path)] ?? 'application/octet-stream');
-    createReadStream(join(kRoot, path)).on('error', () => response.writeHead(404).end()).pipe(response);
+    createReadStream(join(root, path)).on('error', () => response.writeHead(404).end()).pipe(response);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = mkdtempSync(join(tmpdir(), 'open-webui-'));
@@ -29,6 +46,8 @@ export async function openDemo(query, {width = 186, height = 700, scale = 1, red
     `--window-size=${Math.max(width, 500)},${height + 100}`,
     ...(process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean), 'about:blank',
   ], {stdio: ['ignore', 'ignore', 'pipe']});
+  // A stopped test takes its Chrome along.
+  process.on('exit', () => chrome.kill('SIGKILL'));
   const exited = new Promise(resolve => chrome.on('exit', resolve));
   const endpoint = await new Promise((resolve, reject) => {
     let log = '';
@@ -71,11 +90,10 @@ export async function openDemo(query, {width = 186, height = 700, scale = 1, red
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: scale, mobile: false});
-  if (reducedMotion) {
-    await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-reduced-motion', value: 'reduce'}]});
-  }
+  const features = Object.entries({...media, ...(reducedMotion && {'prefers-reduced-motion': 'reduce'})});
+  await send('Emulation.setEmulatedMedia', {features: features.map(([name, value]) => ({name, value}))});
   const loaded = new Promise(resolve => listeners.add(({method}) => method === 'Page.loadEventFired' && resolve()));
-  await send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/sidebar/demo.html?${query}`});
+  await send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/${path}`});
   await loaded;
 
   async function evaluate(expression) {
@@ -85,16 +103,6 @@ export async function openDemo(query, {width = 186, height = 700, scale = 1, red
     }
     return result.value;
   }
-  // `demo` is the module of the page; `$` finds one element by data-open name.
-  await evaluate(`(async () => {
-    window.demo = await import('./demo.js');
-    window.$ = (name, root = document) => root.querySelector('[data-open="' + name + '"]');
-    window.pager = $('space-pager');
-    window.frames = count => new Promise(function step(resolve) {
-      count-- ? requestAnimationFrame(() => step(resolve)) : resolve();
-    });
-  })()`);
-
   return {
     send, evaluate, errors,
     onEvent: listener => listeners.add(listener),

@@ -1025,7 +1025,7 @@
 +    const bool dark = open_desktop::IsDarkTheme(GetNativeTheme());
 +    const bool floating = open_desktop::IsFloatingUrlbarOpen(browser_);
 +    const bool hovered = open_hovered_ && !floating;
-+    background_color_ = open_desktop::UrlbarPillColor(dark, hovered);
++    background_color_ = open_desktop::UrlbarPillColor(browser_, dark, hovered);
 +    SetBackground(CreateRoundRectBackground(
 +        background_color_, SK_ColorTRANSPARENT, size(),
 +        /*blend_mode=*/SkBlendMode::kSrcOver,

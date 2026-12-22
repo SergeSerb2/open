@@ -36,6 +36,14 @@ function openAgent(command, arg) {
       root = next.shadowRoot;
     }
   };
+  // The browser sees what is inside a control, but not what is around it when a
+  // page keeps its shadow root closed.
+  const inClosed = el => {
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      if (!root.host.shadowRoot) return true;
+    }
+    return false;
+  };
   const isFrame = el => ['iframe', 'frame', 'embed', 'object', 'fencedframe'].includes(el?.localName);
 
   // What the browser must know before it presses here. It decides if the person
@@ -124,6 +132,7 @@ function openAgent(command, arg) {
     const link = above.find(n => n.matches('a,area'))?.href?.toString() ?? '';
     return {
       names,
+      hidden: inClosed(from) || inClosed(el),
       button: button && button !== top ? namesOf([button], button, true) : null,
       language: path.concat(above).map(n => n.lang || n.getAttribute('lang')).find(Boolean) ?? '',
       link: link.slice(0, 2000),
@@ -168,6 +177,9 @@ function openAgent(command, arg) {
   if (command === 'cover') {
     // Hides this field while the browser takes a picture.
     const styles = globalThis.openAgentStyles ??= new WeakMap();
+    if (arg === 'check') {
+      return getComputedStyle(el).opacity === '0' ? {ok: true} : 'cover_lost';
+    }
     if (arg) {
       if (!styles.has(el)) styles.set(el, el.getAttribute('style'));
       el.style.setProperty('transition', 'none', 'important');

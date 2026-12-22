@@ -98,6 +98,7 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
   void PostMainMessageLoopRun() override {
     listener_.reset();
     sessions_.clear();
+    ended_.clear();
   }
 
   void Accept(std::unique_ptr<Link> link) {
@@ -128,19 +129,23 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE, base::BindOnce(&Service::AskNext, weak_.GetWeakPtr()));
   }
+  void Forget() { ended_.pop_front(); }
   void SessionEnded(Session* session) override {
     const auto found = std::ranges::find(sessions_, session,
                                          &std::unique_ptr<Session>::get);
     if (found != sessions_.end()) {
-      content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                     std::move(*found));
+      ended_.push_back(std::move(*found));
       sessions_.erase(found);
+      content::GetUIThreadTaskRunner({})->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&Service::Forget, weak_.GetWeakPtr()),
+          base::Seconds(1));
     }
   }
 
   static inline Service* instance_ = nullptr;
   std::unique_ptr<Listener> listener_;
   std::vector<std::unique_ptr<Session>> sessions_;
+  std::deque<std::unique_ptr<Session>> ended_;  // For their last words.
   std::deque<base::OnceCallback<void(base::ScopedClosureRunner)>> questions_;
   bool asking_ = false;
   std::optional<base::TimeTicks> last_refusal_;
@@ -189,15 +194,21 @@ bool Uses(content::WebContents* contents) {
   });
 }
 
-void TakenOver(content::WebContents* contents) {
+bool TakenOver(content::WebContents* contents) {
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
-  for (Session* session : Service::instance()->All(
-           [&](const Session& item) { return item.InScope(tab); })) {
+  auto* service = Service::instance();
+  if (!tab || !service) {
+    return false;
+  }
+  const auto sessions = service->All(
+      [&](const Session& session) { return session.InScope(tab); });
+  for (Session* session : sessions) {
     if (auto* page = session->FindPage(contents)) {
       page->Fail("paused");
     }
     session->ShowChange();
   }
+  return !sessions.empty();
 }
 
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
