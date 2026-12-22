@@ -22,6 +22,9 @@ from scenarios.p1 import active_tab_id, lib_element, set_click
 from sync_flows import ControlFailure, new_id, record, remove, snapshot
 
 LOG_TO_STDERR = "--enable-logging=stderr"
+# Chromium's ProcessSingletonNotificationCallback rejects a second
+# launch if either process is headless. These flows open a second profile.
+MULTI_PROFILE = {"first_document", "loading", "profiles", "copied_store"}
 
 
 def outline(nodes):
@@ -204,7 +207,7 @@ class Flows:
         before = {w["id"] for w in self.call("window.list")}
         subprocess.run([self.browser.binary_path, f"--user-data-dir={self.browser.profile_dir}",
                         "--profile-directory=Profile 1", "--no-first-run",
-                        "--no-default-browser-check", *self.browser.extra_args],
+                        "--no-default-browser-check", "--use-mock-keychain", *self.browser.extra_args],
                        timeout=30, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return wait_until(lambda: next((w["id"] for w in self.call("window.list")
                                         if w["id"] not in before), None),
@@ -1406,7 +1409,8 @@ def main():
             fixtures = FixtureServer()
             browser = OpenBackend(
                 args.open_binary, fixture_origin=fixtures.origin, log_dir=args.out_dir / label,
-                extra_args=["--headless", "--screen-info={3200x2000}", LOG_TO_STDERR],
+                extra_args=[LOG_TO_STDERR] if name in MULTI_PROFILE else
+                           ["--headless", "--screen-info={3200x2000}", LOG_TO_STDERR],
             )
             try:
                 browser.launch()
