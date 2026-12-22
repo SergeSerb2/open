@@ -17,7 +17,7 @@
    views::WebView* active_contents_view = GetActiveContentsWebView();
    bool tab_change_in_split_view =
        IsTabChangeInSplitView(old_contents, new_contents);
-@@ -3399,6 +3400,12 @@ LocationBarView* BrowserView::GetLocationBarView() const {
+@@ -3399,6 +3400,13 @@ LocationBarView* BrowserView::GetLocationBarView() const {
  // BrowserView, TabStripModelObserver implementation:
  
  void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
@@ -26,6 +26,7 @@
 +      change.GetVisualsChange()->old_visual_data().split_layout() !=
 +          change.GetVisualsChange()->new_visual_data().split_layout()) {
 +    open_desktop::CapturePanes(multi_contents_view_);
++    multi_contents_view_->SyncNextResize();
 +  }
    switch (change.type) {
      case SplitTabChange::Type::kAdded: {
@@ -40,19 +41,15 @@
  #include "open/surfaces.h"
  
  #include <algorithm>
-@@ -572,6 +573,7 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
-       layouts.child_layouts.emplace_back(lens_overlay_view_.get(),
-           lens_overlay_view_->GetVisible(), gfx::Rect(width, height));
-       layouts.host_size = gfx::Size(width, height);
-+      open_desktop::HoldPanes(this, layouts);
-       return layouts;
-     }
-   }
-@@ -611,9 +613,19 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
-                                      gfx::Rect(width, height));
- 
-   layouts.host_size = gfx::Size(width, height);
-+  open_desktop::HoldPanes(this, layouts);
+@@ -384,4 +385,7 @@ void MultiContentsView::UpdateSplitVisualData(
+   visual_data_ = visual_data;
+   resize_area_->SetLayout(visual_data.split_layout());
++  // The trailing page moves as it resizes. Present the new bounds with the
++  // matching renderer frame, also during a live divider drag.
++  sync_next_resize_ = true;
+   InvalidateLayout();
+ }
+@@ -625,6 +629,15 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
    return layouts;
  }
  

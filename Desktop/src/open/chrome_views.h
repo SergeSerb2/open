@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "open/content_card.h"
 #include "open/space_theme.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/models/image_model.h"
@@ -29,11 +30,14 @@ class View;
 
 namespace open_desktop {
 
+inline constexpr int kToggleButtonId = 819530;
+inline constexpr int kBackButtonId = 819531;
+inline constexpr int kForwardButtonId = 819532;
+inline constexpr int kReloadButtonId = 819533;
 inline constexpr int kSiteButtonId = 819515;
 inline constexpr int kDeveloperMarkId = 819516;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
 inline constexpr int kSplitPaneHeaderHeight = 34;
-inline constexpr float kContentCardRadius = 5.0f;
 
 bool IsDarkTheme(const ui::NativeTheme* theme);
 SkColor ThemeColor(const space_theme::Role& role,

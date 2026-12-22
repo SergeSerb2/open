@@ -1,0 +1,19 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1638,7 +1638,15 @@
+     }
+     const int addr_w = std::max(0, width() - ext_w);
+     place(addr_row, 0, height() - row_height, addr_w, row_height, true);
+-    place(location_bar_view_, 1, 0, std::max(0, addr_w - 2), row_height + 1, true);
++    // The header already has the sidebar padding. A painted tab has one
++    // margin on both sides and the space page has another on the left.
++    const bool in_sidebar =
++        !open_desktop::GetFrameMode(browser_view_).horizontal ||
++        open_desktop::GetSidebarPlacement(browser_view_).card;
++    const int margin = in_sidebar ? 2 : 1;
++    const int left = in_sidebar ? 2 * margin : margin;
++    place(location_bar_view_, left, 0, std::max(0, addr_w - left - margin),
++          row_height + 1, true);
+     return;
+   }
+ 

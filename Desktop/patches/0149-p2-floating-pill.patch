@@ -1,0 +1,52 @@
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -745,8 +745,7 @@
+     if (IsFullWebUIOmnibox()) {
+       GetRenderText()->set_focused(HasFocus() || is_mouse_pressed_);
+     }
+-    if (!location_bar_view_ || !location_bar_view_->browser() ||
+-        !open_desktop::IsFloatingUrlbarOpen(location_bar_view_->browser())) {
++    {
+       // Draw the collapsed single-toolbar URL independently of the
+       // editable string. Keep Chromium's URL formatting and IDN checks.
+       auto* browser = location_bar_view_ ? location_bar_view_->browser() : nullptr;
+@@ -754,11 +753,14 @@
+       auto* contents = view ? location_bar_view_->GetWebContents() : nullptr;
+       const auto frame = view ? open_desktop::GetFrameMode(view)
+                               : open_desktop::FrameMode{};
+-      if (contents && !frame.urlbar_only && (!frame.horizontal || frame.little) &&
+-          !HasFocus() &&
+-          !is_mouse_pressed_ && !controller()->edit_model()->has_focus() &&
+-          !controller()->edit_model()->user_input_in_progress() &&
+-          contents->GetVisibleURL().SchemeIsHTTPOrHTTPS()) {
++      const bool floating =
++          browser && open_desktop::IsFloatingUrlbarOpen(browser);
++      const bool idle = (!frame.horizontal || frame.little) && !HasFocus() &&
++                        !is_mouse_pressed_ &&
++                        !controller()->edit_model()->has_focus() &&
++                        !controller()->edit_model()->user_input_in_progress();
++      if (contents && !frame.urlbar_only &&
++          (floating || (idle && contents->GetVisibleURL().SchemeIsHTTPOrHTTPS()))) {
+         const auto& url = contents->GetVisibleURL();
+         const auto bounds = GetContentsBounds();
+         auto text = gfx::RenderText::CreateRenderText();
+@@ -791,7 +793,7 @@
+           text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+         }
+         text->Draw(canvas);
+-      } else {
++      } else if (!floating) {
+         Textfield::OnPaint(canvas);
+       }
+     }
+@@ -1199,7 +1201,9 @@
+       // WebUI once the popup is ready. While the popup is not yet ready (or in
+       // classic mode), enable the native cursor timer so the caret blinks in
+       // the native textfield.
+-      SetCursorEnabled(controller()->edit_model()->is_caret_visible());
++      const bool floating = location_bar_view_ && location_bar_view_->browser() &&
++          open_desktop::IsFloatingUrlbarOpen(location_bar_view_->browser());
++      SetCursorEnabled(!floating && controller()->edit_model()->is_caret_visible());
+     }
+ 
+     // TODO(tommycli): Because the LocationBarView has a somewhat different look

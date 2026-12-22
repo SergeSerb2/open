@@ -9,12 +9,16 @@ A clip fails on:
            before the step nor the one after it
   vanish   the page's magenta frame disappears while the step has it before and after
   reverse  an edge of the page or window moves back against its own direction
+  edge-slip a split divider drag displaces or clips the fixed outer page border
   lag      the page's edge trails the window's edge by more than 8 points
   band     the settled page ends more than 8 points inside the pane it belongs to
+  white    a blank white area in a growing Peek on the colored fixture
   plate    a Peek covers its whole rectangle without growing to it
+  backdrop the page behind a closing Peek returns to full contrast in one step
+  late-row the split panes finish before the sidebar changes its rows
   snap     something that must move is at its end after fewer than 3 positions between
 
-The last three need to know what the step is for, so they run only where the journey
+The last six need to know what the step is for, so they run only where the journey
 says so in `Journey.expect`: `fills`, `grows`, `shrinks` and `moves`.
 
 In a step that must grow, shrink or move, two pages pass over each other. A flicker or
@@ -296,6 +300,19 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
     }
     found = [e for e in events if inside[0] <= e["frame"] <= z]
 
+    if "grows" in expect:
+        # A moving rectangle can escape the stationary flash test. Neither the
+        # colored fixtures nor Lift's light and dark card fills are white.
+        x0, y0, x1, y1 = (v // TILE for v in pixels(clip, peek))
+        for n in moving:
+            white = cv2.inRange(small[n][y0:y1, x0:x1], (251, 251, 251), (255, 255, 255))
+            hit = max(areas(white, FLASH_TILES), key=lambda c: c[2], default=None)
+            if hit:
+                x, y, w, h = hit[1]
+                found.append({"kind": "white", "frame": n, "until": n,
+                              "box": [(x0 + x) * TILE, (y0 + y) * TILE, w * TILE, h * TILE]})
+                break
+
     # Flat areas in colors the settled pictures do not have.
     low = np.minimum(before, after).astype(np.int16) - 20
     high = np.maximum(before, after).astype(np.int16) + 20
@@ -337,6 +354,19 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         if gone:
             found.append({"kind": "vanish", "frame": gone[0], "until": gone[-1], "frames": len(gone),
                           "ms": round((times[min(gone[-1] + 1, len(times) - 1)] - times[gone[0]]) / 1e6, 1)})
+    divider = clip.steps["journey"] == "split-view" and step["name"].startswith("resize-")
+    if divider:
+        # A clipped outer border makes the divider look like the right edge.
+        # Track the actual border, including its disappearance for one refresh.
+        outer = max((x for x in places[a] if x < 100000), default=None)
+        if outer is None:
+            out["note"] = "no right border before the drag"
+        else:
+            for n in range(a + 1, z + 1):
+                if not any(abs(x - outer) <= clip.scale for x in places[n]):
+                    found.append({"kind": "edge-slip", "frame": n, "until": n,
+                                  "box": [int(outer - 8 * clip.scale), 0, int(16 * clip.scale), clip.h]})
+                    break
     out["edges"] = {}
     for name in ("page_left", "page_right", "page_top", "page_bottom", "window_left", "window_right", "window_bottom"):
         at = [(a + n, e[name]) for n, e in enumerate(track) if name in e]
@@ -352,7 +382,7 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         s = x * toward
         back = np.maximum.accumulate(s) - s
         # In a step that moves pages, these edges belong to different pages in turn.
-        if back.max() >= 6 and not (passing and name.startswith("page")):
+        if back.max() >= 6 and not (passing and name.startswith("page")) and not (divider and name == "page_right"):
             n = int(back.argmax())
             found.append({"kind": "reverse", "edge": name, "frame": at[n][0], "until": at[n][0], "points": float(back.max())})
     for page, window in (("page_right", "window_right"), ("page_bottom", "window_bottom")):
@@ -377,6 +407,16 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
     if peek:
         part = (part - part[0]) / (part[-1] - part[0])
         out |= movement(found, "plate" if "grows" in expect else "snap", a, (part > 0.1) & (part < 0.9), part >= 0.9, counts)
+        if "shrinks" in expect:
+            # Sample the source beyond the card. Its dimming must unwind even
+            # when window.close() destroyed the preview's renderer.
+            colors = np.array([behind(clip, t, peek) for t in small[a:z + 1]])
+            delta = colors[-1] - colors[0]
+            if np.linalg.norm(delta) > 15:
+                tone = (colors - colors[0]) @ delta / (delta @ delta)
+                intermediate = (tone > 0.1) & (tone < 0.9)
+                result = movement(found, "backdrop", a, intermediate, tone >= 0.9, counts)
+                out["backdrop_positions"] = result["positions"]
         back = np.maximum.accumulate(part) - part
         if back.max() > 0.1:
             n = a + int(back.argmax())
@@ -391,6 +431,20 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         else:
             new = np.array([n == 0 or not same(track[n], track[n - 1]) for n in range(len(track))])
             out |= movement(found, "snap", a, between & new, there, counts)
+            if (clip.steps["journey"] == "split-view" and clip.steps["browser"] == "open"
+                    and "page_left" in lines[a]):
+                # The fixture opens with its docked sidebar on the left. Use
+                # only tiles that change between the two settled row layouts.
+                left = int(lines[a]["page_left"] - 12 * clip.scale) // TILE
+                rows = np.s_[round(110 * clip.scale / TILE):-round(70 * clip.scale / TILE), :left]
+                mask = distance(before[rows], after[rows]) > 16
+                if mask.sum() >= MIN_TILES:
+                    end_panes = a + int(np.flatnonzero(there)[0])
+                    row = next(n for n in range(a, z + 1)
+                               if (distance(small[n][rows], after[rows])[mask] < 8).mean() > 0.5)
+                    out["row_frame"] = row
+                    if row > end_panes:
+                        found.append({"kind": "late-row", "frame": end_panes, "until": row - 1})
     out["events"] = [e | {k: int(v) for k, v in e.items() if isinstance(v, np.integer)} for e in sorted(found, key=lambda e: e["frame"])]
     if passing:
         for e in out["events"]:

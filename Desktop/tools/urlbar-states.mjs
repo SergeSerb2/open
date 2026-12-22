@@ -135,8 +135,8 @@ const kStates = {
     row(Kind.bookmark, 'Git - Reference', 'git-scm.com/docs')]),
   'first-time': () => model('', tabs(), {
     notification: {revision: 1, title: 'About these results',
-                   description: 'They come from your open tabs, history, bookmarks and search engine.',
-                   buttons: ['Search Settings', 'Done']}}),
+                   description: 'From open tabs, history, bookmarks and your search engine.',
+                   buttons: ['Search Settings', 'Got it']}}),
   'scrolled': () => model('', [...tabs(), ...tabs(), ...tabs()].map((t, i) => ({...t, id: `t${i}`})),
                           {mode: Mode.tabs, selected: 13}),
 };

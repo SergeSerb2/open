@@ -1,4 +1,5 @@
 #include "open/surfaces.h"
+#include "open/content_card.h"
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -255,7 +256,7 @@ class Overlay : public views::View, public views::ViewObserver {
           std::make_unique<views::WebView>(window->GetProfile()));
       page->SetPaintToLayer();
       page->layer()->SetFillsBoundsOpaquely(false);
-      page->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(5.f));
+      page->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kContentCardRadius));
       auto* web = pane->GetContents();
       page->SetWebContents(web);
       // A click beside the Peek closes it, also while the controls are

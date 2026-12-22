@@ -8,6 +8,7 @@ a case that must fail, so a check that sees nothing cannot pass.
 """
 
 import argparse
+import sys
 import tempfile
 import time
 import traceback
@@ -114,6 +115,101 @@ class Reveal:
     def click_page(self, selector):
         self.call("input.click", window=self.window,
                   target={"surface": "page", "tab": self.tab, "selector": selector})
+
+    def edges(self):
+        pin = self.call("tab.open", window=self.window, space=self.space,
+                        url=self.url + "?essential", foreground=False)["tab"]
+        self.call("tab.set_kind", tab=pin, kind="essential")
+        wait_until(lambda: self.sidebar("!!document.querySelector('[essential] [data-open=tab-background]')"),
+                   what="Essential tile")
+        regions = self.call("ui.layout", window=self.window)["regions"]
+        pill = regions["urlbar"]
+        edges = self.sidebar("""(() => {
+          const backgrounds = selector => Array.from(document.querySelectorAll(
+            selector + ' > [data-open=tab-background]')).filter(el =>
+              el.checkVisibility() && !el.closest('[inert]')).map(el => el.getBoundingClientRect());
+          const tiles = backgrounds('[data-open=tab][essential]');
+          const rows = backgrounds('[data-open=tab-list] > [data-open=tab][selected]');
+          return [[tiles[0].left, tiles.at(-1).right], [rows[0].left, rows[0].right]];
+        })()""")
+        for left, right in edges:
+            start = regions["sidebar"]["x"]
+            assert abs(left + start - pill["x"]) < 1, (edges, pill)
+            assert abs(right + start - pill["x"] - pill["width"]) < 1, (edges, pill)
+
+    def window_buttons(self):
+        layout = lambda: self.call("ui.layout", window=self.window)
+
+        def check(hidden=False, fullscreen=False, menu=None, right=False, horizontal=False):
+            frame = layout()
+            regions = frame["regions"]
+            buttons = frame["buttons"]
+            assert len(buttons) == 3, frame
+            assert frame["fullscreen"] == fullscreen, frame
+            assert all(b["visible"] == (not hidden and not fullscreen)
+                       for b in buttons), frame
+            if hidden:
+                assert not regions["sidebar"]["visible"], frame
+                return
+            if menu is not None:
+                assert regions["menu"]["visible"] == menu, frame
+            controls = [regions[k] for k in ("toggle", "back", "forward", "reload")]
+            assert all(c["visible"] and c["width"] >= 16 for c in controls), frame
+            if regions["menu"]["visible"]:
+                controls.insert(0, regions["menu"])
+            assert all(a["x"] + a["width"] <= b["x"]
+                       for a, b in zip(controls, controls[1:])), frame
+            if fullscreen:
+                return
+            for b in buttons:
+                assert b["width"] > 0 and b["height"] > 0 and b["x"] >= 0, frame
+                for c in controls:
+                    assert b["x"] + b["width"] <= c["x"], frame
+                    assert abs(b["y"] + b["height"]/2 - c["y"] - c["height"]/2) <= 1, frame
+                if right or horizontal:
+                    assert b["y"] + b["height"] <= regions["content"]["y"], frame
+            if not horizontal:
+                strip = regions["sidebar"]
+                assert strip["x"] <= controls[0]["x"], frame
+                assert controls[-1]["x"] + controls[-1]["width"] <= strip["x"] + strip["width"], frame
+
+        check()
+        for mode in ("multiple", "collapsed", "single"):
+            self.call("settings.open", pane="appearance")
+            self.call("settings.select_layout", layout=mode)
+            self.call("settings.close")
+            def settled():
+                regions = layout()["regions"]
+                return ((regions["sidebar"]["width"] < 100) == (mode == "collapsed")
+                        and (regions["toolbar"]["width"] > regions["sidebar"]["width"]) == (mode != "single"))
+            wait_until(settled, what=mode + " toolbar")
+            check(horizontal=mode != "single")
+        self.call("sidebar.minimum_width", window=self.window)
+        wait_until(lambda: layout()["regions"]["sidebar"]["width"] <= 169,
+                   what="Mac minimum sidebar width")
+        check(menu=False)
+        for right in (False, True):
+            self.call("pref.set", name="sidebar.on_right", value=right)
+            wait_until(lambda: (layout()["regions"]["sidebar"]["x"] > 100) == right,
+                       what="sidebar side")
+            check(menu=right, right=right)
+            self.compact()
+            check(hidden=True)
+            self.key(SHOW)
+            self.until("shown")
+            check(right=right)
+            self.key(SHOW)
+            self.until("hidden")
+            check(hidden=True)
+            self.key(COMPACT)
+            self.until("docked")
+        self.call("pref.set", name="sidebar.on_right", value=False)
+        for full in (True, False):
+            self.key("Ctrl+Accel+F")
+            wait_until(lambda: layout()["fullscreen"] == full and
+                       layout()["regions"]["menu"]["visible"] == full,
+                       timeout=10, what="fullscreen transition")
+            check(fullscreen=full, menu=full)
 
     # Acceptance 1.
     def offsets(self):
@@ -356,10 +452,14 @@ class Reveal:
         must_fail(same_offset, frames)
 
 
-FLOWS = {"offsets": Reveal.offsets, "right": Reveal.right,
+FLOWS = {"edges": Reveal.edges, "offsets": Reveal.offsets, "right": Reveal.right,
          "fill": Reveal.fill, "visibility": Reveal.visibility,
          "clicks": Reveal.clicks, "scroll": Reveal.scroll, "reflow": Reveal.reflow,
          "bubble": Reveal.bubble, "reduced": Reveal.reduced}
+
+
+if sys.platform == "darwin":
+    FLOWS["window_buttons"] = Reveal.window_buttons
 
 
 def main():
@@ -377,7 +477,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-            extra_args=[] if name == "bubble" else ["--headless", "--screen-info={3200x2000}"],
+            extra_args=[] if name in ("bubble", "window_buttons") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
         try:
