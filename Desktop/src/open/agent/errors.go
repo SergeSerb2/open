@@ -48,7 +48,7 @@ var nextStep = map[string]string{
 	"not_asking":          "Open does not ask about new programs now. The person can turn this on in Settings > Agents.",
 	"not_picked":          "The person picked no file. Ask them before you try again.",
 	"not_running":         "Open is not running. Ask the person to start it.",
-	"open_first":          "No page is open. Call open first.",
+	"open_first":          "No page is chosen. Call open, or read with a tab from tabs.",
 	"page_tool_failed":    "The page's tool reported an error.",
 	"page_unavailable":    "The page changed or cannot be read. Try again.",
 	"paused":              "The person took over this tab. Wait until they press Continue in the sidebar.",
