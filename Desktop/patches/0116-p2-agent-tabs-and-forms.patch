@@ -16,18 +16,7 @@
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -6552,6 +6554,10 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
-     result.push_back(std::move(contextual_tasks_throttle));
-   }
- 
-+  if (auto agent_throttle = open_desktop::agents::MaybeStopFetchLater(
-+          browser_context, frame_tree_node_id)) {
-+    result.push_back(std::move(agent_throttle));
-+  }
-   return result;
- }
- 
-@@ -7082,6 +7088,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -7082,6 +7084,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
@@ -36,7 +25,7 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-@@ -7258,6 +7266,9 @@ ChromeContentBrowserClient::
+@@ -7258,6 +7262,9 @@ ChromeContentBrowserClient::
  bool ChromeContentBrowserClient::WillInterceptWebSocket(
      content::RenderFrameHost* frame,
      content::BrowserContext* browser_context) {
@@ -46,7 +35,7 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    if (!frame) {
      return false;
-@@ -7300,6 +7311,9 @@ void ChromeContentBrowserClient::CreateWebSocket(
+@@ -7300,6 +7307,9 @@ void ChromeContentBrowserClient::CreateWebSocket(
      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
          handshake_client,
      content::ContentBrowserClient::WebSocketOptions options) {
@@ -56,7 +45,26 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    // TODO(crbug.com/40195467): Request w/o a frame also should be proxied.
    if (!frame) {
-@@ -7324,6 +7338,15 @@ void ChromeContentBrowserClient::WillCreateWebTransport(
+@@ -7310,6 +7320,18 @@ void ChromeContentBrowserClient::CreateWebSocket(
+           frame->GetBrowserContext());
+ 
+   CHECK(web_request_api, base::NotFatalUntil::M163);
++  if (!web_request_api->MayHaveProxiesForFrame(frame)) {
++    // Only an agent's tab comes here without a proxy.
++    std::vector<network::mojom::HttpHeaderPtr> headers;
++    if (user_agent) {
++      headers.push_back(network::mojom::HttpHeader::New(
++          net::HttpRequestHeaders::kUserAgent, *user_agent));
++    }
++    std::move(factory).Run(url, std::move(headers),
++                           std::move(handshake_client), mojo::NullRemote(),
++                           std::move(options.header_client));
++    return;
++  }
+   web_request_api->ProxyWebSocket(
+       frame, std::move(factory), url, site_for_cookies, user_agent,
+       std::move(handshake_client), std::move(options.header_client));
+@@ -7324,6 +7346,15 @@ void ChromeContentBrowserClient::WillCreateWebTransport(
      mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
          handshake_client,
      WillCreateWebTransportCallback callback) {
@@ -91,3 +99,57 @@
    BrowserWindowInterface* source_browser = params->browser;
    const open_desktop::LinkRoute link_route = open_desktop::RouteLink(*params);
    if (link_route.handled) {
+--- a/content/browser/renderer_host/document_associated_data.h
++++ b/content/browser/renderer_host/document_associated_data.h
+@@ -202,6 +202,16 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
+     CHECK(!keep_alive_url_loader_factory_context_, base::NotFatalUntil::M152);
+     keep_alive_url_loader_factory_context_ = factory_context;
+   }
++  // The same for fetchLater().
++  base::WeakPtr<KeepAliveURLLoaderService::FactoryContext>
++  fetch_later_loader_factory_context() const {
++    return fetch_later_loader_factory_context_;
++  }
++  void set_fetch_later_loader_factory_context(
++      base::WeakPtr<KeepAliveURLLoaderService::FactoryContext>
++          factory_context) {
++    fetch_later_loader_factory_context_ = factory_context;
++  }
+ 
+   // Produces weak pointers to the hosting RenderFrameHostImpl. This is
+   // invalidated whenever DocumentAssociatedData is destroyed, due to
+@@ -282,6 +292,8 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
+       blink::mojom::ConfidenceLevel::kHigh;
+   base::WeakPtr<KeepAliveURLLoaderService::FactoryContext>
+       keep_alive_url_loader_factory_context_;
++  base::WeakPtr<KeepAliveURLLoaderService::FactoryContext>
++      fetch_later_loader_factory_context_;
+   // The callback queue for post-prerendering activation.
+   base::queue<base::OnceClosure> post_prerendering_activation_callbacks_;
+   // The base set of overrides used by this document. This may be
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -8808,6 +8808,14 @@ void RenderFrameHostImpl::UpdateSubresourceLoaderFactories() {
+         ->UpdateFactory(network::SharedURLLoaderFactory::Create(
+             std::move(keep_alive_url_loader_factory_bundle)));
+   }
++  if (auto later =
++          document_associated_data_->fetch_later_loader_factory_context()) {
++    auto bundle = std::make_unique<blink::PendingURLLoaderFactoryBundle>();
++    bundle->set_bypass_redirect_checks(CreateNetworkServiceDefaultFactory(
++        bundle->pending_default_factory().InitWithNewPipeAndPassReceiver()));
++    later->UpdateFactory(
++        network::SharedURLLoaderFactory::Create(std::move(bundle)));
++  }
+ }
+ 
+ void RenderFrameHostImpl::UpdateLocalResourceLoader(
+@@ -17205,6 +17213,8 @@ bool RenderFrameHostImpl::DidCommitNavigationInternal(
+     // DevTools tries to intercepts requests.
+     document_associated_data_->set_keep_alive_url_loader_factory_context(
+         navigation_request->keep_alive_url_loader_factory_context());
++    document_associated_data_->set_fetch_later_loader_factory_context(
++        navigation_request->fetch_later_loader_factory_context());
+     document_associated_data_->set_renderer_accessible_http_cache_write_enabled(
+         !!navigation_request
+               ->GetNetworkIsolationKeyForRendererAccessibleHttpCache());

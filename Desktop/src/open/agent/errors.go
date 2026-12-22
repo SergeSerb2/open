@@ -23,6 +23,7 @@ var nextStep = map[string]string{
 	"asked_too_often":     "This step made the page send too many different requests, so Open stopped it. Tell the person, and let them do it.",
 	"blocked_url":         "Only http and https addresses without a user name can open.",
 	"browser_unavailable": "The browser stopped. Start again with open.",
+	"cover_lost":          "The page changed a password, code or card field while Open took the picture, so there is no picture. Use read.",
 	"covered":             "Another element is on top. Close the dialog or banner, then try again.",
 	"dialog_open":         "The page shows a dialog. Ask the person to answer it in the tab.",
 	"disabled":            "The control is disabled or read-only. It can depend on another field.",
