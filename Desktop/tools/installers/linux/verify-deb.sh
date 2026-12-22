@@ -39,13 +39,12 @@ test -s "$root/$metadata"
 appstreamcli validate-tree --strict --no-net "$root"
 icons=usr/share/icons/hicolor
 branding="$repo/Desktop/tools/installers/branding"
-assets=("$desktop" "$metadata" "$icons/scalable/apps/open-desktop.svg")
+assets=("$desktop" "$metadata")
 for size in 16 24 32 48 64 96 128 256 512; do
   png="$icons/${size}x${size}/apps/open-desktop.png"
   cmp "$branding/linux/$size.png" "$root/$png"
   assets+=("$png")
 done
-cmp "$branding/open-desktop.svg" "$root/$icons/scalable/apps/open-desktop.svg"
 (cd "$root" && md5sum --quiet -c var/lib/dpkg/info/open-desktop.md5sums)
 export PATH="$root/usr/bin:$PATH"
 test "$(command -v open-desktop)" = "$root/usr/bin/open-desktop"

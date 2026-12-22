@@ -1,94 +1,13 @@
 #!/usr/bin/env python3
-"""The review sheets. sheets.py <pictures dir> <fonts dir> <out dir for html>
+"""The review sheet of the daily look. sheets.py <pictures dir> <fonts dir> <out dir for html>
 
-The pictures dir holds apple/, 3d/, day/ and states/ (tools/*.sh make them).
-Every size on a sheet is in real pixels: look at the PNG at 100 %.
-The neighbors in the Dock are simple stand-ins that we drew, not other apps.
+The pictures dir holds day/ and states/ (tools/shoot-*.sh and .mjs make them).
 """
 import os, re, sys
 sys.dont_write_bytecode = True
-import marks as m
 import tokens as t
 PIC, FONTS, OUT = sys.argv[1:4]
-_n = 0
 
-
-def uid(s):
-    global _n
-    _n += 1
-    s = re.sub(r'id="(\w+)"', rf'id="u{_n}\1"', s)
-    return re.sub(r'url\(#(\w+)\)', rf'url(#u{_n}\1)', s)
-
-
-def icon(k, n, size=None):
-    s = uid(m.icon(k, n))
-    return re.sub(r'width="\d+" height="\d+"', f'width="{size or n}" height="{size or n}"', s, count=1)
-
-
-def big(svg, n, z):
-    return f'<canvas width="{n}" height="{n}" style="width:{n*z}px;height:{n*z}px"></canvas><script type="x">{svg}</script>'
-
-
-def apple(k, r, size, src=256):
-    return f'<img src="{PIC}/apple/{k}-{r}-{1024 if r != "Default" or src > 512 else src}.png" width="{size}" height="{size}">'
-
-
-STAND = [('#fdfdfb,#e9e7e0', '<path d="M14 18h24M14 25h24M14 32h15" stroke="#8a857a" stroke-width="2.5"/>'),
-         ('#39b36b,#1f8a4c', '<circle cx="26" cy="26" r="11" fill="#fff"/>'),
-         ('#4a4f5c,#2b2f39', '<circle cx="26" cy="26" r="9" fill="none" stroke="#d6d9e0" stroke-width="5"/>'),
-         ('#7ec3f7,#2f86e0', '<rect x="12" y="17" width="28" height="19" rx="3" fill="#fff"/><path d="m13 19 13 10 13-10" stroke="#5aa5ea" stroke-width="2" fill="none"/>'),
-         ('#ff7f9f,#e2406d', '<path d="M22 35V16l13-3v18" stroke="#fff" stroke-width="3" fill="none"/><circle cx="19" cy="35" r="4" fill="#fff"/><circle cx="32" cy="31" r="4" fill="#fff"/>'),
-         ('#f6f5f2,#dcd9d2', '<path d="M12 36 22 20l7 10 4-5 7 11z" fill="#5b8f6b"/>'),
-         ('#a78bf0,#6a4fd0', '<path d="M26 13v26M13 26h26" stroke="#fff" stroke-width="4"/>')]
-
-
-def stand(i, s):
-    a, b = STAND[i % len(STAND)][0].split(',')
-    g = uid(f'<svg width="{s}" height="{s}" viewBox="0 0 52 52"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{a}"/><stop offset="1" stop-color="{b}"/></linearGradient></defs><rect width="52" height="52" rx="13" fill="url(#g)"/>{STAND[i % len(STAND)][1]}</svg>')
-    return g
-
-
-def dock(keys, cell, slots):
-    s = round(cell*824/1024)
-    o, j = '', 0
-    for i in range(slots):
-        if i in keys:
-            inner = apple(keys[i], 'Default', s, 256)
-        else:
-            inner = stand(j, s)
-            j += 1
-        o += f'<span style="width:{cell}px;height:{cell}px">{inner}</span>'
-    return f'<div class="dock" style="border-radius:{cell*.36:.0f}px">{o}</div>'
-
-
-def glyphs(z, ink):
-    return f'<svg width="{54*z}" height="{16*z}" viewBox="0 0 54 16" fill="none" stroke="{ink}" stroke-width="1.6"><path d="M2 6.500a9 9 0 0 1 12 0M4.800 9.500a5 5 0 0 1 6.400 0"/><circle cx="8" cy="12.300" r=".8" fill="{ink}"/><rect x="25" y="4" width="20" height="9" rx="2.500"/><path d="M28 7v3h9V7z" fill="{ink}"/></svg>'
-
-
-def places(k, dark):
-    ink = '#f3efe6' if dark else '#201c17'
-    row = lambda name, kind, ic: f'<div class="frow"><span class="fi">{ic}</span><b>{name}</b><i>{kind}</i></div>'
-    doc = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3.500 1.500h6l3 3v10h-9z" fill="#fff" stroke="#9a968c"/></svg>'
-    fold = '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M1 3.500h5l1.500 1.500H15v8.500H1z" fill="#6fb0e8"/></svg>'
-    bar = lambda z: f'<div class="menu" style="height:{24*z}px;font-size:{13*z}px;gap:{16*z}px;padding:0 {12*z}px"><b>Open</b><span>File</span><span>Edit</span><span style="flex:1"></span>{m.mono(k, 16*z, ink=ink)}{glyphs(z, ink)}</div>'
-    return f'''<div class="place {'dk' if dark else 'lt'}">
-<div class="lab">Dock, 1x and 2x</div>{dock({3: k}, 64, 7)}{dock({2: k}, 128, 5)}
-<div class="lab">Menu bar, 1x and 2x</div>{bar(1)}{bar(2)}
-<div class="two"><div><div class="lab">Browser tab and favicon</div><div class="tabs"><div class="tab on">{icon(k, 16)}<span>Open: start here</span></div><div class="tab">{doc}<span>Knots</span></div></div></div>
-<div><div class="lab">File list</div><div class="finder">{row('Notes.txt', 'Text', doc)}{row('Open', 'Application', icon(k, 16))}{row('Plans', 'Folder', fold)}</div></div></div></div>'''
-
-
-TEXT = {
-    'gores': ('Two Gores', 'The letter O is two pieces of balloon cloth. The seam between them opens, and the sun comes up in the gap.',
-              'It is a letter first: a round O with a thick left and right side, like a poster typeface. The opening is the counter of the O. The sun fills the foot of the opening, so it is a sunrise and not a pupil.',
-              'It is a round O for a browser. One well-known browser also has a round O, in red with an oval counter. The pointed seam, the cream cloth and the sun make the difference, but a quick eye can connect the two. Orange around blue is also the color pair of another known browser.'),
-    'wayout': ('Way Out', 'You are inside the balloon. The tile is the cloth, and a hemmed round opening shows the morning.',
-               'It is a place first. It is the same picture as the first minute of the setup: gores that run to a bright round opening. The hem is the O.',
-               'A sunrise in a circle is a common idea. In one color it is nearly the same as the mark of a known developer tool. At 16 px the cloth is gone and only a ring stays.'),
-    'flyaway': ('Flyaway', 'Two flaps of cloth hang from one point. The wind takes one, and the sun is behind it.',
-                'It is a moment first: the cloth lifts from your face. It is not a ring, so it looks like no other browser. The shape is the same at 16 px and at 1024 px.',
-                'There is no letter. You read "opening", but you must learn "Open". In a crowded Dock the curves can look like a map.'),
-}
 CSS = f'''@font-face{{font-family:Brand;src:url({FONTS}/DelaGothicOne.ttf)}}@font-face{{font-family:Text;src:url({FONTS}/InstrumentSans.ttf);font-weight:400 700}}
 *{{box-sizing:border-box;margin:0}}body{{background:#f4ecdd;color:#231a12;font:400 17px/1.45 Text;padding:56px;width:1800px}}
 h1{{font:400 64px/1 Brand;letter-spacing:-.01em}}h2{{font:600 21px/1.2 Text;margin:44px 0 16px}}p{{max-width:62ch}}.lead{{font-size:24px;line-height:1.35;margin:18px 0 22px;max-width:34ch}}
@@ -105,48 +24,6 @@ JS = '''<script>for(const c of document.querySelectorAll('canvas')){const n=c.ne
 
 def page(name, body, css=''):
     open(f'{OUT}/{name}.html', 'w').write(f'<!doctype html><meta charset="utf-8"><title>{name}</title><style>{CSS}{css}</style>{body}{JS}')
-
-
-def far(k, s):
-    return f'<canvas data-far="{s}" width="128" height="128" style="image-rendering:auto"></canvas><script type="x">{m.icon(k, 128)}</script>'
-
-
-def candidate(k):
-    title, lead, why, weak = TEXT[k]
-    cell = lambda c, l: f'<div>{c}{l}</div>'
-    b = f'''<div class="cols"><img src="{PIC}/3d/3d-{k}.png" width="640" height="640" style="border-radius:24px">
-<div style="flex:1"><h1>{title}</h1><p class="lead">{lead}</p><p><b>Why.</b> {why}</p><p style="margin-top:14px"><b>Weak point.</b> {weak}</p>
-<div style="display:flex;gap:36px;align-items:center;margin-top:34px">{apple(k, 'Default', 208, 1024)}<div style="display:flex;gap:22px;align-items:center">{m.mono(k, 1024, 92)}<span style="font:400 92px/1 Brand;letter-spacing:-.02em">Open</span></div></div></div></div>
-<h2>Five drawings, one for each size, in real pixels. 1024 uses the drawing of 512.</h2><div class="row">'''
-    b += cell(icon(k, 512, 512), '512') + cell(icon(k, 128), '128') + cell(icon(k, 64), '64') + cell(icon(k, 32), '32') + cell(icon(k, 16), '16')
-    b += cell(big(m.icon(k, 32), 32, 7), '32, enlarged 7 times') + cell(big(m.icon(k, 16), 16, 14), '16, enlarged 14 times')
-    b += f'''</div><h2>The system looks, made by the icon tool of macOS from the layers in icons/Open-{k}.icon</h2><div class="cols"><div class="wall row">'''
-    for r, l in (('Default', 'Default'), ('Dark', 'Dark'), ('ClearLight', 'Clear, light'), ('ClearDark', 'Clear, dark'), ('TintedLight', 'Tinted, light'), ('TintedDark', 'Tinted, dark')):
-        b += cell(apple(k, r, 176, 1024), l)
-    b += f'''</div><div class="row" style="padding:26px 0">{cell(f'<canvas width="16" height="16" style="width:176px;height:176px"></canvas><script type="x">{PIC}/apple/{k}-Default-16.png</script>', 'What macOS makes at 16 px')}</div></div>
-<h2>In place</h2><div class="cols">{places(k, False)}{places(k, True)}</div>
-<div class="cols"><div><h2>One color</h2><div class="row"><div style="background:#fff;padding:20px;border-radius:14px">{m.mono(k, 1024, 150, '#111')}</div><div style="background:#111;padding:20px;border-radius:14px">{m.mono(k, 1024, 150, '#fff')}</div>{cell(m.mono(k, 32), '32')}{cell(m.mono(k, 16), '16')}{cell(big(m.mono(k, 16, ink='#231a12'), 16, 10), '16, enlarged')}</div></div>
-<div style="margin-left:40px"><h2>Out of focus, and from far away</h2><div class="row">{cell(f'<div style="filter:blur(3px)">{icon(k, 128)}</div>', 'Blur 3 px')}{cell(f'<div style="filter:blur(7px)">{icon(k, 128)}</div>', 'Blur 7 px')}{cell(far(k, 20), 'As 20 px')}{cell(far(k, 10), 'As 10 px')}</div></div></div>'''
-    page('mark-' + k, b)
-
-
-def compare():
-    cell = lambda c, l='': f'<div>{c}{l}</div>'
-    b = '<h1>Three marks</h1><p class="lead" style="max-width:none">Each one starts from another idea: a letter, a place, a moment. All sizes are real pixels.</p>'
-    for i, k in enumerate(m.KEYS):
-        title, lead, _, _ = TEXT[k]
-        b += f'<div class="cols" style="align-items:flex-end;border-top:2px solid #231a12;padding:22px 0;margin-top:18px"><div style="width:236px;align-self:flex-start"><div style="font:400 30px/1 Brand;margin-bottom:12px">{title}</div><p style="font-size:16px">{lead}</p><img src="{PIC}/3d/3d-{k}.png" width="236" height="236" style="border-radius:14px;margin-top:16px"></div><div class="row">'
-        b += cell(icon(k, 512, 512), '512') + cell(icon(k, 128), '128') + cell(icon(k, 64), '64') + cell(icon(k, 32), '32') + cell(icon(k, 16), '16')
-        b += cell(big(m.icon(k, 16), 16, 10), '16, enlarged') + cell(m.mono(k, 1024, 128), 'One color') + cell(m.mono(k, 16), '16') + '</div></div>'
-    d = {1: 'gores', 5: 'wayout', 9: 'flyaway'}
-    b += '<h2>Together in one Dock, 1x and 2x</h2>'
-    for c in ('lt', 'dk'):
-        b += f'<div class="place {c}" style="margin-bottom:16px">{dock(d, 64, 11)}<br><br>{dock(d, 128, 11)}</div>'
-    b += '<h2>Dark, clear and tinted</h2><div class="wall" style="display:grid;grid-template-columns:repeat(9,1fr);gap:18px">'
-    for r in ('Dark', 'ClearLight', 'TintedDark'):
-        for k in m.KEYS:
-            b += apple(k, r, 160, 1024)
-    page('compare', b + '</div>')
 
 
 def daily():
@@ -190,7 +67,4 @@ def daily():
 .sw{display:grid;grid-template-columns:repeat(8,1fr);gap:16px}.sw>div>div:first-child{border-radius:12px 12px 0 0}.cvd{display:grid;grid-template-columns:repeat(3,1fr) 220px;gap:10px 18px;align-items:center}.cvd>div{display:flex;height:46px;border-radius:8px;overflow:hidden}.cvd span{flex:1}''')
 
 
-for key in m.KEYS:
-    candidate(key)
-compare()
 daily()
