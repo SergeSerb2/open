@@ -115,8 +115,8 @@ class Card {
     }
     this.box.style.width = `${width}px`;
     this.box.style.height = `${height}px`;
-    // The pointer keeps its share of the width, so it stays on the card.
-    this.box.style.translate = `${-this.grabX * Math.min(1, width / this.width)}px ${-this.grabY * Math.min(1, height / this.height)}px`;
+    // The pointer keeps its share of the size, so it stays on the card.
+    this.box.style.translate = `${-this.grabX * width / this.width}px ${-this.grabY * height / this.height}px`;
   }
 
   follow(x: number, y: number): void {

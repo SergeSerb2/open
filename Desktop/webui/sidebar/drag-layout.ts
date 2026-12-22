@@ -115,6 +115,8 @@ export class ListLayout {
   height = 0;
   scrollTop = 0;
   rowHeight = 40;
+  private left = 0;
+  private width = 0;
   // The scroll container of the measured page.
   scroll: HTMLElement | null = null;
 
@@ -135,6 +137,9 @@ export class ListLayout {
     this.rowHeight = parseFloat(getComputedStyle(scroll).getPropertyValue("--open-tab-height")) +
       2 * parseFloat(getComputedStyle(scroll).getPropertyValue("--open-tab-margin"));
     const contentTop = box.top - this.scrollTop;
+    const lane = this.slot.getBoundingClientRect();
+    this.left = lane.left;
+    this.width = lane.width;
 
     const lines: Line[] = this.lines = [];
     const gaps: Gap[] = [];
@@ -297,8 +302,7 @@ export class ListLayout {
 
   // Where a gap is on screen.
   rectOf(gap: Gap): DOMRect {
-    const box = this.slot.getBoundingClientRect();
-    return new DOMRect(box.left, this.top + gap.y - this.scrollTop, box.width, this.rowHeight);
+    return new DOMRect(this.left, this.top + gap.y - this.scrollTop, this.width, this.rowHeight);
   }
 
   // The rows that show motion: everything in sight.
