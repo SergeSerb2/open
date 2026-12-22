@@ -536,20 +536,6 @@ ToolbarActionViewModel* EnabledExtension(Window* window,
 
 // Commands mode finds letters anywhere. Mixed results need whole word starts,
 // because two letters occur in most titles.
-// Bindings keep Blink's modifier bits. Views uses other values.
-ui::Accelerator NativeKey(const Binding& binding) {
-  int flags = ui::EF_NONE;
-  for (auto [blink, native] :
-       {std::pair(Event::kShiftKey, ui::EF_SHIFT_DOWN),
-        std::pair(Event::kControlKey, ui::EF_CONTROL_DOWN),
-        std::pair(Event::kAltKey, ui::EF_ALT_DOWN),
-        std::pair(Event::kMetaKey, ui::EF_COMMAND_DOWN)}) {
-    if (binding.modifiers & blink)
-      flags |= native;
-  }
-  return ui::Accelerator(static_cast<ui::KeyboardCode>(binding.code), flags);
-}
-
 std::vector<Row> ActionRows(Window* window,
                             const std::u16string& text,
                             bool commands) {
@@ -605,7 +591,7 @@ std::vector<Row> ActionRows(Window* window,
       id = "new-little-window";
     if (auto binding = std::ranges::find(bindings, id, &Binding::action);
         binding != bindings.end())
-      key = NativeKey(*binding);
+      key = binding->Key();
     else if (action.command)
       GetAcceleratorForCommandId(action.command, &key);
     if (key.key_code() != ui::VKEY_UNKNOWN)
