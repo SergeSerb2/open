@@ -1271,11 +1271,6 @@ class SidebarUI::Handler
     }
   }
 
-  void AcceptSidebar() override {
-    if (window_)
-      SidebarStore::For(window_->GetProfile())->Accept();
-  }
-
   void RestartToUpdate() override {
     if (updates::GetStatus().ready)
       chrome::AttemptRestart();

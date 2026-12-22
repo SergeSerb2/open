@@ -5,7 +5,6 @@
 
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -32,8 +31,8 @@ class SidebarFile : public base::SupportsUserData::Data {
     // No store was ever written for this profile.
     kNothing,
     kDocument,
-    // Written by a newer version. It is never touched.
-    kNewerVersion,
+    // Written by another version. It is never touched.
+    kUnknownVersion,
     // The file exists, but this run cannot read it. It is never touched.
     kUnreadable,
     // Both copies were damaged, now or in an earlier run. They are kept.
@@ -56,8 +55,12 @@ class SidebarFile : public base::SupportsUserData::Data {
     kCrashAfterBackup,
     kSlowRead,
     kSlowAdd,
+    kSlowNextBatch,
+    kOmitRows,
   };
 
+  // Validates the shared layout schema before a session window adopts it.
+  static bool ValidWindow(const base::DictValue& state);
   // Starts to read the file.
   static void Attach(base::SupportsUserData* profile,
                      const base::FilePath& directory);
@@ -82,12 +85,8 @@ class SidebarFile : public base::SupportsUserData::Data {
 
   // Replaces the document and writes it. A failed write is tried again until
   // it succeeds, at the latest when the profile goes away. Returns false and
-  // keeps the old document if the file on disk must not be replaced, if the new
-  // document is inconsistent, or if it lacks a stored pin, split or pane whose
-  // ID is not in `released`. The last two are Open's own mistakes, so error()
-  // reports them until a later document is good.
-  bool Write(base::DictValue document,
-             const std::set<std::string>& released = {});
+  // keeps the old document for read-only files and invalid input.
+  bool Write(base::DictValue document);
   // Writes the newest document now if it is not known to be on disk.
   void Flush();
   // True once a good file is on disk.

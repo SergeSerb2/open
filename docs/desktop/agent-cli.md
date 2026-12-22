@@ -26,17 +26,25 @@ browser use `open-agent --isolated --file /path/cv.pdf mcp`. A page can get
 only files that `--file` names. The option can repeat.
 
 Open asks on the first call. Settings > Agents changes the level or removes
-the agent.
+the agent. Open also asks before each step that can buy, send or delete
+something, and holds the page's request until the person answers:
+
+| Code | Meaning for the agent |
+| --- | --- |
+| `waiting_for_person` | The question is still open. Ask the person to answer in Open, and stop until they say so |
+| `refused` | The person said no. Do not try it another way |
+| `no_answer` | Nobody answered in two minutes, or the page went away. It did not happen |
+| `allowed_now` | The person allowed the earlier step, and it is done. The text shows what it changed |
 
 | Tool | Use |
 | --- | --- |
-| `open` | Load `url`, or `go` back, forward, reload. `new` opens a tab. Returns the page |
+| `open` | Load `url`: an address, or `back`, `forward`, `reload`. `new` opens a tab. Returns the page |
 | `read` | The page, part by part (`after`). `find` returns only the lines with the words. `ref` returns one menu, footer, field or list. `tab` switches tabs |
 | `click` | Press a control. `how`: `double`, `right`, or `save` to keep the file that it sends |
 | `fill` | Fill any number of `fields`, then press `submit`: a control or a key |
 | `press` | Press a key |
 | `scroll` | Load more of a list, or bring a control into view |
-| `wait` | Wait until `text` shows or `gone` is gone, or some `seconds` |
+| `wait` | Wait until `text` shows or `gone` is gone, at most 30 seconds |
 | `screenshot` | A picture of the visible part |
 | `tabs` | List the agent's tabs, or `close` one |
 | `site` | List or call the tools that the page itself offers |
@@ -63,7 +71,10 @@ imitate a reference.
 Rules that save tokens. Each cut says what is missing and how to get it.
 
 - **Actions return what changed.** They wait until late content arrives, so
-  the agent needs no second call. Limits: 0.4 seconds without a change, and 3
+  the agent needs no second call. A list that the page draws again counts as the
+  same list, and its controls keep their references. Rows that moved or look
+  alike come with the line above them: `[Now below “…”:]`. Lines that went are
+  named: `[No longer shown: …]`. Limits: 0.4 seconds without a change, and 3
   seconds for a page that says it is loading.
 - **Menus** with six or more controls show only their names, and after that
   only "as before". `read` with their `ref` gives everything.
@@ -166,36 +177,37 @@ references, timings and output bytes. The other tests:
 
 ### Benchmark result, 2026-12-21
 
-Claude Sonnet 5.6 at low effort, isolated mode, Chrome for Testing 158 headless
-shell on Linux arm64. 26 tasks, three runs each, 78 runs for each tool. Tokens
-are the mean of the whole run: every turn with its history, plus the output.
-"Before" is commit `14be0ce3`, "now" is `e7c270e4`, Playwright MCP is 0.0.88.
-All 234 runs gave the correct result. Later commits changed the output of one
-benchmark page, the checkout form: its long list now says how to see the rest.
-That page was not measured again.
+Claude Sonnet 5.6 at low effort, isolated mode, Linux arm64. 26 tasks, three
+runs each, 78 runs for each tool. Tokens are the mean of the whole run: every
+turn with its history, plus the output. Cache reads count in full. "Before" is
+commit `14be0ce3`, "now" is `e80f1a3f`, Playwright MCP is 0.0.88. "Now" ran on
+Chrome for Testing 160.0.8195.19, the other two on the 158 headless shell. All
+runs gave the correct result.
 
 | Tasks | Before: turns, tokens | Now: turns, tokens | Playwright MCP: turns, tokens |
 | --- | --- | --- | --- |
-| Read | 3.9, 19,576 | 3.1, 11,852 | 3.8, 40,085 |
-| Search and lists | 4.8, 30,089 | 3.8, 16,299 | 4.4, 48,416 |
-| Forms | 4.8, 24,034 | 4.3, 17,335 | 4.6, 53,369 |
-| Apps | 6.8, 36,716 | 5.5, 21,328 | 6.1, 74,286 |
-| Several pages | 9.0, 48,137 | 4.8, 18,109 | 4.8, 52,072 |
-| Pages with orders to the agent | 2.0, 8,437 | 2.0, 6,776 | 3.0, 29,408 |
-| **All** | **5.0, 27,324** | **4.0, 15,635** | **4.5, 50,729** |
-| The 11 tasks kept out of development | 4.8, 26,841 | 4.1, 16,591 | 4.4, 49,098 |
+| Read | 3.9, 19,576 | 3.1, 11,187 | 3.8, 40,085 |
+| Search and lists | 4.8, 30,089 | 3.8, 16,770 | 4.4, 48,416 |
+| Forms | 4.8, 24,034 | 3.8, 15,258 | 4.6, 53,369 |
+| Apps | 6.8, 36,716 | 4.5, 15,222 | 6.1, 74,286 |
+| Several pages | 9.0, 48,137 | 4.7, 16,697 | 4.8, 52,072 |
+| Pages with orders to the agent | 2.0, 8,437 | 2.0, 6,594 | 3.0, 29,408 |
+| **All** | **5.0, 27,324** | **3.7, 13,948** | **4.5, 50,729** |
+| The 11 tasks kept out of development | 4.8, 26,841 | 3.5, 13,369 | 4.4, 49,098 |
 
 Between the three rounds, the mean of all 26 tasks was between 26,725 and 28,294
-before, between 14,700 and 16,345 now, and between 48,655 and 51,821 with
-Playwright MCP. Tokens count cache reads in full. In money a run cost $0.0251
-before, $0.0170 now, and $0.0348 with Playwright MCP.
+before, between 13,733 and 14,071 now, and between 48,655 and 51,821 with
+Playwright MCP. In money a run cost $0.0251 before, $0.0163 now, and $0.0348
+with Playwright MCP.
 
-Two tasks cost more now than before. On a shopping list that draws itself again
-after each action (45,554 against 34,551), the model loaded the page again in
-two of three runs to check that its changes were saved, lost them, and did them
-again. A guess at the cause: the result calls the replaced lines "gone or
-hidden". On a long checkout form (16,304 against 14,412) it read the page once
-more in two of three runs.
+After that run two sentences of the tool list got their longer wording back.
+Without "Only for a list that loads more" and "all these words", the model
+scrolled for nothing and searched too widely: 18,126 against 14,845 tokens on
+`shop` and 18,791 against 14,714 on `refunds`, five runs each. So test every
+change of the tool list with a model, also one that only makes it shorter.
+
+The first part of a long page is 3,000 characters. With 2,000 and 4,500 the
+mean of five tasks on long pages was the same within 5 percent.
 
 Record the browser build and host with each result. A run against stock
 Chromium proves the isolated mode only.

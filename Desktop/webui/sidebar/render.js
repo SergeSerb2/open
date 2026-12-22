@@ -298,10 +298,10 @@ const kNotices = {
     "no-access": "Sidebar changes are not saved. Open cannot write to its profile folder.",
     "backup-failed": "Sidebar changes are not saved. The safety copy cannot be written.",
     "write-failed": "Sidebar changes are not saved. The sidebar file cannot be written.",
+    "recovered": "Open recovered missing sidebar items and kept your other changes.",
     "inconsistent": "Sidebar changes are not saved. The last good sidebar is safe on disk.",
-    "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
+    "unknown-version": "This version of Open cannot read your sidebar format. The file is unchanged.",
     "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
-    "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
     "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
     "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
 };
@@ -324,9 +324,7 @@ export function mountSidebar(sidebar, actions) {
     footer.append(library, switcher, createNew);
     const notice = el("div", "store-notice", { role: "status" });
     const noticeText = el("span", "store-notice-text");
-    const accept = el("button", "store-accept");
-    accept.textContent = "Use this sidebar";
-    notice.append(noticeText, accept);
+    notice.append(noticeText);
     sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
@@ -412,7 +410,6 @@ export function mountSidebar(sidebar, actions) {
             case "library": return actions.openLibrary();
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
-            case "store-accept": return actions.acceptSidebar?.();
         }
         if (tabId) {
             actions.activate(tabId, event.altKey);
@@ -682,7 +679,6 @@ export function mountSidebar(sidebar, actions) {
         setAttr(sidebar, "aria-busy", String(!!model.loading));
         setText(noticeText, kNotices[model.notice ?? ""] ?? "");
         toggle(notice, "shown", !!noticeText.textContent);
-        toggle(accept, "hidden", model.notice !== "not-restored");
         setTheme(update, activePage.theme);
         toggle(update, "hidden", !model.update);
         toggle(update, "overdue", model.update === "overdue");

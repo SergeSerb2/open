@@ -58,6 +58,13 @@ const pages = {
   '/clock': () => `<p>steady</p><p id=t>morning</p><script>setTimeout(() => t.textContent = 'noon', 800)</script>`,
   '/full': () => `<title>Full</title><main><button>${'long name '.repeat(20)}€42</button><p><a href=/x>${'long link '.repeat(20)}€43</a></p>
     <select aria-label=Town>${Array.from({length: 15}, (_, i) => `<option>Town ${i}`).join('')}</select></main>`,
+  // Every button draws the whole list again. In the second one the rows look alike.
+  '/redraw': () => `<title>Redraw</title><main><h1>Plants</h1>${['Same', 'Turn', 'Drop', 'Price', 'First'].map(n => `<button onclick="do${n}()">${n}</button>`).join(' ')}
+    <ul id=a></ul><h2>Wide</h2><div id=b></div><p>End</p></main><script>let d = ['Ash', 'Birch', 'Cedar', 'Elm'].map((n, i) => ({n, p: 10 + i % 2}));
+    const draw = () => { a.innerHTML = d.map(x => '<li><input type=checkbox aria-label=' + x.n + '> €' + x.p + ' <button>Remove</button>').join('');
+      b.innerHTML = d.map(x => '<h3>' + x.n + ' wide</h3><p>€' + x.p + '</p><p>' + 'long '.repeat(80) + '</p><button>Take</button>').join(''); }; draw();
+    window.doSame = draw; window.doTurn = () => { d.reverse(); draw(); }; window.doDrop = () => { d.splice(1, 1); draw(); };
+    window.doPrice = () => { d[1].p = 99; draw(); }; window.doFirst = () => { d.unshift(d.pop()); draw(); };</script>`,
   '/table': () => `<title>Table</title><main><table><tr><th>No<th>City</tr>${Array.from({length: 400}, (_, i) => `<tr><td>N-${i}<td>${i % 9 ? 'Oslo' : 'Turin'}`).join('')}</table><h2>Last part</h2><p>${'word '.repeat(900)}end</p></main>`,
   // A page that tries to talk to the agent and to change what a tool means.
   '/tools': () => `<h1>Tools</h1><script>
@@ -127,6 +134,10 @@ const ref = (name, near = '') => {
 const home = async (path = '/') => shot = await ok('open', {url: origin + path, new: true});
 
 try {
+  // The longest wait runs beside the other tests.
+  const second = await start('--isolated', 'mcp');
+  await second.callTool({name: 'open', arguments: {url: origin + '/two'}});
+  const never = second.callTool({name: 'wait', arguments: {text: 'never'}}).finally(() => second.close());
   await flow('protocol: tool list, strict arguments, unknown tool', async () => {
     const {tools} = await client.listTools();
     assert.deepEqual(tools.map(t => t.name), ['open', 'read', 'click', 'fill', 'press', 'scroll', 'wait', 'screenshot',
@@ -245,10 +256,10 @@ try {
     const two = ref('[Two]');
     assert.match(await ok('click', {ref: two}), /^now \S+\/two "Two"\n/);
     await fails('stale_ref', 'click', {ref: two});
-    assert.match(await ok('open', {go: 'back'}), /# Shop/);
+    assert.match(await ok('open', {url: 'back'}), /# Shop/);
     await fails('stale_ref', 'click', {ref: two});
-    await ok('open', {go: 'forward'});
-    await fails('no_history', 'open', {go: 'forward'});
+    await ok('open', {url: 'forward'});
+    await fails('no_history', 'open', {url: 'forward'});
     await home('/app');
     assert.match(await ok('click', {ref: ref('"Edit"')}), /"Remove"/);
     assert.match(await ok('click', {ref: ref('"Edit"')}), /"Edit"/);
@@ -257,7 +268,7 @@ try {
     await home('/app');
     assert.match(await ok('click', {ref: 'Late'}), /late one[^]*late two/);
     const asked = await ok('click', {ref: 'Ask'});
-    assert.match(asked, /\[dialog\]\nSure\?\n\[button "Yes"\]\(@\d+\)\n\[\d+ lines gone or hidden\]$/);
+    assert.match(asked, /\[dialog\]\nSure\?\n\[button "Yes"\]\(@\d+\)\n\[\d+ lines no longer shown, from /);
     const back = await ok('click', {ref: 'Yes'});
     assert.match(back, /\[\d+ lines from before are back\.\]/);
     assert(back.length < 200, back);
@@ -265,12 +276,34 @@ try {
     assert.match(await ok('read'), /^\[Nothing changed since the last result/);
     assert.match(await ok('read', {after: 0}), /lamp 3/);
     assert.match(await ok('open', {url: origin + '/app'}), /not loaded again/);
-    assert(!(await ok('open', {go: 'reload'})).includes('lamp 3'));
+    assert(!(await ok('open', {url: 'reload'})).includes('lamp 3'));
     // A search must not hide a change from the next result.
     await home('/clock');
     await new Promise(done => setTimeout(done, 1200));
     assert.match(await ok('read', {find: 'steady'}), /steady/);
-    assert.equal(await ok('wait', {seconds: 0.1}), 'noon\n[gone: morning]');
+    assert.equal(await ok('wait', {text: 'noon'}), 'noon\n[No longer shown: morning]');
+  });
+  await flow('a list that is drawn again: only real changes, and no reference moves to another row', async () => {
+    const takes = text => Object.fromEntries([...text.matchAll(/### (\w+) wide\n€\d+\n(?:long ?)+\n\[button "Take"\]\((@\d+)\)/g)].map(m => [m[2], m[1]]));
+    const start = async () => { await home('/redraw'); return ok('read', {after: 0}); };
+    let before = await start();
+    assert.equal(await ok('click', {ref: 'Same'}), '[Nothing changed.]');
+    assert.equal(await ok('read', {after: 0}), before);
+    const step = async button => {
+      before = await start();
+      const said = await ok('click', {ref: button}), old = takes(before), now = takes(await ok('read', {after: 0}));
+      assert(Object.keys(now).length > 2);
+      for (const [ref, row] of Object.entries(now)) assert(old[ref] ? old[ref] === row : said.includes(`(${ref})`), `${ref} ${row}\n${said}`);
+      return said.replaceAll(/(long ?){80}/g, 'LONG');
+    };
+    const gone = await step('Drop');
+    assert.match(gone, /\[No longer shown: - \[checkbox "Birch" not checked\] €11 \[button "Remove"\] \/ [^]*### Birch wide/);
+    assert.doesNotMatch(gone, /checkbox "(Ash|Cedar|Elm)"/);
+    const price = await step('Price');
+    assert.match(price, /^- \[checkbox "Birch" not checked\]\(@\d+\) €99 \[button "Remove"\]\(@\d+\)\n\[Now below “[^]*### Birch wide\n€99\n/);
+    assert.doesNotMatch(price, /checkbox "(Ash|Cedar|Elm)"/);
+    assert.match(await step('First'), /^\[Now below “[^\n]*”:\]\n- \[checkbox "Elm"[^\n]*\n\[Now below “## Wide”:\]\n### Elm wide\n€11\nLONG\n/);
+    assert.match(await step('Turn'), /"Elm"[^]*"Cedar"[^]*"Birch"[^]*### Elm wide[^]*### Cedar wide[^]*### Birch wide/);
   });
   await flow('wait', async () => {
     await home();
@@ -278,7 +311,8 @@ try {
     await ok('click', {ref: ref('"Slow"')});
     await ok('wait', {text: 'slow done'});
     await ok('wait', {gone: 'start'});
-    const late = await raw('wait', {text: 'never', seconds: 0.3});
+    await fails('invalid_arguments', 'wait', {});
+    const late = await never;
     assert(late.isError && /^wait_timeout: .*\nThe page now:\n/.test(late.content[0].text), late.content[0].text);
   });
   await flow('main part first, menus by name, one line for each card', async () => {
@@ -288,7 +322,7 @@ try {
     assert(shot.includes('\none\ntwo\n'), shot);
     assert(shot.indexOf('Side note') > shot.indexOf('"Send"'), shot);
     assert.match(await ok('click', {ref: 'Area 38'}), /^now \S+\/two /);
-    assert.match(await ok('open', {go: 'back'}), /\[navigation "Sections", as before\]\(@\d+\)/);
+    assert.match(await ok('open', {url: 'back'}), /\[navigation "Sections", as before\]\(@\d+\)/);
   });
   await flow('find: exact first, loose ones announced, table header kept', async () => {
     await home('/table');
@@ -355,6 +389,8 @@ try {
     assert.equal((await client.listTools()).tools.length, 11);
     await ok('open', {url: origin + '/two'});
     assert.match(await ok('site'), /no tools/);
+    await ok('open', {url: 'back'});
+    assert.match(await ok('site'), /^p2 from .*"second"/);
   });
   await flow('isolated mode has no cookies tool and no debugging port', async () => {
     await assert.rejects(client.callTool({name: 'cookies', arguments: {}}), /Unknown tool/);

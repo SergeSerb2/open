@@ -232,7 +232,6 @@ const actions: SidebarActions = {
   stopAgent: id => sidebar.stopAgent(id),
   continueAgent: id => sidebar.continueAgent(id),
   openLibrary: () => sidebar.openLibrary(),
-  acceptSidebar: () => sidebar.acceptSidebar(),
   restartToUpdate: () => sidebar.restartToUpdate(),
   createNew: () => sidebar.createNew(),
   toggleMute: id => sidebar.toggleMute(id),

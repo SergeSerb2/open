@@ -16,6 +16,8 @@ type control struct {
 	role, name string
 	identity   string
 	ref        string
+	place      string // The roles around it.
+	text       string // How the page view shows it.
 	options    []string
 	fold       bool   // Not a control: a folded part of the page.
 	shown      object // For the command line.
@@ -40,6 +42,7 @@ type outline struct {
 	lines    []*line
 	parts    []string // The line that is being written.
 	last     string   // The name of the control that ends it.
+	path     string   // The roles around the current node.
 	controls []control
 	frames   map[string]object
 	heading  *line
@@ -279,6 +282,8 @@ func (o *outline) walk(n object, nodes map[string]object) {
 		o.children(n, nodes)
 		return
 	}
+	defer func(path string) { o.path = path }(o.path)
+	o.path += "/" + role
 	if n["busy"] == true || role == "progressbar" {
 		o.busy++
 	}
@@ -454,7 +459,7 @@ func (o *outline) fold(n object, role string, start, first int) {
 	if role == "contentinfo" {
 		role = "footer"
 	}
-	c := control{tab: o.tab, node: str(n, "node"), role: role, name: str(n, "name"), fold: true, identity: identity(n)}
+	c := control{tab: o.tab, node: str(n, "node"), role: role, name: str(n, "name"), place: o.path, fold: true, identity: identity(n)}
 	c.ref = o.ref(c)
 	names, left, limit := "", 0, foldNames
 	if role == "footer" || strings.EqualFold(c.name, "footer") {
@@ -542,7 +547,7 @@ func (o *outline) list(role string, n object, nodes map[string]object) {
 
 func (o *outline) control(role string, n object) {
 	name := str(n, "name")
-	c := control{tab: o.tab, node: str(n, "node"), role: role, name: strings.Join(strings.Fields(name), " "),
+	c := control{tab: o.tab, node: str(n, "node"), role: role, name: strings.Join(strings.Fields(name), " "), place: o.path,
 		identity: identity(n), shown: object{"role": role, "name": clip(name, 100)}}
 	if c.node == "" {
 		return
@@ -564,7 +569,7 @@ func (o *outline) control(role string, n object) {
 		} else {
 			o.parts = append(o.parts, "["+role+states+"]("+ref+")")
 		}
-		o.last = c.name
+		o.last, c.text = c.name, o.parts[len(o.parts)-1]
 	}
 	o.controls = append(o.controls, c)
 }

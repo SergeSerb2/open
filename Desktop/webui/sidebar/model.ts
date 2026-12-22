@@ -232,7 +232,6 @@ export interface SidebarActions {
   continueAgent?(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
-  acceptSidebar?(): void; // mojom Sidebar.AcceptSidebar
   restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;

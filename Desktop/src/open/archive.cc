@@ -262,7 +262,7 @@ void Archive::Watch(BrowserWindowInterface* window) {
 void Archive::Opened(tabs::TabInterface* tab) {
   const std::string id = OpenTabData::Id(tab);
   writing_.erase(id);
-  closing_.erase(id);
+  closing_.erase(tab->GetHandle());
 }
 
 Panes Archive::OpenTabs() const {
@@ -285,7 +285,7 @@ void Archive::OnTabStripModelChanged(TabStripModel* strip,
     changed_.Notify();
   } else if (change.type() == TabStripModelChange::kRemoved) {
     for (const auto& removed : change.GetRemove()->contents)
-      closing_.erase(OpenTabData::Id(removed.tab));
+      closing_.erase(removed.tab->GetHandle());
   }
 }
 
@@ -297,7 +297,7 @@ bool Archive::TabClosing(content::WebContents* contents) {
   if (!archive)
     return true;
   const std::string id = OpenTabData::Id(tab);
-  if (archive->closing_.contains(id))
+  if (archive->closing_.contains(tab->GetHandle()))
     return false;
   const auto& data = OpenTabData::From(tab);
   if (data.parent() || data.lock_tab() || OpenTabData::UnusedNewTab(tab) ||
@@ -557,7 +557,7 @@ void Archive::Written(std::vector<std::vector<tabs::TabHandle>> groups,
       if (!pane)
         continue;
       const std::string id = OpenTabData::Id(pane);
-      closing_.insert(id);
+      closing_.insert(handle);
       if (!profile_->GetPrefs()->GetBoolean(kArchiveNotedPref))
         note_.push_back(id);
       closed = true;
@@ -643,7 +643,7 @@ void Archive::Loaded(base::WeakPtr<BrowserWindowInterface> window,
 BrowserWindowInterface* Archive::WindowFor(BrowserWindowInterface* window,
                                            const std::string& space) const {
   auto takes = [&](BrowserWindowInterface* other) {
-    const auto* spaces = WindowSpaces::MaybeFrom(other);
+    auto* spaces = WindowSpaces::MaybeFrom(other);
     return spaces && other->GetProfile() == profile_ && !spaces->little() &&
            !spaces->closing() && (space.empty() || spaces->Find(space));
   };

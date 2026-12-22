@@ -3005,18 +3005,23 @@ void Panel::HandleSettingsCommand(const std::string& action,
   }
 
   if (action == "settings.agents.level") {
-    const auto* name = data.FindString("name");
+    const auto* id = data.FindString("id");
     const auto* level = data.FindString("level");
-    if (!name || !level || !agents::SetLevel(profile_, *name, *level))
+    if (!id || !level || !agents::SetLevel(profile_, *id, *level))
       return std::move(callback).Run(JsonError("invalid-args"));
     return std::move(callback).Run(JsonOk());
   }
 
   if (action == "settings.agents.remove") {
-    const auto* name = data.FindString("name");
-    if (!name)
+    const auto* id = data.FindString("id");
+    if (!id)
       return std::move(callback).Run(JsonError("invalid-args"));
-    agents::Remove(profile_, *name);
+    agents::Remove(profile_, *id);
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.agents.ask") {
+    agents::AskAgain(profile_);
     return std::move(callback).Run(JsonOk());
   }
 
