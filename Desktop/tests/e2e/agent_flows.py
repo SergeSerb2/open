@@ -983,7 +983,12 @@ class AgentFlows(Flows):
             self.no_prompt()
             nothing_left("Zoom")
             fresh()
-            # `fill` clears the field with a key, so it would move the focus too early.
+            # `fill` clears the field with a key. The focus is on the button before Enter, and the question says so.
+            agent.send("fill", fields=[{"ref": agent.ref("Finder"), "value": ""}], submit="Enter")
+            self.decide("cancel", "Pay it", "spend money")
+            self.told(agent)
+            nothing_left("Finder and its button")
+            fresh()
             self.script(self.tab("Attack")["id"], "document.querySelector('[aria-label=Finder]').focus(); true")
             agent.send("press", key="Enter")
             agent.result()
