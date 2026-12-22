@@ -394,9 +394,11 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         shut, dim = (before, -1) if "grows" in expect else (after, 0)
     for n in range(first, last + 1):
         t = small[n].astype(np.int16)
-        if "grows" in expect and (part[n - a] < 0.9 * part[-1] or page_shows(clip, small[n], peek) > 0.4):
-            continue  # A cover belongs to a card that still grows, and to a page that appears through it.
         strange = ((t < low) | (t > high)).any(axis=2)
+        if "grows" in expect and (part[n - a] < 0.9 * part[-1] or page_shows(clip, small[n], peek) > 0.4):
+            # A cover belongs to a card that still grows, and to a page that appears through it.
+            x0, y0, x1, y1 = (v // TILE for v in pixels(clip, peek))
+            strange[y0:y1 + 1, x0:x1 + 1] = False
         if peek:  # The page behind a Peek dims to colors that neither picture has here.
             strange &= np.abs(t - strips[n - a]).max(axis=2) > 14
             strange &= np.abs(t - dimmed(shut.astype(float), strips, n - a, dim)).max(axis=2) > 14
@@ -534,8 +536,10 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
                         found.append({"kind": "late-row", "frame": end_panes, "until": row - 1})
     out["events"] = [e | {k: int(v) for k, v in e.items() if isinstance(v, np.integer)} for e in sorted(found, key=lambda e: e["frame"])]
     if passing:
+        # The card and the page behind it pass over each other until the card is at rest.
+        rest = int(a + np.flatnonzero(np.abs(part - part[-1]) > 0.02).max(initial=0)) + 1 if peek else 0
         for e in out["events"]:
-            e["passing"] = (bool(peek) and e["kind"] in ("flicker", "jump")
+            e["passing"] = (e["kind"] in ("flicker", "jump") and e["frame"] <= rest
                             or e["kind"] == "flash" and e["until"] - e["frame"] < 2)
     sure = [e for e in out["events"] if not e.get("passing")]
     out["verdict"] = ("FAIL" if sure else "INCONCLUSIVE" if found or "note" in out or out["longest_gap_refreshes"] > 2
