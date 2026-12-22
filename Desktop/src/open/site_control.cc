@@ -75,6 +75,7 @@
 #include "open/chrome_views.h"
 #include "open/container_cookies.h"
 #include "open/container_permissions.h"
+#include "open/protected_media.h"
 #include "open/floating_view.h"
 #include "open/overlays.h"
 #include "open/panels.h"
@@ -834,6 +835,10 @@ base::DictValue SiteControlController::GetState() const {
                          url)
                      ? "allow"
                      : "block"));
+    if (auto media = protected_media::ReadSite(contents))
+      permissions.Append(base::DictValue()
+                             .Set("id", "protected-media")
+                             .Set("state", *media ? "allow" : "block"));
     if (OffersDeveloperMode(profile, contents))
       permissions.Append(base::DictValue()
                              .Set("id", "developer-mode")
@@ -863,6 +868,14 @@ base::DictValue SiteControlController::GetState() const {
 std::string SiteControlController::SetPermission(tabs::TabInterface* tab,
                                                  std::string_view permission,
                                                  std::string_view state) {
+  if (permission == "protected-media") {
+    if (state != "allow" && state != "block")
+      return "invalid_args";
+    if (!tab->GetContents() || !protected_media::IsSupported())
+      return "rejected";
+    protected_media::SetSite(tab->GetContents(), state == "allow");
+    return {};
+  }
   auto type = LookupPermissionType(permission);
   if (!type.has_value()) {
     return "invalid_args";
@@ -927,6 +940,20 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
       return {"rejected", ""};
     surface()->Update();
     return {"", enable ? "allow" : "block"};
+  }
+  if (permission == "protected-media") {
+    const auto media = protected_media::ReadSite(contents);
+    if (!media)
+      return {"no_such_element", ""};
+    if (*media) {
+      protected_media::SetSite(contents, false);
+      surface()->Update();
+      return {"", "block"};
+    }
+    // The prompt needs the same place on screen.
+    Close();
+    protected_media::SetSite(contents, true);
+    return {"", protected_media::ReadSite(contents) == true ? "allow" : "ask"};
   }
   if (permission == "developer-mode" &&
       OffersDeveloperMode(profile, contents)) {
