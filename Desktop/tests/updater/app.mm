@@ -85,15 +85,15 @@ __attribute__((visibility("default"))) extern "C" int TestMain() {
     NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
     OpenUpdater* updater = OpenUpdater.shared;
     updater.changed = ^{
-      OpenUpdater* updater = OpenUpdater.shared;
+      OpenUpdater* now = OpenUpdater.shared;
       Log(@{
-        @"phase" : @(updater.phase),
-        @"progress" : @(updater.progress),
-        @"version" : updater.version ?: @"",
-        @"security" : @(updater.security),
-        @"readySince" : @(updater.readySince.timeIntervalSince1970),
+        @"phase" : @(now.phase),
+        @"progress" : @(now.progress),
+        @"version" : now.version ?: @"",
+        @"security" : @(now.security),
+        @"readySince" : @(now.readySince.timeIntervalSince1970),
       });
-      RunTrigger(updater.phase);
+      RunTrigger(now.phase);
     };
     Log(@{@"started" : @YES});
     [updater start];

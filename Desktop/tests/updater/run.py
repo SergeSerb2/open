@@ -111,8 +111,12 @@ class Shared:
         include = root / "include"
         include.mkdir()
         (include / "open").symlink_to(DESKTOP / "src/open")
+        # The warnings that Chromium's build turns into errors.
         run("xcrun", "clang++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-            "-Wno-unused-parameter", "-mmacosx-version-min=13.0", "-dynamiclib",
+            "-Wno-unused-parameter", "-Wshadow", "-Wimplicit-retain-self",
+            "-Wobjc-missing-property-synthesis", "-Wobjc-property-assign-on-object-type",
+            "-Wunsafe-buffer-usage", "-Wshorten-64-to-32", "-Wextra-semi", "-Wimplicit-fallthrough",
+            "-Wunreachable-code-aggressive", "-Wthread-safety", "-mmacosx-version-min=13.0", "-dynamiclib",
             f"-I{include}", f"-I{DESKTOP / 'src/open/third_party'}",
             DESKTOP / "src/open/updater_sparkle.mm", HERE / "app.mm",
             "-framework", "AppKit", "-framework", "Security", "-framework", "ServiceManagement",

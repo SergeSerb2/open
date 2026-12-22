@@ -237,6 +237,8 @@ BOOL IsOffline(NSError* error) {
   void (^_answer)(SPUUserUpdateChoice);
 }
 
+@synthesize changed = _changed;
+
 + (OpenUpdater*)shared {
   static OpenUpdater* updater = [[OpenUpdater alloc] init];
   return updater;
