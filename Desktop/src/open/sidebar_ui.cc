@@ -10,12 +10,13 @@
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
-#include "open/chrome_views.h"
+#include "open/agents/agents.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
+#include "open/space_colors.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
@@ -33,6 +34,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/escape.h"
@@ -138,6 +140,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
       !local || !contents->GetPrimaryMainFrame()->IsRenderFrameLive();
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
+  row->agent = agents::WorksOn(tab);
   row->audible = contents->IsCurrentlyAudible();
   row->muted = contents->IsAudioMuted();
   if (data.live_folder_item_id().has_value()) {
@@ -201,6 +204,8 @@ class SidebarUI::Handler
     observation_.Observe(
         TabStripServiceFeature::From(window)->GetTabStripService());
     receiver_.Bind(std::move(receiver));
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&Handler::PageGone, base::Unretained(this)));
   }
 
   void RevealFolder(const std::string& id) {
@@ -366,9 +371,13 @@ class SidebarUI::Handler
         panel.FindBool("open").value() && !panel.FindBool("prompted").value();
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
-      model->spaces.push_back(mojom::Space::New(
+      auto entry = mojom::Space::New(
           space.id, space.name, space.icon, lock && lock->Enabled(space.id),
-          spaces().Locked(space.id)));
+          spaces().Locked(space.id), nullptr);
+      if (auto work = agents::WorkIn(window_.get(), space.id)) {
+        entry->agent = mojom::SpaceAgent::New(work->agent, work->paused);
+      }
+      model->spaces.push_back(std::move(entry));
     }
     for (auto* tab : SidebarTabs(window_.get())) {
       auto& data = OpenTabData::From(tab);
@@ -966,11 +975,32 @@ class SidebarUI::Handler
     }
     if (!window_)
       return;
+    // The step is this page's. Without the page the frame shows the active
+    // Space again.
+    if (!end_blend_) {
+      end_blend_ = base::ScopedClosureRunner(base::BindOnce(
+          [](base::WeakPtr<BrowserWindowInterface> window) {
+            if (auto* spaces =
+                    window ? WindowSpaces::MaybeFrom(window.get()) : nullptr) {
+              spaces->frame_blend.from.clear();
+              spaces->frame_blend.to.clear();
+              spaces->frame_blend.progress = 0;
+            }
+          },
+          window_));
+    }
     auto& blend = spaces().frame_blend;
     blend.from = from;
     blend.to = to;
     blend.progress = progress;
     blend.changed.Notify();
+  }
+
+  void PageGone() {
+    if (end_blend_ && window_) {
+      end_blend_.RunAndReset();
+      spaces().frame_blend.changed.Notify();
+    }
   }
 
   void ToggleSpaceLock(const std::string& id) override {
@@ -988,13 +1018,23 @@ class SidebarUI::Handler
       spaces().lock()->Retry(window_.get());
   }
 
+  void StopAgent(const std::string& space_id) override {
+    if (window_)
+      agents::Stop(window_->GetProfile(), space_id);
+  }
+
+  void ContinueAgent(const std::string& space_id) override {
+    if (window_)
+      agents::Continue(window_->GetProfile(), space_id);
+  }
+
   void OpenSpaceMenu(const std::string& id) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr;
         page_.is_bound() && space && id == spaces().active()) {
       page_->EditSpace(
           mojom::Space::New(id, space->name, space->icon,
                             spaces().lock() && spaces().lock()->Enabled(id),
-                            spaces().Locked(id)));
+                            spaces().Locked(id), nullptr));
     }
   }
 
@@ -1202,6 +1242,7 @@ class SidebarUI::Handler
       observation_{this};
   mojo::Remote<mojom::SidebarPage> page_;
   mojo::Receiver<mojom::Sidebar> receiver_;
+  base::ScopedClosureRunner end_blend_;
   base::WeakPtrFactory<Handler> weak_{this};
   base::WeakPtrFactory<Handler> settled_{this};
 };

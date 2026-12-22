@@ -32,6 +32,8 @@ export interface Tab {
   readonly splitId?: string | null;
   // Live Folder managed item sublabel (zen-show-sublabel).
   readonly sublabel?: string | null;
+  // An outside agent uses this tab.
+  readonly agent?: boolean;
   // The top Peek of this tab: a badge with the favicon of its page.
   readonly peek?: { readonly favicon: string | null; readonly title: string } | null;
 }
@@ -69,6 +71,8 @@ export interface Space {
   // An emoji or a single character; null draws the dot in the switcher and
   // no icon in the header.
   readonly icon: string | null;
+  // An outside agent works in this Space. Paused: the person took over a tab.
+  readonly agent?: { readonly name: string; readonly paused: boolean } | null;
 }
 
 export interface MediaCard {
@@ -176,6 +180,9 @@ export interface SidebarActions {
   // mojom Sidebar.BlendSpaces: the window frame follows the colors.
   blendSpaces?(from: string, to: string, progress: number): void;
   requestSpaceUnlock?(): void;
+  // mojom Sidebar.StopAgent and ContinueAgent.
+  stopAgent?(spaceId: string): void;
+  continueAgent?(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
   acceptSidebar?(): void; // mojom Sidebar.AcceptSidebar

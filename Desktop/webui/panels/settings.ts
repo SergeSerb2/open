@@ -102,6 +102,15 @@ interface ShortcutItem {
   customized: boolean;
 }
 
+interface AgentItem {
+  name: string;
+  level: 'off'|'read'|'interact'|'full';
+  program: string;
+  // Milliseconds since the Unix epoch.
+  last: number;
+  working: boolean;
+}
+
 interface ProtectedMedia {
   supported: boolean;
   enabled: boolean;
@@ -127,6 +136,7 @@ interface SettingsPayload {
   layout: 'single' | 'multiple' | 'collapsed';
   prefs: SettingsPrefs;
   containers: ContainerItem[];
+  agents: AgentItem[];
   search_engines: SearchEngineItem[];
   locales: LocaleItem[];
   shortcuts: ShortcutItem[];
@@ -1151,6 +1161,25 @@ function buildPanesOnce(): void {
     panesRoot.appendChild(pane);
   }
 
+  // Agents
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-agents';
+    pane.dataset['pane'] = 'agents';
+    pane.dataset['filterTitle'] = 'Agents';
+    pane.appendChild(el('h2', 'pane-heading', 'Agents'));
+    pane.appendChild(el('p', 'row-desc',
+        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time.'));
+    const listCard = el('div', 'card');
+    listCard.id = 'agents-list';
+    listCard.dataset['searchText'] = 'agents ai mcp claude code codex automation access remove';
+    pane.appendChild(listCard);
+    pane.appendChild(el('p', 'row-desc',
+        'Read: open and read pages with your sign-ins. Interact: also click, type, download and add files you pick. ' +
+        'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles.'));
+    panesRoot.appendChild(pane);
+  }
+
   // 9. Advanced
   {
     const pane = el('section', 'settings-pane');
@@ -1618,6 +1647,48 @@ function updateContainersList(): void {
   }
 }
 
+// --- Agents list rendering ---------------------------------------------------
+
+function updateAgentsList(): void {
+  const list = document.getElementById('agents-list')!;
+  list.replaceChildren();
+  if (currentPayload!.agents.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('p', 'muted', 'No agent has asked to use Open.'));
+    list.appendChild(empty);
+    return;
+  }
+  for (const agent of currentPayload!.agents) {
+    const row = el('div', 'container-row');
+    row.dataset['agent'] = agent.name;
+    const text = el('div', 'row-text');
+    text.appendChild(el('span', 'row-label', agent.name));
+    const last = agent.last ? `Last used ${new Date(agent.last).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}` : 'Never used';
+    text.appendChild(el('span', 'row-desc', `${agent.working ? 'Working now' : last} · ${agent.program}`));
+
+    const level = el('select', 'pill-select');
+    level.setAttribute('aria-label', `Access for ${agent.name}`);
+    for (const [value, label] of [['off', 'Off'], ['read', 'Read'], ['interact', 'Interact'], ['full', 'Full']]) {
+      const option = document.createElement('option');
+      option.value = value!;
+      option.textContent = label!;
+      level.appendChild(option);
+    }
+    level.value = agent.level;
+    level.addEventListener('change', () => {
+      void runCommand(handler, 'settings.agents.level', {name: agent.name, level: level.value});
+    });
+
+    const remove = el('button', 'pill-btn', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${agent.name}`);
+    remove.addEventListener('click', () => void runCommand(handler, 'settings.agents.remove', {name: agent.name}));
+
+    row.append(text, level, remove);
+    list.appendChild(row);
+  }
+}
+
 // --- Search engines rendering ------------------------------------------------
 
 function updateSearchEngines(): void {
@@ -1865,6 +1936,7 @@ function syncControls(): void {
 
   // Dynamic lists
   updateContainersList();
+  updateAgentsList();
   updateSearchEngines();
   updateShortcutsList();
 }

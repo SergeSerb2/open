@@ -1,144 +1,109 @@
-// Run in an isolated world. The CLI calls this only on the top document.
-// Return neither markup nor form values, link targets or full URLs.
-function openAgent([command, arg, text], nextRef) {
-  if (!['http:', 'https:'].includes(location.protocol) ||
-      location.username || location.password || !document.body) {
-    return {error: 'unsupported_page'};
-  }
-
-  const key = Symbol.for('open.agent.refs');
-  const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable],' +
-      'script,style,template,noscript,textarea,select,iframe';
-  const visible = el => !el.closest(hidden) &&
-      el.checkVisibility({visibilityProperty: true, opacityProperty: true});
-
-  function visibleText(root, limit) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let content = '';
-    for (let node; content.length < limit && (node = walker.nextNode());) {
-      if (!node.parentElement || !visible(node.parentElement)) continue;
-      const part = node.data.replace(/\s+/g, ' ').trim();
-      if (!part) continue;
-      if (content) content += ' ';
-      content += part.slice(0, limit - content.length);
+// The only script that runs for an agent. It runs in an isolated world, so the
+// page cannot change it. open-agent (isolated mode) and the browser (connected
+// mode) both compile in this file. `this` is the control or the document.
+//
+// It never returns markup, a link target or the value of a protected field.
+// A string result is an error code. See errors.go.
+function openAgent(command, arg) {
+  const protectedHint = /password|one-time-code|\bcc-/;
+  const isPassword = el => el instanceof HTMLInputElement &&
+      (el.type === 'password' || protectedHint.test(el.autocomplete));
+  // Where a control leads. A change between the snapshot and the action means
+  // that the agent chose something else.
+  const target = el => {
+    const form = el.type === 'submit' || el.type === 'image' ? el.form : null;
+    if (form) {
+      return [el.hasAttribute('formaction') ? el.formAction : form.action,
+              el.formMethod || form.method].join(' ');
     }
-    return content;
-  }
+    return el instanceof HTMLAnchorElement ? el.href : '';
+  };
+  const seen = globalThis.openAgentTargets ??= new WeakMap();
 
-  // codePointAt combines a high surrogate with the following low surrogate.
-  const splitsPair = (s, index) => s.codePointAt(index - 1) > 0xffff;
-
-  if (command === 'open') {
-    resetAgentState();
-    return {origin: location.origin};
-  }
-  if (command === 'wait') {
-    return visibleText(document.body, 100000).includes(arg) ?
-        {ok: true} : {error: 'waiting'};
-  }
-  if (command === 'read' || command === 'changes') {
-    const offset = Number(arg || 0);
-    let end = offset + 4000;
-    // Look ahead one unit to detect a split pair or more text.
-    const content = visibleText(document.body, end + 1);
-    if (offset > content.length || splitsPair(content, offset))
-      return {error: 'invalid_offset'};
-    if (splitsPair(content, end)) end--;
-    const result = {text: content.slice(offset, end)};
-    if (content.length > end) result.next = end;
-    if (!offset) {
-      if (command === 'changes' && openAgent.last?.text === result.text &&
-          openAgent.last.next === result.next) return {unchanged: true};
-      openAgent.last = result;
-    }
-    return result;
-  }
-
-  function safeURL(value) {
-    const url = URL.parse(value);
-    return url && ['http:', 'https:'].includes(url.protocol) &&
-        !url.username && !url.password;
-  }
-
-  function describe(el) {
-    if (el.getRootNode() !== document || !visible(el) ||
-        el.matches(':disabled,[aria-disabled="true"]') ||
-        !el.getClientRects().length) return;
-    let role, destination, method;
-    if (el instanceof HTMLAnchorElement) {
-      if (!safeURL(el.href) || el.hasAttribute('download') ||
-          !['', '_self'].includes(el.target)) return;
-      role = 'link';
-      destination = el.href;
-    } else if (el instanceof HTMLButtonElement ||
-               (el instanceof HTMLInputElement && el.type === 'submit')) {
-      if (el.form && el.type === 'submit') {
-        destination = el.hasAttribute('formaction') ? el.formAction : el.form.action;
-        if (!safeURL(destination) ||
-            !['', '_self'].includes(el.formTarget || el.form.target)) return;
-        method = el.hasAttribute('formmethod') ? el.formMethod : el.form.method;
+  if (command === 'mark') {
+    const visit = root => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.matches('a,button,input')) seen.set(el, target(el));
+        if (el.shadowRoot) visit(el.shadowRoot);
       }
-      role = 'button';
-    } else if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type)) {
-      role = el.type;
-    } else if (el instanceof HTMLInputElement && ['search', 'text'].includes(el.type) &&
-               !el.readOnly && ['', 'on', 'off'].includes(el.autocomplete)) {
-      role = 'textbox';
-    } else {
-      return;
-    }
-    const label = el.getAttribute('aria-label') || visibleText(el.labels?.[0] || el, 101) ||
-        el.placeholder || el.title || '';
-    const normalized = label.replace(/\s+/g, ' ').trim();
-    const name = normalized.slice(0, splitsPair(normalized, 100) ? 99 : 100);
-    if (/password|passcode|secret|token|credit.card|one.time.code|\botp\b/i.test(
-        [name, el.name, el.id].join(' '))) return;
-    const item = {el, role, name, type: el.type, form: el.form, destination, method};
-    if (role === 'checkbox' || role === 'radio') item.checked = el.checked;
-    if (role === 'checkbox') item.indeterminate = el.indeterminate;
-    return item;
+    };
+    visit(this);
+    return null;
   }
 
-  if (command === 'snapshot') {
-    const refs = globalThis[key] = new Map();
-    const controls = [];
-    for (const el of document.querySelectorAll('a[href],button,input')) {
-      const item = describe(el);
-      if (!item) continue;
-      if (controls.length === 80) return {controls, truncated: true};
-      const ref = '@' + (++nextRef);
-      refs.set(ref, item);
-      // Keep action details private to this document.
-      const {role, name, checked} = item;
-      controls.push({ref, role, name, checked});
-    }
-    return {controls};
-  }
+  const el = this.nodeType === Node.ELEMENT_NODE ? this : this.parentElement;
+  if (!el?.isConnected) return 'stale_ref';
+  if (seen.has(el) && seen.get(el) !== target(el)) return 'stale_ref';
+  const disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
 
-  const item = globalThis[key]?.get(arg);
-  if (!item) return {error: 'stale_ref'};
-  const {el, role} = item;
-  const current = describe(el);
-  if (!current || Object.keys(item).some(k => item[k] !== current[k]))
-    return {error: 'stale_ref'};
-  if (command === 'fill' && role === 'textbox') {
-    el.value = text;
+  if (command === 'files') {
+    if (!(el instanceof HTMLInputElement) || el.type !== 'file') return 'not_a_file_field';
+    return {files: Array.from(el.files, f => f.name), multiple: el.multiple};
+  }
+  if (command === 'value') {
+    if (isPassword(el)) return 'protected_field';
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement) return {text: el.value};
+    return el.isContentEditable ? {text: el.innerText} : 'wrong_control';
+  }
+  if (command === 'over') {
+    // A bare :hover matches only links on pages without a doctype.
+    return {ok: [el, ...(el.labels ?? [])].some(e => e.matches(CSS.escape(e.localName) + ':hover'))};
+  }
+  if (disabled) return 'disabled';
+  if (command === 'select') {
+    if (!(el instanceof HTMLSelectElement)) return 'wrong_control';
+    const wanted = arg.map(name => Array.from(el.options).find(o =>
+        !o.disabled && (o.label.trim() === name || o.value === name)));
+    if (wanted.includes(undefined) || (wanted.length > 1 && !el.multiple)) return 'no_option';
+    for (const o of el.options) o.selected = wanted.includes(o);
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
     return {ok: true};
   }
-  if (command === 'click' && role !== 'textbox') {
-    el.click();
-    return {ok: true};
+  if (command === 'type') {
+    if (isPassword(el)) return 'protected_field';
+    if (el.readOnly) return 'disabled';
+    if (el instanceof HTMLInputElement) {
+      if (['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'].includes(el.type)) {
+        // These have no text to type into.
+        el.focus();
+        el.value = arg;
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+        return {ok: true};
+      }
+      if (!['text', 'search', 'email', 'url', 'tel', 'number'].includes(el.type)) return 'wrong_control';
+    } else if (!(el instanceof HTMLTextAreaElement) && !el.isContentEditable) {
+      return 'wrong_control';
+    }
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    el.focus({preventScroll: true});
+    return el.matches(':focus') || el.contains(el.getRootNode().activeElement) ?
+        {focused: true} : 'covered';
   }
-  return {error: 'wrong_control'};
-}
 
-// A same-document route change can reuse controls. History restoration
-// must not resurrect old references either.
-function resetAgentState() {
-  delete globalThis[Symbol.for('open.agent.refs')];
-  delete openAgent.last;
+  // 'click', 'download', 'upload' and 'show': return the element to aim at.
+  const file = el instanceof HTMLInputElement && el.type === 'file';
+  if (command === 'click') {
+    if (file) return 'use_upload';
+    if (el instanceof HTMLSelectElement && !el.multiple) return 'use_select';
+    if (el instanceof HTMLAnchorElement && el.hasAttribute('download')) return 'use_download';
+  }
+  if (command === 'upload') return file ? el : 'not_a_file_field';
+  const box = node => Array.from(node.getClientRects()).find(r => r.width > 1 && r.height > 1);
+  const usable = node => box(node) &&
+      node.checkVisibility({visibilityProperty: true, opacityProperty: true});
+  // Styled checkboxes hide the input and show its label.
+  const aim = [el, ...(el.labels ?? [])].find(usable);
+  if (!aim) return 'hidden';
+  aim.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+  if (command === 'show') return {ok: true};
+  const hits = () => {
+    const r = box(aim);
+    const hit = r && aim.getRootNode().elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return hit && (aim.contains(hit) || Array.from(el.labels ?? []).some(l => l.contains(hit)));
+  };
+  if (!hits()) aim.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  return hits() ? aim : 'covered';
 }
-navigation.addEventListener('currententrychange', resetAgentState);
-addEventListener('pagehide', resetAgentState);
