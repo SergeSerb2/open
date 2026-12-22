@@ -21,6 +21,7 @@
     sourceLang: string;
     targetLang: string;
     htmlMode?: boolean;
+    resume?: boolean;
     maxBatch?: number;
     maxBatchChars?: number;
     maxPieceChars?: number;
@@ -287,6 +288,7 @@
   // ---------------------------------------------------------------------------
 
   let activeSession = 0;
+  let hasPreviousSession = false;
   let targetLang = '';
   let targetDir: 'ltr' | 'rtl' = 'ltr';
   let htmlMode = true;
@@ -1654,6 +1656,7 @@
     visibleElements = new WeakSet();
     totalEnqueuedPieces = 0;
     nextPieceId = 0;
+    hasPreviousSession = false;
   }
 
   // ---------------------------------------------------------------------------
@@ -2179,12 +2182,38 @@
       stopInternal(activeSession);
     }
 
-    // A failed engine may have stopped with queued or translated blocks.
-    revertAll();
+    const nextTargetLang = options.targetLang.trim();
+    const nextHtmlMode = options.htmlMode !== false;
+    const shouldResume =
+      options.resume === true &&
+      hasPreviousSession &&
+      targetLang === nextTargetLang &&
+      htmlMode === nextHtmlMode;
+
+    if (shouldResume) {
+      // Keep every fully translated block untouched. Reset blocks that were
+      // queued/in flight when stopped or modified by the page while away.
+      for (const block of liveBlocks()) {
+        if (block.pending.size > 0 || !current(block)) {
+          restoreBlock(block);
+        }
+      }
+      if (designMode(document) === 'on') {
+        restoreLanguage(documentElement(document));
+      }
+      retries = new WeakMap();
+      observedElements = new WeakSet();
+      visibleElements = new WeakSet();
+    } else {
+      // A failed engine may have stopped with queued or translated blocks.
+      revertAll();
+    }
+
     activeSession = options.session;
-    targetLang = options.targetLang.trim();
+    hasPreviousSession = true;
+    targetLang = nextTargetLang;
     targetDir = isRtlLang(targetLang) ? 'rtl' : 'ltr';
-    htmlMode = options.htmlMode !== false;
+    htmlMode = nextHtmlMode;
     maxBatch = Math.max(1, Math.min(16, options.maxBatch ?? 16));
     maxBatchChars = Math.max(400, Math.min(4000, options.maxBatchChars ?? 1500));
     maxPieceChars = Math.max(100, Math.min(2000, options.maxPieceChars ?? 600));

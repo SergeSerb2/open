@@ -68,7 +68,8 @@ class PageSide : public content::WebContentsObserver {
   void Start(uint64_t session_id,
              std::string_view source_lang,
              std::string_view target_lang,
-             bool html_mode);
+             bool html_mode,
+             bool resume = false);
 
   void ApplyBatch(uint64_t session_id,
                   uint64_t batch_id,

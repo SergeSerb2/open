@@ -55,7 +55,7 @@ constexpr char kManifestCacheFile[] = "manifest.json";
 constexpr char kManifestSigCacheFile[] = "manifest.json.sig";
 constexpr char kManifestMetaCacheFile[] = "manifest_meta.json";
 constexpr base::TimeDelta kManifestRequestTimeout = base::Seconds(30);
-constexpr base::TimeDelta kFileDownloadTimeout = base::Minutes(5);
+constexpr base::TimeDelta kFileDownloadTimeout = base::Minutes(30);
 
 constexpr net::NetworkTrafficAnnotationTag kTranslateDownloadAnnotation =
     net::DefineNetworkTrafficAnnotation("open_translate_model_download", R"(

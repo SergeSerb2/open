@@ -494,6 +494,56 @@ const routes = {
 </html>`);
   },
 
+  '/bfcache-a': (_req, res) => {
+    res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+    res.end(`<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Bonjour BFCache</title></head>
+<body>
+  <h1 id="h1">La Tour Eiffel</h1>
+  <p id="p1">La <b>Révolution française</b> en <a id="link1" href="https://example.test/fr">France</a>.</p>
+  <p id="p2">Deuxième paragraphe visible.</p>
+  <div style="height: 2400px"></div>
+  <p id="p-below">Paragraphe plus bas après retour.</p>
+  <script>
+    window.__link1 = document.getElementById('link1');
+    window.__bfEvents = [];
+    window.addEventListener('pagehide', (e) => {
+      window.__bfEvents.push({type: 'pagehide', isTrusted: e.isTrusted, persisted: e.persisted});
+    });
+    window.addEventListener('pageshow', (e) => {
+      window.__bfEvents.push({type: 'pageshow', isTrusted: e.isTrusted, persisted: e.persisted});
+      if (e.persisted && typeof window.__onBFCacheShow === 'function') {
+        window.__onBFCacheShow();
+      }
+    });
+  </script>
+</body>
+</html>`);
+  },
+
+  '/bfcache-inflight': (_req, res) => {
+    res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+    res.end(`<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Titre initial</title></head>
+<body>
+  <p id="p1">Premier bloc traduit.</p>
+  <p id="p2">Deuxième bloc en vol.</p>
+  <p id="p3">Troisième bloc en attente.</p>
+  <script>
+    window.__bfEvents = [];
+    window.addEventListener('pagehide', (e) => {
+      window.__bfEvents.push({type: 'pagehide', isTrusted: e.isTrusted, persisted: e.persisted});
+    });
+    window.addEventListener('pageshow', (e) => {
+      window.__bfEvents.push({type: 'pageshow', isTrusted: e.isTrusted, persisted: e.persisted});
+    });
+  </script>
+</body>
+</html>`);
+  },
+
   '/proof-html': (_req, res) => {
     res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
     // Exact French Wikipedia HTML examples 1-6 from PROOF.md plus skipped code/notranslate.
@@ -1784,6 +1834,476 @@ async function run() {
       } finally {
         await pageTab.close();
         await engineTab.close();
+      }
+    });
+
+    // Helper: navigate back to the previous history entry and wait for real
+    // BFCache restoration (trusted pagehide/pageshow with persisted === true).
+    async function navigateBackFromBFCache(tab, expectedUrl) {
+      const {currentIndex, entries} = await tab.send('Page.getNavigationHistory');
+      assert.ok(currentIndex >= 1, 'Expected at least 1 prior history entry');
+      const prevEntry = entries[currentIndex - 1];
+      assert.equal(prevEntry.url, expectedUrl);
+
+      await tab.send('Page.navigateToHistoryEntry', {entryId: prevEntry.id});
+      // Wait for pageshow(persisted: true) to fire on the restored document.
+      const deadline = performance.now() + 5000;
+      let events = [];
+      while (performance.now() < deadline) {
+        events = await tab.evalMain('window.__bfEvents ? window.__bfEvents.slice() : []')
+            .catch(() => []);
+        if (events.some(e => e.type === 'pageshow' && e.isTrusted && e.persisted)) {
+          break;
+        }
+        await sleep(25);
+      }
+      const pagehide = events.find(e => e.type === 'pagehide' && e.isTrusted && e.persisted);
+      const pageshow = events.find(e => e.type === 'pageshow' && e.isTrusted && e.persisted);
+      assert.ok(pagehide, `Expected trusted persisted pagehide, got ${JSON.stringify(events)}`);
+      assert.ok(pageshow, `Expected trusted persisted pageshow, got ${JSON.stringify(events)}`);
+      const restoredWorld = await tab.createIsolatedWorld();
+      assert.equal(
+          await tab.evalWorld(restoredWorld, 'Boolean(globalThis.__openTranslate)'),
+          true,
+          'Isolated world script must survive BFCache restoration without re-injection');
+      return restoredWorld;
+    }
+
+    // 10. (a) BFCache Back + resume: true never flashes original text on
+    //     already-translated blocks and re-attaches observers.
+    await runFlow('bfcache_resume_no_flash', async () => {
+      const tab = await browser.newTab();
+      try {
+        const urlA = `${server.baseUrl}/bfcache-a`;
+        await tab.navigate(urlA);
+        const world1 = await tab.createIsolatedWorld();
+        await tab.evalWorld(world1, pageScriptCode);
+        const start1 = await tab.evalWorld(
+            world1,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 1,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+            })})`);
+        assert.equal(start1.ok, true);
+
+        const initial = await pullAllAvailable(
+            tab, world1, 1, async pieces => fakeTranslate(pieces), {idleMs: 250});
+        assert.ok(initial.batches.length >= 1);
+        assert.ok((await tab.evalMain("document.getElementById('h1').textContent")).includes('[EN:'));
+        assert.ok((await tab.evalMain("document.getElementById('p1').textContent")).includes('[EN:'));
+        assert.ok((await tab.evalMain("document.getElementById('p2').textContent")).includes('[EN:'));
+        assert.ok(!(await tab.evalMain("document.getElementById('p-below').textContent")).includes('[EN:'));
+
+        // Install both a MutationObserver and a per-frame rAF sampler on the
+        // translated blocks BEFORE leaving the page for BFCache.
+        await tab.evalMain(`(() => {
+          const watched = ['h1', 'p1', 'p2'].map(id => document.getElementById(id));
+          window.__flashMutations = [];
+          window.__flashFrames = [];
+          window.__watchActive = true;
+          const origFragments = ['La Tour Eiffel', 'Révolution française', 'Deuxième paragraphe visible'];
+          const checkOriginal = (text) => origFragments.some(f => text.includes(f) && !text.includes('[EN:'));
+          window.__flashObs = new MutationObserver((records) => {
+            for (const r of records) {
+              const target = r.target.nodeType === 3 ? r.target.parentElement : r.target;
+              const txt = target ? target.textContent : '';
+              window.__flashMutations.push({type: r.type, text: txt, flashedOriginal: checkOriginal(txt)});
+            }
+          });
+          for (const el of watched) {
+            window.__flashObs.observe(el, {
+              subtree: true,
+              childList: true,
+              characterData: true,
+              characterDataOldValue: true,
+            });
+          }
+          const sampleFrame = () => {
+            if (!window.__watchActive) return;
+            for (const el of watched) {
+              if (checkOriginal(el.textContent)) {
+                window.__flashFrames.push({id: el.id, text: el.textContent});
+              }
+            }
+            requestAnimationFrame(sampleFrame);
+          };
+          requestAnimationFrame(sampleFrame);
+        })()`);
+
+        // Real navigation to Page B puts Page A in BFCache and fires trusted pagehide.
+        const pendingBeforeNav = initial.pendingNext;
+        await tab.navigate(`${server.baseUrl}/nav-b`);
+        if (pendingBeforeNav) {
+          const settled = await Promise.race([
+            pendingBeforeNav.then(v => ({ok: true, v}), e => ({ok: false, e})),
+            sleep(1000).then(() => null),
+          ]);
+          assert.ok(settled, 'Waiting next() must settle on BFCache pagehide');
+          if (settled.ok) {
+            assert.equal(settled.v.done, true);
+          }
+        }
+
+        // Real Back restores Page A from BFCache (trusted pageshow, persisted: true).
+        const world2 = await navigateBackFromBFCache(tab, urlA);
+
+        // Resume translation without reverting translated blocks.
+        const start2 = await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 2,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              resume: true,
+            })})`);
+        assert.equal(start2.ok, true);
+
+        const resumed = await pullAllAvailable(
+            tab, world2, 2, async pieces => fakeTranslate(pieces), {idleMs: 250});
+        // Wait several animation frames so rAF sampler and MutationObserver flush.
+        await tab.evalMain('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))');
+
+        const flashReport = await tab.evalMain(`(() => {
+          window.__watchActive = false;
+          window.__flashObs.disconnect();
+          return {
+            mutations: window.__flashMutations,
+            frames: window.__flashFrames,
+            h1: document.getElementById('h1').textContent,
+            p1: document.getElementById('p1').textContent,
+            p2: document.getElementById('p2').textContent,
+            sameLink1: document.getElementById('link1') === window.__link1,
+          };
+        })()`);
+
+        assert.deepEqual(
+            flashReport.mutations,
+            [],
+            `Translated blocks mutated during resume: ${JSON.stringify(flashReport.mutations)}`);
+        assert.deepEqual(
+            flashReport.frames,
+            [],
+            `Original text flashed in a frame during resume: ${JSON.stringify(flashReport.frames)}`);
+        assert.equal(resumed.batches.length, 0, 'Already-translated visible blocks must not re-translate');
+        assert.ok(flashReport.h1.includes('[EN:'));
+        assert.ok(flashReport.p1.includes('[EN:'));
+        assert.ok(flashReport.p2.includes('[EN:'));
+        assert.equal(flashReport.sameLink1, true, 'Original link node must survive BFCache resume');
+
+        // Verify IntersectionObserver was re-attached: scrolling translates #p-below.
+        await tab.evalMain('window.scrollTo(0, document.body.scrollHeight)');
+        const scrollBatch = await Promise.race([
+          resumed.pendingNext ?? tab.evalWorld(world2, 'globalThis.__openTranslate.next(2)'),
+          sleep(1500).then(() => null),
+        ]);
+        assert.ok(scrollBatch && !scrollBatch.done && scrollBatch.pieces.length >= 1,
+                  'Below-the-fold block must translate on scroll after resume');
+        const scrollOut = fakeTranslate(scrollBatch.pieces);
+        await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.apply(${JSON.stringify({
+              session: 2,
+              batchId: scrollBatch.batchId,
+              pieces: scrollBatch.pieces.map((p, i) => ({id: p.id, text: scrollOut[i]})),
+            })})`);
+        assert.ok((await tab.evalMain("document.getElementById('p-below').textContent")).includes('[EN:'));
+
+        // Verify MutationObserver was re-attached: dynamically added block translates.
+        const mutNext = tab.evalWorld(world2, 'globalThis.__openTranslate.next(2)');
+        await tab.evalMain(`(() => {
+          const p = document.createElement('p');
+          p.id = 'p-dyn';
+          p.textContent = 'Ajouté après retour.';
+          document.body.appendChild(p);
+        })()`);
+        const dynBatch = await Promise.race([mutNext, sleep(1500).then(() => null)]);
+        assert.ok(dynBatch && !dynBatch.done && dynBatch.pieces.length >= 1,
+                  'Dynamic block must translate after resume');
+        const dynOut = fakeTranslate(dynBatch.pieces);
+        await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.apply(${JSON.stringify({
+              session: 2,
+              batchId: dynBatch.batchId,
+              pieces: dynBatch.pieces.map((p, i) => ({id: p.id, text: dynOut[i]})),
+            })})`);
+        assert.ok((await tab.evalMain("document.getElementById('p-dyn').textContent")).includes('[EN:'));
+        assert.deepEqual(tab.errors, []);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    // 11. (b) A block that was in flight (and a queued block) when pagehide
+    //     stopped the session gets translated after resume, while already-
+    //     translated blocks stay untouched.
+    await runFlow('bfcache_resume_in_flight_block', async () => {
+      const tab = await browser.newTab();
+      try {
+        const urlInFlight = `${server.baseUrl}/bfcache-inflight`;
+        await tab.navigate(urlInFlight);
+        const world1 = await tab.createIsolatedWorld();
+        await tab.evalWorld(world1, pageScriptCode);
+
+        const start1 = await tab.evalWorld(
+            world1,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 1,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              maxBatch: 1,
+            })})`);
+        assert.equal(start1.ok, true);
+
+        // Apply <title> and #p1, then pull #p2 and leave #p2 UNAPPLIED (in flight)
+        // while #p3 stays queued in readyQueue.
+        let p1Translated = false;
+        let inFlightText = null;
+        for (let i = 0; i < 6; i++) {
+          const b = await tab.evalWorld(world1, 'globalThis.__openTranslate.next(1)');
+          assert.equal(b.done, false);
+          assert.equal(b.pieces.length, 1);
+          const txt = b.pieces[0].text;
+          if (txt.includes('Deuxième bloc en vol')) {
+            inFlightText = txt;
+            // Intentionally DO NOT apply this batch: it stays in flight across pagehide.
+            break;
+          }
+          const out = fakeTranslate(b.pieces);
+          await tab.evalWorld(
+              world1,
+              `globalThis.__openTranslate.apply(${JSON.stringify({
+                session: 1,
+                batchId: b.batchId,
+                pieces: [{id: b.pieces[0].id, text: out[0]}],
+              })})`);
+          if (txt.includes('Premier bloc traduit')) {
+            p1Translated = true;
+          }
+        }
+        assert.equal(p1Translated, true, 'Expected #p1 to be translated before pagehide');
+        assert.ok(inFlightText, 'Expected #p2 to be pulled and left in flight');
+        assert.ok((await tab.evalMain("document.getElementById('p1').textContent")).includes('[EN:'));
+        assert.equal(await tab.evalMain("document.getElementById('p2').textContent"), 'Deuxième bloc en vol.');
+        assert.equal(await tab.evalMain("document.getElementById('p3').textContent"), 'Troisième bloc en attente.');
+
+        // Watch #p1 so we verify it is untouched across Back + resume.
+        await tab.evalMain(`(() => {
+          window.__p1Mutations = 0;
+          window.__p1Obs = new MutationObserver((recs) => { window.__p1Mutations += recs.length; });
+          window.__p1Obs.observe(document.getElementById('p1'), {subtree: true, childList: true, characterData: true});
+        })()`);
+
+        // Navigate to Page B and Back via BFCache.
+        await tab.navigate(`${server.baseUrl}/nav-b`);
+        const world2 = await navigateBackFromBFCache(tab, urlInFlight);
+
+        const start2 = await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 2,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              maxBatch: 1,
+              resume: true,
+            })})`);
+        assert.equal(start2.ok, true);
+
+        const resumedTexts = [];
+        await pullAllAvailable(tab, world2, 2, async pieces => {
+          for (const p of pieces) resumedTexts.push(p.text);
+          return fakeTranslate(pieces);
+        }, {idleMs: 250});
+
+        const state = await tab.evalMain(`(() => {
+          window.__p1Obs.disconnect();
+          return {
+            p1Mutations: window.__p1Mutations,
+            p1: document.getElementById('p1').textContent,
+            p2: document.getElementById('p2').textContent,
+            p3: document.getElementById('p3').textContent,
+          };
+        })()`);
+        assert.equal(state.p1Mutations, 0, 'Already-translated #p1 must not mutate on resume');
+        assert.ok(!resumedTexts.some(t => t.includes('Premier bloc traduit')),
+                  'Already-translated #p1 must not be re-sent');
+        assert.ok(resumedTexts.some(t => t.includes('Deuxième bloc en vol')),
+                  'In-flight #p2 must be re-emitted after resume');
+        assert.ok(resumedTexts.some(t => t.includes('Troisième bloc en attente')),
+                  'Queued #p3 must be re-emitted after resume');
+        assert.ok(state.p1.includes('[EN:'));
+        assert.ok(state.p2.includes('[EN:'));
+        assert.ok(state.p3.includes('[EN:'));
+        assert.deepEqual(tab.errors, []);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    // 12. (c) "Show original" after resume restores the exact original DOM
+    //     (both pre-Back and post-resume blocks), and page edits made while
+    //     away win over stale translations.
+    await runFlow('bfcache_resume_show_original_exact_revert', async () => {
+      const tab = await browser.newTab();
+      try {
+        const urlA = `${server.baseUrl}/bfcache-a`;
+        await tab.navigate(urlA);
+        const origHtml = await tab.evalMain('document.documentElement.outerHTML');
+        const origTitle = await tab.evalMain('document.title');
+
+        const world1 = await tab.createIsolatedWorld();
+        await tab.evalWorld(world1, pageScriptCode);
+        await tab.evalWorld(
+            world1,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 1,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+            })})`);
+        await pullAllAvailable(tab, world1, 1, async pieces => fakeTranslate(pieces), {idleMs: 250});
+
+        // Navigate away and Back through BFCache.
+        await tab.navigate(`${server.baseUrl}/nav-b`);
+        const world2 = await navigateBackFromBFCache(tab, urlA);
+
+        await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 2,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              resume: true,
+            })})`);
+        // Scroll so #p-below translates AFTER resume.
+        await tab.evalMain('window.scrollTo(0, document.body.scrollHeight)');
+        await pullAllAvailable(tab, world2, 2, async pieces => fakeTranslate(pieces), {idleMs: 300});
+        assert.ok((await tab.evalMain("document.getElementById('h1').textContent")).includes('[EN:'));
+        assert.ok((await tab.evalMain("document.getElementById('p-below').textContent")).includes('[EN:'));
+
+        // Show original must restore EVERY block (pre-Back AND post-resume) byte-for-byte.
+        const revRes = await tab.evalWorld(world2, 'globalThis.__openTranslate.revert(2)');
+        assert.equal(revRes.ok, true);
+        assert.equal(await tab.evalMain('document.documentElement.outerHTML'), origHtml,
+                     'Exact DOM revert after BFCache resume failed');
+        assert.equal(await tab.evalMain('document.title'), origTitle);
+
+        // Also check: if the page modifies a translated block while away
+        // (during pageshow before resume), the page's change wins.
+        await tab.evalMain('window.scrollTo(0, 0); window.__bfEvents = [];');
+        await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 3,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+            })})`);
+        await pullAllAvailable(tab, world2, 3, async pieces => fakeTranslate(pieces), {idleMs: 250});
+        await tab.evalMain(`window.__onBFCacheShow = () => {
+          document.getElementById('p2').firstChild.data = 'Texte modifié au retour.';
+        };`);
+
+        await tab.navigate(`${server.baseUrl}/nav-b`);
+        const world3 = await navigateBackFromBFCache(tab, urlA);
+        await tab.evalWorld(
+            world3,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 4,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              resume: true,
+            })})`);
+        const sentAfterEdit = [];
+        await pullAllAvailable(tab, world3, 4, async pieces => {
+          for (const p of pieces) sentAfterEdit.push(p.text);
+          return fakeTranslate(pieces);
+        }, {idleMs: 250});
+        assert.ok(sentAfterEdit.includes('Texte modifié au retour.'),
+                  `Page edit while away must be re-translated, got ${JSON.stringify(sentAfterEdit)}`);
+        assert.equal(
+            await tab.evalMain("document.getElementById('p2').textContent"),
+            fakeTranslate([{text: 'Texte modifié au retour.'}])[0]);
+
+        // Reverting now restores #h1 to original, while #p2 keeps the page's edited text.
+        await tab.evalWorld(world3, 'globalThis.__openTranslate.revert(4)');
+        assert.equal(await tab.evalMain("document.getElementById('h1').textContent"), 'La Tour Eiffel');
+        assert.equal(await tab.evalMain("document.getElementById('p2').textContent"), 'Texte modifié au retour.');
+        assert.deepEqual(tab.errors, []);
+      } finally {
+        await tab.close();
+      }
+    });
+
+    // 13. (d) Different targetLang on resume (and resume with no earlier session)
+    //     falls back to normal start.
+    await runFlow('bfcache_resume_different_target_lang_falls_back', async () => {
+      const tab = await browser.newTab();
+      try {
+        const urlA = `${server.baseUrl}/bfcache-a`;
+        await tab.navigate(urlA);
+        const origHtml = await tab.evalMain('document.documentElement.outerHTML');
+
+        // First: resume: true with NO earlier session falls back to normal start.
+        const world1 = await tab.createIsolatedWorld();
+        await tab.evalWorld(world1, pageScriptCode);
+        const startFresh = await tab.evalWorld(
+            world1,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 1,
+              sourceLang: 'fr',
+              targetLang: 'en',
+              htmlMode: true,
+              resume: true,
+            })})`);
+        assert.equal(startFresh.ok, true);
+        await pullAllAvailable(tab, world1, 1, async pieces => fakeTranslate(pieces), {idleMs: 250});
+        assert.ok((await tab.evalMain("document.getElementById('h1').textContent")).includes('[EN:'));
+
+        // Navigate away and Back through BFCache.
+        await tab.navigate(`${server.baseUrl}/nav-b`);
+        const world2 = await navigateBackFromBFCache(tab, urlA);
+
+        // Resume with a DIFFERENT targetLang ('de') must revert first and translate fresh.
+        const startDe = await tab.evalWorld(
+            world2,
+            `globalThis.__openTranslate.start(${JSON.stringify({
+              session: 2,
+              sourceLang: 'fr',
+              targetLang: 'de',
+              htmlMode: true,
+              resume: true,
+            })})`);
+        assert.equal(startDe.ok, true);
+
+        const deInputs = [];
+        await pullAllAvailable(tab, world2, 2, async pieces => {
+          for (const p of pieces) deInputs.push(p.text);
+          return pieces.map(p => p.text.replace(/(^|>)([^<]+)/g, (m, pre, txt) => {
+            if (!/\p{L}/u.test(txt)) return m;
+            return pre + txt.replace(/(\S.*?\S|\S)/, '[DE:$1]');
+          }));
+        }, {idleMs: 250});
+
+        assert.ok(deInputs.some(t => t.includes('La Tour Eiffel')),
+                  `Expected clean original French input, got ${JSON.stringify(deInputs)}`);
+        assert.ok(!deInputs.some(t => t.includes('[EN:')),
+                  `Must revert before re-translating to new targetLang, got ${JSON.stringify(deInputs)}`);
+        assert.ok((await tab.evalMain("document.getElementById('h1').textContent")).includes('[DE:'));
+        assert.equal(await tab.evalMain("document.documentElement.getAttribute('lang')"), 'de');
+
+        await tab.evalWorld(world2, 'globalThis.__openTranslate.revert(2)');
+        assert.equal(await tab.evalMain('document.documentElement.outerHTML'), origHtml);
+        assert.deepEqual(tab.errors, []);
+      } finally {
+        await tab.close();
       }
     });
   } finally {

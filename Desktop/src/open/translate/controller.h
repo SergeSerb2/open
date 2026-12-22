@@ -143,9 +143,10 @@ class TranslateController
   void SyncDocumentState();
   void RevertIfNeeded();
   void CancelActiveWork();
-  void RequestPlan(bool auto_proceed, bool user_initiated);
+  void RequestPlan(bool auto_proceed, bool user_initiated, bool resume = false);
   void OnPairPlanned(uint64_t plan_token,
                      bool auto_proceed,
+                     bool resume,
                      PairPlan plan,
                      mojom::TranslateErrorCode error,
                      std::string detail);
@@ -156,7 +157,7 @@ class TranslateController
   void OnDownloadDone(uint64_t download_token,
                       mojom::TranslateErrorCode error,
                       std::string detail);
-  void BeginTranslating();
+  void BeginTranslating(bool resume = false);
   void DispatchSubBatch(uint64_t session_id,
                         uint64_t batch_id,
                         std::vector<uint32_t> ids,
