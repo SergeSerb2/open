@@ -10,7 +10,7 @@ import type {Grid, Program, Target} from './gl.js';
 import {CLOTH, CROWN, CROWN_VERTEX, HAZE, ROPE, ROPE_VERTEX, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
 import {letters} from './letters.js';
 import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
-import {HULL, WIDE} from './outside.js';
+import {FLEET, HULL, WIDE} from './outside.js';
 import type {Vec} from './math.js';
 import {add, blend, clamp, cross, multiply, perspective, scale, smooth, sub, unit, view} from './math.js';
 import {STRIPES, dyes} from './tokens.js';
@@ -148,7 +148,8 @@ export class Lift {
   // Builds the world outside, one piece in each frame. The driver makes a pass
   // ready when it draws for the first time. That happens here, not in the film.
   // The sail has the shape of the canvas, or its own height for each metre of width.
-  async complete(shape?: number) {
+  // A page can place the other balloons; there are always eleven.
+  async complete(shape?: number, fleet = FLEET) {
     const {canvas, device, weather} = this;
     if (this.gone) {
       return;
@@ -156,7 +157,7 @@ export class Lift {
     this.cloth.wake();
     this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
     this.frame(STEP);
-    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * (shape ?? canvas.height / canvas.width));
+    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * (shape ?? canvas.height / canvas.width), fleet);
     let made = work.next();
     while (!made.done) {
       await nextFrame();

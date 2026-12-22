@@ -40,7 +40,7 @@ interface Parts {
 }
 
 // Builds one piece at a time, so that the page can answer between two pieces.
-export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, tall: number): Generator<void, Away> {
+export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, tall: number, others: typeof FLEET): Generator<void, Away> {
   const {gl} = device;
   const weave = sail(tall);
   const cloth = new Cloth(device, 'sail', weave);
@@ -80,7 +80,7 @@ export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, ta
   device.mips(clouds.texture);
   device.release(heights);
   yield;
-  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, rope, sail: cloth, clouds, cord, quad}, tall);
+  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, rope, sail: cloth, clouds, cord, quad}, tall, others);
 }
 
 export class Away {
@@ -90,9 +90,10 @@ export class Away {
   private sheet: Grid;
   private pages: WebGLTexture[];
   private backdrop: Target|undefined;
-  private rigging = rigging();
+  private rigging;
 
-  constructor(private device: Device, private parts: Parts, private tall: number) {
+  constructor(private device: Device, private parts: Parts, private tall: number, others: typeof FLEET) {
+    this.rigging = rigging(others);
     const {gl} = device;
     this.hull = device.grid(128, 96);
     this.fleet = device.grid(64, FLEET_ROWS);
@@ -167,9 +168,9 @@ export class Away {
 }
 
 // Lines that never move: sail to ring, ring to mouth, and the other balloons.
-function rigging() {
+function rigging(others: typeof FLEET) {
   const LEGS = 8;
-  const fleet = FLEET.flatMap(({at, turn}) => [...at, turn]);
+  const fleet = others.flatMap(({at, turn}) => [...at, turn]);
   const around = (center: Vec, radius: number, i: number, of: number, squash = 1): Vec =>
       [center[0] + Math.cos(i / of * 6.2832) * radius, center[1] + Math.sin(i / of * 6.2832) * radius * squash, center[2]];
   const ring = new Float32Array(128);
@@ -178,7 +179,7 @@ function rigging() {
   }
   return {
     fleet, ring,
-    hues: FLEET.flatMap(({colors}) => dyes(colors).slice(0, 3).flat()),
+    hues: others.flatMap(({colors}) => dyes(colors).slice(0, 3).flat()),
     lines(tall: number) {
       const from: number[] = [], to: number[] = [];
       const run = (a: Vec, b: Vec, thick: number, sag: number) => {
@@ -191,7 +192,7 @@ function rigging() {
       for (let i = 0; i < LEGS; i++) {
         run(around(RING, 1.45, i + .5, LEGS, .7), around(HULL, 1.75, i + .5, LEGS), .032, 0);
       }
-      for (const {at} of FLEET) {
+      for (const {at} of others) {
         for (let i = 0; i < LEGS; i++) {
           run(around(add(at, [0, 0, -2.75]), 1.05, i, LEGS), around(at, 1.7, i, LEGS), .035, 0);
         }
