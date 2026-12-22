@@ -1,5 +1,6 @@
 #include "open/agents/store.h"
 
+#include <array>
 #include <utility>
 
 #include "base/i18n/char_iterator.h"
@@ -18,12 +19,12 @@
 namespace open_desktop::agents {
 namespace {
 
-constexpr std::pair<Level, std::string_view> kLevels[] = {
+constexpr auto kLevels = std::to_array<std::pair<Level, std::string_view>>({
     {Level::kOff, "off"},
     {Level::kRead, "read"},
     {Level::kInteract, "interact"},
     {Level::kFull, "full"},
-};
+});
 constexpr size_t kMaxName = 40;
 
 }  // namespace
