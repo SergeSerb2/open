@@ -18,7 +18,9 @@ built, what to do once, and what to do for each release.
 
 Sparkle is loaded when the updater starts. A build without Sparkle, without an
 update key or with an ad-hoc signature has no updater, and About shows no
-update state.
+update state. `--test-type` turns the updater off, so that test runs do not
+replace the browser. `--disable-background-networking` stops the automatic
+start; About still checks.
 
 ## How a restart works
 

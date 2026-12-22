@@ -1052,7 +1052,10 @@ svg[filled] {
   align-items: center;
   justify-content: space-between;
   flex: none;
+  gap: 8px;
   height: 28px;
+  overflow: hidden;
+  white-space: nowrap;
   padding-inline: var(--open-tab-padding-inline);
   border-radius: var(--open-radius-button);
   color: var(--open-icon);

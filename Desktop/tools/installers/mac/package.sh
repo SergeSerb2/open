@@ -101,6 +101,7 @@ build=$((($(date +%s) - 1767225600) / 60))
 feed=
 if [[ -n $sparkle && -n $update_key ]]; then
   feed=$OPEN_DESKTOP_FEED_URL
+  [[ $identity != - ]] || log "UPDATES STAY OFF: the updater needs a real --identity to compare with"
 else
   log "UPDATES ARE OFF: this package needs --sparkle and an update key"
   update_key=

@@ -42,6 +42,14 @@ ROW = '[data-open="update-ready"]'
 def sign(app, identity):
     """Sign every part again, inside out. Without a team the hardened runtime
     would refuse our own framework, so the copies run without it."""
+    # The release signature may hold keys that macOS grants only to our team.
+    (app / "Contents/embedded.provisionprofile").unlink(missing_ok=True)
+    entitlements = plistlib.loads(run("codesign", "-d", "--entitlements", "-", "--xml", app).encode())
+    allowed = {key: value for key, value in entitlements.items()
+               if key != "keychain-access-groups" and key != "com.apple.application-identifier"
+               and not key.startswith("com.apple.developer.")}
+    plist = app.with_suffix(".entitlements")
+    plist.write_bytes(plistlib.dumps(allowed))
     parts = []
     for path in app.rglob("*"):
         if path.is_symlink():
@@ -51,9 +59,11 @@ def sign(app, identity):
                 parts.append(path)
         elif path.open("rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
             parts.append(path)
-    for path in sorted(parts, key=lambda part: -len(part.parts)) + [app]:
+    for path in sorted(parts, key=lambda part: -len(part.parts)):
         run("codesign", "--force", "--sign", identity, "--timestamp=none",
             "--preserve-metadata=identifier,entitlements", path)
+    run("codesign", "--force", "--sign", identity, "--timestamp=none", "--entitlements", plist, app)
+    plist.unlink()
 
 
 class Browser(updater.Case):
@@ -87,6 +97,7 @@ class Browser(updater.Case):
         main.rename(main.with_name("Real"))
         arguments = [
             f"--user-data-dir={self.profile}", f"--automation-socket={self.socket}", "--headless",
+            # Not --test-type: it turns the updater off.
             "--host-resolver-rules=MAP fixture.test 127.0.0.1",
             "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
             "--disable-search-engine-choice-screen", "--force-prefers-reduced-motion", "--window-size=1440,900"]
