@@ -393,6 +393,7 @@ page.showSidebar.addListener(model => {
   }
   collect(pinned, 0);
   const focused = document.activeElement?.matches('[role=tab]');
+  const selected = root.querySelector('[aria-selected=true]');
   render({
     spaces,
     activeSpaceId: activeSpace,
@@ -428,7 +429,9 @@ page.showSidebar.addListener(model => {
     sidebar.rendered(model.revision);
   }
   if (focused) {
-    root.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
+    // Follow a new selection. A Ctrl+click far from it keeps the list in place.
+    const row = root.querySelector<HTMLElement>('[aria-selected=true]');
+    row?.focus({preventScroll: row === selected});
   }
 });
 page.getRowBounds.addListener(() => {
