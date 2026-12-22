@@ -2191,11 +2191,17 @@ page.update.addListener((model: PanelModel) => {
 });
 
 page.readRendered.addListener(() => {
+  const section = currentModel?.section;
   const activeTab = tabsEl.querySelector<HTMLElement>(
-      `.rail-tab[data-section="${currentModel?.section ?? ''}"]`);
+      `.rail-tab[data-section="${section}"]`);
   const view = sectionHost.querySelector<HTMLElement>('.section-view');
+  // An indicator can open Downloads for one visit while its tab stays hidden.
+  const hiddenVisit = section === 'downloads' && !currentModel?.customizing &&
+      currentModel?.navigation.some(n => n.id === section && !n.selected);
   const ok = Boolean(
-      activeTab?.checkVisibility({visibilityProperty: true}) &&
+      (hiddenVisit ? !activeTab :
+                     activeTab?.checkVisibility({visibilityProperty: true})) &&
+      view?.dataset['sectionView'] === section &&
       view?.checkVisibility({visibilityProperty: true}));
   return {rendered: ok, anchorPosition: ''};
 });
