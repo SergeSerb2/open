@@ -448,6 +448,7 @@ bool ParseFeedXml(const base::Value& root,
 
   const base::Time now = base::Time::Now();
   const base::Time cutoff = now - base::Milliseconds(time_range_ms);
+  std::vector<std::pair<base::Time, FeedItem>> dated_items;
 
   for (const auto* node : nodes) {
     std::string title;
@@ -484,6 +485,11 @@ bool ParseFeedXml(const base::Value& root,
             FindChildByLocalName(*node, is_atom ? "updated" : "pubDate")) {
       date_str = ExtractText(*date_el);
     }
+    if (date_str.empty() && !is_atom) {
+      if (const auto* dc_date_el = FindChildByLocalName(*node, "date")) {
+        date_str = ExtractText(*dc_date_el);
+      }
+    }
 
     std::string sublabel;
     if (const auto* author_el = FindChildByLocalName(*node, "author")) {
@@ -512,11 +518,20 @@ bool ParseFeedXml(const base::Value& root,
       continue;
     }
 
+    dated_items.emplace_back(
+        item_time, FeedItem{std::move(item_id), std::move(title),
+                            std::move(sublabel), std::move(parsed)});
+  }
+
+  std::stable_sort(dated_items.begin(), dated_items.end(),
+                   [](const auto& a, const auto& b) {
+                     return a.first > b.first;
+                   });
+  for (auto& [time, item] : dated_items) {
     if (static_cast<int>(out_items->size()) >= max_items) {
       break;
     }
-    out_items->push_back({std::move(item_id), std::move(title),
-                          std::move(sublabel), std::move(parsed)});
+    out_items->push_back(std::move(item));
   }
   return true;
 }
