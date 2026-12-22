@@ -35,6 +35,7 @@ Status: written against Chromium 160.0.8195.19. Not compiled and not run yet.
   its running module until it goes away.
 - Site Control shows "Protected media" after a site asked or the user chose.
 - Linux loads such modules only at startup. It is not supported yet.
+- macOS 13 is not supported, see "The Mac helper".
 
 ## Where it is
 
@@ -58,6 +59,10 @@ runtime refuses other teams, so one helper needs
 every library. A library load constraint narrows it to Open's team, or Google's
 team with that one identifier. The network, renderer and GPU helpers do not get
 the key.
+
+Apple added library constraints in the macOS 14 SDK. Open's minimum is macOS 13,
+where the entitlement would stand alone. So Open does not offer protected media
+there. GUESS: macOS 13 ignores the constraint. Nobody tested it.
 
 Measured on macOS 27.2.1 with small ad-hoc programs:
 
@@ -93,12 +98,12 @@ ships the module's own `.sig` file with the module.
 No service publishes this rule. The table uses the best public evidence. None
 of it was tested with Open.
 
-| Service | Expected | Evidence |
+| Service | Expected | Verdict on "needs a signature on macOS" and evidence |
 | --- | --- | --- |
-| Public test streams | Plays | Native Open played one with the same module version ([engine-spike.md](../../engine-spike.md)). |
-| Spotify | INCONCLUSIVE, plan for failure | Against: [cmux](https://github.com/manaflow-ai/cmux/pull/65902) recorded a license request without an answer in Chromium without a signature, and tracks stop after about 10 s. A castLabs user got [error 500 on an unsigned Mac build](https://github.com/castlabs/electron-releases/issues/245). For: [Cra](https://github.com/VictorKildahl/cra/issues/66) one user could play the tracks they tried, and the developer says that most play. |
-| Netflix | Probably refused or low quality | [Cra's notes](https://github.com/VictorKildahl/cra/blob/f84c345df86a574d7c04d0fd713cb4f3dd692a73/docs/protected-media.md). Netflix lists [supported browsers](https://help.netflix.com/en/node/30081) but says nothing about VMP. |
-| Disney+ | Refused (error 83) | A user report and the developer's explanation in [Cra issue 66](https://github.com/VictorKildahl/cra/issues/66). |
+| Public test streams | Plays | No signature needed: VERIFIED for native Open, which played one with module version 4.10.3112.0 ([engine-spike.md](../../engine-spike.md)). |
+| Spotify | Uncertain, plan for failure | INCONCLUSIVE. Against: [cmux](https://github.com/manaflow-ai/cmux/pull/65902) recorded a license request without an answer in Chromium without a signature, and tracks stop after about 10 s. A castLabs user got [error 500 on an unsigned Mac build](https://github.com/castlabs/electron-releases/issues/245). For: [Cra](https://github.com/VictorKildahl/cra/issues/66) one user could play the tracks they tried, and the developer says that most play. A Helium member got [about a third of the songs](https://github.com/imputnet/helium/issues/116) with the module copied from Chrome, on an unnamed system. |
+| Netflix | Probably refused or low quality | NOT VERIFIED. The same Helium test: Netflix did not work. [Cra's notes](https://github.com/VictorKildahl/cra/blob/f84c345df86a574d7c04d0fd713cb4f3dd692a73/docs/protected-media.md). Netflix lists [supported browsers](https://help.netflix.com/en/node/30081) but says nothing about VMP. |
+| Disney+ | Probably refused (error 83) | NOT VERIFIED. A user report and the developer's explanation in [Cra issue 66](https://github.com/VictorKildahl/cra/issues/66). |
 
 castLabs, which signs for Widevine, says that without VMP on macOS or Windows
 "production streaming services will typically not work", and that this state is

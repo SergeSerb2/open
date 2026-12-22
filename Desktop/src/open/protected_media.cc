@@ -32,6 +32,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/update_client/crx_update_item.h"
+#include "components/update_client/persisted_data.h"
 #include "components/update_client/update_client_errors.h"
 #include "components/url_formatter/elide_url.h"
 #include "content/public/browser/cdm_registry.h"
@@ -66,6 +67,10 @@
 #define OPEN_PROTECTED_MEDIA              \
   (BUILDFLAG(ENABLE_WIDEVINE_CDM_COMPONENT) && \
    (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)))
+
+#if BUILDFLAG(IS_MAC)
+#include "base/mac/mac_util.h"
+#endif
 
 #if OPEN_PROTECTED_MEDIA
 #include "chrome/browser/component_updater/widevine_cdm_component_installer.h"
@@ -238,6 +243,13 @@ class Service : public component_updater::ComponentUpdateService::Observer {
 
   void OnFilesDeleted(bool deleted) {
     LOG_IF(ERROR, !deleted) << "Cannot delete the Widevine folder";
+#if OPEN_PROTECTED_MEDIA
+    // The updater keeps the version and install date of a removed component.
+    ScopedDictPrefUpdate update(g_browser_process->local_state(),
+                                update_client::kPersistedDataPreference);
+    if (auto* apps = update->FindDict("apps"))
+      apps->Remove(component_updater::kWidevineComponentId);
+#endif
     registered_ = false;
     step_ = Step::kIdle;
     Reconcile();
@@ -659,6 +671,12 @@ bool IsSupported() {
 }
 
 void Start() {
+#if BUILDFLAG(IS_MAC)
+  // Older versions ignore the library constraint of the CDM helper, which would
+  // then accept a module from anybody.
+  if (base::mac::MacOSMajorVersion() < 14)
+    return;
+#endif
   if (OPEN_PROTECTED_MEDIA)
     Service::Get().Start();
 }

@@ -26,6 +26,10 @@ found, so nothing was changed.
 | User agent and client hints | Only with a device or user agent override | `NetworkManager.ts` (`setUserAgentOverride`), `navigation_request.cc` |
 | Network events, raw header reports, call stacks for requests | Always | `NetworkManager.ts` (`enable`, `setAttachDebugStack`), `render_frame_devtools_agent_host.cc` (`UpdateRawHeadersAccess`) |
 | Page width and height | Only when docked | Window layout |
+| Tab is not discarded | Always, but this concerns background tabs | `discard_eligibility_policy.cc` |
+
+Not examined: tab freezing, prerendering and the back/forward cache. A page
+that the user loads in a visible tab does not use the first and the last.
 
 So with default settings, DevTools changes only timing, debug hooks and, when
 docked, the page size. The report does not say which boxes were ticked.
@@ -40,6 +44,11 @@ docked, the page size. The report does not say which boxes were ticked.
 | Bundled uBlock Origin | Yes | No |
 | Noise in canvas, audio and CPU count | Yes | No |
 | Changed HTTP cache or service workers | An encryption flag for the cache | No patch |
+
+ungoogled-chromium: only the names in its patch list were compared. It also
+stops field trials. It has switches for client hints and for noise, and it
+removes some Google services. No name points at the HTTP cache or at service
+workers. Nobody reported this error for it in the search of 2026-12-21.
 
 ## Hypotheses, most likely first
 

@@ -2,6 +2,8 @@
 
 These flows need internet access. They download Google's module into a
 disposable profile and play a public Widevine test stream. No account is used.
+They open real windows, like the component flow in platform_flows.py, so hold
+the screen lock on a shared Mac.
 The build needs enable_widevine = true, proprietary_codecs = true and
 ffmpeg_branding = "Chrome". The spec is docs/desktop/spec/protected-media.md.
 """
@@ -205,7 +207,8 @@ class ProtectedMediaFlows(Flows):
         service, proxy = UpdateService(), RecordingProxy()
         try:
             # --test-type stays off, as in the other update flows.
-            with self.open(name, *proxy.args, service.arg, omit_args=("--test-type",)) as (browser, fixtures):
+            with self.open(name, *proxy.args, service.arg, headless=False,
+                           omit_args=("--test-type",)) as (browser, fixtures):
                 window, _, _ = bootstrap_start(browser, fixtures)
                 self.folder = browser.profile_dir / "WidevineCdm"
                 yield browser, fixtures, window, service, proxy
@@ -352,6 +355,12 @@ class ProtectedMediaFlows(Flows):
             normal.respond("cancel")
             browser.call("window.close", window=private)
             wait_until(lambda: not self.folder.exists(), timeout=30, what="removal of the module")
+            browser.quit()
+            state = (browser.profile_dir / "Local State").read_bytes()
+            assert b"updateclientdata" in state and WIDEVINE_ID not in state
+            browser.relaunch()
+            window = browser.call("window.list")[0]["id"]
+            normal = Page(browser, window, fixtures, "localhost")
 
             # Now the normal window allows the site. A private window still asks.
             browser.call("protected_media.set_enabled", enabled=True)
@@ -368,7 +377,7 @@ class ProtectedMediaFlows(Flows):
         proxy = RecordingProxy()
         try:
             with self.open("protected-media-direct", *proxy.args, "--component-updater=fast-update",
-                           omit_args=("--test-type",)) as (browser, fixtures):
+                           headless=False, omit_args=("--test-type",)) as (browser, fixtures):
                 window, _, _ = bootstrap_start(browser, fixtures)
                 page = Page(browser, window, fixtures, "localhost")
                 page.answer()
