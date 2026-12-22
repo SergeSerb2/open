@@ -1,20 +1,20 @@
 #include "open/surfaces.h"
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/scoped_observation.h"
-#include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
-#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "open/overlay_surface.h"
 #include "open/pane_motion.h"
 #include "open/peek.h"
 #include "open/sidebar_ui.h"
@@ -148,27 +148,39 @@ class Surface : public views::WebView {
   }
 
  private:
-  // The page's module scripts have run.
-  void DOMContentLoaded(content::RenderFrameHost* frame) override {
-    if (frame->IsInPrimaryMainFrame())
-      RevealSurface(this);
-  }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
-    // Leave the observer notification before starting the replacement load.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<content::WebContents> contents) {
-                         if (contents) {
-                           contents->GetController().Reload(
-                               content::ReloadType::NORMAL, false);
-                         }
-                       },
-                       web_contents()->GetWeakPtr()));
+    ReloadAfterCrash(web_contents());
   }
 };
 
 BEGIN_METADATA(Surface)
+END_METADATA
+
+class PeekControls : public OverlaySurface {
+  METADATA_HEADER(PeekControls, OverlaySurface)
+
+ public:
+  explicit PeekControls(Profile* profile) : OverlaySurface(profile) {}
+
+  void Load(BrowserWindowInterface* window) {
+    const GURL url("chrome://open-overlay/");
+    auto* web = GetWebContents(url);
+    SetTransparentBackground(web);
+    SidebarUI::Attach(web, window);
+    Conceal();
+    LoadInitialURL(url);
+  }
+
+ private:
+  // The page's module scripts have run.
+  void DOMContentLoaded(content::RenderFrameHost* frame) override {
+    if (frame->IsInPrimaryMainFrame())
+      Reveal();
+  }
+};
+
+BEGIN_METADATA(PeekControls)
 END_METADATA
 
 // Marks where the attached Peek is. Keep it while switching Spaces, without
@@ -242,10 +254,20 @@ class Overlay : public views::View, public views::ViewObserver {
       page->SetPaintToLayer();
       page->layer()->SetFillsBoundsOpaquely(false);
       page->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(5.f));
-      page->SetWebContents(pane->GetContents());
+      auto* web = pane->GetContents();
+      page->SetWebContents(web);
+      // A click beside the Peek closes it, also while the controls are
+      // concealed. It must not reach the native view of the source.
+      SetInputRects(web, std::vector<gfx::RectF>());
+      passive_.emplace_back(base::BindOnce(
+          [](base::WeakPtr<content::WebContents> web) {
+            if (web)
+              SetInputRects(web.get(), std::nullopt);
+          },
+          web->GetWeakPtr()));
     }
 
-    // PaneMotion fades the holder. The page in it stays concealed until it is
+    // PaneMotion fades the holder. The page in it conceals itself until it is
     // ready.
     auto* holder = AddChildView(std::make_unique<views::View>());
     holder->SetID(kPeekControlsId);
@@ -253,13 +275,9 @@ class Overlay : public views::View, public views::ViewObserver {
     holder->layer()->SetFillsBoundsOpaquely(false);
     holder->SetLayoutManager(std::make_unique<views::FillLayout>());
     controls_ =
-        holder->AddChildView(std::make_unique<Surface>(window->GetProfile()));
-    ConcealSurface(controls_);
-    const GURL url("chrome://open-overlay/");
-    auto* web = controls_->GetWebContents(url);
-    SetTransparentBackground(web);
-    SidebarUI::Attach(web, window);
-    controls_->LoadInitialURL(url);
+        holder->AddChildView(
+            std::make_unique<PeekControls>(window->GetProfile()));
+    controls_->Load(window);
     LayoutChildren(contents);
 
     // The Peek can become a tab of its own while it stays selected.
@@ -335,7 +353,8 @@ class Overlay : public views::View, public views::ViewObserver {
   base::WeakPtr<BrowserWindowInterface> window_;
   base::WeakPtr<tabs::TabInterface> owner_;
   raw_ptr<views::View> backdrop_;
-  raw_ptr<Surface> controls_;
+  std::vector<base::ScopedClosureRunner> passive_;
+  raw_ptr<PeekControls> controls_;
   base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
 };
@@ -355,28 +374,6 @@ void SetTransparentBackground(content::WebContents* contents) {
   views::WebContentsSetBackgroundColor::CreateForWebContentsWithColor(
       contents, SK_ColorTRANSPARENT);
   contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
-}
-
-void ConcealSurface(views::View* surface) {
-  if (!surface->layer()) {
-    surface->SetPaintToLayer();
-    surface->layer()->SetFillsBoundsOpaquely(false);
-  }
-  // Less than one color step. At zero, viz takes the frames for undrawn and
-  // slows the renderer down after three of them.
-  surface->layer()->SetOpacity(1.f / 1024);
-}
-
-void RevealSurface(views::WebView* surface) {
-  if (!surface->layer() || surface->layer()->opacity() == 1.f)
-    return;
-  surface->web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
-      base::BindOnce(
-          [](std::unique_ptr<views::ViewTracker> tracker, bool drawn) {
-            if (drawn && tracker->view())
-              tracker->view()->layer()->SetOpacity(1.f);
-          },
-          std::make_unique<views::ViewTracker>(surface)));
 }
 
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {

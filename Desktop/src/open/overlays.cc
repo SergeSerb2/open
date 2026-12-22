@@ -95,50 +95,17 @@
 #if defined(USE_AURA)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
-#include "ui/aura/window_targeter.h"
-#include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
 namespace open_desktop {
 
-#if defined(USE_AURA)
-namespace {
-// A transparent overlay still owns a full-window Aura child. Restrict that
-// child to the same interactive regions as the Views hit test so clicks
-// elsewhere reach the page or sidebar underneath.
-class OverlayTargeter : public aura::WindowTargeter {
- public:
-  explicit OverlayTargeter(const std::vector<gfx::RectF>& regions) {
-    for (const auto& region : regions)
-      regions_.push_back(gfx::ToEnclosingRect(region));
-  }
-
-  std::unique_ptr<HitTestRects> GetExtraHitTestShapeRects(
-      aura::Window* target) const override {
-    return target == window() ? std::make_unique<HitTestRects>(regions_)
-                              : nullptr;
-  }
-
- private:
-  HitTestRects regions_;
-};
-}  // namespace
-
-void SetInputRects(content::WebContents* contents,
-                   const std::vector<gfx::RectF>& rects) {
-  contents->GetNativeView()->SetEventTargeter(
-      std::make_unique<OverlayTargeter>(rects));
-}
-#endif
-
 FloatingView::FloatingView(BrowserView* owner)
     : FloatingView(owner->browser()->GetProfile(), owner) {}
 
 FloatingView::FloatingView(Profile* profile, BrowserView* owner)
-    : views::WebView(profile), owner_(owner) {
-  SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
+    : OverlaySurface(profile), owner_(owner) {
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 }
 
@@ -150,8 +117,13 @@ BrowserWindowInterface* FloatingView::window() const {
 
 bool FloatingView::DoesIntersectRect(const views::View*,
                                      const gfx::Rect& rect) const {
-  return std::ranges::any_of(
-      rects_, [&](const auto& r) { return r.Intersects(gfx::RectF(rect)); });
+  return !concealed() && std::ranges::any_of(rects_, [&](const auto& r) {
+    return r.Intersects(gfx::RectF(rect));
+  });
+}
+
+std::optional<std::vector<gfx::RectF>> FloatingView::InputRects() const {
+  return rects_;
 }
 
 void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
@@ -168,31 +140,14 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
       regions.push_back(region);
   }
   rects_ = std::move(regions);
-  SetInputRects(web_contents(), rects_);
-  RevealSurface(this);
-}
-
-void FloatingView::Conceal() {
-  rects_.clear();
-  SetInputRects(web_contents(), rects_);
-  ConcealSurface(this);
+  SyncInput();
+  Reveal();
 }
 
 void FloatingView::Remove() {
   auto removed = parent()->RemoveChildViewT(this);
 }
 
-void FloatingView::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
-  Conceal();
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](base::WeakPtr<content::WebContents> web) {
-                       if (web)
-                         web->GetController().Reload(
-                             content::ReloadType::NORMAL, false);
-                     },
-                     web_contents()->GetWeakPtr()));
-}
 BEGIN_METADATA(FloatingView)
 END_METADATA
 

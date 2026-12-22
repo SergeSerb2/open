@@ -90,9 +90,6 @@ bool RunAction(BrowserWindowInterface* window, std::string_view id);
 void ReadOverlays(BrowserView* view, base::DictValue& state);
 // The sidebar offsets applied since the last call, one entry per frame.
 base::ListValue TakeRevealFrames(BrowserView* view);
-// Input outside `rects` passes through the native view of `contents`.
-void SetInputRects(content::WebContents* contents,
-                   const std::vector<gfx::RectF>& rects);
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done);
 
 #if BUILDFLAG(IS_MAC)

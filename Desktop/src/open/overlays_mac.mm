@@ -112,19 +112,6 @@ void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
   material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
-void SetInputRects(content::WebContents* contents,
-                    const std::vector<gfx::RectF>& rects) {
-  NSView* view = contents->GetNativeView().GetNativeNSView();
-  NSBezierPath* region = [NSBezierPath bezierPath];
-  region.windingRule = NSWindingRuleNonZero;
-  for (const auto& rect : rects) {
-    [region appendBezierPathWithRect:NSMakeRect(rect.x(), rect.y(),
-                                                rect.width(), rect.height())];
-  }
-  objc_setAssociatedObject(view, @selector(hitTest:), region,
-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
 void RaiseNativeView(content::WebContents* contents) {
   if (!contents)
     return;

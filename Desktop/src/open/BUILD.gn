@@ -1,3 +1,4 @@
+import("//build/config/ui.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojom") {
@@ -83,6 +84,8 @@ source_set("menu_bar_header") {
 
 source_set("surfaces") {
   sources = [
+    "overlay_surface.cc",
+    "overlay_surface.h",
     "pane_motion.cc",
     "pane_motion.h",
     "surfaces.cc",
@@ -110,6 +113,13 @@ source_set("surfaces") {
     "//ui/views",
     "//ui/views/controls/webview",
   ]
+  if (use_aura) {
+    deps += [ "//ui/aura" ]
+  }
+  if (is_mac) {
+    sources += [ "overlay_surface_mac.mm" ]
+    frameworks = [ "AppKit.framework" ]
+  }
 }
 
 # The profile target reads this file, so it must not depend on Chromium code.

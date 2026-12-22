@@ -1725,7 +1725,7 @@ void Urlbar::Retire() {
   autocomplete_->Stop(AutocompleteStopReason::kClobbered);
   OverlayPipe<mojom::UrlbarHandler>::Detach(web_contents());
   // A bar that was never drawn has nothing to fade, and must stay unseen.
-  const bool drawn = layer()->opacity() == 1.f;
+  const bool drawn = !concealed();
   if (drawn)
     UpdateRects({});
   else
