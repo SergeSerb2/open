@@ -75,7 +75,8 @@ bool TakeNews() {
   const base::Version current(kOpenDesktopVersion);
   const base::Version seen(
       g_browser_process->local_state()->GetString(kNewsVersionPref));
-  if (seen.IsValid() && seen == current)
+  // An older version can come back for a while. It is no news again after that.
+  if (seen.IsValid() && seen >= current)
     return false;
   SkipNews();
   const auto releases = ReleaseNotes();
