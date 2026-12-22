@@ -385,7 +385,10 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `site_control.close` | `window` | `{open}`. Closes the Site Control panel |
 | `site_control.state` | `window` | `{open, security_identity, share_enabled, boost_enabled, boosting, addons: [{id, name}], permissions: [{id, state}]}` |
 | `site_control.set_permission` | `tab, permission, state` | `{permission, state}`. Sets an origin permission (`allow`, `block`, `default`) for `tab` |
-| `site_control.toggle_permission` | `window, permission` | `{permission, state}`. Toggles a permission row in the open Site Control panel |
+| `site_control.toggle_permission` | `window, permission` | `{permission, state}`. Toggles a permission row in the open Site Control panel. `protected-media` can return `ask`: the panel closes and the consent prompt opens |
+| `protected_media.state` | `tab` | `{module: {supported, enabled, state, progress, error}, site, prompt: {visible, title, text, buttons, bounds}}`. `state` is `off`, `loading`, `downloading`, `ready` or `failed`. `site` is `allow`, `block` or `none` |
+| `protected_media.respond` | `tab, button` | Presses `accept` or `cancel` in the consent prompt of `tab` and returns the prompt |
+| `protected_media.set_enabled` | `enabled` | Same as the Settings switch. Returns the module state |
 
 ### 12.7 Media
 

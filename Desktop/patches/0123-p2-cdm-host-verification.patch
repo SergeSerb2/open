@@ -1,0 +1,53 @@
+--- a/chrome/common/media/cdm_host_file_path.cc
++++ b/chrome/common/media/cdm_host_file_path.cc
+@@ -7,10 +7,8 @@
+ #include "base/check.h"
+ #include "base/files/file_path.h"
+ #include "base/logging.h"
+-#include "base/notimplemented.h"
+ #include "base/notreached.h"
+ #include "base/path_service.h"
+-#include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_version.h"
+@@ -19,8 +17,8 @@
+ #include "base/apple/bundle_locations.h"
+ #endif
+ 
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-
++// Open compiles this file only with enable_cdm_host_verification = true. The
++// packaging then has to supply the signature files at these paths.
+ namespace {
+ 
+ // TODO(xhwang): Move this to a common place if needed.
+@@ -104,13 +102,3 @@ void AddCdmHostFilePaths(
+ 
+ #endif  // BUILDFLAG(IS_WIN)
+ }
+-
+-#else  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-
+-void AddCdmHostFilePaths(
+-    std::vector<media::CdmHostFilePath>* cdm_host_file_paths) {
+-  NOTIMPLEMENTED() << "CDM host file paths need to be provided for the CDM to "
+-                      "verify the host.";
+-}
+-
+-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+--- a/third_party/widevine/cdm/widevine.gni
++++ b/third_party/widevine/cdm/widevine.gni
+@@ -55,8 +55,11 @@ declare_args() {
+ 
+ # Enable Widevine CDM host verification, which will sign additional binaries
+ # with Widevine certs and copy signature files as needed.
++# This signs the host files during the build, with a script that only Google has.
++# Open's packaging adds a finished signature file instead.
+ enable_widevine_cdm_host_verification =
+-    enable_library_widevine_cdm && enable_cdm_host_verification
++    enable_library_widevine_cdm && enable_cdm_host_verification &&
++    is_chrome_branded
+ 
+ declare_args() {
+   # If set, and Widevine CDM host verification signing failed due to no signing

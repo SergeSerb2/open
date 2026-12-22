@@ -216,6 +216,7 @@ class Panel : public PanelBase,
   std::set<std::string> scanned_media_paths_;
   bool is_default_browser_ = false;
   base::CallbackListSubscription spaces_sub_;
+  base::CallbackListSubscription protected_media_sub_;
   base::OneShotTimer copied_;
   PrefChangeRegistrar changes_;
   base::WeakPtrFactory<Panel> weak_{this};
