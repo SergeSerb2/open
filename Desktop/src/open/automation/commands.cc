@@ -84,6 +84,7 @@
 #include "open/chromium_revision.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
+#include "open/archive.h"
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/peek.h"
@@ -138,6 +139,14 @@ constexpr Command kCommands[] = {
     {"app.quit", ""},
     {"events.subscribe", "names:l"},
     {"pref.set", "name:s value:v"},
+    {"archive.advance", "seconds:n"},
+    {"archive.wake", ""},
+    {"archive.keeps", "tab:s"},
+    {"archive.list",
+     "window:i text:s? space:s? reason:n? offset:n? limit:n?"},
+    {"archive.restore", "window:i ids:l space:s? select:b?"},
+    {"archive.delete", "window:i ids:l"},
+    {"archive.clear", "window:i"},
     {"library.toggle", "window:i tab:s?"},
     {"library.state", "window:i"},
     {"library.customize", "window:i enabled:b"},
@@ -270,6 +279,96 @@ constexpr Command kCommands[] = {
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
 };
+
+std::vector<std::string> Strings(const List& list) {
+  std::vector<std::string> strings;
+  for (const auto& item : list) {
+    if (item.is_string())
+      strings.push_back(item.GetString());
+  }
+  return strings;
+}
+
+// Drives the Archive of the last used profile. `advance` moves the clock that
+// decides when a tab is unused; real time and history keep theirs.
+void ArchiveCommand(std::string_view cmd,
+                    Window* window,
+                    const Dict& args,
+                    Reply reply) {
+  auto* archive = Archive::For(
+      window ? window->GetProfile() : ProfileManager::GetLastUsedProfile());
+  if (!archive) {
+    return std::move(reply).Run(Error("rejected", "No Archive here",
+                                      Dict().Set("reason", "private-window")));
+  }
+  if (cmd == "archive.advance") {
+    archive->AdvanceForTesting(base::Seconds(*args.FindDouble("seconds")));
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "archive.wake") {
+    archive->OnSuspend();
+    archive->OnResume();
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "archive.keeps") {
+    auto* tab = OpenTabData::Find(*args.FindString("tab"));
+    if (!tab)
+      return std::move(reply).Run(Error("no_such_tab", "Unknown tab"));
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("reason", Archive::Keeps(tab))
+            .Set("unused_seconds",
+                 (UseClock() - OpenTabData::From(tab).last_used())
+                     .InSecondsF()))));
+  }
+  if (cmd == "archive.list") {
+    ArchiveQuery query;
+    if (const auto* text = args.FindString("text"))
+      query.text = base::UTF8ToUTF16(*text);
+    if (const auto* space = args.FindString("space"))
+      query.space = *space;
+    query.reason = args.FindInt("reason").value_or(-1);
+    query.offset = args.FindInt("offset").value_or(0);
+    query.limit = args.FindInt("limit").value_or(100);
+    return archive->Query(
+        std::move(query), window,
+        base::BindOnce([](ArchiveResult result) {
+          List rows;
+          for (const auto& row : result.rows) {
+            rows.Append(Dict()
+                            .Set("id", row.id)
+                            .Set("title", row.title)
+                            .Set("url", row.url)
+                            .Set("space", row.space)
+                            .Set("container", row.container)
+                            .Set("has_icon", !row.icon.empty())
+                            .Set("reason", static_cast<int>(row.reason)));
+          }
+          return Success(Value(Dict()
+                                   .Set("total", result.total)
+                                   .Set("all", result.all)
+                                   .Set("rows", std::move(rows))));
+        }).Then(std::move(reply)));
+  }
+  if (cmd == "archive.restore") {
+    const auto* space = args.FindString("space");
+    return archive->Restore(
+        window, Strings(*args.FindList("ids")), space ? *space : std::string(),
+        args.FindBool("select").value_or(false),
+        base::BindOnce([](Archive::Restored restored) {
+          List homeless;
+          for (auto& id : restored.homeless)
+            homeless.Append(std::move(id));
+          return Success(Value(Dict()
+                                   .Set("restored", restored.count)
+                                   .Set("homeless", std::move(homeless))));
+        }).Then(std::move(reply)));
+  }
+  auto done = base::BindOnce(std::move(reply), Success());
+  if (cmd == "archive.delete")
+    return archive->Delete(Strings(*args.FindList("ids")), std::move(done));
+  archive->Clear(window, base::Time(), std::move(done));
+}
 
 bool Valid(const Dict& args, std::string_view schema) {
   size_t found = 0;
@@ -2206,6 +2305,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       cmd.starts_with("popover.") || cmd.starts_with("about.")) {
     return PanelCommand(cmd, window, args, std::move(reply));
   }
+  if (cmd.starts_with("archive."))
+    return ArchiveCommand(cmd, window, args, std::move(reply));
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
@@ -2466,6 +2567,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected percentage"));
       prefs->SetInteger("open." + name, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "archive.hours") {
+      auto value = args.FindInt("value");
+      if (!value || !std::ranges::contains(kArchiveHours, *value))
+        return std::move(reply).Run(Error("invalid_args", "Expected hours"));
+      prefs->SetInteger(kArchiveHoursPref, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "migration.bookmarks_max_tabs") {

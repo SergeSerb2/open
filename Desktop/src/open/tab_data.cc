@@ -62,7 +62,17 @@ struct RestoredTab : base::SupportsUserData::Data {
   base::DictValue data;
 };
 
+base::TimeDelta use_clock_offset;
+
 }  // namespace
+
+base::Time UseClock() {
+  return base::Time::Now() + use_clock_offset;
+}
+
+void AdvanceUseClock(base::TimeDelta delta) {
+  use_clock_offset += delta;
+}
 
 DEFINE_USER_DATA(WindowSpaces);
 DEFINE_USER_DATA(OpenTabData);
@@ -1265,12 +1275,13 @@ class OpenTabData::Interaction
     weak_.InvalidateWeakPtrs();
     using Input = blink::WebInputEvent;
     mouse_.Reset();
+    auto* tab = tabs::TabInterface::GetFromContents(web_contents());
+    From(tab).Use(tab);
     if (event.GetType() != Input::Type::kMouseDown ||
         static_cast<const blink::WebMouseEvent&>(event).button !=
             blink::WebMouseEvent::Button::kLeft) {
       return;
     }
-    auto* tab = tabs::TabInterface::GetFromContents(web_contents());
     auto* window = tab->GetBrowserWindowInterface();
     if (tab->IsSplit() && !tab->IsActivated()) {
       window->GetTabStripModel()->ActivateTab(tab->GetHandle());
@@ -1377,6 +1388,10 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       icon_ = *icon;
     if (const auto* label = data.FindString("custom_title"))
       custom_title_ = *label;
+    if (auto used = data.FindDouble("used")) {
+      last_used_ =
+          std::min(last_used_, base::Time::FromSecondsSinceUnixEpoch(*used));
+    }
     single_left_ = data.FindBool("single_left").value_or(false);
     grid_ = data.FindBool("grid").value_or(false);
     if (const auto* url = data.FindString("pin")) {
@@ -1412,9 +1427,13 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
         if (auto* parent = From(active).parent()) {
           From(parent).last_selected_ = now;
         }
+        From(active).Use(active);
         WindowSpaces::From(active->GetBrowserWindowInterface())
             .Selected(active);
       }));
+  // The time on screen counts. A tab that was open all day is not old.
+  hiding_ = tab.RegisterWillBecomeHidden(base::BindRepeating(
+      [](tabs::TabInterface* hidden) { From(hidden).Use(hidden); }));
   detaching_ = tab.RegisterWillDetach(base::BindRepeating(
       [](tabs::TabInterface* tab, tabs::TabInterface::DetachReason) {
         if (From(tab).folder()) {
@@ -1553,7 +1572,29 @@ std::string OpenTabData::Serialize(content::WebContents* contents,
       row.Set("container", data.container_);
     return base::WriteJson(row).value();
   }
-  return base::WriteJson(data.Record()).value();
+  auto row = data.Record();
+  if (!closed && data.kind_ == TabKind::kNormal)
+    row.Set("used", data.last_used_.InSecondsFSinceUnixEpoch());
+  return base::WriteJson(row).value();
+}
+
+void OpenTabData::Use(tabs::TabInterface* tab) {
+  const base::Time now = UseClock();
+  const bool save = now - last_used_ >= base::Minutes(1);
+  last_used_ = now;
+  if (parent_)
+    From(parent_.get()).Use(parent_.get());
+  if (!save || kind_ != TabKind::kNormal)
+    return;
+  // Only the session file reads this. The sidebar did not change.
+  auto* window = tab->GetBrowserWindowInterface();
+  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
+          window->GetProfile())) {
+    service->AddTabExtraData(
+        window->GetSessionID(),
+        sessions::SessionTabHelper::IdForTab(tab->GetContents()), kTabKey,
+        Serialize(tab->GetContents()));
+  }
 }
 
 base::DictValue OpenTabData::Record() const {
@@ -1773,6 +1814,8 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
     space_ = WindowSpaces::From(tab->GetBrowserWindowInterface()).active();
   }
   kind_ = kind;
+  // Its days as a pin do not count against it.
+  last_used_ = UseClock();
   Save(tab);
 }
 

@@ -55,13 +55,19 @@ std::string Text(const Dict& row, std::string_view key) {
 // history work.
 class HistoryTask : public history::HistoryDBTask {
  public:
-  using Added = base::OnceCallback<void(int added, int present)>;
+  // False when the history database closed before all pages were in it.
+  using Added = base::OnceCallback<void(bool complete, int added, int present)>;
   HistoryTask(std::vector<ZenVisit> visits,
               base::RepeatingCallback<void(int)> progress,
               Added added)
       : visits_(std::move(visits)),
         progress_(std::move(progress)),
         added_callback_(std::move(added)) {}
+  // The history service drops a task when it has no database.
+  ~HistoryTask() override {
+    if (added_callback_)
+      std::move(added_callback_).Run(false, added_, present_);
+  }
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
@@ -88,7 +94,7 @@ class HistoryTask : public history::HistoryDBTask {
   }
 
   void DoneRunOnMainThread() override {
-    std::move(added_callback_).Run(added_, present_);
+    std::move(added_callback_).Run(true, added_, present_);
   }
 
  private:
@@ -348,6 +354,7 @@ void ZenImporter::InsertTabs() {
         base::Seconds(1));
     return;
   }
+  // Null when the history of this profile could not start. Tabs need no icon.
   auto* favicons = FaviconServiceFactory::GetForProfile(
       browser_profile_, ServiceAccessType::EXPLICIT_ACCESS);
   const size_t end = std::min(next_ + kTabsPerTask, rows_.size());
@@ -362,7 +369,7 @@ void ZenImporter::InsertTabs() {
                                .container = Text(row, "container")}),
         row);
     auto icon = icons_.find(url);
-    if (icon == icons_.end())
+    if (!favicons || icon == icons_.end())
       continue;
     favicons->MergeFavicon(
         url, icon->second->icon, favicon_base::IconType::kFavicon,
@@ -446,18 +453,21 @@ void ZenImporter::AddHistory() {
     Finish();
     return;
   }
-  AddSkipped(result_.skipped, profile_.skipped_history);
   history->ScheduleDBTask(
       FROM_HERE,
       std::make_unique<HistoryTask>(
           std::move(*profile_.history),
           base::BindPostTaskToCurrentDefault(base::BindRepeating(
               &ZenImporter::Advance, weak_.GetWeakPtr())),
-          base::BindOnce(&ZenImporter::HistoryAdded, weak_.GetWeakPtr())),
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &ZenImporter::HistoryAdded, weak_.GetWeakPtr()))),
       &tracker_);
 }
 
-void ZenImporter::HistoryAdded(int added, int present) {
+void ZenImporter::HistoryAdded(bool complete, int added, int present) {
+  result_.history_failed = !complete;
+  if (complete)
+    AddSkipped(result_.skipped, profile_.skipped_history);
   result_.history = added;
   result_.present += present;
   Finish();

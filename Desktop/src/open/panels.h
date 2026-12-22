@@ -61,7 +61,7 @@ class Panel : public PanelBase,
  public:
   Panel(Profile* profile, BrowserView* view, std::string kind);
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
-  void Observe(mojo::PendingRemote<mojom::PanelPage> page) override;
+  void OnRevealed() override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
@@ -112,11 +112,15 @@ class Panel : public PanelBase,
   tabs::TabInterface* FindLibraryTab(const std::string* id) const;
   std::string BuildSettingsPayload() const;
   void QueryHistory();
+  void ArchiveChanged();
   void ScanMedia();
   void AttachDownloads();
   void CheckDefaultBrowser();
   void CopyInfo();
   void HandleLibraryCommand(const std::string& action,
+                            const base::DictValue& data,
+                            CommandCallback callback);
+  void HandleArchiveCommand(const std::string& action,
                             const base::DictValue& data,
                             CommandCallback callback);
   void HandleSettingsCommand(const std::string& action,
@@ -193,7 +197,7 @@ class Panel : public PanelBase,
   std::string accent_;
 
   raw_ptr<Profile> profile_;
-  std::vector<RenderReply> awaiting_page_;
+  std::vector<RenderReply> awaiting_reveal_;
   const std::string kind_;
   std::string section_;
   std::string query_;
@@ -217,6 +221,9 @@ class Panel : public PanelBase,
   int history_when_days_ = 0;  // 0 = default 120 days
   size_t history_limit_ = 100;
   bool history_has_more_ = false;
+  // Tells the page when to ask for its rows again.
+  int archive_revision_ = 0;
+  base::CallbackListSubscription archive_changes_;
   std::vector<HistoryRow> history_rows_;
   base::CancelableTaskTracker history_query_tracker_;
   base::CancelableTaskTracker history_tracker_;
