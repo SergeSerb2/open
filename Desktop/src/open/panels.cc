@@ -5051,6 +5051,12 @@ void Panels::LayoutChanged() {
   const bool collapsed = !prefs->GetBoolean(kSidebarExpanded);
   if (auto* strip = owner_->vertical_tab_strip_region_view_for_testing())
     strip->InvalidateLayout();
+#if BUILDFLAG(IS_MAC)
+  // Moving the sidebar keeps its width but changes the space that the
+  // toolbar must reserve for the window buttons.
+  if (auto* toolbar = owner_->toolbar())
+    toolbar->InvalidateLayout();
+#endif
   // A strip that still collapses is not collapsed yet. Compare where it goes.
   if (vertical && (vertical->GetCollapseState() !=
                    tabs::VerticalTabStripCollapseState::kExpanded) != collapsed)

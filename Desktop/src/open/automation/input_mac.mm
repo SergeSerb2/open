@@ -128,6 +128,10 @@ base::DictValue DispatchMacKey(NSWindow* native,
   if (code < 0) {
     return Error("invalid_args", "Unknown key");
   }
+  // The converter applies Shift only to its first output. For Shift alone
+  // AppKit delivers that same character in both strings of the key event.
+  if (flags == NSEventModifierFlagShift)
+    character = plain;
   // A physical backward Delete produces DEL. Forward Delete has its own
   // function character and key code.
   if (key == ui::VKEY_BACK)

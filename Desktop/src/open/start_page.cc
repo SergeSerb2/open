@@ -109,6 +109,15 @@ views::View* ShownBy(content::WebContents* contents) {
   return shown ? shown->page.get() : nullptr;
 }
 
+// Reassigning split panes can leave focus on a pane that now holds an
+// inactive tab. Transferring it would activate that tab from OnFocus while
+// the strip is still changing. A click can still select either pane.
+bool CanTransferFocus(content::WebContents* contents) {
+  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents)
+                       : nullptr;
+  return tab && tab->IsActivated();
+}
+
 bool IsNewTab(const GURL& url) {
   return url.SchemeIs(content::kChromeUIScheme) &&
          (url.host() == chrome::kChromeUINewTabHost ||
@@ -499,13 +508,13 @@ class StartPage : public views::View, public content::WebContentsObserver {
       const auto* focused = focus ? focus->GetFocusedView() : nullptr;
       if (shown) {
         SetVisible(true);
-        if (focused && focused == pane())
+        if (focused && focused == pane() && CanTransferFocus(web_contents()))
           RequestFocus();
       } else {
         pane()->SetFocusBehavior(web_contents() ? FocusBehavior::ALWAYS
                                                 : FocusBehavior::NEVER);
         pane()->holder()->SetVisible(true);
-        if (web_contents() && Contains(focused))
+        if (Contains(focused) && CanTransferFocus(web_contents()))
           pane()->RequestFocus();
         SetVisible(false);
       }
@@ -665,7 +674,9 @@ bool HasStartPage(content::WebContents* contents) {
 bool FocusStartPage(content::WebContents* contents) {
   if (!HasStartPage(contents))
     return false;
-  ShownBy(contents)->RequestFocus();
+  // The hidden document must not take focus in either case.
+  if (CanTransferFocus(contents))
+    ShownBy(contents)->RequestFocus();
   return true;
 }
 
