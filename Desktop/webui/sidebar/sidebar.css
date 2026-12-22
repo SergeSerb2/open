@@ -1070,8 +1070,7 @@ svg[filled] {
 
 #space-editor,
 #folder-editor,
-#live-folder-editor,
-#tab-menu {
+#live-folder-editor {
   width: min(200px, 95vw);
   border: 1px solid var(--open-element-bg);
   color: var(--open-text);
@@ -1097,52 +1096,6 @@ svg[filled] {
   }
   label { display: block; }
   label[hidden] { display: none; }
-}
-
-#tab-menu {
-  margin: 0;
-  max-height: 95vh;
-  overflow-y: auto;
-  button {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-  }
-  button[aria-checked='true']::after {
-    content: '✓';
-    font-weight: 600;
-  }
-  hr {
-    border: 0;
-    border-top: 1px solid var(--open-separator);
-    margin: 4px 2px;
-  }
-  details {
-    margin: 0;
-  }
-  summary {
-    cursor: pointer;
-    border-radius: 6px;
-    padding: 6px 8px;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    &::after {
-      content: '▸';
-      opacity: 0.7;
-    }
-    &:hover {
-      background: var(--open-hover-bg);
-    }
-  }
-  details[open] > summary::after {
-    content: '▾';
-  }
-  details > button {
-    padding-inline-start: 16px;
-  }
 }
 
 [data-open='split'] {

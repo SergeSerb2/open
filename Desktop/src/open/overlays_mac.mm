@@ -129,6 +129,35 @@ void RaiseNativeView(content::WebContents* contents) {
   [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
 }
 
+void OrderNativeViews(const std::vector<content::WebContents*>& front) {
+  NSMutableArray<NSView*>* raised = [NSMutableArray array];
+  for (auto* contents : front) {
+    NSView* view =
+        contents ? contents->GetNativeView().GetNativeNSView() : nil;
+    if (view.superview)
+      [raised addObject:view];
+  }
+  NSView* parent = raised.firstObject.superview;
+  NSMutableArray<NSView*>* order = [parent.subviews mutableCopy];
+  [order removeObjectsInArray:raised];
+  [order addObjectsFromArray:raised];
+  // This runs on each layout. Moving a view that is already in place would
+  // drop its hover state and first responder.
+  if (!parent || [order isEqualToArray:parent.subviews])
+    return;
+  [parent
+      sortSubviewsUsingFunction:[](__kindof NSView* a, __kindof NSView* b,
+                                   void* context) {
+        NSArray<NSView*>* wanted = (__bridge NSArray<NSView*>*)context;
+        const NSUInteger first = [wanted indexOfObjectIdenticalTo:a];
+        const NSUInteger second = [wanted indexOfObjectIdenticalTo:b];
+        return first < second   ? NSOrderedAscending
+               : first > second ? NSOrderedDescending
+                                : NSOrderedSame;
+      }
+                        context:(__bridge void*)order];
+}
+
 bool HasMarkedText(views::Widget* widget) {
   // Pages and Views text fields both receive text through this protocol.
   NSResponder* responder =

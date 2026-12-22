@@ -52,6 +52,9 @@ class SidebarOverlayDelegate {
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
   virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;
+  virtual void BindMenu(
+      mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
+      content::WebContents* page) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;

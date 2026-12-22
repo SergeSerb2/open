@@ -2,6 +2,8 @@
 #define OPEN_OVERLAYS_H_
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -63,12 +65,15 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys);
-base::ListValue OpenTabContextMenu(
-    BrowserView* view,
-    const std::string& tab_id,
-    int x,
-    int y,
-    base::OnceCallback<void(bool)> on_rendered = {});
+// Opens the tab's native menu at a point in `view`.
+bool OpenTabContextMenu(BrowserView* view,
+                        const std::string& tab_id,
+                        int x,
+                        int y);
+// The open context menu's items, or no value when none is open.
+std::optional<base::ListValue> ReadMenu(BrowserView* view);
+// Runs an enabled item of the open menu and closes it.
+bool ChooseMenuItem(BrowserView* view, const std::string& id);
 void CloseTabContextMenu(BrowserView* view);
 enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
 void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
@@ -85,6 +90,8 @@ bool HandleOverlayEvent(NSEvent* event);
 void SetNativeRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects);
 void RaiseNativeView(content::WebContents* contents);
+// Keeps the native views of `front` above their siblings, last on top.
+void OrderNativeViews(const std::vector<content::WebContents*>& front);
 // True while the focused text field shows uncommitted input method text.
 bool HasMarkedText(views::Widget* widget);
 #endif

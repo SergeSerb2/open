@@ -181,7 +181,7 @@ constexpr Command kCommands[] = {
     {"integrations.set_pill", "tab:s enabled:b"},
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
-    {"ui.context_menu", "window:i tab:s? action:s?"},
+    {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
     {"extensions.list", ""},
@@ -2746,8 +2746,27 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       CloseTabContextMenu(view);
       return std::move(reply).Run(Success(Value(Dict().Set("open", false))));
     }
+    // These two also cover the folder and Space menus that a right-click
+    // opens.
+    if (action == "read") {
+      auto items = ReadMenu(view);
+      auto state = Dict().Set("open", items.has_value());
+      if (items)
+        state.Set("items", std::move(*items));
+      return std::move(reply).Run(Success(Value(std::move(state))));
+    }
+    if (action == "choose") {
+      const auto* id = args.FindString("id");
+      if (!id)
+        return std::move(reply).Run(Error("invalid_args", "Missing id"));
+      if (!ChooseMenuItem(view, *id))
+        return std::move(reply).Run(
+            Error("not_visible", "No enabled menu item with this id"));
+      return std::move(reply).Run(Success());
+    }
     if (action != "open") {
-      return std::move(reply).Run(Error("invalid_args", "Expected open|close"));
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected open|read|choose|close"));
     }
     const auto* tab_id = args.FindString("tab");
     if (!tab_id) {
@@ -2807,20 +2826,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                  .Set("tab", tid)
                                  .Set("x", cx)
                                  .Set("y", cy);
-              auto items_box = std::make_shared<List>();
-              *items_box = OpenTabContextMenu(
-                  bview, tid, cx, cy,
-                  base::BindOnce(
-                      [](Reply reply, Dict result,
-                         std::shared_ptr<List> items, bool rendered) {
-                        if (!rendered) {
-                          return std::move(reply).Run(Error(
-                              "not_visible", "Context menu did not render"));
-                        }
-                        result.Set("items", std::move(*items));
-                        std::move(reply).Run(Success(Value(std::move(result))));
-                      },
-                      std::move(done), std::move(payload), items_box));
+              if (!OpenTabContextMenu(bview, tid, cx, cy)) {
+                return std::move(done).Run(
+                    Error("not_visible", "Context menu did not open"));
+              }
+              payload.Set("items", *ReadMenu(bview));
+              std::move(done).Run(Success(Value(std::move(payload))));
             },
             window->GetWeakPtr(), OpenTabData::Id(tab), wanted, sidebar_bounds,
             std::move(reply)),

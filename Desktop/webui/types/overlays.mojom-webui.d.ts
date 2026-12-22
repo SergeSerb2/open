@@ -251,38 +251,24 @@ export class PanelHandler {
 
 export enum MenuItemKind {
   kAction = 0,
-  kSubmenu = 1,
-  kSeparator = 2,
+  kCheck = 1,
+  kRadio = 2,
+  kSubmenu = 3,
+  kSeparator = 4,
 }
 
 export interface ContextMenuItem {
   id: string;
   kind: MenuItemKind;
   label: string;
-  badge: string | null;
   enabled: boolean;
+  checked: boolean;
   children: ContextMenuItem[];
 }
 
-export interface ContextMenuModel {
-  x: number;
-  y: number;
-  items: ContextMenuItem[];
-}
-
-export interface ContextMenuPageRemote {}
-
-export class ContextMenuPageCallbackRouter {
-  $: { bindNewPipeAndPassRemote(): ContextMenuPageRemote };
-  update: { addListener(cb: (model: ContextMenuModel) => void): number };
-}
-
 export interface ContextMenuHandlerRemote {
-  observe(page: ContextMenuPageRemote): void;
-  rendered(): void;
-  runItem(id: string): void;
-  dismiss(): void;
-  setSolidRects(rects: SolidRect[]): void;
+  showMenu(items: ContextMenuItem[], x: number, y: number): Promise<{ id: string }>;
+  closeMenu(): void;
 }
 
 export class ContextMenuHandler {
