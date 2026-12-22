@@ -7,7 +7,7 @@ main { position: relative; }
 .scene {
   position: fixed;
   inset: 0;
-  background: url("day.jpg") center / cover;
+  background: url('day.jpg') center / cover;
 
   canvas {
     width: 100%;
@@ -83,7 +83,7 @@ main { position: relative; }
 }
 
 @media (prefers-color-scheme: dark) {
-  .scene { background-image: url("night.jpg"); }
+  .scene { background-image: url('night.jpg'); }
 }
 
 /* The words are on a piece of sail, so that each one can be read on each sky. */

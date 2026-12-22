@@ -81,7 +81,6 @@ build_webui("build") {
     "pages/moves.ts",
     "pages/news.ts",
     "pages/notes.ts",
-    "pages/peek.ts",
     "pages/poster.ts",
     "pages/rope.ts",
     "pages/stage.ts",

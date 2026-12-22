@@ -99,10 +99,17 @@ export class Moves {
     const before = sail.dataset['done'];
     sail.dataset['done'] = String(done);
     sail.querySelector('h2 button')!.ariaDescription = done ? 'Done' : '';
-    // It happened while the page was open, or in another tab since.
     if (done && before === 'false' && !this.calm.matches) {
-      sail.classList.add('fresh');
-      setTimeout(() => sail.classList.remove('fresh'), 2600);
+      const cheer = () => {
+        sail.classList.add('fresh');
+        setTimeout(() => sail.classList.remove('fresh'), 2600);
+      };
+      // Most moves lead away from this page. The balloon waits for the person.
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', cheer, {once: true});
+      } else {
+        cheer();
+      }
     }
   }
 }

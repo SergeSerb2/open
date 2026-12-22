@@ -1,17 +1,15 @@
-/* The page that "Open basics" shows in a Peek: a piece of sky, and one balloon
-   that has just passed. */
+/* The page that "Open basics" shows in a Peek: the sky, and a
+   note that says how to get back. */
 
 :root {
-  --sky: light-dark(url('day.jpg'), url('night.jpg'));
-
-  background: var(--page);
+  background: url('day.jpg') center / cover;
 }
 
 body {
   box-sizing: border-box;
   display: grid;
   min-height: 100vh;
-  padding: 0 var(--side);
+  padding: var(--side);
   align-items: end;
 }
 
@@ -19,7 +17,6 @@ main {
   position: relative;
   box-sizing: border-box;
   max-width: 34em;
-  margin-bottom: 7vh;
   padding: 2em 2.2em 2.2em;
   border-radius: .5em;
   background: var(--open-sail);
@@ -33,19 +30,6 @@ main {
 
 h1 { font-size: 3em; }
 
-.balloon {
-  position: fixed;
-  top: 9vh;
-  right: 13vw;
-  width: min(24vw, 34vh);
-  rotate: 3deg;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .balloon { animation: pass 7s ease-in-out infinite alternate; }
-}
-
-@keyframes pass {
-  from { translate: 0 1.5vh; }
-  to { translate: -2vw -2.5vh; }
+@media (prefers-color-scheme: dark) {
+  :root { background-image: url('night.jpg'); }
 }
