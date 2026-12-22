@@ -19,9 +19,9 @@ build_webui("build") {
     "overlays/toast/toast.html",
     "overlays/urlbar/urlbar.css",
     "overlays/urlbar/urlbar.html",
-    "welcome/dark.webp",
-    "welcome/room.webp",
-    "welcome/sky.webp",
+    "welcome/dark.jpg",
+    "welcome/room.jpg",
+    "welcome/sky.jpg",
     "welcome/welcome.css",
   ]
   ts_files = [
