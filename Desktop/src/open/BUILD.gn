@@ -81,6 +81,7 @@ source_set("updates") {
       "AppKit.framework",
       "Foundation.framework",
       "Security.framework",
+      "ServiceManagement.framework",
     ]
   }
 }

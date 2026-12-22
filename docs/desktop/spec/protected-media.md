@@ -20,6 +20,9 @@ Status: written against Chromium 160.0.8195.19. Not compiled and not run yet.
 
 - The prompt closes when the page navigates. It returns with its tab when the
   user switches tabs. In Compact Mode the sidebar stays out while it is open.
+- A popup or a web app window without an address bar shows the prompt at the top
+  of the page. A picture-in-picture window shows none, and the site gets
+  `NotSupportedError`. The person can allow the site in a normal tab.
 - The size is a constant (`kDownloadMegabytes`), because Open may not ask
   Google before consent. Google's service reported 20,423,379 bytes for version
   4.10.3112.0 on macOS arm64 on 2026-12-21.
@@ -122,6 +125,7 @@ FairPlay needs no such signature. Open has no plan for that.
 | `consent_and_playback` | No request that names the module before Allow, no files, Not now, download, playback with a usable key and a running clock, a second site stays blocked, Site Control, restart, Off deletes the files and stops the requests. ClearKey works throughout. |
 | `error_and_retry` | A failed request shows an error, and Retry finishes. |
 | `private_windows` | A private window asks again and leaves nothing. |
+| `small_windows` | A popup shows the prompt, also when it closes with the prompt open. Picture-in-picture refuses without a prompt. |
 | `direct_request` | The request goes to Google and to no other host. |
 
 By hand, with the user's own accounts: one title on Netflix and Disney+, and
