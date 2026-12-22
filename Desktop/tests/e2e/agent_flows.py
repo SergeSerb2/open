@@ -643,7 +643,8 @@ class AgentFlows(Flows):
             wait_until(lambda: self.site.sent() == 1, what="the form of the person's page")
             self.site.seen.clear()
             tab = self.person_opens("/post", space=self.space)
-            browser.call("input.click", window=self.window, target={"tab": tab, "selector": "form button"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", "tab": tab, "selector": "form button"})
             wait_until(lambda: self.site.sent() == 1, what="the person's form")
             self.no_prompt()
 
@@ -1145,7 +1146,8 @@ class AgentFlows(Flows):
             button = agent.ref("Press")
             agent.call("click", ref=button)
             assert "clicked" in agent.call("read", after=0), "The agent's own click must not count as the person's"
-            browser.call("input.click", window=self.window, target={"tab": tab, "selector": "h1"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", "tab": tab, "selector": "h1"})
             wait_until(lambda: "You have control" in self.sidebar("document.body.textContent"), what="take-over")
             agent.fail("paused", "click", ref=button)
             agent.fail("paused", "read")
