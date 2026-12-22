@@ -7,7 +7,7 @@ import {Cloth, STEP, surface} from './cloth.js';
 import {ENVELOPE, PLACE, RIPPLES, SWELLS, crown, room} from './envelope.js';
 import {Device, FULL, nextFrame} from './gl.js';
 import type {Grid, Program, Target} from './gl.js';
-import {CLOTH, CROWN, CROWN_VERTEX, HAZE, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
+import {CLOTH, CROWN, CROWN_VERTEX, HAZE, SHADE, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
 import {letters} from './letters.js';
 import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
 import {FLEET} from './fleet.js';
@@ -66,6 +66,9 @@ export class Lift {
   // What the world outside is built with. A page can give the sail its own height
   // for each metre of width, and place the other balloons; there are always eleven.
   world: {shape?: number, others: typeof FLEET} = {others: FLEET};
+  // The room is darker from the lower left corner on, where a page has its
+  // words: how much, and how far it goes, in parts of the picture.
+  shade = {deep: 0, across: 1, up: 1};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
   awake = false;  // true when all inside the balloon is ready
@@ -80,6 +83,7 @@ export class Lift {
   private clothPass: Program;
   private crownPass: Program;
   private wordsPass: Program|undefined;
+  private shadePass: Program|undefined;
   private away: Away|undefined;
   private gone = false;
   private left: Generator<void, void>|undefined;
@@ -178,6 +182,7 @@ export class Lift {
     this.cloth.step(this.air(), 1);
     yield;
     this.wordsPass = device.program('words', WORDS_VERTEX, WORDS);
+    this.shadePass = device.program('shade', WORDS_VERTEX, SHADE);
     while (!device.ready()) {
       yield;
     }
@@ -222,15 +227,16 @@ export class Lift {
   }
 
   // Words in the room. The box is left, bottom, width and height, from -1 to 1.
-  // The page keeps the same words as real text for reading aids.
-  say(words?: OffscreenCanvas, box: number[] = []) {
+  // The page keeps the same words as real text for reading aids. Soft words come
+  // slowly.
+  say(words?: OffscreenCanvas, box: number[] = [], soft = true) {
     if (!words) {
       this.shown = -Math.abs(this.shown);
       return;
     }
     this.device.drop(this.words.texture);
     this.words = {texture: this.device.picture(words, words.width, words.height), box};
-    this.shown = .001;
+    this.shown = soft ? .001 : 1;
   }
 
   // x and y are -1 to 1 over the picture. Without them the hand is away.
@@ -400,11 +406,13 @@ export class Lift {
     device.draw(this.sheet);
     this.crownPass.use(inner);
     device.draw(this.disc);
-    if (this.shown && this.wordsPass) {
-      const {eye} = this, f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), top = cross(side, f);
+    if (this.wordsPass && this.shadePass && (this.shown || this.shade.deep)) {
+      const {eye, shade} = this, f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), top = cross(side, f);
       gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.shadePass.use({uBox: [-1, -1, 2 * shade.across, 2 * shade.up], uDeep: shade.deep});
+      device.draw(this.quad);
       this.wordsPass.use({
         ...inner, uWords: this.words.texture, uBox: this.words.box, uShown: smooth(0, 1, Math.abs(this.shown)), uInk: [1, .97, .90], uExposure: 1,
         uAhead: f, uRight: scale(side, eye.tall * canvas.width / canvas.height), uTop: scale(top, eye.tall)});

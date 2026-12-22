@@ -3,9 +3,11 @@
 // page asks the questions, and scene.ts shows the balloon behind them.
 
 import type {PanelHandlerRemote, PanelModel} from '../overlays.mojom-webui.js';
+import {nextFrame} from '../lift/gl.js';
 import {button, element} from '../overlays/elements.js';
 import {clothPicker} from '../sidebar/cloths.js';
 
+import './face.js';
 import {importChoices, importFound, importProgress, importResult} from './import.js';
 import type {ImportState} from './import.js';
 import {live, still, stripes} from './scene.js';
@@ -30,6 +32,10 @@ const STAGES = {
 const FADE = 220;
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+// There is no browser to choose from: no list, only what to do now.
+const nothing = (model: PanelModel, state?: ImportState) =>
+    model.section === 'import' && !state?.stage && model.items.every(item => item.id === 'fresh');
 
 export class Welcome {
   private model: PanelModel|undefined;
@@ -64,7 +70,7 @@ export class Welcome {
     const before = this.model, focused = document.activeElement;
     this.model = model;
     const state: ImportState|undefined = model.section === 'import' && model.payload ? JSON.parse(model.payload) : undefined;
-    if (!this.scene) {
+    if (!before) {
       this.begin(!!state?.only);
     }
     if (this.away) {
@@ -76,7 +82,7 @@ export class Welcome {
     this.step.dataset['stage'] = state?.stage ?? '';
     this.step.inert = false;
     this.ask(model, state);
-    this.scene!.say(this.step.querySelector<HTMLElement>('.words')!) && this.step.classList.add('sewn');
+    this.scene?.say(this.words());
     if (moved || stage !== this.step.dataset['stage']) {
       this.step.querySelector('h1')!.focus({preventScroll: true});
       if (before && !calm.matches) {
@@ -88,25 +94,24 @@ export class Welcome {
       this.step.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
     }
     if (moved) {
-      this.scene!.go(STEPS.indexOf(model.section));
+      this.scene?.go(STEPS.indexOf(model.section));
     }
     if (before?.section === 'import' && moved && before.items.some(item => item.selected && item.id !== 'fresh')) {
-      this.scene!.answer('air');
+      this.scene?.answer('air');
     }
   }
 
   // The import that a person opens later, from Settings, stays quiet.
   private begin(only: boolean) {
     this.root.classList.toggle('only', only);
-    this.scene = only || calm.matches ? undefined : live(this.place, () => this.quiet()) ?? undefined;
-    if (!this.scene) {
+    if (only) {
       this.quiet();
-    }
-    if (!only) {
+    } else {
+      void this.rise();
       const sound = button('Sound', () => {
         this.loud = !this.loud;
         sound.ariaPressed = String(this.loud);
-        this.scene!.sound(this.loud);
+        this.scene?.sound(this.loud);
       }, 'sound tag');
       sound.ariaPressed = 'true';
       const skip = button('Skip setup', () => this.leave(), 'skip tag');
@@ -115,11 +120,34 @@ export class Welcome {
     }
   }
 
+  // The balloon keeps the graphics chip busy for a while when it is new to it.
+  // So the first question is on the display before that work starts.
+  private async rise() {
+    if (!calm.matches) {
+      await nextFrame();
+      await nextFrame();
+    }
+    if (this.away) {
+      return;
+    }
+    this.scene = calm.matches ? undefined : live(this.place, () => this.quiet()) ?? undefined;
+    if (this.scene) {
+      this.scene.say(this.words());
+      this.scene.go(STEPS.indexOf(this.model!.section));
+    } else {
+      this.quiet();
+    }
+  }
+
+  private words() {
+    return this.step.querySelector<HTMLElement>('.words') ?? undefined;
+  }
+
   private quiet() {
     this.scene?.close();
     this.scene = still(this.place);
     this.root.classList.add('still');
-    this.step.classList.remove('sewn');
+    this.scene.say(this.words());
   }
 
   private ask(model: PanelModel, state?: ImportState) {
@@ -148,7 +176,7 @@ export class Welcome {
     ways.append(this.next(model, state));
     if (model.section === 'default-browser') {
       const yes = button('Set as default', () => this.once(() => {
-        this.scene!.answer('weight');
+        this.scene?.answer('weight');
         handler.activate('default');
         handler.advance([]);
       }), 'choice main');
@@ -159,6 +187,10 @@ export class Welcome {
   }
 
   private hint(model: PanelModel, state?: ImportState): string {
+    if (nothing(model, state)) {
+      return model.busy ? 'We are looking for your other browsers…' :
+          model.message || 'We found no other browser here. You can import later in Settings.';
+    }
     if (state?.stage === 'result') {
       return state.failed?.length ? 'To try again, open Settings and choose Import.' :
           state.added?.tabs || state.added?.pins ? 'Imported tabs load when you open them.' : 'The import is complete.';
@@ -178,6 +210,9 @@ export class Welcome {
     card.dataset['page'] = model.section;
     switch (model.section) {
       case 'import':
+        if (nothing(model, state)) {
+          break;
+        }
         if (state?.stage === 'found') {
           importFound(state, handler, card);
         } else if (state?.stage === 'progress') {
@@ -191,7 +226,7 @@ export class Welcome {
       case 'colors':
         card.append(clothPicker(model.accent, color => {
           handler.activate(color.slice(1));
-          this.scene!.dye(stripes(color));
+          this.scene?.dye(stripes(color));
         }));
         break;
       case 'search':
@@ -200,7 +235,7 @@ export class Welcome {
         for (const item of model.items) {
           choice(item.id, item.label, item.selected, () => {
             handler.activate(item.id);
-            this.scene!.answer(answer);
+            this.scene?.answer(answer);
           });
         }
         break;
@@ -230,6 +265,7 @@ export class Welcome {
         importing && state?.only ? 'Import' :
         state?.only ? 'Done' :
         importing ? 'Import and continue' :
+        nothing(model, state) && !model.busy && model.items.length ? 'Start fresh' :
         model.section === 'finish' ? 'Start browsing' :
         model.section === 'default-browser' ? 'Not now' : 'Continue';
     const next = button(label, () => this.once(() => {
@@ -247,7 +283,7 @@ export class Welcome {
   private once(run: () => void) {
     if (!this.step.inert) {
       this.step.inert = true;
-      this.scene!.sound(this.loud);
+      this.scene?.sound(this.loud);
       run();
     }
   }
@@ -265,7 +301,7 @@ export class Welcome {
       await view.decode();
       return view;
     });
-    await this.scene!.land(picture);
+    await this.scene?.land(picture);
     if (!this.away) {
       this.leave();
     }
@@ -303,7 +339,7 @@ export class Welcome {
         [{opacity: 1}, {opacity: 0}], {delay: landed ? 0 : 160, duration: calm.matches ? 0 : FADE, fill: 'forwards'});
     this.over.onfinish = () => {
       handler.advance([]);
-      this.scene!.close();
+      this.scene?.close();
     };
   }
 

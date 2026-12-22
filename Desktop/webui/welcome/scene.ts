@@ -6,11 +6,13 @@ import type {Eye} from '../lift/scene.js';
 import {mix, smooth} from '../lift/math.js';
 import {arrival, opening} from '../lift/reel.js';
 import {Sound} from '../lift/sound.js';
+import {DYE} from '../lift/tokens.js';
+import {cloths} from '../sidebar/cloths.js';
 
 export interface Scene {
-  // The words of a step, in the place of the real text. False means that the
-  // real text has to show itself.
-  say(words?: HTMLElement): boolean;
+  // The words of a step, in the light of the room. The class "sewn" is on them
+  // while the scene shows them in the place of the real text.
+  say(words?: HTMLElement): void;
   // The person is at this question, from 0. The room opens without delay, the
   // greeting goes, and each question is one step nearer to the crown.
   go(question: number): void;
@@ -35,6 +37,7 @@ const TRIAL = 1500;      // then it has this time to show
 const SMOOTH = 38;       // this many pictures
 const STRIDE = .55;      // metres from one question to the next
 const FACE = .45;        // tangent of half the angle that sees the window
+const SHADE = .74;       // how much less light is where the words are
 
 // Null means that this computer cannot show the live scene.
 export function live(place: HTMLElement, giveUp: () => void): Scene|null {
@@ -73,6 +76,7 @@ class Live implements Scene {
   private loud = true;
   private gone = false;
   private words: HTMLElement|undefined;
+  private shade = {deep: 0, across: 1, up: 1};
   private flight: {at: number, over: () => void}|undefined;
   private off = new AbortController();
 
@@ -88,7 +92,7 @@ class Live implements Scene {
     addEventListener('keydown', () => this.busy = performance.now(), {signal});
     addEventListener('resize', () => {
       fit(lift.canvas);
-      this.write();
+      void this.write();
     }, {signal});
     document.addEventListener('visibilitychange', () => this.sound(this.loud), {signal});
     // The graphics process can end. Its pictures are gone then.
@@ -98,12 +102,12 @@ class Live implements Scene {
     lift.begin().then(() => requestAnimationFrame(now => this.frame(now)));
   }
 
-  say(words?: HTMLElement): boolean {
+  say(words?: HTMLElement) {
     this.words = words;
     if (this.lift.awake) {
-      this.write();
+      words?.classList.add('sewn');
+      void this.write();
     }
-    return true;
   }
 
   go(question: number) {
@@ -170,11 +174,19 @@ class Live implements Scene {
     this.flight?.over();
   }
 
-  private write() {
-    if (this.words) {
-      this.lift.say(...inked(this.words));
-    } else {
-      this.lift.say();
+  private async write() {
+    const {words, lift} = this;
+    if (!words) {
+      this.shade.deep = 0;
+      lift.say();
+      return;
+    }
+    const far = await reach(words);
+    if (words === this.words && !this.gone) {
+      this.shade = {deep: SHADE, ...far};
+      // The first words are already there, as the real text.
+      lift.say(...inked(words), words.classList.contains('sewn'));
+      words.classList.add('sewn');
     }
   }
 
@@ -213,6 +225,10 @@ class Live implements Scene {
     if (this.question >= 0 && this.at > OPEN - 1) {
       this.greeting = Math.max(0, this.greeting - seconds);
     }
+    const {shade} = this.lift, near = 1 - Math.exp(-seconds * 3);
+    shade.deep = mix(shade.deep, this.shade.deep, near);
+    shade.across = mix(shade.across, this.shade.across, near);
+    shade.up = mix(shade.up, this.shade.up, near);
     this.work(now);
     this.pose();
     if (this.hand) {
@@ -230,7 +246,7 @@ class Live implements Scene {
     if (!lift.awake) {
       lift.work();
       if (lift.awake) {
-        this.write();
+        void this.write();
       }
     } else if (!this.flight && this.at > OPEN && now - this.worked > 350 && now - this.busy > 900) {
       this.worked = now;
@@ -274,21 +290,51 @@ class Live implements Scene {
 
 // The same words at the same place as in the page, as a picture for the scene.
 function inked(words: HTMLElement): [OffscreenCanvas, number[]] {
-  const EDGE = 70;  // room for the shade around the words
+  const EDGE = 12;  // letters can be wider than their line
   const box = words.getBoundingClientRect(), k = Math.min(devicePixelRatio, 2);
   const width = box.width + 2 * EDGE, height = box.height + 2 * EDGE;
   const picture = new OffscreenCanvas(width * k, height * k), draw = picture.getContext('2d')!;
   draw.scale(k, k);
   draw.fillStyle = 'white';
   for (const line of words.children) {
-    const style = getComputedStyle(line), at = line.getBoundingClientRect();
+    const style = getComputedStyle(line);
     draw.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     draw.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
     const {fontBoundingBoxAscent: above, fontBoundingBoxDescent: below} = draw.measureText('x');
-    draw.fillText(line.textContent ?? '', at.x - box.x + EDGE, at.y - box.y + EDGE + (at.height + above - below) / 2);
+    for (const {text, x, y, height} of lines(line)) {
+      draw.fillText(text, x - box.x + EDGE, y - box.y + EDGE + (height + above - below) / 2);
+    }
   }
   const x = (box.x - EDGE) / innerWidth * 2 - 1, y = 1 - (box.bottom + EDGE) / innerHeight * 2;
   return [picture, [x, y, width / innerWidth * 2, height / innerHeight * 2]];
+}
+
+// How far the shade goes from the lower left corner, as parts of the window. The
+// far corner of the words is still in it.
+async function reach(words: HTMLElement) {
+  await document.fonts.load(getComputedStyle(words.firstElementChild!).font);
+  const range = document.createRange(), right = Math.max(...Array.from(words.children, text => {
+    range.selectNodeContents(text);
+    return range.getBoundingClientRect().right;
+  }));
+  return {across: right / innerWidth / .64, up: (1 - words.getBoundingClientRect().top / innerHeight) / .64};
+}
+
+// The lines of a text, as the page breaks them.
+function lines(place: Element) {
+  const found: Array<{text: string, x: number, y: number, height: number}> = [];
+  const node = place.firstChild as Text, range = document.createRange();
+  for (const {0: word, index} of node.data.matchAll(/\S+\s*/g)) {
+    range.setStart(node, index);
+    range.setEnd(node, index + word.trimEnd().length);
+    const {x, y, height} = range.getBoundingClientRect(), last = found.at(-1);
+    if (last && Math.abs(last.y - y) < height / 2) {
+      last.text += word;
+    } else {
+      found.push({text: word, x, y, height});
+    }
+  }
+  return found;
 }
 
 // Quiet pictures for a person who wants less motion, and for a computer that
@@ -307,7 +353,12 @@ export function still(place: HTMLElement): Scene {
   };
   show('room');
   return {
-    say: () => false,
+    say(words?: HTMLElement) {
+      void (words && reach(words).then(({across, up}) => {
+        place.style.setProperty('--across', `${across * 100}%`);
+        place.style.setProperty('--up', `${up * 100}%`);
+      }));
+    },
     go: () => {},
     dye: () => {},
     answer: () => {},
@@ -323,21 +374,20 @@ export function still(place: HTMLElement): Scene {
 // The stripes for the color of the first Space. The color itself comes back
 // each few stripes, with cream and one friend of it in between.
 const FRIENDS: Record<string, [string, string]> = {
-  '#ec6a9c': ['#5a48b8', '#0f8f8c'],
-  '#ff5e0a': ['#2a4aa0', '#ffb52b'],
-  '#f9b939': ['#e23b2e', '#1488c9'],
-  '#2b7d44': ['#ffb52b', '#ff6a1f'],
-  '#10d6c6': ['#2a4aa0', '#ffb52b'],
-  '#5ca4e0': ['#2a4aa0', '#ff6a1f'],
-  '#6941ea': ['#0f8f8c', '#ffb52b'],
-  '#ccbb86': ['#2b7d44', '#e23b2e'],
+  [cloths.Dawn]: [DYE.violet, DYE.teal],
+  [cloths.Flame]: [DYE.navy, DYE.sun],
+  [cloths.Sun]: [DYE.red, DYE.sky],
+  [cloths.Meadow]: [DYE.sun, DYE.orange],
+  [cloths.Lagoon]: [DYE.navy, DYE.sun],
+  [cloths.Sky]: [DYE.navy, DYE.orange],
+  [cloths.Dusk]: [DYE.teal, DYE.sun],
+  [cloths.Canvas]: [cloths.Meadow, DYE.red],
 };
-const CREAM = '#fff3dc';
 
 export function stripes(color: string): string[] {
-  const [friend, third] = FRIENDS[color] ?? ['#2a4aa0', '#ffb52b'];
+  const [friend, third] = FRIENDS[color] ?? [DYE.navy, DYE.sun];
   // Pink stays away from the folds and from the way out. It is in the window
   // and on the picker, and the cloth takes its two friends.
-  const main = color === '#ec6a9c' ? friend : color, other = color === '#ec6a9c' ? third : friend;
-  return [main, CREAM, other, CREAM, main, third, CREAM, other];
+  const pink = color === cloths.Dawn, main = pink ? friend : color, other = pink ? third : friend;
+  return [main, DYE.cream, other, DYE.cream, main, third, DYE.cream, other];
 }
