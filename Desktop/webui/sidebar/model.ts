@@ -147,6 +147,7 @@ export interface SidebarModel {
   readonly urlbarNewtab?: boolean;
   readonly showNewTab?: boolean;
   readonly newTabTop?: boolean;
+  readonly update?: "ready" | "overdue";
 }
 
 // User actions the sidebar sends back to the browser. The browser validates
@@ -171,6 +172,7 @@ export interface SidebarActions {
   requestSpaceUnlock?(): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
+  restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;
   mediaAction?(tabId: string, action: string): void;
