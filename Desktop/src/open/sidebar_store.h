@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -36,9 +37,9 @@ std::vector<Folder> ReadFolders(const base::ListValue& rows);
 // field it needs, or learns why there is none.
 enum class NoRecord { kAbsent, kMalformed };
 using ExtraData = std::map<std::string, std::string>;
-// A session command holds less than 64 KB. A larger window record is stored in
+// A session command holds less than 64 KB. A larger record is stored in
 // pieces under more keys, and is only read when all of them belong together.
-ExtraData WriteWindowRecord(const base::DictValue& record);
+ExtraData WriteRecord(const char* key, const base::DictValue& record);
 base::expected<base::DictValue, NoRecord> ReadWindowRecord(
     const ExtraData& extra_data);
 base::expected<base::DictValue, NoRecord> ReadTabRecord(
@@ -76,15 +77,10 @@ class SidebarStore : public base::SupportsUserData::Data,
   enum class State {
     // The file is not read yet.
     kLoading,
-    // There is no file. The last session of an older build is not read yet.
-    kMigrating,
     kReady,
     // The document has the pins of an import, and the windows do not show all
     // of them yet. See Add().
     kAdding,
-    // That session cannot be read. It stays on disk, and nothing is saved until
-    // a later read succeeds or the user accepts the sidebar as it is.
-    kFailed,
     // The file is not ours to replace. See SidebarFile::Found.
     kReadOnly,
   };
@@ -108,14 +104,7 @@ class SidebarStore : public base::SupportsUserData::Data,
   std::string_view Refusal() const;
   // What the sidebar tells the user about the record, or empty.
   std::string_view Notice() const;
-  // Leaves kFailed. The windows as they are become the sidebar.
-  void Accept();
-  // True until the last session of an older build is no longer needed. Chromium
-  // replaces it with the first write of the new session. See
-  // ReleaseLastSession().
-  bool NeedsLastSession() const { return last_session_needed_; }
-  // True once a good file is on disk. Until then the session records stay
-  // complete, so the next start can migrate them again.
+  // Until the first good write, the session records stay complete.
   bool durable() const;
   // Identifies this sidebar in this profile directory, in every run. A copy of
   // the file in another profile has another ID. Empty until the file is read.
@@ -125,6 +114,10 @@ class SidebarStore : public base::SupportsUserData::Data,
   // Called once for each new normal window, before it has a tab.
   void Open(BrowserWindowInterface* window);
   void Changed();
+  // A kind change or a move across the shared sidebar boundary.
+  void PinChanged(BrowserWindowInterface* window,
+                  const std::string& id,
+                  bool pinned);
   // True while the open windows show every stored pin.
   bool ready() const;
   // Called after a window can no longer refuse to close and before any of its
@@ -143,29 +136,25 @@ class SidebarStore : public base::SupportsUserData::Data,
   // belong together, also when the caller goes away early.
   void FinishAdd();
   // Makes a saved session agree with the store before windows are restored.
-  // `complete` is false if a part of the session could not be read.
-  void Reconcile(SessionWindows* windows, bool complete);
+  void Reconcile(SessionWindows* windows);
   // Pins stay in the sidebar, so they are not recently closed tabs.
   static void DropPins(SessionWindows* windows);
 
   // TabStripModelObserver:
+  void OnTabWillBeRemoved(tabs::TabHandle handle) override;
   void OnTabStripModelChanged(TabStripModel* strip,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override;
-  void OnTabWillBeRemoved(tabs::TabHandle tab) override;
   void OnSplitTabChanged(const SplitTabChange& change) override;
 
  private:
   void OnLoaded();
-  void OnFileChanged();
-  void ReleaseLastSession();
   void RunSettled();
   void SetState(State state);
-  void AskForLastSession();
   void NotifyWindows();
   std::vector<BrowserWindowInterface*> Windows() const;
   std::vector<const base::DictValue*> Missing() const;
-  void Release(BrowserWindowInterface* window, std::string id);
+  bool Editing(BrowserWindowInterface* window) const;
   void Update();
   bool Seed(BrowserWindowInterface* window);
   void SeedSplits();
@@ -173,25 +162,22 @@ class SidebarStore : public base::SupportsUserData::Data,
                       const std::string& id);
   base::DictValue Snapshot(const std::vector<BrowserWindowInterface*>& windows);
   bool Save(base::DictValue document);
-  void ReadLastSession();
-  void Migrate(const SessionWindows& windows, bool complete);
+  bool RestoreMissingRows(base::DictValue& next) const;
 
   const raw_ptr<Profile> profile_;
   State state_ = State::kLoading;
   std::vector<base::OnceClosure> when_settled_;
   base::OneShotTimer timer_;
-  // The pins and splits that were removed or changed in an open window since
-  // the last write. Only these can leave the document. See Save().
-  std::set<std::string> released_;
-  bool last_session_needed_ = true;
+  // One snapshot may omit these pins or these (split, pane) memberships.
+  std::set<std::string> removed_;
+  std::set<std::pair<std::string, std::string>> separated_;
+  bool recovered_ = false;
   // The store itself is changing the strips.
   bool seeding_ = false;
   // The strips do not have the stored order yet.
   bool arrange_ = false;
   // The first window that closed on quit saved the sidebar of all of them.
   bool saved_for_quit_ = false;
-  bool asked_ = false;
-  bool has_window_ = false;
   base::WeakPtrFactory<SidebarStore> weak_{this};
 };
 

@@ -348,7 +348,8 @@ bool ZenImporter::AddSidebar() {
 void ZenImporter::InsertTabs() {
   // The page of an open tab can still stop the window from closing.
   if (window_->GetTabStripModel()->closing_all() ||
-      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd)) {
+      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd) ||
+      (next_ && SidebarFile::TakeFault(SidebarFile::Fault::kSlowNextBatch))) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&ZenImporter::InsertTabs, weak_.GetWeakPtr()),
         base::Seconds(1));

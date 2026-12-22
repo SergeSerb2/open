@@ -61,7 +61,7 @@
  
    BrowserWindowInterface* Restore() {
      CHECK(!is_foreign_session_restore_, base::NotFatalUntil::M163);
-+    // The store reads its own file first, so it is settled or migrating here.
++    // Reconcile only after the sidebar file has been read.
 +    if (open_desktop::SidebarStore::For(profile_)) {
 +      sidebar_loaded_ = false;
 +      open_desktop::SidebarFile::Get(profile_)->WhenLoaded(base::BindOnce(
@@ -70,16 +70,6 @@
      if (restore_browser_) {
        SessionServiceBase* service =
            SessionServiceFactory::GetForProfileForSessionRestore(profile_);
-@@ -691,6 +699,9 @@
-       got_app_windows_ = true;
-     } else {
-       got_browser_windows_ = true;
-+      session_complete_ =
-+          !sessions::IsCommandStorageReadError(status) &&
-+          replay_result != sessions::SessionReplayResult::kCorruptedCommand;
-     }
- 
-     // Don't let app restores set the active_window_id, or else it will
 @@ -702,6 +713,11 @@
      ProcessSessionWindowsIfReady();
    }
@@ -109,7 +99,7 @@
  
 +    auto* store = open_desktop::SidebarStore::For(profile_);
 +    if (store && restore_browser_) {
-+      store->Reconcile(windows, session_complete_);
++      store->Reconcile(windows);
 +    }
      PruneWindows(windows);
  
@@ -176,27 +166,25 @@
        return;
      }
      if (selection < 0) {
-@@ -1668,6 +1706,12 @@
+@@ -1668,6 +1706,9 @@
    // are being restored.
    bool web_app_registry_ready_ = false;
  
 +  // Whether the sidebar file of the profile was read.
 +  bool sidebar_loaded_ = true;
 +
-+  // Whether every command of the last browser session was read.
-+  bool session_complete_ = false;
-+
    // During app restores, we make two GetLastSession calls to
    // [App]SessionService, we need to wait till they both return before
    // processing the windows together in one pass.
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
-@@ -203,7 +203,11 @@
+@@ -203,7 +203,12 @@
    std::map<std::string, std::string> extra_data;
    tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
  
 -  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Serialize(tab->GetContents()));
-+  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Serialize(tab->GetContents(), /*closed=*/true));
++  extra_data.merge(open_desktop::OpenTabData::Serialize(
++      tab->GetContents(), /*closed=*/true));
 +  if (open_desktop::OpenTabData::LeavesNoHistory(tab->GetContents())) {
 +    // TabRestoreServiceHelper::BrowserClosing() skips these tabs.
 +    extra_data.emplace("open.kept", "");
@@ -317,3 +305,108 @@
      tab->browser_id = context->GetSessionID().id();
  
      if (tab->group.has_value() &&
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -330,9 +330,10 @@
+   }
+   SetTabWindow(session_tab_helper->window_id(),
+                session_tab_helper->session_id());
+-  ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
+-      session_tab_helper->session_id(), open_desktop::kTabKey,
+-      open_desktop::OpenTabData::Serialize(contents)));
++  for (const auto& [key, piece] : open_desktop::OpenTabData::Serialize(contents)) {
++    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++        session_tab_helper->session_id(), key, piece));
++  }
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+   if (!app_id.empty()) {
+     SetTabExtensionAppID(session_tab_helper->window_id(),
+@@ -687,9 +688,10 @@
+   const SessionID session_id(session_tab_helper->session_id());
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateSetTabWindowCommand(window_id, session_id));
+-  command_storage_manager()->AppendRebuildCommand(
+-      sessions::CreateAddTabExtraDataCommand(session_id, open_desktop::kTabKey,
+-                                             open_desktop::OpenTabData::Serialize(tab)));
++  for (const auto& [key, piece] : open_desktop::OpenTabData::Serialize(tab)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(session_id, key, piece));
++  }
+
+   const int current_index = tab->GetController().GetCurrentEntryIndex();
+   const int min_index =
+@@ -801,10 +801,12 @@
+           browser->GetSessionID(),
+           browser->GetTabStripModel()->active_index()));
+
+-  command_storage_manager()->AppendRebuildCommand(
+-      sessions::CreateAddWindowExtraDataCommand(
+-          browser->GetSessionID(), open_desktop::kWindowKey,
+-          open_desktop::WindowSpaces::From(browser).Serialize(browser)));
++  for (const auto& [key, piece] :
++       open_desktop::WindowSpaces::From(browser).Serialize(browser)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(), key,
++                                                  piece));
++  }
+
+   // Set the visual data for each tab group.
+   TabStripModel* tab_strip = browser->GetTabStripModel();
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -70,11 +70,8 @@
+   // SessionStorageNamespaceHandle objects. Also remove the
+   // session_storage_namespace_handle.h include since we only need that to
+   // assign into the map.
+-  std::optional<std::string> open_container = std::string();
+-  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
+-    open_container = open_desktop::OpenTabData::RestoredContainer(
+-        browser->GetProfile(), it->second);
+-  }
++  auto open_container = open_desktop::OpenTabData::RestoredContainer(
++      browser->GetProfile(), extra_data);
+   content::SessionStorageNamespaceHandleMap session_storage_namespace_map;
+   if (session_storage_namespace && open_container) {
+     session_storage_namespace_map.emplace(
+@@ -99,9 +96,7 @@
+   apps::SetAppIdForWebContents(browser->GetProfile(), web_contents.get(),
+                                extension_app_id);
+
+-  if (auto it = extra_data.find(open_desktop::kTabKey); it != extra_data.end()) {
+-    open_desktop::OpenTabData::StageRestore(web_contents.get(), it->second);
+-  }
++  open_desktop::OpenTabData::StageRestore(web_contents.get(), extra_data);
+
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+   contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1191,11 +1191,8 @@
+       bool keep_blank = spaces.restoring_blank();
+       if (!keep_blank && spaces.HasLockedSpace()) {
+         const auto& extra = restorable[selection]->extra_data;
+-        const auto it = extra.find(open_desktop::kTabKey);
+-        auto data = it == extra.end() ? std::nullopt
+-                                      : base::JSONReader::ReadDict(
+-                                            it->second, base::JSON_PARSE_RFC);
+-        const auto* owner = data ? data->FindString("space") : nullptr;
++        auto data = open_desktop::ReadTabRecord(extra);
++        const auto* owner = data.has_value() ? data->FindString("space") : nullptr;
+         const bool essential = owner && owner->empty() && data->FindString("pin");
+         keep_blank = !essential && (spaces.Locked(spaces.active()) ||
+                                     (owner && spaces.Locked(*owner)));
+@@ -1299,12 +1296,8 @@
+     scoped_refptr<content::SessionStorageNamespaceHandle>
+         session_storage_namespace;
+     if (!tab.session_storage_persistent_id.empty()) {
+-      std::optional<std::string> container = std::string();
+-      if (auto it = tab.extra_data.find(open_desktop::kTabKey);
+-          it != tab.extra_data.end()) {
+-        container = open_desktop::OpenTabData::RestoredContainer(
+-            profile_, it->second);
+-      }
++      auto container = open_desktop::OpenTabData::RestoredContainer(
++          profile_, tab.extra_data);
+       if (container) {
+         auto config = open_desktop::ContainerStoragePartitionConfig(
+             profile_, *container);

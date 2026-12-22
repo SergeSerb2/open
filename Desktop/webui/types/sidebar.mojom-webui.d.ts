@@ -255,7 +255,6 @@ export interface SidebarRemote {
   openSpaceMenu(id: string): void;
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
-  acceptSidebar(): void;
   createNew(): void;
   createSpace(name: string, icon: string | null): void;
   renameSpace(id: string, name: string): void;

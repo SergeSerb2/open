@@ -197,7 +197,6 @@ constexpr Command kCommands[] = {
     {"device_sync.project", "uploaded:d? profile:s?"},
     {"device_sync.apply", "records:l profile:s uploaded:d?"},
     {"sidebar.store", "window:i?"},
-    {"sidebar.accept", "window:i"},
     {"sidebar.fault", "step:s count:i"},
     {"window_drag.drag_content", "window:i tab:s x:i y:i dx:i dy:i"},
     {"ui.rename_tab", "window:i tab:s text:s commit:b?"},
@@ -1026,14 +1025,10 @@ std::string_view Name(SidebarStore::State state) {
   switch (state) {
     case SidebarStore::State::kLoading:
       return "loading";
-    case SidebarStore::State::kMigrating:
-      return "migrating";
     case SidebarStore::State::kReady:
       return "ready";
     case SidebarStore::State::kAdding:
       return "adding";
-    case SidebarStore::State::kFailed:
-      return "failed";
     case SidebarStore::State::kReadOnly:
       return "read-only";
   }
@@ -1052,6 +1047,8 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
         {"slow-read", Fault::kSlowRead},
         // Each one holds the tabs of an import back for a second.
         {"slow-add", Fault::kSlowAdd},
+        {"slow-next-batch", Fault::kSlowNextBatch},
+        {"omit-rows", Fault::kOmitRows},
     };
     auto step = std::ranges::find(kSteps, *args.FindString("step"),
                                   &std::pair<std::string_view, Fault>::first);
@@ -1060,7 +1057,7 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
     SidebarFile::SetFaultForAutomation(step->second, *args.FindInt("count"));
     return Success();
   }
-  if (cmd != "sidebar.store" && cmd != "sidebar.accept")
+  if (cmd != "sidebar.store")
     return std::nullopt;
   const auto id = args.FindInt("window");
   auto* window = id ? FindWindow(*id) : nullptr;
@@ -1072,10 +1069,6 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
   if (!store)
     return Error("rejected", "No sidebar store",
                  Dict().Set("reason", "private-window"));
-  if (cmd == "sidebar.accept") {
-    store->Accept();
-    return Success();
-  }
   const auto* file = SidebarFile::Get(profile);
   return Success(Value(
       Dict()
@@ -3503,8 +3496,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "No session service",
                 Dict().Set("reason", "private-window")));
     }
-    // Folders live in profile preferences. A durability read must also
-    // wait for any pending preference writes before acknowledging a save.
+    // Wait for pending preference writes before acknowledging a save.
     auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
     reply = base::BindOnce(
         [](base::WeakPtr<Profile> profile, Reply done, Dict response) {
