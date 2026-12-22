@@ -4098,10 +4098,13 @@ Panel* Panels::Show(const std::string& kind) {
     delegate->SetTitle(kind == "settings" ? u"Settings"
                                           : u"About Open Desktop");
     widget = std::make_unique<views::Widget>();
+#if BUILDFLAG(IS_MAC)
+    constexpr auto kDialogType = views::Widget::InitParams::TYPE_WINDOW;
+#else
+    constexpr auto kDialogType = views::Widget::InitParams::TYPE_WINDOW_FRAMELESS;
+#endif
     views::Widget::InitParams params(
-        views::Widget::InitParams::CLIENT_OWNS_WIDGET,
-        BUILDFLAG(IS_MAC) ? views::Widget::InitParams::TYPE_WINDOW
-                          : views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+        views::Widget::InitParams::CLIENT_OWNS_WIDGET, kDialogType);
     params.delegate = delegate.get();
     params.name = kind == "settings" ? "Settings" : "About Open Desktop";
 #if BUILDFLAG(IS_MAC)
@@ -4117,11 +4120,13 @@ Panel* Panels::Show(const std::string& kind) {
     if (kind == "settings") {
       int saved_x = profile->GetPrefs()->GetInteger(kSettingsWinX);
       int saved_y = profile->GetPrefs()->GetInteger(kSettingsWinY);
+#if BUILDFLAG(IS_MAC)
       // A display to the left or above the primary has negative coordinates.
-      const bool saved = BUILDFLAG(IS_MAC)
-                             ? profile->GetPrefs()->HasPrefPath(kSettingsWinX) &&
-                                   profile->GetPrefs()->HasPrefPath(kSettingsWinY)
-                             : saved_x >= 0 && saved_y >= 0;
+      const bool saved = profile->GetPrefs()->HasPrefPath(kSettingsWinX) &&
+                         profile->GetPrefs()->HasPrefPath(kSettingsWinY);
+#else
+      const bool saved = saved_x >= 0 && saved_y >= 0;
+#endif
       if (saved) {
         auto work = display::Screen::Get()
                         ->GetDisplayNearestWindow(
