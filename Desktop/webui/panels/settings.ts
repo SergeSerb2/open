@@ -30,13 +30,18 @@ import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
 
 interface SettingsPrefs {
   restore_session: boolean;
+  restore_session_managed?: boolean;
   continue_where_left_off: boolean;
   check_default_browser: boolean;
   warn_on_quit: boolean;
   library_enabled: boolean;
   download_dir: string;
   download_dir_name: string;
+  download_dir_managed?: boolean;
   download_prompt: boolean;
+  download_prompt_managed?: boolean;
+  download_show_done?: boolean;
+  download_show_done_managed?: boolean;
   sync_normal_tabs: boolean;
   sidebar_on_right: boolean;
   compact: boolean;
@@ -65,6 +70,13 @@ interface SettingsPrefs {
   recommended_perf: boolean;
   hw_accel_enabled: boolean;
   app_locale: string;
+  app_locale_managed?: boolean;
+  preferred_languages_managed?: boolean;
+  spellcheck_enabled?: boolean;
+  spellcheck_enabled_managed?: boolean;
+  spellcheck_dictionaries_managed?: boolean;
+  offer_translate?: boolean;
+  offer_translate_managed?: boolean;
   update_automatic: boolean;
   news_after_update: boolean;
 }
@@ -90,6 +102,31 @@ interface SearchEngineItem {
 interface LocaleItem {
   code: string;
   name: string;
+}
+
+interface PreferredLanguageItem {
+  code: string;
+  display_name: string;
+  native_display_name: string;
+  forced: boolean;
+  supports_spellcheck: boolean;
+  spellcheck_enabled: boolean;
+  spellcheck_managed: boolean;
+  spellcheck_forced: boolean;
+  spellcheck_blocked: boolean;
+}
+
+interface AvailableLanguageItem {
+  code: string;
+  display_name: string;
+  native_display_name: string;
+  supports_spellcheck: boolean;
+}
+
+interface LanguagesPayload {
+  preferred: PreferredLanguageItem[];
+  available: AvailableLanguageItem[];
+  spellcheck_extra?: PreferredLanguageItem[];
 }
 
 interface ShortcutItem {
@@ -146,6 +183,7 @@ interface SettingsPayload {
   agents: {list: AgentItem[], asks: boolean};
   search_engines: SearchEngineItem[];
   locales: LocaleItem[];
+  languages?: LanguagesPayload;
   shortcuts: ShortcutItem[];
 }
 
@@ -200,6 +238,13 @@ const conflictReassignBtn = document.getElementById('conflict-reassign-btn') as 
 const resetAllDialog = document.getElementById('shortcuts-reset-all-dialog') as HTMLDialogElement;
 const resetAllCancelBtn = document.getElementById('reset-all-cancel-btn') as HTMLButtonElement;
 const resetAllConfirmBtn = document.getElementById('reset-all-confirm-btn') as HTMLButtonElement;
+const languageAddDialog = document.getElementById('language-add-dialog') as HTMLDialogElement;
+const languageAddForm = document.getElementById('language-add-form') as HTMLFormElement;
+const languageAddSearch = document.getElementById('language-add-search') as HTMLInputElement;
+const languageAddList = document.getElementById('language-add-list') as HTMLElement;
+const languageAddEmpty = document.getElementById('language-add-empty') as HTMLElement;
+const languageAddCancel = document.getElementById('language-add-cancel') as HTMLButtonElement;
+const languageAddConfirm = document.getElementById('language-add-confirm') as HTMLButtonElement;
 const settingsHeader = document.getElementById('settings-header') as HTMLElement;
 const settingsTitle = document.getElementById('settings-title') as HTMLElement;
 const settingsCloseBtn = document.getElementById('settings-close-btn') as HTMLButtonElement;
@@ -242,6 +287,8 @@ let pendingShortcutConfirmation = '';
 let shortcutAlertText = '';
 let shortcutAlertKind = '';
 let draggingContainerId = '';
+let languageAddSelection = new Set<string>();
+let pendingLangFocus: {code: string; target: 'row' | 'up' | 'down' | 'add'} | null = null;
 
 const DEEP_LINKS: Array<{id: string; label: string; icon: string; url: string}> = [
   {id: 'privacy', label: 'Privacy & Security', icon: 'privacy', url: 'chrome://settings/privacy'},
@@ -492,6 +539,72 @@ resetAllConfirmBtn.addEventListener('click', () => {
   void runCommand(handler, 'settings.shortcuts.reset_all');
 });
 
+// Add languages modal
+function renderLanguageAddList(): void {
+  languageAddList.replaceChildren();
+  const langs = currentPayload?.languages;
+  if (!langs) {
+    languageAddEmpty.hidden = false;
+    languageAddConfirm.disabled = true;
+    return;
+  }
+  const preferredCodes = new Set(langs.preferred.map(item => item.code));
+  const query = languageAddSearch.value.trim().toLowerCase();
+  const candidates = langs.available.filter(item => {
+    if (preferredCodes.has(item.code))
+      return false;
+    if (!query)
+      return true;
+    return `${item.display_name} ${item.native_display_name} ${item.code}`.toLowerCase().includes(query);
+  });
+
+  for (const item of candidates) {
+    const label = el('label', 'language-add-option');
+    label.dataset['langCode'] = item.code;
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = item.code;
+    cb.checked = languageAddSelection.has(item.code);
+    cb.addEventListener('change', () => {
+      if (cb.checked)
+        languageAddSelection.add(item.code);
+      else
+        languageAddSelection.delete(item.code);
+      languageAddConfirm.disabled = languageAddSelection.size === 0;
+    });
+    const text = el('span', 'row-text');
+    text.appendChild(el('span', 'row-label', item.display_name));
+    if (item.native_display_name && item.native_display_name !== item.display_name)
+      text.appendChild(el('span', 'row-desc', item.native_display_name));
+    label.append(cb, text);
+    languageAddList.appendChild(label);
+  }
+  languageAddEmpty.hidden = candidates.length > 0;
+  languageAddConfirm.disabled = languageAddSelection.size === 0;
+}
+
+function openLanguageAddDialog(): void {
+  languageAddSelection = new Set<string>();
+  languageAddSearch.value = '';
+  renderLanguageAddList();
+  languageAddDialog.showModal();
+  languageAddSearch.focus();
+}
+
+languageAddSearch.addEventListener('input', () => renderLanguageAddList());
+languageAddCancel.addEventListener('click', () => languageAddDialog.close());
+languageAddForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (languageAddSelection.size === 0)
+    return;
+  const codes = Array.from(languageAddSelection);
+  const res = await runCommand(handler, 'settings.languages.add', {codes});
+  if (res.ok) {
+    pendingLangFocus = {code: codes[0] ?? '', target: 'row'};
+    languageAddDialog.close();
+  }
+});
+
 // --- Toggle / row builders ---------------------------------------------------
 
 function makeButtonRow(
@@ -507,6 +620,29 @@ function makeButtonRow(
   });
   row.append(text, btn);
   return row;
+}
+
+function makePolicyNote(id?: string): HTMLElement {
+  const note = el('span', 'policy-note');
+  if (id)
+    note.id = id;
+  note.hidden = true;
+  note.appendChild(svgIcon('lock', 12));
+  note.appendChild(el('span', '', 'Set by policy'));
+  return note;
+}
+
+function syncPolicyState(
+    row: HTMLElement | null,
+    control: HTMLButtonElement | HTMLSelectElement | null,
+    managed: boolean): void {
+  if (row)
+    row.dataset['managed'] = String(managed);
+  if (control)
+    control.disabled = managed;
+  const note = row?.querySelector<HTMLElement>('.policy-note');
+  if (note)
+    note.hidden = !managed;
 }
 
 function makeToggleRow(
@@ -525,6 +661,7 @@ function makeToggleRow(
   text.appendChild(el('span', 'row-label', label));
   if (desc)
     text.appendChild(el('span', 'row-desc', desc));
+  text.appendChild(makePolicyNote());
 
   const sw = el('button', 'switch');
   sw.id = `pref-${id}`;
@@ -533,7 +670,7 @@ function makeToggleRow(
   sw.setAttribute('aria-label', label);
   sw.dataset['prefKey'] = prefKey;
   sw.addEventListener('click', () => {
-    if (!currentPayload)
+    if (!currentPayload || sw.disabled)
       return;
     const cur = Boolean(currentPayload.prefs[prefKey]);
     setPref(prefKey, !cur);
@@ -606,17 +743,22 @@ function buildPanesOnce(): void {
 
     const startupCard = el('div', 'card');
     startupCard.appendChild(el('div', 'card-title', 'Startup'));
-    startupCard.appendChild(makeToggleRow(
+    const restoreRow = makeToggleRow(
         'restore-session',
         'Open previous windows and tabs',
-        '',
-        'restore_session'));
-    startupCard.appendChild(makeToggleRow(
+        'Reopen your previous windows and unpinned tabs on startup, while Spaces and pinned tabs always stay.',
+        'restore_session');
+    restoreRow.id = 'row-restore-session';
+    startupCard.appendChild(restoreRow);
+    const continueRow = makeToggleRow(
         'continue-left-off',
-        'Continue where you left off',
-        '',
+        'Select the last active tab in each Space',
+        'After a restart, switching to another Space opens the tab you last viewed there.',
         'continue_where_left_off',
-        'restore_session'));
+        'restore_session');
+    continueRow.id = 'row-continue-left-off';
+    continueRow.dataset['searchText'] += ' continue where you left off startup';
+    startupCard.appendChild(continueRow);
     startupCard.appendChild(makeToggleRow(
         'check-default',
         'Always check if Open Desktop is your default browser',
@@ -637,25 +779,38 @@ function buildPanesOnce(): void {
     const dlCard = el('div', 'card');
     dlCard.appendChild(el('div', 'card-title', 'Downloads'));
     const dlLocRow = el('div', 'setting-row');
-    dlLocRow.dataset['searchText'] = 'download location save files folder';
+    dlLocRow.id = 'row-download-dir';
+    dlLocRow.dataset['searchText'] = 'download location save files folder directory';
     const dlText = el('div', 'row-text');
     dlText.appendChild(el('span', 'row-label', 'Download location'));
     const dlPath = el('span', 'row-desc');
     dlPath.id = 'general-download-path';
     dlText.appendChild(dlPath);
-    const dlBtn = el('button', 'pill-btn', 'Change...');
+    dlText.appendChild(makePolicyNote('download-dir-policy'));
+    const dlBtn = el('button', 'pill-btn', 'Change');
     dlBtn.id = 'general-download-change';
     dlBtn.type = 'button';
     dlBtn.addEventListener('click', () => {
-      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/downloads'});
+      if (dlBtn.disabled)
+        return;
+      void runCommand(handler, 'settings.downloads.choose_dir');
     });
     dlLocRow.append(dlText, dlBtn);
     dlCard.appendChild(dlLocRow);
-    dlCard.appendChild(makeToggleRow(
+    const dlPromptRow = makeToggleRow(
         'download-prompt',
-        'Always ask where to save files',
-        '',
-        'download_prompt'));
+        'Ask where to save each file',
+        'Choose a folder before each download starts.',
+        'download_prompt');
+    dlPromptRow.id = 'row-download-prompt';
+    dlCard.appendChild(dlPromptRow);
+    const dlDoneRow = makeToggleRow(
+        'download-show-done',
+        'Show downloads when they are done',
+        'Briefly show the downloads list when a download finishes.',
+        'download_show_done');
+    dlDoneRow.id = 'row-download-show-done';
+    dlCard.appendChild(dlDoneRow);
     pane.appendChild(dlCard);
 
     const updCard = el('div', 'card');
@@ -1073,40 +1228,84 @@ function buildPanesOnce(): void {
     pane.dataset['filterTitle'] = 'Language';
     pane.appendChild(el('h2', 'pane-heading', 'Language'));
 
-    const card = el('div', 'card');
-    card.appendChild(el('div', 'card-title', 'Display Language'));
+    const displayCard = el('div', 'card');
+    displayCard.appendChild(el('div', 'card-title', 'Display language'));
     const row = el('div', 'setting-row');
-    row.dataset['searchText'] = 'browser language locale display';
+    row.id = 'row-app-language';
+    row.dataset['searchText'] = 'display browser application language locale';
     const text = el('div', 'row-text');
-    text.appendChild(el('span', 'row-label', 'Application language'));
-    text.appendChild(el('span', 'row-desc', 'Changes apply after restarting Open Desktop.'));
+    text.appendChild(el('span', 'row-label', 'Display language'));
+    text.appendChild(el('span', 'row-desc', 'Changes apply after you restart Open Desktop.'));
+    text.appendChild(makePolicyNote('app-locale-policy'));
     const sel = el('select', 'pill-select');
     sel.id = 'language-select';
+    sel.setAttribute('aria-label', 'Display language');
     sel.addEventListener('change', () => setPref('app_locale', sel.value));
-    const moreLangBtn = el('button', 'pill-btn', 'More languages...');
-    moreLangBtn.id = 'language-more-btn';
-    moreLangBtn.type = 'button';
-    moreLangBtn.addEventListener('click', () => {
-      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/languages'});
-    });
-    const langControls = el('div', 'controls-row');
-    langControls.append(sel, moreLangBtn);
-    row.append(text, langControls);
-    card.appendChild(row);
+    row.append(text, sel);
+    displayCard.appendChild(row);
+    pane.appendChild(displayCard);
 
-    const webRow = el('div', 'setting-row');
-    webRow.dataset['searchText'] = 'website languages spellcheck';
-    const webText = el('div', 'row-text');
-    webText.appendChild(el('span', 'row-label', 'Website languages'));
-    webText.appendChild(el('span', 'row-desc', 'Manage preferred languages for web pages.'));
-    const webBtn = el('button', 'pill-btn', 'Manage...');
-    webBtn.type = 'button';
-    webBtn.addEventListener('click', () => {
-      void runCommand(handler, 'settings.open_url', {url: 'chrome://settings/languages'});
+    const prefCard = el('div', 'card');
+    const prefHead = el('div', 'setting-row card-header-row');
+    prefHead.id = 'row-preferred-languages';
+    prefHead.dataset['searchText'] = 'preferred website languages order add remove move';
+    const prefText = el('div', 'row-text');
+    prefText.appendChild(el('div', 'card-title', 'Preferred languages'));
+    const prefDesc = el('span', 'row-desc',
+        'Order languages for websites. Reorder with the buttons or Alt+Up and Alt+Down.');
+    prefDesc.id = 'preferred-languages-desc';
+    prefText.appendChild(prefDesc);
+    prefText.appendChild(makePolicyNote('languages-policy-note'));
+    const addLangBtn = el('button', 'pill-btn', 'Add language');
+    addLangBtn.id = 'languages-add-btn';
+    addLangBtn.type = 'button';
+    addLangBtn.addEventListener('click', () => {
+      if (!addLangBtn.disabled)
+        openLanguageAddDialog();
     });
-    webRow.append(webText, webBtn);
-    card.appendChild(webRow);
-    pane.appendChild(card);
+    prefHead.append(prefText, addLangBtn);
+    prefCard.appendChild(prefHead);
+
+    const prefList = el('div');
+    prefList.id = 'preferred-languages-list';
+    prefList.setAttribute('role', 'list');
+    prefList.setAttribute('aria-label', 'Preferred languages');
+    prefCard.appendChild(prefList);
+    pane.appendChild(prefCard);
+
+    const spellCard = el('div', 'card');
+    spellCard.appendChild(el('div', 'card-title', 'Spell check'));
+    const spellRow = makeToggleRow(
+        'spellcheck-enabled',
+        'Check for spelling errors',
+        'Check spelling as you type in text fields.',
+        'spellcheck_enabled');
+    spellRow.id = 'row-spellcheck-enabled';
+    spellRow.dataset['searchText'] += ' spell check spellcheck dictionary';
+    spellCard.appendChild(spellRow);
+
+    const spellLangSection = el('div');
+    spellLangSection.id = 'spellcheck-languages-section';
+    spellLangSection.dataset['searchText'] = 'spell check languages dictionary';
+    spellLangSection.appendChild(el('div', 'spellcheck-subhead', 'Use spell check for'));
+    const spellLangList = el('div');
+    spellLangList.id = 'spellcheck-languages-list';
+    spellLangList.setAttribute('role', 'list');
+    spellLangList.setAttribute('aria-label', 'Spell check languages');
+    spellLangSection.appendChild(spellLangList);
+    spellCard.appendChild(spellLangSection);
+    pane.appendChild(spellCard);
+
+    const transCard = el('div', 'card');
+    transCard.appendChild(el('div', 'card-title', 'Translation'));
+    const transRow = makeToggleRow(
+        'offer-translate',
+        'Offer to translate pages',
+        'Offer to translate pages that are not in a language you read.',
+        'offer_translate');
+    transRow.id = 'row-offer-translate';
+    transCard.appendChild(transRow);
+    pane.appendChild(transCard);
 
     panesRoot.appendChild(pane);
   }
@@ -1271,12 +1470,12 @@ function buildPanesOnce(): void {
     pane.appendChild(perfCard);
 
     const moreCard = el('div', 'card');
-    moreCard.appendChild(el('div', 'card-title', 'Chromium Settings'));
+    moreCard.appendChild(el('div', 'card-title', 'More settings'));
     const moreRow = el('div', 'setting-row');
-    moreRow.dataset['searchText'] = 'more settings chromium advanced';
+    moreRow.dataset['searchText'] = 'more browser settings advanced';
     const moreText = el('div', 'row-text');
-    moreText.appendChild(el('span', 'row-label', 'More Settings'));
-    moreText.appendChild(el('span', 'row-desc', 'Open full Chromium preferences in a browser tab.'));
+    moreText.appendChild(el('span', 'row-label', 'Browser settings'));
+    moreText.appendChild(el('span', 'row-desc', 'Open additional browser settings in a tab.'));
     const moreBtn = el('button', 'pill-btn', 'Open');
     moreBtn.type = 'button';
     moreBtn.addEventListener('click', () => {
@@ -1847,6 +2046,218 @@ function updateSearchEngines(): void {
   }
 }
 
+// --- Languages & spell check rendering ---------------------------------------
+
+function updateLanguages(): void {
+  if (!currentPayload)
+    return;
+  const p = currentPayload.prefs;
+  const langs = currentPayload.languages ?? {preferred: [], available: [], spellcheck_extra: []};
+  const listManaged = Boolean(p.preferred_languages_managed);
+  const preferredCodes = new Set(langs.preferred.map(item => item.code));
+  const hasMoreToAdd = langs.available.some(item => !preferredCodes.has(item.code));
+
+  const prefDesc = document.getElementById('preferred-languages-desc');
+  if (prefDesc) {
+    prefDesc.textContent = currentPayload.mac
+        ? 'Order languages for websites. Reorder with the buttons or Option+Up and Option+Down.'
+        : 'Order languages for websites. Reorder with the buttons or Alt+Up and Alt+Down.';
+  }
+  const prefHead = document.getElementById('row-preferred-languages');
+  const addBtn = document.getElementById('languages-add-btn') as HTMLButtonElement | null;
+  syncPolicyState(prefHead, addBtn, listManaged);
+  if (addBtn && !listManaged)
+    addBtn.disabled = !hasMoreToAdd;
+
+  const prefList = document.getElementById('preferred-languages-list');
+  if (prefList) {
+    prefList.replaceChildren();
+    if (langs.preferred.length === 0) {
+      const empty = el('div', 'setting-row');
+      empty.appendChild(el('span', 'muted', 'No preferred languages set.'));
+      prefList.appendChild(empty);
+    } else {
+      langs.preferred.forEach((item, index) => {
+        const row = el('div', 'setting-row language-row');
+        row.setAttribute('role', 'listitem');
+        row.dataset['langCode'] = item.code;
+        row.dataset['forced'] = String(item.forced);
+        row.tabIndex = 0;
+
+        const canMoveUp = !listManaged && index > 0;
+        const canMoveDown = !listManaged && index < langs.preferred.length - 1;
+        const canRemove = !listManaged && !item.forced && langs.preferred.length > 1;
+
+        row.addEventListener('keydown', (ev) => {
+          if (ev.altKey && ev.key === 'ArrowUp' && canMoveUp) {
+            ev.preventDefault();
+            pendingLangFocus = {code: item.code, target: 'row'};
+            void runCommand(handler, 'settings.languages.move', {code: item.code, direction: 'up'});
+          } else if (ev.altKey && ev.key === 'ArrowDown' && canMoveDown) {
+            ev.preventDefault();
+            pendingLangFocus = {code: item.code, target: 'row'};
+            void runCommand(handler, 'settings.languages.move', {code: item.code, direction: 'down'});
+          }
+        });
+
+        row.appendChild(el('span', 'lang-rank', String(index + 1)));
+
+        const text = el('div', 'row-text');
+        text.appendChild(el('span', 'row-label', item.display_name));
+        if (item.native_display_name && item.native_display_name !== item.display_name)
+          text.appendChild(el('span', 'row-desc', item.native_display_name));
+        if (item.forced) {
+          const note = makePolicyNote();
+          note.hidden = false;
+          text.appendChild(note);
+        }
+
+        const actions = el('div', 'language-actions');
+        const upBtn = el('button', 'icon-btn lang-move-up');
+        upBtn.type = 'button';
+        upBtn.disabled = !canMoveUp;
+        upBtn.title = `Move ${item.display_name} up`;
+        upBtn.setAttribute('aria-label', `Move ${item.display_name} up`);
+        upBtn.appendChild(svgIcon('chevron-up', 14));
+        upBtn.addEventListener('click', () => {
+          if (!canMoveUp)
+            return;
+          pendingLangFocus = {code: item.code, target: 'up'};
+          void runCommand(handler, 'settings.languages.move', {code: item.code, direction: 'up'});
+        });
+
+        const downBtn = el('button', 'icon-btn lang-move-down');
+        downBtn.type = 'button';
+        downBtn.disabled = !canMoveDown;
+        downBtn.title = `Move ${item.display_name} down`;
+        downBtn.setAttribute('aria-label', `Move ${item.display_name} down`);
+        downBtn.appendChild(svgIcon('chevron-down', 14));
+        downBtn.addEventListener('click', () => {
+          if (!canMoveDown)
+            return;
+          pendingLangFocus = {code: item.code, target: 'down'};
+          void runCommand(handler, 'settings.languages.move', {code: item.code, direction: 'down'});
+        });
+
+        const rmBtn = el('button', 'icon-btn lang-remove');
+        rmBtn.type = 'button';
+        rmBtn.disabled = !canRemove;
+        rmBtn.title = `Remove ${item.display_name}`;
+        rmBtn.setAttribute('aria-label', `Remove ${item.display_name}`);
+        rmBtn.appendChild(svgIcon('trash', 14));
+        rmBtn.addEventListener('click', () => {
+          if (!canRemove)
+            return;
+          const neighbor = langs.preferred[index + 1] ?? langs.preferred[index - 1];
+          pendingLangFocus = neighbor ? {code: neighbor.code, target: 'row'} : {code: '', target: 'add'};
+          void runCommand(handler, 'settings.languages.remove', {code: item.code});
+        });
+
+        actions.append(upBtn, downBtn, rmBtn);
+        row.append(text, actions);
+        prefList.appendChild(row);
+      });
+    }
+
+    if (pendingLangFocus) {
+      const target = pendingLangFocus;
+      pendingLangFocus = null;
+      let elToFocus: HTMLElement | null = null;
+      if (target.target === 'add') {
+        elToFocus = addBtn;
+      } else {
+        const row = prefList.querySelector<HTMLElement>(
+            `.language-row[data-lang-code="${CSS.escape(target.code)}"]`);
+        if (row) {
+          if (target.target === 'up') {
+            const btn = row.querySelector<HTMLButtonElement>('.lang-move-up');
+            elToFocus = btn && !btn.disabled ? btn :
+                (row.querySelector<HTMLButtonElement>('.lang-move-down:not(:disabled)') ?? row);
+          } else if (target.target === 'down') {
+            const btn = row.querySelector<HTMLButtonElement>('.lang-move-down');
+            elToFocus = btn && !btn.disabled ? btn :
+                (row.querySelector<HTMLButtonElement>('.lang-move-up:not(:disabled)') ?? row);
+          } else {
+            elToFocus = row;
+          }
+        }
+      }
+      elToFocus?.focus();
+    }
+  }
+
+  // Spell check section (on Mac, the system handles spelling languages)
+  const spellRow = document.getElementById('row-spellcheck-enabled');
+  const spellSw = document.getElementById('pref-spellcheck-enabled') as HTMLButtonElement | null;
+  if (spellRow) {
+    const desc = spellRow.querySelector<HTMLElement>('.row-desc');
+    if (desc) {
+      desc.textContent = currentPayload.mac
+          ? 'Uses macOS spelling settings.'
+          : 'Check spelling as you type in text fields.';
+    }
+  }
+  syncPolicyState(spellRow, spellSw, Boolean(p.spellcheck_enabled_managed));
+
+  const spellSection = document.getElementById('spellcheck-languages-section');
+  const spellList = document.getElementById('spellcheck-languages-list');
+  const showSpellLanguages = !currentPayload.mac && Boolean(p.spellcheck_enabled);
+  if (spellSection)
+    spellSection.hidden = !showSpellLanguages;
+  if (spellList && showSpellLanguages) {
+    spellList.replaceChildren();
+    const candidates = [
+      ...langs.preferred.filter(
+          item => item.supports_spellcheck || item.spellcheck_forced || item.spellcheck_enabled),
+      ...(langs.spellcheck_extra ?? []),
+    ];
+    if (candidates.length === 0) {
+      const empty = el('div', 'setting-row');
+      empty.appendChild(el('span', 'muted', 'Add a supported language above to check its spelling.'));
+      spellList.appendChild(empty);
+    } else {
+      for (const item of candidates) {
+        const row = el('div', 'setting-row spellcheck-lang-row');
+        row.setAttribute('role', 'listitem');
+        row.dataset['spellcheckCode'] = item.code;
+        row.dataset['managed'] = String(item.spellcheck_managed);
+        const text = el('div', 'row-text');
+        text.appendChild(el('span', 'row-label', item.display_name));
+        if (item.spellcheck_managed) {
+          const note = makePolicyNote();
+          note.hidden = false;
+          text.appendChild(note);
+        }
+        const sw = el('button', 'switch spellcheck-lang-toggle');
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-label', `Check spelling in ${item.display_name}`);
+        sw.setAttribute('aria-checked', String(item.spellcheck_enabled));
+        sw.disabled = item.spellcheck_managed;
+        sw.addEventListener('click', () => {
+          if (sw.disabled)
+            return;
+          void runCommand(handler, 'settings.languages.set_spellcheck', {
+            code: item.code,
+            enabled: !item.spellcheck_enabled,
+          });
+        });
+        row.append(text, sw);
+        spellList.appendChild(row);
+      }
+    }
+  }
+
+  // Translation policy state
+  syncPolicyState(
+      document.getElementById('row-offer-translate'),
+      document.getElementById('pref-offer-translate') as HTMLButtonElement | null,
+      Boolean(p.offer_translate_managed));
+
+  if (languageAddDialog.open)
+    renderLanguageAddList();
+}
+
 // --- Full sync from model ----------------------------------------------------
 
 function renderSidebar(): void {
@@ -1923,20 +2334,44 @@ function syncControls(): void {
   // Dependent rows
   for (const row of panesRoot.querySelectorAll<HTMLElement>('[data-depends-on]')) {
     const dep = row.dataset['dependsOn'] as keyof SettingsPrefs;
-    row.dataset['disabled'] = String(!p[dep]);
+    const off = !p[dep];
+    row.dataset['disabled'] = String(off);
+    const sw = row.querySelector<HTMLButtonElement>('button.switch');
+    if (sw)
+      sw.disabled = off;
   }
 
   // General specifics
   const defaultBanner = document.getElementById('default-browser-banner');
   if (defaultBanner)
     defaultBanner.hidden = currentPayload.is_default_browser;
+  syncPolicyState(
+      document.getElementById('row-restore-session'),
+      document.getElementById('pref-restore-session') as HTMLButtonElement | null,
+      Boolean(p.restore_session_managed));
   const dlPath = document.getElementById('general-download-path');
   if (dlPath)
     dlPath.textContent = p.download_dir;
+  syncPolicyState(
+      document.getElementById('row-download-dir'),
+      document.getElementById('general-download-change') as HTMLButtonElement | null,
+      Boolean(p.download_dir_managed));
+  syncPolicyState(
+      document.getElementById('row-download-prompt'),
+      document.getElementById('pref-download-prompt') as HTMLButtonElement | null,
+      Boolean(p.download_prompt_managed));
+  syncPolicyState(
+      document.getElementById('row-download-show-done'),
+      document.getElementById('pref-download-show-done') as HTMLButtonElement | null,
+      Boolean(p.download_show_done_managed));
   syncNormalToggle.setAttribute('aria-checked', String(p.sync_normal_tabs));
   const verEl = document.getElementById('general-version-text');
-  if (verEl)
-    verEl.textContent = `Version ${currentPayload.app_version} · ${currentPayload.engine_version}`;
+  if (verEl) {
+    const engine = currentPayload.engine_version.replace(/^Chromium\s+/i, '');
+    verEl.textContent = engine
+        ? `Version ${currentPayload.app_version} · Engine ${engine}`
+        : `Version ${currentPayload.app_version}`;
+  }
 
   const updItems = document.getElementById('general-updates');
   if (updItems)
@@ -1987,6 +2422,10 @@ function syncControls(): void {
     }
     langSel.value = p.app_locale;
   }
+  syncPolicyState(
+      document.getElementById('row-app-language'),
+      langSel,
+      Boolean(p.app_locale_managed));
 
   // Advanced protected media
   const mediaRow = document.getElementById('row-protected-media');
@@ -2003,6 +2442,7 @@ function syncControls(): void {
     hwRow.hidden = p.recommended_perf;
 
   // Dynamic lists
+  updateLanguages();
   updateContainersList();
   updateAgentsList();
   updateSearchEngines();
@@ -2046,6 +2486,11 @@ function applyPaneVisibilityAndFilter(): void {
         let cardMatched = false;
         for (const row of rows) {
           if (row.id === 'row-hw-accel' && currentPayload.prefs.recommended_perf) {
+            row.setAttribute('data-filter-hidden', 'true');
+            continue;
+          }
+          if (row.id === 'spellcheck-languages-section' &&
+              (currentPayload.mac || !currentPayload.prefs.spellcheck_enabled)) {
             row.setAttribute('data-filter-hidden', 'true');
             continue;
           }

@@ -1,0 +1,281 @@
+--- a/chrome/browser/ui/webui/settings/shared_settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/shared_settings_localized_strings_provider.cc
+@@ -140,8 +140,13 @@
+ 
+   const bool liveTranslateEnabled = media::IsLiveTranslateEnabled();
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // Open does not download Google's speech recognition components.
++  html_source->AddBoolean("enableLiveCaption", false);
++#else
+   html_source->AddBoolean("enableLiveCaption",
+                           captions::IsLiveCaptionFeatureSupported());
++#endif
+   html_source->AddBoolean("enableLiveCaptionMultiLanguage", true);
+   html_source->AddBoolean(
+       "enableLiveCaptionSpeechRecognitionSmallExpertModel",
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -395,9 +395,14 @@
+   html_source->AddBoolean("isOSSettings", false);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // Privacy Guide configures Safe Browsing and telemetry, which Open turns off.
++  bool show_privacy_guide = false;
++#else
+   bool show_privacy_guide =
+       base::FeatureList::IsEnabled(features::kPrivacyGuideForceAvailable) ||
+       (!ShouldDisplayManagedUi(profile) && !profile->IsChild());
++#endif
+   html_source->AddBoolean("showPrivacyGuide", show_privacy_guide);
+ 
+   html_source->AddBoolean("enableHandTrackingContentSetting",
+--- a/chrome/browser/resources/settings/privacy_page/personalization_options.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/personalization_options.html.ts
+@@ -92,11 +92,6 @@
+ ` : ''}
+ </if><!-- not chromeos -->
+ </if><!-- _google_chrome -->
+-<settings-toggle-button id="urlCollectionToggle" class="hr"
+-    pref-key="url_keyed_anonymized_data_collection.enabled"
+-    label="$i18n{urlKeyedAnonymizedDataCollection}"
+-    sub-label="$i18n{urlKeyedAnonymizedDataCollectionDesc}">
+-</settings-toggle-button>
+ <if expr="_google_chrome">
+ <if expr="not is_chromeos">
+ <settings-toggle-button id="spellCheckControl" class="hr"
+--- a/chrome/browser/resources/settings/privacy_page/personalization_options.ts
++++ b/chrome/browser/resources/settings/privacy_page/personalization_options.ts
+@@ -59,7 +59,6 @@
+ 
+ export interface SettingsPersonalizationOptionsElement {
+   $: {
+-    urlCollectionToggle: SettingsToggleButtonElement,
+     // <if expr="not is_chromeos">
+     toast: CrToastElement,
+     signinAllowedToggle: SettingsToggleButtonElement,
+@@ -73,10 +72,6 @@
+     HelpBubbleMixinLit(RelaunchMixinLit(WebUiListenerMixinLit(
+         I18nMixinLit(PrefServiceObserverMixinLit(CrLitElement)))));
+ 
+-// browser_element_identifiers constants
+-const ANONYMIZED_URL_COLLECTION_ID =
+-    'kAnonymizedUrlCollectionPersonalizationSettingId';
+-
+ export class SettingsPersonalizationOptionsElement extends
+     SettingsPersonalizationOptionsElementBase {
+   static get is() {
+@@ -181,10 +176,6 @@
+         'chrome-signin-user-choice-info-change',
+         this.setChromeSigninUserChoiceInfo_.bind(this));
+     // </if>
+-
+-    this.registerHelpBubble(
+-        ANONYMIZED_URL_COLLECTION_ID,
+-        this.$.urlCollectionToggle.getBubbleAnchor(), {paddingTop: 10});
+   }
+ 
+   // <if expr="not is_chromeos">
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -4,7 +4,6 @@
+ 
+ import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
+-import {SafeBrowsingSetting} from './safe_browsing_types.js';
+ import {HttpsFirstModeSetting} from './security_page.js';
+ import type {SettingsSecurityPageElement} from './security_page.js';
+ 
+@@ -13,121 +12,5 @@
+ <settings-subpage page-title="$i18n{securityPageTitle}"
+-    learn-more-url="$i18n{safeBrowsingHelpCenterURL}"
+     route-path="${this.routePath}">
+-  <div id="safeBrowsingSection">
+-    <h2 class="cr-title-text">$i18n{safeBrowsingSectionLabel}</h2>
+-    <settings-radio-group id="safeBrowsingRadioGroup" no-set-pref
+-        pref-key="generated.safe_browsing"
+-        selectable-elements="cr-radio-button, settings-collapse-radio-button"
+-        @change="${this.onSafeBrowsingRadioChange_}">
+-      <settings-collapse-radio-button id="safeBrowsingEnhanced"
+-          name="${SafeBrowsingSetting.ENHANCED}"
+-          pref-key="generated.safe_browsing" label="$i18n{safeBrowsingEnhanced}"
+-          sub-label="$i18n{safeBrowsingEnhancedDescUpdated}"
+-          indicator-aria-label="$i18n{controlledSettingPolicy}"
+-          expand-aria-label="$i18n{safeBrowsingEnhancedExpandA11yLabel}"
+-          @expand-clicked="${this.onEnhancedProtectionExpandClicked_}"
+-          no-automatic-collapse>
+-        <div slot="collapse">
+-          <div id="enhancedProtectionDescContainer"
+-              class="settings-columned-section">
+-            <div class="column">
+-              <h3 class="description-header">
+-                $i18n{columnHeadingWhenOn}
+-              </h3>
+-              <ul class="icon-bulleted-list">
+-                <li>
+-                  <cr-icon icon="settings20:bar-chart" aria-hidden="true">
+-                  </cr-icon>
+-                  <div class="secondary">
+-                    $i18n{safeBrowsingEnhancedWhenOnBulOne}
+-                  </div>
+-                </li>
+-                <li>
+-                  <cr-icon icon="settings20:download" aria-hidden="true">
+-                  </cr-icon>
+-                  <div class="secondary">
+-                    $i18n{safeBrowsingEnhancedWhenOnBulTwo}
+-                  </div>
+-                </li>
+-                <li>
+-                  <cr-icon icon="settings20:gshield" aria-hidden="true">
+-                  </cr-icon>
+-                  <div class="secondary">
+-                    $i18n{safeBrowsingEnhancedWhenOnBulThree}
+-                  </div>
+-                </li>
+-                <li>
+-                  <cr-icon icon="settings:language" aria-hidden="true">
+-                  </cr-icon>
+-                  <div class="secondary">
+-                    $i18n{safeBrowsingEnhancedWhenOnBulFour}
+-                  </div>
+-                </li>
+-              </ul>
+-            </div>
+-            <div class="column">
+-              <h3 class="description-header">
+-                $i18n{columnHeadingConsider}
+-              </h3>
+-              <ul class="icon-bulleted-list">
+-                <li>
+-                  <cr-icon icon="settings20:link"></cr-icon>
+-                  <div class="cr-secondary-text">
+-                    $i18n{safeBrowsingEnhancedThingsToConsiderBulOne}
+-                  </div>
+-                </li>
+-                <li>
+-                  <cr-icon icon="settings20:account-circle"></cr-icon>
+-                  <div class="cr-secondary-text">
+-                    $i18n{safeBrowsingEnhancedThingsToConsiderBulTwo}
+-                  </div>
+-                </li>
+-                <li>
+-                  <cr-icon icon="settings:speed"></cr-icon>
+-                  <div class="cr-secondary-text">
+-                    $i18n{safeBrowsingEnhancedThingsToConsiderBulThree}
+-                  </div>
+-                </li>
+-              </ul>
+-            </div>
+-          </div>
+-          <div id="learnMoreLabelContainer"
+-              @click="${this.onEnhancedProtectionLearnMoreClick_}">
+-            <div class="cr-secondary-text">
+-              $i18nRaw{safeBrowsingEnhancedLearnMoreLabel}
+-            </div>
+-          </div>
+-        </div>
+-      </settings-collapse-radio-button>
+-      <settings-collapse-radio-button id="safeBrowsingStandard"
+-          ?no-collapse="${this.hideExtendedReportingRadioButton_}"
+-          name="${SafeBrowsingSetting.STANDARD}"
+-          pref-key="generated.safe_browsing" label="$i18n{safeBrowsingStandard}"
+-          sub-label="${this.getSafeBrowsingStandardSubLabel_()}"
+-          indicator-aria-label="$i18n{controlledSettingPolicy}"
+-          expand-aria-label="$i18n{safeBrowsingStandardExpandA11yLabel}"
+-          @expand-clicked="${this.onStandardProtectionExpandClicked_}"
+-          no-automatic-collapse>
+-        <div slot="noSelectionCollapse">
+-          ${!this.hideExtendedReportingRadioButton_ ? html`
+-            <settings-toggle-button id="safeBrowsingReportingToggle"
+-                pref-key="safebrowsing.scout_reporting_enabled"
+-                label="$i18n{safeBrowsingStandardReportingLabel}"
+-                sub-label="$i18n{safeBrowsingEnableExtendedReportingDesc}"
+-                @change="${this.onSafeBrowsingExtendedReportingChange_}"
+-                ?disabled="${this.getDisabledExtendedSafeBrowsing_()}">
+-            </settings-toggle-button>
+-          ` : ''}
+-        </div>
+-      </settings-collapse-radio-button>
+-      <settings-collapse-radio-button id="safeBrowsingDisabled" no-collapse
+-          name="${SafeBrowsingSetting.DISABLED}"
+-          pref-key="generated.safe_browsing" label="$i18n{safeBrowsingNone}"
+-          sub-label="$i18n{safeBrowsingNoneDesc}"
+-          indicator-aria-label="$i18n{controlledSettingPolicy}">
+-      </settings-collapse-radio-button>
+-    </settings-radio-group>
+-  </div>
+   ${this.enableHttpsFirstModeNewSettings_ ? html`
+     <div id="secureConnectionsSection">
+       <h2 class="cr-title-text">$i18n{secureConnectionsSectionTitle}</h2>
+@@ -166,11 +50,6 @@
+   <div class="cr-row first">
+     <h2 class="cr-title-text">$i18n{advancedPageTitle}</h2>
+   </div>
+-  <settings-toggle-button id="passwordsLeakToggle"
+-      label="$i18n{passwordsLeakDetectionLabel}"
+-      pref-key="generated.password_leak_detection"
+-      sub-label="${this.getPasswordsLeakToggleSubLabel_()}">
+-  </settings-toggle-button>
+   ${!this.enableHttpsFirstModeNewSettings_ ? html`
+     <settings-toggle-button id="httpsOnlyModeToggle"
+         pref-key="generated.https_first_mode_enabled"
+@@ -220,19 +99,6 @@
+       @click="${this.onManageCertificatesClick_}" external>
+   </cr-link-row>
+ 
+-  <cr-link-row id="advancedProtectionProgramLink" class="hr"
+-      label="$i18n{advancedProtectionProgramTitle}"
+-      sub-label="$i18n{advancedProtectionProgramDesc}"
+-      @click="${this.onAdvancedProtectionProgramLinkClick_}" external>
+-  </cr-link-row>
+-  ${this.showDisableSafebrowsingDialog_ ? html`
+-    <settings-simple-confirmation-dialog
+-        title-text="$i18n{safeBrowsingDisableDialog}"
+-        body-text="$i18n{safeBrowsingDisableDialogDesc}"
+-        confirm-text="$i18n{safeBrowsingDisableDialogConfirm}"
+-        @close="${this.onDisableSafebrowsingDialogClose_}">
+-    </settings-simple-confirmation-dialog>
+-  ` : ''}
+ </settings-subpage>
+ <!--_html_template_end_-->`;
+ }
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.ts
+@@ -212,12 +212,6 @@
+           PrefService.getInstance()
+               .getPref<SafeBrowsingSetting>('generated.safe_browsing')
+               .value;
+-      if (prefValue === SafeBrowsingSetting.ENHANCED) {
+-        this.$.safeBrowsingEnhanced.expanded = true;
+-      } else if (prefValue === SafeBrowsingSetting.STANDARD) {
+-        this.$.safeBrowsingStandard.expanded = true;
+-      }
+-
+       this.safeBrowsingStateOnOpen_ = prefValue;
+ 
+       // The HTTPS-First Mode generated pref should never be set to
+@@ -230,9 +224,6 @@
+       }
+     });
+ 
+-    this.registerHelpBubble(
+-        'kEnhancedProtectionSettingElementId',
+-        this.$.safeBrowsingEnhanced.getBubbleAnchor(), {paddingTop: 10});
+ 
+     // Initialize the last focus time on page load.
+     this.lastFocusTime_ = HatsBrowserProxyImpl.getInstance().now();
+@@ -263,12 +254,6 @@
+     }
+     this.metricsBrowserProxy_.recordSafeBrowsingInteractionHistogram(
+         SafeBrowsingInteractions.SAFE_BROWSING_SHOWED);
+-    const queryParams = Router.getInstance().getQueryParameters();
+-    const section = queryParams.get('q');
+-    if (section === 'enhanced') {
+-      this.$.safeBrowsingEnhanced.expanded = false;
+-      this.$.safeBrowsingStandard.expanded = false;
+-    }
+ 
+     this.eventTracker_.add(window, 'focus', this.onFocus_.bind(this));
+     this.eventTracker_.add(window, 'blur', this.onBlur_.bind(this));

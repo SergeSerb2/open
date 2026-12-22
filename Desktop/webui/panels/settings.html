@@ -166,6 +166,24 @@
     </footer>
   </dialog>
 
+  <!-- Add languages modal -->
+  <dialog id="language-add-dialog" class="modal-dialog">
+    <form id="language-add-form">
+      <header class="dialog-header">
+        <h3>Add languages</h3>
+      </header>
+      <div class="dialog-body">
+        <input id="language-add-search" class="form-input" type="search" placeholder="Search languages" aria-label="Search languages">
+        <div id="language-add-list" class="language-add-list" role="group" aria-label="Available languages"></div>
+        <p id="language-add-empty" class="muted" hidden>No languages match your search.</p>
+      </div>
+      <footer class="dialog-actions">
+        <button id="language-add-cancel" class="pill-btn" type="button">Cancel</button>
+        <button id="language-add-confirm" class="pill-btn primary-btn" type="submit" disabled>Add</button>
+      </footer>
+    </form>
+  </dialog>
+
   <script type="module" src="settings.js"></script>
 </body>
 </html>

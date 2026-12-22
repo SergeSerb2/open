@@ -288,6 +288,16 @@ body {
 .muted {
   font-size: 12px;
   color: var(--open-text-quiet);
+  overflow-wrap: anywhere;
+}
+
+.policy-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--open-text-quiet);
 }
 
 /* Banner */
@@ -336,6 +346,26 @@ body {
 .switch[aria-checked='true']::after {
   transform: translateX(15px);
   background: var(--open-on-sky);
+}
+
+.switch:disabled,
+.pill-btn:disabled,
+.pill-select:disabled,
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.switch:disabled:hover,
+.pill-btn:disabled:hover,
+.pill-select:disabled:hover,
+.icon-btn:disabled:hover {
+  background: var(--open-element-bg);
+}
+
+.icon-btn:disabled:hover {
+  background: transparent;
+  color: var(--open-text-quiet);
 }
 
 .pill-btn,
@@ -787,6 +817,81 @@ body {
 .form-error {
   color: var(--open-flame);
   font-size: 12px;
+}
+
+/* Languages */
+.card-header-row {
+  border-top: none;
+  align-items: flex-start;
+}
+
+.card-header-row .card-title {
+  margin: 0;
+}
+
+.language-row {
+  gap: 10px;
+  padding: 10px 4px;
+  border-radius: 6px;
+}
+
+.language-row:focus-visible {
+  outline: 2px solid var(--open-sky);
+}
+
+.lang-rank {
+  flex: none;
+  min-width: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--open-text-quiet);
+  text-align: center;
+}
+
+.language-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.spellcheck-subhead {
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--open-line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--open-text-quiet);
+}
+
+.language-add-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--open-line);
+  border-radius: 8px;
+  background: var(--open-window-bg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.language-add-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.language-add-option:hover {
+  background: var(--open-hover-bg);
+}
+
+.language-add-option input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--open-sky);
 }
 
 .dialog-actions {

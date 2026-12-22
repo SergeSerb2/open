@@ -22,6 +22,7 @@
 #include "components/sessions/core/tab_restore_service_observer.h"
 #include "content/public/browser/download_manager.h"
 #include "chrome/browser/ui/webui/help/version_updater.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "open/floating_view.h"
 #include "open/library_media.h"
 #include "open/shortcuts.h"
@@ -63,7 +64,8 @@ class Panel : public PanelBase,
               public content::DownloadManager::Observer,
               public download::DownloadItem::Observer,
               public BrowserCollectionObserver,
-              public TabStripModelObserver {
+              public TabStripModelObserver,
+              public ui::SelectFileDialog::Listener {
   METADATA_HEADER(Panel, FloatingView)
  public:
   Panel(Profile* profile, BrowserView* view, std::string kind);
@@ -142,6 +144,7 @@ class Panel : public PanelBase,
   void HandleSettingsCommand(const std::string& action,
                              const base::DictValue& data,
                              CommandCallback callback);
+  void SelectDownloadFolder();
   void RestartChanged();
   void CheckForUpdate();
   void Settle();
@@ -192,6 +195,12 @@ class Panel : public PanelBase,
       const TabStripSelectionChange& selection) override;
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
+
+  // ui::SelectFileDialog::Listener
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
+  void FileSelectionCanceled() override;
+
+  scoped_refptr<ui::SelectFileDialog> select_folder_dialog_;
 
   std::unique_ptr<LittleDownloads> downloads_;
   std::unique_ptr<VersionUpdater> updater_;
