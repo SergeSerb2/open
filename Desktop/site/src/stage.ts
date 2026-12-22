@@ -20,6 +20,16 @@ const START = 1.1;                // the film second of the first picture
 const REST = 75;                  // seconds without a hand before the scene comes to rest
 const SHARP = [1, .72, .5];       // steps of picture size for slower computers
 
+// The last picture lies behind the landed window of the page, so it has round
+// corners too. They are a little rounder than the window (.window in style.css).
+function rounded(picture: ImageBitmap): OffscreenCanvas {
+  const {width, height} = picture, canvas = new OffscreenCanvas(width, height), pen = canvas.getContext('2d')!;
+  pen.roundRect(0, 0, width, height, width * .019);
+  pen.clip();
+  pen.drawImage(picture, 0, 0);
+  return canvas;
+}
+
 export class Stage {
   readonly lift: Lift;
   place = 0;
@@ -56,7 +66,7 @@ export class Stage {
     await lift.complete();
     for (const [i, picture] of pictures.entries()) {
       const bitmap = await picture;
-      lift.show(bitmap, bitmap.width, bitmap.height, i);
+      lift.show(i === pictures.length - 1 ? rounded(bitmap) : bitmap, bitmap.width, bitmap.height, i);
       bitmap.close();
     }
     // A page that opens in the middle does not play the beginning.

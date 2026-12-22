@@ -65,20 +65,32 @@ All texts are plain text. HTML in them is shown as written, not used.
 
 | Folder | What it is | Make it again |
 |---|---|---|
-| `assets/windows` | the five browser windows on the sail, 2048x1280 each | `tools/windows.mjs` |
+| `assets/windows` | the five browser windows on the sail, 2048x1280 each | `windows/build.mjs`, then `tools/windows.mjs` |
 | `assets/stills` | the scene as pictures, for reduced motion and for computers without WebGL | `tools/stills.mjs`, on a real GPU |
-| `assets/fonts` | Dela Gothic One and Instrument Sans, cut to the letters we use (OFL) | |
+| `assets/fonts` | Instrument Sans, cut to the letters we use (OFL) | |
+
+The page keeps no copy of what the app has. `tools/shared.mjs` reads the colors from `../webui/lift/tokens.ts`
+and `../webui/sidebar/tokens.css`, and the font Dela Gothic One from `../webui/welcome/face.ts` (OFL). In CSS a
+color is `var(--sky)`, `var(--ink)` and so on.
 
 The window pictures are temporary: they show our real sidebar code with sample tabs, but not the real app.
-Replace each file with a capture of the app, 1280x800 points at 1.6x, and keep the name:
+To put in a real one, copy it into `assets/windows`: a 1280x800 window as a 2048x1280 picture, with one of these
+names. PNG, JPEG and WebP work. A PNG or JPEG goes before the WebP of the same name, and the build makes it
+small. It stops if the size is wrong. Then make the stills again, because they show the sail.
 
-| File | The window to capture |
+| Name | The window to capture |
 |---|---|
-| `tabs.webp` | Essentials, an open folder, pins, tabs, and one page |
-| `split.webp` | two pages in Split View |
-| `peek.webp` | a Peek open over a page |
-| `compact.webp` | Compact Mode: only the page |
-| `land.webp` | the same as `tabs`, with an empty page. The download text lies on it |
+| `tabs` | Essentials, an open folder, pins, tabs, and one page |
+| `split` | two pages in Split View |
+| `peek` | a Peek open over a page |
+| `compact` | Compact Mode: only the page |
+| `land` | the same as `tabs`, with an empty page. The download text lies on it |
+
+## What must stay clear
+
+`tools/clear.mjs` scrolls through the page and takes pictures without the fixed parts, on a real GPU.
+`tools/clear-read.mjs` then checks that the rope touches no text and no sail, that no sail is behind the words,
+and that the logo (4.5) and the icons (3) have enough contrast at each place.
 
 ## Speed
 

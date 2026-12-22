@@ -38,7 +38,7 @@ function fade() {
       return;
     }
     const box = sections[i]!.getBoundingClientRect(), off = box.top > 0 ? box.top / tall : Math.max(0, tall - box.bottom) / tall;
-    const clear = i || box.top <= 0 ? Math.max(0, Math.min(1, 1.25 - off * 2.6)) : 1, now = clear.toFixed(3);
+    const clear = i || box.top <= 0 ? Math.max(0, Math.min(1, 1.25 - off * 3.4)) : 1, now = clear.toFixed(3);
     if (element.style.opacity !== now) {
       element.style.opacity = now;
     }

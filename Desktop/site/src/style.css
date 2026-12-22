@@ -74,15 +74,15 @@ kbd {
   align-items: center;
   gap: 14px;
   padding: 18px var(--gutter);
-  transition: color .3s;
   pointer-events: none;
 }
 .top > * { pointer-events: auto; }
-.mark { display: flex; align-items: center; gap: 9px; margin-right: auto; font: 400 23px/1 "Dela Gothic One", "Arial Black", sans-serif; letter-spacing: -.02em; text-decoration: none; }
-.tools { display: flex; gap: 4px; }
+/* Dark tags, so that the logo and the icons can be read on each balloon. */
+.mark, .tools { background: color-mix(in srgb, var(--ink) 86%, transparent); color: var(--cream); border-radius: 12px; }
+.mark { display: flex; align-items: center; gap: 9px; margin: 0 auto 0 -8px; padding: 6px 15px 6px 8px; font: 400 23px/1 "Dela Gothic One", "Arial Black", sans-serif; letter-spacing: -.02em; text-decoration: none; }
+.tools { display: flex; }
 .tools button { width: 42px; height: 42px; padding: 11px; border: 0; border-radius: 12px; background: none; color: inherit; cursor: pointer; }
 .tools button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
-:root:not(.outside) .tools svg { filter: drop-shadow(0 1px 3px color-mix(in srgb, var(--ink) 67%, transparent)); }
 .tools svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 [aria-pressed="false"] .on, [aria-pressed="true"] .off { display: none; }
 
@@ -107,7 +107,7 @@ kbd {
 .get.small { padding: 13px 20px 14px; border-radius: 12px; font-size: 16px; box-shadow: 0 1px 0 color-mix(in srgb, var(--sail) 53%, transparent) inset, 0 4px 14px color-mix(in srgb, var(--ink) 24%, transparent); }
 .get.small::after { inset: 4px; border-radius: 8px; }
 
-html.outside .top, html.outside .rope { color: var(--ink); }
+html.outside .rope { color: var(--ink); }
 
 /* The rope: the way up ------------------------------------------------------ */
 
@@ -124,7 +124,9 @@ html.outside .top, html.outside .rope { color: var(--ink); }
 .stripe { fill: var(--cream); }
 .basket { fill: color-mix(in srgb, var(--orange) 55%, var(--ink)); }
 .climb svg { position: absolute; bottom: -13px; left: 0; width: 28px; filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--ink) 33%, transparent)); }
-@media (max-width: 899px), (max-height: 560px) { .rope { display: none; } }
+/* No rope where it would lie on the text: a narrow window (ROPE in flight.ts), or a still picture that the window cuts at the sides. */
+@media (max-width: 1099px), (max-height: 560px) { .rope { display: none; } }
+@media (max-aspect-ratio: 3/2) { :root:not(.flying) .rope { display: none; } }
 
 /* Sections ------------------------------------------------------------------ */
 
@@ -147,6 +149,7 @@ html.outside .top, html.outside .rope { color: var(--ink); }
 .words p { max-width: 31em; text-wrap: pretty; }
 .words h2 + p { max-width: 25em; }
 .left h2 { max-width: 6.6em; }
+@media (min-aspect-ratio: 9/10) { .left .words h2 + p { max-width: min(25em, 32vw); } }
 .right .words { align-items: flex-start; padding-left: 59vw; }
 .right h2 { max-width: 6em; }
 .middle .words { justify-content: flex-end; }
@@ -173,7 +176,7 @@ html.outside .top, html.outside .rope { color: var(--ink); }
   width: var(--window);
   aspect-ratio: 1.6;
   overflow: hidden;
-  border-radius: 13px;
+  border-radius: min(13px, var(--window) * .017);
   box-shadow: 0 0 0 .5px color-mix(in srgb, var(--ink) 30%, transparent), 0 40px 90px color-mix(in srgb, var(--ink) 38%, transparent);
   background: var(--cream);
 }
@@ -235,7 +238,7 @@ footer a + a { margin-left: 16px; }
   .words, .middle .words { justify-content: flex-end; padding-right: var(--gutter); padding-bottom: max(34px, env(safe-area-inset-bottom)); }
   .act .get { padding-inline: 20px; font-size: 1.06em; white-space: nowrap; }
   .stop:not(.inside) h2 { max-width: 9em; }
-  .stop:not(.inside) .words::before { content: ""; position: absolute; z-index: -1; inset: 44% 0 0; background: linear-gradient(to top, color-mix(in srgb, var(--sail) 96%, transparent) 30%, color-mix(in srgb, var(--sail) 78%, transparent) 62%, transparent); pointer-events: none; }
+  .stop:not(.inside) .words::before { content: ""; position: absolute; z-index: -1; inset: 44% 0 0; background: linear-gradient(to top, color-mix(in srgb, var(--sail) 96%, transparent) 30%, color-mix(in srgb, var(--sail) 92%, transparent) 64%, transparent); pointer-events: none; }
 }
 
 @media (max-width: 379px) {
@@ -262,7 +265,7 @@ footer a + a { margin-left: 16px; }
 /* Paper pages: releases ----------------------------------------------------- */
 
 .paper { background: var(--paper); color: var(--ink); scroll-padding-top: 90px; }
-.paper .top { position: absolute; color: var(--ink); }
+.paper .top { position: absolute; }
 .log { padding: 0 var(--gutter) 60px; }
 .sky { position: relative; height: clamp(260px, 44vh, 460px); margin: 0 calc(-1 * var(--gutter)) 46px; overflow: hidden; }
 .paper .still, .paper .still img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 42%; z-index: 0; }
