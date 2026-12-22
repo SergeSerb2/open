@@ -47,6 +47,21 @@ int CaptionWidth(BrowserView* view) {
   return std::ceil(params.leading_exclusion.ContentWithPadding().width());
 }
 
+int FullscreenTopInset(views::View* view) {
+  auto* widget = view->GetWidget();
+  if (!widget || !widget->IsFullscreen())
+    return 0;
+  // Use the same two distances as BrowserFrameViewMac::TopUIFullscreenYOffset,
+  // at full reveal. The tracking fraction must never move our controls.
+  NSScreen* screen = widget->GetNativeWindow().GetNativeNSWindow().screen;
+  const CGFloat menu = screen.safeAreaInsets.top > 0
+                           ? 0
+                           : NSApplication.sharedApplication.mainMenu.menuBarHeight;
+  const NSRect title = [NSWindow frameRectForContentRect:NSZeroRect
+                                               styleMask:NSWindowStyleMaskTitled];
+  return std::ceil(menu + NSHeight(title));
+}
+
 void SidebarReveal::PositionWindowButtons() {
   // Popups and DevTools have a system title bar outside our client area.
   if (!view_->GetIsNormalType())

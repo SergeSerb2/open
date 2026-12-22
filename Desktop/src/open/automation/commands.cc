@@ -194,6 +194,7 @@ constexpr Command kCommands[] = {
     {"ui.layout", "window:i"},
 #if BUILDFLAG(IS_MAC)
     {"sidebar.minimum_width", "window:i"},
+    {"input.sidebar_move", "window:i x:i y:i"},
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
@@ -753,6 +754,7 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
 #if BUILDFLAG(IS_MAC)
   auto* toolbar = view->toolbar();
+  add("sidebar_body", sidebar);
   add("menu", toolbar->GetViewByID(VIEW_ID_APP_MENU));
   add("toggle", toolbar->GetViewByID(kToggleButtonId));
   add("back", toolbar->GetViewByID(kBackButtonId));
@@ -780,6 +782,9 @@ void Layout(Window* window, Reply reply) {
 #if BUILDFLAG(IS_MAC)
   reply_layout.Set("buttons", WindowButtonFrames(view));
   reply_layout.Set("fullscreen", view->IsFullscreen());
+  reply_layout.Set("screen", MacScreenGeometry(view));
+  reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
+  reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif
   auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
@@ -2936,6 +2941,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
 #if BUILDFLAG(IS_MAC)
+  if (cmd == "input.sidebar_move") {
+    return std::move(reply).Run(MoveInWindow(
+        window, gfx::Point(*args.FindInt("x"), *args.FindInt("y"))));
+  }
   if (cmd == "sidebar.minimum_width") {
     tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
         tabs::kVerticalTabStripUncollapsedMinWidth);

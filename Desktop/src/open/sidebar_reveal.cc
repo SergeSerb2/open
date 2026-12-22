@@ -115,8 +115,9 @@ SidebarPlacement SidebarReveal::placement() const {
 }
 
 bool SidebarReveal::takes_input() const {
-  return view_->IsFullscreen() ||
-         (phase_ != Phase::kHidden && phase_ != Phase::kHiding);
+  if (!UsesSidebarLayout(view_))
+    return !BUILDFLAG(IS_MAC);
+  return phase_ != Phase::kHidden && phase_ != Phase::kHiding;
 }
 
 float SidebarReveal::HiddenOffset() const {
@@ -168,7 +169,7 @@ void SidebarReveal::Slide(bool shown, Curve curve) {
   phase_ = shown ? Phase::kRevealing : Phase::kHiding;
   curve_ = curve;
   start_.reset();
-  if (view_->IsFullscreen())
+  if (!UsesSidebarLayout(view_))
     return Finish();
   // A page that gains width gets it here, before the sidebar leaves.
   reflowed_ = placement().over_page != before.over_page;
@@ -221,7 +222,7 @@ void SidebarReveal::Relayout(bool reflow) {
 }
 
 void SidebarReveal::Layout() {
-  if (moving() && view_->IsFullscreen())
+  if (moving() && !UsesSidebarLayout(view_))
     Resolve();
   if (!moving())
     offset_ = phase_ == Phase::kHidden ? HiddenOffset() : 0;
@@ -233,14 +234,13 @@ void SidebarReveal::Apply() {
 #if BUILDFLAG(IS_MAC)
   PositionWindowButtons();
 #endif
-  // BrowserView destroys the header's layer when it takes the header back from
-  // immersive fullscreen.
+  // Both layers need the same transform, including in browser fullscreen.
   if (auto* header = view_->top_container(); !header->layer()) {
     header->SetPaintToLayer();
     header->layer()->SetFillsBoundsOpaquely(false);
   }
   const auto transform = gfx::Transform::MakeTranslation(
-      view_->IsFullscreen() ? 0 : offset_, 0);
+      UsesSidebarLayout(view_) ? offset_ : 0, 0);
   for (views::View* view :
        {static_cast<views::View*>(strip()),
         static_cast<views::View*>(view_->top_container())}) {
@@ -281,7 +281,7 @@ void SidebarReveal::SyncInput() {
     input_ = std::move(rects);
   }
   SetSidebarCardVisible(region, card_ && phase_ != Phase::kHidden &&
-                                    !view_->IsFullscreen());
+                                    UsesSidebarLayout(view_));
   SyncPresentation();
 }
 
@@ -362,7 +362,7 @@ void SidebarReveal::Track() {
     return takes_input() && region->IsDrawn() &&
            region->bounds().Contains(*pointer_);
   };
-  if (compact_ && !view_->IsFullscreen()) {
+  if (compact_ && UsesSidebarLayout(view_)) {
     const int x = GetFrameMode(view_).right
                       ? view_->width() - 1 - pointer_->x()
                       : pointer_->x();
@@ -401,7 +401,7 @@ void SidebarReveal::SetHovered(bool hovered) {
 }
 
 void SidebarReveal::SyncPresentation() {
-  const bool concealed = phase_ == Phase::kHidden && !view_->IsFullscreen();
+  const bool concealed = phase_ == Phase::kHidden && UsesSidebarLayout(view_);
   if (concealed_ == concealed && page_card_ == card_)
     return;
   concealed_ = concealed;

@@ -1218,7 +1218,7 @@ class Host : public views::View,
       DismissOnBlur();
     if (field && now == field->omnibox_view() && !bar() && active() &&
         !WindowSpaces::From(window()).urlbar_only() &&
-        (WindowSpaces::From(window()).little() || view_->IsFullscreen()))
+        (WindowSpaces::From(window()).little() || !UsesSidebarLayout(view_)))
       Open(false);
     if (field && field->Contains(before) != field->Contains(now)) {
       if (auto* little = panels.Find("little"))
@@ -2084,9 +2084,17 @@ void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
   if (auto* host = Get(view))
     host->TabChanged(contents);
 }
+bool UsesSidebarLayout(BrowserView* view) {
+#if BUILDFLAG(IS_MAC)
+  // ShouldDrawTabStrip consults the frame's content-fullscreen policy.
+  return !view->IsFullscreen() || view->ShouldDrawVerticalTabStrip();
+#else
+  return !view->IsFullscreen();
+#endif
+}
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->view_->IsFullscreen() &&
+  return host && host->compact && UsesSidebarLayout(host->view_) &&
          !WindowSpaces::From(host->window()).little();
 }
 SidebarPlacement GetSidebarPlacement(views::View* view) {

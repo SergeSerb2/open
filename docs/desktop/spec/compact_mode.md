@@ -107,6 +107,7 @@ B12. Background tab toast while sidebar is hidden → opening a background tab w
 - The pointer opens the sidebar in the outer 6 px of the window. It holds the sidebar inside its fixed bounds, 12 px past its inner edge, 7 px above and below, and 200 px outside the window. Then 150 ms pass before the hide.
 - A bubble (site information, extension popup, permission prompt) whose anchor is in the sidebar or the header holds the sidebar open until it closes. A context menu opened there does the same.
 - In Compact Mode with multiple toolbars the header is part of the card.
-- Known gaps: the separate reveal of Zen's top toolbar (B3 `hide-toolbar`, B5) and a reveal in fullscreen are not built. The hidden sidebar stays in the accessibility tree.
+- [Mac browser fullscreen](../mac-fullscreen.md) keeps the same edge reveal. Page fullscreen disables it.
+- Separate reveal of Zen's top toolbar (B3 `hide-toolbar`, B5) and fullscreen reveal on Windows and Linux remain open. The hidden sidebar stays in the accessibility tree.
 
 Tests: `Desktop/tests/e2e/sidebar_reveal_flows.py`. It reads `sidebar.reveal` and `ui.reveal_frames` (scenarios/PROTOCOL.md section 6). Pictures: the journeys `sidebar-toggle`, `compact-hover` and `compact-key` (`Desktop/tests/visual/README.md`).
