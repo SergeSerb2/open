@@ -130,18 +130,18 @@ template <typename Visit>
 void ForEach(std::u16string_view text, Visit visit) {
   for (size_t i = 0; i < text.size();) {
     UChar32 c;
-    U16_NEXT(text.data(), i, text.size(), c);
+    U16_NEXT(text, i, text.size(), c);
     visit(c);
   }
 }
 
 void Append(std::u16string& to, UChar32 c) {
-  char16_t units[2];
+  std::array<char16_t, 2> units;
   size_t size = 0;
   bool error = false;
-  U16_APPEND(units, size, 2u, c, error);
+  U16_APPEND(units, size, units.size(), c, error);
   if (!error) {
-    to.append(units, size);
+    to.append(units.data(), size);
   }
 }
 
