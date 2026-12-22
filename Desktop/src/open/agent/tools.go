@@ -51,7 +51,16 @@ func (a *agent) do(command string, args object) (object, error) {
 			return nil, err
 		}
 	}
-	return a.backend.do(command, args)
+	result, err := a.backend.do(command, args)
+	if f, ok := err.(fault); ok && (f.code == "stopped" || f.code == "browser_unavailable") {
+		// The next call starts again, with no tab and no reference.
+		a.backend.close()
+		a.backend, a.tab, a.site = nil, "", nil
+		clear(a.refs)
+		clear(a.nodes)
+		clear(a.views)
+	}
+	return result, err
 }
 
 func (a *agent) view(tab string) *view {

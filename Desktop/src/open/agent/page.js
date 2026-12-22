@@ -38,7 +38,7 @@ function openAgent(command, arg) {
 
   if (command === 'files') {
     if (!(el instanceof HTMLInputElement) || el.type !== 'file') return 'not_a_file_field';
-    return {files: Array.from(el.files, f => f.name)};
+    return {files: Array.from(el.files, f => f.name), multiple: el.multiple};
   }
   if (command === 'value') {
     if (isPassword(el)) return 'protected_field';

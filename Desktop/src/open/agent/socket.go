@@ -23,6 +23,7 @@ type connected struct {
 	folder, name string
 	link         io.ReadWriteCloser
 	replies      chan reply
+	greeted      bool // Hello is sent and has no answer yet.
 	ready        bool
 	id           int
 }
@@ -63,7 +64,7 @@ func connect(name string) (backend, error) {
 			c.replies <- r
 		}
 	}()
-	return c, c.send("hello", object{"version": socketVersion, "name": name, "key": c.keys()[name]})
+	return c, nil
 }
 
 func (c *connected) close() error { return c.link.Close() }
@@ -113,35 +114,55 @@ func (c *connected) send(command string, args object) error {
 }
 
 func (c *connected) receive(limit time.Duration, late string) (object, error) {
-	select {
-	case r, open := <-c.replies:
-		if !open {
-			return nil, fault{code: "stopped"}
+	deadline := time.After(limit)
+	for {
+		select {
+		case r, open := <-c.replies:
+			switch {
+			case !open:
+				return nil, fault{code: "stopped"}
+			case r.ID != c.id:
+				continue // The answer to a command that timed out.
+			case r.Error != "":
+				return nil, fault{code: r.Error}
+			case r.Result == nil:
+				return object{}, nil
+			}
+			return r.Result, nil
+		case <-deadline:
+			return nil, fault{code: late}
 		}
-		if r.Error != "" {
-			return nil, fault{code: r.Error}
-		}
-		if r.Result == nil {
-			r.Result = object{}
-		}
-		return r.Result, nil
-	case <-time.After(limit):
-		return nil, fault{code: late}
 	}
+}
+
+// greet asks for permission. While the person decides, the next call waits for
+// the same answer. After a refusal, the next call asks the browser again.
+func (c *connected) greet() error {
+	if !c.greeted {
+		if err := c.send("hello", object{"version": socketVersion, "name": c.name, "key": c.keys()[c.name]}); err != nil {
+			return err
+		}
+		c.greeted = true
+	}
+	welcome, err := c.receive(patience, "waiting_for_person")
+	if err != nil {
+		c.greeted = err == error(fault{code: "waiting_for_person"})
+		return err
+	}
+	if key := str(welcome, "key"); key != "" {
+		if err := c.remember(key); err != nil {
+			return fault{code: "not_allowed", detail: "The key could not be saved in " + c.folder + "."}
+		}
+	}
+	c.ready = true
+	return nil
 }
 
 func (c *connected) do(command string, args object) (object, error) {
 	if !c.ready {
-		welcome, err := c.receive(patience, "waiting_for_person")
-		if err != nil {
+		if err := c.greet(); err != nil {
 			return nil, err
 		}
-		if key := str(welcome, "key"); key != "" {
-			if err := c.remember(key); err != nil {
-				return nil, fault{code: "not_allowed", detail: "The key could not be saved in " + c.folder + "."}
-			}
-		}
-		c.ready = true
 	}
 	if err := c.send(command, args); err != nil {
 		return nil, err
