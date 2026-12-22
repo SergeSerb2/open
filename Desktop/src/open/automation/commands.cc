@@ -1049,6 +1049,18 @@ Dict State(Window* window) {
                          .Set("tab", page ? SelectedTabId(active) : Value()));
   List toasts;
   state.Set("toasts", std::move(toasts));
+  List bubbles;
+  if (auto* widget = view->GetWidget()) {
+    for (views::Widget* owned :
+         views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
+      if (owned->IsVisible() && owned->widget_delegate() &&
+          owned->widget_delegate()->AsBubbleDialogDelegate()) {
+        bubbles.Append(
+            base::UTF16ToUTF8(owned->widget_delegate()->GetWindowTitle()));
+      }
+    }
+  }
+  state.Set("bubbles", std::move(bubbles));
   ReadOverlays(view, state);
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
@@ -1696,12 +1708,16 @@ void ClickSidebarSelector(Window* window,
           ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
 
-Panel* FindPanelBySurface(Window* window, const std::string& kind) {
+FloatingView* FindPanelBySurface(Window* window, const std::string& kind) {
   if (kind == "settings")
     return FindDialog(ProfileManager::GetLastUsedProfile(), "settings");
   if (kind == "library" && window) {
     auto* panels = GetPanels(window);
     return panels ? panels->Find("library") : nullptr;
+  }
+  if (kind == "page-surface" && window) {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    return view ? GetPageSurface(view) : nullptr;
   }
   return nullptr;
 }
@@ -1796,7 +1812,7 @@ void ClickPanelSelectorAt(base::WeakPtr<Window> window,
                           Dict args,
                           Reply reply,
                           Value geometry) {
-  if (kind == "library" && !window)
+  if (kind != "settings" && !window)
     return std::move(reply).Run(Error("no_such_window", "Window closed"));
   if (geometry.is_none())
     return std::move(reply).Run(
@@ -3456,7 +3472,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         web = VisibleSidebar(view);
       else if (surface == "urlbar")
         web = FloatingUrlbar(view);
-      else if (surface == "library" || surface == "settings")
+      else if (surface == "library" || surface == "settings" ||
+               surface == "page-surface")
         web = FindPanelBySurface(win, surface);
       else
         web = InputPanel(win, surface);
@@ -3483,7 +3500,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     if (cmd == "input.click" && target->FindString("surface") &&
         (*target->FindString("surface") == "library" ||
-         *target->FindString("surface") == "settings") &&
+         *target->FindString("surface") == "settings" ||
+         *target->FindString("surface") == "page-surface") &&
         target->FindString("selector") && !target->FindString("tab")) {
       if (!Valid(*target, "surface:s selector:s")) {
         return std::move(reply).Run(Error("invalid_args", "Panel selector"));

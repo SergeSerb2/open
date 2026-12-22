@@ -80,6 +80,10 @@ section:not([hidden]) {
   background: rgb(0 0 0 / 0.28);
 }
 
+section[data-kind='crash-hold']:not([hidden]) {
+  background: transparent;
+}
+
 article {
   width: min(380px, 75%);
   background: var(--open-sail);
@@ -90,6 +94,16 @@ article {
   max-height: 75%;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+
+section[data-kind='crash-hold'] h1 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+section[data-kind='crash-hold'] p {
+  margin: 0 0 18px;
+  line-height: 1.45;
 }
 
 h1 {

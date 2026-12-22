@@ -147,9 +147,11 @@ source_set("surfaces") {
   }
 }
 
-# The profile target reads this file, so it must not depend on Chromium code.
+# The profile target reads these files, so they must not depend on Chromium code.
 source_set("sidebar_file") {
   sources = [
+    "crash_loop.cc",
+    "crash_loop.h",
     "sidebar_file.cc",
     "sidebar_file.h",
   ]

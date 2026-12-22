@@ -64,6 +64,7 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
+#include "open/crash_loop.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -952,6 +953,12 @@ class Host : public views::View,
       archive_changes_ = archive->Observe(base::BindRepeating(
           &Host::ShowArchiveNote, base::Unretained(this)));
     }
+    crash_notice_sub_ = WindowSpaces::From(window()).Observe(
+        base::BindRepeating(&Host::SyncCrashNotice, base::Unretained(this)));
+    if (auto* guard = CrashLoop::Get(window()->GetProfile())) {
+      crash_dismiss_sub_ = guard->ObserveTabActivated(base::BindRepeating(
+          &Host::DismissCrashNotice, base::Unretained(this)));
+    }
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -1601,6 +1608,7 @@ class Host : public views::View,
     if (surface())
       view_->RemoveChildViewT(surface());
     PageChanged();
+    SyncCrashNotice();
     panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
@@ -1608,6 +1616,24 @@ class Host : public views::View,
       CloseUrlbar(view_, UrlbarClose::kDiscard);
     CancelOverride();
     CancelKey();
+  }
+  void SyncCrashNotice() {
+    auto& spaces = WindowSpaces::From(window());
+    auto* current = active();
+    const bool want = spaces.show_crash_notice() && spaces.crash_hold() &&
+                      current && OpenTabData::From(current).lock_tab();
+    if (want) {
+      auto* page = EnsureSurface();
+      if (!page->IsCrashHold())
+        page->ShowCrashHold(!spaces.crash_hold_tab().empty());
+    } else if (auto* page = surface(); page && page->IsCrashHold()) {
+      view_->RemoveChildViewT(page);
+    }
+  }
+  void DismissCrashNotice() {
+    WindowSpaces::From(window()).DismissCrashNotice();
+    if (auto* page = surface(); page && page->IsCrashHold())
+      view_->RemoveChildViewT(page);
   }
   void CancelOverride() {
     blocked.reset();
@@ -1893,6 +1919,8 @@ class Host : public views::View,
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
   base::CallbackListSubscription archive_changes_;
+  base::CallbackListSubscription crash_notice_sub_;
+  base::CallbackListSubscription crash_dismiss_sub_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2448,5 +2476,10 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     state.Set("urlbar", host->bar()->State());
   if (host->toasts())
     host->toasts()->Append(*state.FindList("toasts"));
+  auto* page = host->surface();
+  state.Set("crash_hold",
+            base::DictValue()
+                .Set("visible", page && page->HasCrashHold())
+                .Set("tab", WindowSpaces::From(host->window()).crash_hold_tab()));
 }
 }  // namespace open_desktop
