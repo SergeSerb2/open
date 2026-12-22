@@ -24,6 +24,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "open/agents/guard.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
@@ -227,9 +228,10 @@ void Session::Cancel(int id, bool pressed) {
     return;
   }
   if (auto* tab = FindTab(target_)) {
+    // Another agent's question in this tab stays.
     auto* control = Control::FromWebContents(tab->GetContents());
-    if (control && control->asking()) {
-      control->Refuse("no_answer");
+    if (control && control->AsksFor(*this)) {
+      control->Refuse("cancelled");
       TakeRefusal();  // The next command has nothing to do with it.
     }
   }
@@ -334,9 +336,16 @@ void Session::Hello(const Dict& args, Reply reply) {
   profile_ = window->GetProfile()->GetWeakPtr();
   const std::string program = link_->program().AsUTF8Unsafe();
   const std::string parent = link_->parent_program().AsUTF8Unsafe();
+  // Many agents run in the same program, such as node. One refusal blocks one
+  // name there, and a second one blocks them all.
+  int refusals = 0;
   for (const auto& entry : LoadAll(profile_.get())) {
     if (entry.blocked() && entry.program == program &&
-        entry.parent == parent) {
+        entry.parent == parent &&
+        (LookAlike(entry.name, name_) ||
+         // Without the number that Ask() gives to a name in use.
+         LookAlike(entry.name.substr(0, entry.name.rfind(" (")), name_) ||
+         ++refusals == 2)) {
       return std::move(greeting_).Run(base::unexpected("not_allowed"));
     }
   }
@@ -430,8 +439,15 @@ void Session::OnAnswer(Answer answer) {
   if (!key.empty()) {
     entry.key = HashKey(key);
   }
-  Save(profile_.get(), entry);
+  // Without both paths, a block would hit any other unknown program.
+  if (answer.allowed || known ||
+      (!entry.program.empty() && !entry.parent.empty())) {
+    Save(profile_.get(), entry);
+  }
   if (answer.allowed) {
+    if (entry.level > Level::kRead) {
+      RestartWorkers(profile_.get());
+    }
     id_ = entry.id;
     return Welcome(key, std::move(greeting_));
   }
@@ -613,15 +629,15 @@ void Session::Dispatch(const std::string& command,
   if (std::string refusal = TakeRefusal(); !refusal.empty()) {
     return std::move(reply).Run(base::unexpected(std::move(refusal)));
   }
+  const std::string id = Text(args, "tab");
+  target_ = id;
   if (command == "tabs") {
     return ListTabs(std::move(reply));
   }
-  if (command == "open") {
-    return Open(args, std::move(reply));
-  }
-  const std::string id = Text(args, "tab");
-  target_ = id;
   auto* tab = FindTab(id);
+  if (command == "open" && id.empty()) {
+    return Open(nullptr, args, std::move(reply));
+  }
   if (!tab) {
     return std::move(reply).Run(base::unexpected("no_tab"));
   }
@@ -629,10 +645,13 @@ void Session::Dispatch(const std::string& command,
     return std::move(reply).Run(Describe(tab));
   }
   auto* contents = tab->GetContents();
-  // The agent does nothing else in a tab that waits for the person.
-  if (auto& control = Control::For(contents); control.asking()) {
-    ShowWaiting();
-    return control.WhenAnswered(base::BindOnce(
+  // Nothing else happens in a tab that waits for the person, or where another
+  // agent's command runs.
+  if (auto& control = Control::For(contents); control.Busy(*this)) {
+    if (control.asking()) {
+      ShowWaiting();
+    }
+    return control.WhenFree(base::BindOnce(
         [](base::WeakPtr<Session> session, int id, std::string command,
            Dict args, Reply reply) {
           if (session && session->Runs(id)) {
@@ -641,6 +660,9 @@ void Session::Dispatch(const std::string& command,
         },
         weak_.GetWeakPtr(), command_, command, args.Clone(),
         std::move(reply)));
+  }
+  if (command == "open") {
+    return Open(tab, args, std::move(reply));
   }
   auto& page = pages_[id];
   if (!page || page->web_contents() != contents) {
@@ -668,12 +690,18 @@ void Session::Dispatch(const std::string& command,
                   }
                   std::move(reply).Run(std::move(result));
                 },
-                weak_.GetWeakPtr(), id, known->level == Level::kInteract,
+                // What a page tool returns is something to read.
+                weak_.GetWeakPtr(), id,
+                known->level == Level::kInteract && command != "call",
                 std::move(reply)));
 }
 
-Dict Session::Describe(ModelTab* tab) const {
+Session::State Session::Describe(ModelTab* tab) const {
   auto* contents = tab->GetContents();
+  if (!IsWebPage(contents->GetLastCommittedURL()) &&
+      !contents->GetLastCommittedURL().IsAboutBlank()) {
+    return base::unexpected("unsupported_page");
+  }
   Dict state;
   state.Set("tab", OpenTabData::Id(tab));
   // Never the address of a page that is still on its way.
@@ -697,25 +725,23 @@ void Session::ListTabs(Reply reply) {
       if (!InScope(tab)) {
         continue;
       }
-      if (IsWebPage(tab->GetContents()->GetVisibleURL())) {
-        list.Append(Describe(tab));
+      if (!IsWebPage(tab->GetContents()->GetVisibleURL())) {
+        continue;
+      }
+      if (State state = Describe(tab); state.has_value()) {
+        list.Append(std::move(*state));
       }
     }
   }
   std::move(reply).Run(Dict().Set("tabs", std::move(list)));
 }
 
-void Session::Open(const Dict& args, Reply reply) {
+void Session::Open(ModelTab* tab, const Dict& args, Reply reply) {
   const std::string text = Text(args, "url");
   const GURL url(text);
   if (!url.is_valid() || !IsWebPage(url) || text.size() > kMaxUrl ||
       url.has_username() || url.has_password()) {
     return std::move(reply).Run(base::unexpected("blocked_url"));
-  }
-  const std::string id = Text(args, "tab");
-  ModelTab* tab = nullptr;
-  if (!id.empty() && !(tab = FindTab(id))) {
-    return std::move(reply).Run(base::unexpected("no_tab"));
   }
   if (tab && !Control::For(tab->GetContents()).Take(*this)) {
     return std::move(reply).Run(base::unexpected("paused"));

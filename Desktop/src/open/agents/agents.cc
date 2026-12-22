@@ -23,6 +23,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "open/agents/control.h"
+#include "open/agents/guard.h"
 #include "open/agents/link.h"
 #include "open/agents/session.h"
 #include "open/agents/store.h"
@@ -166,7 +167,7 @@ void Register(ChromeBrowserMainParts& parts) {
 
 bool Controls(content::WebContents* contents) {
   auto* control = contents ? Control::FromWebContents(contents) : nullptr;
-  return control && control->held() && InReach(contents);
+  return control && control->held();
 }
 
 bool InReach(content::WebContents* contents) {
@@ -307,6 +308,9 @@ bool SetLevel(Profile* profile,
   const bool lower = *parsed < entry->level;
   entry->level = *parsed;
   Save(profile, *entry);
+  if (*parsed > Level::kRead) {
+    RestartWorkers(profile);
+  }
   if (*parsed == Level::kOff) {
     Service::instance()->End(profile, id);
   } else if (lower) {

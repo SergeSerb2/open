@@ -20,6 +20,7 @@ var (
 
 var nextStep = map[string]string{
 	"allowed_now":         "The earlier step is done now. This call did nothing more. Do not repeat the earlier step.",
+	"asked_too_often":     "This step made the page send too many different requests, so Open stopped it. Tell the person, and let them do it.",
 	"blocked_url":         "Only http and https addresses without a user name can open.",
 	"browser_unavailable": "The browser stopped. Start again with open.",
 	"covered":             "Another element is on top. Close the dialog or banner, then try again.",

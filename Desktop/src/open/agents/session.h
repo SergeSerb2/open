@@ -91,13 +91,14 @@ class Session {
 
   void Dispatch(const std::string& command, const Dict& args, Reply reply);
   void ListTabs(Reply reply);
-  void Open(const Dict& args, Reply reply);
+  // Null: in a new tab.
+  void Open(tabs::TabInterface* tab, const Dict& args, Reply reply);
   void Go(tabs::TabInterface* tab, const std::string& to, Reply reply);
   void Arrive(content::WebContents* contents,
               std::string id,
               bool created,
               Reply reply);
-  Dict Describe(tabs::TabInterface* tab) const;
+  State Describe(tabs::TabInterface* tab) const;
   // Tabs of this agent that the person took over.
   std::vector<Control*> Paused() const;
   Level level() const;
