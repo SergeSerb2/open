@@ -52,6 +52,9 @@ class Session {
   const std::string& id() const { return id_; }
   const std::string& name() const { return name_; }
   bool allowed() const { return allowed_; }
+  bool MayAct() const { return profile_ && level() > Level::kRead; }
+  // The person gave a lower level. Ends what still runs.
+  void Lower();
   bool WorksIn(const std::string& space) const;
   bool WorksOn(tabs::TabInterface* tab) const;
   bool InScope(tabs::TabInterface* tab) const;
@@ -76,6 +79,8 @@ class Session {
   void OnLine(std::string line);
   void Next();
   void Respond(int id, State result);
+  void Cancel(int id, bool pressed);
+  bool Runs(int id) const { return busy_ && command_ == id; }
   void Hello(const Dict& args, Reply reply);
   void Welcome(std::string key, Reply reply);
   void Enter(std::string key, Reply reply);
@@ -86,13 +91,14 @@ class Session {
 
   void Dispatch(const std::string& command, const Dict& args, Reply reply);
   void ListTabs(Reply reply);
-  void Open(const Dict& args, Reply reply);
+  // Null: in a new tab.
+  void Open(tabs::TabInterface* tab, const Dict& args, Reply reply);
   void Go(tabs::TabInterface* tab, const std::string& to, Reply reply);
   void Arrive(content::WebContents* contents,
               std::string id,
               bool created,
               Reply reply);
-  Dict Describe(tabs::TabInterface* tab) const;
+  State Describe(tabs::TabInterface* tab) const;
   // Tabs of this agent that the person took over.
   std::vector<Control*> Paused() const;
   Level level() const;
@@ -110,7 +116,8 @@ class Session {
   bool ended_ = false;
   bool busy_ = false;
   int command_ = 0;  // The id of the running command.
-  std::deque<std::string> waiting_;
+  std::string target_;  // The tab of the last command.
+  std::deque<Dict> waiting_;
   std::string space_;
   std::string current_;  // The tab that the agent used last.
   std::map<std::string, std::unique_ptr<Page>> pages_;

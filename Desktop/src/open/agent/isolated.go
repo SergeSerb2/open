@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"math"
@@ -21,7 +22,7 @@ type object = map[string]any
 // A backend runs the commands of docs/desktop/spec/agents.md on a browser.
 // socket.go sends them to the person's browser, which applies its own rules.
 type backend interface {
-	do(command string, args object) (object, error)
+	do(j job, command string, args object) (object, error)
 	close() error
 }
 
@@ -34,6 +35,8 @@ type document struct {
 
 type tab struct {
 	id, target, session string
+	url                 string // Of the page that came, not of one on its way.
+	visits              int    // Pages and addresses that came.
 	loading             bool
 	sessions            []string // The page, then its cross-process frames.
 	tools               map[string]object
@@ -130,6 +133,28 @@ func (b *isolated) forget(frame string) {
 	delete(b.numbers, frame)
 }
 
+func (b *isolated) closed(match func(*tab) bool) {
+	i := slices.IndexFunc(b.tabs, match)
+	if i < 0 {
+		return
+	}
+	for _, s := range b.tabs[i].sessions {
+		b.forgetSession(s)
+	}
+	if b.front == b.tabs[i] {
+		b.front = nil
+	}
+	b.tabs = append(b.tabs[:i:i], b.tabs[i+1:]...)
+}
+
+func (b *isolated) forgetSession(session string) {
+	for frame, number := range b.numbers {
+		if doc := b.documents[number]; doc != nil && doc.session == session {
+			b.forget(frame)
+		}
+	}
+}
+
 // The page's tools go with the page. The browser sends no event for that.
 func (t *tab) forgetTools(frame string) {
 	for id, tool := range t.tools {
@@ -149,22 +174,19 @@ func (b *isolated) event(m message) {
 			b.attach = append(b.attach, object{"target": str(info, "targetId")})
 		}
 	case "Target.targetDestroyed":
-		for i, open := range b.tabs {
-			if open.target == str(m.Params, "targetId") {
-				b.tabs = append(b.tabs[:i:i], b.tabs[i+1:]...)
-				break
-			}
-		}
+		b.closed(func(t *tab) bool { return t.target == str(m.Params, "targetId") })
 	case "Target.attachedToTarget":
 		if t != nil && str(m.Params, "targetInfo", "type") == "iframe" {
 			t.sessions = append(t.sessions, str(m.Params, "sessionId"))
 			b.attach = append(b.attach, object{"session": str(m.Params, "sessionId")})
 		}
 	case "Target.detachedFromTarget":
+		b.closed(func(t *tab) bool { return t.session == str(m.Params, "sessionId") })
 		if t != nil {
 			for i, s := range t.sessions {
 				if s == str(m.Params, "sessionId") {
 					t.sessions = append(t.sessions[:i:i], t.sessions[i+1:]...)
+					b.forgetSession(s)
 					break
 				}
 			}
@@ -175,6 +197,10 @@ func (b *isolated) event(m message) {
 			t.forgetTools(str(m.Params, "frame", "id"))
 		}
 		if t != nil && str(m.Params, "frame", "id") == t.target {
+			t.visits++
+			if t.url = str(m.Params, "frame", "unreachableUrl"); t.url == "" {
+				t.url = str(m.Params, "frame", "url") + str(m.Params, "frame", "urlFragment")
+			}
 			// The browser can keep the old page for "back". Then its frames
 			// send no event, but their objects are gone.
 			for frame, number := range b.numbers {
@@ -197,6 +223,10 @@ func (b *isolated) event(m message) {
 	case "Page.navigatedWithinDocument":
 		// A route change can reuse a control for something else.
 		frame := str(m.Params, "frameId")
+		if t != nil && frame == t.target {
+			t.visits++
+			t.url = str(m.Params, "url")
+		}
 		if doc := b.documents[b.numbers[frame]]; doc != nil && doc.url != str(m.Params, "url") {
 			b.forget(frame)
 		}
@@ -246,7 +276,9 @@ func (b *isolated) adopt(target string) (*tab, error) {
 	return t, b.prepare(session)
 }
 
+// Sends all of it before it waits, so that a cancelled call leaves nothing out.
 func (b *isolated) prepare(session string) error {
+	open, failed := map[int]bool{}, false
 	for _, c := range []struct {
 		method string
 		params object
@@ -255,11 +287,21 @@ func (b *isolated) prepare(session string) error {
 		{"WebMCP.enable", object{}},
 		{"Target.setAutoAttach", object{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true}},
 	} {
-		if _, err := b.pipe.call(session, c.method, c.params); err != nil {
+		id, err := b.pipe.send(session, c.method, c.params)
+		if err != nil {
 			return err
 		}
+		open[id] = true
 	}
-	return nil
+	err := b.pipe.wait(b.pipe.job.limit(20*time.Second), func(m *message) bool {
+		failed = failed || open[m.ID] && m.Error != nil
+		delete(open, m.ID)
+		return len(open) == 0
+	})
+	if err == nil && failed {
+		err = errPage
+	}
+	return err
 }
 
 // Attaches to the frames and pop-ups that events announced.
@@ -281,7 +323,8 @@ func validURL(raw string) bool {
 		u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "\\\r\n\t ")
 }
 
-func (b *isolated) do(command string, args object) (result object, err error) {
+func (b *isolated) do(j job, command string, args object) (result object, err error) {
+	b.pipe.job = j
 	b.pipe.wait(0, func(*message) bool { return false }) // Handle waiting events.
 	b.settle()
 	defer func() {
@@ -294,11 +337,11 @@ func (b *isolated) do(command string, args object) (result object, err error) {
 	case "tabs":
 		tabs := []any{}
 		for _, t := range b.tabs {
-			state, err := b.state(t)
-			if err != nil {
+			if state, err := b.state(t); err == nil {
+				tabs = append(tabs, state)
+			} else if err != (fault{code: "no_tab"}) {
 				return nil, err
 			}
-			tabs = append(tabs, state)
 		}
 		return object{"tabs": tabs}, nil
 	case "open":
@@ -327,17 +370,11 @@ func (b *isolated) do(command string, args object) (result object, err error) {
 	}
 	switch command {
 	case "open":
-		reply, err := b.pipe.call(t.session, "Page.navigate", object{"url": args["url"]})
-		if err != nil {
-			return nil, err
+		state, err := b.visit(t, "Page.navigate", object{"url": args["url"]})
+		if f, ok := err.(fault); ok && f.code == "navigation_failed" && created {
+			b.shut(t)
 		}
-		if reply["errorText"] != nil || reply["isDownload"] == true {
-			if created {
-				b.shut(t)
-			}
-			return nil, fault{code: "navigation_failed"}
-		}
-		return b.loaded(t)
+		return state, err
 	case "go":
 		return b.history(t, str(args, "to"))
 	case "state":
@@ -407,48 +444,64 @@ func (b *isolated) find(id string) (*tab, error) {
 // The page's title, address and load state.
 func (b *isolated) state(t *tab) (object, error) {
 	reply, err := b.pipe.call("", "Target.getTargetInfo", object{"targetId": t.target})
-	if err != nil {
-		return nil, fault{code: "no_tab"}
+	if err == errPage {
+		err = fault{code: "no_tab"}
 	}
-	return object{"tab": t.id, "url": str(reply, "targetInfo", "url"),
+	if err != nil {
+		return nil, err
+	}
+	if t.url == "" { // A pop-up. Its page can be older than our connection.
+		past, _ := b.pipe.call(t.session, "Page.getNavigationHistory", object{})
+		if entries, i := list(past["entries"]), int(number(past["currentIndex"])); i < len(entries) {
+			t.url = str(entries[i], "url")
+		}
+	}
+	return object{"tab": t.id, "url": strings.TrimPrefix(t.url, "about:blank"),
 		"title": str(reply, "targetInfo", "title"), "loading": t.loading}, nil
 }
 
-func (b *isolated) loaded(t *tab) (object, error) {
-	if t.loading {
-		b.pipe.wait(20*time.Second, func(*message) bool { return !t.loading })
+// Goes to another page and waits up to 20 seconds for it. A page that came and
+// still loads is useful. If none came, the tab stays where it was.
+func (b *isolated) visit(t *tab, method string, params object) (object, error) {
+	b.pipe.job.end = time.Now().Add(20 * time.Second)
+	before := t.visits
+	reply, err := b.pipe.call(t.session, method, params)
+	if reply["errorText"] != nil || reply["isDownload"] == true {
+		return nil, fault{code: "navigation_failed"}
+	}
+	arrived := func(*message) bool { return t.visits != before && !t.loading }
+	if err == nil && !arrived(nil) {
+		err = b.pipe.wait(time.Until(b.pipe.job.end), arrived)
+	}
+	if err == errTimeout && t.visits == before {
+		b.pipe.send(t.session, "Page.stopLoading", object{})
+		return nil, fault{code: "navigation_failed", detail: "No page came in 20 seconds."}
+	}
+	if err != nil && err != errTimeout {
+		return nil, err
 	}
 	return b.state(t)
 }
 
 func (b *isolated) history(t *tab, to string) (object, error) {
 	if to == "reload" {
-		if _, err := b.pipe.call(t.session, "Page.reload", object{}); err != nil {
-			return nil, err
-		}
-	} else {
-		reply, err := b.pipe.call(t.session, "Page.getNavigationHistory", object{})
-		if err != nil {
-			return nil, err
-		}
-		step := map[string]int{"back": -1, "forward": 1}[to]
-		entries := list(reply["entries"])
-		index := int(number(reply["currentIndex"])) + step
-		if step == 0 {
-			return nil, fault{code: "invalid_arguments"}
-		}
-		// The first entry is the blank page that the tab started with.
-		if index < 1 || index >= len(entries) {
-			return nil, fault{code: "no_history"}
-		}
-		if _, err := b.pipe.call(t.session, "Page.navigateToHistoryEntry", object{"entryId": entries[index]["id"]}); err != nil {
-			return nil, err
-		}
+		return b.visit(t, "Page.reload", object{})
 	}
-	b.pipe.wait(time.Second, func(m *message) bool {
-		return m.Method == "Page.frameNavigated" || m.Method == "Page.navigatedWithinDocument"
-	})
-	return b.loaded(t)
+	reply, err := b.pipe.call(t.session, "Page.getNavigationHistory", object{})
+	if err != nil {
+		return nil, err
+	}
+	step := map[string]int{"back": -1, "forward": 1}[to]
+	entries := list(reply["entries"])
+	index := int(number(reply["currentIndex"])) + step
+	if step == 0 {
+		return nil, fault{code: "invalid_arguments"}
+	}
+	// The first entry is the blank page that the tab started with.
+	if index < 1 || index >= len(entries) {
+		return nil, fault{code: "no_history"}
+	}
+	return b.visit(t, "Page.navigateToHistoryEntry", object{"entryId": entries[index]["id"]})
 }
 
 type axValue struct{ Value any }
@@ -479,6 +532,10 @@ func trim(n axNode) object {
 			if value != nil && value != false && value != "false" || p.Name == "checked" || p.Name == "pressed" {
 				out[p.Name] = value
 			}
+		case "url":
+			// The agent does not see where a link leads, only that it changed.
+			hash := sha256.Sum256([]byte(fmt.Sprint(value)))
+			out["target"] = fmt.Sprintf("%x", hash[:8])
 		}
 	}
 	value := ""
@@ -683,12 +740,13 @@ func (b *isolated) click(doc *document, node int, command string, args object) e
 	}
 	for i := 1; i <= count; i++ {
 		for _, kind := range []string{"mousePressed", "mouseReleased"} {
-			if err := b.mouse(doc.session, object{"type": kind, "x": x, "y": y, "button": button, "clickCount": i}); err != nil {
+			// A cancelled press still gets its release.
+			if err = b.mouse(doc.session, object{"type": kind, "x": x, "y": y, "button": button, "clickCount": i}); err != nil && err != errCancelled {
 				return err
 			}
 		}
 	}
-	return nil
+	return err
 }
 
 func (b *isolated) mouse(session string, params object) error {
@@ -769,7 +827,7 @@ func (b *isolated) press(session, name string, modifiers int) error {
 	if key.text != "" {
 		down["type"], down["text"] = "keyDown", key.text
 	}
-	if _, err := b.pipe.call(session, "Input.dispatchKeyEvent", down); err != nil {
+	if _, err := b.pipe.call(session, "Input.dispatchKeyEvent", down); err != nil && err != errCancelled {
 		return err
 	}
 	_, err := b.pipe.call(session, "Input.dispatchKeyEvent", object{"type": "keyUp", "key": value,

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 #include "third_party/icu/source/common/unicode/uchar.h"
@@ -15,114 +16,104 @@ namespace open_desktop::agents {
 namespace {
 
 // `word` is a whole word and `stem*` the start of one. `+word` counts only with
-// more text: "Cancel" closes a dialog, "Cancel subscription" does not. `a_b`
-// are two words in a row. Chinese, Japanese and Korean match anywhere.
+// more text: "Cancel" closes a dialog, "Cancel subscription" does not. `=word`
+// counts only alone: "Post" sends, "Next post" does not. With more text the
+// name is unclear then. `a_b` are two words in a row. Chinese, Japanese and
+// Korean match anywhere.
 constexpr char16_t kPay[] =
-    u"buy buys buying purchase* pay pays paying payment* checkout check_out "
-    u"order reorder preorder subscribe donate donation* bid bids book booking "
-    u"reserve rent sell trade invest transfer* withdraw* deposit* upgrade "
-    u"acheter achetez achat* payer payez paiement* commander commandez commande "
-    u"abonner abonnez reserver reservez faire_un_don louer virement* transferer "
-    u"encherir vendre souscrire "
-    u"comprar compra compre comprarlo pagar paga pague pago pagos pedido pedir "
-    u"suscribir* suscribete abonar reservar reserva donar donacion alquilar "
-    u"transferir vender pujar "
-    u"kauf* einkauf* verkauf* bezahl* zahl* einzahl* auszahl* bestell* kasse "
-    u"abonnier* spenden buchen buchung reservier* mieten uberweis* abheben "
-    u"bieten gebot "
-    u"pagamento* assinar assine doar doacao alugar sacar encomendar inscrever* "
-    u"acquist* comprare pagare ordina ordinare ordine abbona* donare donazione "
-    u"prenota* noleggia* trasferisci bonifico preleva* vendi "
-    u"ਖਰੀਦ* ਖ਼ਰੀਦ* ਭੁਗਤਾਨ* ਆਰਡਰ* ਅਦਾ ਅਦਾਇਗੀ* ਦਾਨ ਬੁੱਕ* ਬੁਕ* ਸਬਸਕ੍ਰਾਈਬ* ਗਾਹਕ* "
-    u"ਟ੍ਰਾਂਸਫਰ* ਵੇਚ* "
-    u"खरीद* ख़रीद* भुगतान* ऑर्डर* आर्डर* पे अदा दान बुक* सब्सक्राइब* सदस्यता* "
-    u"ट्रांसफर* ट्रांसफ़र* निकाल* बेच* चेकआउट* "
-    u"购买 購買 买 買 付款 付费 付費 支付 结账 結帳 結賬 结算 結算 下单 下單 "
-    u"订购 訂購 预订 預訂 预定 預定 订阅 訂閱 捐赠 捐贈 捐款 转账 轉帳 轉賬 "
-    u"提现 提現 充值 抢购 出售 卖 賣 "
-    u"購入 買う 買い 注文 支払 決済 レジ 予約 申し込 申込 購読 寄付 送金 振込 "
-    u"振り込 出金 入札 課金 チェックアウト 売却 "
-    u"구매 구입 결제 주문 지불 예약 구독 기부 후원 송금 이체 출금 충전 입찰 판매";
+    u"buy buys purchas* pay pays payment* checkout check_out =order "
+    u"place_order order_now reorder preorder subscribe =subscription donat* renew* bid "
+    u"bids =book book_now booking reserve rent sell trade invest transfer* "
+    u"withdraw* deposit* upgrade acheter achetez achat* payer payez regler "
+    u"reglez paiement* commander commandez =commande abonner abonnez "
+    u"reserver reservez faire_un_don louer virement* transferer encherir "
+    u"vendre souscrire deposer comprar =compra finalizar_compra compre comprarlo pagar paga "
+    u"pague pago pagos =pedido realizar_pedido pedir suscribir* suscribete abonar reservar "
+    u"reserva donar donacion alquilar transferir vender contratar renovar "
+    u"pujar kauf* einkauf* verkauf* bezahl* =zahlen jetzt_zahlen "
+    u"zahlung* kostenpflichtig erwerben aufladen einzahl* auszahl* bestell* "
+    u"kasse abonnier* spenden buchen buchung reservier* mieten uberweis* "
+    u"abheben =bieten gebot pagamento* assinar assine doar doacao alugar "
+    u"sacar encomendar inscrever* acquist* iscriv* comprare "
+    u"pagare ordina ordinare =ordine abbona* donare donazione prenota* "
+    u"noleggia* trasferisci bonifico preleva* vendi ਖਰੀਦ* ਖ਼ਰੀਦ* ਭੁਗਤਾਨ* "
+    u"ਆਰਡਰ* ਅਦਾ ਅਦਾਇਗੀ* ਦਾਨ ਪੇਮੈਂਟ* ਗਾਹਕ_ਬਣੋ ਬੁੱਕ* ਬੁਕ* ਸਬਸਕ੍ਰਾਈਬ* "
+    u"ਟ੍ਰਾਂਸਫਰ* ਵੇਚ* खरीद* ख़रीद* भुगतान* पेमेंट* रिचार्ज* ऑर्डर* आर्डर* "
+    u"अदा दान बुक* सब्सक्राइब* सदस्यता* ट्रांसफर* ट्रांसफ़र* निकाल* बेच* "
+    u"चेकआउट* 购买 購買 =买 =買 付款 付费 付費 支付 结账 結帳 結賬 结算 結算 下单 下單 订购 訂購 预订 預訂 预定 "
+    u"預定 订阅 訂閱 捐赠 捐贈 捐款 转账 轉帳 轉賬 提现 提現 充值 续费 續費 开通 開通 汇款 匯款 缴费 繳費 打赏 打賞 搶購 "
+    u"抢购 出售 =卖 =賣 購入 買う 買い =注文 注文する 注文を確定 レジに進む 契約 チャージ 入金 支払 決済 =レジ 予約 申し込 "
+    u"申込 購読 寄付 送金 振込 振り込 出金 入札 課金 チェックアウト 売却 구매 입금 결재 구입 결제 주문 지불 예약 구독 기부 "
+    u"후원 송금 이체 출금 충전 입찰 판매";
 
 constexpr char16_t kDelete[] =
-    u"delet* remov* eras* discard* destroy* unsubscribe* +cancel trash +clear "
-    u"reset* wipe purge terminate deactivat* close_account revoke* uninstall* "
-    u"supprim* effac* retirer enlever +annuler resilier detruire desabonner* "
-    u"desinscri* vider corbeille reinitialiser "
-    u"eliminar elimina elimine borrar borra borre quitar quita suprimir "
-    u"descartar +cancelar vaciar papelera anular desuscrib* dar_de_baja destruir "
-    u"restablecer "
-    u"losch* geloscht entfern* verwerf* kundig* stornier* papierkorb leeren "
-    u"zurucksetz* abbestell* widerruf* vernicht* "
-    u"excluir exclua apagar apague remover remova deletar esvaziar lixeira "
-    u"redefinir "
-    u"cancella* rimuov* +annulla svuota cestino scarta disdi* disiscriv* "
-    u"distrugg* revoca* "
-    u"ਮਿਟਾ* ਹਟਾ* ਡਿਲੀਟ* +ਰੱਦ ਖਾਲੀ "
-    u"हटा* मिटा* डिलीट* +रद्द खाली "
-    u"删 刪 移除 清空 清除 丢弃 丟棄 舍弃 捨棄 退订 退訂 +取消 注销 註銷 销毁 "
-    u"重置 "
-    u"削除 消去 取り消 解約 退会 破棄 ゴミ箱 クリア 解除 配信停止 リセット 除去 "
-    u"+キャンセル "
-    u"삭제 제거 지우기 비우기 휴지통 해지 탈퇴 +취소 폐기 초기화";
+    u"delet* remov* eras* discard* destroy* unsubscrib* opt_out +cancel "
+    u"=trash empty_trash +clear reset* wipe purge terminate deactivat* "
+    u"close_account revoke* uninstall* supprim* effac* retirer enlever "
+    u"+annuler resilier detruire desactiver desactivez desabonner* "
+    u"desinscri* vider =corbeille reinitialiser eliminar elimina elimine "
+    u"borrar borra borre quitar quita suprimir descartar +cancelar vaciar "
+    u"=papelera anular desuscrib* dar_de_baja destruir desactivar "
+    u"desinstalar restablecer losch* geloscht entfern* verwerf* kundig* "
+    u"stornier* =papierkorb leeren zurucksetz* abbestell* widerruf* "
+    u"vernicht* deaktivier* deinstallier* excluir exclua apagar apague "
+    u"remover remova deletar desativar esvaziar =lixeira redefinir "
+    u"cancella* eliminare disattiva* disinstalla* rimuov* +annulla svuota "
+    u"=cestino scarta disdi* disiscriv* distrugg* revoca* ਮਿਟਾ* ਹਟਾ* ਡਿਲੀਟ* "
+    u"+ਰੱਦ =ਖਾਲੀ ਖਾਲੀ_ਕਰੋ हटा* मिटा* डिलीट* +रद्द =खाली खाली_करें 删 刪 移除 清空 "
+    u"清除 丢弃 丟棄 舍弃 捨棄 退订 退訂 +取消 注销 註銷 销毁 銷毀 卸载 卸載 停用 重置 削除 消去 取り消 解約 退会 破棄 "
+    u"ゴミ箱 クリア =解除 解除する アンインストール 配信停止 リセット 除去 +キャンセル 삭제 제거 지우기 비우기 휴지통 해지 "
+    u"비활성화 수신거부 탈퇴 +취소 폐기 초기화";
 
 constexpr char16_t kSend[] =
-    u"send sends sending resend* post publish* share reply submit* message "
-    u"comment tweet* retweet* repost* invite* forward upload apply broadcast* "
-    u"announce* notify vote "
-    u"envoyer envoyez envoi renvoyer publier publiez partager partagez repondre "
-    u"repondez soumettre commenter inviter transmettre diffuser poster "
-    u"enviar envia envie envio mandar publicar publique compartir comparte "
-    u"responder responde mensaje comentar invitar reenviar "
-    u"senden sende absend* versend* zusend* ubersend* schick* abschick* "
-    u"verschick* veroffentlich* teilen antwort* nachricht einreich* kommentier* "
-    u"einlad* weiterleit* posten hochladen "
+    u"send sends sending resend* =post post_comment post_reply publish* "
+    u"share =reply submit* message =comment tweet* retweet* repost* invite* "
+    u"=forward upload =apply broadcast* announce* notify vote envoyer "
+    u"envoyez envoie envoi renvoyer publier publiez partager partagez "
+    u"repondre repondez soumettre commenter inviter transmettre diffuser "
+    u"poster enviar envia envie envio mandar publica publicar publique "
+    u"compartir comparte responder responde mensaje comentar invitar "
+    u"reenviar senden sende absend* versend* zusend* ubersend* schick* "
+    u"abschick* verschick* veroffentlich* teilen antwort* nachricht "
+    u"einreich* kommentier* einlad* weiterleit* posten hochladen "
     u"compartilh* partilhar responda mensagem convidar encaminhar postar "
-    u"submeter "
-    u"invia inviare invio spedi* pubblica pubblicare condivid* rispond* "
-    u"messaggio commenta invita* inoltra* "
-    u"ਭੇਜ* ਪੋਸਟ* ਸਾਂਝ* ਸ਼ੇਅਰ* ਜਵਾਬ* ਪ੍ਰਕਾਸ਼ਿਤ* ਸੁਨੇਹਾ* ਟਿੱਪਣੀ* ਸੱਦਾ* ਜਮ੍ਹਾ* "
-    u"ਸਬਮਿਟ* "
-    u"भेज* पोस्ट* शेयर* साझा* जवाब* उत्तर* प्रकाशित* संदेश* मैसेज* टिप्पणी* "
-    u"कमेंट* आमंत्र* सबमिट* जमा* ट्वीट* अपलोड* "
-    u"发送 發送 传送 傳送 寄出 送出 发布 發布 發佈 发表 發表 发帖 發帖 发消息 "
-    u"分享 回复 回覆 回復 提交 评论 評論 留言 邀请 邀請 转发 轉發 投稿 上传 上傳 "
-    u"送信 送る 送付 公開 共有 シェア 返信 提出 コメント 招待 転送 メッセージ "
-    u"ツイート ポスト 配信 応募 アップロード "
-    u"보내 전송 발송 게시 공유 답장 답글 제출 댓글 초대 메시지 전달 올리기 업로드 "
-    u"발행 등록 신청";
+    u"submeter invia inviare invio spedi* pubblica pubblicare condivid* "
+    u"rispond* messaggio manda commenta invita* inoltra* ਭੇਜ* ਪੋਸਟ* ਸਾਂਝ* "
+    u"ਸ਼ੇਅਰ* ਜਵਾਬ* ਪ੍ਰਕਾਸ਼ਿਤ* ਸੁਨੇਹਾ* ਟਿੱਪਣੀ* ਸੱਦਾ* ਜਮ੍ਹਾ* ਸਬਮਿਟ* भेज* "
+    u"पोस्ट* शेयर* साझा* जवाब* =उत्तर प्रकाशित* संदेश* मैसेज* टिप्पणी* "
+    u"कमेंट* आमंत्र* सबमिट* जमा* ट्वीट* अपलोड* 发送 發送 传送 傳送 寄出 送出 发布 發布 發佈 "
+    u"发表 發表 发帖 發帖 发消息 發消息 投票 申请 申請 分享 回复 回覆 回復 提交 评论 評論 留言 邀请 邀請 转发 轉發 "
+    u"投稿 上传 上傳 送信 送る 送付 =公開 公開する 申請 共有 シェア 返信 提出 コメント 招待 転送 メッセージ ツイート ポスト "
+    u"配信 応募 アップロード 보내 전송 발송 게시 공유 답장 답글 제출 댓글 초대 메시지 전달 올리기 업로드 발행 =등록 신청 "
+    u"투표 신고";
 
 constexpr char16_t kConfirm[] =
-    u"confirm* approve* authoriz* authoris* finaliz* finalis* sign_document "
-    u"valider validez approuver autoriser "
-    u"aprobar autorizar validar "
-    u"bestatig* genehmig* autorisier* abschliess* freigeb* "
-    u"aprovar concluir "
-    u"conferma* approva* autorizza* convalida* "
-    u"ਪੁਸ਼ਟੀ* ਮਨਜ਼ੂਰ* ਕਨਫਰਮ* "
-    u"पुष्टि* कन्फर्म* कंफर्म* स्वीकृत* मंजूर* मंज़ूर* "
-    u"确认 確認 确定 確定 批准 授权 授權 核准 "
-    u"承認 許可 "
-    u"확인 확정 승인";
+    u"confirm* approv* e_sign authoriz* authoris* finaliz* finalis* "
+    u"sign_document valider validez approuver autoriser aprobar autorizar "
+    u"validar bestatig* genehmig* autorisier* abschliess* freigeb* aprovar "
+    u"concluir conferma* approva* autorizza* convalida* ਪੁਸ਼ਟੀ* ਮਨਜ਼ੂਰ* "
+    u"ਕਨਫਰਮ* पुष्टि* कन्फर्म* कंफर्म* स्वीकृत* मंजूर* मंज़ूर* =确认 =確認 確認する "
+    u"批准 授权 授權 核准 承認 許可 확정 승인";
 
 // These say yes, but not to what.
 constexpr char16_t kVague[] =
-    u"ok okay yes continue proceed done go accept agree finish "
-    u"oui continuer terminer accepter si continuar aceptar listo vale "
-    u"ja weiter fertig akzeptieren sim aceitar pronto continua accetta fatto "
-    u"avanti ਹਾਂ ਠੀਕ ਜਾਰੀ ਅੱਗੇ हाँ हां ठीक जारी आगे स्वीकार* "
-    u"是 好 继续 繼續 完成 接受 同意 はい 続け 続行 完了 예 네 계속 동의 완료";
+    u"ok okay yes continue proceed done go accept agree finish oui "
+    u"continuer terminer accepter si continuar aceptar listo vale ja weiter "
+    u"fertig akzeptieren sim aceitar pronto continua accetta fatto avanti "
+    u"ਹਾਂ ਠੀਕ ਜਾਰੀ ਅੱਗੇ हाँ हां ठीक जारी आगे स्वीकार* 是 好 继续 繼續 完成 接受 同意 确定 "
+    u"確定 はい 続け 続行 完了 예 확인 네 계속 동의 완료";
 
 constexpr char16_t kLinkWords[] =
-    u"delete* remove* destroy* unsubscribe* purchase* buy checkout pay payment* "
-    u"transfer* withdraw* confirm*";
+    u"delete* cancel* revoke* remove* destroy* unsubscribe* purchase* buy "
+    u"checkout pay payment* transfer* withdraw* confirm* approve* "
+    u"authorize*";
 
 constexpr std::string_view kLanguages[] = {"en", "fr", "es", "de", "pt", "it",
                                            "pa", "hi", "zh", "ja", "ko"};
 // The letters of those languages that are not a to z.
 constexpr std::u16string_view kLatin = u"àâäáãåçéèêëíìîïñóòôöõúùûüÿßœæªº";
 
-// A longer text is a headline or a card, not the name of an action.
+// A link with a longer text is a headline or a card, not an action.
 constexpr size_t kMaxWords = 8;
 constexpr size_t kMaxJoined = 24;
 
@@ -203,6 +194,7 @@ struct Entry {
   std::vector<std::u16string> words;
   bool stem = false;
   bool more = false;
+  bool alone = false;
   bool joined = false;
 };
 
@@ -211,8 +203,9 @@ std::vector<Entry> Read(std::u16string_view list) {
   for (std::u16string_view item : Split(list, u' ')) {
     Entry entry;
     entry.more = item.starts_with(u'+');
+    entry.alone = item.starts_with(u'=');
     entry.stem = item.ends_with(u'*');
-    item.remove_prefix(entry.more);
+    item.remove_prefix(entry.more || entry.alone);
     item.remove_suffix(entry.stem);
     entry.joined = IsJoined(item);
     for (const auto& word : Split(item, u'_')) {
@@ -233,6 +226,11 @@ Name ReadName(std::u16string_view text) {
   Name name{Split(folded, u' '), folded};
   std::erase(name.joined, u' ');
   return name;
+}
+
+bool IsAlone(const Name& name, const Entry& entry) {
+  return entry.joined ? name.joined == entry.words[0]
+                      : name.words.size() == entry.words.size();
 }
 
 bool Matches(const Name& name, const Entry& entry) {
@@ -256,8 +254,8 @@ bool MatchesAny(const Name& name, const std::vector<Entry>& entries) {
       entries, [&](const Entry& entry) { return Matches(name, entry); });
 }
 
-// True if the text has letters, and the lists know their alphabet.
-bool CanRead(std::u16string_view text) {
+// True if the lists know the letters of the text. Null if it has none.
+std::optional<bool> CanRead(std::u16string_view text) {
   UErrorCode status = U_ZERO_ERROR;
   bool letters = false;
   bool known = true;
@@ -288,7 +286,7 @@ bool CanRead(std::u16string_view text) {
         known = false;
     }
   });
-  return letters && known;
+  return letters ? std::optional(known) : std::nullopt;
 }
 
 bool KnowsLanguage(const std::vector<std::string>& languages) {
@@ -312,7 +310,8 @@ bool KnowsLanguage(const std::vector<std::string>& languages) {
 }  // namespace
 
 Meaning ReadNames(const std::vector<std::u16string>& names,
-                  const std::vector<std::string>& languages) {
+                  const std::vector<std::string>& languages,
+                  bool link) {
   // Built once. It lives as long as the browser.
   static const auto& lists =
       *new std::array<std::pair<Meaning, std::vector<Entry>>, 4>{
@@ -323,29 +322,37 @@ Meaning ReadNames(const std::vector<std::u16string>& names,
   static const auto& vague = *new std::vector<Entry>(Read(kVague));
 
   Meaning meaning = Meaning::kUnclear;
-  const bool language = KnowsLanguage(languages);
+  bool any = false;
+  bool ordinary = KnowsLanguage(languages);
   for (const auto& text : names) {
-    Name name = ReadName(text);
-    if (name.words.empty() || name.words.size() > kMaxWords ||
-        (IsJoined(text) && name.joined.size() > 3 * kMaxJoined)) {
-      continue;
-    }
+    const Name name = ReadName(text);
+    const bool headline =
+        link && (name.words.size() > kMaxWords ||
+                 (IsJoined(text) && name.joined.size() > 3 * kMaxJoined));
     for (const auto& [value, entries] : lists) {
-      if (MatchesAny(name, entries)) {
-        meaning = std::max(meaning, value);
+      for (const auto& entry : entries) {
+        if (!Matches(name, entry)) {
+          continue;
+        }
+        ordinary = false;
+        if (!headline && (!entry.alone || IsAlone(name, entry))) {
+          meaning = std::max(meaning, value);
+        }
       }
     }
-    if (language && CanRead(text)) {
-      name.words.resize(1);
-      if (std::ranges::none_of(vague, [&](const Entry& entry) {
-            return entry.joined ? name.joined.starts_with(entry.words[0])
-                                : Matches(name, entry);
-          })) {
-        meaning = std::max(meaning, Meaning::kOrdinary);
-      }
+    if (const auto known = CanRead(text)) {
+      any = true;
+      ordinary = ordinary && *known &&
+                 std::ranges::none_of(vague, [&](const Entry& entry) {
+                   // One character is a part of many words.
+                   return entry.joined && entry.words[0].size() == 1
+                              ? IsAlone(name, entry)
+                              : Matches(name, entry);
+                 });
     }
   }
-  return meaning;
+  return meaning == Meaning::kUnclear && any && ordinary ? Meaning::kOrdinary
+                                                         : meaning;
 }
 
 bool LinkActs(std::u16string_view path) {
