@@ -5,6 +5,7 @@ build_webui("build") {
   webui_context_type = "trusted"
   static_files = [
     "overlay.html",
+    "mark.png",
     "page.html",
     "page.css",
     "panels.html",

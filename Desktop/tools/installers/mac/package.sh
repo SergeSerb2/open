@@ -75,8 +75,18 @@ log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 log "build native artwork"
 art="$dest/art"
 mkdir -p "$art/AppIcon.iconset"
-swift "$here/artwork.swift" "$branding/mac/dawn.png" "$art/dawn.tiff" "$art/AppIcon.iconset"
+swift "$here/artwork.swift" "$branding/mac/dawn.png" "$art/dawn.tiff"
+for points in 16 32 128 256 512; do
+  cp "$branding/mac/$points.png" "$art/AppIcon.iconset/icon_${points}x$points.png"
+  cp "$branding/mac/$((points * 2)).png" "$art/AppIcon.iconset/icon_${points}x$points@2x.png"
+done
 iconutil -c icns "$art/AppIcon.iconset" -o "$art/VolumeIcon.icns"
+mkdir "$art/catalog"
+xcrun actool "$branding/mac/OpenDesktop.icon" --compile "$art/catalog" --app-icon OpenDesktop \
+  --platform macosx --target-device mac --errors --warnings \
+  --minimum-deployment-target "$("$pb" -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" \
+  --output-partial-info-plist "$art/catalog.plist"
+[[ -s $art/catalog/Assets.car ]] || { echo "actool made no Assets.car" >&2; exit 1; }
 
 log "copy $app"
 cp -RX "$app" "$target"   # Independent copy without source extended attributes
@@ -108,7 +118,7 @@ else
 fi
 bundle() {
   "$python" "$here/bundle.py" "$1" "$2" "$2/$framework/Versions/$version" \
-    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION" \
+    "$art/VolumeIcon.icns" "$art/catalog/Assets.car" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION" \
     "$build" "$feed" "$update_key"
 }
 bundle write "$target"

@@ -6,8 +6,9 @@ import subprocess
 import sys
 
 mode = sys.argv[1]
-app, framework, artwork = map(Path, sys.argv[2:5])
-product, identifier, version, build, feed, update_key = sys.argv[5:]
+app, framework, artwork, catalog = map(Path, sys.argv[2:6])
+product, identifier, version, build, feed, update_key = sys.argv[6:]
+ICON = "OpenDesktop"  # the name of the icon in the catalog
 updates = {
     "SUFeedURL": feed,
     "SUPublicEDKey": update_key,
@@ -61,9 +62,12 @@ def brand(contents):
                 item.get("UTTypeIcons", {}).pop("UTTypeIconBadgeName", None)
     resources = contents / "Resources"
     if "CFBundleIconFile" in info:
-        # A named catalog icon takes precedence over CFBundleIconFile on macOS.
-        del info["CFBundleIconName"]
+        # macOS 26 takes the layered icon from the catalog, with its dark, clear
+        # and tinted looks. CFBundleIconFile is for everything that reads an ICNS.
+        info["CFBundleIconName"] = ICON
+        # Replace the file, never write through a link to the source app.
         (resources / "Assets.car").unlink()
+        (resources / "Assets.car").write_bytes(catalog.read_bytes())
         (resources / info["CFBundleIconFile"]).write_bytes(artwork.read_bytes())
     write(plist, info)
     for strings in resources.glob("*.lproj/InfoPlist.strings"):
@@ -96,14 +100,18 @@ def verify():
         data = plistlib.loads(file.read_bytes())
         if not data.get("CFBundleDisplayName", product).startswith(product):
             sys.exit(f"Wrong display name: {file}")
-        if "CFBundleIconName" in data or "CFBundleIcons" in data:
+        if "CFBundleIcons" in data or data.get("CFBundleIconName", ICON) != ICON:
             sys.exit(f"Icon override: {file}")
+        if ("CFBundleIconName" in data) != ("CFBundleIconFile" in data):
+            sys.exit(f"Icon name and file must come together: {file}")
         if "CFBundleIconFile" in data:
-            if (contents / "Resources" / data["CFBundleIconFile"]).read_bytes() != artwork.read_bytes():
+            resources = contents / "Resources"
+            if ((resources / data["CFBundleIconFile"]).read_bytes() != artwork.read_bytes()
+                    or (resources / "Assets.car").read_bytes() != catalog.read_bytes()):
                 sys.exit(f"Icon mismatch: {file}")
             icons += 1
-    if icons != 2 or any(app.rglob("Assets.car")):
-        sys.exit("Expected app and Alerts ICNS without asset catalogs")
+    if icons != 2 or len(list(app.rglob("Assets.car"))) != 2:
+        sys.exit("Expected the icon in the app and in Alerts, and no other asset catalog")
     localized = list(app.rglob("InfoPlist.strings"))
     if len(localized) < 50:
         sys.exit("Missing localizations")

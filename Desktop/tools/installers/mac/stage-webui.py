@@ -34,7 +34,7 @@ SIDEBAR_MODULES = {"sidebar", "calendar", "media", "model", "render", "reveal", 
                    "space-pager", "drag-layout", "drag"}
 SIDEBAR_ROOT = {"page.html", "page.ts", "page.css", "panels.html", "panels.css",
                 "panels.ts", "overlay.html", "overlay.ts", "sidebar.html",
-                "sidebar.css", "tokens.css"}
+                "sidebar.css", "tokens.css", "mark.png"}
 
 
 def resource_source(repo_path):
