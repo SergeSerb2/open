@@ -150,7 +150,7 @@ class Flows:
         wait_until(lambda: (s := state())["state"] == "adding" and s["dirty"] == s["committed"],
                    timeout=15, what="the new pins in the file")
         saved = json.loads(store.read_text())
-        pins = {row["id"]: (row["space"], row.get("folder")) for row in saved["tabs"]}
+        pins = {row["id"]: (row["space"] or None, row.get("folder")) for row in saved["tabs"]}
         live = self.tree()["pages"]
         assert set(pins) - set(live), "the import did not wait"
         try:
@@ -166,8 +166,7 @@ class Flows:
             self.call("tab.close", tab=next(iter(set(pins) - set(live))))
         tree = self.tree()
         found = {key: page[2:] for key, page in tree["pages"].items() if page[0] != "normal"}
-        self.target({key: found.get(key, (None, None))[1] for key in pins},
-                    {key: folder for key, (_, folder) in pins.items()}, "folders of the pins")
+        self.target({key: found.get(key) for key in pins}, pins, "Space and folder of each pin")
         assert set(found) == set(pins), "a pin came twice"
         assert [s[0] for s in tree["spaces"]] == [s["id"] for s in saved["spaces"]], tree["spaces"]
         # The store saves again, and a restart shows the same.

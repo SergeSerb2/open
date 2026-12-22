@@ -100,7 +100,7 @@ class SidebarStore : public base::SupportsUserData::Data,
   // True once a good file is on disk. Until then the session records stay
   // complete, so the next start can migrate them again.
   bool durable() const;
-  // Identifies this sidebar in every run. Empty unless ready().
+  // Identifies this sidebar in every run. Empty until the file is read.
   std::string id() const;
   const std::optional<base::DictValue>& document() const;
 

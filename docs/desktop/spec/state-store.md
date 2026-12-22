@@ -11,7 +11,7 @@ One store per profile owns the sidebar. A window, a setting, a crash or a restar
 
 Containers stay in the profile prefs. `TabStripModel` is the only owner of live tabs. The store is a record of them, not a second model.
 
-**States.** One store object per profile. Tab lookups, duplicate checks and sync batches use the profile too.
+**States.** Tab lookups, duplicate checks and sync batches also belong to one profile.
 
 | State | Meaning | Edits |
 |---|---|---|
@@ -22,13 +22,13 @@ Containers stay in the profile prefs. `TabStripModel` is the only owner of live 
 | `failed` | The last session cannot be read. Nothing is saved | Refused: `sidebar-not-restored` |
 | `read-only` | A newer version wrote the file, or this run cannot read it | Refused: `sidebar-read-only` |
 
-`WhenSettled()` runs a task when the store is out of the first two states and the stored pins are in a window. An edit that cannot wait asks `Refusal()` and shows its reason. `failed` ends when a later start reads the session, or when the user selects "Use this sidebar".
+`WhenSettled()` runs a task when the stored pins are in a window. An edit that cannot wait shows the reason from `Refusal()`. `failed` ends when a later start reads the session, or with the button "Use this sidebar".
 
-**Writer.** Only `SidebarStore` writes. It takes one snapshot of all synced windows of the profile. `SidebarFile` gives each document a number (`dirty`) and records the last number that is on disk (`committed`). The write is atomic, on a sequence that blocks shutdown. The writer first copies the current file to `Open Sidebar.bak`. If the copy or the write fails, the current file stays, the writer tries again after 1 s, then with longer waits up to 1 minute, and once more on quit. The sidebar shows one message with the reason until a write succeeds.
+**Writer.** Only `SidebarStore` writes. It takes one snapshot of all synced windows. Each document has a number (`dirty`); `committed` is the last number on disk. The write is atomic, on a sequence that blocks shutdown, after a copy of the current file to `Open Sidebar.bak`. If the copy or the write fails, the current file stays. The writer tries again after 1 s, then with waits up to 1 minute, and on quit. The sidebar shows one message with the reason until a write succeeds.
 
-**Damaged file.** It becomes `Open Sidebar.damaged-<time>`, the last good copy is used, and the event is logged as an error. If both copies are damaged, both are kept, the event is logged, and the sidebar starts empty with a message. That stays true on the next start: the old session is not used as a substitute. A file is good only if every row is valid. A file that exists but cannot be read is not damaged: it is never replaced.
+**Damaged file.** A file is good only if every row is valid. A damaged file becomes `Open Sidebar.damaged-<time>`, the last good copy is used, and an error is logged. If both copies are damaged, both are kept and the sidebar starts empty with a message, also on the next start. The old session is not a substitute. A file that cannot be read is not damaged: it is never replaced.
 
-**Imports.** `SidebarStore::Add()` works only in `ready`. In one write it saves the current snapshot together with the rows of the import, and it shows the new Spaces and folders. The state is `adding` while the tabs follow in short tasks. No snapshot is written, because it would drop the pins that are not live yet. `FinishAdd()` returns to `ready`. If the import stops, or its window closes, the store inserts the missing pins into an open window, or at the next start. Normal tabs that were not inserted are not in the store: import again to add them.
+**Imports.** `SidebarStore::Add()` works only in `ready`. In one write it saves the current snapshot together with the rows of the import, and it shows the new Spaces and folders. The state is `adding` while the tabs follow in short tasks. No snapshot is written, because it would drop pins that are not live yet. `FinishAdd()` returns to `ready`. If the import stops, or its window closes, the store inserts the missing pins into an open window, or at the next start. Normal tabs that were not inserted are not in the store: import again to add them.
 
 **Write moments.**
 

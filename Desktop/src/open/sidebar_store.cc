@@ -349,7 +349,7 @@ bool SidebarStore::durable() const {
 }
 
 std::string SidebarStore::id() const {
-  return ready() ? SidebarFile::Get(profile_)->id() : std::string();
+  return SidebarFile::Get(profile_)->id();
 }
 
 bool SidebarStore::NeedsLastSession() const {
@@ -750,8 +750,9 @@ void SidebarStore::FinishAdd(bool complete) {
   // The document has every new pin. Seed() inserts the ones that did not come.
   if (!complete)
     seeded_ = false;
-  SetState(State::kReady);
+  // The update comes first, so that a sidebar does not show a loading state.
   Changed();
+  SetState(State::kReady);
 }
 
 void SidebarStore::ReadLastSession() {
@@ -942,7 +943,8 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
   // the page of each pin as a new pin.
   const bool lost =
       SidebarFile::Get(profile_)->found() == SidebarFile::Found::kLost;
-  if (state_ != State::kReady || (!document() && !lost))
+  if ((state_ != State::kReady && state_ != State::kAdding) ||
+      (!document() && !lost))
     return;
 
   std::map<std::string, const Dict*> pins;
