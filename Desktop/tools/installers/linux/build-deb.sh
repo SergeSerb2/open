@@ -36,7 +36,6 @@ icons="$root/usr/share/icons/hicolor"
 for size in 16 24 32 48 64 96 128 256 512; do
   install -Dm644 "$branding/linux/$size.png" "$icons/${size}x${size}/apps/open-desktop.png"
 done
-install -Dm644 "$branding/open-desktop.svg" "$icons/scalable/apps/open-desktop.svg"
 install -m644 "$linux/open-desktop.desktop" "$root/usr/share/applications/"
 install -Dm644 -t "$root/usr/share/metainfo" "$linux/io.github.sergeserb2.opendesktop.metainfo.xml"
 sed 's/@@usr_bin_symlink_name/open-desktop/g;s|@@INSTALLDIR|/opt/open-desktop|g;s/@@PROGNAME/chrome/g' \

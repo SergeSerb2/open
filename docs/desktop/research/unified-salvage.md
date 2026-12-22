@@ -65,7 +65,7 @@ Line counts are exact on-disk counts (excluding `node_modules/`, `dist/`, `testd
 | `Unified/webui/src/{library,easel,note}/` | **DROP** | 27 / 11,785 | Arc Library, Easel canvas, and Notes editor are outside Zen 1.26b parity (`GOAL.md`) and coupled to dropped `open_library_ui`/`open_documents_ui` `chrome.send` RPCs. | N/A (dropped). |
 | `Unified/tests/e2e/open_client.py` | **REUSE AS IS** | 1 / 308 | Generic NDJSON-over-`AF_UNIX`/token-TCP client (`connect`, `wait_for`, `request`, `call`, `wait_until`, `eval`, CLI) works immediately for M1/M2. *(Note: `webui_rpc()` on lines 198–262 targets `open.rpc` and becomes unused once WebUI uses Mojo.)* | None (pure Python 3 stdlib). |
 | `Unified/tests/e2e/verify_unified.py` | **REUSE WITH CHANGES** | 1 / 2,009 | Extract only the ~250-line harness (`FixtureServer`, Xvfb/browser launcher, local `SyncServer` runner, report writer) into `Desktop/tests/e2e/`. **Drop** the ~1,750 lines of Arc/Unified suites (including the empty extension check) and replace with M2 Zen parity scenarios in `docs/desktop/scenarios/`. | Low (CLI launch flags are stable; bump `CHROMIUM_TAG` to 160). |
-| `Unified/assets/` (brand icons + `.desktop`) | **REUSE AS IS** | 17 / 102 text (+ 15 binary) | Open's doorway-and-sun brand icons (`.ico`, `.icns`, `Assets.car`, Linux PNG/XPM) and `open-browser.desktop`. | Low (verify icon filenames in `chrome/app/theme/chromium/` on 160). |
+| `Unified/assets/` (brand icons + `.desktop`) | **REUSE `.desktop` ONLY** (new logo, DECISIONS 41) | 17 / 102 text (+ 15 binary) | Open's doorway-and-sun brand icons (`.ico`, `.icns`, `Assets.car`, Linux PNG/XPM) and `open-browser.desktop`. | Low (verify icon filenames in `chrome/app/theme/chromium/` on 160). |
 
 ## Short Notes
 

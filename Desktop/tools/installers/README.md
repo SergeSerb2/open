@@ -13,17 +13,20 @@ until branding and payload assembly are complete.
 
 ## Artwork
 
-The doorway and sun in [the icon](branding/open-desktop.svg) and the layers
-in [the landscape](branding/dawn.svg) follow the browser's welcome screen.
-The Mac tile uses an inset to align with the Dock. The Windows tile has
-tighter corners to keep it legible in small taskbar slots. Linux uses the
-scalable source plus exact-size PNGs.
+The logo is Twist, a hot-air balloon that leans out of the morning clouds.
+[brand/lift/mark](../../../brand/lift/mark/) renders it and writes every file in
+`branding/`. The Mac tile uses an inset to align with the Dock. The Windows tile
+has tighter corners to keep it legible in small taskbar slots. Below 64 px each
+icon is a simpler drawing with fewer stripes. `mac/OpenDesktop.icon` holds the
+layers for the dark, clear and tinted looks of macOS 26. The picture is a render,
+so Linux gets exact-size PNGs and no scalable icon. `open-desktop.svg` is a flat
+drawing for the places in Chromium that take only SVG.
 
 The installer builds consume checked-in artwork. To change it, edit the
-vectors and run the compiler on Linux with Cairo and Liberation Sans installed.
+renderer and run it on Linux with a C++ compiler and Liberation Sans installed.
 
 ```sh
-uv run --no-project --with cairosvg --with pillow Desktop/tools/installers/branding/render.py
+uv run --no-project --with pillow brand/lift/mark/make.py
 ```
 
 Inspect small icons and the two wordmark sizes on light and dark backgrounds.
