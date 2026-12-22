@@ -6,7 +6,9 @@
 	persist_config off
 }
 
+# Only the private preview has a gate.caddy, see preview/.
 :{$PORT:8080} {
+	import gate*.caddy
 	root * /srv
 	import headers.caddy
 

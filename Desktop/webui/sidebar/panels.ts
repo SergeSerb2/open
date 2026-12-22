@@ -23,6 +23,20 @@ function mark() {
 }
 
 function about(model: PanelModel) {
+  if (model.platform === 'mac') {
+    root.style.setProperty('--titlebar-height', model.titlebarHeight + 'px');
+    root.onmousedown = event => {
+      if (event.button === 0 && event.target === root &&
+          event.clientY < model.titlebarHeight) {
+        void handler.command('settings.start_drag', JSON.stringify({
+          offset_x: Math.round(event.clientX),
+          offset_y: Math.round(event.clientY),
+        }));
+      }
+    };
+  } else {
+    root.append(closeButton());
+  }
   const info = model.items[0]!;
   const copy = button(info.label, () => {
     if (window.getSelection()!.isCollapsed) {
@@ -32,7 +46,7 @@ function about(model: PanelModel) {
   copy.title = 'Copy build information';
   const hint = element('p', model.copied ? 'Copied' : '', 'hint');
   hint.role = 'status';
-  root.append(closeButton(), mark(), element('h1', model.title), copy,
+  root.append(mark(), element('h1', model.title), copy,
               element('small', info.detail), hint);
   if (model.section) {
     const status = element('div', model.message, 'update');

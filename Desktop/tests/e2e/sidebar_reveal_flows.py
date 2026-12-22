@@ -19,7 +19,7 @@ from PIL import Image
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import wait_until
-from scenarios.p0 import bootstrap_start
+from scenarios.p0 import BACK_CHORD, FORWARD_CHORD, bootstrap_start
 from scenarios.p1 import panel_read
 
 SHOW = "Accel+Alt+S"
@@ -137,6 +137,62 @@ class Reveal:
             assert abs(left + start - pill["x"]) < 1, (edges, pill)
             assert abs(right + start - pill["x"] - pill["width"]) < 1, (edges, pill)
 
+    def narrow_history(self):
+        """Exercise real sidebar WebUI selections and their native toolbar."""
+        def row():
+            return self.call("ui.layout", window=self.window)["regions"]
+
+        def check(arrows, fixed=None):
+            def ready():
+                r = row()
+                if all(r[k]["visible"] == arrows for k in ("back", "forward")):
+                    return r
+            regions = wait_until(ready, what=f"both navigation arrows visible = {arrows}")
+            outer = (regions["toggle"], regions["reload"])
+            assert all(c["visible"] for c in outer), regions
+            if fixed is not None:
+                assert outer == fixed, (outer, fixed)
+            if arrows:
+                controls = [regions[k] for k in ("toggle", "back", "forward", "reload")]
+                assert all(a["x"] + a["width"] <= b["x"]
+                           for a, b in zip(controls, controls[1:])), regions
+            return outer
+
+        def select(tab):
+            selector = f'[data-open=tab][data-id="{tab}"]'
+            wait_until(lambda: self.sidebar(f"""!!document.querySelector('{selector}')"""),
+                       what="sidebar row")
+            self.call("input.click", window=self.window, target={"surface": "sidebar", "tab": tab})
+            wait_until(lambda: self.sidebar(f"""!!document.querySelector('{selector}[selected]')"""),
+                       what="selected sidebar row")
+
+        self.call("sidebar.minimum_width", window=self.window)
+        wait_until(lambda: row()["sidebar"]["width"] <= 169, what="minimum width")
+        fixed = check(False)
+        assert fixed[1]["x"] + fixed[1]["width"] - fixed[0]["x"] < 4 * 28
+        next_url = self.url + "?second"
+        self.call("tab.navigate", tab=self.tab, url=next_url)
+        self.browser.wait_for_load(self.tab, expected_url=next_url)
+        check(True, fixed)
+        self.key(BACK_CHORD)
+        self.browser.wait_for_load(self.tab, expected_url=self.url)
+        check(True, fixed)  # Only Forward can navigate.
+        self.key(FORWARD_CHORD)
+        self.browser.wait_for_load(self.tab, expected_url=next_url)
+        fresh = self.call("tab.open", window=self.window, space=self.space,
+                          url=self.url + "?fresh", foreground=False)["tab"]
+        select(fresh)
+        check(False, fixed)
+        select(self.tab)
+        check(True, fixed)
+        select(fresh)
+        check(False, fixed)
+        self.call("sidebar.minimum_width", window=self.window, restore=True)
+        wait_until(lambda: row()["sidebar"]["width"] > 169, what="default width")
+        check(True)
+        wide = row()
+        assert all(wide[k]["width"] == 28 for k in ("toggle", "back", "forward", "reload")), wide
+
     def window_buttons(self):
         layout = lambda: self.call("ui.layout", window=self.window)
 
@@ -153,7 +209,12 @@ class Reveal:
                 return
             if menu is not None:
                 assert regions["menu"]["visible"] == menu, frame
-            controls = [regions[k] for k in ("toggle", "back", "forward", "reload")]
+            # The initial tab has no history. Only narrow rows omit the arrows.
+            end = regions["reload"]["x"] + regions["reload"]["width"]
+            fits = end - regions["toggle"]["x"] >= 4 * 28
+            assert all(regions[k]["visible"] == fits for k in ("back", "forward")), frame
+            keys = ("toggle", "back", "forward", "reload") if fits else ("toggle", "reload")
+            controls = [regions[k] for k in keys]
             assert all(c["visible"] and c["width"] >= 16 for c in controls), frame
             if regions["menu"]["visible"]:
                 controls.insert(0, regions["menu"])
@@ -622,6 +683,7 @@ FLOWS = {"edges": Reveal.edges, "offsets": Reveal.offsets, "right": Reveal.right
 
 if sys.platform == "darwin":
     FLOWS["window_buttons"] = Reveal.window_buttons
+    FLOWS["narrow_history"] = Reveal.narrow_history
     FLOWS["fullscreen"] = Reveal.fullscreen
 
 
@@ -640,7 +702,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-            extra_args=[] if name in ("bubble", "window_buttons", "fullscreen") else ["--headless", "--screen-info={3200x2000}"],
+            extra_args=[] if name in ("bubble", "window_buttons", "narrow_history", "fullscreen") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
         try:

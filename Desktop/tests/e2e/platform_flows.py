@@ -21,7 +21,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import PINNED_EXTENSION, wait_until
 from scenarios.p0 import bootstrap_start
-from scenarios.p1 import open_site, set_click, set_element, site_click
+from scenarios.p1 import open_site, panel_read, set_click, set_element, site_click
 
 HEADLESS = ["--headless", "--screen-info={3200x2000}"]
 # Components and extensions share these hosts. The gvt1.com hosts serve files.
@@ -103,6 +103,82 @@ class Flows:
         finally:
             browser.close()
             fixtures.close()
+
+    def mac_dialogs(self):
+        """Compare rendered WebUI and AppKit bounds on the same desktop and fullscreen Space."""
+        with self.open("mac_dialogs", headless=False) as (browser, fixtures):
+            window, _, _ = bootstrap_start(browser, fixtures)
+            call = browser.call
+
+            def settled(full):
+                frame = call("ui.layout", window=window)
+                screen = frame["screen"]
+                return (not screen["transitioning"] and frame["fullscreen"] == full
+                        and screen["native_fullscreen"] == full)
+
+            def front(kind):
+                state = call(kind + ".state")
+                native = state.get("native", {})
+                if native.get("key") and native["opacity"] == 1:
+                    return state
+
+            def show(kind):
+                # The open reply samples the widget before waiting for WebUI.
+                initial = call(kind + ".open")["native"]
+                assert not initial["key"] or initial["opacity"] == 1, initial
+                state = wait_until(lambda: front(kind), what=f"{kind} drawn and key")
+                native = state["native"]
+                print(kind, native, flush=True)
+                assert all(native[k] for k in ("on_space", "titled", "full_size",
+                                                "transparent", "shadow")), native
+                buttons = native["buttons"]
+                assert [b["enabled"] for b in buttons] == [True, False, False], native
+                assert all(b["visible"] and b["width"] > 0 and b["height"] > 0
+                           for b in buttons), native
+                assert 0 <= buttons[0]["x"] < state["width"] / 2, native
+                dom = panel_read(browser, window, kind, """({
+                    width: innerWidth, height: innerHeight,
+                    top: document.querySelector('#settings-filter-box, .mark').getBoundingClientRect().top,
+                    close: !!document.querySelector('#settings-close-btn, .close')?.checkVisibility(),
+                    last: document.querySelector('footer a:last-child')?.getBoundingClientRect().bottom || 0
+                })""")
+                assert not dom["close"] and dom["width"] == state["width"], (state, dom)
+                assert dom["height"] == state["height"], (state, dom)
+                assert dom["top"] == ((native["titlebar_height"] + 7) // 8 + 1) * 8, (native, dom)
+                assert all(b["y"] + b["height"] < dom["top"] for b in buttons), (native, dom)
+                if kind == "about":
+                    assert 0 < dom["last"] <= dom["height"], dom
+                return native
+
+            def close(kind, chord=None):
+                if chord:
+                    call("input.key", window=window, surface=kind, chord=chord)
+                else:
+                    call(kind + ".close", native_button=True)
+                wait_until(lambda: not call(kind + ".state")["open"], what=f"{kind} closed by {chord}")
+
+            for full in (False, True):
+                if full:
+                    call("input.key", window=window, chord="Ctrl+Accel+F")
+                wait_until(lambda: settled(full), what=f"browser fullscreen {full}")
+                settings = show("settings")
+                about = show("about")
+                assert settings["number"] != about["number"]
+                assert not call("settings.state")["native"]["key"]
+                assert show("settings")["number"] == settings["number"]
+                assert show("about")["number"] == about["number"]
+                close("about")
+                show("settings")
+                close("settings")
+                for kind in ("settings", "about"):
+                    for chord in ("Escape", "Accel+W"):
+                        restored = show(kind)
+                        if kind == "settings":
+                            assert all(restored[k] == settings[k] for k in ("x", "y")), restored
+                        close(kind, chord)
+                assert settled(full)
+            call("input.key", window=window, chord="Ctrl+Accel+F")
+            wait_until(lambda: settled(False), what="exit fullscreen")
 
     def check_components(self):
         """Only the allowed components arrive, and nothing else contacts a host."""
@@ -460,6 +536,8 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
+    if sys.platform == "darwin":
+        flows["mac_dialogs"] = Flows.mac_dialogs
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-binary", required=True, type=Path)
     parser.add_argument("--out-dir", type=Path, default=Path(".re/platform-flows"))

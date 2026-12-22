@@ -110,13 +110,14 @@ void main() {
   gl_Position = uView * vec4(vPlace, 1.);
 }`;
 
-export const FLEET_CLOTH = FILM + EYE + SKY + DAY.replace('uniform vec3 uSunward;', '') + `
+export const FLEET_CLOTH = FILM + EYE + SKY + DAY.replace('uniform vec3 uSunward;', '').replace('uniform float uNight;', '') + `
 in vec3 vPlace;
 in vec3 vNormal;
 in vec2 vGore;
 in float vMade;
 flat in vec3 vHue[3];
 uniform vec3 uCord;
+uniform float uTime;
 out vec4 outColor;
 void main() {
   vec3 n = normalize(vNormal), ray = vPlace - uEye, dye;
@@ -139,6 +140,12 @@ void main() {
   }
   float lit = max(0., dot(n, uSunward)), behind = max(0., -dot(n, uSunward));
   vec3 c = dye * (1. - .3 * seam) * (uDaylight * lit * .92 + shell(n) + uDaylight * behind * .12);
+  // At night each balloon glows when its own burner fires.
+  if (uNight > 0. && vMade > 2.5) {
+    float own = dot(vHue[0], vec3(3.1, 7.7, 5.3)) + dot(vHue[1], vec3(2.3, 4.1, 9.7));
+    float fire = .85 + 1.3 * pow(max(0., sin(uTime * .8 + own * 6.)), 3.);
+    c += dye * vec3(1.35, .95, .60) * uNight * fire * mix(1.15, .5, clamp(vGore.y / 7., 0., 1.));
+  }
   outColor = vec4(film(mix(c, heaven(vec3(ray.xy / far, .05)), 1. - exp(-far * .0009))), 1.);
 }`;
 

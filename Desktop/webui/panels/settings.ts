@@ -66,6 +66,7 @@ interface SettingsPrefs {
   hw_accel_enabled: boolean;
   app_locale: string;
   update_automatic: boolean;
+  news_after_update: boolean;
 }
 
 interface ContainerItem {
@@ -684,10 +685,15 @@ function buildPanesOnce(): void {
               'update-automatic', 'Automatic updates',
               'Downloads updates and installs them when you quit',
               'update_automatic'),
-          makeButtonRow('Check for updates', 'Check now', 'settings.open_about'),
-          makeButtonRow('Release notes', 'Open', 'settings.release_notes'));
+          makeButtonRow('Check for updates', 'Check now', 'settings.open_about'));
       updCard.appendChild(updItems);
     }
+    updCard.append(
+        makeToggleRow(
+            'news-after-update', 'Open What’s new after an update',
+            'Only when a version brings new features',
+            'news_after_update'),
+        makeButtonRow('What’s new', 'Open', 'settings.release_notes'));
     pane.appendChild(updCard);
 
     panesRoot.appendChild(pane);
@@ -1331,8 +1337,15 @@ document.addEventListener('mousedown', (ev) => {
 }, true);
 
 document.addEventListener('keydown', (ev) => {
-  if (!recordingAction)
+  if (!recordingAction) {
+    if (currentModel?.platform === 'mac' && ev.key === 'Escape' &&
+        !ev.isComposing && !ev.defaultPrevented && !document.querySelector('dialog[open]') &&
+        !(ev.target === filterInput && filterInput.value)) {
+      ev.preventDefault();
+      handler.dismiss();
+    }
     return;
+  }
   const active = document.activeElement as HTMLElement | null;
   if (!active || !active.classList.contains('shortcut-keycap') ||
       active.dataset['action'] !== recordingAction) {
@@ -2079,6 +2092,10 @@ page.update.addListener((model: PanelModel) => {
   if (model.section !== 'shortcuts' && recordingAction)
     recordingAction = '';
   currentModel = model;
+  if (model.platform === 'mac') {
+    settingsCloseBtn.hidden = true;
+    settingsSidebar.style.setProperty('--titlebar-height', model.titlebarHeight + 'px');
+  }
   currentPayload = JSON.parse(model.payload || '{}') as SettingsPayload;
   buildPanesOnce();
   renderSidebar();

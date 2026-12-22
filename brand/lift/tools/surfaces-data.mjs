@@ -69,8 +69,8 @@ const panes = [['general', 'General'], ['appearance', 'Appearance'], ['tabs', 'T
 const shortcut = (action, title, category, display_chord, extra = {}) => ({
   action, title, category, chord: display_chord, display_chord, default_chord: display_chord, conflict: '', locked: false, customized: false, ...extra});
 const settings = section => ({
-  path: 'settings.html', size: [980, 700], name: 'settings-' + section,
-  sent: [panel('settings', section, {navigation: panes.map(([id, label]) => item(id, label, '', id === section))}, {
+  path: 'settings.html', size: [760, 780], name: 'settings-' + section,
+  sent: [panel('settings', section, {titlebarHeight: 28, navigation: panes.map(([id, label]) => item(id, label, '', id === section))}, {
     protected_media: {supported: true, enabled: true, state: 'downloading', progress: 40, error: ''},
     mac: true, linux: false, win: false, app_version: '1.0', engine_version: '160.0', updates_supported: true, update_problem: '',
     is_default_browser: false, containers_enabled: true, sidebar_expanded: true, use_single_toolbar: true, layout: 'single',
@@ -127,8 +127,9 @@ export const surfaces = [
   ...sections.map(([id]) => library(id)),
   ...panes.map(([id]) => settings(id)),
   {name: 'app-menu', ...panels, size: [340, 420], sent: [panel('app-menu', '', {items: [item('new-window', 'New Window'), item('library', 'Library'), item('settings', 'Settings'), item('about', 'About Open Desktop')]})]},
-  {name: 'about', ...panels, size: [560, 480], sent: [panel('about', 'ready', {title: 'Open Desktop', message: 'An update is ready.', navigation: [item('restart', 'Restart', '', true)],
-    items: [item('v', 'Version 1.0'), item('d', 'Up to date'), item('license', 'Licenses'), item('rights', 'Rights')]})]},
+  {name: 'about', ...panels, size: [280, 398], sent: [panel('about', 'ready', {titlebarHeight: 28, title: 'Open Desktop', message: 'An update is ready.', navigation: [item('restart', 'Restart', '', true)],
+    items: [item('copy', '1.0 (arm64)', 'Chromium 160.0.8195.19'), item('community', 'Community'), item('notes', 'What’s new'), item('donate', 'Donate'),
+      item('issue', 'Report an issue'), item('license', 'Licenses'), item('rights', 'Rights'), item('privacy', 'Privacy policy')]})]},
   {name: 'little-window', ...panels, size: [700, 420], sent: [panel('little', '', {title: '⌘O', intro: true, backEnabled: true,
     downloads: [item('1', 'flight-plan.pdf', '44% of 9.6 MB')], navigation: [item('container:c1', 'Work', '', true), item('container:c2', 'Bank')],
     items: [item('s1', 'Morning', '', true), item('s2', 'Work')]})], act: `document.querySelector('.promote + button')?.click()`},
@@ -147,4 +148,9 @@ export const surfaces = [
     sent: [panel('welcome', section, {title, accent: '', backEnabled: section !== 'splash' && section !== 'import', ...extra})]})),
   {name: 'page-share', path: 'page.html', size: [900, 560], floats: true, sent: [page({shareType: 'space', title: 'Morning', author: 'Shared with you', rows: [
     {depth: 0, label: 'Plans', folder: true}, {depth: 1, label: 'Crew list', folder: false}, {depth: 0, label: 'Launch field', folder: false}]})]},
+  // The pages of the app: every Space color that has its own rules, and the stops of the flight.
+  ...['sky', 'flame', 'meadow', 'none'].map(space => ({name: 'basics-' + space, path: `pages/basics.html?done=0,3&space=${space}`, size: [1200, 860]})),
+  {name: 'basics-peek', path: 'pages/peek.html', size: [900, 640]},
+  ...[0, 1, 5].map(stop => ({name: 'news-' + stop, path: 'pages/news.html', size: [1200, 860], ready: 900, act: `document.querySelectorAll('.knot')[${stop}].click()`})),
+  {name: 'news-list', path: 'pages/news.html', size: [1200, 1000], ready: 900, act: `document.querySelector('.list').scrollIntoView({behavior: 'instant'}); document.querySelector('details').open = true`},
 ];

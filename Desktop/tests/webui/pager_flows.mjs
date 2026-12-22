@@ -541,13 +541,17 @@ const flows = {
 const optionsOf = name => name === 'reduced_motion' ? {reducedMotion: true} :
   name.startsWith('contrast_dark') ? {query: 'state=pager&theme=dark'} : {};
 
-const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(flows);
+const asked = process.argv.slice(2);
+const [part, parts] = (asked[0]?.match(/^(\d+)\/(\d+)$/)?.slice(1) ?? [1, 1]).map(Number);
+const names = asked.length && parts === 1 ? asked : Object.keys(flows).filter((_, index) => index % parts === part - 1);
 let failed = 0;
 async function run(name, tries) {
   const page = await open(optionsOf(name));
-  await page.evaluate('frames(20).then(() => { stall = 0; })');
+  const late = sleep(40000).then(() => Promise.reject(Error('no end after 40 s')));
+  late.catch(() => {});
   try {
-    const note = await flows[name](page);
+    const note = await Promise.race([
+      page.evaluate('frames(20).then(() => { stall = 0; })').then(() => flows[name](page)), late]);
     assert.deepEqual(page.errors, []);
     console.log(`PASS ${name}${note ? ': ' + note : ''}`);
   } catch (error) {
@@ -572,4 +576,4 @@ async function worker() {
 const total = names.length;
 await Promise.all([worker(), worker(), worker()]);
 console.log(`${total - failed} of ${total} flows pass`);
-process.exitCode = failed || !total ? 1 : 0;
+process.exit(failed || !total ? 1 : 0);

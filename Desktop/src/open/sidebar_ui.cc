@@ -11,8 +11,11 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
 #include "open/agents/agents.h"
+#include "open/basics.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
+#include "open/news.h"
+#include "open/pages_ui.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -135,6 +138,8 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
   if (data.icon().starts_with("data:image/"))
     row->favicon_url = data.icon();
+  else if (tab->GetURL() == kBasicsUrl || tab->GetURL() == kNewsUrl)
+    row->favicon_url = "chrome://open-sidebar/mark.png";
   else if (has_favicon)
     row->favicon_url = Favicon(tab->GetURL());
   row->unloaded =
@@ -142,6 +147,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->agent = agents::WorksOn(tab);
+  row->unread = !row->active && IsUnread(contents);
   row->audible = contents->IsCurrentlyAudible();
   row->muted = contents->IsAudioMuted();
   if (data.live_folder_item_id().has_value()) {
@@ -343,11 +349,19 @@ class SidebarUI::Handler
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
   void ScheduleUpdate() {
-    if (page_.is_bound() && !scheduled_) {
-      scheduled_ = true;
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
-    }
+    if (!window_ || !page_.is_bound() || scheduled_)
+      return;
+    // The setup covers this sidebar until its import ends. FinishAdd() then
+    // calls this again.
+    auto* store = SidebarStore::For(window_->GetProfile());
+    auto* overlays =
+        SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost());
+    if (store && store->state() == SidebarStore::State::kAdding && overlays &&
+        overlays->IsSetupOpen())
+      return;
+    scheduled_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
   }
 
   void SendModel() {
@@ -416,8 +430,8 @@ class SidebarUI::Handler
           break;
       }
     }
-    for (const auto& item :
-         PinnedItems(window_.get(), model->active_space_id, items)) {
+    auto pinned = PinnedItems(window_.get(), items);
+    for (const auto& item : pinned[model->active_space_id]) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
     for (auto* tab : tabs) {
@@ -465,7 +479,7 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
-    SendSpaces(items, tabs);
+    SendSpaces(pinned, tabs);
     page_->ShowSidebar(std::move(model));
   }
 
@@ -476,8 +490,9 @@ class SidebarUI::Handler
 
   // Sends the pages that changed since the last call. Rows of a locked Space
   // stay concealed (MakeRow, MakeItem).
-  void SendSpaces(const std::vector<std::string>& items,
-                  const Panes& all_tabs) {
+  void SendSpaces(
+      const std::map<std::string, std::vector<PinnedItem>>& pinned,
+      const Panes& all_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
@@ -511,7 +526,7 @@ class SidebarUI::Handler
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
         page->pinned.emplace();
-        for (const auto& item : PinnedItems(window_.get(), space.id, items))
+        for (const auto& item : pinned.at(space.id))
           page->pinned->push_back(MakeItem(window_.get(), item));
         auto* tab = TabToResume(window_.get(), space, all_tabs);
         if (tab && !spaces().Locked(space.id))
@@ -1013,6 +1028,8 @@ class SidebarUI::Handler
 
   void SwitchSpace(const std::string& id) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr) {
+      if (id != spaces().active())
+        RecordMove(window_->GetProfile(), kMoveSpace);
       ActivateSpace(window_.get(), *space);
     }
   }
@@ -1474,6 +1491,7 @@ void RegisterConfigs(content::WebUIConfigMap& map) {
       content::kChromeUIScheme, "open-sidebar"));
   map.AddWebUIConfig(std::make_unique<content::DefaultWebUIConfig<OverlayUI>>(
       content::kChromeUIScheme, "open-overlay"));
+  map.AddWebUIConfig(std::make_unique<PagesUIConfig>());
 }
 
 }  // namespace open_desktop

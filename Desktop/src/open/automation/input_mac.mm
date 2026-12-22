@@ -24,6 +24,7 @@
 #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/widget/widget.h"
 
 namespace open_desktop::automation {
 namespace {
@@ -309,6 +310,30 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   return DispatchMacClick(
       window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), point, args,
       true);
+}
+
+base::DictValue MacDialogGeometry(views::Widget* widget) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  const auto bounds = widget->GetWindowBoundsInScreen();
+  return base::DictValue()
+      .Set("number", static_cast<int>(window.windowNumber))
+      .Set("x", bounds.x())
+      .Set("y", bounds.y())
+      .Set("titlebar_height", DialogTitlebarHeight(widget))
+      .Set("buttons", WindowButtonFrames(widget))
+      .Set("titled", (window.styleMask & NSWindowStyleMaskTitled) != 0)
+      .Set("full_size",
+           (window.styleMask & NSWindowStyleMaskFullSizeContentView) != 0)
+      .Set("transparent", static_cast<bool>(window.titlebarAppearsTransparent))
+      .Set("shadow", static_cast<bool>(window.hasShadow))
+      .Set("key", static_cast<bool>(window.isKeyWindow))
+      .Set("on_space", static_cast<bool>(window.isOnActiveSpace))
+      .Set("opacity", window.alphaValue);
+}
+
+void ClickMacCloseButton(views::Widget* widget) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  [[window standardWindowButton:NSWindowCloseButton] performClick:nil];
 }
 
 base::DictValue MacScreenGeometry(BrowserView* view) {

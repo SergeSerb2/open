@@ -1,6 +1,7 @@
 #ifndef OPEN_TAB_ACTIONS_H_
 #define OPEN_TAB_ACTIONS_H_
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,6 +81,9 @@ std::string CreateSplit(
     Panes panes,
     std::string_view layout,
     std::optional<split_tabs::SplitTabId> restore = std::nullopt);
+// Splits `panes` with a new tab. The new tab joins their section and folder. An
+// Essential stays where it is, and its copy in the Space is split.
+std::string SplitWithNewTab(Panes panes, std::string_view layout);
 enum class GlanceCommand { kClose, kExpand, kSplit };
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 // The Peek becomes a normal tab next to its source.
@@ -130,9 +134,10 @@ struct PinnedItem {
 };
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
-std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
-                                    const std::string& space,
-                                    const std::vector<std::string>& items);
+// The same for each Space. `items` is the result of SidebarItems().
+std::map<std::string, std::vector<PinnedItem>> PinnedItems(
+    BrowserWindowInterface* window,
+    const std::vector<std::string>& items);
 void ResetPin(tabs::TabInterface* tab, bool unload);
 
 // A tab of a deleted container does not load until the user agrees to open it

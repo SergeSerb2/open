@@ -1,0 +1,50 @@
+module open_desktop.mojom;
+
+import "open/sidebar.mojom";
+
+// Two pages of the app: "Open basics" and "What's new" (chrome://open-pages).
+// Each of them can bind only its own handler, and only at its own address.
+
+// The five things of "Open basics", in the order of the page.
+enum Move {
+  kBar,
+  kSpace,
+  kPeek,
+  kSplit,
+  kCompact,
+};
+
+struct MoveState {
+  // The parts of the shortcut as the person has set it. Empty without one.
+  array<string> keys;
+  bool done;
+};
+
+struct Basics {
+  // Of the Space that holds the page.
+  SpaceTheme? theme;
+  // One for each `Move`.
+  array<MoveState> moves;
+  int32 spaces;
+  // The computer saves energy.
+  bool low_power;
+};
+
+interface BasicsPage {
+  Update(Basics basics);
+};
+
+interface BasicsHandler {
+  SetPage(pending_remote<BasicsPage> page);
+  // The person clicked the picture of a move.
+  Attempt(Move move);
+};
+
+interface NewsPage {
+  Update(SpaceTheme? theme, bool low_power);
+};
+
+interface NewsHandler {
+  // `releases` is the list from the release content file.
+  SetPage(pending_remote<NewsPage> page) => (string releases);
+};

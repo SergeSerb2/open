@@ -175,7 +175,7 @@ constexpr Command kCommands[] = {
     {"settings.filter", "query:s"},
     {"settings.select_layout", "layout:s"},
     {"settings.set_recommended_perf", "enabled:b"},
-    {"settings.close", ""},
+    {"settings.close", "native_button:b?"},
     {"settings.rendered", "selector:s"},
     {"settings.capture", "path:s"},
     {"popover.open", "window:i kind:s"},
@@ -184,7 +184,7 @@ constexpr Command kCommands[] = {
     {"about.open", ""},
     {"about.state", ""},
     {"about.copy_info", ""},
-    {"about.close", ""},
+    {"about.close", "native_button:b?"},
     {"command.run", "window:i action:s"},
     {"window.list", ""},
     {"window.new", "synced:b?"},
@@ -193,7 +193,7 @@ constexpr Command kCommands[] = {
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
 #if BUILDFLAG(IS_MAC)
-    {"sidebar.minimum_width", "window:i"},
+    {"sidebar.minimum_width", "window:i restore:b?"},
     {"input.sidebar_move", "window:i x:i y:i"},
 #endif
     {"ui.reveal_frames", "window:i"},
@@ -786,7 +786,7 @@ void Layout(Window* window, Reply reply) {
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
 #if BUILDFLAG(IS_MAC)
-  reply_layout.Set("buttons", WindowButtonFrames(view));
+  reply_layout.Set("buttons", WindowButtonFrames(widget));
   reply_layout.Set("fullscreen", view->IsFullscreen());
   reply_layout.Set("screen", MacScreenGeometry(view));
   reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
@@ -2953,7 +2953,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "sidebar.minimum_width") {
     tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
-        tabs::kVerticalTabStripUncollapsedMinWidth);
+        args.FindBool("restore").value_or(false)
+            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
+            : tabs::kVerticalTabStripUncollapsedMinWidth);
     return std::move(reply).Run(Success());
   }
 #endif
@@ -3168,11 +3170,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "input.key") {
     if (const auto* surface = args.FindString("surface")) {
-      if (*surface == "settings") {
-        auto* dialog = FindDialog(window->GetProfile(), "settings");
+      if (*surface == "settings" ||
+          (BUILDFLAG(IS_MAC) && *surface == "about")) {
+        auto* dialog = FindDialog(window->GetProfile(), *surface);
         if (!dialog || !dialog->IsDrawn() || !dialog->web_contents() ||
             !Live(dialog->web_contents()))
-          return std::move(reply).Run(Error("not_visible", "Settings closed"));
+          return std::move(reply).Run(Error("not_visible", "Dialog closed"));
         dialog->GetWidget()->Activate();
         dialog->RequestFocus();
         reply = InputAck::Hold(dialog->web_contents()->GetPrimaryMainFrame(),

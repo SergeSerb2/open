@@ -59,8 +59,13 @@ class Archive : public base::SupportsUserData::Data,
   explicit Archive(Profile* profile);
   ~Archive() override;
 
-  // Called while a tab that a person closed is still in its strip. False if the
-  // Archive closes this tab itself, so it is not a recently closed tab.
+  // The app quits, and the next launch opens the windows of `profile` again. So
+  // neither they nor their tabs are closed.
+  static bool ReturnsAtNextLaunch(Profile* profile);
+
+  // Called while a tab that a person closed is still in its strip. False if it
+  // is not a recently closed tab, because the Archive closes it itself or it
+  // returns at the next launch.
   static bool TabClosing(content::WebContents* contents);
 
   void Watch(BrowserWindowInterface* window);

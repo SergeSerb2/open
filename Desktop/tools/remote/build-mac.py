@@ -164,7 +164,7 @@ def main():
     mac(f"tar -xf - -C {directory}", input=subprocess.check_output(
         ["git", "archive", sha, "Desktop/VERSIONS", "Desktop/patches",
          "Desktop/tools/apply-p2.sh", "Desktop/src/open", "Desktop/webui",
-         "Desktop/tests/e2e"]))
+         "Desktop/site/content/releases.json", "Desktop/tests/e2e"]))
     mac(f"tar -xf - -C {directory}/kit", input=subprocess.check_output(
         ["tar", "-C", KIT, "--exclude=__pycache__", "-cf", "-", "."]))
     if args.shared_m5:

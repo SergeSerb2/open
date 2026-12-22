@@ -184,6 +184,7 @@ export interface PanelModel {
   busy: boolean;
   intro: boolean;
   maxHeight: number;
+  titlebarHeight: number;
   downloads: PanelItem[];
   navigation: PanelItem[];
   items: PanelItem[];

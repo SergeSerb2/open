@@ -290,9 +290,17 @@ void Archive::OnTabStripModelChanged(TabStripModel* strip,
 }
 
 // static
+bool Archive::ReturnsAtNextLaunch(Profile* profile) {
+  return browser_shutdown::IsTryingToQuit() &&
+         SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession();
+}
+
+// static
 bool Archive::TabClosing(content::WebContents* contents) {
   auto* tab = tabs::TabInterface::GetFromContents(contents);
   auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+  if (ReturnsAtNextLaunch(profile))
+    return false;
   auto* archive = For(profile);
   if (!archive)
     return true;
@@ -302,11 +310,6 @@ bool Archive::TabClosing(content::WebContents* contents) {
   const auto& data = OpenTabData::From(tab);
   if (data.parent() || data.lock_tab() || OpenTabData::UnusedNewTab(tab) ||
       OpenTabData::LeavesNoHistory(contents)) {
-    return true;
-  }
-  // These tabs come back with the next launch. They are not closed.
-  if (browser_shutdown::IsTryingToQuit() &&
-      SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession()) {
     return true;
   }
   archive->File(tab, archive->clearing_.erase(id) ? ArchiveReason::kCleared

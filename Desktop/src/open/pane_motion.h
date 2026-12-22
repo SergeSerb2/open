@@ -88,6 +88,8 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
     std::string tab;
     Look look;
     gfx::Rect bounds;
+    // The height of the header above the page.
+    int header = 0;
     // The source page behind a Peek.
     bool dimmed = false;
     bool peek = false;

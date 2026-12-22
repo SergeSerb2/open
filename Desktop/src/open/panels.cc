@@ -117,8 +117,11 @@
 #include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
+#include "open/basics.h"
 #include "open/little_window.h"
+#include "open/news.h"
 #include "open/overlays.h"
+#include "open/pages.h"
 #include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
@@ -134,6 +137,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
@@ -205,11 +209,9 @@ struct AboutLink {
   const char* label;
   const char* url;
 };
-constexpr char kReleaseNotes[] =
-    "https://github.com/SergeSerb2/open/releases";
 constexpr AboutLink kAboutLinks[] = {
     {"community", "Community", "https://github.com/SergeSerb2/open"},
-    {"notes", "Release notes", kReleaseNotes},
+    {"notes", "What’s new", kNewsUrl},
     {"donate", "Donate", "https://github.com/sponsors/SergeSerb2"},
     {"issue", "Report an issue",
      "https://github.com/SergeSerb2/open/issues/new"},
@@ -245,6 +247,8 @@ constexpr Setting kSettings[] = {
      "open.check_default_browser"},
     {"general", "warn-on-quit", "Confirm before quitting with shortcut",
      "open.warn_on_quit_shortcut"},
+    {"general", "news-after-update", "Open What’s new after an update",
+     kNewsPref},
     {"general", "library", "Enable Library", "open.library.enabled"},
     {"general", "downloads", "Download location"},
     {"general", "sync", "Device Sync"},
@@ -896,6 +900,15 @@ bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
 }
 
 void Panel::Start() {
+#if BUILDFLAG(IS_MAC)
+  if (kind_ == "settings" || kind_ == "about") {
+    // Cover both waits, including a renderer that never sends its first rects.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&Panel::FinishDialogReveal,
+                                  weak_.GetWeakPtr(), true),
+        base::Seconds(10));
+  }
+#endif
   if (kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
   if (kind_ == "settings" || kind_ == "about")
@@ -1656,6 +1669,7 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean("open.spaces.continue_where_left_off"));
   p.Set("check_default_browser",
         prefs()->GetBoolean("open.check_default_browser"));
+  p.Set("news_after_update", prefs()->GetBoolean(kNewsPref));
   p.Set("warn_on_quit", prefs()->GetBoolean("open.warn_on_quit_shortcut"));
   p.Set("library_enabled", prefs()->GetBoolean("open.library.enabled"));
   base::FilePath dl_dir = prefs()->GetFilePath(prefs::kDownloadDefaultDirectory);
@@ -1899,6 +1913,8 @@ mojom::PanelModelPtr Panel::Model() {
   model->kind = kind_;
 #if BUILDFLAG(IS_MAC)
   model->platform = "mac";
+  if (kind_ == "settings" || kind_ == "about")
+    model->titlebar_height = DialogTitlebarHeight(GetWidget());
 #elif BUILDFLAG(IS_WIN)
   model->platform = "windows";
 #else
@@ -2093,6 +2109,23 @@ mojom::PanelModelPtr Panel::Model() {
 }
 
 void Panel::OnRevealed() {
+#if BUILDFLAG(IS_MAC)
+  // OverlaySurface has the first WebUI frame. Wait for the widget to
+  // composite it at full opacity before exposing the native window.
+  if (kind_ == "settings" || kind_ == "about") {
+    auto* widget = GetWidget();
+    if (widget && !widget->IsClosed() && !widget->CanActivate() &&
+        widget->GetCompositor()) {
+      widget->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+          base::BindOnce(
+              [](base::WeakPtr<Panel> panel, const viz::FrameTimingDetails&) {
+                if (panel)
+                  panel->FinishDialogReveal(false);
+              },
+              weak_.GetWeakPtr()));
+    }
+  }
+#endif
   for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
   awaiting_reveal_.clear();
@@ -2167,7 +2200,8 @@ void Panel::Command(const std::string& action,
     HandleLibraryCommand(action, data, std::move(callback));
     return;
   }
-  if (kind_ == "settings") {
+  if (kind_ == "settings" ||
+      (BUILDFLAG(IS_MAC) && kind_ == "about" && action == "settings.start_drag")) {
     HandleSettingsCommand(action, data, std::move(callback));
     return;
   }
@@ -2698,6 +2732,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
       auto weak = weak_.GetWeakPtr();
       {
         base::AutoReset<bool> keep(&keep_open_, true);
+        RecordMove(browser->GetProfile(), kMoveSpace);
         ActivateSpace(browser, *space);
       }
       std::move(callback).Run(JsonOk());
@@ -2920,6 +2955,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
       prefs()->SetBoolean("open.spaces.continue_where_left_off", val->GetBool());
     } else if (*key == "check_default_browser" && val->is_bool()) {
       prefs()->SetBoolean("open.check_default_browser", val->GetBool());
+    } else if (*key == "news_after_update" && val->is_bool()) {
+      prefs()->SetBoolean(kNewsPref, val->GetBool());
     } else if (*key == "warn_on_quit" && val->is_bool()) {
       prefs()->SetBoolean("open.warn_on_quit_shortcut", val->GetBool());
     } else if (*key == "library_enabled" && val->is_bool()) {
@@ -3374,14 +3411,20 @@ void Panel::HandleSettingsCommand(const std::string& action,
 
   if (action == "settings.release_notes") {
     const std::string notes = updates::GetStatus().notes_url;
-    if (auto* target = DialogTarget(profile_))
-      NavigateTo(target, GURL(notes.empty() ? kReleaseNotes : notes));
+    if (auto* target = DialogTarget(profile_)) {
+      if (notes.empty())
+        ShowNews(target);
+      else
+        NavigateTo(target, GURL(notes));
+    }
     return std::move(callback).Run(JsonOk());
   }
 
   if (action == "settings.open_about") {
-    if (auto* target = DialogTarget(profile_))
-      GetPanels(target)->Show("about");
+    if (auto* target = DialogTarget(profile_)) {
+      if (auto* panels = GetPanels(target))
+        panels->Show("about");
+    }
     return std::move(callback).Run(JsonOk());
   }
 
@@ -3417,15 +3460,19 @@ void Panel::Activate(const std::string& id) {
       } else if (update_action_ == "Download") {
         if (auto* target = DialogTarget(profile))
           NavigateTo(target,
-                     GURL(kReleaseNotes));
+                     GURL(kReleasesUrl));
       } else {
         CheckForUpdate();
       }
     } else {
       for (const auto& link : kAboutLinks) {
         if (id == link.id) {
-          if (auto* target = DialogTarget(profile))
-            NavigateTo(target, GURL(link.url));
+          if (auto* target = DialogTarget(profile)) {
+            if (id == "notes")
+              ShowNews(target);
+            else
+              NavigateTo(target, GURL(link.url));
+          }
           break;
         }
       }
@@ -3450,7 +3497,8 @@ void Panel::Activate(const std::string& id) {
         if (!target)
           return;
         if (id == "about") {
-          GetPanels(target)->Show("about");
+          if (auto* panels = GetPanels(target))
+            panels->Show("about");
         } else if (id == "little") {
           auto* tab = target->GetTabStripModel()->GetActiveTab();
           OpenLittleWindow(profile, GURL(), OpenTabData::From(tab).container());
@@ -3502,6 +3550,7 @@ void Panel::Activate(const std::string& id) {
       auto weak = weak_.GetWeakPtr();
       {
         base::AutoReset<bool> keep(&keep_open_, true);
+        RecordMove(browser->GetProfile(), kMoveSpace);
         ActivateSpace(browser, *space);
       }
       if (weak)
@@ -3812,7 +3861,6 @@ void Panel::Settle() {
   settled_ = true;
   auto* browser = window();
   auto* strip = browser->GetTabStripModel();
-  auto* starter = strip->GetActiveTab();
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
@@ -3856,8 +3904,8 @@ void Panel::Settle() {
     data.ApplyIdentity(essential, url, app.text, data.container(),
                        "data:image/svg+xml;base64," + base::Base64Encode(svg));
   }
-  if (starter && !starter->IsPinned() && !ZenSidebarAdded())
-    (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
+  if (!ZenSidebarAdded())
+    FileBasics(browser);
 }
 
 void Panel::Land(LandCallback callback) {
@@ -3945,7 +3993,7 @@ void Panel::Dismiss() {
 Panel* FindDialog(Profile* profile, const std::string& kind) {
   auto& widget = Dialogs::For(profile).WidgetFor(kind);
   return widget && !widget->IsClosed()
-             ? static_cast<Panel*>(widget->GetContentsView())
+             ? static_cast<Panel*>(widget->GetClientContentsView())
              : nullptr;
 }
 
@@ -3972,16 +4020,24 @@ void Panels::MaybeWelcome() {
   auto* profile = owner_->browser()->GetProfile();
   auto* prefs = profile->GetPrefs();
   auto* command = base::CommandLine::ForCurrentProcess();
-  if (profile->IsOffTheRecord() || prefs->GetBoolean(kSeen) ||
+  if (profile->IsOffTheRecord() ||
       WindowSpaces::From(owner_->browser()).little() ||
-      (command->HasSwitch("no-first-run") && !prefs->HasPrefPath(kSeen)) ||
       command->HasSwitch("kiosk"))
     return;
+  if (prefs->GetBoolean(kSeen)) {
+    ShowNewsAfterUpdate(owner_->browser());
+    return;
+  }
+  if (command->HasSwitch("no-first-run") && !prefs->HasPrefPath(kSeen))
+    return;
   prefs->SetBoolean(kSeen, true);
+  SkipNews();
   if (command->HasSwitch("headless") && !command->HasSwitch("automation-socket"))
     return;
   owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1440, 900)));
   Show("welcome");
+  // The setup hides the page until the balloon lands. It is ready by then.
+  PrepareBasics(owner_->browser());
 }
 
 Panel* Panels::Find(const std::string& kind) const {
@@ -3997,6 +4053,9 @@ Panel* Panels::Show(const std::string& kind) {
     site->Close();
   if (kind == "settings" || kind == "about") {
     if (auto* dialog = FindDialog(owner_->browser()->GetProfile(), kind)) {
+#if BUILDFLAG(IS_MAC)
+      dialog->GetWidget()->MoveToActiveFullscreenSpace();
+#endif
       dialog->GetWidget()->Activate();
       return dialog;
     }
@@ -4004,7 +4063,9 @@ Panel* Panels::Show(const std::string& kind) {
     auto& dialogs = Dialogs::For(profile);
     auto& widget = dialogs.WidgetFor(kind);
     auto& delegate = dialogs.DelegateFor(kind);
-    dialogs.SettingsSaver().reset();
+    if (kind == "settings" || !BUILDFLAG(IS_MAC))
+      dialogs.SettingsSaver().reset();
+    widget.reset();  // Release the closed widget before its delegate.
     delegate = std::make_unique<views::WidgetDelegate>();
     delegate->SetCanResize(false);
     delegate->SetCanMaximize(false);
@@ -4013,19 +4074,29 @@ Panel* Panels::Show(const std::string& kind) {
     widget = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET,
-        views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+        BUILDFLAG(IS_MAC) ? views::Widget::InitParams::TYPE_WINDOW
+                          : views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
     params.delegate = delegate.get();
     params.name = kind == "settings" ? "Settings" : "About Open Desktop";
+#if BUILDFLAG(IS_MAC)
+    auto* anchor_view = owner_.get();
+#else
     auto* regular = RegularWindow(profile);
     auto* anchor_view =
         regular ? BrowserView::GetBrowserViewForBrowser(regular) : owner_.get();
+#endif
     const gfx::Size size =
         kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 398);
     gfx::Rect bounds = Centered(anchor_view, size);
     if (kind == "settings") {
       int saved_x = profile->GetPrefs()->GetInteger(kSettingsWinX);
       int saved_y = profile->GetPrefs()->GetInteger(kSettingsWinY);
-      if (saved_x >= 0 && saved_y >= 0) {
+      // A display to the left or above the primary has negative coordinates.
+      const bool saved = BUILDFLAG(IS_MAC)
+                             ? profile->GetPrefs()->HasPrefPath(kSettingsWinX) &&
+                                   profile->GetPrefs()->HasPrefPath(kSettingsWinY)
+                             : saved_x >= 0 && saved_y >= 0;
+      if (saved) {
         auto work = display::Screen::Get()
                         ->GetDisplayNearestWindow(
                             anchor_view->GetWidget()->GetNativeWindow())
@@ -4035,16 +4106,39 @@ Panel* Panels::Show(const std::string& kind) {
         bounds = candidate;
       }
     }
+#if BUILDFLAG(IS_MAC)
+    // A titled Widget owns a NonClientView. Supply its client before Init.
+    delegate->SetCanMinimize(false);
+    delegate->SetCanFullscreen(false);
+    auto* panel = delegate->SetContentsView(
+        std::make_unique<Panel>(profile, nullptr, kind));
+    // AppKit also asks CanActivate() for key status on click and reopen.
+    params.activatable = views::Widget::InitParams::Activatable::kNo;
+    params.native_widget = CreateMacDialogWidget(widget.get());
+    params.bounds = bounds;
+    widget->Init(std::move(params));
+    widget->SetCanAppearInExistingFullscreenSpaces(true);
+    // Keep the renderer drawing while the WebUI is concealed.
+    widget->SetOpacity(1.f / 1024);
+#else
     widget->Init(std::move(params));
     widget->SetBounds(bounds);
     auto* panel = widget->SetContentsView(
         std::make_unique<Panel>(profile, nullptr, kind));
+#endif
     if (kind == "settings") {
       dialogs.SettingsSaver() =
           std::make_unique<DialogBoundsSaver>(profile, widget.get());
     }
     panel->Start();
+#if BUILDFLAG(IS_MAC)
+    // ShowInactive alone orders below the main window on the same screen.
+    // Order in front without becoming key so the compositor can draw.
+    widget->ShowInactive();
+    widget->MoveToActiveFullscreenSpace();
+#else
     widget->Show();
+#endif
     return panel;
   }
   auto panel =
