@@ -104,6 +104,12 @@ const panels = {path: 'panels.html', floats: true};
 export const surfaces = [
   ...['left', 'right'].map(side => ({name: 'sidebar-' + side, path: `sidebar/demo.html?state=cloths&theme=$theme&side=${side}`, size: [280, 640], ready: 900})),
   {name: 'sidebar-pinned', path: 'sidebar/demo.html?state=pinned&theme=$theme', size: [210, 460], ready: 900},
+  {name: 'sidebar-split', path: 'sidebar/demo.html?state=drag&theme=$theme', size: [210, 620], ready: 900,
+    act: `const split = document.querySelector('[data-open=space-page]:not([inert]) [data-open=split]');
+          split.scrollIntoView({block: 'center'});
+          for (const pane of split.children) pane.setAttribute('multiselected', '');
+          split.firstElementChild.setAttribute('selected', '');
+          split.lastElementChild.setAttribute('hover', '');`},
   {name: 'sidebar-folders', path: 'sidebar/demo.html?state=folders&theme=$theme', size: [210, 520], ready: 900},
   {name: 'peek-buttons', path: 'overlay.html', size: [300, 220], floats: true},
   {name: 'new-space', path: 'sidebar.html', size: [260, 460], floats: true, sent: [['editSpace', null]], act: `document.querySelector('[name=name]').value = 'Morning'`},

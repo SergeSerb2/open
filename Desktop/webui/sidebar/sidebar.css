@@ -1395,12 +1395,32 @@ svg[filled] {
   margin: var(--open-tab-margin);
   min-height: var(--open-tab-height);
   background: var(--open-element-bg);
-  &:has([selected]) { background: var(--open-selected-bg); }
+  /* Split panes can both be selected in the tab strip. Only the focused
+     pane gets the sail, including while the other pane is hovered. */
+  &:has(> [selected]) > [data-open='tab'] {
+    &[selected] {
+      color: var(--open-ink);
+      font-weight: 600;
+
+      & > [data-open='tab-background'] {
+        background: var(--open-selected-bg);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--open-sky) 50%, transparent);
+      }
+    }
+
+    &:not([selected]) > [data-open='tab-background'] {
+      background: transparent;
+      box-shadow: none;
+    }
+
+    &:not([selected]):is(:hover, [hover]) > [data-open='tab-background'] {
+      background: var(--open-hover-bg);
+    }
+  }
 
   & > [data-open='tab'] {
     --open-tab-height: 28px;
     --open-tab-padding-inline: 4px;
-    --open-selected-bg: color-mix(in srgb, var(--open-element-bg), transparent 40%);
     --open-selected-shadow: none;
     --open-active-tab-scale: 1;
     flex: 1;
