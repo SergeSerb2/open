@@ -38,7 +38,6 @@
 #include "services/network/public/mojom/early_hints.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "third_party/blink/public/common/loader/url_loader_throttle.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/gurl.h"
@@ -234,7 +233,8 @@ class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
           .url = request.url,
           .from = request.request_initiator.value_or(origin_),
           .ping = IsType(request, Type::kPing) ||
-                  IsType(request, Type::kCspReport)};
+                  IsType(request, Type::kCspReport) ||
+                  request.is_fetch_later_api};
       const auto [control, verdict] = Judge(change);
       if (verdict == Verdict::kBlock) {
         return Block(std::move(client));
@@ -344,16 +344,6 @@ class HoldingThrottle : public content::NavigationThrottle {
   base::WeakPtrFactory<HoldingThrottle> weak_{this};
 };
 
-// The browser itself sends a fetchLater(), often after its page is gone.
-class LaterThrottle : public blink::URLLoaderThrottle {
- public:
-  void WillStartRequest(network::ResourceRequest* request, bool*) override {
-    if (request->is_fetch_later_api && KindOf(*request)) {
-      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
-    }
-  }
-};
-
 // The control of the tab that wants a new connection for messages. Nobody can
 // see what such a connection says, so there is no question about it.
 Control* HeldTab(content::RenderFrameHost* frame) {
@@ -412,18 +402,6 @@ void RestartWorkers(content::BrowserContext* context) {
           workers->StopAllServiceWorkersForStorageKey(key);
         }
       });
-}
-
-std::unique_ptr<blink::URLLoaderThrottle> MaybeStopFetchLater(
-    content::BrowserContext* context,
-    content::FrameTreeNodeId frame) {
-  auto* contents = content::WebContents::FromFrameTreeNodeId(frame);
-  auto* control = contents ? Control::FromWebContents(contents) : nullptr;
-  // Without a tab, nobody knows any more whose request it is.
-  if (contents ? control && control->held() : HasActors(context)) {
-    return std::make_unique<LaterThrottle>();
-  }
-  return nullptr;
 }
 
 bool ChecksConnections(content::RenderFrameHost* frame) {

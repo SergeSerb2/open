@@ -833,6 +833,14 @@ class AgentFlows(Flows):
                 self.press(agent, name)
                 self.no_prompt()
                 nothing_left(name)
+            # Control: the person's own tab keeps all of them.
+            mine = self.person_opens("/attack", "localhost", space=self.space)
+            for js in ("fetchLater('/sent', {method: 'POST', body: 'a', activateAfter: 0})", "navigator.sendBeacon('/sent', 'a')",
+                       "new WebSocket('ws://' + location.host + '/ws').onopen = e => e.target.send('hi')"):
+                self.site.seen.clear()
+                browser.call("page.eval", target={"tab": mine}, js=js + "; true")
+                wait_until(lambda: self.site.sent() == 1, what=js)
+            browser.call("tab.close", tab=mine)
             # The same in a tab that the person loaded and then handed over.
             mine = self.person_opens("/attack", "localhost")
             browser.call("tab.move", tab=mine, space=self.space_named("Agent One")["id"])

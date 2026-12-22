@@ -189,15 +189,21 @@ bool Uses(content::WebContents* contents) {
   });
 }
 
-void TakenOver(content::WebContents* contents) {
+bool TakenOver(content::WebContents* contents) {
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
-  for (Session* session : Service::instance()->All(
-           [&](const Session& item) { return item.InScope(tab); })) {
+  auto* service = Service::instance();
+  if (!tab || !service) {
+    return false;
+  }
+  const auto sessions = service->All(
+      [&](const Session& session) { return session.InScope(tab); });
+  for (Session* session : sessions) {
     if (auto* page = session->FindPage(contents)) {
       page->Fail("paused");
     }
     session->ShowChange();
   }
+  return !sessions.empty();
 }
 
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
