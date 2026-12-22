@@ -21,6 +21,7 @@ expected = {
     framework / "Resources/Info.plist": ".framework",
     framework / "Resources/app_mode-Info.plist": ".app.@APP_MODE_SHORTCUT_ID@",
     helpers / "Chromium Helper.app/Contents/Info.plist": ".helper",
+    helpers / "Chromium Helper (CDM).app/Contents/Info.plist": ".helper.cdm",
     helpers / "Chromium Helper (GPU).app/Contents/Info.plist": ".helper",
     helpers / "Chromium Helper (Renderer).app/Contents/Info.plist": ".helper.renderer",
     helpers / "Chromium Helper (Alerts).app/Contents/Info.plist": ".framework.AlertNotificationService",
