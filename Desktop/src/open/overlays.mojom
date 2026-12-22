@@ -173,6 +173,7 @@ struct PanelModel {
 interface PanelPage {
   Update(PanelModel model);
   ReadRendered() => (bool rendered, string anchor_position);
+  Flush() => ();
 };
 interface PanelHandler {
   Observe(pending_remote<PanelPage> page);
@@ -186,6 +187,7 @@ interface PanelHandler {
   SelectLayout(string layout);
   Advance(array<uint32> essentials);
   Back();
+  Sync() => ();
   Command(string action, string payload) => (string result);
   ReadMediaData(string path, uint32 max_dim) => (string? data_url);
 };
