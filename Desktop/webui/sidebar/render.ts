@@ -395,7 +395,13 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     }
   });
 
-  new ResizeObserver(() => markOverflow(sidebar)).observe(sidebar);
+  // A sidebar that collapses, expands or is dragged changes width on every
+  // frame. Measure the labels once, when the width settles.
+  let settled: number | undefined;
+  new ResizeObserver(() => {
+    clearTimeout(settled);
+    settled = setTimeout(() => markOverflow(sidebar), 100);
+  }).observe(sidebar);
 
   let slide: Animation | undefined;
   return function render(model: SidebarModel): void {

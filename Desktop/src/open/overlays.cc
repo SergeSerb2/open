@@ -1111,9 +1111,6 @@ class Host : public views::View,
   }
   Window* window() const { return view_->browser(); }
   PrefService* prefs() const { return window()->GetProfile()->GetPrefs(); }
-  VerticalTabStripRegionView* strip() const {
-    return view_->vertical_tab_strip_region_view_for_testing();
-  }
   tabs::TabInterface* active() const {
     return window()->GetTabStripModel()->GetActiveTab();
   }

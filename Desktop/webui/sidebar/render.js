@@ -352,7 +352,13 @@ export function mountSidebar(sidebar, actions) {
             actions.close(row.dataset["id"]);
         }
     });
-    new ResizeObserver(() => markOverflow(sidebar)).observe(sidebar);
+    // A sidebar that collapses, expands or is dragged changes width on every
+  // frame. Measure the labels once, when the width settles.
+  let settled;
+  new ResizeObserver(() => {
+    clearTimeout(settled);
+    settled = setTimeout(() => markOverflow(sidebar), 100);
+  }).observe(sidebar);
     let slide;
     return function render(model) {
         if (current && current.activeSpaceId !== model.activeSpaceId) {
