@@ -61,6 +61,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
+#include "open/menu_bar.h"
 #include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
@@ -870,17 +871,18 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("headless"))
       return;
     auto* listener = ui::GlobalAcceleratorListener::GetInstance();
-    if (!listener || listener->IsShortcutHandlingSuspended())
+    if (!listener)
       return;
     profile_.Reset();
     if (!profile ||
         !profile->GetPrefs()->GetBoolean("open.keyboard.global_shortcuts")) {
-      if (registered_)
+      if (std::exchange(registered_, false))
         listener->UnregisterAccelerators(this);
-      registered_ = false;
       return;
     }
     profile_.Observe(profile);
+    // While shortcut handling is suspended this fails, and the next window
+    // activation tries again.
     if (!registered_) {
 #if BUILDFLAG(IS_MAC)
       ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
@@ -982,7 +984,7 @@ class Host : public views::View,
   }
   void OnKeyEvent(ui::KeyEvent* event) override {
     if (event->type() == ui::EventType::kKeyPressed && !event->is_char() &&
-        active() && Key(input::NativeWebKeyboardEvent(*event))) {
+        OverlayKey(view_, input::NativeWebKeyboardEvent(*event))) {
       event->StopPropagation();
     }
   }
@@ -1020,6 +1022,10 @@ class Host : public views::View,
   }
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
     if (!active) {
+      // A waiting shortcut must not run in the background. The queue can also
+      // be draining here, with nothing pending.
+      queued.clear();
+      CancelKey();
       DismissOnBlur();
     } else {
       if (caller_activation_ != browser_activation)
@@ -1547,15 +1553,29 @@ class Host : public views::View,
     return GetWidget()->GetInputMethod()->GetTextInputType() !=
            ui::TEXT_INPUT_TYPE_NONE;
   }
+  // Whether the input method or the field can use this key while it composes.
+  static bool ComposingFieldUses(int code, int mods) {
+#if BUILDFLAG(IS_MAC)
+    // The input method sees the key after this. It has Control and Option
+    // chords of its own.
+    const bool command = mods & kCmd;
+#else
+    // The input method saw the key first and left it.
+    const bool command = mods & (kCtrl | kAlt);
+#endif
+    return !command || IsTextEditingChord(code, mods);
+  }
   // Order: composition text, then a text chord in the focused field, then
   // the shortcut table. In the table a small locked set never waits for the
   // page. Returning false lets the native event continue to the field.
   bool Key(const input::NativeWebKeyboardEvent& event) {
     // An open menu has the keyboard.
-    if ((menu_ && menu_->IsRunning()) || Composing())
+    if (menu_ && menu_->IsRunning())
       return false;
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (Composing() && ComposingFieldUses(code, mods))
+      return false;
     if (code == ui::VKEY_ESCAPE && !mods) {
       auto* ctrl = site_control::SiteControlController::From(window());
       if (ctrl && ctrl->IsOpen()) {
@@ -1708,12 +1728,18 @@ class Host : public views::View,
     page_hung_ = false;
   }
   void FinishKey(bool consumed) {
+    // The user opened the address bar while these keys waited. They were typed
+    // for the page behind it.
+    if (bar()) {
+      CancelKey();
+      return;
+    }
     const Binding binding = *pending;
     const bool repeat = pending_repeat_;
     // Detach the old widget before dispatch. An action can synchronously
     // switch tabs and cancel any outstanding acknowledgement.
     DetachKey();
-    if (!bar() && active() && !repeat) {
+    if (active() && !repeat) {
       if (!consumed) {
         RunAction(window(), binding.action);
       } else if (Policy(binding) == "ask") {
@@ -1812,15 +1838,18 @@ Host* Get(views::View* view) {
 }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
-  auto* profile = profile_.GetSource();
   for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetProfile() != profile || !window->GetWindow()->IsActive())
+    if (!window->GetWindow()->IsActive())
       continue;
-    // Little and unsynced windows keep the in-app binding's behavior too.
-    RunAction(window, "new-little-window");
+    // This key replaces the in-app binding, so it uses the active window's
+    // Profile. Popup and developer tools windows have no in-app binding.
+    if (::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(window)))
+      RunAction(window, "new-little-window");
+    else
+      OpenLittleWindow(window->GetProfile(), GURL(), std::string());
     return;
   }
-  if (auto* child = OpenExternalLittleWindow(profile, GURL()))
+  if (auto* child = OpenExternalLittleWindow(profile_.GetSource(), GURL()))
     ::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(child))
         ->ShowShortcutNotice();
 }
@@ -2192,6 +2221,54 @@ bool RunAction(Window* window, std::string_view id) {
     return Urlbar::Run(view, id);
   return true;
 }
+#if BUILDFLAG(IS_MAC)
+Window* MenuTargetWindow(Profile* profile) {
+  if (profile->IsGuestSession())
+    profile = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  Window* found = nullptr;
+  bool last_active = true;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](Window* window) {
+    if (window->GetProfile() != profile)
+      return true;
+    const bool first = std::exchange(last_active, false);
+    if (window->GetType() != Window::TYPE_NORMAL)
+      return true;
+    const auto& spaces = WindowSpaces::From(window);
+    if (spaces.closing() || (spaces.little() && !first))
+      return true;
+    found = window;
+    return false;
+  });
+  return found;
+}
+bool CanOpenNewTab(Window* window) {
+  auto* host = Get(BrowserView::GetBrowserViewForBrowser(window));
+  return host && host->active() && !host->panels.Find("welcome") &&
+         Urlbar::CanOpen(window, /*newtab=*/true);
+}
+bool CanRunNewTabItem(gfx::NativeWindow window) {
+  auto* view = BrowserView::GetBrowserViewForNativeWindow(window);
+  if (!view)
+    return false;
+  if (view->GetIsNormalType())
+    return chrome::IsCommandEnabled(view->browser(), IDC_NEW_TAB) &&
+           CanOpenNewTab(view->browser());
+  auto* target = MenuTargetWindow(view->browser()->GetProfile());
+  return !target || CanOpenNewTab(target);
+}
+void RunNewTabItem(gfx::NativeWindow window) {
+  auto* source = BrowserView::GetBrowserViewForNativeWindow(window)->browser();
+  auto* target = source->GetType() == Window::TYPE_NORMAL
+                     ? source
+                     : MenuTargetWindow(source->GetProfile());
+  if (!target) {
+    chrome::NewEmptyWindow(source->GetProfile());
+    return;
+  }
+  target->GetWindow()->Activate();
+  RunAction(target, "new-tab");
+}
+#endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key) {
   auto* host = Get(view);
   if (!host || !host->active())
