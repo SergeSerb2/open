@@ -8,17 +8,17 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "open/peek.h"
+#include "open/space_theme.h"
 #include "open/surfaces.h"
 #include "open/tab_data.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
-#include "ui/color/color_provider.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
@@ -29,6 +29,7 @@
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/shadow_value.h"
 #include "ui/gfx/skia_paint_util.h"
+#include "ui/native_theme/native_theme.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/label.h"
@@ -186,7 +187,11 @@ class PaneMotion::Plate : public views::View,
     host_->layer()->SetFillsBoundsOpaquely(false);
     host_->layer()->SetOpacity(0.f);
     wait_.Start(FROM_HERE, kLoadingDelay, this, &Plate::ShowHost);
+    if (!page->IsLoading())
+      WaitForFrame();
   }
+
+  bool waiting() const { return web_contents() != nullptr; }
 
  private:
   void OnThemeChanged() override {
@@ -195,24 +200,25 @@ class PaneMotion::Plate : public views::View,
   }
   void OnBackgroundColorChanged() override { UpdateColors(); }
   void UpdateColors() {
-    if (!GetColorProvider())
+    if (!GetWidget())
       return;
-    std::optional<SkColor> color;
-    if (web_contents())
-      color = web_contents()->GetBackgroundColor();
-    const SkColor plate = SkColorSetA(
-        color.value_or(GetColorProvider()->GetColor(kColorWebContentsBackground)),
-        SK_AlphaOPAQUE);
+    const bool dark = GetNativeTheme()->preferred_color_scheme() ==
+                      ui::NativeTheme::PreferredColorScheme::kDark;
+    SkColor plate = SkColorSetA(
+        dark ? space_theme::kSail.dark : space_theme::kSail.light, SK_AlphaOPAQUE);
+    if (web_contents()) {
+      auto color = web_contents()->GetBackgroundColor();
+      if (color && SkColorGetA(*color) == SK_AlphaOPAQUE &&
+          *color != SK_ColorWHITE)
+        plate = *color;
+    }
     cover_->SetBackground(views::CreateSolidBackground(plate));
     host_->SetEnabledColor(color_utils::GetColorWithMaxContrast(plate));
     cover_->SchedulePaint();
   }
   void ShowHost() {
-    // The load is over, or there was none.
-    if (!web_contents() || !web_contents()->IsLoading()) {
-      Uncover();
+    if (!web_contents())
       return;
-    }
     std::string host = web_contents()->GetVisibleURL().GetHost();
     if (host.starts_with("www."))
       host.erase(0, 4);
@@ -248,8 +254,25 @@ class PaneMotion::Plate : public views::View,
         .SetDuration(base::Milliseconds(80))
         .SetOpacity(cover_->layer(), 0.f, gfx::Tween::LINEAR);
   }
-  void DidFirstVisuallyNonEmptyPaint() override { Uncover(); }
-  void DidStopLoading() override { Uncover(); }
+  // Neither load completion nor Blink's paint notification guarantees a
+  // submitted frame. A document with no visible content only sends the former.
+  void WaitForFrame() {
+    if (web_contents()->GetController().IsInitialNavigation() ||
+        weak_.HasWeakPtrs())
+      return;
+    web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
+        base::BindOnce(&Plate::OnFrame, weak_.GetWeakPtr()));
+  }
+  void OnFrame(bool drawn) {
+    if (drawn)
+      Uncover();
+  }
+  void PrimaryPageChanged(content::Page&) override {
+    weak_.InvalidateWeakPtrs();
+    UpdateColors();
+  }
+  void DidFirstVisuallyNonEmptyPaint() override { WaitForFrame(); }
+  void DidStopLoading() override { WaitForFrame(); }
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
     Uncover();
   }
@@ -309,6 +332,8 @@ bool PaneMotion::Fresh() const {
 PaneMotion::Look PaneMotion::At(const Item& item, double progress) const {
   if (progress >= 1.)
     return item.to;
+  if (item.grows)
+    progress = std::max(0., progress - growth_start_) / (1. - growth_start_);
   const double moved = gfx::Tween::CalculateValue(curve_, progress);
   const double faded =
       std::clamp((progress - item.fade_start) /
@@ -600,8 +625,7 @@ void PaneMotion::UpdatePeekViews() {
     // The load of a new Peek can start after its tab is added.
     const auto* origin = PeekOrigin::Of(page);
     if (!page->CompletedFirstVisuallyNonEmptyPaint() &&
-        (page->IsLoading() || (origin && origin->fresh &&
-                               page->GetController().IsInitialNavigation()))) {
+        (page->IsLoading() || (origin && origin->fresh))) {
       plate_.SetView(contents_->AddChildView(std::make_unique<Plate>(page)));
     }
   }
@@ -720,6 +744,7 @@ void PaneMotion::Start() {
   auto* root = active ? OpenTabData::From(active).parent() : nullptr;
   const std::string shown = active ? OpenTabData::Id(active) : std::string();
   auto* origin = active ? PeekOrigin::Of(active->GetContents()) : nullptr;
+  growth_start_ = 0;
   const bool opens = root && origin && std::exchange(origin->fresh, false);
   bool survives = false;
   bool arrives = false;
@@ -757,6 +782,7 @@ void PaneMotion::Start() {
         auto& item =
             Add(view, FromLink(origin->link, origin->source, bounds), rest);
         item.tab = tab;
+        item.grows = !reduced;
         item.fade_end = .2;
       }
     } else {
@@ -863,14 +889,19 @@ void PaneMotion::Start() {
     if (card != items_.end()) {
       const Look from = card->from, to = card->to;
       const double fade_end = card->fade_end;
+      const bool grows = card->grows;
       Look shadow = around(from);
       shadow.rect.set_height((foreground->height() + 2 * kShadowReach) *
                              from.scale);
       shadow.opacity = 0.f;
       auto& item = Add(shadow_.view(), shadow, around(to));
       item.fade_start = .5;
-      if (plate_)
-        Add(plate_.view(), from, to).fade_end = fade_end;
+      item.grows = grows;
+      if (plate_) {
+        auto& cover = Add(plate_.view(), from, to);
+        cover.grows = grows;
+        cover.fade_end = fade_end;
+      }
     }
   } else if (shadow_) {
     Look here{gfx::RectF(shadow_.view()->bounds()), 1.f, 1.f};
@@ -918,6 +949,10 @@ void PaneMotion::Start() {
 }
 
 void PaneMotion::AnimationProgressed(const gfx::Animation* animation) {
+  // Dim immediately. Give the page the first 40 ms of the opening to
+  // submit its frame, then grow the painted card on the same timeline.
+  if (plate_ && static_cast<Plate*>(plate_.view())->waiting())
+    growth_start_ = std::min(.2, animation->GetCurrentValue());
   for (const auto& item : items_) {
     if (auto* view = item.view->view())
       Show(view, At(item, animation->GetCurrentValue()));

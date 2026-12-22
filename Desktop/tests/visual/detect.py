@@ -11,6 +11,7 @@ A clip fails on:
   reverse  an edge of the page or window moves back against its own direction
   lag      the page's edge trails the window's edge by more than 8 points
   band     the settled page ends more than 8 points inside the pane it belongs to
+  white    a blank white area in a growing Peek on the colored fixture
   plate    a Peek covers its whole rectangle without growing to it
   snap     something that must move is at its end after fewer than 3 positions between
 
@@ -295,6 +296,19 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         "blind_ms": round(float(gaps.max() - 1) * 1000 / clip.index["refresh_hz"], 1),
     }
     found = [e for e in events if inside[0] <= e["frame"] <= z]
+
+    if "grows" in expect:
+        # A moving rectangle can escape the stationary flash test. Neither the
+        # colored fixtures nor Lift's light and dark card fills are white.
+        x0, y0, x1, y1 = (v // TILE for v in pixels(clip, peek))
+        for n in moving:
+            white = cv2.inRange(small[n][y0:y1, x0:x1], (251, 251, 251), (255, 255, 255))
+            hit = max(areas(white, FLASH_TILES), key=lambda c: c[2], default=None)
+            if hit:
+                x, y, w, h = hit[1]
+                found.append({"kind": "white", "frame": n, "until": n,
+                              "box": [(x0 + x) * TILE, (y0 + y) * TILE, w * TILE, h * TILE]})
+                break
 
     # Flat areas in colors the settled pictures do not have.
     low = np.minimum(before, after).astype(np.int16) - 20

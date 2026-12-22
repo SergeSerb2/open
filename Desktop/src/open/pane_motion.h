@@ -111,6 +111,7 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
     // The part of the movement in which the opacity changes.
     double fade_start = 0;
     double fade_end = 1;
+    bool grows = false;
     bool ghost = false;
     // A ghost of a Peek can come back with Undo.
     bool peek = false;
@@ -176,6 +177,7 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   std::vector<base::CallbackListSubscription> leaving_;
 
   std::vector<Item> items_;
+  double growth_start_ = 0;
   gfx::Tween::Type curve_ = gfx::Tween::LINEAR;
   gfx::LinearAnimation animation_;
   // The page area owns these, and can destroy them first.
