@@ -268,13 +268,12 @@ void main() {
   vec2 w = fwidth(m);
   vec2 slope = (texture(uCreases, m * vec2(.21, .19)).xy - .5) * .085 * (1. - uCalm);
   n = normalize(n - vec3(slope.x, 0., slope.y));
-  vec2 g = abs(fract(m * 11.5) - .5);
-  vec2 weave = smoothstep(.5 - w * 11.5 - .035, vec2(.5), g);
-  float rip = max(weave.x, weave.y) * clamp(1.3 - max(w.x, w.y) * 26., 0., 1.);
+  // A fine grain and no lines: a grid looks like graph paper.
+  float grain = cos(m.x * 290.) * cos(m.y * 290.) * clamp(1.3 - max(w.x, w.y) * 140., 0., 1.);
   vec2 edge = min(m, uSpan - m);
   float hem = 1. - smoothstep(.055, .055 + w.x * 1.5, min(edge.x, edge.y));
   float stitch = (1. - smoothstep(.008, .008 + w.x * 1.5, abs(min(edge.x, edge.y) - .075))) * step(.35, fract((edge.x < edge.y ? m.y : m.x) * 9.));
-  ink *= 1. - .05 * rip - .20 * hem - .22 * stitch;
+  ink *= 1. - .02 * grain - .20 * hem - .22 * stitch;
   float lit = max(0., dot(n, uSunward)), behind = max(0., -dot(n, uSunward));
   vec3 c = ink * (uDaylight * (lit * .86 + behind * .5 + .14) + shell(n) * .70);
   float shine = pow(max(dot(n, normalize(view + uSunward)), 0.), 24.) * .05;
