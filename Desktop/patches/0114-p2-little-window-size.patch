@@ -1,0 +1,24 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2342,8 +2342,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   registry->RegisterStringPref("open.layout", "single");
+   registry->RegisterBooleanPref("open.recommended_perf", true);
+   registry->RegisterBooleanPref("open.welcome.seen", false);
+-  registry->RegisterIntegerPref("open.little.width", 1200);
+-  registry->RegisterIntegerPref("open.little.height", 800);
++  registry->RegisterIntegerPref("open.little.width", 1185);
++  registry->RegisterIntegerPref("open.little.height", 832);
+   registry->RegisterBooleanPref("open.little.intro_dismissed", false);
+   registry->RegisterBooleanPref("open.little.shortcut_notice_dismissed", false);
+   registry->RegisterBooleanPref("open.keyboard.global_shortcuts", true);
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -798,7 +798,7 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumSize(
+     const views::View* host) const {
+   const auto frame = open_desktop::GetFrameMode(views().browser_view);
+   if (frame.little)
+-    return frame.urlbar_only ? gfx::Size(680, 66) : gfx::Size(400, 300);
++    return frame.urlbar_only ? gfx::Size(490, 66) : gfx::Size(360, 240);
+   auto params = delegate().GetBrowserLayoutParams(/*use_browser_bounds=*/true);
+ 
+   // This is a simplified version of the same method in

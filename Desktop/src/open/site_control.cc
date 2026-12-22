@@ -75,6 +75,7 @@
 #include "open/chrome_views.h"
 #include "open/container_cookies.h"
 #include "open/container_permissions.h"
+#include "open/protected_media.h"
 #include "open/floating_view.h"
 #include "open/overlays.h"
 #include "open/panels.h"
@@ -504,6 +505,7 @@ class SiteView : public SiteBase,
     }
     if (action != "security" && action != "bookmark" &&
         action != "screenshot" && action != "manage" && action != "store" &&
+        action != "cookies" &&
         !(action == "settings" && url.SchemeIsHTTPOrHTTPS()) &&
         !(action == "reader" && reader_ &&
           chrome::IsCommandEnabled(browser, IDC_SHOW_READING_MODE)))
@@ -518,9 +520,11 @@ class SiteView : public SiteBase,
       chrome::ScreenshotCapture(browser);
     else if (action == "reader")
       chrome::ExecuteCommand(browser, IDC_SHOW_READING_MODE);
-    else if (action == "manage" || action == "store" || action == "settings") {
+    else if (action == "manage" || action == "store" || action == "cookies" ||
+             action == "settings") {
       const GURL dest(
-          action == "manage" ? "chrome://extensions/"
+          action == "manage"    ? "chrome://extensions/"
+          : action == "cookies" ? "chrome://settings/cookies"
           : action == "store"
               ? "https://chromewebstore.google.com/"
               : "chrome://settings/content/siteDetails?site=" +
@@ -831,6 +835,10 @@ base::DictValue SiteControlController::GetState() const {
                          url)
                      ? "allow"
                      : "block"));
+    if (auto media = protected_media::ReadSite(contents))
+      permissions.Append(base::DictValue()
+                             .Set("id", "protected-media")
+                             .Set("state", *media ? "allow" : "block"));
     if (OffersDeveloperMode(profile, contents))
       permissions.Append(base::DictValue()
                              .Set("id", "developer-mode")
@@ -851,12 +859,23 @@ base::DictValue SiteControlController::GetState() const {
       .Set("boost_enabled", boost_enabled)
       .Set("boosting", boosting)
       .Set("addons", std::move(addons))
+      .Set("blocks_third_party_cookies",
+           CookieSettingsFactory::GetForProfile(profile)
+               ->ShouldBlockThirdPartyCookies())
       .Set("permissions", std::move(permissions));
 }
 
 std::string SiteControlController::SetPermission(tabs::TabInterface* tab,
                                                  std::string_view permission,
                                                  std::string_view state) {
+  if (permission == "protected-media") {
+    if (state != "allow" && state != "block")
+      return "invalid_args";
+    if (!tab->GetContents() || !protected_media::IsSupported())
+      return "rejected";
+    protected_media::SetSite(tab->GetContents(), state == "allow");
+    return {};
+  }
   auto type = LookupPermissionType(permission);
   if (!type.has_value()) {
     return "invalid_args";
@@ -921,6 +940,20 @@ std::pair<std::string, std::string> SiteControlController::TogglePermission(
       return {"rejected", ""};
     surface()->Update();
     return {"", enable ? "allow" : "block"};
+  }
+  if (permission == "protected-media") {
+    const auto media = protected_media::ReadSite(contents);
+    if (!media)
+      return {"no_such_element", ""};
+    if (*media) {
+      protected_media::SetSite(contents, false);
+      surface()->Update();
+      return {"", "block"};
+    }
+    // The prompt needs the same place on screen.
+    Close();
+    protected_media::SetSite(contents, true);
+    return {"", protected_media::ReadSite(contents) == true ? "allow" : "ask"};
   }
   if (permission == "developer-mode" &&
       OffersDeveloperMode(profile, contents)) {

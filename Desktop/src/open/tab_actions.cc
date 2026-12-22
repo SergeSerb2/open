@@ -4,17 +4,22 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -27,6 +32,11 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "open/peek.h"
+#include "open/sidebar_import.h"
+#include "open/sidebar_store.h"
+#include "ui/base/base_window.h"
 #include "ui/base/accelerators/accelerator.h"
 
 namespace open_desktop {
@@ -35,21 +45,8 @@ namespace {
 bool creating_unsynced_window = false;
 bool creating_little_window = false;
 
-// The strip owns the order. Insert at the end of the destination run, or at
-// its start when removing an Essential.
-void Place(tabs::TabInterface* tab, bool first) {
-  auto* window = tab->GetBrowserWindowInterface();
-  auto* strip = window->GetTabStripModel();
-  int from = strip->GetIndexOfTab(tab);
-  int to = WindowSpaces::From(window).ConstrainIndex(
-      *strip, tab, first ? 0 : strip->count(), from);
-  if (from != to) {
-    strip->MoveWebContentsAt(from, to, false);
-  }
-}
-
-void SwitchAway(tabs::TabInterface* tab,
-                const Folder* excluded_folder = nullptr) {
+// Selects another tab before `tab` leaves the Space together with `leaving`.
+void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
   auto* window = tab->GetBrowserWindowInterface();
   auto& spaces = WindowSpaces::From(window);
   tabs::TabInterface* recent = nullptr;
@@ -58,7 +55,7 @@ void SwitchAway(tabs::TabInterface* tab,
         (!tab->IsSplit() || other->GetSplit() != tab->GetSplit()) &&
         !OpenTabData::From(other).parent() &&
         OpenTabData::From(other).Visible(spaces) &&
-        (!excluded_folder || !spaces.Contains(*excluded_folder, other)) &&
+        !std::ranges::contains(leaving, other) &&
         (!recent || OpenTabData::From(other).last_selected() >
                         OpenTabData::From(recent).last_selected())) {
       recent = other;
@@ -70,6 +67,76 @@ void SwitchAway(tabs::TabInterface* tab,
     spaces.EnsureBlank(window, /*select=*/true);
   } else {
     chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+  }
+}
+
+void CloseHandle(tabs::TabHandle handle) {
+  if (auto* tab = handle.Get()) {
+    auto* window = tab->GetBrowserWindowInterface();
+    if (auto* host = PeekUndoHost::Get(window))
+      host->HidePeekUndo(OpenTabData::Id(tab));
+    window->GetTabStripModel()->CloseTab(handle, CLOSE_NONE);
+  }
+}
+
+// Closes the stack from below, so that the page on screen goes last.
+void ClosePeeks(tabs::TabInterface* source) {
+  std::vector<tabs::TabHandle> handles;
+  for (auto* peek : OpenTabData::From(source).peeks())
+    handles.push_back(peek->GetHandle());
+  for (auto handle : handles)
+    CloseHandle(handle);
+}
+
+// The windows that share the sidebar of `window`, itself included, in a fixed
+// order. Activating a window must not change the order of its sidebar.
+std::vector<BrowserWindowInterface*> Owners(BrowserWindowInterface* window) {
+  auto owners = WindowSpaces::From(window).Peers(window);
+  owners.push_back(window);
+  std::ranges::sort(owners, {},
+                    [](auto* owner) { return owner->GetSessionID().id(); });
+  return owners;
+}
+
+bool InSidebar(const WindowSpaces& spaces, const tabs::TabInterface* tab) {
+  const auto& data = OpenTabData::From(tab);
+  return !data.parent() && !data.lock_tab() &&
+         (data.kind() == TabKind::kEssential ||
+          std::ranges::contains(spaces.all(), data.space(), &Space::id));
+}
+
+// Fills the places that sidebar tabs have in this strip in sidebar order.
+// Previews and the blank keep their places.
+void ArrangeStrip(BrowserWindowInterface* window,
+                  const std::vector<std::string>& ids) {
+  auto& spaces = WindowSpaces::From(window);
+  auto* strip = window->GetTabStripModel();
+  auto arranging = spaces.BeginArrange();
+  // Only members of this strip can take its places, each of them once.
+  std::vector<tabs::TabInterface*> plan;
+  std::set<std::string> seen;
+  for (const auto& id : ids) {
+    auto* tab = OpenTabData::Find(window->GetProfile(), id);
+    if (tab && tab->GetBrowserWindowInterface() == window &&
+        InSidebar(spaces, tab) && seen.insert(id).second)
+      plan.push_back(tab);
+  }
+  int place = 0;
+  for (auto* tab : plan) {
+    const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+    if (panes.front() != tab)
+      continue;
+    while (!InSidebar(spaces, strip->GetTabAtIndex(place)))
+      ++place;
+    const int from = strip->GetIndexOfTab(tab);
+    if (from != place) {
+      if (tab->IsSplit())
+        strip->MoveSplitTo(*tab->GetSplit(), place, tab->IsPinned(),
+                           std::nullopt);
+      else
+        strip->MoveWebContentsAt(from, place, /*select_after_move=*/false);
+    }
+    place += static_cast<int>(panes.size());
   }
 }
 
@@ -109,34 +176,88 @@ void RestorePreview(BrowserWindowInterface* window) {
   auto& spaces = WindowSpaces::From(window);
   if (!spaces.closing() && !spaces.transferring() &&
       !spaces.placeholder_tab().empty()) {
-    auto* tab = OpenTabData::Find(spaces.placeholder_tab());
+    auto* tab =
+        OpenTabData::Find(window->GetProfile(), spaces.placeholder_tab());
     if (tab && !OpenTabData::From(tab).Locked(spaces))
       ActivateInWindow(window, tab);
   }
 }
 
-// A window's activation order must not change the shared sidebar order.
-// Each strip supplies its native runs and split groups exactly once.
-Panes SidebarTabs(BrowserWindowInterface* window) {
+std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
+                                      bool strip_wins) {
   auto& spaces = WindowSpaces::From(window);
-  auto owners = spaces.Peers(window);
-  owners.push_back(window);
-  std::ranges::sort(owners, {},
-                    [](auto* owner) { return owner->GetSessionID().id(); });
-  Panes tabs;
-  for (auto* owner : owners) {
+  std::vector<OrderedTab> tabs;
+  int index = 0;
+  for (auto* owner : Owners(window)) {
+    std::optional<split_tabs::SplitTabId> split;
     for (auto* tab : *owner->GetTabStripModel()) {
+      if (!InSidebar(spaces, tab))
+        continue;
       const auto& data = OpenTabData::From(tab);
-      if (!data.parent() && !data.lock_tab() &&
-          (data.kind() == TabKind::kEssential || spaces.Find(data.space())))
-        tabs.push_back(tab);
+      tabs.push_back({OpenTabData::Id(tab), data.kind(), data.space(),
+                      data.folder().value_or(""), index,
+                      split && tab->GetSplit() == split});
+      split = tab->GetSplit();
     }
+    ++index;
   }
-  if (spaces.has_synced_order())
-    std::ranges::stable_sort(tabs, {}, [&](auto* tab) {
-      return spaces.SyncedPosition(OpenTabData::Id(tab));
-    });
+  return ArrangeIds(spaces.all(), spaces.folders(), tabs, spaces.Order(window),
+                    strip_wins);
+}
+
+Panes SidebarTabs(BrowserWindowInterface* window) {
+  Panes tabs;
+  for (const auto& id : SidebarItems(window)) {
+    if (auto* tab = OpenTabData::Find(window->GetProfile(), id))
+      tabs.push_back(tab);
+  }
   return tabs;
+}
+
+void SettleOrder(BrowserWindowInterface* window) {
+  auto items = SidebarItems(window);
+  WindowSpaces::From(window).Order(window) = std::move(items);
+}
+
+void ApplyOrder(BrowserWindowInterface* window,
+                std::vector<std::string> order) {
+  auto& saved = WindowSpaces::From(window).Order(window);
+  saved = std::move(order);
+  const auto items = SidebarItems(window, /*strip_wins=*/false);
+  saved = items;
+  const auto owners = Owners(window);
+  for (auto* owner : owners)
+    ArrangeStrip(owner, items);
+  // Save notifies peer observers, so update every window before publishing.
+  for (auto* owner : owners)
+    WindowSpaces::From(owner).Save(owner);
+}
+
+void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
+                                 const std::vector<std::string>& ordered_ids) {
+  // The strips still have the old order. Read it before the Spaces change, or
+  // their tabs would exchange places with those of other Spaces.
+  auto items = SidebarItems(window);
+  for (auto* owner : Owners(window)) {
+    auto& state = From(owner);
+    std::vector<Space> reordered;
+    reordered.reserve(state.spaces_.size());
+    base::flat_set<std::string> seen;
+    for (const auto& id : ordered_ids) {
+      if (!seen.insert(id).second)
+        continue;
+      auto it = std::ranges::find(state.spaces_, id, &Space::id);
+      if (it != state.spaces_.end())
+        reordered.push_back(*it);
+    }
+    // Omitted Spaces keep their relative order at the end.
+    for (const auto& space : state.spaces_) {
+      if (seen.insert(space.id).second)
+        reordered.push_back(space);
+    }
+    state.spaces_ = std::move(reordered);
+  }
+  ApplyOrder(window, std::move(items));
 }
 
 void ActivateInWindow(BrowserWindowInterface* window,
@@ -148,12 +269,13 @@ void ActivateInWindow(BrowserWindowInterface* window,
       data.Locked(WindowSpaces::From(window)))
     return;
   if (source != window) {
+    CloseDismissedPeeks(source);
     auto* from = source->GetTabStripModel();
     auto* to = window->GetTabStripModel();
     auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
     Panes previews, owners;
     for (auto* pane : panes) {
-      if (auto* preview = OpenTabData::From(pane).glance()) {
+      for (auto* preview : OpenTabData::From(pane).peeks()) {
         previews.push_back(preview);
         owners.push_back(pane);
       }
@@ -168,14 +290,16 @@ void ActivateInWindow(BrowserWindowInterface* window,
       }
     }
     auto& source_spaces = WindowSpaces::From(source);
+    const bool shared = std::ranges::contains(Owners(window), source);
+    if (shared)
+      SettleOrder(window);
     auto moving = source_spaces.BeginTransfer();
     if (!departed_active.empty())
       source_spaces.SetPlaceholder(source, departed_active);
     // An empty strip closes its window. Exchange the receiving window's
-    // outgoing tab when possible. A normal New Tab keeps the strip alive
-    // during the exchange and is removed as soon as the handoff commits.
+    // outgoing tab when possible. The blank keeps the strip alive during the
+    // exchange, and stays under the preview when there is no such tab.
     tabs::TabInterface* exchange = nullptr;
-    tabs::TabInterface* temporary = nullptr;
     if (static_cast<size_t>(from->count()) == panes.size() + previews.size()) {
       auto* outgoing = to->GetActiveTab();
       if (exchange_active && outgoing && !outgoing->IsSplit() &&
@@ -183,9 +307,7 @@ void ActivateInWindow(BrowserWindowInterface* window,
           !OpenTabData::From(outgoing).parent() &&
           !OpenTabData::From(outgoing).glance())
         exchange = outgoing;
-      chrome::NewTab(source, NewTabTypes::kNoUserAction);
-      temporary = from->GetActiveTab();
-      CHECK(temporary && !std::ranges::contains(panes, temporary));
+      source_spaces.EnsureBlank(source, /*select=*/true);
     }
     for (auto* preview : previews) {
       OpenTabData::From(preview).Detach();
@@ -202,14 +324,10 @@ void ActivateInWindow(BrowserWindowInterface* window,
           index, std::move(detached),
           pinned ? AddTabTypes::ADD_PINNED : AddTabTypes::ADD_NONE);
     }
-    size_t i = 0;
-    for (auto* pane : panes) {
-      if (i < previews.size() && owners[i] == pane) {
-        auto* preview = previews[i++];
-        auto detached = from->DetachTabForInsertion(preview->GetHandle());
-        to->InsertDetachedTabAt(to->count(), std::move(detached), 0);
-        OpenTabData::From(preview).Attach(pane, preview);
-      }
+    for (size_t i = 0; i < previews.size(); ++i) {
+      auto detached = from->DetachTabForInsertion(previews[i]->GetHandle());
+      to->InsertDetachedTabAt(to->count(), std::move(detached), 0);
+      OpenTabData::From(previews[i]).Attach(owners[i], previews[i]);
     }
     if (exchange) {
       const bool pin = exchange->IsPinned();
@@ -218,8 +336,11 @@ void ActivateInWindow(BrowserWindowInterface* window,
           source_spaces.ConstrainIndex(*from, exchange, from->count()),
           std::move(detached),
           pin ? AddTabTypes::ADD_PINNED : AddTabTypes::ADD_NONE);
-      from->CloseTab(temporary->GetHandle(), CLOSE_NONE);
+      from->ActivateTab(exchange->GetHandle());
+      source_spaces.DiscardUnusedBlank(source);
     }
+    if (shared)
+      ApplyOrder(window, WindowSpaces::From(window).Order(window));
   }
   WindowSpaces::From(window).ClearPlaceholder(window);
   ActivateTab(tab);
@@ -260,6 +381,11 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer) {
     if (data.kind() != TabKind::kEssential && !peer_spaces.Find(data.space())) {
       continue;
     }
+    // Each window opens with a New Tab page. Do not collect the unused ones.
+    if (OpenTabData::UnusedNewTab(tab) &&
+        OpenTabData::Id(tab) != peer_placeholder) {
+      continue;
+    }
     if (tab->IsSplit()) {
       if (SplitPanes(tab).front() == tab) {
         groups.push_back(tab);
@@ -298,7 +424,8 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer) {
     peer_spaces.ClearPlaceholder(peer);
     ActivateTab(restore_active);
   }
-  peer_spaces.Save(peer);
+  // SidebarStore::WindowClosing() saved the order that had both windows.
+  ApplyOrder(peer, peer_spaces.Order(peer));
 }
 
 Panes SplitPanes(tabs::TabInterface* tab) {
@@ -375,7 +502,10 @@ std::string CreateSplit(Panes panes,
     if (auto id = pane->GetSplit()) {
       strip->RemoveSplit(*id);
     }
-    OpenTabData::From(pane).SetGrid(pane, layout == "grid");
+    // A restored grid knows on which side its single pane is.
+    auto& data = OpenTabData::From(pane);
+    if (!restore || data.grid() != (layout == "grid"))
+      data.SetGrid(pane, layout == "grid");
   }
   // Chromium builds a split in strip order. Put the requested panes in
   // that order first, even when they were inserted newest first.
@@ -430,6 +560,106 @@ void RemovePane(tabs::TabInterface* tab) {
   }
 }
 
+namespace {
+
+// Waits for a page that asks its own questions before it closes. Undo is on
+// offer only after the page has really closed.
+class PeekClosing : public content::WebContentsObserver {
+ public:
+  PeekClosing(content::WebContents* page, tabs::TabInterface* copy)
+      : content::WebContentsObserver(page),
+        copy_(copy->GetHandle()),
+        window_(copy->GetBrowserWindowInterface()->GetWeakPtr()) {}
+
+ private:
+  void WebContentsDestroyed() override {
+    if (auto* copy = copy_.Get(); copy && window_) {
+      if (auto* host = PeekUndoHost::Get(window_.get()))
+        host->ShowPeekUndo(OpenTabData::Id(copy));
+    }
+    delete this;
+  }
+  void BeforeUnloadDialogCancelled() override {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&CloseHandle, copy_));
+    delete this;
+  }
+
+  tabs::TabHandle copy_;
+  base::WeakPtr<BrowserWindowInterface> window_;
+};
+
+void DismissPeek(tabs::TabInterface* preview) {
+  auto* window = preview->GetBrowserWindowInterface();
+  auto* strip = window->GetTabStripModel();
+  auto* parent = OpenTabData::From(preview).parent();
+  auto* page = preview->GetContents();
+  if (page->NeedToFireBeforeUnload()) {
+    // This page has a say in its closing, so it cannot wait out of sight.
+    // Undo loads its history again.
+    auto copy = page->Clone();
+    if (const auto* origin = PeekOrigin::Of(page))
+      PeekOrigin::Set(copy.get(), origin->source, origin->link);
+    const auto handle = preview->GetHandle();
+    const int index = strip->InsertWebContentsAt(
+        strip->count(), std::move(copy), AddTabTypes::ADD_NONE);
+    auto* stand_in = strip->GetTabAtIndex(index);
+    auto& data = OpenTabData::From(stand_in);
+    data.Attach(parent, stand_in);
+    data.Dismiss(base::BindOnce(&CloseHandle, stand_in->GetHandle()));
+    new PeekClosing(page, stand_in);
+    strip->CloseTab(handle, CLOSE_USER_GESTURE);
+    return;
+  }
+  if (auto* origin = PeekOrigin::Of(page))
+    origin->muted = page->IsAudioMuted();
+  page->SetAudioMuted(true);
+  OpenTabData::From(preview).Dismiss(
+      base::BindOnce(&CloseHandle, preview->GetHandle()));
+  ActivateTab(parent);
+  if (auto* host = PeekUndoHost::Get(window))
+    host->ShowPeekUndo(OpenTabData::Id(preview));
+}
+
+// An Essential belongs to every Space and stays in its place. Its page joins
+// the split as a normal tab of this Space.
+tabs::TabInterface* CopyToSpace(tabs::TabInterface* essential) {
+  auto* strip = essential->GetBrowserWindowInterface()->GetTabStripModel();
+  return strip->GetTabAtIndex(strip->InsertWebContentsAt(
+      strip->count(), essential->GetContents()->Clone(),
+      AddTabTypes::ADD_NONE));
+}
+
+}  // namespace
+
+void CloseDismissedPeeks(BrowserWindowInterface* window) {
+  std::vector<tabs::TabHandle> dismissed;
+  for (auto* tab : *window->GetTabStripModel()) {
+    if (OpenTabData::From(tab).dismissed())
+      dismissed.push_back(tab->GetHandle());
+  }
+  for (auto handle : dismissed)
+    CloseHandle(handle);
+}
+
+bool UndoPeek(BrowserWindowInterface* window, const std::string& id) {
+  auto* tab = OpenTabData::Find(window->GetProfile(), id);
+  if (!tab || tab->GetBrowserWindowInterface() != window)
+    return false;
+  auto& data = OpenTabData::From(tab);
+  auto* parent = data.parent();
+  if (!data.dismissed() || !parent)
+    return false;
+  if (auto* origin = PeekOrigin::Of(tab->GetContents())) {
+    tab->GetContents()->SetAudioMuted(origin->muted);
+    origin->fresh = true;
+  }
+  data.Attach(parent, tab);
+  tab->GetContents()->GetController().LoadIfNecessary();
+  ActivateTab(tab);
+  return true;
+}
+
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   auto* strip = window->GetTabStripModel();
   auto* preview = strip->GetActiveTab();
@@ -437,28 +667,39 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   if (!parent) {
     return false;
   }
-  auto panes = parent->IsSplit() ? SplitPanes(parent) : Panes{parent};
-  if (command == GlanceCommand::kSplit &&
-      (panes.size() == 4 ||
-       OpenTabData::From(parent).kind() == TabKind::kEssential)) {
-    return false;
-  }
   if (command == GlanceCommand::kClose) {
-    strip->CloseTab(preview->GetHandle(), CLOSE_USER_GESTURE);
+    DismissPeek(preview);
     return true;
   }
-  OpenTabData::From(preview).Detach();
   auto& spaces = WindowSpaces::From(window);
+  const bool split = command == GlanceCommand::kSplit;
+  if (split && parent->IsSplit() && SplitPanes(parent).size() == 4) {
+    spaces.ShowSplitLimit();
+    return false;
+  }
+  OpenTabData::From(preview).Detach();
   OpenTabData::From(preview).Move(preview, spaces.active());
+  if (split && OpenTabData::From(parent).kind() == TabKind::kEssential) {
+    CreateSplit({CopyToSpace(parent), preview}, "vsep");
+    return true;
+  }
+  auto panes = parent->IsSplit() ? SplitPanes(parent) : Panes{parent};
   const auto& owner = OpenTabData::From(parent);
   if (owner.folder()) {
     MoveTabToFolder(preview, spaces.FindFolder(*owner.folder()));
-  } else if (parent->IsPinned() && command == GlanceCommand::kSplit) {
+  } else if (parent->IsPinned() && split) {
     SetTabKind(preview, TabKind::kPinned);
   }
-  if (command == GlanceCommand::kSplit) {
+  if (split) {
+    // The source page is on screen again. The Peeks between it and the new
+    // pane have no place there.
+    std::vector<tabs::TabHandle> below;
+    for (auto* peek : owner.peeks())
+      below.push_back(peek->GetHandle());
     panes.push_back(preview);
     CreateSplit(std::move(panes), "vsep");
+    for (auto handle : below)
+      CloseHandle(handle);
   } else {
     const int from = strip->GetIndexOfTab(preview);
     const int last = strip->GetIndexOfTab(panes.back());
@@ -499,12 +740,26 @@ void ActivateTab(tabs::TabInterface* tab) {
   if (data.lock_tab() ||
       data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())))
     return;
+  // Activating it again starts no load that could ask.
+  if (data.MissingContainer() && tab->IsActivated())
+    HoldMissingContainer(tab);
   if (auto* preview = OpenTabData::From(tab).glance()) {
     tab = preview;
   }
   tab->GetBrowserWindowInterface()->GetTabStripModel()->ActivateTab(
       tab->GetHandle());
   tab->GetContents()->Focus();
+}
+
+tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
+                                const Space& space) {
+  // Only the tab that this Space showed last may load.
+  auto* last = OpenTabData::Find(window->GetProfile(), space.last_tab);
+  return last && std::ranges::contains(SidebarTabs(window), last) &&
+                 OpenTabData::From(last).VisibleIn(WindowSpaces::From(window),
+                                                   space.id)
+             ? last
+             : nullptr;
 }
 
 void ActivateSpace(BrowserWindowInterface* window,
@@ -521,22 +776,15 @@ void ActivateSpace(BrowserWindowInterface* window,
     return;
   spaces.lock_state.settle.Stop();
   spaces.lock_state.waiting_for.clear();
-  tabs::TabInterface* recent = nullptr;
-  for (auto* tab : SidebarTabs(window)) {
-    if (!OpenTabData::From(tab).parent() &&
-        OpenTabData::From(tab).space() == space.id) {
-      if (OpenTabData::Id(tab) == space.last_tab) {
-        recent = tab;
-        break;
-      }
-      if (!recent || OpenTabData::From(tab).last_selected() >
-                         OpenTabData::From(recent).last_selected()) {
-        recent = tab;
-      }
-    }
-  }
-  if (recent) {
-    ActivateInWindow(window, recent);
+  if (auto* last = TabToResume(window, space)) {
+    const bool essential =
+        OpenTabData::From(last).kind() == TabKind::kEssential;
+    if (essential)
+      spaces.SelectEssentialIn(space);
+    ActivateInWindow(window, last);
+    // The same Essential can already be active for the previous Space.
+    if (essential)
+      spaces.Selected(last);
   } else {
     spaces.ClearPlaceholder(window);
     spaces.SelectEmpty(space);
@@ -552,7 +800,8 @@ bool DeleteSpace(BrowserWindowInterface* window,
                  std::string id,
                  bool user_gesture) {
   auto& spaces = WindowSpaces::From(window);
-  if (spaces.all().size() <= 1 || !spaces.Find(id) || spaces.Locked(id))
+  if (spaces.all().size() <= 1 || !spaces.Find(id) || spaces.Locked(id) ||
+      !SidebarRefusal(window).empty())
     return false;
   std::string fallback_space;
   for (const auto& s : spaces.all()) {
@@ -607,14 +856,6 @@ bool DeleteSpace(BrowserWindowInterface* window,
         return false;
     }
   }
-  // Essentials survive Space deletion; clear any dangling Space reference.
-  for (auto* w : windows) {
-    for (auto* tab : *w->GetTabStripModel()) {
-      auto& data = OpenTabData::From(tab);
-      if (data.kind() == TabKind::kEssential && data.space() == id)
-        data.Move(tab, fallback_space);
-    }
-  }
   spaces.RemoveSpace(window, id);
   return !spaces.Find(id);
 }
@@ -632,11 +873,8 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
   const auto [number, cycle] = GetSpaceShortcutModifiers();
   if (key.key_code() == ui::VKEY_ESCAPE && !key.modifiers()) {
     auto* tab = window->GetTabStripModel()->GetActiveTab();
-    if (tab && OpenTabData::From(tab).parent()) {
-      return OpenTabData::From(tab).ConfirmEscape(tab) ||
-             RunGlance(window, GlanceCommand::kClose);
-    }
-    return false;
+    return tab && OpenTabData::From(tab).parent() &&
+           RunGlance(window, GlanceCommand::kClose);
   }
   auto& spaces = WindowSpaces::From(window);
   const auto& list = spaces.all();
@@ -671,8 +909,14 @@ void CycleSpace(BrowserWindowInterface* window, bool next) {
   ActivateSpace(window, list[index], /*cycling=*/true);
 }
 
+std::string SidebarRefusal(BrowserWindowInterface* window) {
+  return WindowSpaces::From(window).Shares(window)
+             ? std::string(SidebarStore::For(window->GetProfile())->Refusal())
+             : std::string();
+}
+
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
-  auto& data = OpenTabData::From(tab);
+  const auto& data = OpenTabData::From(tab);
   const auto& state = WindowSpaces::From(tab->GetBrowserWindowInterface());
   if (data.lock_tab() || data.Locked(state) ||
       (data.kind() == TabKind::kEssential && state.Locked(state.active())))
@@ -680,62 +924,24 @@ std::string SetTabKind(tabs::TabInterface* tab, TabKind kind) {
   if (data.kind() == kind) {
     return {};
   }
-  auto* strip = tab->GetBrowserWindowInterface()->GetTabStripModel();
-  if (tab->GetBrowserWindowInterface()->GetProfile()->IsOffTheRecord()) {
+  auto* window = tab->GetBrowserWindowInterface();
+  if (window->GetProfile()->IsOffTheRecord()) {
     return "private-window";
   }
-  if (tab->IsSplit()) {
-    return "split";
-  }
-  if (kind == TabKind::kEssential) {
-    auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
-    if (spaces.separate_essentials()) {
-      if (const auto* active_space = spaces.Find(spaces.active());
-          active_space && data.container() != active_space->container) {
-        return "container-mismatch";
-      }
-    }
-    size_t count = 0;
-    for (auto* other : SidebarTabs(tab->GetBrowserWindowInterface())) {
-      const auto& candidate = OpenTabData::From(other);
-      count += candidate.kind() == TabKind::kEssential &&
-               (!spaces.separate_essentials() ||
-                candidate.container() == data.container());
-    }
-    if (count >= 12) {
-      return "essentials-limit";
-    }
-  }
-  const bool demoting = data.kind() == TabKind::kEssential;
-  data.SetKind(tab, kind);
-  if (tab->IsPinned() == (kind != TabKind::kNormal)) {
-    // Switching between Essential and pinned stays in the pinned collection.
-    Place(tab, demoting);
-  } else {
-    strip->SetTabPinned(tab->GetHandle(), kind != TabKind::kNormal);
-  }
-  return {};
+  return MoveItems(window, {OpenTabData::Id(tab)},
+                   {.section = kind,
+                    .space = data.kind() == TabKind::kEssential
+                                 ? state.active()
+                                 : data.space()});
 }
 
 bool MoveTab(tabs::TabInterface* tab, const Space& space) {
-  auto& data = OpenTabData::From(tab);
-  auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
-  if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id))
-    return false;
-  if (space.id != data.space()) {
-    // Moving a tab leaves the user in the source Space.
-    auto* preview = data.glance();
-    if (tab->IsActivated() || (preview && preview->IsActivated())) {
-      SwitchAway(tab);
-    }
-    data.Move(tab, space.id);
-    Place(tab, data.kind() == TabKind::kNormal);
-    if (preview) {
-      OpenTabData::From(preview).Move(preview, space.id);
-      Place(preview, false);
-    }
-  }
-  return true;
+  const auto& data = OpenTabData::From(tab);
+  return data.kind() != TabKind::kEssential &&
+         (data.space() == space.id ||
+          MoveItems(tab->GetBrowserWindowInterface(), {OpenTabData::Id(tab)},
+                    {.section = data.kind(), .space = space.id})
+              .empty());
 }
 
 namespace {
@@ -747,147 +953,258 @@ PinnedGroups CollectPinnedItems(BrowserWindowInterface* window,
                                 const std::string& space) {
   PinnedGroups siblings;
   const auto& state = WindowSpaces::From(window);
-  for (auto* tab : SidebarTabs(window)) {
+  for (const auto& id : SidebarItems(window)) {
+    if (const auto* folder = state.FindFolder(id)) {
+      if (folder->space == space)
+        siblings[folder->parent].push_back({nullptr, folder, {}});
+      continue;
+    }
+    auto* tab = OpenTabData::Find(window->GetProfile(), id);
     const auto& data = OpenTabData::From(tab);
-    if (data.kind() == TabKind::kPinned && data.space() == space) {
+    if (data.kind() == TabKind::kPinned && data.space() == space)
       siblings[data.folder()].push_back({tab, nullptr, {}});
-    }
-  }
-  for (const auto& folder : state.folders()) {
-    if (folder.space == space) {
-      siblings[folder.parent].push_back({nullptr, &folder, {}});
-    }
-  }
-  if (state.has_synced_order()) {
-    for (auto& [parent, items] : siblings) {
-      std::ranges::stable_sort(items, {}, [&](const PinnedItem& item) {
-        return state.SyncedPosition(
-            item.folder ? item.folder->id : OpenTabData::Id(item.tab.get()));
-      });
-    }
   }
   return siblings;
 }
 
-// Use the same sibling list as the sidebar and Library. A Folder occupies one
-// position among its siblings, independent of the positions of its children.
-std::map<std::string, size_t> RelativeOrder(
-    tabs::TabInterface* tab,
-    const Space& space,
-    TabKind kind,
-    const std::optional<std::string>& parent,
-    tabs::TabInterface* anchor,
-    bool before) {
-  auto* window = tab->GetBrowserWindowInterface();
-  std::map<std::string, size_t> order;
-  auto append = [&](const std::string& id) {
-    order.try_emplace(id, order.size());
-  };
-  auto append_tab = [&](tabs::TabInterface* sibling) {
-    if (sibling == tab)
-      return;
-    if (sibling == anchor && before)
-      append(OpenTabData::Id(tab));
-    // Sync represents a split by its UUID, while the UI uses pane IDs.
-    if (auto split = sibling->GetSplit()) {
-      auto panes = SplitPanes(sibling);
-      if (panes.front() != sibling)
-        return;
-      std::string id = base::ToLowerASCII(split->ToString());
-      for (size_t offset : {20, 16, 12, 8})
-        id.insert(offset, "-");
-      append(id);
-      for (auto* pane : panes)
-        append(OpenTabData::Id(pane));
-      sibling = panes.back();
-    } else {
-      append(OpenTabData::Id(sibling));
-    }
-    if (sibling == anchor && !before)
-      append(OpenTabData::Id(tab));
-  };
-  if (kind == TabKind::kPinned) {
-    auto groups = CollectPinnedItems(window, space.id);
-    for (const auto& item : groups[parent]) {
-      if (item.folder)
-        append(item.folder->id);
-      else
-        append_tab(item.tab.get());
-    }
-  } else {
-    for (auto* sibling : SidebarTabs(window)) {
-      const auto& data = OpenTabData::From(sibling);
-      if (data.kind() == kind && data.space() == space.id)
-        append_tab(sibling);
-    }
+// True when the tab or folder is in the section, Space and folder of `place`.
+bool IsIn(const Profile* profile,
+          const WindowSpaces& spaces,
+          const std::string& id,
+          const MoveTarget& place) {
+  if (const auto* folder = spaces.FindFolder(id)) {
+    return place.section == TabKind::kPinned && folder->space == place.space &&
+           folder->parent.value_or("") == place.folder;
   }
-  if (!anchor)
-    append(OpenTabData::Id(tab));
-  return order;
+  const auto& data = OpenTabData::From(OpenTabData::Find(profile, id));
+  return data.kind() == place.section &&
+         (data.kind() == TabKind::kEssential || data.space() == place.space) &&
+         data.folder().value_or("") == place.folder;
 }
 
 }  // namespace
 
-void MoveTabRelative(tabs::TabInterface* tab,
-                     const Space& space,
-                     tabs::TabInterface* anchor,
-                     bool before,
-                     const Folder* folder) {
-  auto& data = OpenTabData::From(tab);
+std::string MoveToEdge(tabs::TabInterface* tab, bool first) {
   auto* window = tab->GetBrowserWindowInterface();
-  auto& spaces = WindowSpaces::From(window);
-  if (data.lock_tab() || data.Locked(spaces) || spaces.Locked(space.id) ||
-      data.parent() || data.kind() == TabKind::kEssential || tab->IsSplit() ||
-      anchor == tab)
-    return;
+  const auto& spaces = WindowSpaces::From(window);
+  const auto& data = OpenTabData::From(tab);
+  MoveTarget target{.section = data.kind(),
+                    .space = data.space(),
+                    .folder = data.folder().value_or(""),
+                    .before = first};
+  const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+  for (const auto& id : SidebarItems(window)) {
+    if (!IsIn(window->GetProfile(), spaces, id, target) ||
+        std::ranges::contains(panes,
+                              OpenTabData::Find(window->GetProfile(), id)))
+      continue;
+    target.neighbor = id;
+    if (first)
+      break;
+  }
+  return target.neighbor.empty()
+             ? std::string()
+             : MoveItems(window, {OpenTabData::Id(tab)}, target);
+}
 
-  TabKind kind = TabKind::kPinned;
-  std::optional<std::string> folder_id;
-  if (anchor) {
-    const auto& target = OpenTabData::From(anchor);
-    kind = target.kind();
-    folder_id = target.folder();
-    if (target.lock_tab() || target.Locked(spaces) || target.parent() ||
-        kind == TabKind::kEssential ||
-        target.space() != space.id || (folder && folder_id != folder->id))
-      return;
-    if (anchor->IsSplit()) {
-      auto panes = SplitPanes(anchor);
-      anchor = before ? panes.front() : panes.back();
+std::string MoveItems(BrowserWindowInterface* window,
+                      const std::vector<std::string>& ids,
+                      const MoveTarget& target) {
+  auto& spaces = WindowSpaces::From(window);
+  const auto* profile = window->GetProfile();
+  const bool essential = target.section == TabKind::kEssential;
+  if (auto refusal = SidebarRefusal(window); !refusal.empty())
+    return refusal;
+  if (target.section != TabKind::kNormal &&
+      window->GetProfile()->IsOffTheRecord())
+    return "private-window";
+  if (!essential && !spaces.Find(target.space))
+    return "unknown-space";
+  if (spaces.Locked(essential ? spaces.active() : target.space))
+    return "space-locked";
+  const Folder* parent = spaces.FindFolder(target.folder);
+  if (!target.folder.empty()) {
+    if (!parent || target.section != TabKind::kPinned ||
+        parent->space != target.space)
+      return "unknown-folder";
+    if (parent->is_live_folder)
+      return "live-folder";
+  }
+
+  // Collect the tabs that move, and everything that keeps its place.
+  const auto items = SidebarItems(window);
+  const Folder* folder = ids.size() == 1 ? spaces.FindFolder(ids[0]) : nullptr;
+  Panes tabs;
+  if (folder) {
+    if (target.section != TabKind::kPinned)
+      return "unsupported-section";
+    if (spaces.Locked(folder->space))
+      return "space-locked";
+    size_t height = 0;
+    for (const auto& other : spaces.folders()) {
+      for (const Folder* above = &other; above;
+           above = above->parent ? spaces.FindFolder(*above->parent)
+                                 : nullptr) {
+        if (above != folder)
+          continue;
+        if (&other == parent)
+          return "folder-cycle";
+        height = std::max(
+            height, spaces.FolderLevel(other) - spaces.FolderLevel(*folder));
+      }
+    }
+    if ((parent ? spaces.FolderLevel(*parent) + 1 : 0) + height >=
+        kMaxFolderDepth)
+      return "folder-depth";
+    for (auto* tab : SidebarTabs(window)) {
+      if (spaces.Contains(*folder, tab))
+        tabs.push_back(tab);
     }
   } else {
-    if (!folder || data.folder() == folder->id)
-      return;
-    folder_id = folder->id;
+    std::set<std::string> wanted;
+    for (const auto& id : ids) {
+      auto* tab = OpenTabData::Find(profile, id);
+      if (!tab || !std::ranges::contains(items, id))
+        return "unknown-tab";
+      for (auto* pane : tab->IsSplit() ? SplitPanes(tab) : Panes{tab})
+        wanted.insert(OpenTabData::Id(pane));
+    }
+    for (auto* tab : SidebarTabs(window)) {
+      if (wanted.contains(OpenTabData::Id(tab)))
+        tabs.push_back(tab);
+    }
+    if (tabs.empty())
+      return "unknown-tab";
   }
-  if (folder_id) {
-    folder = spaces.FindFolder(*folder_id);
-    if (!folder || folder->is_live_folder || folder->space != space.id)
-      return;
+  for (auto* tab : tabs) {
+    const auto& data = OpenTabData::From(tab);
+    if (data.Locked(spaces) || (data.kind() == TabKind::kEssential &&
+                                spaces.Locked(spaces.active())))
+      return "space-locked";
+    // An Essential of another window first takes the Space on screen there.
+    // Check it now, so that the move cannot fail halfway.
+    const auto& owner = WindowSpaces::From(tab->GetBrowserWindowInterface());
+    if (!essential && data.kind() == TabKind::kEssential &&
+        owner.Locked(owner.active()))
+      return "space-locked";
+    if (!essential)
+      continue;
+    if (tab->IsSplit())
+      return "split";
+    if (data.kind() != TabKind::kEssential && spaces.separate_essentials() &&
+        data.container() != spaces.Find(spaces.active())->container)
+      return "container-mismatch";
+    size_t count = 0;
+    for (auto* other : SidebarTabs(window)) {
+      const auto& candidate = OpenTabData::From(other);
+      count += (candidate.kind() == TabKind::kEssential ||
+                std::ranges::contains(tabs, other)) &&
+               (!spaces.separate_essentials() ||
+                candidate.container() == data.container());
+    }
+    if (count > 12 && data.kind() != TabKind::kEssential)
+      return "essentials-limit";
   }
 
-  auto order = RelativeOrder(tab, space, kind, folder_id, anchor, before);
-  if (!order.contains(OpenTabData::Id(tab)))
-    return;  // The anchor is not in this window's shared sidebar.
-
-  if (data.space() != space.id && !MoveTab(tab, space))
-    return;
-  if (!folder && !SetTabKind(tab, kind).empty())
-    return;
-  if (!MoveTabToFolder(tab, folder))
-    return;
-
-  // Keep the native strip in step for local moves. An anchor in another
-  // window only changes logical order and never takes ownership of the page.
-  if (anchor && window == anchor->GetBrowserWindowInterface()) {
-    auto* strip = window->GetTabStripModel();
-    const int from = strip->GetIndexOfTab(tab);
-    const int index = strip->GetIndexOfTab(anchor);
-    const int target = index + (before ? 0 : 1) - (from < index ? 1 : 0);
-    if (target != from)
-      strip->MoveWebContentsAt(from, target, /*select_after_move=*/false);
+  auto moves = [&](const std::string& id) {
+    if (const auto* other = spaces.FindFolder(id)) {
+      for (; other; other = other->parent ? spaces.FindFolder(*other->parent)
+                                          : nullptr) {
+        if (other == folder)
+          return true;
+      }
+      return false;
+    }
+    return std::ranges::contains(tabs, OpenTabData::Find(profile, id));
+  };
+  auto sibling = [&](const std::string& id) {
+    return IsIn(profile, spaces, id, target);
+  };
+  auto sibling_tab = [&](const std::string& id) {
+    return !spaces.FindFolder(id) && sibling(id);
+  };
+  std::vector<std::string> order, block;
+  for (const auto& id : items)
+    (moves(id) ? block : order).push_back(id);
+  auto place = order.end();
+  if (!target.neighbor.empty()) {
+    place = std::ranges::find(order, target.neighbor);
+    if (place == order.end() || !sibling(*place))
+      return "invalid-neighbor";
+    if (auto* tab = OpenTabData::Find(profile, *place); tab && tab->IsSplit())
+      place = std::ranges::find(order, OpenTabData::Id(SplitPanes(tab)[0]));
+    if (!target.before)
+      ++place;
+  } else if (target.section == TabKind::kNormal) {
+    // New arrivals go to the top, as new tabs do.
+    place = std::ranges::find_if(order, sibling_tab);
+  } else if (target.section == TabKind::kPinned && !folder &&
+             OpenTabData::From(tabs[0]).kind() == TabKind::kEssential) {
+    place = std::ranges::find_if(order, sibling);
+  } else if (target.section == TabKind::kPinned && !folder) {
+    // Below the other tabs, above the folders.
+    auto last = std::ranges::find_if(order.rbegin(), order.rend(), sibling_tab);
+    place = last != order.rend() ? last.base()
+                                 : std::ranges::find_if(order, sibling);
   }
-  spaces.ApplyOrder(window, order);
+  order.insert(place, block.begin(), block.end());
+
+  // Nothing can fail from here. A tab that leaves the Space on screen must not
+  // take the window with it.
+  for (auto* tab : tabs) {
+    auto* owner = tab->GetBrowserWindowInterface();
+    if (!essential && target.space != WindowSpaces::From(owner).active() &&
+        (tab->IsActivated() ||
+         std::ranges::any_of(OpenTabData::From(tab).peeks(), [](auto* peek) {
+           return peek->IsActivated();
+         })))
+      SwitchAway(tab, tabs);
+  }
+  if (folder)
+    spaces.MoveFolder(window, std::string(folder->id), target.space, parent);
+  for (auto* tab : tabs) {
+    auto& data = OpenTabData::From(tab);
+    const bool leaves = !essential && data.space() != target.space;
+    if (folder) {
+      data.MoveWithFolder(tab, target.space);
+    } else {
+      data.SetKind(tab, target.section);
+      if (!essential && data.space() != target.space)
+        data.Move(tab, target.space);
+      if (data.folder().value_or("") != target.folder)
+        data.SetFolder(tab, parent);
+    }
+    for (auto* preview : data.peeks()) {
+      if (leaves)
+        OpenTabData::From(preview).Move(preview, target.space);
+    }
+    auto* owner = tab->GetBrowserWindowInterface();
+    if (leaves && !folder)
+      WindowSpaces::From(owner).Find(target.space)->last_tab =
+          OpenTabData::Id(tab);
+    const bool pin = target.section != TabKind::kNormal;
+    if (tab->IsPinned() == pin)
+      continue;
+    auto* strip = owner->GetTabStripModel();
+    if (!tab->IsSplit()) {
+      strip->SetTabPinned(tab->GetHandle(), pin);
+      continue;
+    }
+    // Pinning a single pane would dissolve the split. Move it as one when all
+    // its panes have their new kind.
+    const auto panes = SplitPanes(tab);
+    if (std::ranges::all_of(panes, [&](auto* pane) {
+          return OpenTabData::From(pane).kind() == target.section;
+        })) {
+      auto arranging = WindowSpaces::From(owner).BeginArrange();
+      const int size = static_cast<int>(panes.size());
+      strip->MoveSplitTo(*tab->GetSplit(),
+                         strip->IndexOfFirstNonPinnedTab() - (pin ? 0 : size),
+                         pin, std::nullopt);
+    }
+  }
+  ApplyOrder(window, std::move(order));
+  return {};
 }
 
 base::expected<std::string, std::string_view> CreateFolder(
@@ -898,6 +1215,12 @@ base::expected<std::string, std::string_view> CreateFolder(
   auto& spaces = WindowSpaces::From(window);
   if (window->GetProfile()->IsOffTheRecord()) {
     return base::unexpected("private-window");
+  }
+  if (spaces.Shares(window)) {
+    const auto refusal =
+        SidebarStore::For(window->GetProfile())->Refusal();
+    if (!refusal.empty())
+      return base::unexpected(refusal);
   }
   if (parent && parent->is_live_folder)
     return base::unexpected("live-folder");
@@ -936,7 +1259,7 @@ base::expected<std::string, std::string_view> CreateFolder(
 }
 
 bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
-  auto& data = OpenTabData::From(tab);
+  const auto& data = OpenTabData::From(tab);
   if (data.lock_tab() ||
       data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())) ||
       data.parent() || tab->IsSplit() || data.kind() == TabKind::kEssential ||
@@ -947,19 +1270,11 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder) {
       (folder ? std::make_optional(folder->id) : std::nullopt)) {
     return true;
   }
-  if (folder && !tab->IsPinned()) {
-    if (tab->GetBrowserWindowInterface()->GetProfile()->IsOffTheRecord()) {
-      return false;
-    }
-    data.SetKind(tab, TabKind::kPinned);
-    data.SetFolder(tab, folder);
-    tab->GetBrowserWindowInterface()->GetTabStripModel()->SetTabPinned(
-        tab->GetHandle(), true);
-  } else {
-    data.SetFolder(tab, folder);
-    Place(tab, false);
-  }
-  return true;
+  return MoveItems(tab->GetBrowserWindowInterface(), {OpenTabData::Id(tab)},
+                   {.section = TabKind::kPinned,
+                    .space = data.space(),
+                    .folder = folder ? folder->id : ""})
+      .empty();
 }
 
 namespace {
@@ -995,9 +1310,7 @@ void UnloadTab(tabs::TabInterface* tab) {
     return;
   }
   for (auto* target : targets) {
-    if (auto* preview = OpenTabData::From(target).glance()) {
-      owner->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
-    }
+    ClosePeeks(target);
   }
   const bool visible = std::ranges::any_of(
       targets, [](auto* t) { return t->IsActivated() || t->IsVisible(); });
@@ -1047,7 +1360,12 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
     active = OpenTabData::From(active).parent();
   }
   if (active && spaces.Contains(folder, active)) {
-    SwitchAway(active, &folder);
+    Panes members;
+    for (auto* tab : *strip) {
+      if (spaces.Contains(folder, tab))
+        members.push_back(tab);
+    }
+    SwitchAway(active, members);
   }
   for (auto* tab : *strip) {
     if (spaces.Contains(folder, tab)) {
@@ -1082,9 +1400,7 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
   const auto& data = OpenTabData::From(tab);
   if (!data.pinned_entry() || data.Locked(WindowSpaces::From(window)))
     return;
-  if (auto* preview = data.glance()) {
-    window->GetTabStripModel()->CloseTab(preview->GetHandle(), CLOSE_NONE);
-  }
+  ClosePeeks(tab);
   auto* old = tab->GetContents();
   if (unload && tab->IsActivated()) {
     SwitchAway(tab);
@@ -1122,6 +1438,82 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
 
 void ResetPin(tabs::TabInterface* tab, bool unload) {
   ResetPinWithActivation(tab, unload, /*activate_loaded=*/!unload);
+}
+
+void HoldMissingContainer(tabs::TabInterface* tab) {
+  // The next activation tries again.
+  tab->GetContents()->GetController().SetNeedsReload();
+  auto& data = OpenTabData::From(tab);
+  if (!tab->IsActivated() || std::exchange(data.asking_container, true))
+    return;
+  chrome::ShowQuestionMessageBoxAsync(
+      tab->GetBrowserWindowInterface()->GetWindow()->GetNativeWindow(),
+      u"Open Without a Container?",
+      u"The container of “" + data.Title(tab) +
+          u"” was deleted. Open this tab with the cookies and sign-ins of "
+          u"your normal tabs?",
+      base::BindOnce(
+          [](base::WeakPtr<tabs::TabInterface> weak,
+             chrome::MessageBoxResult choice) {
+            if (!weak)
+              return;
+            auto& data = OpenTabData::From(weak.get());
+            data.asking_container = false;
+            if (choice != chrome::MESSAGE_BOX_RESULT_YES)
+              return;
+            data.LeaveContainer(weak.get());
+            if (weak->IsActivated())
+              weak->GetContents()->GetController().LoadIfNecessary();
+          },
+          tab->GetWeakPtr()));
+}
+
+int CountContainerPins(Profile* profile, const std::string& id) {
+  auto* store = SidebarStore::For(profile);
+  int count = store ? store->CountStoredPins(id) : 0;
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile)
+      continue;
+    for (auto* tab : *window->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      count += data.kind() != TabKind::kNormal && data.container() == id;
+    }
+  }
+  return count;
+}
+
+bool DeleteContainerAndKeepPins(Profile* profile, const std::string& id) {
+  if (!HasContainer(profile, id))
+    return false;
+  std::vector<tabs::TabInterface*> pins;
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile)
+      continue;
+    for (auto* tab : *window->GetTabStripModel()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.kind() != TabKind::kNormal && data.container() == id)
+        pins.push_back(tab);
+    }
+  }
+  for (auto* tab : pins) {
+    auto* window = tab->GetBrowserWindowInterface();
+    auto& data = OpenTabData::From(tab);
+    const GURL url = data.pinned_entry()->virtual_url();
+    const std::string title = base::UTF16ToUTF8(data.pinned_entry()->title());
+    // A page cannot change its cookie jar. Start again from the pinned page.
+    WindowSpaces::From(window).ForgetRevealedTab(tab);
+    window->GetTabStripModel()->DiscardWebContents(
+        tab->GetContents(),
+        MakeUnloaded(window, {.url = url, .title = title}));
+    if (auto* service = SessionServiceFactory::GetForProfileIfExisting(profile))
+      service->TabRestored(tab->GetContents(), /*pinned=*/true);
+    data.ApplyIdentity(tab, url, title, /*container=*/"", data.icon());
+    if (tab->IsActivated())
+      tab->GetContents()->GetController().LoadIfNecessary();
+  }
+  if (auto* store = SidebarStore::For(profile))
+    store->ReleaseStoredPins(id, /*keep=*/true);
+  return DeleteContainer(profile, id);
 }
 
 void ResetPinFromSidebar(BrowserWindowInterface* window,
@@ -1318,7 +1710,9 @@ base::DictValue CalendarPanel(BrowserWindowInterface* window,
     if (!anchor.empty())
       spaces.last_calendar_tab = anchor;
   }
-  auto* current = anchor.empty() ? nullptr : OpenTabData::Find(anchor);
+  const auto* profile = window->GetProfile();
+  auto* current =
+      anchor.empty() ? nullptr : OpenTabData::Find(profile, anchor);
   bool open = eligible(current);
   if (open && (!tab || current == tab)) {
     if ((action == "enable" || action == "dismiss") &&
@@ -1333,7 +1727,7 @@ base::DictValue CalendarPanel(BrowserWindowInterface* window,
   if (!open)
     anchor.clear();
   bool prompted = prefs->GetBoolean(kCalendarPrompted);
-  auto* last = OpenTabData::Find(spaces.last_calendar_tab);
+  auto* last = OpenTabData::Find(profile, spaces.last_calendar_tab);
   if (!action.empty())
     spaces.NotifyChanged();
   return base::DictValue()

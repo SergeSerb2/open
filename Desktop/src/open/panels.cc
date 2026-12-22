@@ -59,6 +59,8 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -107,10 +109,14 @@
 #include "open/chromium_revision.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
+#include "open/peek.h"
+#include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
+#include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "open/updates.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -171,9 +177,11 @@ struct AboutLink {
   const char* label;
   const char* url;
 };
+constexpr char kReleaseNotes[] =
+    "https://github.com/SergeSerb2/open/releases";
 constexpr AboutLink kAboutLinks[] = {
     {"community", "Community", "https://github.com/SergeSerb2/open"},
-    {"notes", "Release notes", "https://github.com/SergeSerb2/open/releases"},
+    {"notes", "Release notes", kReleaseNotes},
     {"donate", "Donate", "https://github.com/sponsors/SergeSerb2"},
     {"issue", "Report an issue",
      "https://github.com/SergeSerb2/open/issues/new"},
@@ -240,9 +248,11 @@ constexpr Setting kSettings[] = {
      "open.integrations.google_calendar.enabled"},
     {"containers", "containers", "Manage Containers"},
     {"links", "little-external", "Open external links in Little Open"},
-    {"links", "glance-trigger", "Open Glance with click modifier"},
-    {"links", "glance-essential", "Open external links from Essentials in Glance",
-     "open.glance.open_essential_external_links"},
+    {"links", "peek-other-sites", "Open links to other sites in Peek",
+     kPeekOtherSites},
+    {"links", "peek-shift", "Open links in Peek with Shift+click",
+     kPeekShiftClick},
+    {"links", "glance-trigger", "Open Peek with another click modifier"},
     {"links", "routing", "Space Routing"},
     {"links", "little", "New Little Open Window"},
     {"search", "default-search", "Default search engine"},
@@ -254,6 +264,7 @@ constexpr Setting kSettings[] = {
     {"advanced", "loading-indicator", "Show top loading progress indicator",
      "open.view.enable_loading_indicator"},
     {"advanced", "gpc", "Send Global Privacy Control signal"},
+    {"advanced", "protected-media", "Play protected media"},
     {"advanced", "recommended", "Use recommended performance settings",
      kRecommended},
     {"advanced", "hardware", "Use hardware acceleration when available",
@@ -370,7 +381,7 @@ std::string ShortcutCategory(std::string_view action) {
     return "Spaces";
   if (action.starts_with("split-") || action == "new-empty-split-view" ||
       action.starts_with("glance-"))
-    return "Split View & Glance";
+    return "Split View & Peek";
   if (action.starts_with("compact-") || action == "toggle-sidebar" ||
       action == "library-toggle")
     return "Window & Sidebar";
@@ -618,6 +629,8 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
         },
         base::Unretained(this));
     changes_.Add(kShortcutConflictPref, shortcuts_changed);
+    protected_media_sub_ = protected_media::ObserveModule(
+        base::BindRepeating(&Panel::Update, base::Unretained(this)));
     changes_.Add(kShortcutOverridesPref, shortcuts_changed);
     watch(space_routing::kSpaceRoutingPref);
     watch(kGlanceModifier);
@@ -699,6 +712,8 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
                 return;
               panel->sources_ = std::move(sources);
               panel->detecting_ = false;
+              if (panel->import_only_ && !panel->sources_.empty())
+                panel->source_ = 0;
               if (panel->section_ == "import")
                 panel->Update();
             },
@@ -756,7 +771,8 @@ void Panel::CheckDefaultBrowser() {
 
 bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
   if ((kind_ == "about" && accelerator.key_code() == ui::VKEY_ESCAPE) ||
-      (kind_ == "settings" && accelerator.key_code() == ui::VKEY_W)) {
+      ((kind_ == "settings" || kind_ == "about") &&
+       accelerator.key_code() == ui::VKEY_W)) {
     Dismiss();
     return true;
   }
@@ -766,7 +782,7 @@ bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
 void Panel::Start() {
   if (kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
-  if (kind_ == "settings")
+  if (kind_ == "settings" || kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR));
   if (kind_ == "library") {
     Load(GURL("chrome://open-sidebar/library.html"));
@@ -775,6 +791,8 @@ void Panel::Start() {
       ScanMedia();
   } else if (kind_ == "settings") {
     Load(GURL("chrome://open-sidebar/settings.html"));
+    update_changes_ = updates::Observe(
+        base::BindRepeating(&Panel::Update, base::Unretained(this)));
   } else {
     Load(GURL("chrome://open-sidebar/panels.html"));
     if (kind_ == "about") {
@@ -1494,8 +1512,13 @@ std::string Panel::BuildSettingsPayload() const {
   payload.Set("use_single_toolbar", prefs()->GetBoolean(kSingleToolbar));
   payload.Set("layout", CurrentLayout(prefs()));
 
+  const auto update = updates::GetStatus();
+  payload.Set("updates_supported", update.supported);
+  payload.Set("update_problem", update.problem);
+
   // Prefs snapshot
   Dict p;
+  p.Set("update_automatic", update.automatic);
   p.Set("restore_session", prefs()->GetInteger(prefs::kRestoreOnStartup) ==
                                SessionStartupPref::kPrefValueLast);
   p.Set("continue_where_left_off",
@@ -1541,14 +1564,17 @@ std::string Panel::BuildSettingsPayload() const {
   auto little_sc = FindEffectiveShortcut(profile_, "new-little-window");
   p.Set("little_shortcut", little_sc ? little_sc->Chord(true) : "");
   p.Set("glance_modifier", prefs()->GetString(kGlanceModifier));
-  p.Set("glance_essential_links",
-        prefs()->GetBoolean("open.glance.open_essential_external_links"));
+  p.Set("peek_other_sites", prefs()->GetBoolean(kPeekOtherSites));
+  p.Set("peek_shift_click", prefs()->GetBoolean(kPeekShiftClick));
   p.Set("window_drag_enabled",
         prefs()->GetBoolean("open.window_drag.enabled"));
   p.Set("loading_indicator",
         prefs()->GetBoolean("open.view.enable_loading_indicator"));
   p.Set("gpc_enabled",
         prefs()->GetBoolean(universal_optout::prefs::kUniversalOptOutEnabled));
+  auto media_module = protected_media::ReadModule();
+  p.Set("protected_media_enabled", *media_module.FindBool("enabled"));
+  payload.Set("protected_media", std::move(media_module));
   p.Set("recommended_perf", prefs()->GetBoolean(kRecommended));
   auto* local = g_browser_process->local_state();
   p.Set("hw_accel_enabled",
@@ -1664,7 +1690,7 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
                          bool,
                          const std::string&,
                          int64_t,
-                         const std::u16string&) {
+                         const std::u16string& message) {
   using U = VersionUpdater;
   update_hold_.Stop();
   update_action_.clear();
@@ -1708,6 +1734,10 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
       update_label_ = "Updates blocked by policy";
       break;
     case U::NEED_PERMISSION_TO_UPDATE:
+      section_ = "move";
+      update_label_ = base::UTF16ToUTF8(message);
+      update_action_ = "Move to Applications";
+      break;
     case U::DEFERRED:
       section_ = "available";
       update_label_ = "Update available";
@@ -1719,7 +1749,8 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
     case U::FAILED_CONNECTION_TYPE_DISALLOWED:
     case U::FAILED_HTTP:
       section_ = "failed";
-      update_label_ = "Update failed";
+      update_label_ =
+          message.empty() ? "Update failed" : base::UTF16ToUTF8(message);
       update_action_ = status == U::FAILED_DOWNLOAD ? "Download" : "Try again";
       break;
   }
@@ -1744,7 +1775,8 @@ mojom::PanelModelPtr Panel::Model() {
   model->customizing = customizing_;
   model->closed_tabs = prefs()->GetBoolean(kClosed);
   model->copied = copied();
-  model->back_enabled = step_ > 1;
+  model->back_enabled = !importing_ && !(import_only_ && imported_) &&
+                        (step_ > 1 || zen_ || import_only_);
   const auto tokens =
       base::SplitString(base::ToLowerASCII(query_), base::kWhitespaceASCII,
                         base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -1762,6 +1794,9 @@ mojom::PanelModelPtr Panel::Model() {
         continue;
       if (std::string_view(row.pane) == "containers" &&
           !prefs()->GetBoolean(kContainersEnabledPref))
+        continue;
+      if (std::string_view(row.id) == "protected-media" &&
+          !protected_media::IsSupported())
         continue;
       auto* owner_prefs = std::string_view(row.id) == "hardware"
                               ? g_browser_process->local_state()
@@ -1814,10 +1849,18 @@ mojom::PanelModelPtr Panel::Model() {
     if (section_ == "import") {
       model->busy = detecting_ || importing_;
       model->message = import_error_;
-      if (imported_) {
+      model->payload = ImportPayload();
+      if (import_only_)
+        model->title = "Import from another browser";
+      if (zen_ || zen_importer_ || zen_result_) {
+        // The payload has this stage.
+      } else if (imported_) {
         model->message = "Import complete";
       } else {
-        add("fresh", "Start fresh", "", !source_);
+        if (!import_only_)
+          add("fresh", "Start fresh", "", !source_);
+        else if (!detecting_ && sources_.empty())
+          model->message = "No other browser was found on this computer.";
         for (size_t i = 0; i < sources_.size(); ++i)
           add(base::NumberToString(i), sources_[i].label, sources_[i].profile,
               source_ == i);
@@ -1855,6 +1898,17 @@ mojom::PanelModelPtr Panel::Model() {
       for (auto [id, name] : prefs()->GetDict(kContainersPref)) {
         model->navigation.push_back(Item::New(
             "container:" + id, name.GetString(), "", id == data.container()));
+      }
+      const auto profiles = g_browser_process->profile_manager()
+                                ->GetProfileAttributesStorage()
+                                .GetAllProfilesAttributesSortedForDisplay();
+      for (const auto* entry : profiles) {
+        if (profiles.size() > 1 && !entry->IsOmitted()) {
+          model->navigation.push_back(
+              Item::New("profile:" + entry->GetPath().AsUTF8Unsafe(),
+                        base::UTF16ToUTF8(entry->GetName()), "",
+                        entry->GetPath() == profile_->GetPath()));
+        }
       }
     }
     for (const auto& item : downloads_->items()) {
@@ -1994,7 +2048,7 @@ void Panel::Command(const std::string& action,
 // A row can outlive its model. Only resolve tabs still on this Library's
 // board, including synced peers but excluding Essentials and transient tabs.
 tabs::TabInterface* Panel::FindLibraryTab(const std::string* id) const {
-  auto* tab = id ? OpenTabData::Find(*id) : nullptr;
+  auto* tab = id ? OpenTabData::Find(profile_, *id) : nullptr;
   auto* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
   if (!source || source->GetProfile() != profile_ ||
       !std::ranges::contains(SidebarTabs(window()), tab)) {
@@ -2435,6 +2489,12 @@ void Panel::HandleLibraryCommand(const std::string& action,
         !IsLibrarySection(profile_, "spaces"))
       return std::move(callback).Run(JsonError("no-browser"));
     auto& spaces = WindowSpaces::From(browser);
+    if (action == "spaces.create" || action == "spaces.rename" ||
+        action == "spaces.remove" || action == "spaces.move_tab" ||
+        action == "spaces.reorder") {
+      if (auto reason = SidebarRefusal(browser); !reason.empty())
+        return std::move(callback).Run(JsonError(reason));
+    }
     if (action == "spaces.activate") {
       const auto* id = data.FindString("id");
       auto* space = id ? spaces.Find(*id) : nullptr;
@@ -2523,38 +2583,28 @@ void Panel::HandleLibraryCommand(const std::string& action,
           (data.contains("folder_id") && !folder_id)) {
         return std::move(callback).Run(JsonError("cannot-move-tab"));
       }
-      // MoveTabRelative can move or pin before it uses the drop target.
-      // Resolve the entire destination in the owning strip before any write.
-      auto& source = WindowSpaces::From(tab->GetBrowserWindowInterface());
-      const auto* space = source.Find(*space_id);
-      if (!space || source.Locked(*space_id))
+      const auto& moved = OpenTabData::From(tab);
+      if (moved.kind() == TabKind::kEssential)
         return std::move(callback).Run(JsonError("cannot-move-tab"));
-      const Folder* folder = nullptr;
-      if (folder_id && !folder_id->empty()) {
-        const auto* displayed = spaces.FindFolder(*folder_id);
-        folder = source.FindFolder(*folder_id);
-        if (!displayed || displayed->space != *space_id ||
-            displayed->is_live_folder || !folder ||
-            folder->space != *space_id || folder->is_live_folder) {
-          return std::move(callback).Run(JsonError("cannot-move-tab"));
-        }
-      }
-      tabs::TabInterface* anchor = nullptr;
+      MoveTarget target{.section = moved.kind(),
+                        .space = *space_id,
+                        .folder = folder_id ? *folder_id : "",
+                        .before = before};
+      if (!target.folder.empty())
+        target.section = TabKind::kPinned;
       if (anchor_id) {
-        anchor = FindLibraryTab(anchor_id);
-        if (!anchor || anchor == tab ||
-            OpenTabData::From(anchor).space() != *space_id ||
-            OpenTabData::From(anchor).folder().value_or("") !=
-                (folder ? folder->id : "")) {
+        auto* anchor = FindLibraryTab(anchor_id);
+        if (!anchor || OpenTabData::From(anchor).kind() == TabKind::kEssential)
           return std::move(callback).Run(JsonError("cannot-move-tab"));
-        }
+        target.neighbor = *anchor_id;
+        target.section = OpenTabData::From(anchor).kind();
       }
       base::AutoReset<bool> keep(&keep_open_, true);
-      if (anchor || folder) {
-        MoveTabRelative(tab, *space, anchor, before, folder);
-      } else {
-        MoveTab(tab, *space);
-      }
+      // The Library can also show a tab of a window with its own Spaces.
+      if (!MoveItems(tab->GetBrowserWindowInterface(), {OpenTabData::Id(tab)},
+                     target)
+               .empty())
+        return std::move(callback).Run(JsonError("cannot-move-tab"));
       Update();
       return std::move(callback).Run(JsonOk());
     }
@@ -2669,7 +2719,9 @@ void Panel::HandleSettingsCommand(const std::string& action,
     if (!key || !val)
       return std::move(callback).Run(JsonError("invalid-args"));
 
-    if (*key == "restore_session" && val->is_bool()) {
+    if (*key == "update_automatic" && val->is_bool()) {
+      updates::SetAutomatic(val->GetBool());
+    } else if (*key == "restore_session" && val->is_bool()) {
       prefs()->SetInteger(prefs::kRestoreOnStartup,
                           val->GetBool() ? SessionStartupPref::kPrefValueLast
                                          : SessionStartupPref::kPrefValueNewTab);
@@ -2727,13 +2779,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
       space_routing::SaveRules(profile_, std::move(cfg.rules), val->GetString());
     } else if (*key == "glance_modifier" && val->is_string()) {
       const auto& v = val->GetString();
-      if (v != "shift" && v != "ctrl" && v != "alt" && v != "meta" &&
-          v != "none")
+      if (v != "ctrl" && v != "alt" && v != "meta" && v != "none")
         return std::move(callback).Run(JsonError("invalid-value"));
       prefs()->SetString(kGlanceModifier, v);
-    } else if (*key == "glance_essential_links" && val->is_bool()) {
-      prefs()->SetBoolean("open.glance.open_essential_external_links",
-                          val->GetBool());
+    } else if (*key == "peek_other_sites" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekOtherSites, val->GetBool());
+    } else if (*key == "peek_shift_click" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekShiftClick, val->GetBool());
     } else if (*key == "window_drag_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.window_drag.enabled", val->GetBool());
     } else if (*key == "loading_indicator" && val->is_bool()) {
@@ -2741,6 +2793,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
     } else if (*key == "gpc_enabled" && val->is_bool()) {
       prefs()->SetBoolean(universal_optout::prefs::kUniversalOptOutEnabled,
                           val->GetBool());
+    } else if (*key == "protected_media_enabled" && val->is_bool()) {
+      protected_media::SetEnabled(val->GetBool());
     } else if (*key == "recommended_perf" && val->is_bool()) {
       SetRecommended(val->GetBool());
     } else if (*key == "hw_accel_enabled" && val->is_bool()) {
@@ -2755,6 +2809,11 @@ void Panel::HandleSettingsCommand(const std::string& action,
       return std::move(callback).Run(JsonError("unknown-pref"));
     }
     Update();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.retry_protected_media") {
+    protected_media::Retry();
     return std::move(callback).Run(JsonOk());
   }
 
@@ -2809,11 +2868,19 @@ void Panel::HandleSettingsCommand(const std::string& action,
     // Compare identities even when a replacement leaves the count unchanged.
     auto pending = std::exchange(pending_deletion_, std::nullopt);
     const auto* token = data.FindString("confirmation");
+    const auto* pins = data.FindString("pins");
+    if (pins && *pins != "remove" && *pins != "keep")
+      return std::move(callback).Run(JsonError("invalid-pins"));
+    const int pinned = CountContainerPins(profile_, *id);
+    auto* store = SidebarStore::For(profile_);
+    if (pinned && store && !store->Refusal().empty())
+      return std::move(callback).Run(JsonError(store->Refusal()));
     auto tabs = ContainerTabIds(profile_, *id);
     const bool matches = token && pending && pending->id == *id &&
                          pending->token == *token && pending->tab_ids == tabs;
     const bool confirming = token || data.FindBool("confirmed").value_or(false);
-    if (!matches && (confirming || !tabs.empty())) {
+    // The user decides about the pins. Nothing removes them by default.
+    if ((!matches && (confirming || !tabs.empty())) || (pinned && !pins)) {
       pending_deletion_ = ContainerDeletion{
           *id, base::Uuid::GenerateRandomV4().AsLowercaseString(),
           std::move(tabs)};
@@ -2824,10 +2891,12 @@ void Panel::HandleSettingsCommand(const std::string& action,
                               .Set("ok", false)
                               .Set("error", "confirm-required")
                               .Set("tab_count", count)
+                              .Set("pinned_count", pinned)
                               .Set("confirmation", pending_deletion_->token))
               .value());
     }
-    if (!DeleteContainer(profile_, *id)) {
+    if (!(pins && *pins == "keep" ? DeleteContainerAndKeepPins(profile_, *id)
+                                   : DeleteContainer(profile_, *id))) {
       Update();
       return std::move(callback).Run(JsonError("close-vetoed"));
     }
@@ -3056,6 +3125,15 @@ void Panel::HandleSettingsCommand(const std::string& action,
     return std::move(callback).Run(JsonOk());
   }
 
+  if (action == "settings.open_import") {
+    if (auto* target = DialogTarget(profile_)) {
+      Dismiss();
+      target->GetWindow()->Activate();
+      GetPanels(target)->ShowImport();
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
   if (action == "settings.open_little") {
     if (auto* target = DialogTarget(profile_)) {
       auto* tab = target->GetTabStripModel()->GetActiveTab();
@@ -3075,6 +3153,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
                           views::Widget::MoveLoopSource::kMouse,
                           views::Widget::MoveLoopEscapeBehavior::kDontHide);
     }
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.release_notes") {
+    const std::string notes = updates::GetStatus().notes_url;
+    if (auto* target = DialogTarget(profile_))
+      NavigateTo(target, GURL(notes.empty() ? kReleaseNotes : notes));
     return std::move(callback).Run(JsonOk());
   }
 
@@ -3100,10 +3185,23 @@ void Panel::Activate(const std::string& id) {
         update_action_.clear();
         Update();
         chrome::AttemptRestart();
+      } else if (section_ == "move") {
+        section_ = "applying";
+        update_label_ = "Moving to Applications…";
+        update_action_.clear();
+        Update();
+        updates::MoveToApplications(
+            base::BindOnce(&Panel::UpdateStatus, weak_.GetWeakPtr(),
+                           VersionUpdater::FAILED, 0, false, false,
+                           std::string(), 0,
+                           u"Open Desktop could not be moved. Drag it to "
+                           u"Applications in Finder"));
+      } else if (section_ == "available" && updates::GetStatus().supported) {
+        updates::Download();
       } else if (update_action_ == "Download") {
         if (auto* target = DialogTarget(profile))
           NavigateTo(target,
-                     GURL("https://github.com/SergeSerb2/open/releases"));
+                     GURL(kReleaseNotes));
       } else {
         CheckForUpdate();
       }
@@ -3209,6 +3307,8 @@ void Panel::Activate(const std::string& id) {
       Update();
     } else if (id.starts_with("container:")) {
       SwitchLittleContainer(browser, id.substr(10));
+    } else if (id.starts_with("profile:")) {
+      SwitchLittleProfile(browser, base::FilePath::FromUTF8Unsafe(id.substr(8)));
     } else if (id.starts_with("reveal:") || id.starts_with("dismiss:")) {
       downloads_->Activate(id);
     } else {
@@ -3254,10 +3354,19 @@ void Panel::Activate(const std::string& id) {
                               "gradientColors",
                               base::ListValue().Append(std::move(primary))))
               .value();
-      spaces.UpdateSpace(browser, *space);
+      if (SidebarRefusal(browser).empty())
+        spaces.UpdateSpace(browser, *space);
       accent_ = "#" + id;
     } else if (section_ == "block-ads" && (id == "block" || id == "allow")) {
       block_ads_ = id == "block";
+      Update();
+    } else if (section_ == "import" && zen_) {
+      if (id == "sidebar" && zen_->sidebar)
+        zen_parts_.sidebar = !zen_parts_.sidebar;
+      else if (id == "bookmarks" && zen_->bookmark_bar)
+        zen_parts_.bookmarks = !zen_parts_.bookmarks;
+      else if (id == "history" && zen_->history)
+        zen_parts_.history = !zen_parts_.history;
       Update();
     } else if (section_ == "import" && !importing_ && !imported_) {
       unsigned i;
@@ -3284,6 +3393,11 @@ void Panel::Activate(const std::string& id) {
 }
 
 void Panel::FinishImport(std::optional<base::DictValue> data) {
+  auto* store = SidebarStore::For(window()->GetProfile());
+  if (store && !store->Settled()) {
+    return store->WhenSettled(base::BindOnce(
+        &Panel::FinishImport, weak_.GetWeakPtr(), std::move(data)));
+  }
   importing_ = false;
   if (data) {
     if (sources_[*source_].format == ImportSource::kSidebar) {
@@ -3300,12 +3414,159 @@ void Panel::FinishImport(std::optional<base::DictValue> data) {
     Update();
     return;
   }
-  Advance({});
+  if (import_only_)
+    Update();
+  else
+    Advance({});
+}
+
+void Panel::ImportOnly() {
+  import_only_ = true;
+  step_ = 1;
+  section_ = kWelcome[step_].id;
+  Update();
+}
+
+bool Panel::ZenSource() const {
+  return source_ && sources_[*source_].format == ImportSource::kZen;
+}
+
+bool Panel::ZenSidebarAdded() const {
+  return zen_result_ && zen_parts_.sidebar && !zen_result_->sidebar_failed;
+}
+
+void Panel::ReviewZen(std::optional<ZenProfile> profile) {
+  importing_ = false;
+  if (!profile || (!profile->sidebar && !profile->bookmark_bar &&
+                   !profile->history)) {
+    import_error_ = "Could not read this profile. Nothing was imported.";
+  } else {
+    zen_parts_ = {.sidebar = profile->sidebar.has_value(),
+                  .bookmarks = profile->bookmark_bar.has_value(),
+                  .history = profile->history.has_value()};
+    zen_ = std::move(profile);
+  }
+  Update();
+}
+
+void Panel::ZenProgress(int done, int total) {
+  const int percent = static_cast<int>(int64_t{100} * done / total);
+  if (percent == zen_percent_)
+    return;
+  zen_percent_ = percent;
+  Update();
+}
+
+void Panel::FinishZen(ZenImportResult result) {
+  importing_ = false;
+  imported_ = true;
+  zen_result_ = std::move(result);
+  zen_importer_.reset();
+  Update();
+}
+
+std::string Panel::ImportPayload() const {
+  Dict payload;
+  payload.Set("only", import_only_);
+  payload.Set("review", ZenSource());
+  if (zen_) {
+    payload.Set("stage", "found");
+    if (const auto& sidebar = zen_->sidebar) {
+      payload.Set("sidebar",
+                  Dict()
+                      .Set("on", zen_parts_.sidebar)
+                      .Set("older", zen_->older_sidebar)
+                      .Set("spaces", static_cast<int>(sidebar->spaces.size()))
+                      .Set("folders", static_cast<int>(sidebar->folders.size()))
+                      .Set("essentials", sidebar->essentials)
+                      .Set("pins", static_cast<int>(sidebar->pins.size()) -
+                                       sidebar->essentials)
+                      .Set("tabs", static_cast<int>(sidebar->tabs.size()))
+                      .Set("splits", sidebar->splits)
+                      .Set("containers",
+                           static_cast<int>(sidebar->containers.size())));
+    }
+    if (zen_->bookmark_bar) {
+      payload.Set("bookmarks", Dict()
+                                   .Set("on", zen_parts_.bookmarks)
+                                   .Set("count", zen_->bookmark_count));
+    }
+    if (zen_->history) {
+      payload.Set("history",
+                  Dict()
+                      .Set("on", zen_parts_.history)
+                      .Set("count", static_cast<int>(zen_->history->size())));
+    }
+  } else if (zen_importer_) {
+    payload.Set("stage", "progress");
+    payload.Set("percent", zen_percent_);
+  } else if (zen_result_) {
+    const auto& result = *zen_result_;
+    payload.Set("stage", "result");
+    payload.Set("added", Dict()
+                             .Set("spaces", result.spaces)
+                             .Set("folders", result.folders)
+                             .Set("essentials", result.essentials)
+                             .Set("pins", result.pins)
+                             .Set("tabs", result.tabs)
+                             .Set("bookmarks", result.bookmarks)
+                             .Set("history", result.history));
+    payload.Set("present", result.present);
+    base::ListValue failed, skipped;
+    if (result.sidebar_failed)
+      failed.Append("sidebar");
+    if (result.bookmarks_failed)
+      failed.Append("bookmarks");
+    if (result.history_failed)
+      failed.Append("history");
+    for (const auto& item : result.skipped)
+      skipped.Append(Dict().Set("what", item.what).Set("count", item.count));
+    payload.Set("failed", std::move(failed));
+    payload.Set("skipped", std::move(skipped));
+  }
+  return base::WriteJson(payload).value();
+}
+
+void Panel::Leave() {
+  auto* browser = window();
+  const auto id = zen_result_ ? zen_result_->space : std::string();
+  GetPanels(browser)->Dismiss();
+  if (const auto* space = WindowSpaces::From(browser).Find(id))
+    ActivateSpace(browser, *space);
 }
 
 void Panel::Advance(const std::vector<uint32_t>& essentials) {
   if (kind_ != "welcome" || importing_)
     return;
+  if (section_ == "import" && zen_) {
+    if (!zen_parts_.sidebar && !zen_parts_.bookmarks && !zen_parts_.history)
+      return;
+    importing_ = true;
+    zen_percent_ = 0;
+    // The importer is a member, so its callbacks cannot outlive this.
+    zen_importer_ = std::make_unique<ZenImporter>(
+        window(), std::move(*zen_), zen_parts_,
+        base::BindRepeating(&Panel::ZenProgress, base::Unretained(this)),
+        base::BindOnce(&Panel::FinishZen, base::Unretained(this)));
+    zen_.reset();
+    Update();
+    zen_importer_->Start();
+    return;
+  }
+  if (section_ == "import" && ZenSource() && !imported_) {
+    importing_ = true;
+    import_error_.clear();
+    Update();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ReadZenProfile, sources_[*source_].file.DirName()),
+        base::BindOnce(&Panel::ReviewZen, weak_.GetWeakPtr()));
+    return;
+  }
+  if (import_only_ && (imported_ || !source_)) {
+    Leave();
+    return;
+  }
   if (section_ == "import" && source_ && !imported_) {
     importing_ = true;
     Update();
@@ -3329,7 +3590,11 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
         essentials_.push_back(index);
   }
   if (step_ + 1 < std::size(kWelcome)) {
-    section_ = kWelcome[++step_].id;
+    // The imported Spaces have their own colors and favorites.
+    do {
+      section_ = kWelcome[++step_].id;
+    } while (ZenSidebarAdded() &&
+             (section_ == "colors" || section_ == "essentials"));
     Update();
     return;
   }
@@ -3377,16 +3642,24 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
     data.ApplyIdentity(essential, url, app.text, data.container(),
                        "data:image/svg+xml;base64," + base::Base64Encode(svg));
   }
-  if (starter && !starter->IsPinned())
+  if (starter && !starter->IsPinned() && !ZenSidebarAdded())
     (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
-  GetPanels(browser)->Dismiss();
+  Leave();
 }
 
 void Panel::Back() {
   if (kind_ == "little") {
     chrome::ExecuteCommand(window(), IDC_BACK);
+  } else if (kind_ == "welcome" && zen_) {
+    zen_.reset();
+    Update();
+  } else if (kind_ == "welcome" && !importing_ && import_only_) {
+    Leave();
   } else if (kind_ == "welcome" && !importing_ && step_ > 1) {
-    section_ = kWelcome[--step_].id;
+    do {
+      section_ = kWelcome[--step_].id;
+    } while (ZenSidebarAdded() &&
+             (section_ == "colors" || section_ == "essentials"));
     Update();
   }
 }
@@ -3394,6 +3667,8 @@ void Panel::Back() {
 void Panel::Dismiss() {
   if (kind_ == "settings" || kind_ == "about")
     GetWidget()->Close();
+  else if (import_only_ && !importing_)
+    Leave();
   else if (kind_ != "welcome" && kind_ != "little")
     GetPanels(window())->Dismiss();
 }
@@ -3557,6 +3832,11 @@ void Panels::Dismiss() {
   owner_->InvalidateLayout();
   if (auto* tab = owner_->browser()->GetTabStripModel()->GetActiveWebContents())
     tab->Focus();
+}
+
+void Panels::ShowImport() {
+  if (!Find("welcome"))
+    Show("welcome")->ImportOnly();
 }
 
 bool Panels::ToggleLibrary(const std::string& section) {

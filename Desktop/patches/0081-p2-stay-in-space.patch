@@ -1,0 +1,62 @@
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -4693,13 +4693,16 @@
+ // A newly synced window can already be in a locked Space. The first
+ // insertion must select a real tab, even when ADD_ACTIVE is absent.
+ void TabStripModel::EnsureSpaceLockTabIfEmpty() {
+-  if (!empty()) {
+-    return;
++  if (empty()) {
++    InsertSpaceBlank();
+   }
++}
++
++void TabStripModel::InsertSpaceBlank() {
+   auto blank = std::make_unique<tabs::TabModel>(
+       open_desktop::OpenTabData::CreateLockTab(profile()), this);
+   blank->OnAddedToModel(this);
+-  InsertTabAtImpl(0, std::move(blank), ADD_ACTIVE, std::nullopt);
++  InsertTabAtImpl(count(), std::move(blank), ADD_NONE, std::nullopt);
+ }
+ 
+ int TabStripModel::InsertTabAtImpl(
+@@ -4843,6 +4846,18 @@
+     return;
+   }
+ 
++  if (!closing_all_) {
++    std::vector<tabs::TabInterface*> leaving;
++    for (content::WebContents* contents : filtered_items) {
++      leaving.push_back(GetTabForWebContents(contents));
++    }
++    BrowserWindowInterface* const window =
++        delegate()->GetBrowserWindowInterface();
++    if (open_desktop::WindowSpaces::From(window).KeepSpace(window, leaving)) {
++      InsertSpaceBlank();
++    }
++  }
++
+   const bool closing_all = static_cast<int>(filtered_items.size()) == count();
+   base::WeakPtr<TabStripModel> ref = weak_factory_.GetWeakPtr();
+   if (closing_all) {
+@@ -6824,7 +6839,8 @@
+         return false;
+       }
+       const auto& data = open_desktop::OpenTabData::From(GetTabAtIndex(index));
+-      if (data.lock_tab() || data.Locked(spaces)) {
++      // Closing a tab never leaves the Space.
++      if (!data.Visible(spaces)) {
+         return false;
+       }
+       return !focused_group.has_value() ||
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -1228,6 +1228,8 @@
+   bool IsNewTabAtEndOfTabStrip(content::WebContents* contents) const;
+ 
+   void EnsureSpaceLockTabIfEmpty();
++  // For callers that already hold `reentrancy_guard_`.
++  void InsertSpaceBlank();
+ 
+   // Adds the specified TabModel at the specified location.
+   // `add_types` is a bitmask of AddTabTypes; see it for details.

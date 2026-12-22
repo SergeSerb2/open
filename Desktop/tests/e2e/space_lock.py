@@ -9,7 +9,7 @@ import sys
 import time
 
 from backend_open import OpenSocketClient
-from protocol import ProtocolError
+from protocol import ProtocolError, choose_menu, read_menu
 from scenarios.p0 import find_folder_in_tree
 
 
@@ -46,16 +46,15 @@ def exercise(client, mode):
 
     def lock_menu(command, w=window):
         click('[data-open="space-header"]', "right", w)
-        click('[data-open="space-lock-menu"] summary', w=w)
-        click(f'[data-open="space-lock-{command}"]', w=w)
+        choose_menu(call, w, f"space-lock-{command}")
 
     def concealed():
         assert state()["locked"] and state()["blank"], state()
         wait_for(lambda: sidebar("""(() => {
-            const scroll = document.querySelector('[data-open=space][locked] [data-open=space-scroll]');
+            const scroll = document.querySelector('[data-open=space][active][locked] [data-open=space-scroll]');
             if (!scroll || !scroll.inert) return false;
             const css = getComputedStyle(scroll);
-            const status = document.querySelector('[data-open=space-lock-status]');
+            const status = document.querySelector('[data-open=space][active] [data-open=space-lock-status]');
             return css.filter === 'blur(6px)' && css.opacity === '0.6' &&
                 css.pointerEvents === 'none' && status.checkVisibility() &&
                 !scroll.outerHTML.includes('private-marker');
@@ -77,8 +76,9 @@ def exercise(client, mode):
         assert mode == "basic"
         assert not state()["supported"] and not state()["enabled"]
         click('[data-open="space-header"]', "right")
-        assert sidebar("!!document.querySelector('#tab-menu:popover-open [data-open=menu-new-folder]')")
-        assert not sidebar("!!document.querySelector('[data-open=space-lock-menu]')")
+        menu = read_menu(call, window)
+        assert "menu-new-folder" in menu and "space-lock-menu" not in menu, menu
+        call("ui.context_menu", window=window, action="close")
         return
 
     assert state()["supported"], state()
@@ -171,7 +171,7 @@ def exercise(client, mode):
         concealed()
         # No other Essential is available. Each switch must reuse the lock
         # blank without opening a normal tab in the protected Space.
-        rows = "document.querySelectorAll('[data-open=tab-list] [role=tab]').length"
+        rows = "document.querySelectorAll('[data-open=space][active] [data-open=tab-list] [role=tab]').length"
         assert sidebar(rows) == 1
         for behavior in ("switch", "unload-switch", "reset-unload-switch"):
             call("pref.set", name="pinned.close_behavior", value=behavior)
@@ -217,9 +217,9 @@ def exercise(client, mode):
         checkpoint("Select Unlock on a device without configured OS authentication.")
         assert state()["auth_error"]
         concealed()
-        wait_for(lambda: sidebar("""document.querySelector('[data-open=space-lock-message]')
+        wait_for(lambda: sidebar("""document.querySelector('[data-open=space][active] [data-open=space-lock-message]')
             ?.textContent.includes('Try again') &&
-            !document.querySelector('[data-open=space-unlock]')?.disabled"""), "error and retry")
+            !document.querySelector('[data-open=space][active] [data-open=space-unlock]')?.disabled"""), "error and retry")
         return
 
     def cycle():

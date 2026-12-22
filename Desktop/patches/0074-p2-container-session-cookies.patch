@@ -1,0 +1,158 @@
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -1462,7 +1462,10 @@
+         base::FilePath(chrome::kReportingAndNelStoreFilename);
+ #endif  // BUILDFLAG(ENABLE_REPORTING)
+ 
+-    if (relative_partition_path.empty()) {  // This is the main partition.
++    // A container is a second identity for the same sites, so its sign-ins
++    // follow the same rule as those in the main partition.
++    if (relative_partition_path.empty() ||
++        open_desktop::container_cookies::IsContainer(relative_partition_path)) {
+       network_context_params->restore_old_session_cookies =
+           profile_->ShouldRestoreOldSessionCookies();
+       network_context_params->persist_session_cookies =
+--- a/chrome/browser/sessions/session_data_deleter.cc
++++ b/chrome/browser/sessions/session_data_deleter.cc
+@@ -7,6 +7,9 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <vector>
++
++#include "base/barrier_closure.h"
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -25,6 +28,7 @@
+ #include "components/keep_alive_registry/keep_alive_types.h"
+ #include "components/keep_alive_registry/scoped_keep_alive.h"
+ #include "components/media_device_salt/media_device_salt_service.h"
++#include "components/prefs/pref_service.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -32,6 +36,7 @@
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "net/cookies/cookie_util.h"
++#include "open/tab_data.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "storage/browser/quota/special_storage_policy.h"
+@@ -39,6 +44,30 @@
+ 
+ namespace {
+ 
++void DeleteSessionCookies(network::mojom::CookieManager& cookie_manager) {
++  network::mojom::CookieDeletionFilterPtr filter(
++      network::mojom::CookieDeletionFilter::New());
++  filter->session_control =
++      network::mojom::CookieDeletionSessionControl::SESSION_COOKIES;
++  cookie_manager.DeleteCookies(
++      std::move(filter),
++      // Fire and forget. Session cookies will be cleaned up on start as well.
++      // (SQLitePersistentCookieStore::Backend::DeleteSessionCookiesOnStartup)
++      base::DoNothing());
++}
++
++// Loads the containers that are not open yet: their data is still on disk.
++std::vector<content::StoragePartition*> LoadContainerPartitions(
++    Profile* profile) {
++  std::vector<content::StoragePartition*> partitions;
++  for (const auto [id, name] :
++       profile->GetPrefs()->GetDict(open_desktop::kContainersPref)) {
++    partitions.push_back(profile->GetStoragePartition(
++        open_desktop::ContainerStoragePartitionConfig(profile, id)));
++  }
++  return partitions;
++}
++
+ bool OriginMatcher(const blink::StorageKey& storage_key,
+                    storage::SpecialStoragePolicy* policy) {
+   return policy->IsStorageSessionOnly(storage_key.origin().GetURL()) &&
+@@ -137,15 +166,7 @@
+       cookie_manager_.BindNewPipeAndPassReceiver());
+ 
+   if (!delete_only_by_session_only_policy_) {
+-    network::mojom::CookieDeletionFilterPtr filter(
+-        network::mojom::CookieDeletionFilter::New());
+-    filter->session_control =
+-        network::mojom::CookieDeletionSessionControl::SESSION_COOKIES;
+-    cookie_manager_->DeleteCookies(
+-        std::move(filter),
+-        // Fire and forget. Session cookies will be cleaned up on start as well.
+-        // (SQLitePersistentCookieStore::Backend::DeleteSessionCookiesOnStartup)
+-        base::DoNothing());
++    DeleteSessionCookies(*cookie_manager_);
+   }
+ 
+   if (!storage_policy_.get() || !storage_policy_->HasSessionOnlyOrigins())
+@@ -197,8 +218,37 @@
+   bool delete_only_by_session_only_policy =
+       skip_session_cookies || startup_pref.ShouldRestoreLastSession();
+ 
+-  auto deleter = base::MakeRefCounted<SessionDataDeleterInternal>(
+-      profile_, delete_only_by_session_only_policy, std::move(callback));
+-  deleter->Run(profile_->GetDefaultStoragePartition(),
+-               HostContentSettingsMapFactory::GetForProfile(profile_));
++  // Containers follow the rule of the default partition. Do not load them when
++  // there is nothing to delete.
++  std::vector<content::StoragePartition*> partitions;
++  auto* storage_policy = profile_->GetSpecialStoragePolicy();
++  if (!delete_only_by_session_only_policy ||
++      (storage_policy && storage_policy->HasSessionOnlyOrigins())) {
++    partitions = LoadContainerPartitions(profile_);
++  }
++  partitions.push_back(profile_->GetDefaultStoragePartition());
++
++  const auto done =
++      base::BarrierClosure(partitions.size(), std::move(callback));
++  // Each deleter keeps the profile alive, so hold all of them until the last
++  // one has started.
++  std::vector<scoped_refptr<SessionDataDeleterInternal>> deleters;
++  for (auto* partition : partitions) {
++    deleters.push_back(base::MakeRefCounted<SessionDataDeleterInternal>(
++        profile_, delete_only_by_session_only_policy, done));
++    deleters.back()->Run(
++        partition, HostContentSettingsMapFactory::GetForProfile(profile_));
++  }
++}
++
++void SessionDataDeleter::DeleteContainerSessionCookiesOnStartup() {
++  if (profile_->ShouldRestoreOldSessionCookies()) {
++    return;
++  }
++  for (auto* partition : LoadContainerPartitions(profile_)) {
++    mojo::Remote<network::mojom::CookieManager> cookie_manager;
++    partition->GetNetworkContext()->GetCookieManager(
++        cookie_manager.BindNewPipeAndPassReceiver());
++    DeleteSessionCookies(*cookie_manager);
++  }
+ }
+--- a/chrome/browser/sessions/session_data_deleter.h
++++ b/chrome/browser/sessions/session_data_deleter.h
+@@ -30,6 +30,10 @@
+   virtual void DeleteSessionOnlyData(bool skip_session_cookies,
+                                      base::OnceClosure callback);
+ 
++  // Deletes the session cookies of every container at startup, unless the
++  // profile restores them.
++  virtual void DeleteContainerSessionCookiesOnStartup();
++
+  private:
+   raw_ptr<Profile> profile_;
+ };
+--- a/chrome/browser/sessions/session_data_service.cc
++++ b/chrome/browser/sessions/session_data_service.cc
+@@ -53,6 +53,10 @@
+   if (policy && policy->HasSessionOnlyOrigins()) {
+     MaybeContinueDeletionFromLastSesssion(last_status);
+   }
++  // The default partition always loads at startup, and its cookie store then
++  // drops the session cookies. Without this call, a container would keep them
++  // until its next visit, and a crash before that visit would restore them.
++  deleter_->DeleteContainerSessionCookiesOnStartup();
+ 
+   auto* browser_collection = GlobalBrowserCollection::GetInstance();
+   browser_collection_observation_.Observe(browser_collection);

@@ -1,0 +1,210 @@
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -285,7 +285,13 @@
+ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+   SeparatorInfo info;
+ 
+-  const bool has_side_panel = layout_data_->horizontal_layout.has_side_panel();
++  // Open keeps its page card next to a side panel. The panel needs no shadow
++  // box and changes no separator.
++  const bool is_open_layout =
++      layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !is_fullscreen(layout_data_->window_state);
++  const bool has_side_panel =
++      !is_open_layout && layout_data_->horizontal_layout.has_side_panel();
+   const bool is_force_to_top =
+       has_side_panel &&
+       layout_data_->horizontal_layout.force_top_container_to_top;
+@@ -1298,8 +1304,14 @@
+                                 params.visual_client_area.height()));
+ 
+   // Maybe expand and clip the web contents to avoid issues during animation.
+-  if (browser_animations::GetPanelAnimationType() ==
+-      browser_animations::PanelAnimationType::kClipAndSingleReflow) {
++  const bool is_open_layout =
++      layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !is_fullscreen(layout_data_->window_state);
++  const bool single_reflow =
++      browser_animations::GetPanelAnimationType() ==
++      browser_animations::PanelAnimationType::kClipAndSingleReflow;
++  // Open sets its own target below while a side panel moves.
++  if (single_reflow && !(is_open_layout && side_panel_is_animating)) {
+     if (clip_content_for_animation) {
+       // Vertical span is whatever it is, minus any shadow overlay insets.
+       unclipped_contents_region.set_y(contents_layout.bounds.y());
+@@ -1339,8 +1351,7 @@
+     }
+   }
+ 
+-  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
+-      !is_fullscreen(layout_data_->window_state)) {
++  if (is_open_layout) {
+     const auto mode = open_desktop::GetFrameMode(views().browser_view);
+     const bool compact = open_desktop::IsCompact(views().browser_view);
+     const bool horizontal = mode.horizontal && !compact;
+@@ -1392,44 +1403,93 @@
+     top.visibility = !mode.welcome;
+     top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
+ 
+-    if (!horizontal_layout.has_side_panel()) {
+-      auto& background = layout.children.at(views().main_background_region);
+-      background.bounds = client;
+-      background.visibility = true;
++    auto& background = layout.children.at(views().main_background_region);
++    background.bounds = client;
++    background.visibility = true;
++    contents_layout.bounds = client;
++    // Mirror the insets as a pair. The split host supplies its own gutter.
++    const bool split = horizontal_layout.is_split_view;
++    const int border = compact ? 0 : views::Separator::kThickness;
++    // On Mac the native sidebar width excludes its content separator.
++    const int sidebar = compact ? kGap
++        : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
++    const int outer = split ? 0 : kGap + border;
++    const int y = split ? -views::Separator::kThickness : kGap;
++    contents_layout.bounds.Inset(gfx::Insets::TLBR(
++        y, mode.right ? outer : sidebar, kGap, mode.right ? sidebar : outer));
++    if (horizontal)
++      contents_layout.bounds.Inset(
++          gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
++    if (mode.little) {
+       contents_layout.bounds = client;
+-      // Mirror the insets as a pair. The split host supplies its own gutter.
+-      const bool split = horizontal_layout.is_split_view;
+-      const int border = compact ? 0 : views::Separator::kThickness;
+-      // On Mac the native sidebar width excludes its content separator.
+-      const int sidebar = compact ? kGap
+-          : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
+-      const int outer = split ? 0 : kGap + border;
+-      const int y = split ? -views::Separator::kThickness : kGap;
+-      contents_layout.bounds.Inset(gfx::Insets::TLBR(
+-          y, mode.right ? outer : sidebar, kGap, mode.right ? sidebar : outer));
+-      if (horizontal)
+-        contents_layout.bounds.Inset(
+-            gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
+-      if (mode.little) {
+-        contents_layout.bounds = client;
+-        contents_layout.bounds.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
+-        // The tabbed layout requires the contents host to stay visible.
+-        if (mode.urlbar_only)
+-          contents_layout.bounds.set_y(client.bottom());
+-      }
+-      if (mode.library_width > 0 && !mode.little) {
+-        const int drawer_offset = mode.library_width + kGap - sidebar;
+-        if (drawer_offset > 0) {
+-          contents_layout.bounds.Offset(
+-              mode.right ? -drawer_offset : drawer_offset, 0);
+-        }
++      contents_layout.bounds.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
++      // The tabbed layout requires the contents host to stay visible.
++      if (mode.urlbar_only)
++        contents_layout.bounds.set_y(client.bottom());
++    }
++
++    // Carve an open side panel out of the page rectangle, so that the page
++    // keeps its top, bottom and other side.
++    if (horizontal_layout.has_side_panel()) {
++      const gfx::Rect page = contents_layout.bounds;
++      // The panel draws an 8 DIP margin and its outline inside its own bounds.
++      // Let the margin cover the window margin of the page, but not a sidebar.
++      const bool next_to_sidebar =
++          side_panel_leading != mode.right && !compact && !mode.little;
++      const int window_margin =
++          side_panel_leading ? page.x() : client.right() - page.right();
++      const int outset =
++          next_to_sidebar ? 0 : std::clamp(window_margin, 0, kGap);
++      // The split host insets its panes at the top and at the right.
++      constexpr int kSplitTop = 9;
++      constexpr int kSplitRight = 7;
++      const int panel_top = page.y() + (split ? kSplitTop : 0);
++      const int panel_width = horizontal_layout.side_panel_width;
++      const int visible_width =
++          base::ClampFloor(panel_width * side_panel_reveal_amount);
++      gfx::Rect panel(0, panel_top, panel_width,
++                      page.bottom() + kGap - panel_top);
++      gfx::Rect final_panel = panel;
++      if (side_panel_leading) {
++        final_panel.set_x(page.x() - outset);
++        panel.set_x(final_panel.x() - (panel_width - visible_width));
++        const int left = std::clamp(panel.right(), page.x(), page.right());
++        contents_layout.bounds.SetHorizontalBounds(left, page.right());
++      } else {
++        final_panel.set_x(page.right() + outset - panel_width);
++        panel.set_x(page.right() + outset - visible_width);
++        const int right = std::clamp(panel.x() + (split ? kSplitRight : 0),
++                                     page.x(), page.right());
++        contents_layout.bounds.SetHorizontalBounds(page.x(), right);
++      }
++      layout.children.at(views().side_panel).bounds = panel;
++      if (auto it = layout.children.find(views().side_panel_animation_content);
++          it != layout.children.end()) {
++        it->second.bounds =
++            views().side_panel->GetContentAnimationBounds(final_panel);
++      }
++      unclipped_contents_region = page;
++      if (single_reflow && side_panel_is_animating) {
++        views().multi_contents_view->SetTargetContentBounds(
++            MultiContentsView::TargetContentBounds(
++                page.size(), page.InsetsFrom(contents_layout.bounds)));
+       }
+-      if (infobar_visible) {
+-        auto& banner = layout.children.at(views().infobar_container).bounds;
+-        banner.set_origin(contents_layout.bounds.origin());
+-        banner.set_width(contents_layout.bounds.width());
++    }
++
++    if (mode.library_width > 0 && !mode.little) {
++      const int drawer_offset = mode.library_width + kGap - sidebar;
++      if (drawer_offset > 0) {
++        const int offset = mode.right ? -drawer_offset : drawer_offset;
++        contents_layout.bounds.Offset(offset, 0);
++        if (horizontal_layout.has_side_panel())
++          layout.children.at(views().side_panel).bounds.Offset(offset, 0);
+       }
+     }
++    if (infobar_visible) {
++      auto& banner = layout.children.at(views().infobar_container).bounds;
++      banner.set_origin(contents_layout.bounds.origin());
++      banner.set_width(contents_layout.bounds.width());
++    }
+   }
+ 
+   // Make final visual adjustments required for child views to paint.
+@@ -1713,6 +1773,7 @@
+   CustomCornersBackground::Cutouts main_background_cutout_views;
+   CustomCornersBackground::Cutouts tab_strip_cutout_views;
+   int side_panel_start = layout_data_->revised_params.visual_client_area.x();
++  int side_panel_end = layout_data_->revised_params.visual_client_area.right();
+ 
+   const double flyover_panel_opacity =
+       features::kGlassExpandOnHoverEnabled.Get() ? kGlassExpandOnHoverOpacity
+@@ -1724,6 +1785,17 @@
+   CustomCornersBackground* vertical_tabs_background = nullptr;
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+     side_panel_start = views().vertical_tab_strip_region_view->bounds().right();
++    if (!is_fullscreen(layout_data_->window_state)) {
++      // Open's sidebar can be on either side. In compact mode it floats above
++      // the page and hides nothing.
++      const auto* strip = views().vertical_tab_strip_region_view.get();
++      const gfx::Rect client = views().browser_view->GetLocalBounds();
++      const bool right = open_desktop::GetFrameMode(views().browser_view).right;
++      side_panel_start =
++          strip->GetVisible() && !right ? strip->bounds().right() : client.x();
++      side_panel_end =
++          strip->GetVisible() && right ? strip->x() : client.right();
++    }
+ 
+     // Vertical tabstrip goes all the way to the top of the window if it is not
+     // collapsed or there are no caption buttons on the leading edge.
+@@ -2066,9 +2138,8 @@
+   if (IsParentedToAndVisible(views().side_panel, views().browser_view)) {
+     const int left_overlap =
+         std::max(0, side_panel_start - views().side_panel->x());
+-    const int right_overlap = std::max(
+-        0, views().side_panel->bounds().right() -
+-               layout_data_->revised_params.visual_client_area.right());
++    const int right_overlap =
++        std::max(0, views().side_panel->bounds().right() - side_panel_end);
+     if (left_overlap > 0 || right_overlap > 0) {
+       gfx::Rect side_panel_visible_bounds =
+           views().side_panel->GetLocalBounds();

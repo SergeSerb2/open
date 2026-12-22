@@ -6,6 +6,12 @@
 # usage: package.sh --app PATH/Chromium.app --out-dir CHROMIUM_OUT
 #                   --agent PATH/open-agent --dest NEW_DIR
 #                   [--webui STAGE_DIR/resources] [--identity NAME|-]
+#                   [--profile FILE.provisionprofile]
+#                   [--host-signature FILE.sig]
+#                   [--sparkle Sparkle-VERSION.tar.xz] [--update-key PUBLIC_KEY]
+#
+# With --sparkle and an update key (the argument, or OPEN_DESKTOP_UPDATE_KEY in
+# VERSIONS) the app can update itself. See docs/desktop/updates-mac.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 desktop=$(cd "$here/../../.." && pwd)
@@ -14,8 +20,9 @@ branding="$here/../branding"
 export PYTHONDONTWRITEBYTECODE=1
 
 BUNDLE_ID=io.github.sergeserb2.opendesktop
+TEAM_ID=78A5P57U23
 PRODUCT="Open Desktop"
-identity=- webui= app= out= agent= dest=
+identity=- profile= webui= app= out= agent= dest= sparkle= update_key=$OPEN_DESKTOP_UPDATE_KEY host_signature=
 while (($#)); do
   case $1 in
     --app) app=$2 ;;
@@ -24,11 +31,16 @@ while (($#)); do
     --dest) dest=$2 ;;
     --webui) webui=$2 ;;
     --identity) identity=$2 ;;
+    --profile) profile=$2 ;;
+    --sparkle) sparkle=$2 ;;
+    --update-key) update_key=$2 ;;
+    --host-signature) host_signature=$2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
 done
-[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,9p "$0" >&2; exit 2; }
+[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,15p "$0" >&2; exit 2; }
+[[ -z $profile || $identity != - ]] || { echo "--profile needs --identity: an ad-hoc signature has no team" >&2; exit 2; }
 [[ ! -e $dest ]] || { echo "$dest already exists" >&2; exit 1; }
 app=$(cd "$app" && pwd) out=$(cd "$out" && pwd)
 src=$(cd "$out/../.." && pwd)
@@ -39,6 +51,20 @@ framework="Contents/Frameworks/Chromium Framework.framework"
 version=$("$pb" -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 [[ $version == "$CHROMIUM_TAG" ]] || { echo "app is Chromium $version, VERSIONS pins $CHROMIUM_TAG" >&2; exit 1; }
 [[ $(lipo -archs "$agent") == arm64 ]] || { echo "$agent is not an arm64 Mach-O" >&2; exit 1; }
+
+# The browser gives this file to the Widevine module only if it was built with
+# enable_cdm_host_verification. One without the other never verifies.
+host_verification=
+[[ -f $out/args.gn ]] || { echo "$out has no args.gn" >&2; exit 1; }
+if grep -Eq '^[[:space:]]*enable_cdm_host_verification[[:space:]]*=[[:space:]]*true' "$out/args.gn"; then
+  host_verification=1
+fi
+if [[ -n $host_verification && ! -s $host_signature ]]; then
+  echo "$out has enable_cdm_host_verification: pass a signature with --host-signature" >&2; exit 1
+fi
+if [[ -z $host_verification && -n $host_signature ]]; then
+  echo "--host-signature needs a build with enable_cdm_host_verification = true" >&2; exit 1
+fi
 
 "$python" -c 'import ds_store, mac_alias'
 mkdir -p "$dest/stage"
@@ -69,25 +95,50 @@ cp "$agent" "$target/Contents/MacOS/open-agent"
 chmod 755 "$target/Contents/MacOS/open-agent"
 
 log "set identity $BUNDLE_ID, profile dir ~/Library/Application Support/$PRODUCT"
+# Minutes since 2026-01-01 UTC. It rises with every package and has nothing to
+# do with the Chromium version. appcast.py refuses a number that does not rise.
+build=$((($(date +%s) - 1767225600) / 60))
+feed=
+if [[ -n $sparkle && -n $update_key ]]; then
+  feed=$OPEN_DESKTOP_FEED_URL
+  [[ $identity != - ]] || log "UPDATES STAY OFF: the updater needs a real --identity to compare with"
+else
+  log "UPDATES ARE OFF: this package needs --sparkle and an update key"
+  update_key=
+fi
 bundle() {
   "$python" "$here/bundle.py" "$1" "$2" "$2/$framework/Versions/$version" \
-    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION"
+    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION" \
+    "$build" "$feed" "$update_key"
 }
 bundle write "$target"
 
+if [[ -n $host_signature ]]; then
+  log "add the host signature for Widevine"
+  cp -X "$host_signature" "$fw/Resources/Chromium Framework.sig"
+fi
+
 # Sign inside out with Chromium's own parts list (chrome/installer/mac/signing/parts.py)
-# and entitlements (chrome/app/*.plist). Only Developer ID signatures use network timestamps.
+# and helper entitlements (chrome/app/*.plist). The app has its own. Only Developer ID signatures use network timestamps.
 timestamp=--timestamp
 full=restrict,library,kill,runtime helper=restrict,kill,runtime
+# The CDM helper loads a module from another team. dyld refuses @executable_path
+# loads in a restricted process without library validation, so no "restrict".
+cdm=kill,runtime
+cdm_constraint=(--library-constraint "$here/cdm-library-constraint.plist" --enforce-constraint-validity)
 if [[ $identity == - ]]; then
   # Ad-hoc signatures carry no Team ID. The hardened runtime always applies
   # library validation, which then refuses the app's own framework ("different
   # Team IDs"), and dyld refuses @executable_path loads in a restricted process
   # without library validation. Ad-hoc builds keep entitlements and kill only.
   timestamp=--timestamp=none
-  full=kill helper=kill
+  # The library constraint names team IDs too, so it needs a real identity.
+  full=kill helper=kill cdm=kill cdm_constraint=()
 fi
 ent=$src/chrome/app
+app_ent="$dest/app-entitlements.plist"
+"$python" "$here/entitlements.py" write "$app_ent" "$TEAM_ID" "$BUNDLE_ID" ${profile:+"$profile"}
+[[ -z $profile ]] || cp -X "$profile" "$target/Contents/embedded.provisionprofile"
 sign() { # path options [entitlements] [identifier]
   local args=(--force --sign "$identity" "$timestamp" --options "$2")
   [[ -z ${3:-} ]] || args+=(--entitlements "$3")
@@ -95,6 +146,7 @@ sign() { # path options [entitlements] [identifier]
   codesign "${args[@]}" "$1"
 }
 log "sign with identity '$identity'"
+[[ -z $feed ]] || "$here/embed-sparkle.sh" "$sparkle" "$fw/Frameworks" "$identity" "$timestamp"
 for lib in "$fw/Libraries/"*.dylib; do
   codesign --force --sign "$identity" "$timestamp" "$lib"
 done
@@ -105,37 +157,59 @@ sign "$fw/Helpers/Chromium Helper.app" "$full"
 sign "$fw/Helpers/Chromium Helper (Renderer).app" "$helper" "$ent/helper-renderer-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (GPU).app" "$helper" "$ent/helper-gpu-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (Alerts).app" "$full"
+codesign --force --sign "$identity" "$timestamp" --options "$cdm" \
+  --entitlements "$here/cdm-helper-entitlements.plist" ${cdm_constraint[@]+"${cdm_constraint[@]}"} \
+  "$fw/Helpers/Chromium Helper (CDM).app"
 codesign --force --sign "$identity" "$timestamp" "$target/$framework"
 sign "$target/Contents/MacOS/open-agent" "$full" "" "$BUNDLE_ID.open-agent"
-sign "$target" "$full" "$ent/app-entitlements.plist"
+sign "$target" "$full" "$app_ent"
 
 verify_app() { # app
   local a=$1 f="$1/$framework/Versions/$version" item
   [[ $(lipo -archs "$a/Contents/MacOS/Chromium") == arm64 ]]
   bundle verify "$a"
+  # The Keychain item must be Open's own. Another Chromium browser's item would
+  # raise an access prompt, and the two browsers would share one key.
+  if ! LC_ALL=C grep -aqF "$PRODUCT Safe Storage" "$f/Chromium Framework" ||
+     LC_ALL=C grep -aqF "Chromium Safe Storage" "$f/Chromium Framework"; then
+    echo "$a does not use the Keychain service '$PRODUCT Safe Storage'" >&2; exit 1
+  fi
   codesign --verify --deep --strict "$a"
   # Every Mach-O file in the bundle must carry a valid signature.
-  local machos=0
+  # Only the CDM helper may load libraries of other teams.
+  local machos=0 cdm_exe="$f/Helpers/Chromium Helper (CDM).app/Contents/MacOS/Chromium Helper (CDM)"
   while IFS= read -r -d '' item; do
     if file -b "$item" | grep -q Mach-O; then
       codesign --verify --strict "$item"
       machos=$((machos + 1))
+      if [[ $item != "$cdm_exe" ]] && codesign -d --entitlements - --xml "$item" 2>/dev/null |
+           LC_ALL=C grep -a disable-library-validation >/dev/null; then
+        echo "$item turns library validation off" >&2; exit 1
+      fi
     fi
   done < <(find "$a" -type f -print0)
-  ((machos >= 12)) || { echo "only $machos Mach-O files in $a" >&2; exit 1; }
+  ((machos >= 13)) || { echo "only $machos Mach-O files in $a" >&2; exit 1; }
   echo "signatures: bundle --deep --strict and $machos Mach-O files valid"
-  "$python" - "$a" "$f" "$ent" "$identity" <<'PY'
+  "$python" "$here/entitlements.py" verify "$a" "$f/Chromium Framework" "$TEAM_ID" "$BUNDLE_ID" \
+    ${profile:+"$profile"}
+  "$python" - "$a" "$f" "$ent" "$identity" "$app_ent" "$here/cdm-helper-entitlements.plist" <<'PY'
 import plistlib, subprocess, sys
 from pathlib import Path
 app, fw, ent, identity = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
 expect = {
-    app: ent / "app-entitlements.plist",
+    app: Path(sys.argv[5]),
     fw / "Helpers/Chromium Helper (Renderer).app": ent / "helper-renderer-entitlements.plist",
     fw / "Helpers/Chromium Helper (GPU).app": ent / "helper-gpu-entitlements.plist",
+    fw / "Helpers/Chromium Helper (CDM).app": Path(sys.argv[6]),
     fw / "Helpers/Chromium Helper.app": None,
     fw / "Helpers/Chromium Helper (Alerts).app": None,
     app / "Contents/MacOS/open-agent": None,
 }
+sparkle = fw / "Frameworks/Sparkle.framework/Versions/B"
+if sparkle.exists():
+    # embed-sparkle.sh drops the entitlements of the archive.
+    expect |= {sparkle / part: None for part in ("Autoupdate", "Updater.app",
+               "XPCServices/Downloader.xpc", "XPCServices/Installer.xpc")}
 for path, source in expect.items():
     raw = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)],
                          capture_output=True, check=True).stdout
@@ -149,7 +223,11 @@ for path, source in expect.items():
         raise SystemExit(f"unexpected hardened runtime state on {path.name}: {flags}")
     if identity != "-" and f"Authority={identity}" not in info:
         raise SystemExit(f"{path.name} is not signed by {identity}")
-print(f"entitlements: {len(expect)} parts match Chromium's sources; hardened runtime "
+helper = fw / "Helpers/Chromium Helper (CDM).app"
+info = subprocess.run(["codesign", "-dvvvv", str(helper)], capture_output=True, text=True).stderr
+if ("Has Library Load Constraints" in info) == (identity == "-"):
+    raise SystemExit(f"unexpected library constraint state on {helper.name}")
+print(f"entitlements: {len(expect)} parts match their sources; hardened runtime "
       f"{'off (ad-hoc)' if identity == '-' else 'on'}")
 PY
 }

@@ -3,6 +3,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
+#include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/pref_names.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/universal_optout/prefs.h"
 #include "open/automation/frame_activity.h"
@@ -51,7 +53,9 @@
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
@@ -79,7 +83,11 @@
 #include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/peek.h"
+#include "open/protected_media.h"
 #include "open/shortcuts.h"
+#include "open/sidebar_file.h"
+#include "open/sidebar_store.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
@@ -90,6 +98,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
+#include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
@@ -138,6 +147,9 @@ constexpr Command kCommands[] = {
     {"little_window.open_in_space", "window:i space:s?"},
     {"welcome.state", "window:i"},
     {"welcome.advance", "window:i select_essentials:v?"},
+    {"welcome.activate", "window:i id:s"},
+    {"welcome.back", "window:i"},
+    {"welcome.import", "window:i"},
     {"settings.open", "pane:s?"},
     {"settings.state", ""},
     {"settings.filter", "query:s"},
@@ -160,6 +172,7 @@ constexpr Command kCommands[] = {
     {"window.close", "window:i"},
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
+    {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
@@ -169,8 +182,11 @@ constexpr Command kCommands[] = {
     {"share.validate_document", "document:d"},
     {"share.overlay_state", "tab:s"},
     {"share.overlay_accept", "tab:s"},
-    {"device_sync.project", "uploaded:d?"},
-    {"device_sync.apply", "records:l uploaded:d?"},
+    {"device_sync.project", "uploaded:d? profile:s?"},
+    {"device_sync.apply", "records:l profile:s uploaded:d?"},
+    {"sidebar.store", "window:i?"},
+    {"sidebar.accept", "window:i"},
+    {"sidebar.fault", "step:s count:i"},
     {"window_drag.drag_content", "window:i tab:s x:i y:i dx:i dy:i"},
     {"ui.rename_tab", "window:i tab:s text:s commit:b?"},
     {"ui.loading_indicator", "window:i"},
@@ -181,7 +197,8 @@ constexpr Command kCommands[] = {
     {"integrations.set_pill", "tab:s enabled:b"},
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
-    {"ui.context_menu", "window:i tab:s? action:s?"},
+    {"ui.menu_bar", "window:i item:s"},
+    {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
     {"extensions.list", ""},
@@ -190,6 +207,8 @@ constexpr Command kCommands[] = {
     {"extensions.open_popup", "id:s window:i"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
+    {"sidebar.move",
+     "window:i ids:l section:s space:s? folder:s? neighbor:s? before:b?"},
     {"split.create", "tabs:l layout:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
@@ -208,7 +227,7 @@ constexpr Command kCommands[] = {
     {"page.nonce.get", "tab:s"},
     {"page.eval", "target:d js:s"},
     {"input.key", "window:i chord:s repeat:i? surface:s?"},
-    {"input.type", "window:i text:s surface:s?"},
+    {"input.type", "window:i text:s surface:s? composition:b?"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
@@ -238,6 +257,9 @@ constexpr Command kCommands[] = {
     {"site_control.rendered", "window:i selector:s"},
     {"site_control.set_permission", "tab:s permission:s state:s"},
     {"site_control.toggle_permission", "window:i permission:s"},
+    {"protected_media.state", "tab:s"},
+    {"protected_media.respond", "tab:s button:s"},
+    {"protected_media.set_enabled", "enabled:b"},
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
@@ -322,7 +344,8 @@ Window* FindWindow(int id) {
 }
 
 ModelTab* FindTab(Window* scope, const std::string& id) {
-  auto* tab = OpenTabData::Find(id);
+  auto* tab = scope ? OpenTabData::Find(scope->GetProfile(), id)
+                    : OpenTabData::Find(id);
   if (!tab) {
     return nullptr;
   }
@@ -594,13 +617,12 @@ void Layout(Window* window, Reply reply) {
                             "visible", child->IsDrawn() && !bounds.IsEmpty()));
     }
   };
-  // When compact is idle the real strip is hidden but remains laid out.
-  // A held drawer supplies its own sidebar and switcher bounds.
-  auto* sidebar = VisibleSidebar(view);
-  if (!sidebar || !IsCompact(view)) {
-    add("sidebar", view->vertical_tab_strip_region_view_for_testing());
-    sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-  }
+  // A hidden Compact Mode sidebar keeps its final bounds.
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  const bool sidebar_visible = sidebar->IsDrawn() && VisibleSidebar(view);
+  add("sidebar", view->vertical_tab_strip_region_view_for_testing());
+  regions.FindDict("sidebar")->Set("visible", sidebar_visible);
   // The address toolbar is the row containing the native URL field.
   if (auto* field = view->GetLocationBarView())
     add("toolbar", field->parent());
@@ -609,6 +631,8 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
+  add("infobar", view->infobar_container());
+  add("side_panel", view->side_panel());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
       views::View* container =
@@ -623,8 +647,7 @@ void Layout(Window* window, Reply reply) {
                              .Set("width", client.width())
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
-  auto* ui =
-      sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+  auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
     reply_layout.Set("missing", List().Append("regions.tab:*"));
     std::move(reply).Run(Success(Value(std::move(reply_layout))));
@@ -642,7 +665,7 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              const bool named = id == "space_switcher" || id == "sidebar" ||
+              const bool named = id == "space_switcher" ||
                                  id == "media_controls" || id == "new_tab";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
@@ -668,7 +691,7 @@ void Layout(Window* window, Reply reply) {
             std::move(done).Run(Success(Value(std::move(layout))));
           },
           std::move(reply), std::move(reply_layout), sidebar_bounds,
-          sidebar->IsDrawn()),
+          sidebar_visible),
       Rows()));
 }
 
@@ -834,7 +857,8 @@ Dict State(Window* window) {
                   .Set("parent", OpenTabData::Id(parent))
                   .Set("parent_interactive",
                        GlanceParentInteractive(view->multi_contents_view()))
-                  .Set("confirming", OpenTabData::From(active).confirming()));
+                  .Set("depth", static_cast<int>(
+                                    OpenTabData::From(parent).peeks().size())));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -879,6 +903,78 @@ Dict State(Window* window) {
                              .Set("live", Live(active->GetContents())));
   }
   return state;
+}
+
+// Commands that look at a sidebar while it loads, or that change no sidebar.
+constexpr std::string_view kNeverWait[] = {
+    "app.quit",    "events.subscribe", "window.list", "window.focus",
+    "window.new",  "ui.layout",        "ui.state",
+};
+
+std::string_view Name(SidebarStore::State state) {
+  switch (state) {
+    case SidebarStore::State::kLoading:
+      return "loading";
+    case SidebarStore::State::kMigrating:
+      return "migrating";
+    case SidebarStore::State::kReady:
+      return "ready";
+    case SidebarStore::State::kAdding:
+      return "adding";
+    case SidebarStore::State::kFailed:
+      return "failed";
+    case SidebarStore::State::kReadOnly:
+      return "read-only";
+  }
+}
+
+// Null for another command. Without a window, the last used profile answers.
+std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
+  if (cmd == "sidebar.fault") {
+    using Fault = SidebarFile::Fault;
+    constexpr std::pair<std::string_view, Fault> kSteps[] = {
+        {"none", Fault::kNone},
+        {"backup", Fault::kBackup},
+        {"write", Fault::kWrite},
+        {"crash-after-backup", Fault::kCrashAfterBackup},
+        // For the next profile that opens.
+        {"slow-read", Fault::kSlowRead},
+        // Each one holds the tabs of an import back for a second.
+        {"slow-add", Fault::kSlowAdd},
+    };
+    auto step = std::ranges::find(kSteps, *args.FindString("step"),
+                                  &std::pair<std::string_view, Fault>::first);
+    if (step == std::end(kSteps))
+      return Error("invalid_args", "Unknown step");
+    SidebarFile::SetFaultForAutomation(step->second, *args.FindInt("count"));
+    return Success();
+  }
+  if (cmd != "sidebar.store" && cmd != "sidebar.accept")
+    return std::nullopt;
+  const auto id = args.FindInt("window");
+  auto* window = id ? FindWindow(*id) : nullptr;
+  if (id && !window)
+    return Error("no_such_window", cmd);
+  auto* profile = window ? window->GetProfile()
+                         : ProfileManager::GetLastUsedProfileIfLoaded();
+  auto* store = profile ? SidebarStore::For(profile) : nullptr;
+  if (!store)
+    return Error("rejected", "No sidebar store",
+                 Dict().Set("reason", "private-window"));
+  if (cmd == "sidebar.accept") {
+    store->Accept();
+    return Success();
+  }
+  const auto* file = SidebarFile::Get(profile);
+  return Success(Value(
+      Dict()
+          .Set("state", Name(store->state()))
+          .Set("settled", store->Settled())
+          .Set("id", store->id())
+          .Set("durable", store->durable())
+          .Set("dirty", base::NumberToString(file->dirty_generation()))
+          .Set("committed", base::NumberToString(file->committed_generation()))
+          .Set("notice", store->Notice())));
 }
 
 Dict OpenTab(Window* window, const Dict& args) {
@@ -1030,6 +1126,8 @@ void ClickAt(base::WeakPtr<Window> window,
       target = site->overlay();
   } else if (surface == "urlbar") {
     target = FloatingUrlbar(view);
+  } else if (surface == "toast") {
+    target = FloatingToasts(view);
   } else if (sidebar) {
     target = VisibleSidebar(view);
   } else if (surface == "page") {
@@ -1053,7 +1151,7 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // A picker can be laid out before its next animation frame publishes the
   // native input region. Do not click through it to the page underneath.
-  if ((panel || surface == "urlbar") &&
+  if ((panel || surface == "urlbar" || surface == "toast") &&
       !target->HitTestPoint(point - bounds.OffsetFromOrigin()))
     return std::move(reply).Run(
         Error("not_visible", "Outside panel input region"));
@@ -1213,6 +1311,12 @@ void Click(Window* window,
         SendClick(window, ClientBounds(view, button).CenterPoint(), args);
     bar->OnOmniboxHovered(false);
     return std::move(reply).Run(std::move(result));
+  } else if (surface == "toast" && target.FindString("selector")) {
+    auto* toasts = FloatingToasts(view);
+    if (!toasts || !toasts->web_contents())
+      return std::move(reply).Run(Error("not_visible", "No toast"));
+    contents = toasts->web_contents();
+    selector = *target.FindString("selector");
   } else if (surface == "site" && target.FindString("selector")) {
     auto* ctrl = site_control::SiteControlController::From(window);
     auto* panel = ctrl ? ctrl->overlay() : nullptr;
@@ -1400,9 +1504,12 @@ void ClickSidebarSelector(Window* window,
   }
   const std::string& selector = *args.FindDict("target")->FindString("selector");
   std::string script = base::StrCat(
-      {"(() => { const el = document.querySelector(",
+      // Every Space keeps its list in the page. The pages that a switch does
+      // not show are inert, so a match in the current one comes first.
+      {"(() => { const all = [...document.querySelectorAll(",
        base::GetQuotedJSONString(selector),
-       "); if (!el) return null; const r = el.getBoundingClientRect();"
+       ")]; const el = all.find(e => !e.closest('[inert]')) ?? all[0];"
+       "if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
        "const x = Math.floor(r.x + r.width / 2);"
        "const y = Math.floor(r.y + r.height / 2);"
@@ -1758,6 +1865,14 @@ List Windows() {
   return windows;
 }
 
+// Commands whose target has no refusal of its own.
+constexpr std::string_view kEdits[] = {
+    "space.create",
+    "live_folder.create",
+    "migration.import_bookmarks",
+    "migration.import_arc_sidebar",
+};
+
 void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   auto it = std::ranges::find(kCommands, cmd, &Command::name);
   if (it == std::end(kCommands)) {
@@ -1769,8 +1884,64 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "hello") {
     return std::move(reply).Run(Success(Value(Hello())));
   }
+  if (cmd.starts_with("sidebar.")) {
+    if (auto result = StoreCommand(cmd, args))
+      return std::move(reply).Run(std::move(*result));
+  }
+  // An edit of a sidebar that is still loading applies when it is complete, and
+  // a query sees all of it.
+  if (!std::ranges::contains(kNeverWait, cmd)) {
+    const auto id = args.FindInt("window");
+    auto* target = id ? FindWindow(*id) : nullptr;
+    auto* profile = target ? target->GetProfile()
+                           : ProfileManager::GetLastUsedProfileIfLoaded();
+    auto* store = profile ? SidebarStore::For(profile) : nullptr;
+    if (store && !store->Settled()) {
+      return store->WhenSettled(base::BindOnce(
+          [](std::string name, Dict arguments, Reply done) {
+            Dispatch(name, arguments, std::move(done));
+          },
+          std::string(cmd), args.Clone(), std::move(reply)));
+    }
+    if (target && std::ranges::contains(kEdits, cmd)) {
+      if (auto reason = SidebarRefusal(target); !reason.empty())
+        return std::move(reply).Run(Error("rejected", cmd,
+                                          Dict().Set("reason", reason)));
+    }
+  }
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
+  }
+  if (cmd == "sidebar.move") {
+    auto* window = FindWindow(*args.FindInt("window"));
+    if (!window)
+      return std::move(reply).Run(Error("no_such_window", "sidebar.move"));
+    std::vector<std::string> ids;
+    for (const auto& id : *args.FindList("ids")) {
+      if (!id.is_string())
+        return std::move(reply).Run(Error("invalid_args", "Invalid ID"));
+      ids.push_back(id.GetString());
+    }
+    auto text = [&](std::string_view key) {
+      const auto* value = args.FindString(key);
+      return value ? *value : std::string();
+    };
+    const auto section = text("section");
+    if (section != "essential" && section != "pinned" && section != "normal")
+      return std::move(reply).Run(Error("invalid_args", "Invalid section"));
+    auto reason = MoveItems(
+        window, ids,
+        {.section = section == "essential" ? TabKind::kEssential
+                    : section == "pinned"  ? TabKind::kPinned
+                                           : TabKind::kNormal,
+         .space = text("space"),
+         .folder = text("folder"),
+         .neighbor = text("neighbor"),
+         .before = args.FindBool("before").value_or(false)});
+    return std::move(reply).Run(
+        reason.empty() ? Success()
+                       : Error("rejected", "Cannot move items",
+                               Dict().Set("reason", reason)));
   }
   if (cmd == "folder.create") {
     return std::move(reply).Run(CreateFolderCommand(args));
@@ -2032,6 +2203,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
+  if (cmd == "protected_media.set_enabled") {
+    if (!protected_media::IsSupported())
+      return std::move(reply).Run(
+          Error("rejected", "Not supported in this build",
+                Dict().Set("reason", "unsupported")));
+    protected_media::SetEnabled(*args.FindBool("enabled"));
+    return std::move(reply).Run(Success(Value(protected_media::ReadModule())));
+  }
   if (cmd == "dialog.list") {
     List dialogs;
     auto* install = AppendInstallDialog(window, dialogs);
@@ -2092,20 +2271,35 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
               Error("invalid_args", "Expected ID to digest map"));
       }
     }
+    // A first projection names its profile. Everything after it belongs to that
+    // profile, whichever one the user looks at in the meantime.
+    const auto* id = args.FindString("profile");
+    if (!id && uploaded)
+      return std::move(reply).Run(Error("invalid_args", "Expected profile"));
+    std::string_view reason = id ? "profile-unavailable" : "no-synced-window";
     for (auto* candidate : GetAllBrowserWindowInterfaces()) {
-      if (candidate->GetProfile() != ProfileManager::GetLastUsedProfile() ||
-          candidate->GetType() != Window::TYPE_NORMAL ||
-          !WindowSpaces::From(candidate).synced())
+      auto* profile = candidate->GetProfile();
+      auto* store = SidebarStore::For(profile);
+      if (!store || candidate->GetType() != Window::TYPE_NORMAL ||
+          !WindowSpaces::From(candidate).synced() ||
+          (id ? store->id() != *id
+              : profile != ProfileManager::GetLastUsedProfile()))
         continue;
+      // Pins that are missing would look like pins the user deleted.
+      if (!store->ready()) {
+        reason = store->Refusal().empty() ? "sidebar-loading"
+                                          : store->Refusal();
+        break;
+      }
       auto result =
           cmd == "device_sync.project"
               ? ProjectSidebar(candidate, uploaded)
               : ApplySidebar(candidate, *args.FindList("records"), uploaded);
+      result.Set("profile", store->id());
       return std::move(reply).Run(Success(Value(std::move(result))));
     }
-    return std::move(reply).Run(
-        Error("rejected", "No synced window",
-              Dict().Set("reason", "no-synced-window")));
+    return std::move(reply).Run(Error("rejected", "Cannot sync this sidebar",
+                                      Dict().Set("reason", reason)));
   }
   if (cmd == "migration.import_bookmarks" ||
       cmd == "migration.import_arc_sidebar" || cmd == "share.serialize_space") {
@@ -2206,12 +2400,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "tabs.rename_tabs",
         "urlbar.open_pinned_in_new_tab",
         "urlbar.suggest_openpage",
-        "urlbar.show_pinned",
         "urlbar.quick_actions",
-        "urlbar.hide_one_offs",
-        "urlbar.shortcuts.spaces",
         "urlbar.enable_overrides",
-        "theme.acrylic_urlbar",
         "view.enable_loading_indicator",
         "integrations.enabled",
         "integrations.google_calendar.enabled",
@@ -2229,12 +2419,15 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetBoolean(key, *value);
       return std::move(reply).Run(Success());
     }
-    if (name == "urlbar.behavior") {
-      auto* value = args.FindString("value");
-      if (!value || (*value != "default" && *value != "float" &&
-                     *value != "floating-on-type"))
-        return std::move(reply).Run(Error("invalid_args", "Unknown behavior"));
-      prefs->SetString("open." + name, *value);
+    if (name == "privacy.block_third_party_cookies") {
+      auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      prefs->SetInteger(
+          prefs::kCookieControlsMode,
+          static_cast<int>(
+              *value ? content_settings::CookieControlsMode::kBlockThirdParty
+                     : content_settings::CookieControlsMode::kIncognitoOnly));
       return std::move(reply).Run(Success());
     }
     if (name == "urlbar.wait_to_clear") {
@@ -2329,12 +2522,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetString("open.pinned.close_behavior", *value);
       return std::move(reply).Run(Success());
     }
+    if (name == "peek.other_sites" || name == "peek.shift_click") {
+      const auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "A boolean"));
+      ProfileManager::GetLastUsedProfile()->GetPrefs()->SetBoolean(
+          name == "peek.other_sites" ? kPeekOtherSites : kPeekShiftClick,
+          *value);
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
       return std::move(reply).Run(Error("invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
-    if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
-                   *value != "meta")) {
+    if (!value || (*value != "ctrl" && *value != "alt" && *value != "meta" &&
+                   *value != "none")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
     }
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,
@@ -2467,6 +2669,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return Layout(window,
                   base::BindOnce(&CaptureLayout, window->GetWeakPtr(),
                                  *args.FindString("path"), std::move(reply)));
+  }
+  if (cmd == "ui.reveal_frames") {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("frames", TakeRevealFrames(view)))));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
@@ -2735,6 +2942,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             },
             std::move(reply)));
   }
+  if (cmd == "ui.menu_bar") {
+#if BUILDFLAG(IS_MAC)
+    return std::move(reply).Run(ChooseMenuBarItem(*args.FindString("item")));
+#else
+    return std::move(reply).Run(Error("not_implemented", cmd));
+#endif
+  }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (!view || !view->GetIsNormalType()) {
@@ -2746,8 +2960,27 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       CloseTabContextMenu(view);
       return std::move(reply).Run(Success(Value(Dict().Set("open", false))));
     }
+    // These two also cover the folder and Space menus that a right-click
+    // opens.
+    if (action == "read") {
+      auto items = ReadMenu(view);
+      auto state = Dict().Set("open", items.has_value());
+      if (items)
+        state.Set("items", std::move(*items));
+      return std::move(reply).Run(Success(Value(std::move(state))));
+    }
+    if (action == "choose") {
+      const auto* id = args.FindString("id");
+      if (!id)
+        return std::move(reply).Run(Error("invalid_args", "Missing id"));
+      if (!ChooseMenuItem(view, *id))
+        return std::move(reply).Run(
+            Error("not_visible", "No enabled menu item with this id"));
+      return std::move(reply).Run(Success());
+    }
     if (action != "open") {
-      return std::move(reply).Run(Error("invalid_args", "Expected open|close"));
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected open|read|choose|close"));
     }
     const auto* tab_id = args.FindString("tab");
     if (!tab_id) {
@@ -2807,20 +3040,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                  .Set("tab", tid)
                                  .Set("x", cx)
                                  .Set("y", cy);
-              auto items_box = std::make_shared<List>();
-              *items_box = OpenTabContextMenu(
-                  bview, tid, cx, cy,
-                  base::BindOnce(
-                      [](Reply reply, Dict result,
-                         std::shared_ptr<List> items, bool rendered) {
-                        if (!rendered) {
-                          return std::move(reply).Run(Error(
-                              "not_visible", "Context menu did not render"));
-                        }
-                        result.Set("items", std::move(*items));
-                        std::move(reply).Run(Success(Value(std::move(result))));
-                      },
-                      std::move(done), std::move(payload), items_box));
+              if (!OpenTabContextMenu(bview, tid, cx, cy)) {
+                return std::move(done).Run(
+                    Error("not_visible", "Context menu did not open"));
+              }
+              payload.Set("items", *ReadMenu(bview));
+              std::move(done).Run(Success(Value(std::move(payload))));
             },
             window->GetWeakPtr(), OpenTabData::Id(tab), wanted, sidebar_bounds,
             std::move(reply)),
@@ -2859,11 +3084,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!editor)
         return std::move(reply).Run(
             Error("not_visible", "No focused text input"));
+      if (args.FindBool("composition").value_or(false)) {
+        // Uncommitted text, as an input method shows it.
+        ui::CompositionText composition;
+        composition.text = base::UTF8ToUTF16(*args.FindString("text"));
+        composition.selection = gfx::Range(composition.text.size());
+        editor->SetCompositionText(composition);
+        return std::move(reply).Run(Success());
+      }
       editor->InsertText(
           base::UTF8ToUTF16(*args.FindString("text")),
           ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
       return std::move(reply).Run(Success());
     }
+    if (args.FindBool("composition").value_or(false))
+      return std::move(reply).Run(
+          Error("invalid_args", "Composition needs the address bar"));
     auto* focused = view->GetFocusManager()->GetFocusedView();
     auto* sidebar = VisibleSidebar(view);
     auto* page = view->GetActiveContentsWebView();
@@ -3056,6 +3292,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             .Set("title", visible ? page->model().title : "")
             .Set("item_count",
                  visible ? static_cast<int>(page->model().rows.size()) : 0))));
+  }
+  if (cmd == "protected_media.state") {
+    const auto site = protected_media::ReadSite(tab->GetContents());
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("module", protected_media::ReadModule())
+            .Set("site", !site ? "none" : *site ? "allow" : "block")
+            .Set("prompt", protected_media::ReadPrompt(tab->GetContents())))));
+  }
+  if (cmd == "protected_media.respond") {
+    if (!protected_media::RespondToPrompt(tab->GetContents(),
+                                          *args.FindString("button")))
+      return std::move(reply).Run(
+          Error("no_such_element", "No such button in the prompt", Dict()));
+    return std::move(reply).Run(Success(
+        Value(protected_media::ReadPrompt(tab->GetContents()))));
   }
   if (cmd == "site_control.set_permission") {
     const auto& perm = *args.FindString("permission");

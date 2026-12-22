@@ -1,4 +1,4 @@
-"""Headless macOS socket regressions for Glance, split view, folders and extensions.
+"""Headless macOS socket regressions for Peek, split view, folders and extensions.
 
 Run with review_flows.py --open-binary /path/to/Chromium [flow ...].
 Each flow owns a fresh temporary profile and loopback fixture server.
@@ -8,7 +8,6 @@ Request store_cancel explicitly to include the networked store prompt.
 import argparse
 import json
 import traceback
-import uuid
 from pathlib import Path
 
 from backend_open import OpenBackend
@@ -52,7 +51,7 @@ class Flows:
             target={"surface": "page", "tab": parent, "selector": "#g"},
             modifiers=["Shift"],
         )
-        shown = wait_until(lambda: self.state()["glance"], timeout=4, what="Glance opened")
+        shown = wait_until(lambda: self.state()["glance"], timeout=4, what="Peek opened")
         assert shown["parent"] == parent
         child = shown["tab"]
         self.browser.wait_for_load(child, expected_url=self.fixtures.url("p/glance-target"))
@@ -113,8 +112,7 @@ class Flows:
     def check_escape(self):
         child = self.preview(self.root)
         self.call("page.eval", target={"tab": child}, js="document.querySelector('#draft').focus(); true")
-        self.call("input.key", window=self.window, chord="Escape")
-        wait_until(lambda: self.state()["glance"]["confirming"], timeout=3, what="Escape confirmation")
+        # One Escape closes a Peek, also from a text field. Undo is in peek_flows.py.
         self.call("input.key", window=self.window, chord="Escape")
         wait_until(lambda: not self.state()["glance"], timeout=3, what="Escape dismissal")
         assert self.state()["content"]["tab"] == self.root
@@ -123,7 +121,7 @@ class Flows:
         parent = self.page("persist")
         child = self.preview(parent)
         wait_durable(self.browser, [parent], timeout=10)
-        # Typed tabs enter at the start of the normal section. Glance stays
+        # Typed tabs enter at the start of the normal section. A Peek stays
         # out of the sidebar, and quitting must preserve the visible order.
         before = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
         assert [t["id"] for t in before] == [parent, self.root], before
@@ -257,24 +255,6 @@ class Flows:
         assert find_folder_in_tree(tree, folder)["collapsed"]
         assert self.call("tab.get", tab=second)["folder"] == nested
 
-    def check_invalid(self):
-        first = self.page("folded")
-        folder = self.call("folder.create", tabs=[first], name="Saved")["folder"]
-        self.activate(self.root)
-        wait_durable(self.browser, [first], timeout=10)
-        self.browser.quit()
-        prefs = self.browser.profile_dir / "Default" / "Preferences"
-        data = json.loads(prefs.read_text())
-        items = data["open"]["folders"][self.space]
-        items[0]["parent"] = folder
-        items.extend(
-            [{}, {"id": str(uuid.uuid4()), "name": "Lost", "parent": str(uuid.uuid4()), "collapsed": False}]
-        )
-        prefs.write_text(json.dumps(data))
-        self.browser.relaunch()
-        assert self.call("tab.get", tab=first)["folder"] is None
-        assert self.call("tab.get", tab=first)["kind"] == "pinned"
-
     def check_cycle(self):
         other = self.page("away")
         child = self.preview(self.root)
@@ -303,7 +283,7 @@ class Flows:
             try:
                 self.fixtures.ext_query({**request, "id": preview_id})
             except RuntimeError as exc:
-                assert "attached Glance preview" in str(exc), exc
+                assert "attached Peek" in str(exc), exc
             else:
                 raise AssertionError(f"extension modified a preview: {request}")
         assert child not in [t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]

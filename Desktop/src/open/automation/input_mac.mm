@@ -4,6 +4,8 @@
 
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/app/chrome_command_ids.h"
+#import "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -277,6 +279,27 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   return DispatchMacClick(
       window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), point, args,
       true);
+}
+
+base::DictValue ChooseMenuBarItem(std::string_view item) {
+  const bool settings = item == "settings";
+  if (!settings && item != "new-tab")
+    return Error("invalid_args", "Expected new-tab|settings");
+  for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
+    for (NSMenuItem* entry in top.submenu.itemArray) {
+      if (settings ? entry.action == @selector(showPreferences:)
+                   : entry.tag == IDC_NEW_TAB) {
+        // Validates the item, then uses its real target and action.
+        [top.submenu update];
+        if (!entry.enabled)
+          return Error("not_visible", "The menu bar item is disabled");
+        [top.submenu
+            performActionForItemAtIndex:[top.submenu indexOfItem:entry]];
+        return Success();
+      }
+    }
+  }
+  return Error("not_visible", "No such menu bar item");
 }
 
 }  // namespace open_desktop::automation

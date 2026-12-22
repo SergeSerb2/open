@@ -15,11 +15,13 @@ const page = new ToastPageCallbackRouter();
 const render = mountToasts(document.body, {
   setHovered: (id, value) => handler.setHovered(id, value),
   dismissComplete: (id, revision) => handler.dismissComplete(id, revision),
+  clickButton: id => handler.undo(id),
 });
-watchSurface('[data-open=toast]', handler);
+watchSurface('[data-open=toast]', handler, page.update);
 page.update.addListener(toasts => {
   const items: ToastItem[] = toasts.map(item => ({
-    ...item, description: null, button: null,
+    ...item, description: null,
+    button: item.canUndo ? {id: 'undo', label: 'Undo', icon: 'undo'} : null,
     phase: item.phase === ToastPhase.kExiting ? 'exiting' :
         item.phase === ToastPhase.kReusing ? 'reusing' : 'entering',
     segments: item.segments.map(s => s.text !== undefined ?

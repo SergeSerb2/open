@@ -268,7 +268,7 @@ void SpaceLock::Refresh(bool relocking) {
           active && OpenTabData::From(active).lock_tab() &&
           spaces->placeholder_tab().empty() && !spaces->empty_selection()) {
         auto* space = spaces->Find(spaces->active());
-        auto* last = OpenTabData::Find(space->last_tab);
+        auto* last = OpenTabData::Find(window->GetProfile(), space->last_tab);
         if (last && OpenTabData::From(last).space() == space->id &&
             last->GetBrowserWindowInterface() != window &&
             std::ranges::contains(SidebarTabs(window), last)) {
@@ -313,7 +313,7 @@ void SpaceLock::Settle(base::WeakPtr<Window> window, std::string id) {
   const auto delay =
       base::Milliseconds(profile_->GetPrefs()->GetInteger(kSettleDelay));
   state.settle.Start(
-      FROM_HERE, std::max(delay, state.swipe_until - base::TimeTicks::Now()),
+      FROM_HERE, delay,
       base::BindOnce(
           [](base::WeakPtr<SpaceLock> self, base::WeakPtr<Window> win,
              std::string target) {
@@ -323,10 +323,6 @@ void SpaceLock::Settle(base::WeakPtr<Window> window, std::string id) {
             if (spaces.closing() || spaces.active() != target ||
                 !self->Locked(target))
               return;
-            if (base::TimeTicks::Now() < spaces.lock_state.swipe_until) {
-              self->Settle(win, target);
-              return;
-            }
             self->Ask(win.get(), target, false);
           },
           weak_.GetWeakPtr(), window, std::move(id)));

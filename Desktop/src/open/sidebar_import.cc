@@ -58,7 +58,6 @@ std::unique_ptr<content::WebContents> MakeUnloaded(Window* window,
 }
 
 tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
-  auto* profile = window->GetProfile();
   auto contents = MakeUnloaded(window, item);
   auto data =
       Dict()
@@ -66,19 +65,26 @@ tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
           .Set("space", item.kind == TabKind::kEssential ? "" : item.space)
           .Set("container", item.container)
           .Set("custom_title", item.custom_title);
-  const bool pin = item.kind != TabKind::kNormal;
-  if (pin) {
+  if (item.kind != TabKind::kNormal) {
     data.Set("pin", item.url.spec());
     data.Set("title", item.title);
   }
   if (!item.folder.empty())
     data.Set("folder", item.folder);
-  OpenTabData::StageRestore(contents.get(), base::WriteJson(data).value());
+  return InsertRecord(window, std::move(contents), data);
+}
+
+tabs::TabInterface* InsertRecord(Window* window,
+                                 std::unique_ptr<content::WebContents> contents,
+                                 const Dict& record) {
+  const bool pin = record.contains("pin");
+  OpenTabData::StageRestore(contents.get(), base::WriteJson(record).value());
   auto* strip = window->GetTabStripModel();
   int index = strip->InsertWebContentsAt(strip->count(), std::move(contents),
                                          pin ? ADD_PINNED : ADD_NONE);
   auto* tab = strip->GetTabAtIndex(index);
-  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(profile))
+  if (auto* service =
+          SessionServiceFactory::GetForProfileIfExisting(window->GetProfile()))
     service->TabRestored(tab->GetContents(), pin);
   return tab;
 }
@@ -405,7 +411,7 @@ bool FitsImportBudget(const Dict& document) {
 std::optional<Dict> ImportBookmarks(Window* window, const List& tree) {
   auto* model =
       BookmarkModelFactory::GetForBrowserContext(window->GetProfile());
-  if (!model || !model->loaded() || !Budget().Visit(tree))
+  if (!SidebarRefusal(window).empty() || !model || !model->loaded() || !Budget().Visit(tree))
     return std::nullopt;
   auto* prefs = window->GetProfile()->GetPrefs();
   int limit = prefs->GetInteger("open.migration.bookmarks_max_tabs");
@@ -428,7 +434,7 @@ std::optional<Dict> ImportArcSidebar(Window* window,
   auto& spaces = WindowSpaces::From(window);
   int imported = 0, essentials = 0;
   Budget budget;
-  if (!budget.Visit(document))
+  if (!SidebarRefusal(window).empty() || !budget.Visit(document))
     return std::nullopt;
   // Reserve at most one additional overflow Space per profile with
   // favorites but no corresponding Space in its container.

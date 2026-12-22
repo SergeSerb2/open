@@ -16,10 +16,13 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
+#include "base/values.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "open/sidebar_file.h"
 #include "open/space_lock.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
@@ -38,6 +41,8 @@ class TabInterface;
 namespace open_desktop {
 
 using OpenTabId = base::Uuid;
+// The click modifier for Peek besides Shift. The key keeps its first name, so
+// that a stored choice stays valid.
 inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
@@ -94,7 +99,6 @@ struct Space {
   std::string theme_json = {};
 };
 
-inline constexpr size_t kMaxFolderDepth = 5;
 struct Folder {
   std::string id;
   std::string space;
@@ -108,6 +112,15 @@ struct Folder {
 };
 
 // Owned by the window's TabStripServiceFeature, independent of WebUI lifetime.
+// The window frame's color, a step between the themes of two Spaces. The
+// sidebar pager sets it. Until then the frame shows the active Space.
+struct FrameBlend {
+  std::string from;
+  std::string to;
+  double progress = 0;
+  base::RepeatingClosureList changed;
+};
+
 class WindowSpaces {
  public:
   DECLARE_USER_DATA(WindowSpaces);
@@ -124,6 +137,7 @@ class WindowSpaces {
   }
   bool HasLockedSpace() const;
   WindowLockState lock_state;
+  FrameBlend frame_blend;
   bool restoring() const { return restoring_; }
   bool restoring_blank() const { return restoring_blank_; }
   bool synced() const { return synced_; }
@@ -159,10 +173,15 @@ class WindowSpaces {
   void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
   void ClearContainer(BrowserWindowInterface* window,
                       const std::string& container_id);
-  bool has_synced_order() const { return !synced_positions_.empty(); }
-  size_t SyncedPosition(const std::string& id) const;
-  void ApplyOrder(BrowserWindowInterface* window,
-                  const std::map<std::string, size_t>& order);
+  // True for a window that shares its sidebar with the other synced windows.
+  bool Shares(BrowserWindowInterface* window) const;
+  // The last settled sidebar order. See ArrangeIds() in sidebar_store.h.
+  std::vector<std::string>& Order(BrowserWindowInterface* window);
+  // Shows the stored Spaces and folders in a window that has no peers.
+  void Adopt(BrowserWindowInterface* window, const base::DictValue& document);
+  // Adds the stored Spaces and folders that this window and its peers lack.
+  void AdoptNew(BrowserWindowInterface* window,
+                const base::DictValue& document);
   void ReorderSpaces(BrowserWindowInterface* window,
                      const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
@@ -175,6 +194,10 @@ class WindowSpaces {
   void BeginClose() { closing_ = true; }
   base::AutoReset<bool> BeginTransfer() {
     return base::AutoReset<bool>(&transferring_, true);
+  }
+  // The order is final while this lives. ConstrainIndex() allows every move.
+  base::AutoReset<bool> BeginArrange() {
+    return base::AutoReset<bool>(&arranging_, true);
   }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
@@ -190,6 +213,14 @@ class WindowSpaces {
     empty_selection_ = !Locked(active_);
   }
   bool empty_selection() const { return empty_selection_; }
+  // An Essential shows in many Spaces, so selecting it does not say which.
+  void SelectEssentialIn(const Space& space) { active_ = space.id; }
+  // Call before tabs close. When the last tab that shows in this Space goes and
+  // the window has other tabs, the window stays in the Space without a tab.
+  // Returns true if the strip must first add the blank that shows this. Only
+  // the strip can, because it can be inside a guarded close.
+  bool KeepSpace(BrowserWindowInterface* window,
+                 const std::vector<tabs::TabInterface*>& leaving);
   void EnsureBlank(BrowserWindowInterface* window, bool select);
   void DiscardUnusedBlank(BrowserWindowInterface* window);
   base::AutoReset<std::string> SetInsertionSpace(const std::string& id) {
@@ -206,6 +237,10 @@ class WindowSpaces {
   void Save(BrowserWindowInterface* window);
   std::string Serialize(BrowserWindowInterface* window) const;
   void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  // For a recently closed window, before its tabs return.
+  void Reopen(BrowserWindowInterface* window, const std::string& data);
+  // False for the session record of a window with its own sidebar.
+  static bool Synced(const std::string& data);
   void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
   const Folder* FindFolder(const std::string& id) const;
@@ -228,6 +263,11 @@ class WindowSpaces {
   bool SetFolderCollapsed(BrowserWindowInterface* window,
                           const std::string& id,
                           bool collapsed);
+  // Moves a folder and its subfolders. The caller moves the tabs.
+  void MoveFolder(BrowserWindowInterface* window,
+                  const std::string& id,
+                  const std::string& space,
+                  const Folder* parent);
   void CollapseUnloadedFolder(BrowserWindowInterface* window,
                               const Folder& root);
   void ForgetRevealedTab(const tabs::TabInterface* tab);
@@ -239,6 +279,7 @@ class WindowSpaces {
   bool urlbar_only_ = false;
   bool closing_ = false;
   bool transferring_ = false;
+  bool arranging_ = false;
   bool synced_ = true;
   bool separate_essentials_ = true;
   base::CallbackListSubscription focus_;
@@ -250,13 +291,13 @@ class WindowSpaces {
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;
   uint32_t revision_ = 0;
+  void PostDiscardUnusedBlank(BrowserWindowInterface* window);
   Folder* FindMutableFolder(const std::string& id);
-  void Restore(Profile* profile, const std::string& data);
-  void RestoreFolders(BrowserWindowInterface* window);
-  void SaveFolders(BrowserWindowInterface* window, const std::string& space);
+  void Restore(BrowserWindowInterface* window, const std::string& data);
+  void SaveFolders(BrowserWindowInterface* window);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
-  std::map<std::string, size_t> synced_positions_;
+  std::vector<std::string> order_;
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
@@ -268,6 +309,15 @@ class WindowSpaces {
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
 
+// The last link that the user pressed in a page.
+struct LinkPress {
+  // A left click that has not opened anything yet.
+  bool pending = false;
+  int modifiers = 0;
+  // From the top left corner of the page. Empty when it is not known.
+  gfx::Rect link;
+};
+
 // Owned by TabModel's TabFeatures, independent of the current WebContents.
 class OpenTabData {
  public:
@@ -277,7 +327,13 @@ class OpenTabData {
   ~OpenTabData();
   static OpenTabData& From(tabs::TabInterface* tab);
   static const OpenTabData& From(const tabs::TabInterface* tab);
+  // Two profiles can have the same ID, for example after an import or a sync.
+  static tabs::TabInterface* Find(const Profile* profile,
+                                  const std::string& id);
+  // Null if tabs of two profiles have the ID.
   static tabs::TabInterface* Find(const std::string& id);
+  // For a tab whose record belongs to another tab of its profile.
+  void TakeNewId(tabs::TabInterface* tab);
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
   // Empty selects default storage. A deleted Container returns nullopt so
@@ -285,9 +341,22 @@ class OpenTabData {
   static std::optional<std::string> RestoredContainer(
       Profile* profile,
       const std::string& data);
+  // A New Tab page that was never used for anything.
+  static bool UnusedNewTab(tabs::TabInterface* tab);
+  // True for a tab of a closing window that must not become a recently closed
+  // tab, because it stays in the sidebar or never had a page.
+  static bool LeavesNoHistory(content::WebContents* contents);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
-  static std::string Serialize(content::WebContents* contents);
+  // The session record. The sidebar store has the rest of a shared pin, but a
+  // recently closed tab must describe itself.
+  static std::string Serialize(content::WebContents* contents,
+                               bool closed = false);
+  // Everything a new tab needs to be this tab.
+  base::DictValue Record() const;
+  // True when a tab with the ID of this session record is open.
+  static bool IsOpen(const Profile* profile,
+                     const std::map<std::string, std::string>& extra_data);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
@@ -302,13 +371,17 @@ class OpenTabData {
     return live_folder_item_id_;
   }
   const auto& pinned_entry() const { return pinned_entry_; }
+  // The source tab of a Peek, on every level of its stack.
   tabs::TabInterface* parent() const { return parent_.get(); }
-  tabs::TabInterface* glance() const { return glance_.get(); }
+  // The open Peeks of a source tab, from the bottom to the top.
+  std::vector<tabs::TabInterface*> peeks() const;
+  tabs::TabInterface* glance() const;
   void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
   void Detach();
-  bool ConsumeGlanceClick();
-  bool ConfirmEscape(tabs::TabInterface* preview);
-  bool confirming() const { return confirmation_.IsRunning(); }
+  // Leave the stack and keep the page for Undo until `expired` runs.
+  void Dismiss(base::OnceClosure expired);
+  bool dismissed() const { return dismissal_.IsRunning(); }
+  LinkPress TakeLinkPress();
   bool grid() const { return grid_; }
   bool single_left() const { return single_left_; }
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
@@ -320,12 +393,19 @@ class OpenTabData {
   bool Locked(const WindowSpaces& spaces) const;
   bool BlocksSelection(const WindowSpaces& spaces) const;
   bool Visible(const WindowSpaces& spaces) const;
+  bool VisibleIn(const WindowSpaces& spaces, const std::string& space) const;
   const std::string& icon() const { return icon_; }
   void ApplyIdentity(tabs::TabInterface* tab,
                      const GURL& url,
                      const std::string& title,
                      const std::string& container,
                      const std::string& icon);
+  // The container was deleted, but this tab still belongs to it. The tab must
+  // not load before the user moves it out.
+  bool MissingContainer() const;
+  // The question about it is open.
+  bool asking_container = false;
+  void LeaveContainer(tabs::TabInterface* tab);
   const std::string& custom_title() const { return custom_title_; }
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
@@ -333,6 +413,8 @@ class OpenTabData {
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
+  // The folder moved to another Space and took this tab along.
+  void MoveWithFolder(tabs::TabInterface* tab, const std::string& space);
   void SetLiveFolderItemId(tabs::TabInterface* tab,
                            std::optional<std::string> item_id);
 
@@ -343,12 +425,13 @@ class OpenTabData {
   class Interaction;
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
-  base::WeakPtr<tabs::TabInterface> glance_;
-  base::OneShotTimer confirmation_;
+  std::vector<base::WeakPtr<tabs::TabInterface>> peeks_;
+  base::OneShotTimer dismissal_;
   bool single_left_ = false;
   bool grid_ = false;
 
   bool lock_tab_ = false;
+  const raw_ptr<Profile> profile_;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

@@ -8,7 +8,7 @@ import argparse
 import sys
 
 from backend_open import OpenSocketClient
-from protocol import ProtocolError, wait_until
+from protocol import ProtocolError, choose_menu, wait_until
 from scenarios.p0 import find_folder_in_tree, find_space
 from urlbar_flows import check_blank_split_shortcuts
 
@@ -45,8 +45,7 @@ def exercise(client):
                  target={"surface": "sidebar", "selector": selector})
 
         click("[data-open=space-header]", "right")
-        click("[data-open=space-lock-menu] summary")
-        click(f"[data-open=space-lock-{command}]")
+        choose_menu(call, w, f"space-lock-{command}")
 
     def rejected(action, w=window):
         try:
@@ -66,7 +65,7 @@ def exercise(client):
             view = call("page.eval", target={"surface": "urlbar", "window": window}, js="""({
                 query: document.querySelector('[data-open=urlbar-input]')?.value,
                 titles: Array.from(document.querySelectorAll('[data-open=urlbar-title]'), e => e.textContent),
-                paths: Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-badge]'),
+                paths: Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-detail]'),
                                   e => e.textContent)
             })""")
             rows = bar["results"]
@@ -77,6 +76,9 @@ def exercise(client):
         return wait_until(ready, timeout=10, what=f"rendered results for {text!r}")
 
     def query(text):
+        # In an open bar the same chord closes it.
+        if state()["urlbar"]["open"]:
+            key("Escape")
         key("Accel+L")
         call("input.type", window=window, text=text)
         return results(text)

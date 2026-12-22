@@ -23,6 +23,8 @@ interface State {
   security_identity: 'secure'|'not-secure'|'extension';
   addons: Array<{id: string, name: string, icon: string, enabled: boolean}>;
   styles: {boosts: Style[]};
+  // Chromium's setting for all sites. While it is off, a site has no exception.
+  blocks_third_party_cookies: boolean;
   permissions: Array<{id: string, state: 'allow'|'block'}>;
   sharing: string[];
 }
@@ -33,7 +35,8 @@ const names: Record<string, string> = {
   'popup': 'Pop-up windows', 'autoplay': 'Autoplay', 'clipboard': 'Clipboard',
   'sensors': 'Sensors', 'sound': 'Sound', 'usb': 'USB devices',
   'serial': 'Serial ports', 'hid': 'HID devices',
-  'site-protection': 'Tracking Protection', 'developer-mode': 'Developer Mode',
+  'site-protection': 'Third-party cookies', 'developer-mode': 'Developer Mode',
+  'protected-media': 'Protected media',
 };
 
 function render(model: SiteModel) {
@@ -124,13 +127,23 @@ function render(model: SiteModel) {
     };
     for (const {id, state: status} of state.permissions) {
       const enabled = status === 'allow';
-      const toggle = id === 'site-protection' || id === 'developer-mode';
-      let label = toggle ? (enabled ? 'Enabled' : 'Disabled') : (enabled ? 'Allow' : 'Block');
+      let label = enabled ? 'Allow' : 'Block';
+      let click = action('permission', id);
+      if (id === 'developer-mode') {
+        label = enabled ? 'Enabled' : 'Disabled';
+      } else if (id === 'site-protection') {
+        // Here "allow" means that the protection is on.
+        label = enabled ? 'Blocked' : 'Allowed on this site';
+        if (!state.blocks_third_party_cookies) {
+          label = 'Allowed on all sites';
+          click = action('cookies');
+        }
+      }
       if (state.sharing.includes(id)) {
         label = 'In use · Stop sharing';
       }
       settings.append(row('permission-' + id, names[id]!, label, status,
-                          glyphs[id] ?? 'shield', action('permission', id)));
+                          glyphs[id] ?? 'shield', click));
     }
   }
   if (!state.internal) {
@@ -164,7 +177,7 @@ function render(model: SiteModel) {
   document.body.replaceChildren(panel);
 }
 
-watchSurface('.solid', handler);
 const page = new SitePageCallbackRouter();
+watchSurface('.solid', handler, page.update);
 page.update.addListener(render);
 handler.observe(page.$.bindNewPipeAndPassRemote());

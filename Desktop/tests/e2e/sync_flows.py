@@ -16,7 +16,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend, OpenSocketClient
 from fixtures_server import FixtureServer
-from protocol import wait_until
+from protocol import choose_menu, wait_until
 from scenarios.p0 import (
     BACK_CHORD,
     FORWARD_CHORD,
@@ -78,8 +78,7 @@ def locked_retry(call):
                  target={"surface": "sidebar", "selector": selector})
 
         click("[data-open=space-header]", "right")
-        click("[data-open=space-lock-menu] summary")
-        click(f"[data-open=space-lock-{action}]")
+        choose_menu(call, window, f"space-lock-{action}")
 
     assert lock()["supported"] and not lock()["enabled"], lock()
     assert len(call("sidebar.tree", window=window)["spaces"]) == 1
@@ -744,7 +743,8 @@ class Flows:
         for window in (self.window, peer):
             assert find_folder_in_tree(self.tree(window), nested)
             assert {a, b}.issubset(self.ids(window))
-        self.apply(remove(nested if self.negative else folder))
+        # The other device knew every descendant. One it did not know would stay.
+        self.apply(remove(nested if self.negative else folder), uploaded=snapshot(before))
         for window in (self.window, peer):
             self.target(
                 set(self.ids(window)) & {a, b},

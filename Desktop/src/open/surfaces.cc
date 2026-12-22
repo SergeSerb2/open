@@ -11,27 +11,25 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "open/pane_motion.h"
+#include "open/peek.h"
 #include "open/sidebar_ui.h"
 #include "open/tab_actions.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
-#include "ui/compositor/layer_animator.h"
-#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/image/image_skia.h"
-#include "ui/gfx/shadow_value.h"
-#include "ui/gfx/skia_paint_util.h"
-#include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
+#include "ui/views/controls/webview/web_contents_set_background_color.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
-#include "ui/views/view_tracker.h"
 
 namespace open_desktop {
 
@@ -110,7 +108,7 @@ class SyncPreview : public views::View, public views::ViewObserver {
     weak_.InvalidateWeakPtrs();
     image_ = gfx::ImageSkia();
     if (!id.empty()) {
-      auto* page = OpenTabData::Find(id)->GetContents();
+      auto* page = OpenTabData::Find(window_->GetProfile(), id)->GetContents();
       if (auto* surface = page->GetRenderWidgetHostView()) {
         surface->CopyFromSurface(
             {}, {}, base::Seconds(2),
@@ -150,6 +148,11 @@ class Surface : public views::WebView {
   }
 
  private:
+  // The page's module scripts have run.
+  void DOMContentLoaded(content::RenderFrameHost* frame) override {
+    if (frame->IsInPrimaryMainFrame())
+      RevealSurface(this);
+  }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
     // Leave the observer notification before starting the replacement load.
@@ -168,8 +171,8 @@ class Surface : public views::WebView {
 BEGIN_METADATA(Surface)
 END_METADATA
 
-// The plate beneath the animated page belongs to the attached Glance. Keep
-// it while switching Spaces, without keeping its WebContents mounted twice.
+// Marks where the attached Peek is. Keep it while switching Spaces, without
+// keeping its WebContents mounted twice.
 class GlanceFrame : public views::View, public views::ViewObserver {
   METADATA_HEADER(GlanceFrame, views::View)
  public:
@@ -211,46 +214,6 @@ class GlanceFrame : public views::View, public views::ViewObserver {
 BEGIN_METADATA(GlanceFrame)
 END_METADATA
 
-// Paints the Glance card drop shadow above MultiContentsBackgroundView and the
-// dimmed parent backdrop, directly underneath the Glance foreground card.
-class GlanceShadow : public views::View, public views::ViewObserver {
-  METADATA_HEADER(GlanceShadow, views::View)
- public:
-  explicit GlanceShadow(views::View* foreground) {
-    SetCanProcessEventsWithinSubtree(false);
-    SetPaintToLayer();
-    layer()->SetFillsBoundsOpaquely(false);
-    foreground_.SetView(foreground);
-    if (foreground) {
-      observation_.Observe(foreground);
-    }
-  }
-
-  void OnPaint(gfx::Canvas* canvas) override {
-    auto* fg = foreground_.view();
-    if (!fg || fg->bounds().IsEmpty()) {
-      return;
-    }
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    flags.setStyle(cc::PaintFlags::kFill_Style);
-    flags.setColor(SK_ColorTRANSPARENT);
-    flags.setLooper(gfx::CreateShadowDrawLooper(
-        {gfx::ShadowValue(gfx::Vector2d(0, 3), 8.0,
-                          SkColorSetARGB(0x3d, 0x00, 0x00, 0x00))}));
-    canvas->DrawRoundRect(gfx::RectF(fg->bounds()), 5.0f, flags);
-  }
-
- private:
-  void OnViewBoundsChanged(views::View*) override { SchedulePaint(); }
-  void OnViewIsDeleting(views::View*) override { observation_.Reset(); }
-
-  views::ViewTracker foreground_;
-  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
-};
-BEGIN_METADATA(GlanceShadow)
-END_METADATA
-
 // This view sits between the page host background and the active container.
 // The parent stays live, but only the controls and the preview accept input.
 class Overlay : public views::View, public views::ViewObserver {
@@ -258,61 +221,61 @@ class Overlay : public views::View, public views::ViewObserver {
 
  public:
   Overlay(BrowserWindowInterface* window,
-          views::View* contents,
-          views::View* foreground)
-      : window_(window->GetWeakPtr()) {
-    foreground_.SetView(foreground);
+          tabs::TabInterface* owner,
+          views::View* contents)
+      : window_(window->GetWeakPtr()), owner_(owner->GetWeakPtr()) {
     SetID(kGlanceViewId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     observation_.Observe(contents);
     SetBoundsRect(contents->GetLocalBounds());
 
-    auto* preview = window->GetTabStripModel()->GetActiveTab();
-    auto* owner = OpenTabData::From(preview).parent();
-    owner_ = owner->GetWeakPtr();
+    // PaneMotion scales and dims the source page.
     backdrop_ = AddChildView(std::make_unique<views::View>());
+    backdrop_->SetID(kPeekBackdropId);
     backdrop_->SetCanProcessEventsWithinSubtree(false);
     backdrop_->SetEnabled(false);
     backdrop_->SetPaintToLayer();
     backdrop_->layer()->SetFillsBoundsOpaquely(false);
-    backdrop_->layer()->SetOpacity(.3f);
-    backdrop_->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(5.f));
-    auto panes = owner->IsSplit() ? SplitPanes(owner) : Panes{owner};
-    for (auto* pane : panes) {
+    for (auto* pane : owner->IsSplit() ? SplitPanes(owner) : Panes{owner}) {
       auto* page = backdrop_->AddChildView(
           std::make_unique<views::WebView>(window->GetProfile()));
+      page->SetPaintToLayer();
+      page->layer()->SetFillsBoundsOpaquely(false);
+      page->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(5.f));
       page->SetWebContents(pane->GetContents());
     }
 
+    // PaneMotion fades the holder. The page in it stays concealed until it is
+    // ready.
+    auto* holder = AddChildView(std::make_unique<views::View>());
+    holder->SetID(kPeekControlsId);
+    holder->SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+    holder->layer()->SetFillsBoundsOpaquely(false);
+    holder->SetLayoutManager(std::make_unique<views::FillLayout>());
     controls_ =
-        AddChildView(std::make_unique<Surface>(window->GetProfile()));
-    controls_->SetPaintToLayer();
-    controls_->layer()->SetFillsBoundsOpaquely(false);
-    const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
-                       (owner->IsSplit() && SplitPanes(owner).size() == 4);
-    const GURL url(limit ? "chrome://open-overlay/#limit"
-                         : "chrome://open-overlay/");
+        holder->AddChildView(std::make_unique<Surface>(window->GetProfile()));
+    ConcealSurface(controls_);
+    const GURL url("chrome://open-overlay/");
     auto* web = controls_->GetWebContents(url);
-    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SetTransparentBackground(web);
     SidebarUI::Attach(web, window);
     controls_->LoadInitialURL(url);
-    shadow_ = AddChildView(std::make_unique<GlanceShadow>(foreground));
-    LayoutChildren();
+    LayoutChildren(contents);
 
+    // The Peek can become a tab of its own while it stays selected.
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
-        [](const std::string& id, views::View* host) {
-          auto* preview = OpenTabData::Find(id);
-          if (!preview || !OpenTabData::From(preview).parent()) {
+        [](Overlay* overlay, views::View* host) {
+          auto* window = overlay->window_.get();
+          auto* active =
+              window ? window->GetTabStripModel()->GetActiveTab() : nullptr;
+          if (!active || !overlay->Owns(active)) {
             HideGlance(host);
           }
         },
-        OpenTabData::Id(preview), base::Unretained(contents)));
+        base::Unretained(this), base::Unretained(contents)));
   }
 
-  void AddedToWidget() override {
-    LayoutChildren();
-    ShowBackdropContents();
-  }
+  void AddedToWidget() override { ShowBackdropContents(); }
 
   bool OnMousePressed(const ui::MouseEvent&) override {
     if (window_) {
@@ -322,50 +285,47 @@ class Overlay : public views::View, public views::ViewObserver {
   }
 
   bool interactive() const { return backdrop_->GetEnabled(); }
-
-  void ResetAnimation() {
-    auto* foreground = foreground_.view();
-    if (foreground && foreground->layer()) {
-      foreground->layer()->GetAnimator()->StopAnimating();
-      foreground->layer()->SetTransform(gfx::Transform());
-      foreground->layer()->SetOpacity(1.f);
-    }
+  bool Owns(const tabs::TabInterface* tab) const {
+    return owner_ && OpenTabData::From(tab).parent() == owner_.get();
   }
 
  private:
   void ShowBackdropContents() {
-    for (const auto& child : backdrop_->children()) {
-      auto* page = static_cast<views::WebView*>(child.get());
+    for (views::View* child : backdrop_->children()) {
+      auto* page = static_cast<views::WebView*>(child);
       if (auto* web = page->web_contents()) {
         web->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
       }
     }
   }
 
-  void LayoutChildren() {
-    const int inset_x = std::round(width() * .015f);
-    const int inset_y = std::round(height() * .015f);
-    const int bw = std::max(0, width() - 2 * inset_x);
-    const int bh = std::max(0, height() - 2 * inset_y);
-    backdrop_->SetBounds(inset_x, inset_y, bw, bh);
+  // A source page keeps the rectangle of its pane, so it is not laid out again
+  // when a Peek opens or closes.
+  void LayoutChildren(const views::View* contents) {
+    backdrop_->SetBoundsRect(GetLocalBounds());
+    const auto* motion = PaneMotion::From(contents);
     const int count = backdrop_->children().size();
     int i = 0;
-    for (const auto& page : backdrop_->children()) {
-      page->SetBoundsRect(
+    for (views::View* page : backdrop_->children()) {
+      auto* web = static_cast<views::WebView*>(page)->web_contents();
+      const gfx::Rect pane =
           count > 1 && owner_ && owner_->IsSplit()
-              ? PaneBounds(owner_.get(), i++, count, bw, bh)
-              : gfx::Rect(bw, bh));
+              ? PaneBounds(owner_.get(), i, count, width(), height())
+              : GetLocalBounds();
+      ++i;
+      page->SetBoundsRect(
+          motion && web ? motion->PageBounds(OpenTabData::Id(web)).value_or(pane)
+                        : pane);
     }
     // Cover the full dimmed area with the transparent WebUI controls layer so
-    // clicks in the left, top, bottom or right margins close Glance instead of
-    // reaching the native parent WebContents underneath.
-    controls_->SetBounds(0, 0, width(), height());
-    shadow_->SetBounds(0, 0, width(), height());
+    // clicks in the left, top, bottom or right margins close the Peek instead
+    // of reaching the native parent WebContents underneath.
+    controls_->parent()->SetBoundsRect(GetLocalBounds());
   }
 
   void OnViewBoundsChanged(views::View* contents) override {
     SetBoundsRect(contents->GetLocalBounds());
-    LayoutChildren();
+    LayoutChildren(contents);
   }
 
   void OnViewIsDeleting(views::View* contents) override {
@@ -376,8 +336,6 @@ class Overlay : public views::View, public views::ViewObserver {
   base::WeakPtr<tabs::TabInterface> owner_;
   raw_ptr<views::View> backdrop_;
   raw_ptr<Surface> controls_;
-  raw_ptr<GlanceShadow> shadow_;
-  views::ViewTracker foreground_;
   base::CallbackListSubscription subscription_;
   base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
 };
@@ -390,6 +348,35 @@ END_METADATA
 void InstallSyncPreview(BrowserWindowInterface* window, views::View* contents) {
   contents->parent()->AddChildView(
       std::make_unique<SyncPreview>(window, contents));
+  contents->AddChildView(std::make_unique<PaneMotion>(window, contents));
+}
+
+void SetTransparentBackground(content::WebContents* contents) {
+  views::WebContentsSetBackgroundColor::CreateForWebContentsWithColor(
+      contents, SK_ColorTRANSPARENT);
+  contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+}
+
+void ConcealSurface(views::View* surface) {
+  if (!surface->layer()) {
+    surface->SetPaintToLayer();
+    surface->layer()->SetFillsBoundsOpaquely(false);
+  }
+  // Less than one color step. At zero, viz takes the frames for undrawn and
+  // slows the renderer down after three of them.
+  surface->layer()->SetOpacity(1.f / 1024);
+}
+
+void RevealSurface(views::WebView* surface) {
+  if (!surface->layer() || surface->layer()->opacity() == 1.f)
+    return;
+  surface->web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
+      base::BindOnce(
+          [](std::unique_ptr<views::ViewTracker> tracker, bool drawn) {
+            if (drawn && tracker->view())
+              tracker->view()->layer()->SetOpacity(1.f);
+          },
+          std::make_unique<views::ViewTracker>(surface)));
 }
 
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
@@ -399,7 +386,10 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   sidebar->SetPreferredSize(
       gfx::Size(tabs::kVerticalTabStripDefaultUncollapsedWidth, 40));
   const GURL url("chrome://open-sidebar/");
-  SidebarUI::Attach(sidebar->GetWebContents(url), window);
+  auto* web = sidebar->GetWebContents(url);
+  // The strip region behind the page paints the fill.
+  SetTransparentBackground(web);
+  SidebarUI::Attach(web, window);
   sidebar->LoadInitialURL(url);
   return sidebar;
 }
@@ -411,19 +401,30 @@ void SetSidebarHovered(views::View* region, bool hovered) {
   }
 }
 
+void SetSidebarPresentation(views::View* region, bool card, bool concealed) {
+  auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetPresentation(card, concealed);
+  }
+}
+
 bool GlanceParentInteractive(views::View* contents) {
   auto* overlay = static_cast<Overlay*>(contents->GetViewByID(kGlanceViewId));
   return !overlay || overlay->interactive();
 }
 
-void HideGlance(views::View* contents) {
-  if (auto* view = contents->GetViewByID(kGlanceViewId)) {
-    static_cast<Overlay*>(view)->ResetAnimation();
-    if (auto* frame = contents->GetViewByID(kGlanceFrameId))
-      frame->SetVisible(false);
-    auto removed = contents->RemoveChildViewT(view);
-    contents->InvalidateLayout();
-  }
+void HideGlance(views::View* contents, content::WebContents* next) {
+  auto* overlay = static_cast<Overlay*>(contents->GetViewByID(kGlanceViewId));
+  const auto* origin = next ? PeekOrigin::Of(next) : nullptr;
+  if (overlay || (origin && origin->fresh))
+    CapturePanes(contents);
+  auto* tab = next ? tabs::TabInterface::MaybeGetFromContents(next) : nullptr;
+  if (!overlay || (tab && overlay->Owns(tab)))
+    return;
+  if (auto* frame = contents->GetViewByID(kGlanceFrameId))
+    frame->SetVisible(false);
+  auto removed = contents->RemoveChildViewT(overlay);
+  contents->InvalidateLayout();
 }
 
 void ShowGlance(BrowserWindowInterface* window,
@@ -433,36 +434,19 @@ void ShowGlance(BrowserWindowInterface* window,
   if (!frame)
     frame = contents->AddChildView(std::make_unique<GlanceFrame>(window));
   static_cast<GlanceFrame*>(frame)->Track(foreground);
-  contents->AddChildViewAt(
-      std::make_unique<Overlay>(window, contents, foreground),
-      contents->GetIndexOf(foreground).value());
-  contents->ReorderChildView(
-      frame, contents->GetIndexOf(foreground).value() -
-                 (contents->GetIndexOf(frame).value() <
-                          contents->GetIndexOf(foreground).value()
-                      ? 1
-                      : 0));
-  contents->InvalidateLayout();
-  if (!gfx::Animation::PrefersReducedMotion() &&
-      gfx::Animation::ShouldRenderRichAnimation()) {
-    if (!foreground->layer()) {
-      foreground->SetPaintToLayer();
-    }
-    gfx::Transform start;
-    start.Translate(contents->width() * .04f, contents->height() * .05f);
-    start.Scale(.9f, .9f);
-    foreground->layer()->SetTransform(start);
-    foreground->layer()->SetOpacity(0.f);
-    views::AnimationBuilder()
-        .Once()
-        .SetDuration(base::Milliseconds(400))
-        .SetTransform(foreground->layer(), gfx::Transform(),
-                      gfx::Tween::EASE_OUT)
-        .SetOpacity(foreground->layer(), 1.f, gfx::Tween::EASE_OUT);
-  } else if (foreground->layer()) {
-    foreground->layer()->SetTransform(gfx::Transform());
-    foreground->layer()->SetOpacity(1.f);
+  auto* overlay = contents->GetViewByID(kGlanceViewId);
+  if (!overlay) {
+    auto* preview = window->GetTabStripModel()->GetActiveTab();
+    overlay = contents->AddChildView(std::make_unique<Overlay>(
+        window, OpenTabData::From(preview).parent(), contents));
   }
+  // The next Peek of a stack can use another container.
+  for (auto* view : {static_cast<views::View*>(overlay), frame}) {
+    const size_t at = contents->GetIndexOf(view).value();
+    const size_t front = contents->GetIndexOf(foreground).value();
+    contents->ReorderChildView(view, at < front ? front - 1 : front);
+  }
+  contents->InvalidateLayout();
 }
 
 }  // namespace open_desktop

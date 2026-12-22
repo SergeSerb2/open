@@ -6,6 +6,11 @@ export interface ChangedUrl {
   title: string;
 }
 
+export interface Peek {
+  title: string;
+  faviconUrl: string | null;
+}
+
 export interface Row {
   id: string;
   name: string;
@@ -18,6 +23,7 @@ export interface Row {
   muted: boolean;
   splitId: string | null;
   sublabel: string | null;
+  peek: Peek | null;
 }
 
 export interface Folder {
@@ -102,6 +108,31 @@ export interface SidebarModel {
   mediaCards: MediaCard[];
   showNewTab: boolean;
   newTabTop: boolean;
+  loading: boolean;
+  notice: string;
+  updateReady: boolean;
+  updateOverdue: boolean;
+}
+
+export interface SpaceTheme {
+  light: number;
+  dark: number;
+  accentLight: number;
+  accentDark: number;
+}
+
+export interface SpacePage {
+  id: string;
+  theme: SpaceTheme | null;
+  essentials: string;
+  resumeTab: string | null;
+  pinned: Item[] | null;
+  tabs: Row[] | null;
+}
+
+export interface EssentialsGroup {
+  id: string;
+  rows: Row[];
 }
 
 export interface SidebarRegion {
@@ -119,12 +150,21 @@ export enum Kind {
   kEssential = 2,
 }
 
+export interface MoveTarget {
+  section: Kind;
+  space: string | null;
+  folder: string | null;
+  neighbor: string | null;
+  before: boolean;
+}
+
 export interface SidebarPageRemote {}
 
 export class SidebarPageCallbackRouter {
   $: { bindNewPipeAndPassRemote(): SidebarPageRemote };
   showSidebar: { addListener(cb: (model: SidebarModel) => void): number };
   setImplicitHover: { addListener(cb: (hovered: boolean) => void): number };
+  setPresentation: { addListener(cb: (card: boolean, concealed: boolean) => void): number };
   editSpace: { addListener(cb: (space: Space | null) => void): number };
   beginTabEdit: { addListener(cb: (id: string, newFolder: boolean) => void): number };
   editTab: {
@@ -133,19 +173,34 @@ export class SidebarPageCallbackRouter {
     ): number;
   };
   getRowBounds: {
-    addListener(cb: () => { rows: SidebarRegion[] | null }): number;
+    addListener(cb: () => Promise<{ rows: SidebarRegion[] | null }>): number;
   };
+  showSpaces: {
+    addListener(cb: (pages: SpacePage[], essentials: EssentialsGroup[] | null) => void): number;
+  };
+}
+
+export enum SidebarHold {
+  kPopup = 0,
+  kRenaming = 1,
+  kDragging = 2,
 }
 
 export interface SidebarRemote {
   observe(page: SidebarPageRemote): void;
   rendered(revision: number): void;
+  setHold(hold: SidebarHold, enabled: boolean): void;
+  dismiss(): void;
   activate(id: string): void;
   toggleSplit(id: string): void;
   close(id: string): void;
   dropLink(id: string, url: string): Promise<{ accepted: boolean }>;
   setKind(id: string, kind: Kind): Promise<{ accepted: boolean }>;
   move(id: string, spaceId: string): void;
+  moveItems(
+    ids: string[],
+    target: MoveTarget,
+  ): Promise<{ error: string | null }>;
   newTab(): void;
   dismissUrlbar(): void;
   closeUnpinned(): void;
@@ -158,11 +213,15 @@ export interface SidebarRemote {
   moveToFolder(tab: string, folder: string | null): void;
   switchSpace(id: string): void;
   swipeSpace(direction: number): void;
+  settleSpace(id: string): Promise<void>;
+  blendSpaces(from: string, to: string, progress: number): void;
   toggleSpaceLock(id: string): void;
   lockSpacesNow(): void;
   requestSpaceUnlock(): void;
   openSpaceMenu(id: string): void;
+  restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
+  acceptSidebar(): void;
   createNew(): void;
   createSpace(name: string, icon: string | null): void;
   renameSpace(id: string, name: string): void;
@@ -205,15 +264,7 @@ export enum GlanceAction {
   kSplit = 2,
 }
 
-export interface GlancePageRemote {}
-
-export class GlancePageCallbackRouter {
-  $: { bindNewPipeAndPassRemote(): GlancePageRemote };
-  confirmClose: { addListener(cb: (pending: boolean) => void): number };
-}
-
 export interface GlanceRemote {
-  observe(page: GlancePageRemote): void;
   run(action: GlanceAction): void;
 }
 

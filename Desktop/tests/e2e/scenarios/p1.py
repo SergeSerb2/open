@@ -18,6 +18,8 @@ from protocol import (
     ProtocolError,
     ScenarioContext,
     ScenarioFailure,
+    choose_menu,
+    read_menu,
     wait_until,
 )
 from scenarios.p0 import (
@@ -644,7 +646,10 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
     check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
-    ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
+    if ctx.is_open():  # Open's field has its own size.
+        ctx.assert_eq((st2["width"], st2["height"]), (490, 66), "size of the address field window")
+    else:
+        ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
 
     ctx.step("after_3")
     b.call("input.key", window=wl, chord="Escape")
@@ -1270,13 +1275,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
         # Drive creation from the visible sidebar context menu (RSS URL dialog).
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '[data-open="space-scroll"]'}, button="right")
-        wait_until(
-            lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"menu-new-rss-live-folder\"]'))"),
-            timeout=4.0,
-            interval=0.1,
-            what="sidebar context menu shows Live Folder RSS Feed option",
-        )
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="menu-new-rss-live-folder"]'})
+        choose_menu(b.call, w1, "menu-new-rss-live-folder")
         wait_until(
             lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"),
             timeout=4.0,
@@ -1346,37 +1345,18 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         # Open Live Folder context menu via real right-click and verify options.
         rich_label_sel = f'[data-open="folder"][data-id="{rich_fid}"] > [data-open="folder-label"]'
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        menu_items = wait_until(
-            lambda: sb_eval("""(() => {
-                const m = document.querySelector('#tab-menu:popover-open');
-                if (!m) return null;
-                return {
-                    status: Boolean(m.querySelector('[data-open="lf-status"]')),
-                    refresh: Boolean(m.querySelector('[data-open="lf-refresh"]')),
-                    interval: Boolean(m.querySelector('[data-open="lf-interval-menu"]')),
-                    editUrl: Boolean(m.querySelector('[data-open="lf-edit-url"]')),
-                    limit: Boolean(m.querySelector('[data-open="lf-limit-menu"]')),
-                    range: Boolean(m.querySelector('[data-open="lf-range-menu"]')),
-                    deleteBtn: Boolean(m.querySelector('[data-open="folder-menu-delete"]')),
-                    subfolder: Boolean(m.querySelector('[data-open="folder-menu-subfolder"]')),
-                };
-            })()"""),
-            timeout=4.0,
-            interval=0.1,
-            what="Live Folder context menu rendered all Zen options",
-        )
-        ctx.assert_eq(menu_items["status"], True, "context menu has last-fetched status")
-        ctx.assert_eq(menu_items["refresh"], True, "context menu has Refresh")
-        ctx.assert_eq(menu_items["interval"], True, "context menu has Fetch Interval")
-        ctx.assert_eq(menu_items["editUrl"], True, "context menu has Feed URL")
-        ctx.assert_eq(menu_items["limit"], True, "context menu has Item Limit")
-        ctx.assert_eq(menu_items["range"], True, "context menu has Time Range")
-        ctx.assert_eq(menu_items["deleteBtn"], True, "context menu has Delete Folder")
-        ctx.assert_eq(menu_items["subfolder"], False, "Live Folder hides New Subfolder")
+        menu_items = read_menu(b.call, w1)
+        ctx.assert_eq("lf-status" in menu_items, True, "context menu has last-fetched status")
+        ctx.assert_eq("lf-refresh" in menu_items, True, "context menu has Refresh")
+        ctx.assert_eq("lf-interval-menu" in menu_items, True, "context menu has Fetch Interval")
+        ctx.assert_eq("lf-edit-url" in menu_items, True, "context menu has Feed URL")
+        ctx.assert_eq("lf-limit-menu" in menu_items, True, "context menu has Item Limit")
+        ctx.assert_eq("lf-range-menu" in menu_items, True, "context menu has Time Range")
+        ctx.assert_eq("folder-menu-delete" in menu_items, True, "context menu has Delete Folder")
+        ctx.assert_eq("folder-menu-subfolder" in menu_items, False, "Live Folder hides New Subfolder")
 
-        # Set Item Limit to 5 via real clicks in the context menu, then restore 10.
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="5"]'})
+        # Set Item Limit to 5 from the open context menu, then restore 10.
+        choose_menu(b.call, w1, "lf-max-items:5")
         wait_until(
             lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 5 and st["item_count"] == 5,
             timeout=6.0,
@@ -1384,9 +1364,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
             what="Item Limit 5 pruned items from 6 to 5",
         )
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-limit-menu\"]'))"), timeout=4.0, interval=0.1, what="limit menu visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-limit-menu"] > summary'})
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-max-items"][data-value="10"]'})
+        choose_menu(b.call, w1, "lf-max-items:10")
         wait_until(
             lambda: (st := b.call("live_folder.get", folder=rich_fid))["max_items"] == 10 and st["item_count"] == 6,
             timeout=6.0,
@@ -1396,9 +1374,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
         # Set Time Range to Last hour (3600000ms) -> filters out 2h-old Old Story 6.
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-range-menu\"]'))"), timeout=4.0, interval=0.1, what="range menu visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-range-menu"] > summary'})
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-time-range"][data-value="3600000"]'})
+        choose_menu(b.call, w1, "lf-time-range:3600000")
         tr_meta = wait_until(
             lambda: st if (st := b.call("live_folder.get", folder=rich_fid))["time_range_ms"] == 3600000 and st["item_count"] == 5 else None,
             timeout=6.0,
@@ -1415,8 +1391,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         prev_fetched = tr_meta["last_fetched_ms"]
         time.sleep(0.05)
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-refresh\"]'))"), timeout=4.0, interval=0.1, what="refresh menu item visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-refresh"]'})
+        choose_menu(b.call, w1, "lf-refresh")
         wait_until(
             lambda: b.call("live_folder.get", folder=rich_fid)["last_fetched_ms"] > prev_fetched,
             timeout=6.0,
@@ -1424,11 +1399,9 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
             what="Refresh menu item fetched and updated last_fetched_ms",
         )
 
-        # Set Fetch Interval to 15 minutes via real clicks in the context menu.
+        # Set Fetch Interval to 15 minutes from the context menu.
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-interval-menu\"]'))"), timeout=4.0, interval=0.1, what="interval menu visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval-menu"] > summary'})
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-interval"][data-value="900000"]'})
+        choose_menu(b.call, w1, "lf-interval:900000")
         wait_until(
             lambda: b.call("live_folder.get", folder=rich_fid)["interval_ms"] == 900000,
             timeout=5.0,
@@ -1438,8 +1411,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
         # Rename Folder via context menu -> updates folder name in model and DOM.
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-rename\"]'))"), timeout=4.0, interval=0.1, what="rename menu item visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-rename"]'})
+        choose_menu(b.call, w1, "folder-menu-rename")
         wait_until(lambda: sb_eval("Boolean(document.querySelector('#folder-editor[open]'))"), timeout=4.0, interval=0.1, what="folder rename dialog opened")
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#folder-editor input[name="name"]'})
         b.call("input.key", window=w1, chord="Accel+A")
@@ -1458,8 +1430,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         b.wait_for_load(sample_tab["tab"], expected_url=sample_tab["url"])
         b.call("tab.activate", window=w1, tab=l0)
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-unload\"]'))"), timeout=4.0, interval=0.1, what="unload menu item visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-unload"]'})
+        choose_menu(b.call, w1, "folder-menu-unload")
         wait_until(
             lambda: b.call("tab.get", tab=sample_tab["tab"])["loaded"] is False,
             timeout=5.0,
@@ -1471,8 +1442,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
         # verifies URL edit fetches new feed AND cancels/ignores stale in-flight response.
         def _edit_feed_url(new_url: str) -> None:
             b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-            wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"lf-edit-url\"]'))"), timeout=4.0, interval=0.1, what="edit URL menu item visible")
-            b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="lf-edit-url"]'})
+            choose_menu(b.call, w1, "lf-edit-url")
             wait_until(lambda: sb_eval("Boolean(document.querySelector('#live-folder-editor[open]'))"), timeout=4.0, interval=0.1, what="edit URL dialog opened")
             b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#live-folder-editor input[name="url"]'})
             b.call("input.key", window=w1, chord="Accel+A")
@@ -1505,8 +1475,7 @@ def p1_09_live_folder_rss_and_dismiss(b: Any, fx: FixtureServer, ctx: ScenarioCo
 
         # Delete UI-created Live Folder via context menu before continuing.
         b.call("input.click", window=w1, target={"surface": "sidebar", "selector": rich_label_sel}, button="right")
-        wait_until(lambda: sb_eval("Boolean(document.querySelector('#tab-menu:popover-open [data-open=\"folder-menu-delete\"]'))"), timeout=4.0, interval=0.1, what="delete menu item visible")
-        b.call("input.click", window=w1, target={"surface": "sidebar", "selector": '#tab-menu [data-open="folder-menu-delete"]'})
+        choose_menu(b.call, w1, "folder-menu-delete")
         wait_until(
             lambda: sb_eval(f"!document.querySelector('[data-open=\"folder\"][data-id={json.dumps(rich_fid)}]')"),
             timeout=5.0,
@@ -1694,11 +1663,24 @@ def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: Scenario
         tile = site_element(b, w1, "#addon-" + ext_id)
         ctx.assert_eq([tile["width"], tile["height"]], [44, 32], "installed extension tile geometry")
         ctx.assert_eq(site_element(b, w1, "#security")["text"], "Not Secure", "HTTP identity rendered")
-        protection = site_element(b, w1, "#permission-site-protection[state=allow] small")
-        ctx.assert_eq(protection["text"], "Enabled", "Tracking Protection is on by default")
-        site_click(b, w1, t, "#permission-site-protection[state=allow]")
-        site_click(b, w1, t, "#permission-site-protection[state=block]")
-        site_element(b, w1, "#permission-site-protection[state=allow]")
+        cookies = "#permission-site-protection[state={}]"
+        ctx.assert_eq(site_element(b, w1, cookies.format("block") + " small")["text"], "Allowed on all sites",
+                      "third-party cookies are allowed by default")
+        site_click(b, w1, t, cookies.format("block"))
+        wait_until(lambda: any(tab["url"] == "chrome://settings/cookies"
+                               for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+                   timeout=8, interval=.08, what="cookie row opened the setting for all sites")
+        b.call("tab.activate", window=w1, tab=t)
+        b.call("pref.set", name="privacy.block_third_party_cookies", value=True)
+        open_site(b, w1, t)
+        ctx.assert_eq(site_element(b, w1, cookies.format("allow") + " small")["text"], "Blocked",
+                      "row follows the setting for all sites")
+        site_click(b, w1, t, cookies.format("allow"))
+        ctx.assert_eq(site_element(b, w1, cookies.format("block") + " small")["text"], "Allowed on this site",
+                      "row allows only this site")
+        site_click(b, w1, t, cookies.format("block"))
+        site_element(b, w1, cookies.format("allow"))
+        b.call("pref.set", name="privacy.block_third_party_cookies", value=False)
         fx.ext_query({"q": "events"})
         site_click(b, w1, t, "#addon-" + ext_id)
         wait_until(lambda: {"type": "action", "url": url} in fx.ext_query({"q": "events"}),
@@ -1866,7 +1848,7 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         choose(ta, "geo", "default")
         b.call("tab.activate", window=w1, tab=tb)
 
-        ctx.step("open_tracking_protection")
+        ctx.step("open_third_party_cookies")
         # Both hosts are trustworthy loopback origins, but they are different
         # sites. Seed an unpartitioned SameSite=None cookie as first party.
         seed = f"http://localhost:{fx.port}/cookie-seed"
@@ -1874,11 +1856,11 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
             b.call("tab.navigate", tab=tab, url=seed)
             b.wait_for_load(tab, expected_url=seed)
             ctx.assert_eq(evaluate(tab, "document.cookie"), "probe=present",
-                          "first-party cookies work with protection enabled")
+                          "first-party cookies work")
             b.call("tab.navigate", tab=tab, url=secure)
             b.wait_for_load(tab, expected_url=secure)
 
-        def probe(tab, expected):
+        def cookie_header(tab):
             evaluate(tab, f"""(() => {{
               delete document.body.dataset.cookieProbe;
               const frame = document.createElement('iframe');
@@ -1891,10 +1873,20 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
               frame.src = 'http://localhost:{fx.port}/cookie-probe';
               document.body.append(frame);
             }})(); true""")
-            ctx.assert_eq(result(tab, "cookieProbe"), expected, "cross-site Cookie header")
+            return result(tab, "cookieProbe")
+
+        def probe(tab, expected):
+            ctx.assert_eq(cookie_header(tab), expected, "cross-site Cookie header")
+
+        def block_everywhere(value, expected):
+            b.call("pref.set", name="privacy.block_third_party_cookies", value=value)
+            for tab in (t, ta, tb):
+                wait_until(lambda: cookie_header(tab) == expected, timeout=6, interval=.2,
+                           what=f"cross-site cookie {expected} after the setting changed to {value}")
 
         for tab in (t, ta, tb):
-            probe(tab, "absent")
+            probe(tab, "received")
+        block_everywhere(True, "absent")
         for tab, isolated in ((ta, (t, tb)), (t, (ta, tb))):
             b.call("tab.activate", window=w1, tab=tab)
             open_site(b, w1, tab)
@@ -1907,6 +1899,7 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
             site_element(b, w1, "#permission-site-protection[state=allow]")
             probe(tab, "absent")
             b.call("site_control.close", window=w1)
+        block_everywhere(False, "received")
         b.call("tab.activate", window=w1, tab=tb)
 
         ctx.step("open_permission_embedding")
@@ -3053,9 +3046,9 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("input.key", window=w1, chord="Accel+T")
         b.call("input.key", window=w1, chord="Tab")
         b.call("input.type", window=w1, text="open library")
-        expected = "Cmd+Shift+Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
+        expected = "⇧⌘Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
         wait_until(lambda: b.call("page.eval", target={"surface": "urlbar", "window": w1},
-                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-shortcut]')?.textContent""")
+                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-action]')?.textContent""")
                    == expected, what="command palette shows the rebound Library shortcut")
         b.call("input.key", window=w1, chord="Escape")
         for chord in address_keys:
@@ -3520,7 +3513,11 @@ def p1_22_popover_compact_pin_and_alignment(b: Any, fx: FixtureServer, ctx: Scen
                 b.call("settings.select_layout", layout=layout)
                 b.call("settings.close")
             b.call("pref.set", name="sidebar.on_right", value=right)
-            b.call("input.key", window=w1, chord="Alt+F")
+            if sys.platform == "darwin":
+                # Option+F types a character on macOS.
+                b.call("popover.open", window=w1, kind="app-menu")
+            else:
+                b.call("input.key", window=w1, chord="Alt+F")
             menu = wait_until(lambda: st if (st := b.call("popover.state", window=w1))["open"]
                               else None, what="App Menu shown")
             ctx.assert_eq(menu["anchor_position"], expected, "menu aligns toward content")

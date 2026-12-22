@@ -195,7 +195,7 @@ closeBtn.appendChild(svgIcon('chevron-left', 16));
 customizeBtn.appendChild(svgIcon('customize', 16));
 lightboxCloseBtn.appendChild(svgIcon('close', 16));
 
-watchSurface('#library-root, dialog[open], #media-preview:not([hidden]), #library-context-menu:not([hidden])', handler);
+watchSurface('#library-root, dialog[open], #media-preview:not([hidden]), #library-context-menu:not([hidden])', handler, page.update);
 
 let currentModel: PanelModel | null = null;
 let currentPayload: LibraryPayload | null = null;

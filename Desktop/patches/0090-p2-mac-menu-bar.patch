@@ -1,0 +1,112 @@
+--- a/chrome/browser/ui/cocoa/BUILD.gn
++++ b/chrome/browser/ui/cocoa/BUILD.gn
+@@ -189,6 +189,7 @@
+     "//components/tabs:impl",
+     "//content/public/browser",
+     "//mojo/public/cpp/bindings",
++    "//open:menu_bar_header",
+     "//skia",
+     "//ui/base",
+     "//ui/content_accelerators",
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1528,6 +1528,7 @@
+ 
+   if (is_mac || is_linux || is_win) {
+     deps += [
++      "//open:menu_bar_header",
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",
+--- a/chrome/browser/ui/cocoa/browser_window_command_handler.mm
++++ b/chrome/browser/ui/cocoa/browser_window_command_handler.mm
+@@ -16,6 +16,7 @@
+ #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/menu_bar.h"
+ #import "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #include "ui/gfx/native_ui_types.h"
+@@ -75,6 +76,10 @@
+     NOTREACHED();
+   }
+ 
++  if ([item tag] == IDC_NEW_TAB) {
++    return open_desktop::CanRunNewTabItem(gfx::NativeWindow(window));
++  }
++
+   auto* bridge =
+       remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(window);
+   CHECK(bridge, base::NotFatalUntil::M162);
+@@ -108,6 +113,12 @@
+ - (void)commandDispatch:(id)sender window:(NSWindow*)window {
+   CHECK(sender, base::NotFatalUntil::M162);
+   int command = [sender tag];
++  // File > New Tab opens the same surface as its shortcut. This is the menu's
++  // own path, because the action itself can run IDC_NEW_TAB.
++  if (command == IDC_NEW_TAB) {
++    open_desktop::RunNewTabItem(gfx::NativeWindow(window));
++    return;
++  }
+   bool was_executed = false;
+   FindBridgeForSender(sender, window)
+       ->host()
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -4,6 +4,8 @@
+ 
+ #import "chrome/browser/app_controller_mac.h"
+ #include "open/little_window.h"
++#include "open/menu_bar.h"
++#include "open/overlays.h"
+ 
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
+@@ -1624,8 +1626,16 @@
+           break;
+         // Browser-level items that open in new tabs or perform an action in a
+         // current tab should not open if there's a window- or app-modal dialog.
++        case IDC_NEW_TAB: {
++          enable = canOpenNewBrowser && ![self keyWindowIsModal];
++          Profile* profile = [self lastProfileIfLoaded];
++          if (enable && profile) {
++            auto* browser = open_desktop::MenuTargetWindow(profile);
++            enable = !browser || open_desktop::CanOpenNewTab(browser);
++          }
++          break;
++        }
+         case IDC_OPEN_FILE:
+-        case IDC_NEW_TAB:
+         case IDC_FOCUS_LOCATION:
+         case IDC_FOCUS_SEARCH:
+         case IDC_SHOW_HISTORY:
+@@ -1756,8 +1766,9 @@
+     case IDC_NEW_TAB:
+       // Create a new tab in an existing browser window (which we activate) if
+       // possible.
+-      if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-        chrome::ExecuteCommand(browser, IDC_NEW_TAB);
++      if (auto* browser = open_desktop::MenuTargetWindow(profile)) {
++        browser->GetWindow()->Activate();
++        open_desktop::RunAction(browser, "new-tab");
+         break;
+       }
+       [[fallthrough]];  // To create new window.
+@@ -2112,11 +2123,13 @@
+     return;
+   }
+   // Re-use an existing browser, or create a new one.
+-  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-    chrome::ShowSettings(browser);
++  BrowserWindowInterface* browser = open_desktop::MenuTargetWindow(profile);
++  if (browser) {
++    browser->GetWindow()->Activate();
+   } else {
+-    chrome::OpenOptionsWindow(profile);
++    browser = CreateBrowser(profile);
+   }
++  open_desktop::RunAction(browser, "key_preferences");
+ }
+ 
+ - (IBAction)orderFrontStandardAboutPanel:(id)sender {

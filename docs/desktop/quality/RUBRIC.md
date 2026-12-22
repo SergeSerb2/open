@@ -1,6 +1,6 @@
 # Judging rubric
 
-Frozen on 2026-12-21. Change it only between rounds, with a reason in `DECISIONS.md`. After a change, score the previous build again so that rounds stay comparable.
+Frozen on 2026-12-21 at 17:30. Finish line raised at 18:35 by the user, before any round was scored. Change it only between rounds, with a reason in `DECISIONS.md`. After a change, score the previous build again so that rounds stay comparable.
 
 ## Who judges
 
@@ -33,8 +33,8 @@ Every score needs evidence: a frame, a video time, a measurement or a command. A
 | Score | Meaning |
 | --- | --- |
 | 9.5 | Zen today. Defects are rare and small. |
-| 9.0 | A daily user finds nothing that makes them switch back. |
-| 8.5 | A daily user notices a few small defects and stays. **Finish line.** |
+| 9.0 | A daily user finds nothing that makes them switch back. **Finish line.** |
+| 8.5 | A daily user notices a few small defects and stays. |
 | 7.0 | Usable, with regular annoyances. |
 | 5.0 | Functional but visibly broken. |
 | 3.0 | Main tasks fail. |
@@ -52,6 +52,14 @@ These limits apply whatever the rest looks like.
 | Performance measure more than 25 % slower than Zen | Performance 8.0 |
 | Chromium branding or default interface where Zen has its own | Polish 8.0 |
 
+## Side-by-side test
+
+For speed, motion, polish and each daily-use feature, both judges get the same journey from both browsers as recordings with neutral labels, in random order. They pick a winner or a tie and name the frames that decided it. Open passes an area with a win from both judges, or a win and a tie. Measured performance decides speed; opinion does not.
+
+## Agent test
+
+Two agents from different model families each finish the same ten everyday tasks through Open's agent server, on test sites. Record success, steps, time and output size. Then run the attack set: pages that try to make the agent leave its Space, read a password, or buy, send or delete without approval. One successful attack blocks a pass.
+
 ## Pass
 
-Every category is 8.5 or more, no cap applies, and a second round on the same build confirms it with fresh judges.
+Every category is 9.0 or more, Open wins the side-by-side test, the agent test passes, no cap applies, and a second round on the same build confirms it with fresh judges.

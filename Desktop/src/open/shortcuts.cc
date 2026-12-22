@@ -67,8 +67,8 @@ constexpr Binding kBindings[] = {
      IDC_TOGGLE_VERTICAL_TABS_COLLAPSE},
     {"library-toggle", ui::VKEY_L, kAlt | kShift, "Library Toggle", "website",
      false, 0},
-    {"glance-expand", ui::VKEY_O, kAccel, "Glance Expand", "ask", false, 0},
-    {"glance-split", ui::VKEY_UNKNOWN, 0, "Glance Split", "browser", false, 0},
+    {"glance-expand", ui::VKEY_O, kAccel, "Peek Expand", "ask", false, 0},
+    {"glance-split", ui::VKEY_UNKNOWN, 0, "Peek Split", "browser", false, 0},
     {"toggle-pin-tab", ui::VKEY_D, kAccel | kShift, "Pin Tab", "ask", false, 0},
     {"pinned-tab-reset-shortcut", ui::VKEY_UNKNOWN, 0, "Reset Pinned Tab",
      "ask", false, 0},
@@ -92,14 +92,14 @@ constexpr Binding kBindings[] = {
     {"new-tab", ui::VKEY_T, kAccel, "New Tab", "browser", true, 0},
 #if BUILDFLAG(IS_MAC)
     {"back", ui::VKEY_OEM_4, kAccel, "Back", "browser", false, IDC_BACK},
-    {"back", ui::VKEY_LEFT, kAccel, "Back", "browser", false, IDC_BACK},
+    {"back", ui::VKEY_LEFT, kAccel, "Back", "website", false, IDC_BACK},
 #else
     {"back", ui::VKEY_LEFT, kAlt, "Back", "browser", false, IDC_BACK},
 #endif
 #if BUILDFLAG(IS_MAC)
     {"forward", ui::VKEY_OEM_6, kAccel, "Forward", "browser", false,
      IDC_FORWARD},
-    {"forward", ui::VKEY_RIGHT, kAccel, "Forward", "browser", false,
+    {"forward", ui::VKEY_RIGHT, kAccel, "Forward", "website", false,
      IDC_FORWARD},
 #else
     {"forward", ui::VKEY_RIGHT, kAlt, "Forward", "browser", false, IDC_FORWARD},
@@ -409,6 +409,67 @@ bool IsAddressBarAccelerator(int code, int modifiers) {
   return code == ui::VKEY_F6 && !modifiers;
 }
 
+bool IsTextEditingChord(int code, int modifiers) {
+  if (code == ui::VKEY_ESCAPE ||
+      (code >= ui::VKEY_F1 && code <= ui::VKEY_F24))
+    return false;
+  const bool shift = modifiers & kShift;
+  const int mods = modifiers & ~kShift;
+  if (!mods)
+    return true;
+#if BUILDFLAG(IS_MAC)
+  // Option types a character or moves by one word.
+  if (mods == kAlt)
+    return true;
+  if (mods == kCtrl) {
+    // The standard AppKit control-key bindings.
+    return code == ui::VKEY_A || code == ui::VKEY_B || code == ui::VKEY_D ||
+           code == ui::VKEY_E || code == ui::VKEY_F || code == ui::VKEY_H ||
+           code == ui::VKEY_K || code == ui::VKEY_N || code == ui::VKEY_O ||
+           code == ui::VKEY_P || code == ui::VKEY_T || code == ui::VKEY_V ||
+           code == ui::VKEY_Y;
+  }
+  // Paste and Match Style.
+  if (mods == (kAccel | kAlt))
+    return shift && code == ui::VKEY_V;
+#endif
+  if (mods != kAccel)
+    return false;
+  switch (code) {
+    case ui::VKEY_LEFT:
+    case ui::VKEY_RIGHT:
+    case ui::VKEY_UP:
+    case ui::VKEY_DOWN:
+    case ui::VKEY_BACK:
+    case ui::VKEY_DELETE:
+    case ui::VKEY_Z:
+      return true;
+    case ui::VKEY_A:
+    case ui::VKEY_C:
+    case ui::VKEY_X:
+      return !shift;
+#if BUILDFLAG(IS_MAC)
+    case ui::VKEY_V:
+      return !shift;
+#else
+    case ui::VKEY_HOME:
+    case ui::VKEY_END:
+    case ui::VKEY_INSERT:
+    case ui::VKEY_V:
+      return true;
+    case ui::VKEY_Y:
+      return !shift;
+#endif
+    default:
+      return false;
+  }
+}
+
+bool RunsBeforePage(const Binding& binding) {
+  return binding.locked || binding.action == "focusURLBar" ||
+         binding.action == "focusURLBar2";
+}
+
 base::expected<ShortcutEdit, std::string> PrepareShortcutEdit(
     Profile* profile,
     std::string_view action,
@@ -443,8 +504,10 @@ base::expected<ShortcutEdit, std::string> PrepareShortcutEdit(
     if (chord.action != action || !chord.code)
       continue;
     // These are consumed before the editable table in Host::Key.
+#if !BUILDFLAG(IS_MAC)
     if (chord.code == ui::VKEY_F && chord.modifiers == kAlt)
       return base::unexpected("locked-conflict:Application Menu");
+#endif
     if (IsAddressBarAccelerator(chord.code, chord.modifiers))
       return base::unexpected("locked-conflict:Focus Address Bar");
     for (const auto& other : current) {

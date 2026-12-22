@@ -91,6 +91,11 @@ heavy="$HOME/Library/Caches/OpenRE/scripts/heavy.sh"
      --agent open-agent --webui webui/resources --dest out
    ```
 
+   Add `--sparkle Sparkle-2.10.1.tar.xz` for an app that updates itself. It
+   needs an update key, from `OPEN_DESKTOP_UPDATE_KEY` or `--update-key`, and a
+   real `--identity`. Without them the updater stays off, and the script
+   says so. See [updates-mac.md](updates-mac.md).
+
    `repack-pak.py` finds each resource by `resource_path` in the build's
    `resources.grd` and by ID in `open_desktop_resources.h`. It replaces an
    entry only when the entry holds exactly the build's input for that path.
@@ -121,15 +126,16 @@ heavy="$HOME/Library/Caches/OpenRE/scripts/heavy.sh"
 ## Signing
 
 The script signs from the inside out. It uses Chromium's parts list
-(`chrome/installer/mac/signing/parts.py`) and Chromium's entitlements
-(`chrome/app/app-entitlements.plist`, `helper-renderer-entitlements.plist`,
-`helper-gpu-entitlements.plist`) from the build's tree. `open-agent` gets the
+(`chrome/installer/mac/signing/parts.py`) and Chromium's helper entitlements
+(`chrome/app/helper-renderer-entitlements.plist`,
+`helper-gpu-entitlements.plist`) from the build's tree. The app has its own
+entitlements, see below. `open-agent` gets the
 identifier `io.github.sergeserb2.opendesktop.open-agent` and no entitlements.
 Ad-hoc signing runs offline. Developer ID signing requests a secure timestamp from Apple for each signature. The script does not submit the DMG for notarization.
 
 | Mode | Options | DMG |
 | --- | --- | --- |
-| `--identity "<Developer ID …>"` | Chromium's: `restrict,library,kill,runtime`; renderer and GPU `restrict,kill,runtime` | Signed |
+| `--identity "<Developer ID …>"` | Chromium's: `restrict,library,kill,runtime`; renderer and GPU `restrict,kill,runtime`; CDM `kill,runtime` | Signed |
 | `--identity -` (default, ad-hoc) | `kill` only; entitlements stay | Not signed |
 
 Ad-hoc signatures have no Team ID. The hardened runtime always applies
@@ -138,6 +144,45 @@ Team IDs"). A restricted process without library validation cannot load
 `@executable_path` libraries. So an ad-hoc build runs without the hardened
 runtime. Notarization needs a Developer ID signature with a secure timestamp.
 
+### The helper for protected media
+
+"Chromium Helper (CDM)" loads Google's Widevine module. It is signed with
+`kill,runtime`, `cdm-helper-entitlements.plist` and
+`cdm-library-constraint.plist`: it may load code of Open's team and Google's
+`libwidevinecdm`, and nothing else besides macOS. The ad-hoc package keeps the
+entitlement but not the constraint. The checks stop the build when another part
+turns library validation off or when the constraint is missing.
+`--host-signature FILE.sig` adds a Widevine host signature. See
+[protected-media.md](spec/protected-media.md).
+
+### App entitlements and passkeys
+
+`app-entitlements.plist` holds the seven keys that need no permission from
+Apple. macOS does not start an app that claims a restricted entitlement
+without a provisioning profile. `entitlements.py` adds the restricted ones
+only when `package.sh` gets `--profile FILE.provisionprofile`.
+
+| Package | Added entitlements | Touch ID passkeys | System passkeys |
+| --- | --- | --- | --- |
+| No `--profile` (also ad-hoc) | None | Off | Off |
+| Profile without Apple's browser passkey grant | App ID, Keychain group `78A5P57U23.io.github.sergeserb2.opendesktop.webauthn` | On | Off |
+| Profile with the grant | The same, and `com.apple.developer.web-browser.public-key-credential` | On | On |
+
+Touch ID passkeys do not need Apple's grant. They do need a normal Developer
+ID provisioning profile, because `keychain-access-groups` is restricted too.
+The browser must also contain the identity from patch 0072, which sets the
+group that it asks for.
+
+With a profile, packaging stops when the profile is expired, is not for this
+team, app ID, Keychain group or macOS, or is not a Developer ID profile. It
+also stops when the profile does not contain the signing certificate, or when
+the browser was compiled for another group. The profile becomes
+`Contents/embedded.provisionprofile`.
+
+VERIFIED on the M1: a small ad-hoc binary with `app-entitlements.plist` runs,
+and the same binary with the Keychain group is killed at start (exit 137).
+NOT VERIFIED: a package with a real profile, and a passkey in the app.
+
 The Developer ID key in the M5 login Keychain is not usable over SSH:
 `codesign` returns `errSecInternalComponent`, and `security` reports "User
 interaction is not allowed". Run `package.sh` with `--identity` from a shell
@@ -145,8 +190,8 @@ in the user's GUI session to sign with it.
 
 The checks run on the staged app, on the mounted DMG and on the installed
 copy: `codesign --verify --deep --strict` on the bundle, `codesign --verify
---strict` on every Mach-O file, the exact entitlements of six parts against
-Chromium's files, the hardened-runtime state for the mode, the
+--strict` on every Mach-O file, the exact entitlements of seven parts against
+their source files, the provisioning profile, the hardened-runtime state for the mode, the
 `/Applications` link in the DMG and a hash of every file in the installed copy
 against the staged app.
 
@@ -225,11 +270,14 @@ Results on the M5, installed copy:
   at one commit and an out directory that is not shared.
 - **Internal names remain.** The executable is `Chromium` as required by
   the CLI. Helpers and the framework retain their compiled paths. Compiled
-  strings can still contain "Chromium". The Keychain service name
-  "Chromium Safe Storage" is compiled in. A normal launch probably asks for
-  access to the stock Chromium item when that item exists (not verified: no
-  GUI launch was made). The CLI uses
-  `--use-mock-keychain` and does not touch the Keychain.
+  strings can still contain "Chromium".
+- **Keychain.** Patch 0073 names the item "Open Desktop Safe Storage", account
+  "Open Desktop". `package.sh` refuses an app without that name or with
+  Chromium's name. The packages of 2026-12-19 and
+  2026-12-15 still use "Chromium Safe Storage", so a profile that they
+  encrypted cannot be read by a newer build: its saved passwords and cookies
+  are lost. The CLI uses `--use-mock-keychain` and does not touch the
+  Keychain.
 - **Crash database outside the profile.** Chromium opens its Crashpad
   database in `~/Library/Application Support/Open Desktop/Crashpad` before
   it reads `--user-data-dir`. The verification commands redirect it to the temporary home.

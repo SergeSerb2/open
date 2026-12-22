@@ -24,7 +24,7 @@ Use these terms exactly, in code, docs, briefs and reports.
 | Folder | Folder | Groups pinned tabs. |
 | Live Folder | Live Folder | Folder fed by a source (RSS, GitHub). |
 | Split View | Split View | 2+ tabs shown side by side in one window. |
-| Glance | Glance | Preview overlay for a link; can be promoted to a tab or split. |
+| Glance | Peek | Preview overlay for a link; can be promoted to a tab or split. Code names keep `glance`. |
 | Compact Mode | Compact Mode | Sidebar and toolbar hide until hover. |
 | Little Zen (Zen Window) | Little Open | Small popup window for links opened from other apps. |
 | Zen Mods | Open Mods | User CSS. Ours target Open Desktop's own selectors. |

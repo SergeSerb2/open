@@ -14,6 +14,17 @@ B7. Importing bookmarks from any browser (`MigrationUtils.insertManyBookmarksWra
 B8. Opening the Migration Wizard with preselected `migratorKey` and optional `profileId` → passes both through `MigrationDialog` → `MigrationWizard:RequestState` → `MigrationWizardChild` to select the matching `panel-item[key]` and `profile.id` (falling back to the first item when unknown), with resource checkboxes expanded by default because `browser.migrate.content-modal.import-all.enabled` is `false`; the dropdown `<panel>` uses `nonnative="true"`. (`src/browser/components/migration/content/migration-dialog-window-js.patch:9-13`, `src/browser/components/migration/MigrationWizardChild-sys-mjs.patch:6-52`, `src/browser/components/migration/content/migration-wizard-mjs.patch:54-77`, `prefs/zen/migration.yaml:8-9`, `src/zen/tests/migration/browser_wizard_key.js:42-118`)
 B9. Importing from Dia (`DiaProfileMigrator`) → uses Chromium profile migration from `Dia/User Data` with keychain service `"Dia Safe Storage"` / account `"Dia"`; pinned tabs are not imported because Dia stores them encrypted. (`src/zen/migration/ZenProfileMigrators.sys.mjs:158-179`)
 
+### Open: import of a Zen profile
+
+Zen has no such import; this part is Open's own. Code: `zen_profile.cc` (reader), `zen_import.cc` (job), `panels.cc` (steps). Entries: the first-run import step, and Settings > General > Import from another browser.
+
+1. The person chooses the profile. The reader copies `zen-sessions.jsonlz4` (or its newest good backup, or `sessionstore.jsonlz4`), `containers.json`, `prefs.js`, `places.sqlite` and `favicons.sqlite` to a private temporary folder, reads the copies and deletes them.
+2. The page shows the counts. The person chooses the sidebar, bookmarks and history.
+3. The job adds the items. IDs are made from the source IDs, so a second import finds the same items and skips them. Containers match by name. Bookmark folders match by name, and a page is added once to each folder. A page that History already has does not change.
+4. The page shows what was added, what was skipped and why, and what to do for passwords, cookies and extensions.
+
+Limits: 100 Spaces, 1,000 folders, 5,000 tabs, 50,000 bookmarks, 200,000 pages, 90 days of history. Only `http`, `https` and `file` tabs are imported.
+
 ## Prefs
 
 | Pref | Default | Effect |

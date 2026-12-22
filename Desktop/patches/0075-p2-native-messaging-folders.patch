@@ -1,0 +1,63 @@
+--- a/chrome/browser/extensions/api/messaging/launch_context_posix.cc
++++ b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+@@ -20,6 +20,11 @@
+ #include "chrome/common/chrome_paths.h"
+ #include "net/base/file_stream.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "base/environment.h"
++#include "base/nix/xdg_util.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -35,6 +40,34 @@
+   return base::FilePath();
+ }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++// Apps such as password managers install their hosts for the browsers they
++// know. Open also reads the user-level folders of Chrome and Chromium.
++base::FilePath FindManifestOfOtherBrowser(const std::string& host_name) {
++#if BUILDFLAG(IS_MAC)
++  static constexpr const char* kBrowserDirs[] = {"Google/Chrome", "Chromium"};
++  base::FilePath config_dir;
++  if (!base::PathService::Get(base::DIR_APP_DATA, &config_dir)) {
++    return base::FilePath();
++  }
++#else
++  static constexpr const char* kBrowserDirs[] = {"google-chrome", "chromium"};
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  const base::FilePath config_dir = base::nix::GetXDGDirectory(
++      env.get(), base::nix::kXdgConfigHomeEnvVar, base::nix::kDotConfigDir);
++#endif
++  for (const char* browser_dir : kBrowserDirs) {
++    const base::FilePath path = config_dir.Append(browser_dir)
++                                    .Append("NativeMessagingHosts")
++                                    .Append(host_name + ".json");
++    if (base::PathExists(path)) {
++      return path;
++    }
++  }
++  return base::FilePath();
++}
++#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++
+ }  // namespace
+ 
+ // static
+@@ -48,6 +81,13 @@
+   if (result.empty()) {
+     result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
+   }
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // The folders of other browsers come last, so that they never replace a host
++  // that the user or an administrator installed for Open.
++  if (result.empty() && allow_user_level_hosts) {
++    result = FindManifestOfOtherBrowser(host_name);
++  }
++#endif
+ 
+   if (result.empty()) {
+     error_message = "Can't find native messaging host " + host_name;

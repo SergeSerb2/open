@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/containers/adapters.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -323,39 +324,93 @@ bool EnsureContainer(Profile* profile, const std::string& id) {
   return true;
 }
 
+// The items that the other devices have exactly as they are here.
+IdSet KnownElsewhere(Window* window, const Dict* uploaded) {
+  IdSet known;
+  if (!uploaded)
+    return known;
+  const auto projection = ProjectSidebar(window, nullptr);
+  for (const auto& record : *projection.FindList("records")) {
+    const auto& item = record.GetDict();
+    const auto& id = *item.FindString("id");
+    if (Field(*uploaded, id) == *item.FindString("digest"))
+      known.insert(id);
+  }
+  return known;
+}
+
 // Resolve membership after tab moves and explicit deletions. A folder-only
-// tombstone also removes its remaining descendants in every synced window.
+// tombstone also removes the descendants in `gone`, in every synced window. The
+// device that deleted the folder did not know the others. They take its place.
 bool DeleteRemoteFolder(Window* window,
                         const std::string& id,
-                        const IdSet& retained) {
+                        const IdSet& retained,
+                        const IdSet& gone) {
   auto& spaces = WindowSpaces::From(window);
   if (!spaces.FindFolder(id))
     return true;
   if (retained.contains(id))
     return false;
-  std::vector<std::string> members;
-  for (auto* tab : SidebarTabs(window)) {
-    if (OpenTabData::From(tab).folder() != id)
+  const auto* profile = window->GetProfile();
+  std::vector<std::string> moving, closing, nested;
+  IdSet kept;
+  // A folder comes before its contents.
+  for (const auto& item : SidebarItems(window)) {
+    const auto* folder = spaces.FindFolder(item);
+    auto* tab = folder ? nullptr : OpenTabData::Find(profile, item);
+    const auto parent = folder ? folder->parent : OpenTabData::From(tab).folder();
+    bool inside = false, stays = false;
+    for (const auto* above = parent ? spaces.FindFolder(*parent) : nullptr;
+         above && !inside;
+         above = above->parent ? spaces.FindFolder(*above->parent) : nullptr) {
+      inside = above->id == id;
+      stays |= kept.contains(above->id);
+    }
+    if (!inside)
       continue;
     // A rejected or opted-out move must not become an implicit deletion.
-    if (retained.contains(OpenTabData::Id(tab)))
+    if (retained.contains(item))
       return false;
-    members.push_back(OpenTabData::Id(tab));
-  }
-  for (const auto& member : members) {
-    if (auto* tab = OpenTabData::Find(member))
-      CloseRemoteTab(tab);
+    if (stays)
+      continue;
+    if (folder) {
+      if (gone.contains(item)) {
+        nested.push_back(item);
+      } else {
+        kept.insert(item);
+        moving.push_back(item);
+      }
+      continue;
+    }
+    // A split leaves as one item, or closes as one.
+    const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+    if (std::ranges::all_of(panes, [&](auto* pane) {
+          return gone.contains(OpenTabData::Id(pane));
+        })) {
+      closing.push_back(item);
+    } else if (panes.front() == tab) {
+      moving.push_back(item);
+    }
   }
 
+  const auto* root = spaces.FindFolder(id);
+  const MoveTarget place{.section = TabKind::kPinned,
+                         .space = root->space,
+                         .folder = root->parent.value_or(""),
+                         .neighbor = id,
+                         .before = true};
+  for (const auto& item : moving) {
+    if (!MoveItems(window, {item}, place).empty())
+      return false;
+  }
+  for (const auto& item : closing) {
+    if (auto* tab = OpenTabData::Find(profile, item))
+      CloseRemoteTab(tab);
+  }
   // Delete from the leaves up. DeleteEmptyFolder checks all strips, so a
   // pending or vetoed beforeunload keeps its ancestry intact for retry.
-  std::vector<std::string> children;
-  for (const auto& folder : spaces.folders()) {
-    if (folder.parent == id)
-      children.push_back(folder.id);
-  }
-  for (const auto& child : children) {
-    if (!DeleteRemoteFolder(window, child, retained))
+  for (const auto& folder : base::Reversed(nested)) {
+    if (!spaces.DeleteEmptyFolder(window, folder))
       return false;
   }
   return spaces.DeleteEmptyFolder(window, id);
@@ -402,7 +457,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
                .Set("color", ""));
   }
   const bool normal = NormalTabs(window);
-  auto tabs = SidebarTabs(window);
   auto syncable = [&](auto* tab) {
     const auto& d = OpenTabData::From(tab);
     const auto& pin = d.pinned_entry();
@@ -412,7 +466,12 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
     return !d.parent() && (normal || d.kind() != TabKind::kNormal) &&
            url.SchemeIsHTTPOrHTTPS();
   };
-  for (auto* tab : tabs) {
+  for (const auto& item : SidebarItems(window)) {
+    if (const auto* folder = spaces.FindFolder(item)) {
+      children[folder->parent.value_or(folder->space)].Append(item);
+      continue;
+    }
+    auto* tab = OpenTabData::Find(window->GetProfile(), item);
     const auto& d = OpenTabData::From(tab);
     if (!syncable(tab))
       continue;
@@ -464,13 +523,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
     }
     sequence.Append(id);
   }
-  for (const auto& f : spaces.folders())
-    children[f.parent.value_or(f.space)].Append(f.id);
-  for (auto& [parent, siblings] : children) {
-    std::ranges::stable_sort(siblings, {}, [&](const Value& entry) {
-      return spaces.SyncedPosition(entry.GetString());
-    });
-  }
   for (const auto& f : spaces.folders()) {
     Record(records, f.id, "folder",
            Dict()
@@ -492,11 +544,9 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
                .Set("uuid", s.id)
                .Set("name", s.name)
                .Set("icon", Nullable(s.icon.value_or("")))
-               .Set("theme", s.theme_json.empty()
-                                 ? Value()
-                                 : base::JSONReader::Read(s.theme_json,
-                                                          base::JSON_PARSE_RFC)
-                                       .value())
+               .Set("theme", base::JSONReader::Read(s.theme_json,
+                                                    base::JSON_PARSE_RFC)
+                                 .value_or(Value()))
                .Set("containerGuid", Nullable(s.container))
                .Set("children", std::move(children[s.id])));
   }
@@ -546,6 +596,13 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   List failed;
   IdSet seen, retained, removed, deleting;
   std::map<std::string, std::vector<const Dict*>> batch;
+  // Tabs, folders and Spaces keep their kind. A record of another kind would
+  // give two items one ID.
+  auto other_kind = [&](const std::string& id, std::string_view kind) {
+    return (kind != "tab" && OpenTabData::Find(profile, id)) ||
+           (kind != "folder" && spaces.FindFolder(id)) ||
+           (kind != "space" && spaces.Find(id));
+  };
   // Reject locked content before processing tombstones or changing order.
   std::set<std::string> locked;
   if (spaces.HasLockedSpace()) {
@@ -590,7 +647,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     if (kind != "tab" && kind != "folder" && kind != "space" &&
         kind != "container" && kind != "split" && kind != "layout")
       continue;
-    if (!payload->FindDict("data") ||
+    if (!payload->FindDict("data") || other_kind(id, kind) ||
         !(kind == "layout"  ? id == "layout"
           : kind == "split" ? ReadSplitId(id).has_value()
                             : base::Uuid::ParseLowercase(id).is_valid() ||
@@ -647,6 +704,9 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       removals.Prepare(window, retained, removed, deleting, incoming_spaces);
   if (!dependents)
     return retry_batch();
+  // Compare before this batch changes anything.
+  IdSet gone = KnownElsewhere(window, uploaded);
+  gone.insert(removed.begin(), removed.end());
 
   // Validate moves before any writes, including unrelated tombstones and
   // Container synthesis. The destination Space may be part of this retry.
@@ -692,7 +752,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
           folder = Field(*it->second, "parentFolderId");
         }
       }
-      if (auto* tab = OpenTabData::Find(id)) {
+      if (auto* tab = OpenTabData::Find(profile, id)) {
         if (!CanUpdateTab(window, tab, url, jar, *pin, essential))
           return retry_batch();
         moving.insert(id);
@@ -748,7 +808,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     for (const auto& id : removed) {
       if (dependents->contains(id))
         continue;
-      if (auto* tab = OpenTabData::Find(id);
+      if (auto* tab = OpenTabData::Find(profile, id);
           tab && std::ranges::contains(SidebarTabs(window), tab))
         CloseRemoteTab(tab);
     }
@@ -808,7 +868,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     if (essential)
       space.clear();
     auto* f = spaces.FindFolder(folder);
-    auto* tab = OpenTabData::Find(id);
+    auto* tab = OpenTabData::Find(profile, id);
     GURL url(Field(d, "url"));
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
         (!essential && (!spaces.Find(space) || spaces.Locked(space))) ||
@@ -884,8 +944,9 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     const auto* ids = d.FindList("tabs");
     if (ids)
       for (auto& member : *ids) {
-        auto* tab = member.is_string() ? OpenTabData::Find(member.GetString())
-                                       : nullptr;
+        auto* tab = member.is_string()
+                        ? OpenTabData::Find(profile, member.GetString())
+                        : nullptr;
         if (!tab || !std::ranges::contains(SidebarTabs(window), tab) ||
             OpenTabData::From(tab).Locked(spaces) ||
             tab->IsPinned() != *d.FindBool("pinned") ||
@@ -920,21 +981,29 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   if (!deleting.empty())
     close_tabs_and_splits();
   for (const auto& id : removed) {
-    if (!dependents->contains(id) && !DeleteRemoteFolder(window, id, retained))
+    if (!dependents->contains(id) &&
+        !DeleteRemoteFolder(window, id, retained, gone))
       failed.Append(id);
   }
 
-  std::map<std::string, Ids> pins, normal, essentials, splits;
-  for (auto* tab : SidebarTabs(window)) {
+  // The items of each place in their current order. Sync names a split by its
+  // own ID, and its first pane has the position.
+  auto items = SidebarItems(window);
+  std::map<std::string, Ids> pins, normal, essentials;
+  std::map<std::string, std::string> first_panes;
+  for (const auto& item : items) {
+    if (const auto* folder = spaces.FindFolder(item)) {
+      pins[folder->parent.value_or(folder->space)].push_back(item);
+      continue;
+    }
+    auto* tab = OpenTabData::Find(profile, item);
     const auto& state = OpenTabData::From(tab);
-    auto id = OpenTabData::Id(tab);
+    auto id = item;
     if (auto split = tab->GetSplit()) {
-      auto panes = SplitPanes(tab);
-      if (panes.front() != tab)
+      if (SplitPanes(tab).front() != tab)
         continue;
       id = WireId(*split);
-      for (auto* pane : panes)
-        splits[id].push_back(OpenTabData::Id(pane));
+      first_panes.emplace(id, item);
     }
     if (state.kind() == TabKind::kEssential) {
       essentials[state.container().empty() ? "default" : state.container()]
@@ -945,35 +1014,34 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       pins[state.folder().value_or(state.space())].push_back(id);
     }
   }
-  for (const auto& folder : spaces.folders())
-    pins[folder.parent.value_or(folder.space)].push_back(folder.id);
 
-  std::map<std::string, size_t> order;
-  auto arrange = [&](Ids& siblings, const List* incoming) {
-    if (!incoming || incoming->empty() || siblings.empty())
+  auto arrange = [&](Ids siblings, const List* incoming) {
+    if (!incoming || incoming->empty())
       return;
-    std::ranges::stable_sort(siblings, {}, [&](const std::string& id) {
-      return spaces.SyncedPosition(id);
-    });
+    auto local = [&](const std::string& id) {
+      auto it = first_panes.find(id);
+      return it == first_panes.end() ? id : it->second;
+    };
+    // The siblings exchange their own places. Everything else stays.
+    std::vector<size_t> places;
+    for (const auto& id : siblings)
+      places.push_back(std::ranges::find(items, local(id)) - items.begin());
     ApplyRelativeOrder(siblings, *incoming);
-    for (const auto& id : siblings) {
-      order.try_emplace(id, order.size());
-      if (auto it = splits.find(id); it != splits.end()) {
-        for (const auto& pane : it->second)
-          order.try_emplace(pane, order.size());
-      }
-    }
+    for (size_t i = 0; i < siblings.size(); ++i)
+      items[places[i]] = local(siblings[i]);
   };
   for (auto* r : batch["layout"]) {
     if (const auto* ids = data(r).FindList("spaces")) {
+      Ids order;
       for (const auto& id : *ids) {
-        if (id.is_string() && spaces.Find(id.GetString()))
-          order.try_emplace(id.GetString(), order.size());
+        if (id.is_string())
+          order.push_back(id.GetString());
       }
+      spaces.ReorderSpaces(window, order);
     }
     if (auto* groups = data(r).FindDict("essentials")) {
-      for (auto [key, items] : *groups)
-        arrange(essentials[std::string(key)], items.GetIfList());
+      for (auto [key, group] : *groups)
+        arrange(essentials[std::string(key)], group.GetIfList());
     }
   }
   for (auto kind : {"space", "folder"}) {
@@ -987,14 +1055,8 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         arrange(normal[id], children);
     }
   }
-  if (!order.empty()) {
-    // ApplyOrder also sorts Spaces using saved positions. Fill any missing
-    // positions from the current local order so a child update cannot undo a
-    // Library reorder made since the last layout.
-    for (const auto& space : spaces.all())
-      order.try_emplace(space.id, order.size());
-    spaces.ApplyOrder(window, order);
-  }
+  // Also puts the tabs that changed their Space or folder in their new place.
+  ApplyOrder(window, std::move(items));
   Dict result;
   if (uploaded) {
     // Acknowledge the incoming identity, not a fresh projection. Local

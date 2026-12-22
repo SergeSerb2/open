@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/webui/help/BUILD.gn
++++ b/chrome/browser/ui/webui/help/BUILD.gn
+@@ -41,15 +41,8 @@
+   }
+ 
+   if (is_mac) {
+-    sources = [ "version_updater_mac.mm" ]
+-    deps += [
+-      "//base:i18n",
+-      "//chrome/app:branded_strings",
+-      "//chrome/app:generated_resources_grit",
+-      "//chrome/browser/updater",
+-      "//chrome/updater:browser_sources",
+-      "//ui/base",
+-    ]
++    sources = [ "//open/version_updater_mac.mm" ]
++    deps += [ "//open:updates" ]
+     frameworks = [ "Foundation.framework" ]
+   }
+ 

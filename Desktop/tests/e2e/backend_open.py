@@ -89,6 +89,7 @@ P1_COMMANDS = frozenset(
         "ui.rename_tab",
         "ui.loading_indicator",
         "ui.show_toast",
+        "ui.menu_bar",
         "integrations.show_panel",
         "integrations.panel_state",
         "integrations.panel_action",
@@ -346,6 +347,8 @@ class OpenBackend:
         scale: int = 2,
         dark_mode: bool = False,
         extra_args: list[str] | None = None,
+        omit_args: tuple[str, ...] = (),
+        env: dict[str, str] | None = None,
         log_dir: Path | None = None,
     ) -> None:
         self.binary_path = binary_path
@@ -353,6 +356,9 @@ class OpenBackend:
         self.scale = scale
         self.dark_mode = dark_mode
         self.extra_args = list(extra_args or [])
+        # Default switches to leave out, by name, for example "--test-type".
+        self.omit_args = omit_args
+        self.env = env
         self.log_dir = log_dir
 
         self.profile_dir = Path(tempfile.mkdtemp(prefix="open-e2e-profile-"))
@@ -395,6 +401,7 @@ class OpenBackend:
         ]
         if self.dark_mode:
             cmd.append("--force-dark-mode")
+        cmd = [arg for arg in cmd if arg.split("=", 1)[0] not in self.omit_args]
         cmd.extend(self.extra_args)
 
         stderr_target: Any = subprocess.PIPE
@@ -402,7 +409,8 @@ class OpenBackend:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             stderr_target = open(self.log_dir / "open-stderr.log", "ab")
 
-        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target)
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target,
+                                      env={**os.environ, **self.env} if self.env else None)
         self._client = OpenSocketClient.wait_for(self.socket_path, deadline_s=60.0)
         self._hello_cache = self._client.call("hello")
         self._event_client = OpenSocketClient.connect(self.socket_path, timeout=60.0)
@@ -436,6 +444,13 @@ class OpenBackend:
                         {"arg": "name", "value": args.get("name")},
                     ) from pe
                 raise
+        if cmd in ("device_sync.project", "device_sync.apply") and "profile" not in args:
+            # The profile that a caller without one means is the one in front.
+            store = wait_until(lambda: (s := self._client.call("sidebar.store"))["settled"] and s,
+                               what="sidebar loaded")
+            result = self._client.call(cmd, _timeout=_timeout, profile=store["id"], **args)
+            assert result.pop("profile") == store["id"]
+            return result
         result = self._client.call(cmd, _timeout=_timeout, **args)
         if cmd in ("tab.get", "sidebar.tree", "ui.state", "ui.layout") and result.get("missing"):
             return PartialRead(cmd, result, result["missing"])
