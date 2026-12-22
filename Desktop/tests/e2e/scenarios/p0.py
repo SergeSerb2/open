@@ -956,8 +956,12 @@ def p0_09_build_identity(b: Any, fx: FixtureServer, ctx: ScenarioContext) -> Non
     w1 = wins[0]["id"]
     layout = b.call("ui.layout", window=w1)
     ctx.assert_true(layout["regions"].get("sidebar", {}).get("visible") is True, "sidebar region visible")
+    # The start page in an empty Space has no row (spec/start.md).
+    ctx.assert_eq(flatten_tree_tabs(b.call("sidebar.tree", window=w1)), [], "empty initial tree")
+    ctx.assert_true(bool(b.call("ui.state", window=w1)["start_page"]["line"]), "start page visible")
+    _, _, opened = bootstrap_start(b, fx)
     tabs = flatten_tree_tabs(b.call("sidebar.tree", window=w1))
-    ctx.assert_non_empty(tabs, "at least one tab in tree")
+    ctx.assert_eq([tab["id"] for tab in tabs], [opened], "only the opened tab in tree")
     ctx.assert_true(isinstance(tabs[0].get("chrome_tab_id"), int), "tab has chrome_tab_id")
 
 

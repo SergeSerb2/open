@@ -794,6 +794,10 @@ def main():
             extra_args=[] if name in ("bubble", "window_buttons", "narrow_history", "fullscreen") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
+        if name == "fill":
+            # PAGE is an exact CSS sRGB triple. A Display P3 capture encodes
+            # the same color with different channel values.
+            browser.extra_args.append("--force-color-profile=srgb")
         try:
             browser.launch()
             FLOWS[name](Reveal(browser, fixtures, out))

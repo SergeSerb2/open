@@ -170,7 +170,7 @@ def run_one(
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
-            if spec.id == "P1-03":
+            if spec.id in ("P1-01", "P1-03"):
                 profile = backend.profile_dir / "Default"
                 profile.mkdir()
                 (profile / "Preferences").write_text(json.dumps({

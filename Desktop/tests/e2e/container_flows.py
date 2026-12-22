@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 import traceback
 import uuid
 from pathlib import Path
@@ -74,9 +75,12 @@ class Flows:
         self.prompt("3 open tabs")
         self.click("#container-delete-confirm")
         self.deleted(row)
-        for window, victims in ((self.window, {first}), (peer, {new, extra})):
+        # An empty Space shows the start page without a tab row (spec/start.md).
+        for window, expected in ((self.window, [self.root]), (peer, [])):
             tabs = flatten_tree_tabs(self.call("sidebar.tree", window=window))
-            assert tabs and victims.isdisjoint(t["id"] for t in tabs), tabs
+            assert [t["id"] for t in tabs] == expected, tabs
+        assert self.call("ui.state", window=peer)["start_page"]["line"]
+        self.browser.wait_for_load(self.root, expected_url=self.fixtures.url("p/start"))
 
     def mark(self, tab, value):
         assert self.call("page.eval", target={"tab": tab},
@@ -176,7 +180,11 @@ def main():
     failed = False
     for name in args.flows or flows:
         fixtures = FixtureServer()
-        browser = OpenBackend(args.open_binary, extra_args=["--headless", "--screen-info={3200x2000}"],
+        flags = ["--headless", "--screen-info={3200x2000}"]
+        if sys.platform == "darwin":
+            # Keep Settings painting while the peer window covers it.
+            flags.append("--disable-backgrounding-occluded-windows")
+        browser = OpenBackend(args.open_binary, extra_args=flags,
                               fixture_origin=fixtures.origin, log_dir=args.out_dir / name)
         try:
             browser.launch()
