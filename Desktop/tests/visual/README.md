@@ -68,7 +68,7 @@ the window, about 290 ms, and then change once (`lag`). Stock Chrome for Testing
 ## Pane and drag checks
 
 - `glance` checks the growing card for white even when it moves (`white`), a card that appears at full size (`plate`), and missing page edges at rest (`band`). Both Escape and a page calling `window.close()` must shrink the card (`snap`) and restore contrast outside it gradually (`backdrop`).
-- `leap` marks a Peek that closes, or a split pane, that goes more than a fifth of its way in one 120 Hz refresh. It means that the clock of the animation started before its first picture. A picture that comes twice in the middle of the movement is a missed refresh and does not count.
+- `leap` marks a Peek that closes, or a split pane, that goes more than a fifth of its way in one 120 Hz refresh. The first step of a closing Peek can be 0.3 of the way, because one missed refresh there already gives 0.27. It means that the clock of the animation started before its first picture. A picture that comes twice in the middle of the movement is a missed refresh and does not count.
 - `blink` marks a Peek whose page shows, disappears behind its cover and shows again.
 - A `flash` in a Peek counts when the card has its full size and its page does not show yet. The dimmed page behind it does not count. While the card still grows, a flat card is its normal cover, and a `flicker?` there needs a look at the frames.
 - `split-view` checks that the page borders move through at least three distinct positions on create and close. In Open, the sidebar rows must change by the time the panes reach their destination (`late-row`). During each divider drag the rightmost magenta border must stay within one point of its original position (`edge-slip`).

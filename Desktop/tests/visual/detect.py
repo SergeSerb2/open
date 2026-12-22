@@ -57,6 +57,7 @@ FLASH_TILES = 500
 DIM = 0.3  # Strength of the page behind an open Peek, from pane_motion.cc.
 BLINK = 0.03  # The least strength at which the frame of a Peek's page counts as seen.
 LEAP = 0.2  # The largest part of the way in one refresh of a 120 Hz screen.
+CLOSE_LEAP = 0.3  # The same for the first step of a closing Peek: its curve is steepest there, and one refresh can be missed.
 LZ4 = 0x100
 
 _lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
@@ -495,7 +496,7 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
                 found.append({"kind": "blink", "frame": a + int(hidden[0]), "until": a + int(hidden[-1])})
         else:
             # The card's area is the square of its size.
-            leap(found, a, 1 - np.sqrt(np.clip(1 - part, 0, 1)), times)
+            leap(found, a, 1 - np.sqrt(np.clip(1 - part, 0, 1)), times, CLOSE_LEAP)
         if "shrinks" in expect:
             # Sample the source beyond the card. Its dimming must unwind even
             # when window.close() destroyed the preview's renderer.
@@ -558,7 +559,7 @@ def page_shows(clip, t: np.ndarray, rect: list[float]) -> float:
     return float(np.sort(side, axis=0)[-12:].mean(axis=0).max())
 
 
-def leap(found: list, a: int, way: np.ndarray, times: np.ndarray) -> None:
+def leap(found: list, a: int, way: np.ndarray, times: np.ndarray, first: float = LEAP) -> None:
     """Report a part of the way, from 0 to 1, that no picture shows."""
     refresh = 1e9 / 120
     moves = [n for n in range(1, len(way)) if abs(way[n] - way[n - 1]) >= 0.005]
@@ -568,7 +569,7 @@ def leap(found: list, a: int, way: np.ndarray, times: np.ndarray) -> None:
             # On the way, a picture that comes twice, before or after this one, is a missed refresh.
             since = max(times[a + n] - times[a + moves[k - 1]] if k else since,
                         times[a + moves[k + 1]] - times[a + n] if k + 1 < len(moves) else since)
-        if step > LEAP * since / refresh + 0.01:
+        if step > (LEAP if way[n - 1] > 0.02 else first) * since / refresh + 0.01:
             found.append({"kind": "leap", "frame": a + n, "until": a + n, "part": round(float(step), 2)})
             return
 
