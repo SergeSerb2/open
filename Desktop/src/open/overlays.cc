@@ -13,6 +13,8 @@
 #include "base/no_destructor.h"
 #include "base/containers/adapters.h"
 #include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_client.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/controls/label.h"
 #if BUILDFLAG(IS_WIN)
@@ -1493,6 +1495,7 @@ class Host : public views::View,
   }
   void TabChanged(content::WebContents* contents) {
     CloseMenu();
+    page_hung_ = false;
     pending_progress.Stop();
     started_loading = {};
     Observe(contents);
@@ -1520,7 +1523,30 @@ class Host : public views::View,
         prefs()->GetDict(kShortcutConflictPref).FindString(binding.action);
     return value && !binding.locked ? std::string_view(*value) : binding.policy;
   }
+  bool Composing() {
+#if BUILDFLAG(IS_MAC)
+    return HasMarkedText(GetWidget());
+#else
+    auto* client = GetWidget()->GetInputMethod()->GetTextInputClient();
+    return client && client->HasCompositionText();
+#endif
+  }
+  bool FieldFocused() {
+    for (views::View* v = GetFocusManager()->GetFocusedView(); v;
+         v = v->parent()) {
+      if (auto* web = views::AsViewClass<views::WebView>(v))
+        return web->web_contents() &&
+               web->web_contents()->IsFocusedElementEditable();
+    }
+    return GetWidget()->GetInputMethod()->GetTextInputType() !=
+           ui::TEXT_INPUT_TYPE_NONE;
+  }
+  // Order: composition text, then a text chord in the focused field, then
+  // the shortcut table. In the table a small locked set never waits for the
+  // page. Returning false lets the native event continue to the field.
   bool Key(const input::NativeWebKeyboardEvent& event) {
+    if (Composing())
+      return false;
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
     if (code == ui::VKEY_ESCAPE && !mods) {
@@ -1563,6 +1589,7 @@ class Host : public views::View,
     }
     if (panels.Find("welcome"))
       return false;
+#if !BUILDFLAG(IS_MAC)
     if (code == ui::VKEY_F && mods == kAlt &&
         !WindowSpaces::From(window()).little()) {
       CloseMenu();
@@ -1573,6 +1600,7 @@ class Host : public views::View,
         panels.Show("app-menu");
       return true;
     }
+#endif
     if (IsAddressBarAccelerator(code, mods)) {
       // Consume denied shortcuts too, or Views can focus its native field.
       RunAction(window(), "focusURLBar");
@@ -1580,28 +1608,31 @@ class Host : public views::View,
     }
     if (bar() && bar()->Key(code, mods))
       return true;
+    if (IsTextEditingChord(code, mods) && FieldFocused())
+      return false;
     for (const auto& binding : EffectiveShortcuts(window()->GetProfile())) {
       if (!binding.code || binding.code != code || binding.modifiers != mods)
         continue;
-      if (bar()) {
-        if (binding.action == "new-tab" || binding.action == "focusURLBar" ||
-            binding.action == "focusURLBar2") {
-          RunAction(window(), binding.action);
-          return true;
-        }
-        // Leave text editing to the omnibox.
-        return binding.action != "key_selectAll";
-      }
       if (binding.action == "key_selectAll" &&
           !view_->GetActiveContentsWebView()->Contains(
               view_->GetFocusManager()->GetFocusedView()))
         return false;
       const auto policy = Policy(binding);
       const bool repeat = event.GetModifiers() & Event::kIsAutoRepeat;
-      if (repeat && policy != "website")
+      const bool from_bar = bar() != nullptr;
+      if (repeat && (policy != "website" || from_bar || RunsBeforePage(binding)))
         return true;
+      // These actions keep or reuse an open address bar. Others close it.
+      if (from_bar && binding.action != "new-tab" &&
+          binding.action != "focusURLBar" && binding.action != "focusURLBar2")
+        CloseUrlbar(view_, UrlbarClose::kDismiss);
+      if (RunsBeforePage(binding)) {
+        RunAction(window(), binding.action);
+        return true;
+      }
       if (pending) {
         queued.push_back(event);
+        waited_ = true;
         return true;
       }
       if (policy == "ask" && blocked && blocked->action == binding.action &&
@@ -1611,7 +1642,9 @@ class Host : public views::View,
         return true;
       }
       auto* web = active()->GetContents();
-      if (policy == "browser" ||
+      // Closing the address bar moves focus to the page, but the key was not
+      // typed there.
+      if (policy == "browser" || from_bar || page_hung_ ||
           !view_->GetActiveContentsWebView()->Contains(
               view_->GetFocusManager()->GetFocusedView()) ||
           !web->GetFocusedFrame()) {
@@ -1619,17 +1652,25 @@ class Host : public views::View,
           RunAction(window(), binding.action);
         return true;
       }
-      target = web->GetFocusedFrame()->GetRenderWidgetHost();
-      if (!target)
+      auto* page = web->GetFocusedFrame()->GetRenderWidgetHost();
+      if (!page)
         return false;
+      if (page->IsCurrentlyUnresponsive()) {
+        if (!repeat)
+          RunAction(window(), binding.action);
+        return true;
+      }
+      target = page;
       pending = binding;
+      pending_repeat_ = repeat;
+      waited_ = true;
       timestamp = event.TimeStamp();
       target->AddObserver(this);
       target->AddInputEventObserver(this);
       input::NativeWebKeyboardEvent page_key(event);
       page_key.skip_if_unhandled = true;
       timeout.Start(FROM_HERE, base::Seconds(5),
-                    base::BindOnce(&Host::CancelKey, base::Unretained(this)));
+                    base::BindOnce(&Host::PageTimedOut, base::Unretained(this)));
       target->ForwardKeyboardEvent(page_key);
       return true;
     }
@@ -1654,12 +1695,23 @@ class Host : public views::View,
     if (event.GetType() != Event::Type::kRawKeyDown ||
         event.TimeStamp() != timestamp)
       return;
+    FinishKey(result == blink::mojom::InputEventResultState::kConsumed);
+  }
+  // A page that does not answer cannot claim the key. Run it and everything
+  // that waited behind it, without asking the same page again.
+  void PageTimedOut() {
+    page_hung_ = true;
+    FinishKey(false);
+    page_hung_ = false;
+  }
+  void FinishKey(bool consumed) {
     const Binding binding = *pending;
+    const bool repeat = pending_repeat_;
     // Detach the old widget before dispatch. An action can synchronously
     // switch tabs and cancel any outstanding acknowledgement.
     DetachKey();
-    if (!bar() && active() && !(event.GetModifiers() & Event::kIsAutoRepeat)) {
-      if (result != blink::mojom::InputEventResultState::kConsumed) {
+    if (!bar() && active() && !repeat) {
+      if (!consumed) {
         RunAction(window(), binding.action);
       } else if (Policy(binding) == "ask") {
         blocked = binding;
@@ -1731,6 +1783,11 @@ class Host : public views::View,
   std::u16string saved_query;
   base::OneShotTimer clear_query;
   std::optional<Binding> pending;
+  bool pending_repeat_ = false;
+  // Set while a timed-out page's queue drains.
+  bool page_hung_ = false;
+  // The last key went to the page or waits behind one that did.
+  bool waited_ = false;
   std::optional<Binding> blocked;
   base::TimeTicks deadline;
   base::TimeTicks quit_confirm_deadline;
@@ -2199,7 +2256,10 @@ bool RunAction(Window* window, std::string_view id) {
 }
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key) {
   auto* host = Get(view);
-  return host && host->active() && host->Key(key);
+  if (!host || !host->active())
+    return false;
+  host->waited_ = false;
+  return host->Key(key);
 }
 void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   auto* host = Get(view);
@@ -2252,7 +2312,7 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
 }
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done) {
   auto* host = Get(view);
-  if (host && host->pending)
+  if (host && host->pending && host->waited_)
     host->done.push_back(std::move(done));
   else
     std::move(done).Run(true);

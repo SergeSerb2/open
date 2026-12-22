@@ -18,6 +18,7 @@ class BrowserWindowInterface;
 namespace views {
 class View;
 class WebView;
+class Widget;
 }  // namespace views
 namespace content {
 class WebContents;
@@ -84,6 +85,8 @@ bool HandleOverlayEvent(NSEvent* event);
 void SetNativeRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects);
 void RaiseNativeView(content::WebContents* contents);
+// True while the focused text field shows uncommitted input method text.
+bool HasMarkedText(views::Widget* widget);
 #endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key);
 void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed);

@@ -129,4 +129,12 @@ void RaiseNativeView(content::WebContents* contents) {
   [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
 }
 
+bool HasMarkedText(views::Widget* widget) {
+  // Pages and Views text fields both receive text through this protocol.
+  NSResponder* responder =
+      widget->GetNativeWindow().GetNativeNSWindow().firstResponder;
+  return [responder conformsToProtocol:@protocol(NSTextInputClient)] &&
+         [(id<NSTextInputClient>)responder hasMarkedText];
+}
+
 }  // namespace open_desktop
