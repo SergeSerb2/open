@@ -488,6 +488,7 @@ class OpenTabData {
   base::CallbackListSubscription pinned_;
   base::CallbackListSubscription detaching_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;
+  base::WeakPtrFactory<OpenTabData> weak_factory_{this};
 };
 
 }  // namespace open_desktop

@@ -37,30 +37,34 @@ void DropAll(const Handles& handles) {
 }  // namespace
 
 // Waits for a page that asks its own questions before it closes. Undo is on
-// offer only after the page has really closed.
+// offer only after the page has really closed. The source tab can close both
+// tabs before the answer. The data of a tab ends before the tab does, so this
+// holds on to the data.
 class PeekStack::Closing : public content::WebContentsObserver {
  public:
   Closing(tabs::TabInterface* peek, tabs::TabInterface* copy)
       : content::WebContentsObserver(peek->GetContents()),
-        peek_(peek->GetHandle()),
-        copy_(copy->GetHandle()) {}
+        peek_(OpenTabData::From(peek).weak_factory_.GetWeakPtr()),
+        copy_(OpenTabData::From(copy).weak_factory_.GetWeakPtr()),
+        copy_tab_(copy->GetHandle()) {}
 
  private:
   void WebContentsDestroyed() override {
-    if (auto* copy = copy_.Get())
-      Offer(copy);
+    if (copy_)
+      Offer(copy_tab_.Get());
     delete this;
   }
   void BeforeUnloadDialogCancelled() override {
-    if (auto* peek = peek_.Get())
-      OpenTabData::From(peek).peek_state_ = OpenTabData::PeekState::kOpen;
+    if (peek_)
+      peek_->peek_state_ = OpenTabData::PeekState::kOpen;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&Drop, copy_));
+        FROM_HERE, base::BindOnce(&Drop, copy_tab_));
     delete this;
   }
 
-  tabs::TabHandle peek_;
-  tabs::TabHandle copy_;
+  base::WeakPtr<OpenTabData> peek_;
+  base::WeakPtr<OpenTabData> copy_;
+  tabs::TabHandle copy_tab_;
 };
 
 std::vector<tabs::TabInterface*> PeekStack::All(tabs::TabInterface* source) {
