@@ -30,7 +30,7 @@ B12. Looking up a shortcut label for display (e.g., command palette rows) → `g
 Open Desktop decides each key-down in this order (`Host::Key` in `Desktop/src/open/overlays.cc`).
 
 1. **Composition text.** While the focused field shows uncommitted input method text, keys that the input method or text editing can use go there first: keys without a modifier, `Option` and `Control` keys on macOS, and text-editing chords. Other `Cmd` shortcuts continue with step 3. On Windows and Linux the input method sees each key before Open does, so `Ctrl` and `Alt` shortcuts that it leaves also continue.
-2. **Text field.** If a text field has focus, in a page, the address bar or another surface, it gets the text-editing chords of the platform first (`IsTextEditingChord` in `shortcuts.cc`). On macOS these include every `Option` character chord, so `Option+Shift+L` types a character in a field and toggles the Library elsewhere.
+2. **Text field.** If a text field has focus, in a page, the address bar or another surface, it gets the text-editing chords of the platform first (`IsTextEditingChord` in `shortcuts.cc`). On macOS these include every `Option` character chord. A shortcut that a person sets to `Option+Shift+L`, for example, types a character in a field and runs elsewhere.
 3. **Locked set.** Close Tab, Close Window, New Tab, New Window, New Private Window, Quit and Focus Address Bar run at once. They do not wait for a page.
 4. **Policy.** All other shortcuts use the conflict policy in the tables below. A page that does not answer in 5 seconds loses its claim: the shortcut runs, and so do the shortcuts that waited behind it. A waiting shortcut is dropped when its window loses activation or the user opens the address bar.
 

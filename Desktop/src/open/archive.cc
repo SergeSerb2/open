@@ -366,7 +366,7 @@ std::string_view Archive::Keeps(tabs::TabInterface* tab) {
     return "form";
   if (HasLeavePrompt(contents))
     return "leave-prompt";
-  if (agents::WorksOn(tab) ||
+  if (agents::Controls(contents) || agents::WorksOn(tab) ||
       content::DevToolsAgentHost::IsDebuggerAttached(contents))
     return "agent";
   return {};

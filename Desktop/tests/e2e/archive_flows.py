@@ -12,9 +12,11 @@ NOT VERIFIED: no build has run these flows yet.
 
 import argparse
 import base64
+import contextlib
 import json
 import os
 import socket
+import sqlite3
 import sys
 import time
 import traceback
@@ -25,7 +27,7 @@ from urllib.parse import urlsplit
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import ProtocolError, choose_menu, wait_until
-from scenarios.p0 import bootstrap_start, find_space, flatten_nodes_tabs, flatten_tree_tabs, wait_durable
+from scenarios.p0 import bootstrap_start, find_space, flatten_nodes_tabs, flatten_tree_tabs
 from scenarios.p1 import active_tab_id, lib_click, lib_element, panel_read
 
 HOUR = 3600
@@ -151,16 +153,28 @@ class Flows:
         self.gone(tab)
 
     def launch(self):
-        tab = self.open("old")
-        self.advance(11)
-        wait_durable(self.browser, [tab])
+        """Time while Open is closed counts, but nothing leaves in the first minutes."""
+        # The clock is 13 hours back for this run only. After the relaunch the
+        # tab is 13 hours old.
+        self.advance(-13)
+        self.open("old")
         self.browser.quit()
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
-        time.sleep(5)
-        urls = [t["url"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]
-        assert self.fixtures.url("p/old") in urls, "a tab left just after launch"
-        assert not [r for r in self.rows() if r["url"].endswith("p/old")], "quit archived an open tab"
+
+        def old():
+            return next((t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+                         if t["url"] == self.fixtures.url("p/old")), None)
+
+        tab = wait_until(old, timeout=15, what="restored tab")
+        self.call("archive.advance", seconds=1)
+        time.sleep(3)
+        assert old(), "a tab left just after launch"
+        kept = self.call("archive.keeps", tab=tab)
+        assert kept["reason"] == "" and kept["unused_seconds"] > 12 * HOUR, kept
+        assert not self.rows(text="old"), "quit archived an open tab"
+        self.advance(0.1)
+        self.gone(tab)
 
     # What stays
 
@@ -232,6 +246,7 @@ class Flows:
         self.keeps(tab, "leave-prompt")
 
     def agent(self):
+        """An attached debugger. agent_flows.py has the tools to connect a named agent."""
         tab = self.open("agent")
         port, _ = (self.browser.profile_dir / "DevToolsActivePort").read_text().split("\n", 1)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
@@ -412,19 +427,30 @@ class Flows:
         assert self.rows(text="remember"), "deleting one page deleted the others"
 
     def many(self):
-        """10,000 entries: a question and the first screen stay fast."""
-        self.call("archive.list", window=self.window)
-        count = len(self.rows(limit=1000))
-        assert count == 0
-        for i in range(200):
-            self.call("tab.close", tab=self.call(
-                "tab.open", window=self.window, url=self.fixtures.url(f"p/many-{i}"), foreground=False)["tab"])
-        wait_until(lambda: self.call("archive.list", window=self.window)["all"] >= 190,
-                   timeout=30, what="rows")
-        started = time.monotonic()
-        for word in ("many", "many 1", "many 19", "many 199"):
-            self.rows(text=word)
-        print("many INFO four searches", round((time.monotonic() - started) * 1000), "ms")
+        """10,000 entries in the real database: a search stays fast."""
+        self.call("tab.close", tab=self.open("many"))
+        wait_until(lambda: self.rows(text="many"), timeout=5, what="row")
+        self.browser.quit()
+        [path] = self.browser.profile_dir.glob("*/Open Archive")
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(entries)")]
+            values = {"seq": "NULL", "id": "id || '-' || n", "time": "time - n * 60000000",
+                      "title": "title || ' ' || n", "search": "search || ' ' || n"}
+            db.execute(f"""WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 9999)
+                INSERT INTO entries({", ".join(columns)})
+                SELECT {", ".join(values.get(name, name) for name in columns)} FROM entries, k
+                WHERE entries.search LIKE '%many%'""")
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        assert self.call("archive.list", window=self.window)["all"] >= 10000
+        times = []
+        for text in ("many", "many 1", "many 99", "many 9999", "nothing") * 4:
+            started = time.monotonic()
+            self.rows(text=text)
+            times.append((time.monotonic() - started) * 1000)
+        times.sort()
+        print("many INFO search ms", [round(t, 1) for t in times], flush=True)
+        assert times[len(times) // 2] < 50, times
 
     # The Library and the note
 
