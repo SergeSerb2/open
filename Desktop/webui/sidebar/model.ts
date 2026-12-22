@@ -131,6 +131,8 @@ export interface SpacePage {
 }
 
 export interface SidebarModel {
+  // Counts the models of this sidebar.
+  readonly serial: number;
   // Essentials of the active Space's profile container, in grid order.
   readonly essentials: readonly Tab[];
   // Every Space of the window, in switcher order.
@@ -171,6 +173,13 @@ export interface MoveTarget {
   readonly before: boolean;
 }
 
+// Why the browser refuses, or null. Every move sends a model, also when nothing
+// changed: `shown` is the serial of the first one that has the result.
+export interface MoveAnswer {
+  readonly error: string | null;
+  readonly shown: number;
+}
+
 // mojom DragOffer: the tab drag that the browser runs, for a sidebar that the
 // pointer entered.
 export interface DragOffer {
@@ -195,12 +204,11 @@ export interface DragPicture {
 export interface SidebarActions {
   activate(tabId: string, toggleSplit?: boolean): void; // mojom Sidebar.Activate
   close(tabId: string): void; // mojom Sidebar.Close
-  // mojom Sidebar.MoveItems: any set of tabs, or one folder. Resolves to why
-  // the browser refuses, or null.
-  moveItems(ids: readonly string[], target: MoveTarget): Promise<string | null>;
+  // mojom Sidebar.MoveItems: any set of tabs, or one folder.
+  moveItems(ids: readonly string[], target: MoveTarget): Promise<MoveAnswer>;
   // mojom Sidebar.OpenDropped: links, text or files from outside. The browser
   // reads them from its own copy of the drop.
-  openDropped(target: MoveTarget, data: DataTransfer): Promise<string | null>;
+  openDropped(target: MoveTarget, data: DataTransfer): Promise<MoveAnswer>;
   // mojom Sidebar.DragOut: the pointer left the sidebar, and the browser takes
   // the drag over. Resolves at its end: the items stay, they moved, or they
   // fell on this page. The event of that drop can still be on its way.

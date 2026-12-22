@@ -107,6 +107,7 @@ function dragSpaces() {
     home.splice(6, 0, tab("Left pane", { favicon: kIconBlue, splitId: "split" }), tab("Right pane", { favicon: kIconGreen, splitId: "split" }));
     return {
         essentials: tabs("Essential", 4),
+        containers: { last: tabs("Last essential", 1) },
         spaces: [
             { space: { id: "empty", name: "Empty", icon: "🌱" }, theme: kThemes[2], pinned: [], tabs: [] },
             {
@@ -127,7 +128,7 @@ function dragSpaces() {
             },
             { space: { id: "long", name: "Long", icon: "📚" }, theme: kThemes[4], pinned: tabs("Long pin", 3), tabs: tabs("Long tab", 200), resume: "" },
             { space: { id: "vault", name: "Vault", icon: "🔒", locked: true }, theme: kThemes[6], pinned: [], tabs: tabs("Secret", 3) },
-            { space: { id: "last", name: "Last", icon: "🗄️" }, theme: kThemes[5], pinned: tabs("Last pin", 1), tabs: tabs("Last tab", 2) },
+            { space: { id: "last", name: "Last", icon: "🗄️" }, theme: kThemes[5], container: "last", pinned: tabs("Last pin", 1), tabs: tabs("Last tab", 2) },
         ],
         activeSpaceId: "home",
     };
@@ -229,11 +230,13 @@ function pageOf(data) {
     sentPages.set(page.id, page);
     return page;
 }
+let serial = 0;
 function model() {
     const space = activeSpace();
     const container = space.container ?? "";
     const essentials = new Map(Object.entries({ "": fixture.essentials, ...fixture.containers }));
     return {
+        serial,
         essentials: essentials.get(container),
         pages: fixture.spaces.map(pageOf),
         otherEssentials: new Map([...essentials].filter(([key]) => key !== container)),
@@ -261,8 +264,11 @@ export function updateTab(id, change) {
         data.tabs = visit(data.tabs);
     }
 }
+function everyEssential() {
+    return [...fixture.essentials, ...Object.values(fixture.containers ?? {}).flat()];
+}
 function everyTab() {
-    return [...fixture.essentials, ...Object.values(fixture.containers ?? {}).flat(), ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
+    return [...everyEssential(), ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
 }
 function enterSpace(id) {
     const left = activeSpace();
@@ -330,8 +336,14 @@ function put(items, target) {
     if (target.section === "essential" && rest.length + items.length > 12) {
         return "essentials-limit";
     }
+    // The default place: new arrivals go to the top of the tabs. Among the pinned
+    // items they go below the other tabs and above the folders.
     let index = rest.length;
-    if (target.neighbor !== null) {
+    if (target.neighbor === null && target.section !== "essential" && items[0].kind === "tab") {
+        index = target.section === "normal" || everyEssential().includes(items[0]) ? 0
+            : rest.map(item => item.kind).lastIndexOf("tab") + 1;
+    }
+    else if (target.neighbor !== null) {
         index = rest.findIndex(item => item.id === target.neighbor);
         if (index < 0) {
             return "invalid-neighbor";
@@ -347,11 +359,17 @@ function put(items, target) {
     const drop = (list) => list.filter(item => !ids.has(item.id))
         .map(item => item.kind === "folder" ? { ...item, items: item.id === folder?.id ? rest : drop(item.items) } : item);
     fixture.essentials = drop(fixture.essentials);
+    for (const [key, tabs] of Object.entries(fixture.containers ?? {})) {
+        fixture.containers[key] = drop(tabs);
+    }
     for (const entry of fixture.spaces) {
         entry.pinned = drop(entry.pinned);
         entry.tabs = drop(entry.tabs);
     }
-    if (target.section === "essential") {
+    if (target.section === "essential" && container) {
+        fixture.containers[container] = rest;
+    }
+    else if (target.section === "essential") {
         fixture.essentials = rest;
     }
     else if (!folder) {
@@ -364,8 +382,9 @@ async function answer(ids, items, target) {
     const error = native.refuse || put(items, target);
     native.moves.push({ ids, target, error });
     if (error) {
-        return error;
+        return { error, shown: 0 };
     }
+    const shown = serial + 1;
     if (native.modelFirst) {
         update();
         await wait(native.delay);
@@ -373,7 +392,7 @@ async function answer(ids, items, target) {
     else {
         void wait(native.delay).then(update);
     }
-    return null;
+    return { error: null, shown };
 }
 function updateAgent(id, agent) {
     const data = fixture.spaces.find(item => item.space.id === id);
@@ -427,6 +446,10 @@ export const actions = {
         update();
     },
     toggleFolder(id) {
+        // As sidebar_ui.cc ToggleFolder.
+        if (!fixture.spaces.some(data => !data.space.locked && findFolder(data.pinned, id))) {
+            return;
+        }
         const visit = (items) => items.map(item => {
             if (item.kind !== "folder") {
                 return item;
@@ -490,7 +513,16 @@ export const actions = {
     },
 };
 const view = document.querySelector('[data-demo="sidebar-view"]');
-export const { render, moveSelected } = mountSidebar(view, actions);
+// The answer to a question about a drag is a message from the browser. It takes
+// time, also for an action that a flow puts in place of the one above.
+const late = (ask) => ask && (async (...args) => {
+    const answer = await ask(...args);
+    await wait(native.delay);
+    return answer;
+});
+export const { render, moveSelected } = mountSidebar(view, new Proxy(actions, {
+    get: (_, name) => name === "dragOffer" ? late(actions.dragOffer) : name === "dragOut" ? late(actions.dragOut) : actions[name],
+}));
 // The URL field stand-in shows its buttons while the pointer is anywhere in
 // the column, as the sidebar's implicit hover does.
 new MutationObserver(() => document.body.toggleAttribute("implicit-hover", view.hasAttribute("implicit-hover"))).observe(view, {
@@ -498,6 +530,7 @@ new MutationObserver(() => document.body.toggleAttribute("implicit-hover", view.
     attributeFilter: ["implicit-hover"],
 });
 export function update() {
+    serial++;
     render(model());
 }
 update();

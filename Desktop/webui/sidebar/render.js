@@ -737,7 +737,19 @@ export function mountSidebar(sidebar, actions) {
         }
     }
     return {
-        render: model => drag.render(() => draw(model)),
+        render: model => {
+            const focused = document.activeElement?.closest("[role=tab]");
+            const selected = () => sidebar.querySelector("[aria-selected=true]");
+            const before = selected()?.dataset["id"];
+            drag.render(() => draw(model));
+            if (focused) {
+                // The focus goes with the selection. Otherwise it stays, also when the
+                // row got a new place. The page may still be out of view; the pager
+                // brings it in.
+                const now = selected();
+                (focused.isConnected && now?.dataset["id"] === before ? focused : now)?.focus({ preventScroll: true });
+            }
+        },
         moveSelected: down => void drag.step(down),
     };
 }

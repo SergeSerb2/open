@@ -95,6 +95,7 @@ export interface SidebarModel {
   urlbarNewtab: boolean;
   revealFolder: string | null;
   revision: number;
+  serial: number;
   essentials: Row[];
   spaces: Space[];
   activeSpaceId: string;
@@ -229,8 +230,8 @@ export interface SidebarRemote {
   moveItems(
     ids: string[],
     target: MoveTarget,
-  ): Promise<{ error: string | null }>;
-  openDropped(target: MoveTarget): Promise<{ error: string | null }>;
+  ): Promise<{ error: string | null, shown: number }>;
+  openDropped(target: MoveTarget): Promise<{ error: string | null, shown: number }>;
   dragOut(ids: string[], picture: DragPicture): Promise<{ end: DragEnd }>;
   getDrag(): Promise<{ offer: DragOffer | null }>;
   newTab(): void;
