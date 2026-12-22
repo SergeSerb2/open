@@ -408,6 +408,9 @@ class OpenBackend:
         ]
         if self.dark_mode:
             cmd.append("--force-dark-mode")
+        if sys.platform == "darwin":
+            # AppKit tracks crashes by bundle, even across disposable profiles.
+            cmd.extend(["-ApplePersistenceIgnoreState", "YES"])
         cmd = [arg for arg in cmd if arg.split("=", 1)[0] not in self.omit_args]
         cmd.extend(self.extra_args)
 

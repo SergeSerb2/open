@@ -80,6 +80,7 @@ class Open(Shared, backend_open.OpenBackend):
         x, y, w, h = WINDOW
         self.argv = [
             str(self.binary_path), f"--user-data-dir={self.profile_dir}",
+            "-ApplePersistenceIgnoreState", "YES",
             f"--automation-socket={self.socket_path}", "--test-type", "--no-first-run",
             "--no-default-browser-check", "--disable-search-engine-choice-screen",
             "--use-mock-keychain", "--host-resolver-rules=MAP fixture.test 127.0.0.1", f"--window-position={x},{y}", f"--window-size={w},{h}",
