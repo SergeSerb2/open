@@ -41,6 +41,7 @@ Chromium does not count a chosen or dropped file as input. `patches/0144` adds t
 - Click opens a tab. Command-click, Control-click or middle-click restores it in the background. Shift-click selects a range.
 - A tab returns to its Space and old position, in a window of its own profile that has this Space. If its Space was deleted, a menu asks for another one. Panes of a split return as single tabs.
 - The entry stays in the database while its tab is open, and the list hides it. If Open crashes before the session is saved, the entry shows again. When the tab closes, a new entry replaces the old one.
+- Reopen Closed Tab also brings back a tab that the Archive took because nobody used it. The newest one comes first, whoever closed it.
 - A tab that comes back from the Archive leaves the recently closed tabs. A tab that comes back with Reopen Closed Tab is open, so the list hides its entry.
 - If a page of the entry is damaged, the tab opens the address that the entry itself has. If no address is left, the entry stays and a menu says that the tab is damaged.
 
