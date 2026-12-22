@@ -173,6 +173,9 @@
    --open-accent and gets its own set ([space-theme], render.ts). */
 :root,
 [space-theme] {
+  /* The row under the pointer (drag.ts): opaque, over the rows it crosses. */
+  --open-drag-surface: color-mix(in srgb, var(--open-accent) 6%, light-dark(white, rgb(58, 58, 60)));
+
   /* --zen-colors-primary (zen-theme.css:24-27), used by the Space icon fill. */
   --open-colors-primary: light-dark(
     color-mix(in srgb, var(--open-accent) 50%, black 50%),

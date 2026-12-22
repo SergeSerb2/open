@@ -300,6 +300,7 @@ svg[filled] {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
   overflow: hidden;
 
   /* A diagonal swipe goes to the pager (space-pager.ts). */
@@ -437,8 +438,9 @@ svg[filled] {
     transition: scale 0.1s ease;
   }
 
-  /* Press: the row shrinks unless a button inside it is pressed. */
-  &:active:not(:has([data-open='tab-content'] > button:active)) {
+  /* Press: the row shrinks unless a button inside it is pressed, or a drag
+     starts. */
+  [data-open='sidebar']:not([dragging]) &:active:not(:has([data-open='tab-content'] > button:active)) {
     scale: var(--open-active-tab-scale);
     rotate: 0.01deg;
   }
@@ -2037,4 +2039,226 @@ svg[filled] {
   @keyframes tab-select {
     from { scale: .976 .94; }
   }
+}
+
+/* ==========================================================================
+   Drag (drag.ts). Rows move with `translate` only. The dragged row leaves an
+   open place, and its copy follows the pointer above everything.
+   ========================================================================== */
+
+:root {
+  --open-drag-motion: 180ms cubic-bezier(0.2, 0, 0, 1);
+
+  @media (prefers-reduced-motion: reduce) {
+    --open-drag-motion: 0s;
+  }
+}
+
+[data-open='sidebar'][dragging] {
+  cursor: grabbing;
+
+  & :is(
+    [data-open='tab'],
+    [data-open='split'],
+    [data-open='folder'],
+    [data-open='folder-label'],
+    [data-open='folder-reset'],
+    [data-open='separator'],
+    [data-open='new-tab']
+  ) {
+    transition: translate var(--open-drag-motion);
+  }
+}
+
+[dragged] {
+  visibility: hidden;
+}
+
+/* The open place in the list. */
+[data-open='drag-slot'] {
+  position: absolute;
+  top: 0;
+  inset-inline: var(--open-sidebar-padding);
+  padding: var(--open-tab-margin);
+  padding-inline-start: calc(var(--open-tab-margin) + var(--open-drag-depth, 0) * var(--open-folder-indent));
+  pointer-events: none;
+  visibility: hidden;
+
+  &[shown] {
+    visibility: visible;
+    transition:
+      translate var(--open-drag-motion),
+      padding var(--open-drag-motion);
+  }
+}
+
+/* The open place in the Essentials: a stand-in, or the tile's own. */
+[data-open='drag-tile'] {
+  min-height: calc(var(--open-essential-height) + 2 * var(--open-tab-margin));
+  padding: var(--open-tab-margin);
+  transition: translate var(--open-drag-motion);
+}
+
+[data-open='drag-slot']::before,
+[data-open='drag-tile']::before {
+  content: '';
+  display: block;
+  height: 100%;
+  border-radius: var(--open-radius-item);
+  background: var(--open-hover-bg);
+}
+
+[data-open='tab'][essential][dragged] > [data-open='tab-background'] {
+  visibility: visible;
+  background: var(--open-hover-bg);
+
+  &::before,
+  &::after {
+    display: none;
+  }
+}
+
+[data-open='drag-layer'] {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+
+  /* On the dark color of a Space, a gray row would look brown. */
+  &[space-theme] {
+    --open-drag-surface: light-dark(
+      color-mix(in srgb, var(--open-accent) 6%, white),
+      color-mix(in srgb, var(--open-accent) 34%, rgb(58, 58, 60))
+    );
+  }
+
+  /* Holding at a side edge: the next Space comes from there. */
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    width: 28px;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  &::before {
+    left: 0;
+    background: linear-gradient(to right, color-mix(in srgb, var(--open-accent) 45%, transparent), transparent);
+  }
+
+  &::after {
+    right: 0;
+    background: linear-gradient(to left, color-mix(in srgb, var(--open-accent) 45%, transparent), transparent);
+  }
+
+  [drag-edge='start'] > &::before,
+  [drag-edge='end'] > &::after {
+    opacity: 1;
+    transition: opacity 0.5s ease-in;
+  }
+}
+
+[data-open='drag-card'] {
+  position: fixed;
+  top: 0;
+  left: 0;
+  will-change: translate;
+}
+
+[data-open='drag-card-box'] {
+  position: relative;
+  scale: 1.02;
+  transition:
+    width var(--open-drag-motion),
+    height var(--open-drag-motion),
+    translate var(--open-drag-motion),
+    scale var(--open-drag-motion);
+
+  @starting-style {
+    scale: 1;
+  }
+
+  &::before,
+  &::after {
+    content: '';
+    position: absolute;
+    inset: var(--open-tab-margin);
+    z-index: -1;
+    border-radius: var(--open-radius-item);
+    background: var(--open-drag-surface);
+    box-shadow:
+      0 0 0 0.5px rgba(0, 0, 0, 0.12),
+      0 6px 18px rgba(0, 0, 0, 0.22);
+    transition: box-shadow var(--open-drag-motion), background-color var(--open-drag-motion);
+
+    @starting-style {
+      box-shadow: 0 0 0 0 transparent, 0 0 0 transparent;
+    }
+  }
+
+  /* More than one tab: a second sheet under the first. */
+  &::after {
+    display: none;
+    z-index: -2;
+    translate: 0 5px;
+    scale: 0.95;
+  }
+
+  &[stack]::after {
+    display: block;
+  }
+
+  /* The copy of the row. */
+  & > :is([data-open='tab'], [data-open='folder-label'], [data-open='split']) {
+    position: absolute;
+    inset: 0;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+  }
+
+  &[landing] {
+    scale: 1;
+
+    &::before,
+    &::after {
+      box-shadow: 0 0 0 0 transparent, 0 0 0 transparent;
+    }
+  }
+}
+
+[data-open='drag-count'] {
+  position: absolute;
+  top: -5px;
+  inset-inline-end: -3px;
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 6px;
+  border-radius: 10px;
+  background: var(--open-accent);
+  color: white;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+[data-open='folder'][drop-target] > [data-open='folder-label']::before {
+  background: var(--open-selected-bg);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--open-accent) 60%, transparent);
+}
+
+[data-open='space-button'][drop-target] {
+  background: var(--open-hover-bg);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--open-accent) 60%, transparent);
+}
+
+[data-open='drag-status'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
