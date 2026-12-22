@@ -8,15 +8,19 @@
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_group_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
-@@ -3673,9 +3674,12 @@
-   int active_index = browser_->GetTabStripModel()->active_index();
+@@ -3670,12 +3671,14 @@
+     Profile* profile) const {
+   // Start with the tab title, which includes properties of the tab
+   // like playing audio or network error.
+-  int active_index = browser_->GetTabStripModel()->active_index();
++  tabs::TabInterface* active_tab = browser_->GetTabStripModel()->GetActiveTab();
    std::u16string title;
-   if (active_index > -1) {
+-  if (active_index > -1) {
 -    title = tabs::GetAccessibleTabLabel(
 -        browser_->GetTabStripModel()->GetActiveTab(),
 -        /*is_for_tab=*/false);
-+    tabs::TabInterface* active_tab =
-+        browser_->GetTabStripModel()->GetActiveTab();
++  // A panel that has the focus can close after the features of its tab.
++  if (active_tab && active_tab->GetTabFeatures()) {
 +    // A vertical strip has no tab view that keeps this data.
 +    const auto tab_data = tabs::TabData::FromTabInterface(active_tab);
 +    title = tabs::GetAccessibleTabLabel(active_tab, /*is_for_tab=*/false,
@@ -24,7 +28,7 @@
    } else {
      title = WindowMetadataController::From(browser_.get())
                  ->GetWindowTitleForCurrentTab(false /* include_app_name */);
-@@ -6198,11 +6202,13 @@
+@@ -6206,11 +6209,13 @@
  void BrowserView::UpdateAccessibleNameForTabAt(int index) {
    tabs::TabInterface* tab_interface =
        browser()->GetTabStripModel()->GetTabAtIndex(index);
