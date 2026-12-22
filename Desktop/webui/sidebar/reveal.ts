@@ -25,8 +25,9 @@ export function watchHolds(sidebar: SidebarRemote) {
   }
   document.addEventListener('toggle', () => hold(
       SidebarHold.kPopup, !!document.querySelector(':popover-open')), true);
-  document.addEventListener('dragstart', () => hold(SidebarHold.kDragging, true));
-  document.addEventListener('dragend', () => hold(SidebarHold.kDragging, false));
+  new MutationObserver(() => hold(
+      SidebarHold.kDragging, document.documentElement.hasAttribute('dragging-tab')))
+      .observe(document.documentElement, {attributes: true, attributeFilter: ['dragging-tab']});
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !document.querySelector('dialog[open], :popover-open')) {
       sidebar.dismiss();

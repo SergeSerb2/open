@@ -11,16 +11,21 @@
 //   ?state=pager
 //          -> 12 Spaces with themes, 200 tabs in "Research", a locked Space
 //             and two Spaces with their own Essentials (space-pager.ts).
+//   ?state=drag
+//          -> folders, a split, Essentials, a locked Space and 200 tabs in
+//             "Long" (drag.ts).
+//   ?side=left (default) | right
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
 
 import { mountSidebar } from "./render.js";
-import type { Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
+import type { Item, MoveTarget, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager"],
+  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag"],
+  side: ["left", "right"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -51,6 +56,7 @@ interface TabOptions {
   peek?: Tab["peek"];
   multiselected?: boolean;
   audible?: boolean;
+  splitId?: string;
 }
 
 function tab(title: string, options: TabOptions = {}): Tab {
@@ -65,6 +71,7 @@ function tab(title: string, options: TabOptions = {}): Tab {
     peek: options.peek ?? null,
     multiselected: options.multiselected ?? false,
     audible: options.audible ?? false,
+    splitId: options.splitId ?? null,
   };
 }
 
@@ -138,6 +145,41 @@ function manySpaces(): Fixture {
   };
 }
 
+function dragSpaces(): Fixture {
+  const icons = [kIconBlue, kIconGreen, kIconOrange];
+  const tabs = (name: string, count: number): Tab[] =>
+    Array.from({ length: count }, (_, i) => tab(`${name} ${i + 1}`, { favicon: icons[i % 3]! }));
+  const home = tabs("Tab", 9);
+  home[1] = { ...home[1]!, active: true };
+  home.splice(6, 0, tab("Left pane", { favicon: kIconBlue, splitId: "split" }), tab("Right pane", { favicon: kIconGreen, splitId: "split" }));
+  return {
+    essentials: tabs("Essential", 4),
+    spaces: [
+      { space: { id: "empty", name: "Empty", icon: "🌱" }, theme: kThemes[2]!, pinned: [], tabs: [] },
+      {
+        space: { id: "home", name: "Home", icon: "🏠" },
+        pinned: [
+          tab("Pin 1", { favicon: kIconBlue }),
+          {
+            kind: "folder", id: "folder-work", name: "Work", collapsed: false, revealed: [],
+            items: [
+              ...tabs("Work", 2),
+              { kind: "folder", id: "folder-inner", name: "Inner", collapsed: true, revealed: [], items: tabs("Inner", 2) },
+            ],
+          },
+          { kind: "folder", id: "folder-reading", name: "Reading", collapsed: true, revealed: [], items: tabs("Article", 3) },
+          tab("Pin 2", { favicon: kIconGreen }),
+        ],
+        tabs: home,
+      },
+      { space: { id: "long", name: "Long", icon: "📚" }, theme: kThemes[4]!, pinned: tabs("Long pin", 3), tabs: tabs("Long tab", 200), resume: "" },
+      { space: { id: "vault", name: "Vault", icon: "🔒", locked: true }, theme: kThemes[6]!, pinned: [], tabs: tabs("Secret", 3) },
+      { space: { id: "last", name: "Last", icon: "🗄️" }, theme: kThemes[5]!, pinned: tabs("Last pin", 1), tabs: tabs("Last tab", 2) },
+    ],
+    activeSpaceId: "home",
+  };
+}
+
 const kFixtures: Record<State, () => Fixture> = {
   default: () => oneSpace([], [tab(kNotes), tab(kHome, { active: true })]),
   essentials: () =>
@@ -191,6 +233,7 @@ const kFixtures: Record<State, () => Fixture> = {
     activeSpaceId: "work",
   }),
   pager: manySpaces,
+  drag: dragSpaces,
 };
 
 function isParam(name: string): name is Param {
@@ -204,7 +247,7 @@ function isState(value: string): value is State {
 const params = new URLSearchParams(location.search);
 for (const name of params.keys()) {
   if (!isParam(name)) {
-    throw new Error(`sidebar demo: unknown parameter "${name}"; use theme or state`);
+    throw new Error(`sidebar demo: unknown parameter "${name}"; use ${Object.keys(kOptions).join(", ")}`);
   }
 }
 
@@ -222,6 +265,7 @@ if (!isState(state)) {
   throw new Error(`sidebar demo: unknown state "${state}"`);
 }
 document.documentElement.setAttribute("scheme", read("theme"));
+document.documentElement.setAttribute("side", read("side"));
 
 export const fixture = kFixtures[state]();
 
@@ -321,6 +365,102 @@ function color(id: string): string {
   return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
 }
 
+// How the browser side answers a move, for Desktop/tests/webui. The model and
+// the reply use two pipes, so either can come first.
+export const native = { delay: 12, modelFirst: true, refuse: "", moves: [] as Array<{ ids: readonly string[]; target: MoveTarget; error: string | null }> };
+
+const wait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+type Folder = Extract<Item, { kind: "folder" }>;
+
+function findFolder(items: readonly Item[], id: string): Folder | null {
+  for (const item of items) {
+    if (item.kind === "folder") {
+      const found = item.id === id ? item : findFolder(item.items, id);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
+
+// Puts items at a target, with the checks of TabActions::MoveItems. Returns
+// why they cannot move.
+function put(items: readonly Item[], target: MoveTarget): string | null {
+  const ids = new Set(items.map(item => item.id));
+  const data = fixture.spaces.find(entry => entry.space.id === target.space);
+  if (target.section === "essential" ? target.space !== null : !data) {
+    return "unknown-space";
+  }
+  if (activeSpace().space.locked || data?.space.locked) {
+    return "space-locked";
+  }
+  const folder = target.folder === null ? null : findFolder(data!.pinned, target.folder);
+  if (target.folder !== null && !folder) {
+    return "unknown-folder";
+  }
+  if (folder?.liveFolder) {
+    return "live-folder";
+  }
+  if (items.some(item => item.kind === "folder" ? target.section !== "pinned" : target.section === "essential" && item.splitId)) {
+    return "unsupported-section";
+  }
+  if (target.folder && items.some(item => item.id === target.folder || (item.kind === "folder" && findFolder(item.items, target.folder!)))) {
+    return "folder-cycle";
+  }
+  const { container } = activeSpace();
+  const essentials = container ? fixture.containers![container]! : fixture.essentials;
+  const place = target.section === "essential" ? essentials : folder ? folder.items : target.section === "pinned" ? data!.pinned : data!.tabs;
+  const rest = place.filter(item => !ids.has(item.id));
+  if (target.section === "essential" && rest.length + items.length > 12) {
+    return "essentials-limit";
+  }
+  let index = rest.length;
+  if (target.neighbor !== null) {
+    index = rest.findIndex(item => item.id === target.neighbor);
+    if (index < 0) {
+      return "invalid-neighbor";
+    }
+    if (!target.before) {
+      const split = (rest[index] as Tab).splitId;
+      do {
+        index++;
+      } while (split && (rest[index] as Tab | undefined)?.splitId === split);
+    }
+  }
+  rest.splice(index, 0, ...items);
+  const drop = (list: readonly Item[]): Item[] => list.filter(item => !ids.has(item.id))
+    .map(item => item.kind === "folder" ? { ...item, items: item.id === folder?.id ? rest : drop(item.items) } : item);
+  fixture.essentials = drop(fixture.essentials) as Tab[];
+  for (const entry of fixture.spaces) {
+    entry.pinned = drop(entry.pinned);
+    entry.tabs = drop(entry.tabs) as Tab[];
+  }
+  if (target.section === "essential") {
+    fixture.essentials = rest as Tab[];
+  } else if (!folder) {
+    data![target.section === "pinned" ? "pinned" : "tabs"] = rest as Tab[];
+  }
+  return null;
+}
+
+async function answer(ids: readonly string[], items: readonly Item[], target: MoveTarget): Promise<string | null> {
+  await wait(native.delay);
+  const error = native.refuse || put(items, target);
+  native.moves.push({ ids, target, error });
+  if (error) {
+    return error;
+  }
+  if (native.modelFirst) {
+    update();
+    await wait(native.delay);
+  } else {
+    void wait(native.delay).then(update);
+  }
+  return null;
+}
+
 function updateAgent(id: string, agent: Space["agent"]): void {
   const data = fixture.spaces.find(item => item.space.id === id)!;
   data.space = { ...data.space, agent };
@@ -340,13 +480,18 @@ export const actions: SidebarActions = {
     updateTab(id, () => null);
     update();
   },
-  async dropLink(id, url) {
-    if (!/^https?:\/\//.test(url)) {
-      return false;
-    }
-    updateTab(id, current => ({ ...current, title: url, favicon: null, unloaded: false }));
-    update();
-    return true;
+  moveItems(ids, target) {
+    const items = ids.flatMap((id): Item[] => {
+      const found = everyTab().find(item => item.id === id);
+      return found ? found.splitId ? everyTab().filter(item => item.splitId === found.splitId) : [found]
+        : fixture.spaces.flatMap(data => findFolder(data.pinned, id) ?? []);
+    });
+    return answer(ids, items, target);
+  },
+  openDropped(target, data) {
+    const links = data.getData("text/uri-list").split(/\r?\n/).filter(line => line && !line.startsWith("#"));
+    const titles = links.length ? links : data.files.length ? [...data.files].map(file => file.name) : [data.getData("text/plain")];
+    return answer([], titles.map(title => tab(title)), target);
   },
   newTab() {
     for (const item of everyTab()) {
@@ -435,7 +580,7 @@ export const actions: SidebarActions = {
 };
 
 const view = document.querySelector<HTMLElement>('[data-demo="sidebar-view"]')!;
-const render = mountSidebar(view, actions);
+export const { render, moveSelected } = mountSidebar(view, actions);
 
 // The URL field stand-in shows its buttons while the pointer is anywhere in
 // the column, as the sidebar's implicit hover does.
