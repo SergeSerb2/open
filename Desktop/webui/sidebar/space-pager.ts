@@ -247,6 +247,11 @@ export class SpacePager {
     if (this.fade || !this.width || !page || !this.restsAt(index)) {
       return;
     }
+    if (this.sliding && page.id !== this.target) {
+      // The late end of the slide before this one.
+      this.scrollTo(this.indexOf(this.target), "smooth");
+      return;
+    }
     this.blend(index);
     if (page.id !== this.target) {
       this.target = page.id;
