@@ -32,6 +32,7 @@ export interface Weather {
   outside: boolean;
   wind: number;
   calm: number;      // 1 is a flat sail with the true colors of the page
+  page: number;      // which picture is on the sail; 1.5 is halfway from picture 1 to 2
 }
 
 export interface Eye {
@@ -59,7 +60,7 @@ export function pixels(width: number, height: number, ratio: number): [number, n
 export class Lift {
   readonly weather: Weather = {
     front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, calm: 0};
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, calm: 0, page: 0};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
 
@@ -120,10 +121,7 @@ export class Lift {
     }
     this.words = {texture: device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE), box: [0, 0, 0, 0]};
     this.letters = device.texture(1280, 1024, gl.R8, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, letters());
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    this.fillLetters(letters());
   }
 
   // The first picture needs only the passes of the closed room. Each pass costs
@@ -149,7 +147,8 @@ export class Lift {
 
   // Builds the world outside, one piece in each frame. The driver makes a pass
   // ready when it draws for the first time. That happens here, not in the film.
-  async complete() {
+  // The sail has the shape of the canvas, or its own height for each metre of width.
+  async complete(shape?: number) {
     const {canvas, device, weather} = this;
     if (this.gone) {
       return;
@@ -157,7 +156,7 @@ export class Lift {
     this.cloth.wake();
     this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
     this.frame(STEP);
-    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * canvas.height / canvas.width);
+    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * (shape ?? canvas.height / canvas.width));
     let made = work.next();
     while (!made.done) {
       await nextFrame();
@@ -186,8 +185,14 @@ export class Lift {
   }
 
   // The picture on the sail: what the browser window shows after the setup.
-  show(picture: TexImageSource, width: number, height: number) {
-    this.away!.show(picture, width, height);
+  // weather.page goes through the pictures.
+  show(picture: TexImageSource, width: number, height: number, page = 0) {
+    this.away!.show(picture, width, height, page);
+  }
+
+  // Other letters on the cloth. Change them while weather.sewn is 0.
+  sew(picture: OffscreenCanvas) {
+    this.fillLetters(picture);
   }
 
   // Words in the room. The box is left, bottom, width and height, from -1 to 1.
@@ -254,6 +259,15 @@ export class Lift {
   dispose() {
     this.gone = true;
     this.device.dispose();
+  }
+
+  private fillLetters(picture: OffscreenCanvas) {
+    const {gl} = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.letters);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, picture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   // Where the eye is in the outside world. Inside, the way to the crown is the

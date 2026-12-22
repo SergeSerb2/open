@@ -88,7 +88,7 @@ export class Away {
   private fleet: Grid;
   private lines: Grid;
   private sheet: Grid;
-  private page: WebGLTexture;
+  private pages: WebGLTexture[];
   private backdrop: Target|undefined;
   private rigging = rigging();
 
@@ -98,12 +98,15 @@ export class Away {
     this.fleet = device.grid(64, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(SAIL_CELLS[0], SAIL_CELLS[1]);
-    this.page = device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE);
+    this.pages = [device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE)];
   }
 
-  show(picture: TexImageSource, width: number, height: number) {
-    this.device.drop(this.page);
-    this.page = this.device.picture(picture, width, height);
+  show(picture: TexImageSource, width: number, height: number, page = 0) {
+    const old = this.pages[page];
+    if (old) {
+      this.device.drop(old);
+    }
+    this.pages[page] = this.device.picture(picture, width, height);
   }
 
   step(values: Uniforms, weather: Weather, time: number) {
@@ -126,14 +129,14 @@ export class Away {
 
   // The front comes first and the sky last, so that hidden parts cost nothing.
   draw({weather: w, eye, time, size, shared}: Look) {
-    const {device, device: {gl}, parts, tall} = this;
+    const {device, device: {gl}, parts, tall, pages} = this, page = Math.floor(w.page), first = pages[page] ?? pages[0]!;
     const common = {
       ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
       uFlame: scale([1, .46, .12], w.flame * 3.4 + .25), uHull: HULL,
     };
     gl.enable(gl.DEPTH_TEST);
     parts.sheet.use({
-      ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: this.page, uCalm: w.calm, uSpan: [WIDE, tall],
+      ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: first, uNextPage: pages[page + 1] ?? first, uPrint: w.page - page, uCalm: w.calm, uSpan: [WIDE, tall],
       uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
     device.draw(this.sheet);
     parts.hull.use({...common, uCells: [128, 96], uSewn: 0});
