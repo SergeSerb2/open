@@ -112,35 +112,14 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(TranslateController);
 
 TranslateController::TranslateController(content::WebContents* contents)
     : content::WebContentsUserData<TranslateController>(*contents),
-      content::WebContentsObserver(contents) {
+      content::WebContentsObserver(contents),
+      page_side_(std::make_unique<PageSide>(contents, this)) {
   ObserveTranslateDriver();
 }
 
 TranslateController::~TranslateController() {
   CancelActiveWork();
-}
-
-// static
-void TranslateController::BindPageHost(
-    content::RenderFrameHost* frame,
-    mojo::PendingReceiver<mojom::TranslatePageHost> receiver) {
-  if (!frame || !frame->IsInPrimaryMainFrame() || !IsFeatureAvailable()) {
-    return;
-  }
-  if (!frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
-    return;
-  }
-  auto* contents = content::WebContents::FromRenderFrameHost(frame);
-  if (!contents) {
-    return;
-  }
-  CreateForWebContents(contents);
-  auto* controller = FromWebContents(contents);
-  if (!controller) {
-    return;
-  }
-  controller->page_host_receiver_.reset();
-  controller->page_host_receiver_.Bind(std::move(receiver));
+  page_side_.reset();
 }
 
 void TranslateController::BindBarHandler(
@@ -291,28 +270,19 @@ void TranslateController::OnLanguageDetermined(
   }
 }
 
-void TranslateController::AttachPage(
-    mojo::PendingRemote<mojom::TranslatePage> page) {
-  page_remote_.reset();
-  page_remote_.Bind(std::move(page));
-  if (pending_page_start_ && state_ == mojom::TranslateState::kTranslating) {
-    pending_page_start_ = false;
-    page_remote_->Start(session_id_, source_lang_, target_lang_,
-                        /*html_mode=*/true);
-  }
-}
-
-void TranslateController::TranslateBatch(
-    uint64_t session_id,
-    uint64_t batch_id,
-    std::vector<mojom::TranslatePiecePtr> pieces,
-    bool html_mode) {
+void TranslateController::OnPageBatch(uint64_t session_id,
+                                      uint64_t batch_id,
+                                      std::vector<PagePiece> pieces,
+                                      bool html_mode,
+                                      uint32_t total_pieces) {
   if (session_id != session_id_ ||
       (state_ != mojom::TranslateState::kTranslating &&
        state_ != mojom::TranslateState::kTranslated)) {
     return;
   }
+  total_pieces_ = std::max(total_pieces_, total_pieces);
   if (pieces.empty()) {
+    NotifyBar();
     return;
   }
 
@@ -326,22 +296,21 @@ void TranslateController::TranslateBatch(
     ids.reserve(count);
     texts.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-      ids.push_back(pieces[offset + i]->id);
-      texts.push_back(pieces[offset + i]->text);
+      ids.push_back(pieces[offset + i].id);
+      texts.push_back(std::move(pieces[offset + i].text));
     }
     offset += count;
     DispatchSubBatch(session_id, batch_id, std::move(ids), std::move(texts),
                      html_mode);
   }
+  NotifyBar();
 }
 
-void TranslateController::ReportProgress(uint64_t session_id,
-                                         uint32_t completed_pieces,
+void TranslateController::OnPageProgress(uint64_t session_id,
                                          uint32_t total_pieces) {
   if (session_id != session_id_) {
     return;
   }
-  translated_pieces_ = std::max(translated_pieces_, completed_pieces);
   total_pieces_ = std::max(total_pieces_, total_pieces);
   if (state_ == mojom::TranslateState::kTranslating && total_pieces_ > 0 &&
       translated_pieces_ >= total_pieces_ && in_flight_requests_.empty()) {
@@ -350,14 +319,14 @@ void TranslateController::ReportProgress(uint64_t session_id,
   NotifyBar();
 }
 
-void TranslateController::ReportError(uint64_t session_id,
+void TranslateController::OnPageError(uint64_t session_id,
                                       mojom::TranslateErrorCode code,
-                                      const std::string& detail) {
+                                      std::string detail) {
   if (session_id != session_id_) {
     return;
   }
   CancelActiveWork();
-  Fail(code, detail);
+  Fail(code, std::move(detail));
 }
 
 void TranslateController::Observe(
@@ -393,10 +362,9 @@ void TranslateController::SelectLanguages(const std::string& source_lang,
   }
   if (state_ == mojom::TranslateState::kTranslating ||
       state_ == mojom::TranslateState::kTranslated) {
-    const uint64_t prev_session = session_id_;
     CancelActiveWork();
-    if (page_remote_.is_bound()) {
-      page_remote_->Revert(prev_session);
+    if (page_side_) {
+      page_side_->Revert();
     }
     RequestPlan(/*auto_proceed=*/true);
   } else {
@@ -458,10 +426,9 @@ void TranslateController::CancelDownload() {
 }
 
 void TranslateController::ShowOriginal() {
-  const uint64_t prev_session = session_id_;
   CancelActiveWork();
-  if (page_remote_.is_bound() && prev_session != 0) {
-    page_remote_->Revert(prev_session);
+  if (page_side_) {
+    page_side_->Revert();
   }
   translated_pieces_ = 0;
   total_pieces_ = 0;
@@ -559,8 +526,9 @@ void TranslateController::ObserveTranslateDriver() {
 
 void TranslateController::ResetForNavigation() {
   CancelActiveWork();
-  page_remote_.reset();
-  page_host_receiver_.reset();
+  if (page_side_) {
+    page_side_->Reset();
+  }
   detected_lang_.clear();
   source_lang_.clear();
   current_plan_ = PairPlan{};
@@ -586,7 +554,6 @@ void TranslateController::ResetForNavigation() {
 void TranslateController::CancelActiveWork() {
   ++plan_token_;
   ++download_token_;
-  pending_page_start_ = false;
   if (active_download_id_ != 0) {
     if (auto* store = GetModelBackend(GetProfile())) {
       store->CancelDownload(active_download_id_);
@@ -603,8 +570,8 @@ void TranslateController::CancelActiveWork() {
     }
     in_flight_requests_.clear();
   }
-  if (session_id_ != 0 && page_remote_.is_bound()) {
-    page_remote_->Cancel(session_id_);
+  if (page_side_) {
+    page_side_->Stop();
   }
   ++session_id_;
 }
@@ -733,12 +700,9 @@ void TranslateController::BeginTranslating() {
   state_ = mojom::TranslateState::kTranslating;
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
-  if (page_remote_.is_bound()) {
-    pending_page_start_ = false;
-    page_remote_->Start(session_id_, source_lang_, target_lang_,
-                        /*html_mode=*/true);
-  } else {
-    pending_page_start_ = true;
+  if (page_side_) {
+    page_side_->Start(session_id_, source_lang_, target_lang_,
+                      /*html_mode=*/true);
   }
   NotifyBar();
 }
@@ -794,16 +758,15 @@ void TranslateController::OnEngineBatchResult(
     return;
   }
 
-  std::vector<mojom::TranslatedPiecePtr> translated;
+  std::vector<PageTranslatedPiece> translated;
   translated.reserve(sub.piece_ids.size());
   for (size_t i = 0; i < sub.piece_ids.size(); ++i) {
     translated.push_back(
-        mojom::TranslatedPiece::New(sub.piece_ids[i], result->outputs[i]));
+        PageTranslatedPiece{sub.piece_ids[i], result->outputs[i]});
   }
   translated_pieces_ += static_cast<uint32_t>(translated.size());
-  if (page_remote_.is_bound()) {
-    page_remote_->ApplyBatch(sub.session_id, sub.batch_id,
-                             std::move(translated));
+  if (page_side_) {
+    page_side_->ApplyBatch(sub.session_id, sub.batch_id, std::move(translated));
   }
   if (state_ == mojom::TranslateState::kTranslating &&
       in_flight_requests_.empty() &&

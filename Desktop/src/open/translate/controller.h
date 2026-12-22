@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "open/translate/backends.h"
+#include "open/translate/page_side.h"
 #include "open/translate/translate.mojom.h"
 
 class Profile;
@@ -33,7 +35,7 @@ class WebContents;
 namespace open_desktop::translate {
 
 // Per-tab coordinator for on-device page translation.
-// Bridges the page isolated world (TranslatePage/TranslatePageHost), the
+// Bridges the page isolated world (PageSide), the
 // sandboxed engine host (EngineBackend), the verified model store
 // (ModelBackend), and the small translate bar overlay
 // (TranslateBarPage/TranslateBarHandler).
@@ -41,7 +43,7 @@ class TranslateController
     : public content::WebContentsUserData<TranslateController>,
       public content::WebContentsObserver,
       public ::translate::TranslateDriver::LanguageDetectionObserver,
-      public mojom::TranslatePageHost,
+      public PageSide::Delegate,
       public mojom::TranslateBarHandler {
  public:
   class Observer : public base::CheckedObserver {
@@ -59,12 +61,6 @@ class TranslateController
   ~TranslateController() override;
   TranslateController(const TranslateController&) = delete;
   TranslateController& operator=(const TranslateController&) = delete;
-
-  // Frame binder registered in chrome_browser_interface_binders.cc.
-  // Binds only for primary main HTTP(S) frames when the feature is configured.
-  static void BindPageHost(
-      content::RenderFrameHost* frame,
-      mojo::PendingReceiver<mojom::TranslatePageHost> receiver);
 
   void BindBarHandler(
       mojo::PendingReceiver<mojom::TranslateBarHandler> receiver);
@@ -93,18 +89,16 @@ class TranslateController
   void OnLanguageDetermined(
       const ::translate::LanguageDetectionDetails& details) override;
 
-  // mojom::TranslatePageHost:
-  void AttachPage(mojo::PendingRemote<mojom::TranslatePage> page) override;
-  void TranslateBatch(uint64_t session_id,
-                      uint64_t batch_id,
-                      std::vector<mojom::TranslatePiecePtr> pieces,
-                      bool html_mode) override;
-  void ReportProgress(uint64_t session_id,
-                      uint32_t completed_pieces,
-                      uint32_t total_pieces) override;
-  void ReportError(uint64_t session_id,
+  // PageSide::Delegate:
+  void OnPageBatch(uint64_t session_id,
+                   uint64_t batch_id,
+                   std::vector<PagePiece> pieces,
+                   bool html_mode,
+                   uint32_t total_pieces) override;
+  void OnPageProgress(uint64_t session_id, uint32_t total_pieces) override;
+  void OnPageError(uint64_t session_id,
                    mojom::TranslateErrorCode code,
-                   const std::string& detail) override;
+                   std::string detail) override;
 
   // mojom::TranslateBarHandler:
   void Observe(mojo::PendingRemote<mojom::TranslateBarPage> page) override;
@@ -181,7 +175,6 @@ class TranslateController
   uint64_t session_id_ = 0;
   uint32_t translated_pieces_ = 0;
   uint32_t total_pieces_ = 0;
-  bool pending_page_start_ = false;
   bool bar_open_ = false;
 
   std::map<uint64_t, PendingSubBatch> in_flight_requests_;
@@ -190,8 +183,7 @@ class TranslateController
                           ::translate::TranslateDriver::LanguageDetectionObserver>
       driver_observation_{this};
 
-  mojo::Receiver<mojom::TranslatePageHost> page_host_receiver_{this};
-  mojo::Remote<mojom::TranslatePage> page_remote_;
+  std::unique_ptr<PageSide> page_side_;
 
   mojo::Receiver<mojom::TranslateBarHandler> bar_handler_receiver_{this};
   mojo::Remote<mojom::TranslateBarPage> bar_page_remote_;

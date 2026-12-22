@@ -81,31 +81,6 @@
    SessionDataService::RegisterProfilePrefs(registry);
  #endif
  
---- a/chrome/browser/chrome_browser_interface_binders.cc
-+++ b/chrome/browser/chrome_browser_interface_binders.cc
-@@ -34,6 +34,10 @@
- #include "chrome/browser/speech/on_device_speech_recognition_impl.h"
- #include "chrome/browser/ssl/chrome_security_state_util.h"
- #include "chrome/browser/translate/translate_frame_binder.h"
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-+#include "open/translate/controller.h"
-+#include "open/translate/translate.mojom.h"
-+#endif
- #include "chrome/browser/ui/search_engines/search_engine_tab_helper.h"
- #include "chrome/common/buildflags.h"
- #include "chrome/common/pref_names.h"
-@@ -565,6 +569,11 @@ void PopulateFrameBinders(content::RenderFrameHost* host,
- 
-   map->Add<translate::mojom::ContentTranslateDriver>(
-       &translate::BindContentTranslateDriver);
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-+  map->Add<open_desktop::mojom::TranslatePageHost>(
-+      base::BindRepeating(
-+          &open_desktop::translate::TranslateController::BindPageHost));
-+#endif
- 
-   map->Add<optimization_guide::mojom::ModelBroker>(&BindModelBroker);
- 
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1105,6 +1105,13 @@

@@ -1,0 +1,137 @@
+--- a/chrome/common/chrome_render_frame.mojom
++++ b/chrome/common/chrome_render_frame.mojom
+@@ -10,6 +10,7 @@
+ import "components/page_content_annotations/content/mojom/page_stability.mojom";
+ import "mojo/public/mojom/base/string16.mojom";
+ import "mojo/public/mojom/base/unguessable_token.mojom";
++import "mojo/public/mojom/base/values.mojom";
+ import "skia/public/mojom/bitmap.mojom";
+ import "third_party/blink/public/mojom/tokens/tokens.mojom";
+ import "third_party/blink/public/mojom/window_features/window_features.mojom";
+@@ -33,6 +34,11 @@ interface ChromeRenderFrame {
+                  float rotation, float brightness, float saturation,
+                  float contrast, bool invert) => ();
+ 
++  // Executes script in ISOLATED_WORLD_ID_OPEN_TRANSLATE on the matching HTTP(S)
++  // main document, awaiting any returned Promise.
++  ExecuteOpenTranslateScript(blink.mojom.DocumentToken document,
++                             string script)
++      => (mojo_base.mojom.Value? result);
+ 
+   // Updates the window features of the main frame's render view.
+   SetWindowFeatures(blink.mojom.WindowFeatures window_features);
+--- a/chrome/renderer/chrome_render_frame_observer.h
++++ b/chrome/renderer/chrome_render_frame_observer.h
+@@ -118,6 +118,10 @@ class ChromeRenderFrameObserver : public content::RenderFrameObserver,
+                       const std::string& css, float hue, float rotation,
+                       float brightness, float saturation, float contrast,
+                       bool invert, ApplyOpenBoostCallback callback) override;
++  void ExecuteOpenTranslateScript(
++      const blink::DocumentToken& document,
++      const std::string& script,
++      ExecuteOpenTranslateScriptCallback callback) override;
+   void SetWindowFeatures(
+       blink::mojom::WindowFeaturesPtr window_features) override;
+   void ExecuteWebUIJavaScript(const std::u16string& javascript) override;
+--- a/chrome/renderer/chrome_render_frame_observer.cc
++++ b/chrome/renderer/chrome_render_frame_observer.cc
+@@ -12,14 +12,17 @@
+ #include <limits>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <utility>
+ 
+ #include "base/base_switches.h"
+ #include "base/command_line.h"
+ #include "base/containers/fixed_flat_map.h"
++#include "base/containers/span.h"
+ #include "base/functional/bind.h"
+ #include "base/no_destructor.h"
++#include "base/values.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -66,20 +69,24 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "services/service_manager/public/cpp/binder_registry.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "skia/ext/image_operations.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
++#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+ #include "third_party/blink/public/platform/web_url_request.h"
+ #include "third_party/blink/public/web/web_console_message.h"
+ #include "third_party/blink/public/web/web_document.h"
+ #include "third_party/blink/public/web/web_document_loader.h"
+ #include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_frame_content_dumper.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_local_frame_client.h"
+ #include "third_party/blink/public/web/web_node.h"
++#include "third_party/blink/public/web/web_script_source.h"
+ #include "third_party/blink/public/web/web_security_policy.h"
+ #include "third_party/blink/public/web/web_view.h"
++#include "v8/include/v8-isolate.h"
+ #include "third_party/libwebp/src/src/webp/decode.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/page_transition_types.h"
+@@ -465,6 +472,45 @@ void ChromeRenderFrameObserver::ApplyOpenBoost(
+   std::move(callback).Run();
+ }
+ 
++void ChromeRenderFrameObserver::ExecuteOpenTranslateScript(
++    const blink::DocumentToken& token,
++    const std::string& script,
++    ExecuteOpenTranslateScriptCallback callback) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (!frame || !render_frame()->IsMainFrame() || script.empty()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  auto document = frame->GetDocument();
++  if (document.IsNull() || document.Token() != token ||
++      !GURL(document.Url()).SchemeIsHTTPOrHTTPS()) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  v8::HandleScope handle_scope(frame->GetAgentGroupScheduler()->Isolate());
++  blink::WebScriptSource source(blink::WebString::FromUtf8(script));
++  auto wrapped = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), std::nullopt);
++  frame->RequestExecuteScript(
++      ISOLATED_WORLD_ID_OPEN_TRANSLATE, base::span_from_ref(source),
++      blink::mojom::UserActivationOption::kDoNotActivate,
++      blink::mojom::EvaluationTiming::kAsynchronous,
++      blink::mojom::LoadEventBlockingOption::kDoNotBlock,
++      base::BindOnce(
++          [](ExecuteOpenTranslateScriptCallback cb,
++             std::optional<base::Value> result,
++             base::TimeTicks) { std::move(cb).Run(std::move(result)); },
++          std::move(wrapped)),
++      blink::BackForwardCacheAware::kAllow,
++      blink::mojom::WantResultOption::kWantResult,
++      blink::mojom::PromiseResultOption::kAwait,
++      /*script_injector_id=*/blink::WebString());
++#else
++  std::move(callback).Run(std::nullopt);
++#endif
++}
++
+ void ChromeRenderFrameObserver::SetWindowFeatures(
+     blink::mojom::WindowFeaturesPtr window_features) {
+   render_frame()->GetWebView()->SetWindowFeatures(
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1110,6 +1110,8 @@
+       "//open/translate/config.h",
+       "//open/translate/controller.cc",
+       "//open/translate/controller.h",
++      "//open/translate/page_side.cc",
++      "//open/translate/page_side.h",
+       "//open/translate/prefs.cc",
+       "//open/translate/prefs.h",
+       "//open/translate/engine_host.cc",
