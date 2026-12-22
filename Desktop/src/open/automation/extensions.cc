@@ -18,7 +18,14 @@
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/extensions/extension_action_view_model.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
+#include "chrome/browser/ui/views/extensions/extension_popup.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_action_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "components/devtools/simple_devtools_protocol_client/simple_devtools_protocol_client.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/web_contents.h"
@@ -27,13 +34,18 @@
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_registry.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_util.h"
 #include "extensions/browser/unpacked_installer.h"
 #include "extensions/common/api/extension_action/action_info.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/mojom/view_type.mojom.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "open/overlays.h"
 #include "ui/base/base_window.h"
+#include "ui/display/display.h"
+#include "ui/display/screen.h"
+#include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/dialog_delegate.h"
 
@@ -46,6 +58,7 @@ using Window = BrowserWindowInterface;
 
 Dict ListExtensions(Profile* profile) {
   auto* registry = extensions::ExtensionRegistry::Get(profile);
+  auto* model = ToolbarActionsModel::Get(profile);
   base::ListValue list;
   for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
     const bool unpacked =
@@ -56,16 +69,196 @@ Dict ListExtensions(Profile* profile) {
     }
     auto* action =
         extensions::ActionInfo::GetExtensionActionInfo(extension.get());
-    list.Append(Dict()
-                    .Set("id", extension->id())
-                    .Set("name", extension->name())
-                    .Set("version", extension->version().GetString())
-                    .Set("enabled", registry->enabled_extensions().Contains(
-                                        extension->id()))
-                    .Set("source", unpacked ? "unpacked" : "store")
-                    .Set("has_action", action && !action->synthesized));
+    list.Append(
+        Dict()
+            .Set("id", extension->id())
+            .Set("name", extension->name())
+            .Set("version", extension->version().GetString())
+            .Set("enabled",
+                 registry->enabled_extensions().Contains(extension->id()))
+            .Set("source", unpacked ? "unpacked" : "store")
+            .Set("has_action", action && !action->synthesized)
+            .Set("pinned", model && model->IsActionPinned(extension->id()))
+            .Set("incognito_allowed",
+                 extensions::util::IsIncognitoEnabled(extension->id(),
+                                                       profile)));
   }
   return Success(Value(std::move(list)));
+}
+
+std::string PopupId(content::WebContents* contents) {
+  return contents->GetUniqueToken().ToString();
+}
+
+Dict RectDict(const gfx::Rect& r) {
+  return Dict()
+      .Set("x", r.x())
+      .Set("y", r.y())
+      .Set("width", r.width())
+      .Set("height", r.height());
+}
+
+Dict PinExtension(Profile* profile, const std::string& id, bool pinned) {
+  if (profile->IsOffTheRecord()) {
+    return Error("rejected", "Pinning is disallowed in Private windows");
+  }
+  auto* model = ToolbarActionsModel::Get(profile);
+  if (!model || !model->HasAction(id)) {
+    return Error("no_such_extension", id);
+  }
+  if (model->IsActionPinned(id) != pinned) {
+    model->SetActionVisibility(id, pinned);
+  }
+  return Success(Value(Dict().Set("pinned", model->IsActionPinned(id))));
+}
+
+Dict MovePinnedExtension(Profile* profile, const std::string& id, int index) {
+  if (profile->IsOffTheRecord()) {
+    return Error("rejected", "Reordering is disallowed in Private windows");
+  }
+  auto* model = ToolbarActionsModel::Get(profile);
+  if (!model || !model->IsActionPinned(id)) {
+    return Error("no_such_extension", id);
+  }
+  if (index < 0 ||
+      static_cast<size_t>(index) >= model->pinned_action_ids().size()) {
+    return Error("invalid_args", "Index out of range");
+  }
+  model->MovePinnedAction(id, static_cast<size_t>(index));
+  base::ListValue ids;
+  for (const auto& pinned_id : model->pinned_action_ids()) {
+    ids.Append(pinned_id);
+  }
+  return Success(Value(Dict().Set("pinned_ids", std::move(ids))));
+}
+
+Dict SetIncognitoAllowed(Profile* profile,
+                         const std::string& id,
+                         bool allowed) {
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+  if (!registry || !registry->enabled_extensions().GetByID(id)) {
+    return Error("no_such_extension", id);
+  }
+  extensions::util::SetIsIncognitoEnabled(id, profile, allowed);
+  return Success(Value(Dict().Set(
+      "incognito_allowed",
+      extensions::util::IsIncognitoEnabled(id, profile))));
+}
+
+void OpenPopupForAPI(Window* window, const std::string& id, Reply reply) {
+  auto* profile = window->GetProfile();
+  auto* extension =
+      extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
+          id);
+  if (!extension) {
+    return std::move(reply).Run(Error("no_such_extension", id));
+  }
+  auto* container = ExtensionsContainer::From(*window);
+  if (!container) {
+    return std::move(reply).Run(
+        Error("rejected", id, Dict().Set("reason", "no-extensions-container")));
+  }
+  auto shown = base::BindOnce(
+      [](Reply done, extensions::ExtensionHost* host) {
+        if (!host) {
+          return std::move(done).Run(Error("rejected", "Popup did not open",
+                                           Dict().Set("reason", "popup")));
+        }
+        std::move(done).Run(Success(
+            Value(Dict().Set("popup", PopupId(host->host_contents())))));
+      },
+      std::move(reply));
+  if (!container->ShowToolbarActionPopupForAPICall(
+          id, mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(shown),
+                                                          nullptr))) {
+    // WrapCallbackWithDefaultInvokeIfNotRun invokes `shown` with nullptr on
+    // drop if ShowToolbarActionPopupForAPICall returns false without running it.
+    return;
+  }
+}
+
+Dict RowState(Window* window) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* row = view && view->toolbar()
+                  ? view->toolbar()->extensions_container_for_testing()
+                  : nullptr;
+  auto* profile = window->GetProfile();
+  auto* model = ToolbarActionsModel::Get(profile);
+  auto* contents = window->GetTabStripModel()->GetActiveWebContents();
+  const int tab_id =
+      contents ? sessions::SessionTabHelper::IdForTab(contents).id() : -1;
+  auto* action_manager = extensions::ExtensionActionManager::Get(profile);
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+
+  base::ListValue pinned_ids;
+  base::ListValue icons;
+  if (model) {
+    for (const auto& id : model->pinned_action_ids()) {
+      pinned_ids.Append(id);
+      Dict entry;
+      entry.Set("id", id);
+      std::string badge;
+      if (registry && action_manager) {
+        if (const auto* ext = registry->enabled_extensions().GetByID(id)) {
+          if (auto* ext_action = action_manager->GetExtensionAction(*ext)) {
+            badge = ext_action->GetDisplayBadgeText(tab_id);
+          }
+        }
+      }
+      entry.Set("badge", badge);
+      ToolbarActionView* icon = row ? row->GetViewForId(id) : nullptr;
+      const bool icon_visible =
+          icon && icon->IsDrawn() && !icon->size().IsEmpty();
+      entry.Set("visible", icon_visible);
+      if (icon && view) {
+        const gfx::Rect local = views::View::ConvertRectToTarget(
+            icon, view, icon->GetLocalBounds());
+        entry.Set("bounds", RectDict(local));
+      }
+      icons.Append(std::move(entry));
+    }
+  }
+
+  Dict state;
+  state.Set("visible", row && row->IsDrawn() && !row->size().IsEmpty());
+  state.Set("sidebar_row", row && row->IsSidebarRowMode());
+  state.Set("height", row ? row->GetSidebarRowHeight() : 0);
+  if (row && view) {
+    state.Set("bounds", RectDict(views::View::ConvertRectToTarget(
+                            row, view, row->GetLocalBounds())));
+  }
+  state.Set("pinned_ids", std::move(pinned_ids));
+  state.Set("icons", std::move(icons));
+
+  ExtensionPopup* popup = ExtensionPopup::last_popup_for_testing();
+  if (popup && popup->GetWidget() && popup->GetWidget()->IsVisible() && view &&
+      popup->anchor_widget() == view->GetWidget()) {
+    const gfx::Rect popup_bounds = popup->GetWidget()->GetWindowBoundsInScreen();
+    const gfx::Rect anchor_bounds = popup->GetAnchorRect();
+    const gfx::Rect work_area =
+        display::Screen::Get()->GetDisplayMatching(popup_bounds).work_area();
+    std::string anchor_kind = "other";
+    const views::View* anchor_view = popup->GetAnchorView();
+    if (anchor_view &&
+        anchor_view == open_desktop::GetSiteButtonAnchorView(view)) {
+      anchor_kind = "site_button";
+    } else if (anchor_view && row && model) {
+      for (const auto& id : model->pinned_action_ids()) {
+        if (anchor_view == row->GetViewForId(id)) {
+          anchor_kind = "icon:" + id;
+          break;
+        }
+      }
+    }
+    state.Set("popup", Dict()
+                           .Set("bounds", RectDict(popup_bounds))
+                           .Set("anchor_bounds", RectDict(anchor_bounds))
+                           .Set("anchor_kind", anchor_kind)
+                           .Set("inside_screen",
+                                work_area.Contains(popup_bounds))
+                           .Set("screen_work_area", RectDict(work_area)));
+  }
+  return Success(Value(std::move(state)));
 }
 
 void LoadUnpacked(Profile* profile, const std::string& path, Reply reply) {
@@ -85,10 +278,6 @@ void LoadUnpacked(Profile* profile, const std::string& path, Reply reply) {
       },
       std::move(reply)));
   installer->Load(base::FilePath::FromUTF8Unsafe(path));
-}
-
-std::string PopupId(content::WebContents* contents) {
-  return contents->GetUniqueToken().ToString();
 }
 
 // Evaluate in the loaded popup's main world so the extension bindings and
@@ -336,10 +525,34 @@ void ExtensionCommand(std::string_view command,
   if (command == "extensions.open_popup") {
     return OpenPopup(window, *args.FindString("id"), std::move(reply));
   }
+  if (command == "extensions.open_popup_api") {
+    return OpenPopupForAPI(window, *args.FindString("id"), std::move(reply));
+  }
+  if (command == "extensions.close_popup") {
+    if (auto* container = ExtensionsContainer::From(*window)) {
+      container->HideActivePopup();
+    }
+    return std::move(reply).Run(Success());
+  }
+  if (command == "extensions.row_state") {
+    return std::move(reply).Run(RowState(window));
+  }
   if (command == "extensions.install_from_store") {
     return StoreInstall::Start(*args.FindString("id"), std::move(reply));
   }
   auto* profile = ProfileManager::GetLastUsedProfile();
+  if (command == "extensions.pin") {
+    return std::move(reply).Run(
+        PinExtension(profile, *args.FindString("id"), *args.FindBool("pinned")));
+  }
+  if (command == "extensions.move_pinned") {
+    return std::move(reply).Run(MovePinnedExtension(
+        profile, *args.FindString("id"), *args.FindInt("index")));
+  }
+  if (command == "extensions.set_incognito") {
+    return std::move(reply).Run(SetIncognitoAllowed(
+        profile, *args.FindString("id"), *args.FindBool("allowed")));
+  }
   if (command == "extensions.load_unpacked") {
     return LoadUnpacked(profile, *args.FindString("path"), std::move(reply));
   }

@@ -67,6 +67,8 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
+#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
 #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -254,6 +256,12 @@ constexpr Command kCommands[] = {
     {"extensions.load_unpacked", "path:s"},
     {"extensions.install_from_store", "id:s"},
     {"extensions.open_popup", "id:s window:i"},
+    {"extensions.open_popup_api", "id:s window:i"},
+    {"extensions.close_popup", "window:i"},
+    {"extensions.pin", "id:s pinned:b"},
+    {"extensions.move_pinned", "id:s index:i"},
+    {"extensions.set_incognito", "id:s allowed:b"},
+    {"extensions.row_state", "window:i"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
     {"sidebar.move",
@@ -907,6 +915,14 @@ void Layout(Window* window, Reply reply) {
   else
     add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
+  if (auto* ext_row = view->toolbar()->extensions_container_for_testing()) {
+    add("extensions_row", ext_row);
+    if (auto* model = ToolbarActionsModel::Get(window->GetProfile())) {
+      for (const auto& id : model->pinned_action_ids()) {
+        add("extension:" + id, ext_row->GetViewForId(id));
+      }
+    }
+  }
 #if BUILDFLAG(IS_MAC)
   auto* toolbar = view->toolbar();
   add("sidebar_body", sidebar);
