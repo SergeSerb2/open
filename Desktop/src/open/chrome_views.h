@@ -42,6 +42,12 @@ std::unique_ptr<views::Background> CreateWindowFrameBackground(
     BrowserView* browser_view);
 std::unique_ptr<views::Background> CreateSidebarHeaderBackground();
 
+// The floating card of Compact Mode, a child of the strip region that also
+// paints its shadow around the region.
+inline constexpr int kSidebarCardOutset = 16;
+std::unique_ptr<views::View> CreateSidebarCard();
+void SetSidebarCardVisible(views::View* region, bool visible);
+
 ui::ImageModel CreateDotsMenuIcon(SkColor color, int size);
 
 std::unique_ptr<views::View> CreateSidebarToggleButton(

@@ -1,14 +1,14 @@
 #!/home/serge/.cache/open-desktop/venv/bin/python
-"""Compare the three Open Desktop overlay WebUI demos with Zen 1.26b captures.
+"""Compare the two Open Desktop overlay WebUI demos with Zen 1.26b captures.
 
-Renders Desktop/webui/overlays/{urlbar,compact,toast}/demo.html in headless
+Renders Desktop/webui/overlays/{urlbar,toast}/demo.html in headless
 Chrome for Testing at each capture's viewport and device scale, crops each
 overlay's bounding box (plus shadow context) from the capture and the render,
 writes side-by-side and 4x diff PNGs into .re/overlays/, and prints the mean
 absolute RGB channel delta (0-255) and >32 pixel share per state.
 
 Usage:
-  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/overlays-compare.py [--surface all|urlbar|compact|toast] [--state NAME|all]
+  /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/overlays-compare.py [--surface all|urlbar|toast] [--state NAME|all]
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ CHROME = Path.home() / ".cache/open-desktop/cft/160.0.8195.19/chrome-linux-arm64
 
 PAGES = {
     "urlbar": REPO / "Desktop/webui/overlays/urlbar/demo.html",
-    "compact": REPO / "Desktop/webui/overlays/compact/demo.html",
     "toast": REPO / "Desktop/webui/overlays/toast/demo.html",
 }
 
@@ -42,8 +41,6 @@ STATES: dict[str, tuple[str, str, str]] = {
     "urlbar-commands-dark": ("urlbar", "urlbar-commands-dark", "?state=commands&theme=dark"),
     "urlbar-spaces": ("urlbar", "urlbar-spaces", "?state=spaces&theme=light"),
     "urlbar-spaces-dark": ("urlbar", "urlbar-spaces-dark", "?state=spaces&theme=dark"),
-    "compact-reveal": ("compact", "compact-reveal", "?state=reveal&theme=light"),
-    "compact-reveal-dark": ("compact", "compact-reveal-dark", "?state=reveal&theme=dark"),
     "toast-copy": ("toast", "toast-copy", "?state=copy&theme=light"),
     "toast-copy-dark": ("toast", "toast-copy-dark", "?state=copy&theme=dark"),
     "toast-shortcut": ("toast", "toast-shortcut", "?state=shortcut&theme=light"),
@@ -107,17 +104,6 @@ def regions(surface: str, capture: dict) -> list[tuple[str, tuple[float, float, 
             ("  input row", inp),
             ("  results area", res),
         ]
-    if surface == "compact":
-        t = el["titlebar"]["bbox_css"]
-        u = el["urlbar"]["bbox_css"]
-        card = (t["x"], t["y"], t["right"], t["bottom"])
-        padded = clamp_box((0, 0, t["right"] + 16, h), w, h)
-        webui = (t["x"], u["bottom"], t["right"], t["bottom"])
-        return [
-            ("compact card", card),
-            ("compact (+shadow)", padded),
-            ("  webui (under url)", webui),
-        ]
     if surface == "toast":
         t = el["toast"]["bbox_css"]
         pill = (t["x"], t["y"], t["right"], t["bottom"])
@@ -151,7 +137,7 @@ def compare(state: str, digits: int) -> tuple[str, float, float, float]:
 
     cw, ch = ref_crop.size
     gap = 12
-    # Stack vertically for wide elements (urlbar, toast) and horizontally for tall (compact).
+    # Stack wide elements vertically and tall ones horizontally.
     if cw > ch * 1.4:
         sheet = Image.new("RGB", (cw, ch * 3 + gap * 2), (255, 0, 255))
         sheet.paste(ref_crop, (0, 0))
@@ -183,7 +169,7 @@ def compare(state: str, digits: int) -> tuple[str, float, float, float]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--surface", choices=("all", "urlbar", "compact", "toast"), default="all")
+    parser.add_argument("--surface", choices=("all", "urlbar", "toast"), default="all")
     parser.add_argument("--state", choices=[*STATES, "all"], default="all")
     parser.add_argument("--digits", type=int, default=2)
     args = parser.parse_args()

@@ -1,6 +1,7 @@
 #include "open/overlays.h"
 #include "open/page_surface.h"
 #include "open/share.h"
+#include "open/sidebar_reveal.h"
 #include "open/site_control.h"
 #include "open/window_drag.h"
 
@@ -108,6 +109,12 @@ class OverlayTargeter : public aura::WindowTargeter {
   HitTestRects regions_;
 };
 }  // namespace
+
+void SetInputRects(content::WebContents* contents,
+                   const std::vector<gfx::RectF>& rects) {
+  contents->GetNativeView()->SetEventTargeter(
+      std::make_unique<OverlayTargeter>(rects));
+}
 #endif
 
 FloatingView::FloatingView(BrowserView* owner)
@@ -145,12 +152,7 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
       regions.push_back(region);
   }
   rects_ = std::move(regions);
-#if BUILDFLAG(IS_MAC)
-  SetNativeRects(web_contents(), rects_);
-#elif defined(USE_AURA)
-  web_contents()->GetNativeView()->SetEventTargeter(
-      std::make_unique<OverlayTargeter>(rects_));
-#endif
+  SetInputRects(web_contents(), rects_);
 }
 
 void FloatingView::Remove() {
@@ -172,38 +174,14 @@ BEGIN_METADATA(FloatingView)
 END_METADATA
 
 namespace {
-using Hold = mojom::Hold;
+using Hold = SidebarReveal::Hold;
 using Event = blink::WebInputEvent;
 using Phase = mojom::ToastPhase;
 using Window = BrowserWindowInterface;
 constexpr int kHost = 819503;
-constexpr int kDrawer = 819509;
 
 // Returning focus is valid only until another browser window takes focus.
 uint64_t browser_activation = 0;
-
-using DrawerBase =
-    FloatingPage<mojom::CompactOverlayHandler, mojom::CompactOverlayPage>;
-class Drawer : public DrawerBase {
-  METADATA_HEADER(Drawer, FloatingView)
- public:
-  explicit Drawer(BrowserView* owner) : DrawerBase(owner) {}
-  void Open() {
-    const GURL url("chrome://open-sidebar/#compact");
-    SidebarUI::Attach(GetWebContents(url), window());
-    Load(url);
-  }
-  void PrimaryMainFrameRenderProcessGone(
-      base::TerminationStatus status) override;
-  void SetHovered(bool hovered) override;
-  void SetHold(Hold reason, bool enabled) override;
-  void ToggleHeld() override;
-  void Dismiss() override;
-  void Hidden() override;
-  void Update() override;
-};
-BEGIN_METADATA(Drawer)
-END_METADATA
 
 using ToastBase = FloatingPage<mojom::ToastHandler, mojom::ToastPage>;
 class Toasts : public ToastBase {
@@ -851,7 +829,10 @@ class Host : public views::View,
   explicit Host(BrowserView* view)
       : view_(view),
         sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
-        panels(view, this) {
+        panels(view, this),
+        reveal(view,
+               prefs()->GetBoolean("open.compact") &&
+                   !WindowSpaces::From(window()).little()) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetPaintToLayer();
@@ -875,15 +856,6 @@ class Host : public views::View,
                 base::BindRepeating(&Host::Progress, base::Unretained(this)));
     changes.Add("open.compact", base::BindRepeating(&Host::CompactChanged,
                                                     base::Unretained(this)));
-    changes.Add("open.sidebar.on_right",
-                base::BindRepeating(&Host::SidebarSideChanged,
-                                    base::Unretained(this)));
-    changes.Add("open.view.sidebar_expanded",
-                base::BindRepeating(&Host::SidebarSideChanged,
-                                    base::Unretained(this)));
-    changes.Add("open.view.use_single_toolbar",
-                base::BindRepeating(&Host::SidebarSideChanged,
-                                    base::Unretained(this)));
     changes.Add(
         kShortcutConflictPref,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
@@ -892,9 +864,6 @@ class Host : public views::View,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     compact = prefs()->GetBoolean("open.compact") &&
               !WindowSpaces::From(window()).little();
-    width_saved = strip()->uncollapsed_width();
-    if (compact)
-      strip()->SetVisible(false);
     split_limit_sub_ = WindowSpaces::From(window()).ObserveSplitLimit(
         base::BindRepeating(
             &Host::Toast, base::Unretained(this), std::string("split-limit"),
@@ -1113,9 +1082,7 @@ class Host : public views::View,
       if (auto* little = panels.Find("little"))
         little->Update();
     }
-    if (IsCompact(view_) && field &&
-        field->Contains(before) != field->Contains(now))
-      view_->InvalidateLayout();
+    reveal.SetHold(Hold::kEditing, field && field->Contains(now) && !bar());
 
     // Native focus can pass through null on the way to the page. Null by
     // itself also occurs on window deactivation, which keeps the popup open.
@@ -1155,18 +1122,33 @@ class Host : public views::View,
     return static_cast<T*>(GetViewByID(id));
   }
   Urlbar* bar() { return Find<Urlbar>(kHost + 1); }
-  Drawer* drawer() const {
-    for (const auto& child : base::Reversed(view_->children())) {
-      if (child->GetID() == kDrawer)
-        return static_cast<Drawer*>(child.get());
-    }
-    return nullptr;
-  }
   Toasts* toasts() { return Find<Toasts>(kHost + 3); }
   TabMenu* menu() { return Find<TabMenu>(kHost + 5); }
   void SyncPopupHold() {
-    HoldDrawer(Hold::kPopup,
-               menu_hold_ || !popover_holds_.empty() || webui_popup_hold_);
+    reveal.SetHold(Hold::kPopup, menu_hold_ || !popover_holds_.empty() ||
+                                     webui_popup_hold_);
+  }
+  void SidebarPageAttached() override {
+    webui_popup_hold_ = false;
+    SyncPopupHold();
+    reveal.SetHold(Hold::kRenaming, false);
+    reveal.SetHold(Hold::kDragging, false);
+    reveal.PageAttached();
+  }
+  void SetSidebarHold(mojom::SidebarHold hold, bool enabled) override {
+    switch (hold) {
+      case mojom::SidebarHold::kPopup:
+        webui_popup_hold_ = enabled;
+        return SyncPopupHold();
+      case mojom::SidebarHold::kRenaming:
+        return reveal.SetHold(Hold::kRenaming, enabled);
+      case mojom::SidebarHold::kDragging:
+        return reveal.SetHold(Hold::kDragging, enabled);
+    }
+  }
+  void DismissSidebar() override {
+    reveal.SetHold(Hold::kUserShow, false);
+    reveal.SetHold(Hold::kHover, false);
   }
   void SyncZOrder() {
     if (!view_)
@@ -1176,24 +1158,20 @@ class Host : public views::View,
         top->SetPaintToLayer();
         top->layer()->SetFillsBoundsOpaquely(false);
       }
-      if (auto* panel = drawer()) {
-        const size_t top_idx = view_->GetIndexOf(top).value();
-        const size_t panel_idx = view_->GetIndexOf(panel).value();
-        const size_t target_idx = panel_idx < top_idx ? top_idx - 1 : top_idx;
-        view_->ReorderChildView(panel, target_idx);
-      }
     }
     view_->ReorderChildView(this, view_->children().size() - 1);
 #if BUILDFLAG(IS_MAC)
     // On macOS, NativeViewHostMac attaches each WebView's NSView directly to
     // the window's BridgedContentView; keep AppKit hit-testing z-order aligned
-    // with the Views order (Drawer below Host's Urlbar/Toasts/TabMenu).
-    if (auto* panel = drawer())
-      RaiseNativeView(panel->web_contents());
+    // with the Views order (page, sidebar, then Host's surfaces).
+    std::vector<content::WebContents*> order = {
+        static_cast<views::WebView*>(view_->GetViewByID(kSidebarViewId))
+            ->web_contents()};
     for (views::View* child : children()) {
       if (auto* surface = views::AsViewClass<FloatingView>(child))
-        RaiseNativeView(surface->web_contents());
+        order.push_back(surface->web_contents());
     }
+    StackNativeViews(order);
 #endif
   }
   base::ListValue OpenMenu(const std::string& tab_id,
@@ -1241,36 +1219,6 @@ class Host : public views::View,
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
     toasts()->Show(id, text, keys);
   }
-  void SetToolbarHover(bool show) {
-    if (toolbar_hover == show)
-      return;
-    toolbar_hover = show;
-    if (show)
-      toolbar_edge.Start(FROM_HERE, base::Milliseconds(75), this,
-                         &Host::TrackToolbar);
-    else
-      toolbar_edge.Stop();
-    view_->InvalidateLayout();
-  }
-  void TrackToolbar() {
-    auto point = display::Screen::Get()->GetCursorScreenPoint();
-    views::View::ConvertPointFromScreen(this, &point);
-    if (!GetWidget()->IsActive() || view_->IsFullscreen() || point.x() < -7 ||
-        point.x() > width() + 7 || point.y() < -100 ||
-        point.y() >= view_->top_container()->height())
-      SetToolbarHover(false);
-  }
-  void RemoveDrawer() {
-    auto* panel = drawer();
-    if (!panel)
-      return;
-    bool focused = panel->Contains(GetFocusManager()->GetFocusedView());
-    auto removed = view_->RemoveChildViewT(panel);
-    if (focused && active())
-      active()->GetContents()->Focus();
-    SyncZOrder();
-    view_->InvalidateLayout();
-  }
   void CloseSiteControl() {
     if (auto* site = site_control::SiteControlController::From(window()))
       site->Close();
@@ -1282,86 +1230,9 @@ class Host : public views::View,
       return;
     CloseSiteControl();
     CloseMenu();
-    if (value)
-      width_saved = strip()->uncollapsed_width();
-    SetToolbarHover(false);
     compact = value;
-    if (!value) {
-      menu_hold_ = false;
-      popover_holds_.clear();
-      webui_popup_hold_ = false;
-      holds.clear();
-      flash.Stop();
-      outside.Stop();
-      leave.Stop();
-      if (drawer())
-        RemoveDrawer();
-    }
-    strip()->SetVisible(!value);
-    SyncZOrder();
-    if (value)
-      UpdateEmptyTab();
-    view_->InvalidateLayout();
-    view_->GetWidget()->LayoutRootViewIfNecessary();
-  }
-  void HoldDrawer(Hold reason, bool set) {
-    if ((set && !IsCompact(view_)) || holds.contains(reason) == set)
-      return;
-    if (set)
-      holds.insert(reason);
-    else
-      holds.erase(reason);
-    if (!drawer()) {
-      auto panel = std::make_unique<Drawer>(view_);
-      panel->SetID(kDrawer);
-      panel->SetProperty(views::kViewIgnoredByLayoutKey, true);
-      panel->SetPaintToLayer();
-      panel->layer()->SetFillsBoundsOpaquely(false);
-      panel->SetBoundsRect(view_->GetLocalBounds());
-      view_->AddChildView(std::move(panel));
-      drawer()->Open();
-    }
-    drawer()->Update();
-    SyncZOrder();
-    view_->InvalidateLayout();
-    view_->GetWidget()->LayoutRootViewIfNecessary();
-    if (reason == Hold::kHover) {
-      if (!set) {
-        outside.Stop();
-        leave.Stop();
-      } else
-        outside.Start(FROM_HERE, base::Milliseconds(75), this,
-                      &Host::TrackEdge);
-    }
-  }
-  void SidebarSideChanged() {
-    if (drawer())
-      drawer()->Update();
-  }
-  int SidebarDistance(int x) const {
-    return prefs()->GetBoolean("open.sidebar.on_right") ? width() - 1 - x : x;
-  }
-  bool WithinDrawerPoint(gfx::Point point) const {
-    const int x = SidebarDistance(point.x());
-    return x >= -200 && x <= width_saved + 12 && point.y() >= -7 &&
-           point.y() <= height() + 7;
-  }
-  bool WithinDrawerArea() {
-    auto point = display::Screen::Get()->GetCursorScreenPoint();
-    views::View::ConvertPointFromScreen(this, &point);
-    return WithinDrawerPoint(point);
-  }
-  void TrackEdge() {
-    if (!WithinDrawerArea())
-      Leave();
-    else if (!last_pointer_ || WithinDrawerPoint(*last_pointer_))
-      leave.Stop();
-  }
-  void Leave() {
-    if (!leave.IsRunning())
-      leave.Start(FROM_HERE, base::Milliseconds(150),
-                  base::BindOnce(&Host::HoldDrawer, base::Unretained(this),
-                                 Hold::kHover, false));
+    flash.Stop();
+    reveal.SetCompact(value);
   }
   void Open(bool newtab) {
     CloseSiteControl();
@@ -1393,11 +1264,11 @@ class Host : public views::View,
     }
   }
   void UpdateEmptyTab() {
-    if (!IsCompact(view_) || !web_contents())
+    if (!web_contents())
       return;
     const auto& url = web_contents()->GetVisibleURL();
-    HoldDrawer(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
-                                    url == chrome::kChromeUINewTabPageURL);
+    reveal.SetHold(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
+                                        url == chrome::kChromeUINewTabPageURL);
   }
 
   PageSurface* surface() { return Find<PageSurface>(kHost + 4); }
@@ -1486,10 +1357,10 @@ class Host : public views::View,
         !prefs()->GetBoolean("open.compact.flash") || !active() ||
         active()->IsSplit() || OpenTabData::From(active()).parent())
       return;
-    HoldDrawer(Hold::kFlash, true);
+    reveal.SetHold(Hold::kFlash, true);
     flash.Start(FROM_HERE, base::Milliseconds(800),
-                base::BindOnce(&Host::HoldDrawer, base::Unretained(this),
-                               Hold::kFlash, false));
+                base::BindOnce(&SidebarReveal::SetHold,
+                               base::Unretained(&reveal), Hold::kFlash, false));
   }
   void TabChanged(content::WebContents* contents) {
     CloseMenu();
@@ -1714,19 +1585,12 @@ class Host : public views::View,
   base::OneShotTimer blur_;
   Panels panels;
   PrefChangeRegistrar changes;
-  base::flat_set<ToolbarHold> toolbar_holds;
-  base::RepeatingTimer toolbar_edge;
-  int width_saved;
+  SidebarReveal reveal;
   bool compact;
-  bool toolbar_hover = false;
   bool menu_hold_ = false;
   base::flat_set<PopoverOwner> popover_holds_;
   bool webui_popup_hold_ = false;
-  base::flat_set<Hold> holds;
-  std::optional<gfx::Point> last_pointer_;
   base::CallbackListSubscription split_limit_sub_;
-  base::RepeatingTimer outside;
-  base::OneShotTimer leave;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -1765,59 +1629,6 @@ void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
         ->ShowShortcutNotice();
 }
 #endif
-void Drawer::Update() {
-  auto* host = Get(owner());
-  if (page_)
-    page_->Update(mojom::CompactOverlayModel::New(
-        host->width_saved, owner()->IsVerticalTabStripCollapsed(),
-        host->prefs()->GetBoolean("open.sidebar.on_right"),
-        !GetFrameMode(owner()).horizontal,
-        std::vector<Hold>(host->holds.begin(), host->holds.end())));
-}
-void Drawer::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
-  auto* host = Get(owner());
-  host->webui_popup_hold_ = false;
-  host->SyncPopupHold();
-  for (auto reason : {Hold::kRenaming, Hold::kDragging})
-    host->holds.erase(reason);
-  FloatingView::PrimaryMainFrameRenderProcessGone(status);
-}
-void Drawer::SetHovered(bool value) {
-  auto* host = Get(owner());
-  if (value) {
-    host->leave.Stop();
-    host->HoldDrawer(Hold::kHover, true);
-  } else {
-    const bool inside = host->last_pointer_
-                            ? host->WithinDrawerPoint(*host->last_pointer_)
-                            : host->WithinDrawerArea();
-    if (!inside)
-      host->HoldDrawer(Hold::kHover, false);
-  }
-}
-void Drawer::SetHold(Hold reason, bool enabled) {
-  auto* host = Get(owner());
-  if (reason == Hold::kPopup) {
-    host->webui_popup_hold_ = enabled;
-    host->SyncPopupHold();
-  } else if (reason == Hold::kRenaming || reason == Hold::kDragging) {
-    host->HoldDrawer(reason, enabled);
-  }
-}
-void Drawer::ToggleHeld() {
-  auto* host = Get(owner());
-  host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
-}
-void Drawer::Dismiss() {
-  auto* host = Get(owner());
-  host->HoldDrawer(Hold::kUserShow, false);
-  host->HoldDrawer(Hold::kHover, false);
-}
-void Drawer::Hidden() {
-  auto* host = Get(owner());
-  if (host->holds.empty())
-    host->RemoveDrawer();
-}
 }  // namespace
 
 PageSurface* GetPageSurface(BrowserView* view) {
@@ -1935,10 +1746,7 @@ void LayoutOverlays(BrowserView* view) {
     }
     if (host->surface())
       host->surface()->Position();
-    if (auto* panel = host->drawer()) {
-      panel->SetBoundsRect(view->GetLocalBounds());
-      panel->SetVisible(!view->IsFullscreen());
-    }
+    host->reveal.Layout();
     host->SyncZOrder();
   }
 }
@@ -1946,20 +1754,14 @@ void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
   if (auto* host = Get(view))
     host->TabChanged(contents);
 }
-bool ShowCompactToolbar(views::View* view) {
-  auto* host = Get(view);
-  return host->toolbar_hover || !host->toolbar_holds.empty() ||
-         (!host->bar() && host->view_->GetLocationBarView()->IsFocusWithin());
-}
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
   return host && host->compact && !host->view_->IsFullscreen() &&
          !WindowSpaces::From(host->window()).little();
 }
-bool IsCompactDrawerShown(views::View* view) {
+SidebarPlacement GetSidebarPlacement(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->holds.empty() &&
-         !host->view_->IsFullscreen();
+  return host ? host->reveal.placement() : SidebarPlacement();
 }
 Urlbar* FloatingUrlbar(BrowserView* view) {
   auto* host = view ? Get(view) : nullptr;
@@ -1988,22 +1790,10 @@ void CloseTabContextMenu(BrowserView* view) {
   if (auto* host = Get(view))
     host->CloseMenu();
 }
-void HoldToolbar(Window* window, ToolbarHold hold, bool show) {
-  auto* view = BrowserView::GetBrowserViewForBrowser(window);
-  auto* host = view ? Get(view) : nullptr;
-  if (!host)
-    return;
-  if (show)
-    host->toolbar_holds.insert(hold);
-  else
-    host->toolbar_holds.erase(hold);
-  if (IsCompact(view))
-    view->InvalidateLayout();
-}
 views::WebView* VisibleSidebar(BrowserView* view) {
   auto* host = Get(view);
-  if (IsCompact(view))
-    return host->holds.empty() ? nullptr : host->drawer();
+  if (IsCompact(view) && !host->reveal.revealed())
+    return nullptr;
   return static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
 }
 void ShowToast(BrowserView* view,
@@ -2179,7 +1969,8 @@ bool RunAction(Window* window, std::string_view id) {
   else if (id == "compact-mode-show-sidebar") {
     if (!IsCompact(view))
       return false;
-    host->HoldDrawer(Hold::kUserShow, !host->holds.contains(Hold::kUserShow));
+    host->reveal.SetHold(Hold::kUserShow,
+                         !host->reveal.Holds(Hold::kUserShow));
   } else if (id == "new-tab" || id == "focusURLBar" || id == "focusURLBar2") {
     if (!Urlbar::CanOpen(window, id == "new-tab"))
       return false;
@@ -2233,22 +2024,7 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
             view->GetEventHandlerForPoint(point)))
       field->GetOmniboxView()->RevertAll();
   }
-  host->last_pointer_ = point;
-  if (!IsCompact(view))
-    return;
-  const int x = host->SidebarDistance(point.x());
-  if (GetFrameMode(view).horizontal) {
-    int edge = host->toolbar_hover ? view->top_container()->height() : 8;
-    host->SetToolbarHover(point.y() >= 0 && point.y() < edge && x >= 8);
-  }
-  if (host->holds.contains(Hold::kHover)) {
-    if (host->WithinDrawerPoint(point))
-      host->leave.Stop();
-    else
-      host->Leave();
-  }
-  if (x >= 0 && x < 6 && point.y() >= 0 && point.y() < view->height())
-    host->HoldDrawer(Hold::kHover, true);
+  host->reveal.Pointer(point);
 }
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done) {
   auto* host = Get(view);
@@ -2257,6 +2033,10 @@ void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done) {
   else
     std::move(done).Run(true);
 }
+base::ListValue TakeRevealFrames(BrowserView* view) {
+  auto* host = Get(view);
+  return host ? host->reveal.TakeFrames() : base::ListValue();
+}
 void ReadOverlays(BrowserView* view, base::DictValue& state) {
   auto* host = Get(view);
   if (!host) {
@@ -2264,14 +2044,13 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     return;
   }
   auto* sidebar = state.FindDict("sidebar");
-  if (IsCompact(view)) {
-    sidebar->Set("width", host->width_saved);
-    sidebar->Set("visible", !host->holds.empty() && !view->IsFullscreen());
-  }
+  if (IsCompact(view))
+    sidebar->Set("visible", host->reveal.revealed());
+  sidebar->Set("reveal", host->reveal.State());
   state.Set("compact",
             base::DictValue()
                 .Set("enabled", IsCompact(view))
-                .Set("sidebar_held", host->holds.contains(Hold::kUserShow)));
+                .Set("sidebar_held", host->reveal.Holds(Hold::kUserShow)));
   if (host->bar())
     state.Set("urlbar", host->bar()->State());
   if (host->toasts())

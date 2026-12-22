@@ -248,8 +248,6 @@ export function mountSidebar(sidebar, actions) {
     let current = null;
     // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
     // the pointer is anywhere in the sidebar.
-    sidebar.addEventListener("pointerenter", () => sidebar.setAttribute("implicit-hover", ""));
-    sidebar.addEventListener("pointerleave", () => sidebar.removeAttribute("implicit-hover"));
     // A snapshot can update the hovered row while the modifier is still down.
     let hoveredPin = null;
     let duplicate = false;

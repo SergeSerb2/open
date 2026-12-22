@@ -8,9 +8,9 @@
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
-import {mountDrawer} from '../overlays/compact/main.js';
 import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, Tab} from './model.js';
 import {mountSidebar} from './render.js';
+import {watchHolds} from './reveal.js';
 import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space} from '../sidebar.mojom-webui.js';
 import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 
@@ -206,8 +206,8 @@ const actions: SidebarActions = {
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
 };
-const render = location.hash === '#compact' ?
-    mountDrawer(root, actions) : mountSidebar(root, actions);
+const render = mountSidebar(root, actions);
+watchHolds(sidebar);
 
 let canRename = false;
 let calendarTabs: string[] = [];
@@ -453,14 +453,11 @@ page.getRowBounds.addListener(() => {
       visible: !!width && !!height && mediaBar.checkVisibility(),
     });
   }
-  const card = root.closest<HTMLElement>('[data-open=compact-card]');
-  if (card) {
-    const {x, y, width, height} = card.getBoundingClientRect();
-    rows.push({id: 'sidebar', x, y, width, height, visible: card.checkVisibility()});
-  }
   return {rows};
 });
 page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover', hover));
+page.setConcealed.addListener(
+    concealed => document.documentElement.toggleAttribute('concealed', concealed));
 page.editSpace.addListener(space => {
   editing = space;
   name.value = space?.name ?? '';

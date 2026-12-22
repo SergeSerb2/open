@@ -1059,13 +1059,18 @@ svg[filled] {
 /* The standalone WebUI occupies the whole Views host. */
 :root:has(> body > aside[aria-label='Sidebar']) {
   height: 100%;
-  background: var(--open-window-bg);
+  /* The strip region paints the fill, docked or as the Compact Mode card. */
+  background: transparent;
 
   body {
     height: 100%;
     margin: 0;
     overflow: hidden;
   }
+}
+
+:root[concealed] :is(*, ::before, ::after) {
+  animation-play-state: paused !important;
 }
 
 #space-editor,

@@ -386,9 +386,52 @@ void PaintSoftCardShadow(gfx::Canvas* canvas,
 class SidebarHeaderBackground : public views::Background {
  public:
   void Paint(gfx::Canvas* canvas, views::View* view) const override {
+    if (GetSidebarPlacement(view->parent()).card)
+      return;
     canvas->DrawColor(WindowBgColor(IsDarkTheme(view->GetNativeTheme())));
   }
 };
+
+constexpr int kSidebarCardId = 819522;
+
+// Fill, border and shadow adapted from Zen a9b6d24f,
+// src/zen/compact-mode/zen-compact-mode.css:8-40, zen-tokens.css:249-253 and
+// ZenGradientGenerator.mjs:1478-1486.
+class SidebarCard : public views::View {
+  METADATA_HEADER(SidebarCard, views::View)
+ public:
+  SidebarCard() {
+    SetID(kSidebarCardId);
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetVisible(false);
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(false);
+  }
+  void OnPaint(gfx::Canvas* canvas) override {
+    gfx::Rect card = GetLocalBounds();
+    card.Inset(kSidebarCardOutset);
+    PaintSoftCardShadow(canvas, card, kContentCardRadius,
+                        SkColorSetARGB(0x3d, 0x00, 0x00, 0x00), 3.f, 8.f);
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setColor(IsDarkTheme(GetNativeTheme()) ? SkColorSetRGB(23, 23, 26)
+                                                 : SkColorSetRGB(240, 240, 244));
+    canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, flags);
+    gfx::RectF border(card);
+    border.Inset(.5f);
+    flags.setStyle(cc::PaintFlags::kStroke_Style);
+    flags.setStrokeWidth(1);
+    flags.setColor(SkColorSetARGB(0x26, 0xff, 0xff, 0xff));
+    canvas->DrawRoundRect(border, kContentCardRadius - .5f, flags);
+  }
+  void OnThemeChanged() override {
+    views::View::OnThemeChanged();
+    SchedulePaint();
+  }
+};
+BEGIN_METADATA(SidebarCard)
+END_METADATA
 
 class WindowFrameBackground : public views::Background {
  public:
@@ -1123,6 +1166,14 @@ std::unique_ptr<views::Background> CreateWindowFrameBackground(
 
 std::unique_ptr<views::Background> CreateSidebarHeaderBackground() {
   return std::make_unique<SidebarHeaderBackground>();
+}
+
+std::unique_ptr<views::View> CreateSidebarCard() {
+  return std::make_unique<SidebarCard>();
+}
+
+void SetSidebarCardVisible(views::View* region, bool visible) {
+  region->GetViewByID(kSidebarCardId)->SetVisible(visible);
 }
 
 ui::ImageModel CreateDotsMenuIcon(SkColor color, int size) {

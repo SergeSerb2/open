@@ -421,6 +421,13 @@ void SetSidebarHovered(views::View* region, bool hovered) {
   }
 }
 
+void SetSidebarConcealed(views::View* region, bool concealed) {
+  auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetConcealed(concealed);
+  }
+}
+
 bool GlanceParentInteractive(views::View* contents) {
   auto* overlay = static_cast<Overlay*>(contents->GetViewByID(kGlanceViewId));
   return !overlay || overlay->interactive();

@@ -106,7 +106,7 @@ void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
   material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
-void SetNativeRects(content::WebContents* contents,
+void SetInputRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects) {
   NSView* view = contents->GetNativeView().GetNativeNSView();
   NSBezierPath* region = [NSBezierPath bezierPath];
@@ -127,6 +127,54 @@ void RaiseNativeView(content::WebContents* contents) {
   if (!superview || superview.subviews.lastObject == view)
     return;
   [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
+}
+
+void StackNativeViews(const std::vector<content::WebContents*>& order) {
+  NSMutableArray<NSView*>* wanted = [NSMutableArray array];
+  for (auto* contents : order) {
+    NSView* view =
+        contents ? contents->GetNativeView().GetNativeNSView() : nil;
+    if (view.superview)
+      [wanted addObject:view];
+  }
+  if (!wanted.count)
+    return;
+  // Adding a view again resets its tracking areas, so leave a correct stack
+  // alone.
+  NSArray<NSView*>* views = wanted.firstObject.superview.subviews;
+  if (views.count >= wanted.count &&
+      [[views subarrayWithRange:NSMakeRange(views.count - wanted.count,
+                                            wanted.count)]
+          isEqualToArray:wanted]) {
+    return;
+  }
+  for (NSView* view in wanted) {
+    [view.superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
+  }
+}
+
+base::ScopedClosureRunner ObserveMenuTracking(
+    base::RepeatingCallback<void(bool)> callback) {
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+  id opened = [center
+      addObserverForName:NSMenuDidBeginTrackingNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification* event) {
+                if (event.object != NSApp.mainMenu)
+                  callback.Run(true);
+              }];
+  id closed = [center addObserverForName:NSMenuDidEndTrackingNotification
+                                  object:nil
+                                   queue:nil
+                              usingBlock:^(NSNotification* event) {
+                                if (event.object != NSApp.mainMenu)
+                                  callback.Run(false);
+                              }];
+  return base::ScopedClosureRunner(base::BindOnce(^{
+    [center removeObserver:opened];
+    [center removeObserver:closed];
+  }));
 }
 
 }  // namespace open_desktop

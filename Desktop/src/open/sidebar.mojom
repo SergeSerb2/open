@@ -117,16 +117,23 @@ enum Kind { kNormal, kPinned, kEssential };
 interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
+  // The sidebar is hidden in Compact Mode while its page stays ready.
+  SetConcealed(bool concealed);
   EditSpace(Space? space);
   BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
 };
 
+// Page states that keep the Compact Mode sidebar open.
+enum SidebarHold { kPopup, kRenaming, kDragging };
+
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
   Rendered(uint32 revision);
+  SetHold(SidebarHold hold, bool enabled);
+  Dismiss();
   Activate(string id);
   ToggleSplit(string id);
   Close(string id);
