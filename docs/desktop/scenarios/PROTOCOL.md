@@ -499,4 +499,5 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `integrations.google_calendar.enabled` | `true` | `zen.integrations.google-calendar.enabled` |
 | `integrations.google_calendar.prompted` | `false` | `zen.integrations.google-calendar.prompted` |
 | `privacy.global_privacy_control` | `true` | `privacy.globalprivacycontrol.enabled` |
+| `privacy.block_third_party_cookies` | `false` (private windows always block) | Open only: "Third-party cookies" at `chrome://settings/cookies` |
 | `welcome.seen` | `false` | `zen.welcome-screen.seen` |

@@ -3,6 +3,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
+#include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/pref_names.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/universal_optout/prefs.h"
 #include "open/automation/frame_activity.h"
@@ -2228,6 +2230,17 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       else if (name == "containers.enabled")
         key = kContainersEnabledPref;
       prefs->SetBoolean(key, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "privacy.block_third_party_cookies") {
+      auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      prefs->SetInteger(
+          prefs::kCookieControlsMode,
+          static_cast<int>(
+              *value ? content_settings::CookieControlsMode::kBlockThirdParty
+                     : content_settings::CookieControlsMode::kIncognitoOnly));
       return std::move(reply).Run(Success());
     }
     if (name == "urlbar.behavior") {

@@ -287,6 +287,44 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
         # Chromium warns about --host-resolver-rules in the same startup code.
         assert bar("no-bar-control", ("--test-type",))
 
+    def check_third_party_cookies(self):
+        """A normal window allows third-party cookies. A private window blocks them."""
+        with self.open("third-party-cookies") as (browser, fixtures):
+            call = browser.call
+            window, _, _ = bootstrap_start(browser, fixtures)
+
+            def windows():
+                return {item["id"] for item in call("window.list")}
+
+            def cross_site(target):
+                # localhost and 127.0.0.1 are different sites. Seed a cookie as
+                # first party, then load the same host in a frame.
+                url = f"http://localhost:{fixtures.port}/cookie-seed"
+                tab = call("tab.open", window=target, url=url)["tab"]
+                browser.wait_for_load(tab, expected_url=url)
+                cookie = call("page.eval", target={"tab": tab}, js="document.cookie")
+                assert cookie == "probe=present", cookie
+                url = f"http://127.0.0.1:{fixtures.port}/media"
+                call("tab.navigate", tab=tab, url=url)
+                browser.wait_for_load(tab, expected_url=url)
+                call("page.eval", target={"tab": tab}, js=f"""(() => {{
+                  const frame = document.createElement('iframe');
+                  addEventListener('message', event => {{
+                    if (event.source === frame.contentWindow) document.body.dataset.cookieProbe = event.data;
+                  }});
+                  frame.src = 'http://localhost:{fixtures.port}/cookie-probe';
+                  document.body.append(frame);
+                }})(); true""")
+                return wait_until(lambda: call("page.eval", target={"tab": tab},
+                                               js="document.body.dataset.cookieProbe"),
+                                  what="cross-site cookie probe")
+
+            assert cross_site(window) == "received"
+            before = windows()
+            call("input.key", window=window, chord="Accel+Shift+P")
+            private = wait_until(lambda: windows() - before, what="private window").pop()
+            assert cross_site(private) == "absent"
+
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}

@@ -1694,11 +1694,24 @@ def p1_11_site_control_panel_and_addons(b: Any, fx: FixtureServer, ctx: Scenario
         tile = site_element(b, w1, "#addon-" + ext_id)
         ctx.assert_eq([tile["width"], tile["height"]], [44, 32], "installed extension tile geometry")
         ctx.assert_eq(site_element(b, w1, "#security")["text"], "Not Secure", "HTTP identity rendered")
-        protection = site_element(b, w1, "#permission-site-protection[state=allow] small")
-        ctx.assert_eq(protection["text"], "Enabled", "Tracking Protection is on by default")
-        site_click(b, w1, t, "#permission-site-protection[state=allow]")
-        site_click(b, w1, t, "#permission-site-protection[state=block]")
-        site_element(b, w1, "#permission-site-protection[state=allow]")
+        cookies = "#permission-site-protection[state={}]"
+        ctx.assert_eq(site_element(b, w1, cookies.format("block") + " small")["text"], "Allowed on all sites",
+                      "third-party cookies are allowed by default")
+        site_click(b, w1, t, cookies.format("block"))
+        wait_until(lambda: any(tab["url"] == "chrome://settings/cookies"
+                               for tab in flatten_tree_tabs(b.call("sidebar.tree", window=w1))),
+                   timeout=8, interval=.08, what="cookie row opened the setting for all sites")
+        b.call("tab.activate", window=w1, tab=t)
+        b.call("pref.set", name="privacy.block_third_party_cookies", value=True)
+        open_site(b, w1, t)
+        ctx.assert_eq(site_element(b, w1, cookies.format("allow") + " small")["text"], "Blocked",
+                      "row follows the setting for all sites")
+        site_click(b, w1, t, cookies.format("allow"))
+        ctx.assert_eq(site_element(b, w1, cookies.format("block") + " small")["text"], "Allowed on this site",
+                      "row allows only this site")
+        site_click(b, w1, t, cookies.format("block"))
+        site_element(b, w1, cookies.format("allow"))
+        b.call("pref.set", name="privacy.block_third_party_cookies", value=False)
         fx.ext_query({"q": "events"})
         site_click(b, w1, t, "#addon-" + ext_id)
         wait_until(lambda: {"type": "action", "url": url} in fx.ext_query({"q": "events"}),
@@ -1866,7 +1879,7 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
         choose(ta, "geo", "default")
         b.call("tab.activate", window=w1, tab=tb)
 
-        ctx.step("open_tracking_protection")
+        ctx.step("open_third_party_cookies")
         # Both hosts are trustworthy loopback origins, but they are different
         # sites. Seed an unpartitioned SameSite=None cookie as first party.
         seed = f"http://localhost:{fx.port}/cookie-seed"
@@ -1874,11 +1887,11 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
             b.call("tab.navigate", tab=tab, url=seed)
             b.wait_for_load(tab, expected_url=seed)
             ctx.assert_eq(evaluate(tab, "document.cookie"), "probe=present",
-                          "first-party cookies work with protection enabled")
+                          "first-party cookies work")
             b.call("tab.navigate", tab=tab, url=secure)
             b.wait_for_load(tab, expected_url=secure)
 
-        def probe(tab, expected):
+        def cookie_header(tab):
             evaluate(tab, f"""(() => {{
               delete document.body.dataset.cookieProbe;
               const frame = document.createElement('iframe');
@@ -1891,10 +1904,20 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
               frame.src = 'http://localhost:{fx.port}/cookie-probe';
               document.body.append(frame);
             }})(); true""")
-            ctx.assert_eq(result(tab, "cookieProbe"), expected, "cross-site Cookie header")
+            return result(tab, "cookieProbe")
+
+        def probe(tab, expected):
+            ctx.assert_eq(cookie_header(tab), expected, "cross-site Cookie header")
+
+        def block_everywhere(value, expected):
+            b.call("pref.set", name="privacy.block_third_party_cookies", value=value)
+            for tab in (t, ta, tb):
+                wait_until(lambda: cookie_header(tab) == expected, timeout=6, interval=.2,
+                           what=f"cross-site cookie {expected} after the setting changed to {value}")
 
         for tab in (t, ta, tb):
-            probe(tab, "absent")
+            probe(tab, "received")
+        block_everywhere(True, "absent")
         for tab, isolated in ((ta, (t, tb)), (t, (ta, tb))):
             b.call("tab.activate", window=w1, tab=tab)
             open_site(b, w1, tab)
@@ -1907,6 +1930,7 @@ def p1_12_site_control_permission_toggle(b: Any, fx: FixtureServer, ctx: Scenari
             site_element(b, w1, "#permission-site-protection[state=allow]")
             probe(tab, "absent")
             b.call("site_control.close", window=w1)
+        block_everywhere(False, "received")
         b.call("tab.activate", window=w1, tab=tb)
 
         ctx.step("open_permission_embedding")
