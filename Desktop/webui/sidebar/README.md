@@ -128,6 +128,16 @@ CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/pager_flows.mjs
 CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/pager_frames.mjs
 ```
 
+## Narrow Mac header
+
+Use `?frame=mac` with the viewport set to the sidebar width. The demo
+reserves the window button area from the minimum-width capture and reads
+the page's own navigation history. Run
+`xvfb-run -a node Desktop/tests/webui/narrow_flow.mjs` from the repository
+root with `CHROME` set to Chrome for Testing after building the demo.
+The `narrow_history` flow in `Desktop/tests/e2e/sidebar_reveal_flows.py`
+checks the native toolbar against the real sidebar on the Mac.
+
 ## Build, run, compare
 
 ```sh

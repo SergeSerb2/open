@@ -17,6 +17,7 @@
 //   ?state=cloths
 //          -> five Spaces with the colors of cloths.ts.
 //   ?side=left (default) | right
+//   ?frame=mac uses the narrow Mac capture and this page's navigation history.
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
@@ -28,6 +29,7 @@ const kOptions = {
   theme: ["light", "dark"],
   state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "cloths"],
   side: ["left", "right"],
+  frame: ["default", "mac"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -308,6 +310,20 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 document.documentElement.setAttribute("side", read("side"));
+
+if (read("frame") === "mac") {
+  document.documentElement.setAttribute("frame", "mac");
+  const back = document.querySelector<HTMLButtonElement>('[action="back"]')!;
+  const forward = document.querySelector<HTMLButtonElement>('[action="forward"]')!;
+  const updateHistory = () => {
+    back.disabled = !window.navigation.canGoBack;
+    forward.disabled = !window.navigation.canGoForward;
+  };
+  back.onclick = () => history.back();
+  forward.onclick = () => history.forward();
+  window.navigation.addEventListener("currententrychange", updateHistory);
+  updateHistory();
+}
 
 export const fixture = kFixtures[state]();
 
@@ -618,13 +634,14 @@ export const actions: SidebarActions = {
     enterSpace(id);
     update();
   },
-  async settleSpace(id) {
+  settleSpace(id) {
     log.settled.push(id);
     enterSpace(id);
     if (activeSpace().space.locked) {
       log.locked.push(id);
     }
     update();
+    return Promise.resolve();
   },
   // The page background stands in for the window frame.
   blendSpaces(from, to, progress) {
