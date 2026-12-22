@@ -199,6 +199,8 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 	done := make(chan error, 1)
 	go func() {
 		defer close(calls)
+		// A client that is gone wants no answer, and its question must not stay.
+		defer running.Range(func(_, cancel any) bool { cancel.(context.CancelFunc)(); return true })
 		lines := bufio.NewReader(in)
 		for {
 			line, err := readTo(lines, '\n', 1<<20)

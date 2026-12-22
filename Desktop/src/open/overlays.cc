@@ -43,6 +43,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
@@ -415,6 +416,13 @@ void ReplyWithGesture(base::WeakPtr<content::WebContents> page,
                       const std::string& id) {
   if (!page)
     return;
+  // Right-click can leave native focus in the tab. showModal() selects the
+  // sidebar input in the DOM but cannot move keyboard focus between WebContents.
+  if (id == "folder-menu-rename" || id == "folder-menu-subfolder" ||
+      id == "menu-new-folder" || id == "menu-new-rss-live-folder" ||
+      id == "lf-edit-url") {
+    page->Focus();
+  }
   auto* frame = page->GetPrimaryMainFrame();
   frame->NotifyUserActivation(
       blink::mojom::UserActivationNotificationType::kInteraction);
@@ -1195,6 +1203,10 @@ class Host : public views::View,
            !location->GetOmniboxView()->GetText().empty();
   }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
+#if BUILDFLAG(IS_MAC)
+    if (!view_->browser_widget() || view_->browser_widget()->IsClosed())
+      return;
+#endif
     // A nested focus change can supersede this notification.
     if (now != focus_.GetSource()->GetFocusedView())
       return;
@@ -1211,7 +1223,7 @@ class Host : public views::View,
       DismissOnBlur();
     if (field && now == field->omnibox_view() && !bar() && active() &&
         !WindowSpaces::From(window()).urlbar_only() &&
-        (WindowSpaces::From(window()).little() || view_->IsFullscreen()))
+        (WindowSpaces::From(window()).little() || !UsesSidebarLayout(view_)))
       Open(false);
     if (field && field->Contains(before) != field->Contains(now)) {
       if (auto* little = panels.Find("little"))
@@ -2077,9 +2089,25 @@ void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
   if (auto* host = Get(view))
     host->TabChanged(contents);
 }
+bool UsesSidebarLayout(BrowserView* view) {
+#if BUILDFLAG(IS_MAC)
+  // Layout can precede window registration and outlive the tab strip.
+  // Read the frame policy directly from this view's widget.
+  auto* widget = view->browser_widget();
+  if (!widget || widget->IsClosed())
+    return false;
+  if (!widget->IsFullscreen())
+    return true;
+  auto* frame = widget->GetFrameView();
+  return frame && view->GetIsNormalType() &&
+         !frame->ShouldHideTopUIInFullscreen();
+#else
+  return !view->IsFullscreen();
+#endif
+}
 bool IsCompact(views::View* view) {
   auto* host = Get(view);
-  return host && host->compact && !host->view_->IsFullscreen() &&
+  return host && host->compact && UsesSidebarLayout(host->view_) &&
          !WindowSpaces::From(host->window()).little();
 }
 SidebarPlacement GetSidebarPlacement(views::View* view) {

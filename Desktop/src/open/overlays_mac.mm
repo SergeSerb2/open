@@ -47,15 +47,35 @@ int CaptionWidth(BrowserView* view) {
   return std::ceil(params.leading_exclusion.ContentWithPadding().width());
 }
 
+int FullscreenTopInset(views::View* view) {
+  auto* widget = view->GetWidget();
+  if (!widget || widget->IsClosed() || !widget->IsFullscreen())
+    return 0;
+  // Use the same two distances as BrowserFrameViewMac::TopUIFullscreenYOffset,
+  // at full reveal. The tracking fraction must never move our controls.
+  NSScreen* screen = widget->GetNativeWindow().GetNativeNSWindow().screen;
+  const CGFloat menu = screen.safeAreaInsets.top > 0
+                           ? 0
+                           : NSApplication.sharedApplication.mainMenu.menuBarHeight;
+  const NSRect title = [NSWindow frameRectForContentRect:NSZeroRect
+                                               styleMask:NSWindowStyleMaskTitled];
+  return std::ceil(menu + NSHeight(title));
+}
+
 void SidebarReveal::PositionWindowButtons() {
   // Popups and DevTools have a system title bar outside our client area.
-  if (!view_->GetIsNormalType())
+  auto* widget = view_->browser_widget();
+  if (!widget || widget->IsClosed() || !view_->GetIsNormalType())
     return;
   NSWindow* window = view_->GetNativeWindow().GetNativeNSWindow();
+  if (!window)
+    return;
   const auto mode = GetFrameMode(view_);
   if (mode.little) {
-    // The Back button is fixed to the leading edge of this WebUI.
-    if (auto* little = GetPanels(view_->browser())->Find("little")) {
+    // The Back button is fixed to the leading edge of this WebUI. The first
+    // layout comes before the window is registered, and so before its panels.
+    auto* panels = GetPanels(view_->browser());
+    if (auto* little = panels ? panels->Find("little") : nullptr) {
       little->SetProperty(views::kViewIgnoredByLayoutKey, true);
       auto bounds = view_->GetLocalBounds();
       bounds.Inset(gfx::Insets::TLBR(0, CaptionWidth(view_), 0, 0));

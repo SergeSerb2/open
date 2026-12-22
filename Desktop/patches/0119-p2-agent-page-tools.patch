@@ -14,3 +14,16 @@
        public: true,
        base_feature_status: "enabled",
        copied_from_base_feature_if: "overridden",
+--- a/services/network/public/cpp/permissions_policy/permissions_policy_features.json5
++++ b/services/network/public/cpp/permissions_policy/permissions_policy_features.json5
+@@ -594,8 +594,9 @@
+     },
+     {
+       name: "Tools",
++      // The name is known in every document. Open turns WebMCP on for a document,
++      // and a name that depends on it is known only if it is on for the process.
+       permissions_policy_name: "tools",
+-      depends_on: ["WebMCP"],
+       feature_default: "EnableForSelf",
+     },
+     {

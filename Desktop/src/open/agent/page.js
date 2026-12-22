@@ -56,8 +56,17 @@ function openAgent(command, arg) {
         n.isContentEditable || roles.includes(n.getAttribute('role'));
     const isNative = n => n.matches('a[href],area,button,input,select,textarea,summary');
     const up = n => n.assignedSlot ?? n.parentElement ?? n.getRootNode().host;
-    const above = [];
-    for (let n = from; n; n = up(n)) above.push(n);
+    const chain = n => {
+      const nodes = [];
+      for (; n; n = up(n)) nodes.push(n);
+      return nodes;
+    };
+    let above = chain(from);
+    if (inClosed(el)) {
+      // The document names only the host. The press goes to the control in it.
+      const inside = chain(el);
+      if (inside.includes(from)) above = inside;
+    }
     let last = Math.max(above.findIndex(isControl), above.indexOf(el));
     // A press also reaches the button or label around a control.
     above.forEach((n, i) => {

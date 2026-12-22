@@ -3,6 +3,8 @@
 //   npm install --prefix /tmp/mcp @modelcontextprotocol/sdk
 //   node Desktop/tests/e2e/agent_mcp.mjs out/Open/open-agent /tmp/mcp
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
@@ -110,10 +112,10 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 const tmp = mkdtempSync(join(tmpdir(), 'agent-mcp-'));
 writeFileSync(join(tmp, 'cv.txt'), 'cv');
+const env = {PATH: process.env.PATH, TMPDIR: tmp, OPEN_AGENT_DIR: tmp};
 const start = async (...args) => {
   const client = new Client({name: 'open-e2e', version: '1'});
-  await client.connect(new StdioClientTransport({command: cli, args,
-    env: {PATH: process.env.PATH, TMPDIR: tmp, OPEN_AGENT_DIR: tmp}, stderr: 'inherit'}));
+  await client.connect(new StdioClientTransport({command: cli, args, env, stderr: 'inherit'}));
   return client;
 };
 
@@ -436,6 +438,57 @@ try {
       await cancelled('read', {tab: 'a'});
       assert.match((await quick()).content[0].text, /^a .*"Two"$/);
       assert.deepEqual(heard, ['hello 1', 'cancel 1', 'hello 2', 'tabs 3', 'tree 4', 'cancel 4', 'tabs 5']);
+    } finally {
+      await other.close();
+      await new Promise(done => browser.close(done));
+    }
+  });
+  await flow('a client that goes away takes its question with it', async () => {
+    let asked, left;
+    const question = new Promise(done => { asked = done; }), gone = new Promise(done => { left = done; });
+    const browser = listen(link => link.on('close', left).on('error', () => {}).on('data', data => {
+      link.write(JSON.stringify({id: JSON.parse(`${data}`.split('\n')[0]).id, waiting: true}) + '\n');
+      asked();
+    })).listen(join(tmp, 'socket'));
+    const helper = spawn(cli, ['mcp'], {env, stdio: ['pipe', 'ignore', 'inherit']});
+    try {
+      const ended = once(helper, 'exit', {signal: AbortSignal.timeout(5000)});
+      helper.stdin.write(JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'tabs', arguments: {}}}) + '\n');
+      await Promise.race([question, ended]);
+      helper.stdin.end();
+      assert.deepEqual(await ended, [0, null]);
+      await gone;
+    } finally {
+      helper.kill('SIGKILL');
+      await new Promise(done => browser.close(done));
+    }
+  });
+  await flow("the person's No is never lost, whichever request hears it", async () => {
+    // The browser says it once. Here it comes with the last look at the tabs, after a click that opened one.
+    let clicked = 0;
+    const tab = id => ({tab: id, url: `${origin}/${id}`, title: id, loading: false});
+    const nodes = [{id: '1', role: 'RootWebArea', name: 'a', node: '1.1', children: ['2']}, {id: '2', role: 'button', name: 'Go', node: '1.2'}];
+    const browser = listen(link => {
+      let rest = '';
+      link.on('data', data => {
+        const lines = (rest + data).split('\n');
+        rest = lines.pop();
+        for (const {id, cmd} of lines.map(l => JSON.parse(l))) {
+          if (cmd === 'click') clicked = 1;
+          const no = cmd === 'tabs' && clicked && ++clicked === 3;
+          const result = cmd === 'tree' ? {frames: [{doc: 1, nodes}]} : cmd === 'node' ? nodes[1] : cmd === 'tabs' ? {tabs: ['a', ...clicked ? ['b'] : []].map(tab)} : {};
+          link.write(JSON.stringify({id, ...no ? {error: 'refused'} : {result}}) + '\n');
+        }
+      }).on('error', () => {});
+    }).listen(join(tmp, 'socket'));
+    const other = await start('mcp');
+    try {
+      const use = (name, args) => other.callTool({name, arguments: args}, undefined, {timeout: 5000});
+      assert.match((await use('read', {tab: 'a'})).content[0].text, /Go/);
+      const {isError, content: [{text}]} = await use('click', {ref: 'Go'});
+      assert(clicked >= 3, 'the click looked for new tabs');
+      assert(isError && /^refused: /.test(text), text);
+      assert.match((await use('tabs', {})).content[0].text, /b/);
     } finally {
       await other.close();
       await new Promise(done => browser.close(done));

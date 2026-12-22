@@ -83,7 +83,7 @@ class Reveal:
         self.tab = self.call("tab.open", window=self.window, space=self.space,
                              url=self.url, foreground=True)["tab"]
         browser.wait_for_load(self.tab, expected_url=self.url)
-        self.page("document.documentElement.style.background = 'rgb(200, 30, 140)';"
+        self.page("document.body.style.background = 'rgb(200, 30, 140)';"
                   "document.body.replaceChildren(); true")
 
     def page(self, js):
@@ -206,10 +206,172 @@ class Reveal:
         self.call("pref.set", name="sidebar.on_right", value=False)
         for full in (True, False):
             self.key("Ctrl+Accel+F")
-            wait_until(lambda: layout()["fullscreen"] == full and
-                       layout()["regions"]["menu"]["visible"] == full,
-                       timeout=10, what="fullscreen transition")
+            self.wait_fullscreen(full)
             check(fullscreen=full, menu=full)
+
+    def wait_fullscreen(self, full):
+        def ready():
+            frame = self.call("ui.layout", window=self.window)
+            screen = frame["screen"]
+            if (not screen["transitioning"] and frame["fullscreen"] == full
+                    and screen["native_fullscreen"] == full):
+                return frame
+
+        frame = wait_until(ready, timeout=12, what=f"native fullscreen {full}")
+        print("Mac frame", frame["screen"], frame["client"], flush=True)
+        return frame
+
+    def fullscreen(self):
+        """Browser fullscreen keeps the same sidebar host. DOM fullscreen hides it."""
+        layout = lambda: self.call("ui.layout", window=self.window)
+        state = lambda: self.call("ui.state", window=self.window)
+        initial = layout()
+        width = initial["regions"]["sidebar"]["width"]
+
+        def transition(full):
+            self.key("Ctrl+Accel+F")
+            frame = self.wait_fullscreen(full)
+            if full:
+                screen = frame["screen"]
+                assert abs(frame["client"]["height"] + screen["window_top"]
+                           - screen["screen_height"]) <= 1, frame
+            else:
+                assert frame["client"] == initial["client"], frame
+            return frame
+
+        def check(frame, *, right=False, horizontal=False, split=False):
+            r = frame["regions"]
+            strip, pill, page = r["sidebar"], r["urlbar"], r["content"]
+            assert frame["fullscreen"] and frame["toolbar_in_window"] and frame["anchors_in_window"], frame
+            assert not any(b["visible"] for b in frame["buttons"]), frame
+            inset = frame["screen"]["reveal_inset"]
+            assert inset > 0 and strip["visible"] and strip["y"] >= inset, frame
+            assert (strip["x"] > frame["client"]["width"] / 2) == right, frame
+            assert pill["visible"] and r["sidebar_body"]["visible"], frame
+            keys = ["menu", "toggle"] if split else ["menu", "toggle", "back", "forward", "reload"]
+            controls = [r[k] for k in keys]
+            for c in controls:
+                assert c["visible"] and inset <= c["y"] and c["y"] + c["height"] <= pill["y"] + 1, frame
+            assert all(a["x"] + a["width"] <= b["x"]
+                       for a, b in zip(controls, controls[1:])), frame
+            if horizontal:
+                assert pill["width"] > strip["width"] and page["y"] >= pill["y"] + pill["height"], frame
+                assert r["sidebar_body"]["y"] <= strip["y"] + 2, frame
+            else:
+                for item in [pill, *controls]:
+                    assert strip["x"] <= item["x"] and item["x"] + item["width"] <= strip["x"] + strip["width"], frame
+                assert controls[0]["x"] - strip["x"] <= 6, frame
+                assert abs(r["sidebar_body"]["y"] - pill["y"] - pill["height"]) <= 2, frame
+                if not split:
+                    assert page["y"] <= 9, frame  # No toolbar strip over a plain page.
+
+        def move(x):
+            self.call("input.sidebar_move", window=self.window, x=x, y=layout()["client"]["height"] // 2)
+
+        def compact_edges(right):
+            self.compact()
+            frame = layout()
+            screen_width = frame["client"]["width"]
+            page = frame["regions"]["content"]
+            assert page["width"] >= screen_width - 18 and page["y"] <= 9, frame
+            assert not frame["regions"]["sidebar"]["visible"], frame
+            off = self.reveal()
+            assert off["card_offset"] == off["header_offset"] == off["hidden_offset"] != 0, off
+            must_fail(check, frame)
+            move(screen_width - 2 if right else 1)
+            assert "hover" in self.until("shown")["holds"]
+            shown = layout()
+            check(shown, right=right)
+            assert shown["regions"]["content"] == page, shown
+            move(screen_width // 2)
+            self.until("hidden")
+            self.key(COMPACT)
+            self.until("docked")
+
+        # A focused page editor must survive entry, and the command bar must
+        # retain focus in the same widget when leaving.
+        self.page("""document.body.style.padding = "120px";
+            document.body.innerHTML = '<input id="editor"><button id="video">Video</button>';
+            document.getElementById("video").onclick = () => document.documentElement.requestFullscreen();
+            true""")
+        self.click_page("#editor")
+        editor = "document.activeElement.id === 'editor' && document.hasFocus()"
+        wait_until(lambda: self.page(editor), what="page input focus")
+        check(transition(True))
+        assert self.page(editor)
+        self.key("Accel+L")
+        wait_until(lambda: state()["urlbar"]["open"], what="fullscreen address editor")
+        self.call("input.type", window=self.window, text="keep this draft")
+        wait_until(lambda: state()["urlbar"]["query"] == "keep this draft", what="editor draft")
+        for full in (False, True):
+            transition(full)
+            focused = state()
+            assert focused["focus"]["area"] == "urlbar", focused["focus"]
+            assert focused["urlbar"]["query"] == "keep this draft", focused["urlbar"]
+        self.key("Escape")
+        wait_until(lambda: not state()["urlbar"]["open"], what="closed editor")
+        check(layout())
+
+        for right in (False, True):
+            self.call("pref.set", name="sidebar.on_right", value=right)
+            wait_until(lambda: (layout()["regions"]["sidebar"]["x"] > 100) == right,
+                       what="sidebar side")
+            check(layout(), right=right)
+            compact_edges(right)
+            self.call("pref.set", name="view.use_single_toolbar", value=False)
+            wait_until(lambda: layout()["regions"]["urlbar"]["width"] > width,
+                       what="horizontal toolbar")
+            check(layout(), right=right, horizontal=True)
+            compact_edges(right)
+            self.call("pref.set", name="view.sidebar_expanded", value=False)
+            wait_until(lambda: layout()["regions"]["sidebar"]["width"] <= 56, what="collapsed rail")
+            check(layout(), right=right, horizontal=True)
+            compact_edges(right)
+            self.call("pref.set", name="view.sidebar_expanded", value=True)
+            wait_until(lambda: layout()["regions"]["sidebar"]["width"] == width, what="expanded sidebar")
+            self.call("pref.set", name="view.use_single_toolbar", value=True)
+            wait_until(lambda: layout()["regions"]["urlbar"]["width"] < width,
+                       what="sidebar address")
+        self.call("pref.set", name="sidebar.on_right", value=False)
+        wait_until(lambda: layout()["regions"]["sidebar"]["x"] == 0, what="sidebar left")
+
+        # Use a trusted page click both inside browser fullscreen and from
+        # a regular window. Only the second case needs an AppKit transition.
+        for nested in (True, False):
+            self.click_page("#video")
+            wait_until(lambda: self.page("!!document.fullscreenElement"), what="DOM fullscreen")
+            self.wait_fullscreen(True)
+            frame = wait_until(lambda: (f := layout()) and not f["regions"]["sidebar"]["visible"] and f,
+                               what="page alone")
+            assert not frame["regions"]["urlbar"]["visible"] and not self.reveal()["takes_input"], frame
+            assert frame["regions"]["content"]["width"] >= frame["client"]["width"] - 2, frame
+            assert frame["regions"]["content"]["y"] <= 1, frame
+            self.page("document.exitFullscreen(); true")
+            wait_until(lambda: not self.page("!!document.fullscreenElement"), what="DOM exit")
+            self.wait_fullscreen(nested)
+            wait_until(lambda: layout()["regions"]["sidebar"]["visible"], what="sidebar restored")
+            if nested:
+                check(layout())
+                transition(False)
+
+        other = self.call("tab.open", window=self.window, space=self.space,
+                          url=self.url + "?second", foreground=True)["tab"]
+        self.browser.wait_for_load(other)
+        self.call("split.create", tabs=[self.tab, other], layout="vsep")
+        wait_until(lambda: state()["split"], what="two panes")
+        frame = transition(True)
+        check(frame, split=True)
+        for tab in (self.tab, other):
+            pane = frame["regions"][f"pane:{tab}"]
+            assert pane["visible"] and pane["y"] >= frame["screen"]["reveal_inset"], frame
+        transition(False)
+        assert len(state()["split"]["panes"]) == 2
+        self.key("Accel+Alt+U")
+        wait_until(lambda: not state()["split"], what="end split")
+        self.compact()
+        for full in (True, False):
+            frame = transition(full)
+            assert not frame["regions"]["sidebar"]["visible"] and not self.reveal()["takes_input"], frame
 
     # Acceptance 1.
     def offsets(self):
@@ -460,6 +622,7 @@ FLOWS = {"edges": Reveal.edges, "offsets": Reveal.offsets, "right": Reveal.right
 
 if sys.platform == "darwin":
     FLOWS["window_buttons"] = Reveal.window_buttons
+    FLOWS["fullscreen"] = Reveal.fullscreen
 
 
 def main():
@@ -477,7 +640,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-            extra_args=[] if name in ("bubble", "window_buttons") else ["--headless", "--screen-info={3200x2000}"],
+            extra_args=[] if name in ("bubble", "window_buttons", "fullscreen") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
         try:

@@ -27,6 +27,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/string_escape.h"
 #include "base/memory/raw_ptr.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -193,6 +194,7 @@ constexpr Command kCommands[] = {
     {"ui.layout", "window:i"},
 #if BUILDFLAG(IS_MAC)
     {"sidebar.minimum_width", "window:i"},
+    {"input.sidebar_move", "window:i x:i y:i"},
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
@@ -727,7 +729,9 @@ gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
 
 void Layout(Window* window, Reply reply) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
-  auto* widget = view->GetWidget();
+  auto* widget = view ? view->GetWidget() : nullptr;
+  if (!widget || widget->IsClosed() || !view->browser_widget())
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
   widget->LayoutRootViewIfNecessary();
   const auto client = widget->GetClientAreaBoundsInScreen();
   Dict regions;
@@ -741,6 +745,10 @@ void Layout(Window* window, Reply reply) {
   // A hidden Compact Mode sidebar keeps its final bounds.
   auto* sidebar =
       static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  if (!sidebar || !view->vertical_tab_strip_region_view_for_testing() ||
+      !view->toolbar()) {
+    return std::move(reply).Run(Error("not_visible", "No sidebar layout"));
+  }
   const bool sidebar_visible = sidebar->IsDrawn() && VisibleSidebar(view);
   add("sidebar", view->vertical_tab_strip_region_view_for_testing());
   regions.FindDict("sidebar")->Set("visible", sidebar_visible);
@@ -752,6 +760,7 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
 #if BUILDFLAG(IS_MAC)
   auto* toolbar = view->toolbar();
+  add("sidebar_body", sidebar);
   add("menu", toolbar->GetViewByID(VIEW_ID_APP_MENU));
   add("toggle", toolbar->GetViewByID(kToggleButtonId));
   add("back", toolbar->GetViewByID(kBackButtonId));
@@ -777,8 +786,11 @@ void Layout(Window* window, Reply reply) {
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
 #if BUILDFLAG(IS_MAC)
-  reply_layout.Set("buttons", WindowButtonFrames(view))
-      .Set("fullscreen", view->IsFullscreen());
+  reply_layout.Set("buttons", WindowButtonFrames(view));
+  reply_layout.Set("fullscreen", view->IsFullscreen());
+  reply_layout.Set("screen", MacScreenGeometry(view));
+  reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
+  reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif
   auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
@@ -852,8 +864,10 @@ void CaptureTabDrag(base::WeakPtr<Window> owner,
   const auto* row = layout.FindDictByDottedPath("result.regions.tab:" + id);
   if (!view || !row || !row->FindBool("visible").value_or(false))
     return std::move(reply).Run(Error("not_visible", "No visible tab row"));
+  // Layout reports CSS pixels as doubles. Match dragOut's rounding.
   SkBitmap picture = TabDragPictureForTesting(
-      view, id, row->FindInt("width").value(), row->FindInt("height").value());
+      view, id, base::ClampRound(row->FindDouble("width").value()),
+      base::ClampRound(row->FindDouble("height").value()));
   if (picture.drawsNothing())
     return std::move(reply).Run(Error("not_visible", "No drag picture"));
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -2933,6 +2947,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
 #if BUILDFLAG(IS_MAC)
+  if (cmd == "input.sidebar_move") {
+    return std::move(reply).Run(MoveInWindow(
+        window, gfx::Point(*args.FindInt("x"), *args.FindInt("y"))));
+  }
   if (cmd == "sidebar.minimum_width") {
     tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
         tabs::kVerticalTabStripUncollapsedMinWidth);

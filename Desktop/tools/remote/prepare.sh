@@ -78,3 +78,6 @@ rsync -rcp "$kit"/{clang_remote_wrapper,rewrapper_mac.cfg} "$cfg/"
 rsync -c "$kit/args.gn" out/Open/args.gn
 gn gen --fail-on-unused-args --threads=3 out/Open
 test -d out/Open/sdk/xcode_links/MacOSX27.2.sdk
+if [[ -f "$kit/shared-m5" ]]; then
+  /opt/homebrew/bin/python3 "$kit/shared.py" prepare
+fi
