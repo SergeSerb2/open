@@ -1358,6 +1358,9 @@ void Page::PickFiles(Target field) {
 // names.
 void Page::ShowPicker(Target field, Dict state) {
   field_ = field;
+  if (auto* session = control().session()) {
+    session->ShowWaiting();
+  }
   picker_ = ui::SelectFileDialog::Create(
       this, std::make_unique<ChromeSelectFilePolicy>(web_contents()));
   const GURL page = web_contents()->GetLastCommittedURL();

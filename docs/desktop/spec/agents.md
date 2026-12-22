@@ -84,7 +84,7 @@ The browser asks the person before the action happens. The rules hold at every l
 
 **After No**, the agent gets `refused` with the order not to try another way. Later requests to the same address in that tab wait for the person too, at any time. When the page itself goes away, the agent gets `no_answer`, and nothing counts as refused.
 
-**While the person decides**, the agent's call waits. A client that accepts MCP progress messages waits in one call until the end. For other clients the call ends after 45 seconds with `waiting_for_person`, which tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
+**While the person decides**, the agent's call waits. Clients give up on a call after about a minute, so it ends after 45 seconds with `waiting_for_person`. This tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
 
 **What Open cannot see.** Settings > Agents says this in one sentence.
 

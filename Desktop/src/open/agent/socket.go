@@ -13,13 +13,9 @@ import (
 
 const socketVersion = 1
 
-// How long one tool call waits for the person. Most clients give up on a call
-// after a minute, but not while it reports progress. Open ends a question after
-// two minutes, and another one can be first.
-const (
-	patience     = 45 * time.Second
-	longPatience = 5 * time.Minute
-)
+// How long one tool call waits for the person. Clients give up on a call after
+// a minute, and a progress message does not change that.
+const patience = 45 * time.Second
 
 // connected sends commands to the person's running browser. The browser checks
 // every one of them. This side only carries them.
@@ -28,9 +24,8 @@ type connected struct {
 	link         io.ReadWriteCloser
 	replies      chan reply
 	ready        bool
-	pending      bool   // The last command waits for the person's answer.
-	asked        bool   // The person got a question since the last look.
-	progress     func() // Tells the client that the call is alive, or nil.
+	pending      bool // The last command waits for the person's answer.
+	asked        bool // The person got a question since the last look.
 	id           int
 }
 
@@ -123,23 +118,15 @@ func (c *connected) send(command string, args object) error {
 func (c *connected) receive() (object, error) {
 	// The person can take two minutes to pick a file.
 	late, deadline := "timeout", time.After(150*time.Second)
-	var alive <-chan time.Time
 	wait := func() {
-		c.pending, c.asked, late = true, true, "waiting_for_person"
-		if c.progress == nil {
-			deadline = time.After(patience)
-			return
-		}
-		deadline, alive = time.After(longPatience), time.Tick(10*time.Second)
-		c.progress()
+		c.pending, c.asked = true, true
+		late, deadline = "waiting_for_person", time.After(patience)
 	}
 	if c.pending {
 		wait()
 	}
 	for {
 		select {
-		case <-alive:
-			c.progress()
 		case r, open := <-c.replies:
 			switch {
 			case !open:

@@ -163,9 +163,6 @@ type request struct {
 			Name  string `json:"name"`
 			Title string `json:"title"`
 		} `json:"clientInfo"`
-		Meta struct {
-			ProgressToken any `json:"progressToken"`
-		} `json:"_meta"`
 	} `json:"params"`
 }
 
@@ -250,15 +247,6 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 			}
 			err := checkArguments(tools[i], args)
 			var text, picture string
-			a.progress = nil
-			if token := r.Params.Meta.ProgressToken; token != nil {
-				count := 0
-				a.progress = func() {
-					count++
-					send(object{"method": "notifications/progress", "params": object{
-						"progressToken": token, "progress": count, "message": "Waiting for the person in Open"}})
-				}
-			}
 			if err == nil {
 				finished := make(chan struct{})
 				go func() {

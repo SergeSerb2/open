@@ -36,8 +36,6 @@ type agent struct {
 	views   map[string]*view
 	menus   map[string]bool // Folded parts that the agent saw.
 	site    []string        // Every page tool that was listed. "p1" is the first.
-	// Set while a client accepts progress messages for this call.
-	progress func()
 }
 
 // What the agent saw last in one tab.
@@ -67,9 +65,6 @@ func (a *agent) do(command string, args object) (object, error) {
 			return nil, err
 		}
 	}
-	if c, ok := a.backend.(*connected); ok {
-		c.progress = a.progress
-	}
 	result, err := a.backend.do(command, args)
 	if f, ok := err.(fault); ok && (f.code == "stopped" || f.code == "browser_unavailable") {
 		// The next call starts again, with no tab and no reference.
@@ -87,7 +82,6 @@ func (a *agent) do(command string, args object) (object, error) {
 // text is for a model. A picture is the only other result.
 func (a *agent) run(tool string, args object) (text, picture string, err error) {
 	if c, ok := a.backend.(*connected); ok {
-		c.progress = a.progress
 		done, err := c.resume()
 		f, _ := err.(fault)
 		if err != nil && f.code != "refused" && f.code != "no_answer" {

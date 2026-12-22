@@ -374,7 +374,7 @@ class AgentFlows(Flows):
             self.answer(level="read", name="Agent One")
             assert not agent.result()[1]
             # Control: reading works.
-            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"))
             button = agent.ref("Press")
             browser.call("settings.open", pane="agents")
             options = self.browser.call("page.eval", target={"surface": "settings", "window": self.window},
