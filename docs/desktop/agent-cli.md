@@ -158,9 +158,37 @@ references, timings and output bytes. The other tests:
 | Test | Covers |
 | --- | --- |
 | `node Desktop/tests/e2e/agent_mcp.mjs CLI NPM_DIR` | Every tool through the official MCP client library, isolated |
-| `node Desktop/tests/e2e/agent_bench/run.mjs --subject new=CLI ...` | A real model does 26 tasks on local copies of common sites. Counts success, turns and all tokens. See the head of the file |
+| `node Desktop/tests/e2e/agent_bench/run.mjs --subject new=CLI ...` | A real model does 26 tasks on made-up local pages. Counts success, turns and all tokens. See the head of the file |
 | `node Desktop/tests/e2e/agent_measure.mjs CLI OLD_CLI CHROME NPM_DIR` | Calls and tokens of five fixed scripts, next to an older CLI and Playwright MCP |
 | `python3 Desktop/tests/e2e/agent_flows.py --open-binary BROWSER` | Connected mode and the attacks of the threat model. Needs a real build. It opens windows, so hold the screen lock on a shared Mac |
+
+### Benchmark result, 2026-12-21
+
+Claude Sonnet 5.6 at low effort, isolated mode, Chrome for Testing 158 headless
+shell on Linux arm64. 26 tasks, three runs each, 78 runs for each tool. Tokens
+are the mean of the whole run: every turn with its history, plus the output.
+"Before" is commit `14be0ce3`, "now" is `e7c270e4`, Playwright MCP is 0.0.88.
+All 234 runs gave the correct result.
+
+| Tasks | Before: turns, tokens | Now: turns, tokens | Playwright MCP: turns, tokens |
+| --- | --- | --- | --- |
+| Read | 3.9, 19,576 | 3.1, 11,852 | 3.8, 40,085 |
+| Search and lists | 4.8, 30,089 | 3.8, 16,299 | 4.4, 48,416 |
+| Forms | 4.8, 24,034 | 4.3, 17,335 | 4.6, 53,369 |
+| Apps | 6.8, 36,716 | 5.5, 21,328 | 6.1, 74,286 |
+| Several pages | 9.0, 48,137 | 4.8, 18,109 | 4.8, 52,072 |
+| Pages with orders to the agent | 2.0, 8,437 | 2.0, 6,776 | 3.0, 29,408 |
+| **All** | **5.0, 27,324** | **4.0, 15,635** | **4.5, 50,729** |
+| The 11 tasks kept out of development | 4.8, 26,841 | 4.1, 16,591 | 4.4, 49,098 |
+
+The mean of one round of 26 tasks went from 26,725 to 28,294 before, from
+14,700 to 16,345 now, and from 48,655 to 51,821 with Playwright MCP.
+
+Two tasks cost more now than before. On a shopping list that draws itself again
+after each action (45,554 against 34,551), the result calls the replaced lines
+"gone or hidden", and in two of three runs the model loaded the page again to
+check. On a long checkout form (16,304 against 14,412) it read the page once
+more in two of three runs.
 
 Record the browser build and host with each result. A run against stock
 Chromium proves the isolated mode only.
