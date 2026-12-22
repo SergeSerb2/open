@@ -267,6 +267,47 @@ const flows = {
     await page.key('Escape');
     await page.release();
   },
+  // The bar of an agent above the list moves the rows down. A drop after a
+  // Space switch, and one while the bar appears, still go to the row that shows.
+  async agent_bar(page) {
+    await page.evaluate(`const agent = {name: 'Agent', paused: false};
+      window.bar = id => { const data = demo.fixture.spaces.find(data => data.space.id === id); data.space = {...data.space, agent}; demo.update(); };
+      bar('long')`);
+    await lift(page, 'Tab 3', await page.point('Tab 4'));
+    await page.move(183, 500);
+    await sleep(850);
+    assert.equal((await state(page)).space, 'long');
+    assert.equal(await page.evaluate(`document.querySelector('[data-open=space-page]:not([inert]) [data-open=space-agent]')?.getBoundingClientRect().height > 0`), true, 'no agent bar');
+    const names = (await state(page)).tabs.filter(name => name !== 'Tab 3');
+    await page.move(...await page.point(names[4]));
+    await sleep(300);
+    await drop(page);
+    const {tabs} = await state(page);
+    assert(Math.abs(tabs.indexOf('Tab 3') - 4) <= 1, tabs.slice(0, 8).join());
+
+    // The same pointer place, without and then with a bar that appears in the drag.
+    await page.evaluate(`demo.actions.switchSpace('home')`);
+    await sleep(500);
+    // The bar moves the rows by almost one row, so here the nearest gap changes.
+    const [x, y] = await page.point('Tab 6');
+    const place = [x, y - 16];
+    const target = async bar => {
+      await page.evaluate('demo.native.moves.length = 0; demo.native.refuse = "container-mismatch"');
+      await lift(page, 'Tab 1', place);
+      if (bar) {
+        await page.evaluate(`bar('home')`);
+        await sleep(300);
+      }
+      await page.release();
+      await page.rest();
+      return (await moves(page))[0].target;
+    };
+    const without = await target(false);
+    const withBar = await target(true);
+    const index = ({neighbor, before}) => page.evaluate(`demo.fixture.spaces.find(data => data.space.id === 'home').tabs.findIndex(tab => tab.id === '${neighbor}') + ${before ? 0 : 1}`);
+    const [a, b] = [await index(without), await index(withBar)];
+    assert(b < a, `the gap must be higher in the list with the bar: ${a}, ${b}`);
+  },
   async space_icon(page) {
     const icon = await page.evaluate(`(() => { const r = document.querySelector('[data-open=space-button][data-id=last]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
     await lift(page, 'Tab 3', icon, {hold: 120});

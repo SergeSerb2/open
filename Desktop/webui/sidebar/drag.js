@@ -878,5 +878,5 @@ function orderOf(model) {
 // All that decides where the rows are.
 function shapeOf(model) {
     const folders = (items) => items.flatMap(item => item.kind === "folder" ? [[item.collapsed, item.revealed, folders(item.items)]] : []);
-    return JSON.stringify([orderOf(model), folders(model.pinned), model.spaces.map(space => space.locked), model.media?.cards.length]);
+    return JSON.stringify([orderOf(model), folders(model.pinned), model.spaces.map(space => [space.locked, space.agent?.paused]), model.media?.cards.length]);
 }

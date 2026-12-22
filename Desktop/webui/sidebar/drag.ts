@@ -971,5 +971,5 @@ function orderOf(model: SidebarModel): string {
 function shapeOf(model: SidebarModel): string {
   const folders = (items: readonly Item[]): unknown[] =>
     items.flatMap(item => item.kind === "folder" ? [[item.collapsed, item.revealed, folders(item.items)]] : []);
-  return JSON.stringify([orderOf(model), folders(model.pinned), model.spaces.map(space => space.locked), model.media?.cards.length]);
+  return JSON.stringify([orderOf(model), folders(model.pinned), model.spaces.map(space => [space.locked, space.agent?.paused]), model.media?.cards.length]);
 }
