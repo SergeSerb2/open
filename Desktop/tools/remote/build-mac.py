@@ -92,6 +92,20 @@ def ticket(stage, directory, *args):
         time.sleep(15)
 
 
+def verify(directory):
+    with tempfile.TemporaryDirectory() as tmp:
+        clip = Path(tmp) / "codec.mp4"
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000", "-t", "2", "-threads", "2",
+            "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", clip,
+        ], check=True)
+        mac(f"cat > {directory}/codec.mp4", input=clip.read_bytes())
+    ticket("verify", directory)
+
+
 def copy_to_m1(directory):
     ticket("archive", directory)
     # A new directory per run preserves previous apps and avoids any checkout.
@@ -187,17 +201,7 @@ def main():
             if not ticket("flows", directory, suite):
                 failures.append(suite)
     if args.verify:
-        with tempfile.TemporaryDirectory() as tmp:
-            clip = Path(tmp) / "codec.mp4"
-            subprocess.run([
-                "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
-                "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i",
-                "sine=frequency=440:sample_rate=48000", "-t", "2", "-threads", "2",
-                "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", clip,
-            ], check=True)
-            mac(f"cat > {directory}/codec.mp4", input=clip.read_bytes())
-        ticket("verify", directory)
+        verify(directory)
     if args.m1:
         copy_to_m1(directory)
     if args.incrementals:
