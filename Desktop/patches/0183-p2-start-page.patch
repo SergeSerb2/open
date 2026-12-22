@@ -179,7 +179,7 @@
  
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -1557,6 +1557,16 @@
+@@ -1557,6 +1557,13 @@
        target = frame.page;
        target->Offset(library_offset(strip_width), 0);
      }
@@ -190,9 +190,6 @@
 +                             mode.right ? beside : outer));
 +      target.reset();
 +    }
-+    // The start page has no round corners.
-+    views().multi_contents_view->SetBackgroundRadii(
-+        views().multi_contents_view->GetBackgroundRadii());
      if (target) {
        views().multi_contents_view->SetTargetContentBounds(
            MultiContentsView::TargetContentBounds(
