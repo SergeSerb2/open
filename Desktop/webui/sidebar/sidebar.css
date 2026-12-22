@@ -34,6 +34,11 @@
   color-scheme: light;
   font-family: var(--open-font-ui);
   font-size: var(--open-font-size-ui);
+  --open-drag-motion: 180ms cubic-bezier(0.2, 0, 0, 1);
+
+  @media (prefers-reduced-motion: reduce) {
+    --open-drag-motion: 0s;
+  }
 }
 
 :root[scheme='dark'] {
@@ -2045,14 +2050,6 @@ svg[filled] {
    Drag (drag.ts). Rows move with `translate` only. The dragged row leaves an
    open place, and its copy follows the pointer above everything.
    ========================================================================== */
-
-:root {
-  --open-drag-motion: 180ms cubic-bezier(0.2, 0, 0, 1);
-
-  @media (prefers-reduced-motion: reduce) {
-    --open-drag-motion: 0s;
-  }
-}
 
 [data-open='sidebar'][dragging] {
   cursor: grabbing;
