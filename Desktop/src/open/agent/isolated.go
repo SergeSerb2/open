@@ -628,9 +628,23 @@ func (b *isolated) click(doc *document, node int, command string, args object) e
 	if args["double"] == true {
 		count = 2
 	}
-	// The frame's own session takes the frame's own coordinates.
-	if err := b.mouse(doc.session, object{"type": "mouseMoved", "x": x, "y": y}); err != nil {
-		return err
+	// The frame's own session takes the frame's own coordinates. The browser
+	// finds the frame under the pointer from the last drawn picture, which can
+	// be older than the scroll. So press only when the pointer has arrived.
+	for limit := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if err := b.mouse(doc.session, object{"type": "mouseMoved", "x": x, "y": y}); err != nil {
+			return err
+		}
+		over, err := b.script(doc, node, "over", nil)
+		if err != nil {
+			return err
+		}
+		if over["ok"] == true {
+			break
+		}
+		if time.Now().After(limit) {
+			return fault{code: "covered"}
+		}
 	}
 	for i := 1; i <= count; i++ {
 		for _, kind := range []string{"mousePressed", "mouseReleased"} {

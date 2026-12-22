@@ -46,6 +46,10 @@ function openAgent(command, arg) {
         el instanceof HTMLSelectElement) return {text: el.value};
     return el.isContentEditable ? {text: el.innerText} : 'wrong_control';
   }
+  if (command === 'over') {
+    // A bare :hover matches only links on pages without a doctype.
+    return {ok: [el, ...(el.labels ?? [])].some(e => e.matches(CSS.escape(e.localName) + ':hover'))};
+  }
   if (disabled) return 'disabled';
   if (command === 'select') {
     if (!(el instanceof HTMLSelectElement)) return 'wrong_control';
