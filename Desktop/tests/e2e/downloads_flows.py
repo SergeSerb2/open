@@ -74,6 +74,7 @@ class DownloadFixtureServer:
         self._gates: dict[str, DownloadGate] = {}
         self._fail_hits: dict[str, int] = {}
         self._retry_hits: dict[str, int] = {}
+        self._fast_completed: set[str] = set()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -118,6 +119,8 @@ class DownloadFixtureServer:
                     self.end_headers()
                     self.wfile.write(payload)
                     self.wfile.flush()
+                    with outer._lock:
+                        outer._fast_completed.add(key)
                     return
 
                 if path.startswith("/dangerous/"):
@@ -134,6 +137,8 @@ class DownloadFixtureServer:
                     self.end_headers()
                     self.wfile.write(payload)
                     self.wfile.flush()
+                    with outer._lock:
+                        outer._fast_completed.add(key)
                     return
 
                 if path.startswith("/slow/"):
@@ -283,6 +288,8 @@ class DownloadFixtureServer:
                     self.end_headers()
                     self.wfile.write(payload)
                     self.wfile.flush()
+                    with outer._lock:
+                        outer._fast_completed.add(key)
                     return
 
                 self.send_response(404)
@@ -316,6 +323,10 @@ class DownloadFixtureServer:
 
     def trigger_url(self, file_path: str, name: str) -> str:
         return f"{self.origin}/trigger?file={file_path}&name={name}"
+
+    def fast_completed_count(self, prefix: str) -> int:
+        with self._lock:
+            return sum(1 for k in self._fast_completed if k.startswith(prefix))
 
     def close(self) -> None:
         with self._lock:
@@ -928,6 +939,14 @@ class Flows:
         if self.call("downloads.bubble_state", window=self.window)["open"]:
             self.call("input.key", window=self.window, chord="Escape")
 
+        # Allow automatic multiple downloads for our test server so all 31
+        # filler downloads run without a multi-download permission prompt.
+        self.call(
+            "downloads.allow_automatic",
+            window=self.window,
+            url=self.dl.origin,
+        )
+
         # Complete 31 tiny local downloads so Chromium's 30-item bubble cache
         # evicts the warned download.
         tab = self.call(
@@ -953,16 +972,21 @@ class Flows:
             time.sleep(0.05)
 
         wait_until(
+            lambda: self.dl.fast_completed_count("evict-") == 31,
+            timeout=20,
+            what="all 31 filler downloads served",
+        )
+        wait_until(
             lambda: (s := self.read_library())
             and s["ring"] is None
             and s["badge"] == "warning"
             and name in (s["ariaLabel"] or ""),
             timeout=20,
-            what="warning dot persists after 31 newer downloads",
+            what="warning dot persists after 31 completed downloads",
         )
 
-        # Clicking the sidebar button falls back to Library Downloads with Keep
-        # and Delete controls instead of doing nothing.
+        # Clicking the sidebar button falls back to Library Downloads with
+        # Review and Delete controls (and never a Keep button).
         self.click_library()
         opened = wait_until(
             lambda: (st := self.call("library.state", window=self.window))["open"]
@@ -977,13 +1001,64 @@ class Flows:
                 "page.eval",
                 target={"surface": "library", "window": self.window},
                 js=f"""(() => {{
-                  const row = [...document.querySelectorAll('.download-row')]
-                      .find(r => r.innerText.includes('{name}'));
-                  return Boolean(row?.querySelector('.dl-keep') && row?.querySelector('.dl-discard'));
+                  const rows = [...document.querySelectorAll('.download-row')];
+                  const doneCount = rows.filter(
+                      r => r.dataset.state === 'complete' && r.innerText.includes('evict-')).length;
+                  const row = rows.find(r => r.innerText.includes('{name}'));
+                  return doneCount >= 31 &&
+                      Boolean(row?.querySelector('.dl-review') && row?.querySelector('.dl-discard'));
                 }})()""",
             ),
+            timeout=15,
+            what="31 completed downloads and Review/Delete buttons shown in Library",
+        )
+        # Library must offer no Keep button anywhere.
+        has_keep = self.call(
+            "page.eval",
+            target={"surface": "library", "window": self.window},
+            js="""(() => {
+              if (document.querySelector('.dl-keep')) return true;
+              return [...document.querySelectorAll('button')]
+                  .some(b => (b.textContent || '').trim().toLowerCase() === 'keep');
+            })()""",
+        )
+        assert not has_keep, "Library must not offer a Keep button"
+
+        # Review opens chrome://downloads in a tab of this window, and the
+        # warned file remains unresolved.
+        self.call(
+            "page.eval",
+            target={"surface": "library", "window": self.window},
+            js=f"""(() => {{
+              const row = [...document.querySelectorAll('.download-row')]
+                  .find(r => r.innerText.includes('{name}'));
+              row?.querySelector('.dl-review')?.click();
+              return Boolean(row);
+            }})()""",
+        )
+        wait_until(
+            lambda: any(
+                (self.call("tab.get", tab=t.get("id")).get("url") or "").startswith(
+                    "chrome://downloads"
+                )
+                for t in self.call("sidebar.tree", window=self.window).get("tabs", [])
+            ),
             timeout=10,
-            what="Keep and Delete buttons shown for evicted warned item",
+            what="Review opened chrome://downloads tab",
+        )
+        time.sleep(0.3)
+        still_unresolved = self.read_library()
+        assert still_unresolved["badge"] == "warning" and name in (
+            still_unresolved["ariaLabel"] or ""
+        ), still_unresolved
+
+        # Click Library button again -> opens Library Downloads fallback -> Delete clears warning.
+        self.click_library()
+        wait_until(
+            lambda: (st := self.call("library.state", window=self.window))["open"]
+            and st["active_tab"] == "downloads",
+            timeout=10,
+            what="Library Downloads re-opened after Review",
         )
         self.call(
             "page.eval",

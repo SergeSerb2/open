@@ -179,6 +179,7 @@ constexpr Command kCommands[] = {
     {"library.history_restore", "window:i url:s"},
     {"library.rendered", "window:i selector:s"},
     {"downloads.bubble_state", "window:i"},
+    {"downloads.allow_automatic", "window:i url:s"},
     {"little_window.open", "url:s? container:s?"},
     {"little_window.state", "window:i"},
     {"little_window.open_in_space", "window:i space:s?"},

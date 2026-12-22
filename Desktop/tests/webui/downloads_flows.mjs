@@ -4,9 +4,14 @@
 //
 //   CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/downloads_flows.mjs [flow ...]
 import assert from 'node:assert/strict';
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {openDemo, sleep} from './browser.mjs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {openDemo, openPage, sleep} from './browser.mjs';
+import {build} from './build.mjs';
+
+const here = path => fileURLToPath(new URL(path, import.meta.url));
 
 const kStillsDir = resolve(process.cwd(), '.re/downloads');
 
@@ -550,9 +555,195 @@ const flows = {
     assert.equal(idle.mutations, 0, 'no DOM mutations when idle');
     assert.equal(idle.animations, 0, 'no CSS animations when idle');
   },
+
+  // Library Downloads warning row (Review + Delete, never Keep) and
+  // Resume vs Retry for interrupted items, plus light/dark stills.
+  async library_warning_and_resume() {
+    const root = mkdtempSync(join(tmpdir(), 'open-library-dl-'));
+    try {
+      build(here('../../webui'), root);
+      const now = Date.now();
+      const payload = {
+        mac: false,
+        otr: false,
+        section: 'downloads',
+        history: {sort: 'date', when: 0, closed_tabs: false, entries: []},
+        downloads: {
+          items: [
+            {
+              guid: 'warn-1',
+              id: 1,
+              filename: 'installer.dmg',
+              url: 'https://example.test/installer.dmg',
+              host: 'example.test',
+              state: 'in_progress',
+              paused: false,
+              received_bytes: 524288,
+              total_bytes: 524288,
+              percent: 100,
+              speed: 0,
+              start_time_ms: now - 1000,
+              end_time_ms: 0,
+              file_exists: false,
+              open_when_complete: false,
+              can_resume: false,
+              needs_answer: true,
+              file_group: 'other',
+            },
+            {
+              guid: 'int-resumable',
+              id: 2,
+              filename: 'archive-part.zip',
+              url: 'https://example.test/archive-part.zip',
+              host: 'example.test',
+              state: 'interrupted',
+              paused: false,
+              received_bytes: 131072,
+              total_bytes: 262144,
+              percent: 50,
+              speed: 0,
+              start_time_ms: now - 2000,
+              end_time_ms: 0,
+              file_exists: false,
+              open_when_complete: false,
+              can_resume: true,
+              needs_answer: false,
+              file_group: 'archives',
+            },
+            {
+              guid: 'int-retry',
+              id: 3,
+              filename: 'broken.bin',
+              url: 'https://example.test/broken.bin',
+              host: 'example.test',
+              state: 'interrupted',
+              paused: false,
+              received_bytes: 16384,
+              total_bytes: 262144,
+              percent: 6,
+              speed: 0,
+              start_time_ms: now - 3000,
+              end_time_ms: 0,
+              file_exists: false,
+              open_when_complete: false,
+              can_resume: false,
+              needs_answer: false,
+              file_group: 'other',
+            },
+          ],
+        },
+        media: {enabled: false, folders_pref: '', loading: false, roots: [], items: []},
+        boosts: {enabled: true, items: []},
+        space_routing: {default_external: '', rules: [], spaces: [], containers: []},
+      };
+      const model = {
+        section: 'downloads',
+        right: false,
+        customizing: false,
+        navigation: [
+          {id: 'downloads', label: 'Downloads', detail: '', selected: true},
+          {id: 'history', label: 'History', detail: '', selected: true},
+        ],
+        payload: JSON.stringify(payload),
+      };
+      writeFileSync(join(root, 'pipe.js'), `
+const on = {};
+window.libCommands = [];
+window.send = (name, ...values) => (on[name] ?? []).forEach(cb => cb(...values));
+window.replies = {};
+export const listen = new Proxy({}, {get: (_, name) => name === '$' ? {bindNewPipeAndPassRemote: () => ({})}
+    : {addListener: cb => (on[name] ??= []).push(cb)}});
+export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
+  if (name === 'command') {
+    window.libCommands.push({action: values[0], data: JSON.parse(values[1] || '{}')});
+    return {result: JSON.stringify({ok: true})};
+  }
+  return window.replies[name] ?? {accepted: true, dataUrl: null, id: ''};
+}});
+`);
+
+      for (const theme of ['light', 'dark']) {
+        const page = await openPage('library.html', {
+          root,
+          width: 560,
+          height: 420,
+          scale: 2,
+          reducedMotion: true,
+          media: {'prefers-color-scheme': theme},
+        });
+        try {
+          for (let i = 0; i < 60; i++) {
+            const loaded = await page.evaluate('typeof window.send === "function"');
+            if (loaded) break;
+            await sleep(25);
+          }
+          await page.evaluate(`window.send('update', ${JSON.stringify(model)})`);
+          for (let i = 0; i < 60; i++) {
+            const ready = await page.evaluate('document.querySelectorAll(".download-row").length === 3');
+            if (ready) break;
+            await sleep(25);
+          }
+          const check = await page.evaluate(`(() => {
+            const rows = new Map([...document.querySelectorAll('.download-row')].map(r => [r.dataset.guid, r]));
+            const warn = rows.get('warn-1');
+            const resumable = rows.get('int-resumable');
+            const retryable = rows.get('int-retry');
+            const anyKeep = Boolean(document.querySelector('.dl-keep')) ||
+                [...document.querySelectorAll('button')].some(b => b.textContent.trim().toLowerCase() === 'keep');
+            return {
+              anyKeep,
+              warnButtons: warn ? [...warn.querySelectorAll('.row-actions button')].map(b => b.textContent.trim()) : [],
+              warnReview: warn?.querySelector('.dl-review')?.textContent.trim(),
+              warnDiscard: warn?.querySelector('.dl-discard')?.textContent.trim(),
+              resumableResume: Boolean(resumable?.querySelector('.dl-resume')),
+              resumableRetry: Boolean(resumable?.querySelector('.dl-retry')),
+              retryableResume: Boolean(retryable?.querySelector('.dl-resume')),
+              retryableRetry: Boolean(retryable?.querySelector('.dl-retry')),
+            };
+          })()`);
+          assert.equal(check.anyKeep, false, 'Library must offer no Keep button');
+          assert.deepEqual(check.warnButtons, ['Review', 'Delete']);
+          assert.equal(check.warnReview, 'Review');
+          assert.equal(check.warnDiscard, 'Delete');
+          assert.equal(check.resumableResume, true, 'interrupted can_resume shows Resume');
+          assert.equal(check.resumableRetry, false, 'interrupted can_resume hides Retry');
+          assert.equal(check.retryableResume, false, 'interrupted !can_resume hides Resume');
+          assert.equal(check.retryableRetry, true, 'interrupted !can_resume shows Retry');
+
+          if (theme === 'light') {
+            await page.evaluate(`document.querySelector('.download-row[data-guid="warn-1"] .dl-review').click()`);
+            await page.evaluate(`document.querySelector('.download-row[data-guid="warn-1"] .dl-discard').click()`);
+            await sleep(40);
+            const cmds = await page.evaluate('window.libCommands');
+            assert.deepEqual(cmds, [
+              {action: 'downloads.open_legacy', data: {}},
+              {action: 'downloads.discard', data: {guid: 'warn-1'}},
+            ]);
+          }
+
+          mkdirSync(kStillsDir, {recursive: true});
+          const shot = await page.send('Page.captureScreenshot', {
+            format: 'png',
+            clip: {x: 0, y: 0, width: 560, height: 340, scale: 2},
+          });
+          writeFileSync(join(kStillsDir, `library-warning-${theme}.png`), Buffer.from(shot.data, 'base64'));
+          assert.deepEqual(page.errors, []);
+        } finally {
+          await page.close();
+        }
+      }
+    } finally {
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
 };
 
-const standalone = new Set(['light_and_dark_stills', 'narrow_rail', 'reduced_motion']);
+const standalone = new Set([
+  'light_and_dark_stills',
+  'narrow_rail',
+  'reduced_motion',
+  'library_warning_and_resume',
+]);
 const asked = process.argv.slice(2);
 const names = asked.length ? asked : Object.keys(flows);
 let failed = 0;

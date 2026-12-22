@@ -328,6 +328,16 @@ void PanelCommand(std::string_view cmd,
   auto* panels = GetPanels(window);
   if (!panels)
     return std::move(reply).Run(Rejected("unsupported-window"));
+  if (cmd == "downloads.allow_automatic") {
+    const GURL origin(*args.FindString("url"));
+    if (!origin.is_valid())
+      return std::move(reply).Run(Error("invalid_args", "Invalid URL"));
+    HostContentSettingsMapFactory::GetForProfile(profile)
+        ->SetContentSettingDefaultScope(
+            origin, GURL(), ContentSettingsType::AUTOMATIC_DOWNLOADS,
+            CONTENT_SETTING_ALLOW);
+    return std::move(reply).Run(Success(Value(Dict().Set("allowed", true))));
+  }
   if (cmd == "downloads.bubble_state") {
     auto* controller = DownloadToolbarUIController::From(window);
     const bool open = controller && controller->IsShowingDetails();

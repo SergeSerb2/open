@@ -24,6 +24,8 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/download/download_commands.h"
+#include "chrome/browser/download/download_item_model.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "open/little_downloads.h"
@@ -1061,20 +1063,19 @@ void Panel::Start() {
     RequestFocus();
 }
 
-void Panel::VisibilityChanged(views::View*, bool) {
+void Panel::VisibilityChanged(views::View* starting_from, bool is_visible) {
+  PanelBase::VisibilityChanged(starting_from, is_visible);
   SyncDownloadsViewer();
 }
 
 void Panel::AddedToWidget() {
+  PanelBase::AddedToWidget();
   SyncDownloadsViewer();
 }
 
 void Panel::RemovedFromWidget() {
-  if (kind_ == "library") {
-    if (auto* tracker = DownloadTracker::For(profile_)) {
-      tracker->SetDownloadsViewVisible(this, false);
-    }
-  }
+  PanelBase::RemovedFromWidget();
+  SyncDownloadsViewer();
 }
 
 void Panel::SyncDownloadsViewer() {
@@ -1084,8 +1085,9 @@ void Panel::SyncDownloadsViewer() {
   if (!tracker)
     return;
   views::Widget* widget = GetWidget();
-  const bool visible = started_ && section_ == "downloads" && IsDrawn() &&
-                       widget && widget->IsVisible() && !widget->IsMinimized();
+  const bool visible = started_ && !concealed() && section_ == "downloads" &&
+                       IsDrawn() && widget && widget->IsVisible() &&
+                       !widget->IsMinimized();
   tracker->SetDownloadsViewVisible(this, visible);
 }
 
@@ -2478,6 +2480,11 @@ void Panel::OnRevealed() {
   for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
   awaiting_reveal_.clear();
+  SyncDownloadsViewer();
+}
+
+void Panel::OnConcealed() {
+  SyncDownloadsViewer();
 }
 
 void Panel::ReadRendered(RenderReply reply) {
@@ -2923,16 +2930,10 @@ void Panel::HandleLibraryCommand(const std::string& action,
         return;
       }
       item->Remove();
-    } else if (action == "downloads.keep") {
-      const auto insecure = item->GetInsecureDownloadStatus();
-      if (insecure == download::DownloadItem::InsecureDownloadStatus::WARN ||
-          insecure == download::DownloadItem::InsecureDownloadStatus::BLOCK) {
-        item->ValidateInsecureDownload();
-      } else if (item->IsDangerous()) {
-        item->ValidateDangerousDownload();
-      }
     } else if (action == "downloads.discard") {
-      item->Remove();
+      DownloadItemModel model(item);
+      DownloadCommands(model.GetWeakPtr())
+          .ExecuteCommand(DownloadCommands::DISCARD);
     } else if (action == "downloads.retry") {
       if (auto* tracker = DownloadTracker::For(profile_)) {
         tracker->AcknowledgeItem(*guid);

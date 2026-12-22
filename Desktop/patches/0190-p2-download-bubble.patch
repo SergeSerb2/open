@@ -19,18 +19,36 @@
        "//open:menu_bar_header",
        "//open:sidebar_drop",
        "//chrome/browser/autocomplete",
+--- a/chrome/browser/download/bubble/BUILD.gn
++++ b/chrome/browser/download/bubble/BUILD.gn
+@@ -62,6 +62,7 @@
+     "//chrome/common",
+     "//chrome/common:constants",
+     "//components/prefs",
++    "//open:downloads_header",
+     "//components/tabs:public",
+     "//content/public/browser",
+     "//ui/base",
 --- a/chrome/browser/download/bubble/download_bubble_ui_controller.cc
 +++ b/chrome/browser/download/bubble/download_bubble_ui_controller.cc
-@@ -1,6 +1,8 @@
- // Copyright 2022 The Chromium Authors
+@@ -2,6 +2,8 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
-+
-+#include <algorithm>
  
++#include <algorithm>
++
  #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
  
-@@ -70,8 +72,7 @@
+ #include "base/files/file_path.h"
+@@ -48,6 +50,7 @@
+ #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+ #include "content/public/browser/download_item_utils.h"
+ #include "content/public/browser/download_manager.h"
++#include "open/download_bubble.h"
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+ #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
+@@ -70,8 +73,7 @@
    // An off-the-record `profile` should match only the off-the-record browsers,
    // but a regular `profile` should match both the regular and off-the-record
    // browsers.
@@ -40,7 +58,7 @@
      return false;
    }
  
-@@ -176,10 +177,11 @@
+@@ -176,8 +178,9 @@
  
  void DownloadBubbleUIController::OnOfflineItemUpdated(const OfflineItem& item) {
    OfflineItemModel model(offline_manager_, item);
@@ -51,9 +69,7 @@
        browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
    // Consider dangerous in-progress downloads to be completed.
    bool is_done = model.IsDone() ||
-                  (model.GetState() == download::DownloadItem::IN_PROGRESS &&
-                   !IsModelInProgress(&model));
-@@ -192,9 +194,15 @@
+@@ -192,10 +195,19 @@
  
  void DownloadBubbleUIController::OnDownloadItemUpdated(
      download::DownloadItem* item) {
@@ -64,13 +80,18 @@
 +  }
    DownloadItemModel model(item);
 +  const bool needs_answer = model.IsDangerous() || model.IsInsecure();
++  if (!needs_answer) {
++    open_desktop::ClearDownloadWarningAutoShown(item);
++  }
    bool may_show_details =
 -      model.ShouldShowInBubble() &&
+-      browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
 +      needs_answer && model.ShouldShowInBubble() &&
-       browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
++      !open_desktop::WasDownloadWarningAutoShown(item);
    // Consider dangerous in-progress downloads to be completed.
    bool is_done = item->IsDone() ||
-@@ -240,15 +246,23 @@
+                  (item->GetState() == download::DownloadItem::IN_PROGRESS &&
+@@ -241,15 +253,23 @@
  
  std::vector<DownloadUIModelPtr> DownloadBubbleUIController::GetPartialView() {
    base::Time now = base::Time::Now();
@@ -179,7 +200,7 @@
  
  #include "base/functional/bind.h"
  #include "base/i18n/rtl.h"
-@@ -52,6 +53,8 @@
+@@ -52,6 +54,8 @@
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/browser_accessibility_state.h"
  #include "content/public/browser/browser_thread.h"
@@ -188,7 +209,7 @@
  #include "ui/accessibility/ax_mode.h"
  #include "ui/base/interaction/element_tracker.h"
  #include "ui/base/l10n/l10n_util.h"
-@@ -250,7 +253,8 @@
+@@ -250,7 +254,8 @@
  
  void DownloadToolbarUIController::AnnounceAccessibleAlertNow(
      const std::u16string& alert_text) {
@@ -198,25 +219,29 @@
      button->AnnounceAccessibleAlert(alert_text);
    }
  }
-@@ -310,12 +314,17 @@
+@@ -310,12 +315,15 @@
    if (bubble_delegate_ || pending_bubble_) {
      return;
    }
-+  // Open Desktop auto-opens warning bubbles once per transition into an
-+  // unresolved warning in a visible, non-minimized window of the exact profile.
-+  if (open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
-+    return;
-+  }
-   base::TimeDelta delay = GetAutoCloseDelay();
-   if (use_auto_close_bubble_timer_ && !delay.is_max()) {
-     auto_close_bubble_timer_.Start(
-         FROM_HERE, delay,
-         base::BindRepeating(&DownloadToolbarUIController::AutoClosePartialView,
-                             base::Unretained(this)));
+-  base::TimeDelta delay = GetAutoCloseDelay();
+-  if (use_auto_close_bubble_timer_ && !delay.is_max()) {
+-    auto_close_bubble_timer_.Start(
+-        FROM_HERE, delay,
+-        base::BindRepeating(&DownloadToolbarUIController::AutoClosePartialView,
+-                            base::Unretained(this)));
++  if (!open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
++    base::TimeDelta delay = GetAutoCloseDelay();
++    if (use_auto_close_bubble_timer_ && !delay.is_max()) {
++      auto_close_bubble_timer_.Start(
++          FROM_HERE, delay,
++          base::BindRepeating(
++              &DownloadToolbarUIController::AutoClosePartialView,
++              base::Unretained(this)));
++    }
    }
    ShowBubble(DownloadBubbleMode::kPartial);
  }
-@@ -449,7 +456,9 @@
+@@ -449,7 +457,9 @@
      ShowBubble(DownloadBubbleMode::kComplete, content_id);
      return;
    }
@@ -227,7 +252,7 @@
  }
  
  void DownloadToolbarUIController::ShowSecurityPage(
-@@ -535,7 +544,8 @@
+@@ -535,7 +545,8 @@
      return;
    }
    // Animation cleans itself up after it's done.
@@ -237,7 +262,7 @@
      new DownloadBubbleStartedAnimationViews(
          web_contents, button->GetBoundsInScreen(),
          button->GetColor(kColorDownloadToolbarButtonAnimationForeground),
-@@ -630,6 +640,12 @@
+@@ -630,6 +641,12 @@
      return;
    }
  
@@ -250,7 +275,7 @@
    auto* container = GetPinnedToolbarActions(browser_view_);
    if (!container) {
      return;
-@@ -651,10 +667,30 @@
+@@ -651,10 +668,45 @@
    if (!anchor.has_value()) {
      return;
    }
@@ -273,15 +298,30 @@
 +  }
 +  const open_desktop::DownloadBubbleAnchor open_anchor =
 +      open_desktop::GetDownloadBubbleAnchor(browser_view_);
-+  if (open_anchor.valid && !security_id.has_value() &&
-+      !std::ranges::any_of(primary_view_models, [](const auto& model) {
-+        return model->IsDangerous() || model->IsInsecure();
-+      })) {
++  std::vector<download::DownloadItem*> auto_shown_warnings;
++  if (open_anchor.valid && primary_view_mode_ == DownloadBubbleMode::kPartial) {
++    for (const auto& model : primary_view_models) {
++      if (!model->IsDangerous() && !model->IsInsecure()) {
++        continue;
++      }
++      auto* item = model->GetDownloadItem();
++      if (item && !open_desktop::WasDownloadWarningAutoShown(item) &&
++          open_desktop::CanAutoShowDownloadBubble(browser_view_, item)) {
++        auto_shown_warnings.push_back(item);
++      }
++    }
++    if (auto_shown_warnings.empty()) {
++      return;
++    }
++  } else if (open_anchor.valid && !security_id.has_value() &&
++             !std::ranges::any_of(primary_view_models, [](const auto& model) {
++               return model->IsDangerous() || model->IsInsecure();
++             })) {
 +    return;
    }
  
    // If we are in immersive fullscreen, reveal the toolbar to show the bubble.
-@@ -669,16 +704,31 @@
+@@ -669,16 +721,31 @@
    // --app windows). Anchoring to it would place the bubble at the window's
    // origin, extending past the window's leading edge, so anchor to the top
    // trailing corner of the contents area instead.
@@ -323,7 +363,17 @@
    }
    bubble_delegate->SetOwnedByWidget(
        views::WidgetDelegate::OwnedByWidgetPassKey());
-@@ -754,8 +804,9 @@
+@@ -738,6 +805,9 @@
+   } else {
+     bubble_widget->Show();
+   }
++  for (download::DownloadItem* item : auto_shown_warnings) {
++    open_desktop::MarkDownloadWarningAutoShown(item);
++  }
+   bubble_closer_ = std::make_unique<BubbleCloser>(anchor.value(), bubble_widget,
+                                                   weak_factory_.GetWeakPtr());
+ 
+@@ -754,8 +824,9 @@
  
    UpdateIconDormant();
  

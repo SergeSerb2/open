@@ -75,7 +75,6 @@ class DownloadTracker : public base::SupportsUserData::Data,
   void MarkSeen();
   void AcknowledgeItem(const std::string& guid);
   void SetDownloadsViewVisible(const void* viewer, bool visible);
-  void FlushPendingAutoPrompts();
 
  private:
   using Item = download::DownloadItem;
@@ -97,8 +96,6 @@ class DownloadTracker : public base::SupportsUserData::Data,
   void OnDownloadDestroyed(Item* item) override;
   void OnDownloadRemoved(Item* item) override;
 
-  void QueueAutoPrompt(const std::string& guid);
-  void EraseAutoPrompt(const std::string& guid);
   void RecordEvent(mojom::DownloadEventKind kind, const std::string& filename);
   void Notify(bool immediate);
   void Emit();
@@ -109,7 +106,6 @@ class DownloadTracker : public base::SupportsUserData::Data,
   static bool EraseNotice(std::vector<NoticeEntry>& list,
                           const std::string& guid);
 
-  raw_ptr<Profile> profile_;
   base::ScopedObservation<content::DownloadManager,
                           content::DownloadManager::Observer>
       manager_{this};
@@ -118,11 +114,8 @@ class DownloadTracker : public base::SupportsUserData::Data,
   // Resumable downloads restored from history; stay silent until resumed.
   std::set<std::string> dormant_restored_;
   // Downloads started in a Little window; observed for LittleDownloads cards
-  // (and per-item warning auto-prompt tracking) but excluded from sidebar state.
-  std::map<std::string, bool> little_needs_answer_;
-  // GUIDs that transitioned into an unresolved warning and wait for a visible,
-  // non-minimized window to auto-open the bubble once.
-  std::vector<std::string> pending_auto_prompts_;
+  // but excluded from sidebar state.
+  std::set<std::string> little_guids_;
   // Ordered per-download notices (newest at back) so removals fall back to the
   // next remaining file name accurately.
   std::vector<NoticeEntry> unseen_done_;

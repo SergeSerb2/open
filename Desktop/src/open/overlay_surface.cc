@@ -107,6 +107,7 @@ void OverlaySurface::Conceal() {
     focus_on_reveal_ = true;
     GetFocusManager()->ClearFocus();
   }
+  OnConcealed();
 }
 
 void OverlaySurface::Reveal() {

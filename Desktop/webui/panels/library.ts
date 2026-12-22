@@ -956,8 +956,11 @@ function updateDownloadsView(): void {
     const row = el('div', 'list-row download-row');
     row.dataset['guid'] = item.guid;
     row.dataset['state'] = item.state;
+    if (item.needs_answer)
+      row.dataset['needsAnswer'] = 'true';
 
-    if (item.state === 'in_progress' || item.state === 'paused') {
+    if ((item.state === 'in_progress' || item.state === 'paused') &&
+        !item.needs_answer) {
       row.appendChild(makeProgressRing(item.percent));
     } else {
       const iconWrap = el('div', 'dl-ring');
@@ -970,8 +973,10 @@ function updateDownloadsView(): void {
     main.appendChild(el('span', 'row-title', item.filename));
 
     const sub = el('span', 'row-sub');
-    const badge = el('span', 'dl-badge', item.state.replace('_', ' '));
-    badge.dataset['state'] = item.state;
+    const badge = el(
+        'span', 'dl-badge',
+        item.needs_answer ? 'needs review' : item.state.replace('_', ' '));
+    badge.dataset['state'] = item.needs_answer ? 'warning' : item.state;
     sub.appendChild(badge);
     const metaParts: string[] = [];
     if (item.total_bytes > 0)
@@ -991,16 +996,16 @@ function updateDownloadsView(): void {
 
     const actions = el('div', 'row-actions');
     if (item.needs_answer) {
-      const keepBtn = el('button', 'pill-btn dl-keep', 'Keep');
-      keepBtn.type = 'button';
-      keepBtn.title = 'Keep';
-      keepBtn.setAttribute('aria-label', `Keep ${item.filename}`);
-      keepBtn.addEventListener('click', () => {
-        void runCommand(handler, 'downloads.keep', {guid: item.guid});
+      const reviewBtn = el('button', 'pill-btn dl-review', 'Review');
+      reviewBtn.type = 'button';
+      reviewBtn.title = 'Review in Downloads';
+      reviewBtn.setAttribute('aria-label', `Review ${item.filename}`);
+      reviewBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.open_legacy', {});
       });
-      actions.appendChild(keepBtn);
+      actions.appendChild(reviewBtn);
 
-      const discardBtn = el('button', 'pill-btn dl-discard', 'Delete');
+      const discardBtn = el('button', 'pill-btn danger-btn dl-discard', 'Delete');
       discardBtn.type = 'button';
       discardBtn.title = 'Delete';
       discardBtn.setAttribute('aria-label', `Delete ${item.filename}`);
@@ -1057,7 +1062,7 @@ function updateDownloadsView(): void {
       });
       actions.appendChild(retryBtn);
     }
-    if (item.url) {
+    if (item.url && !item.needs_answer) {
       const copyBtn = el('button', 'icon-btn dl-copy-link');
       copyBtn.type = 'button';
       copyBtn.title = 'Copy Download Link';

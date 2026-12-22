@@ -6,7 +6,6 @@
 #include "ui/views/bubble/bubble_border.h"
 
 class BrowserView;
-class Profile;
 namespace download {
 class DownloadItem;
 }
@@ -30,13 +29,16 @@ struct DownloadBubbleAnchor {
 // in an Open Desktop window. `valid` is false for windows Open does not manage.
 DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view);
 
-// Attempts to open Chromium's warning bubble for `item` once in a visible,
-// non-minimized window of `profile` (using a Little window only for downloads
-// started in that Little window). Returns true if handled (opened or no prompt
-// is applicable), or false if no suitable visible window exists yet so the
-// caller should retry when a window becomes available.
-bool TryAutoOpenDownloadWarning(Profile* profile,
-                                download::DownloadItem* item);
+// True when `view` is the top visible, non-minimized window of `item`'s exact
+// profile that may auto-open a warning bubble (a Little window only for its own
+// downloads).
+bool CanAutoShowDownloadBubble(BrowserView* view, download::DownloadItem* item);
+
+// Per-item flag recording that an unresolved warning has already auto-opened
+// once in its current warning state.
+bool WasDownloadWarningAutoShown(const download::DownloadItem* item);
+void MarkDownloadWarningAutoShown(download::DownloadItem* item);
+void ClearDownloadWarningAutoShown(download::DownloadItem* item);
 
 }  // namespace open_desktop
 

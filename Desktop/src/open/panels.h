@@ -71,6 +71,7 @@ class Panel : public PanelBase,
   Panel(Profile* profile, BrowserView* view, std::string kind);
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
   void OnRevealed() override;
+  void OnConcealed() override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }

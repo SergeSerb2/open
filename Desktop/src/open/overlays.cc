@@ -35,7 +35,6 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/download/bubble/download_bubble_prefs.h"
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 #include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/profiles/profile.h"
@@ -50,6 +49,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
 #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -78,7 +78,6 @@
 #include "open/archive.h"
 #include "open/basics.h"
 #include "open/floating_view.h"
-#include "open/little_downloads.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
 #include "open/pages.h"
@@ -1054,28 +1053,20 @@ class Host : public views::View,
     menu_.reset();
     widget_.Reset();
   }
-  void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override {
+  void OnWidgetVisibilityChanged(views::Widget*, bool) override {
     if (auto* lib = panels.Find("library"))
       lib->SyncDownloadsViewer();
-    if (visible && !widget->IsMinimized()) {
-      if (auto* tracker = DownloadTracker::For(window()->GetProfile()))
-        tracker->FlushPendingAutoPrompts();
-    }
   }
   void OnWidgetBoundsChanged(views::Widget* widget,
                              const gfx::Rect& bounds) override {
     if (auto* lib = panels.Find("library"))
       lib->SyncDownloadsViewer();
-    if (widget->IsVisible() && !widget->IsMinimized()) {
-      if (auto* tracker = DownloadTracker::For(window()->GetProfile()))
-        tracker->FlushPendingAutoPrompts();
-    }
     if (!panels.Find("little") || widget->IsMaximized() ||
         widget->IsMinimized() || widget->IsFullscreen())
       return;
     little_size_ = bounds.size();
   }
-  void OnWidgetActivationChanged(views::Widget* widget, bool active) override {
+  void OnWidgetActivationChanged(views::Widget*, bool active) override {
     if (auto* lib = panels.Find("library"))
       lib->SyncDownloadsViewer();
     if (!active) {
@@ -1097,10 +1088,6 @@ class Host : public views::View,
         LittleShortcut::Get().SetProfile(window()->GetProfile());
 #endif
       ShowArchiveNote();
-      if (widget->IsVisible() && !widget->IsMinimized()) {
-        if (auto* tracker = DownloadTracker::For(window()->GetProfile()))
-          tracker->FlushPendingAutoPrompts();
-      }
     }
   }
   void OnWidgetClosing(views::Widget* widget) override {
@@ -1210,25 +1197,35 @@ class Host : public views::View,
     CloseMenu();
     DismissUrlbar();
     auto* controller = DownloadToolbarUIController::From(window());
-    if (!controller)
-      return false;
-    if (controller->IsShowingDetails()) {
-      controller->HideDetails();
-      return true;
-    }
     auto* manager = view_->GetProfile()->GetDownloadManager();
     auto* item = manager ? manager->GetDownloadByGuid(guid) : nullptr;
-    auto* bubble = controller->bubble_controller();
-    if (!item || !bubble)
+    auto* bubble = controller ? controller->bubble_controller() : nullptr;
+    if (!controller || !item || !bubble)
       return false;
     const auto content_id = OfflineItemUtils::GetContentIdForDownload(item);
-    const auto models = bubble->GetMainView();
+    if (controller->IsShowingDetails()) {
+      auto* contents = controller->bubble_contents_for_testing();
+      if (contents &&
+          contents->VisiblePage() == DownloadBubbleContentsView::Page::kSecurity &&
+          contents->info().security_view_info().content_id() == content_id) {
+        controller->HideDetails();
+        return true;
+      }
+    }
+    auto models = bubble->GetMainView();
     const bool in_bubble =
         std::ranges::any_of(models, [&](const auto& model) {
           return model && model->GetContentId() == content_id;
         });
-    if (!in_bubble)
+    if (!in_bubble) {
+      if (controller->IsShowingDetails())
+        controller->HideDetails();
       return false;
+    }
+    if (controller->IsShowingDetails()) {
+      if (auto* contents = controller->bubble_contents_for_testing())
+        contents->info().UpdateModels(std::move(models));
+    }
     controller->OpenSecurityDialog(content_id);
     return true;
   }
@@ -2318,12 +2315,21 @@ DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view) {
   };
 }
 
-bool TryAutoOpenDownloadWarning(Profile* profile,
-                                download::DownloadItem* item) {
-  if (!profile || !item)
-    return true;
-  if (!download::ShouldShowDownloadBubble(profile))
-    return true;
+namespace {
+struct AutoShownWarningData : public base::SupportsUserData::Data {};
+int kAutoShownWarningKey = 0;
+}  // namespace
+
+bool CanAutoShowDownloadBubble(BrowserView* view, download::DownloadItem* item) {
+  if (!view || !item)
+    return false;
+  auto* widget = view->GetWidget();
+  if (!widget || !widget->IsVisible() || widget->IsMinimized())
+    return false;
+  auto* profile = Profile::FromBrowserContext(
+      content::DownloadItemUtils::GetBrowserContext(item));
+  if (view->GetProfile() != profile)
+    return false;
 
   auto* contents = content::DownloadItemUtils::GetWebContents(item);
   auto* tab =
@@ -2332,43 +2338,38 @@ bool TryAutoOpenDownloadWarning(Profile* profile,
   const bool from_little =
       item_browser && WindowSpaces::From(item_browser).little();
 
-  BrowserWindowInterface* target = nullptr;
+  BrowserWindowInterface* best = nullptr;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [&](BrowserWindowInterface* browser) {
         if (!browser || browser->GetProfile() != profile)
           return true;
         const bool is_little = WindowSpaces::From(browser).little();
-        if (from_little) {
-          if (browser != item_browser)
-            return true;
-        } else if (is_little) {
+        if (from_little ? (browser != item_browser) : is_little)
           return true;
-        }
         auto* bv = BrowserView::GetBrowserViewForBrowser(browser);
-        auto* widget = bv ? bv->GetWidget() : nullptr;
-        if (!bv || !widget || !widget->IsVisible() || widget->IsMinimized())
+        auto* w = bv ? bv->GetWidget() : nullptr;
+        if (!bv || !w || !w->IsVisible() || w->IsMinimized())
           return true;
-        target = browser;
+        best = browser;
         return false;
       });
+  return best == view->browser();
+}
 
-  if (!target)
-    return false;
+bool WasDownloadWarningAutoShown(const download::DownloadItem* item) {
+  return item && item->GetUserData(&kAutoShownWarningKey) != nullptr;
+}
 
-  auto* controller = DownloadToolbarUIController::From(target);
-  auto* bubble = controller ? controller->bubble_controller() : nullptr;
-  if (!controller || !bubble)
-    return true;
-  const auto content_id = OfflineItemUtils::GetContentIdForDownload(item);
-  const auto models = bubble->GetMainView();
-  const bool in_bubble = std::ranges::any_of(models, [&](const auto& model) {
-    return model && model->GetContentId() == content_id;
-  });
-  if (!in_bubble)
-    return true;
-  if (!controller->IsShowingDetails())
-    controller->OpenSecurityDialog(content_id);
-  return true;
+void MarkDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (item) {
+    item->SetUserData(&kAutoShownWarningKey,
+                      std::make_unique<AutoShownWarningData>());
+  }
+}
+
+void ClearDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (item)
+    item->RemoveUserData(&kAutoShownWarningKey);
 }
 
 void LayoutOverlays(BrowserView* view) {

@@ -560,6 +560,22 @@ body {
   color: var(--open-on-sun);
 }
 
+.dl-badge[data-state='warning'] {
+  background: color-mix(in srgb, var(--open-flame) 16%, transparent);
+  color: var(--open-flame);
+}
+
+.download-row[data-needs-answer='true'] {
+  flex-wrap: wrap;
+}
+
+.download-row[data-needs-answer='true'] .row-actions {
+  flex-basis: 100%;
+  gap: 6px;
+  padding-inline-start: 38px;
+  padding-top: 2px;
+}
+
 /* Media */
 .media-chips {
   display: flex;
