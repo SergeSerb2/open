@@ -1560,18 +1560,22 @@
   }
 
   function restoreNormalizedText(block: Block): void {
-    const merged = new Set<Node>();
     for (const [parent, children] of block.children) {
+      // Words of emptied texts just before the current one.
+      let dropped = '';
       // Only restore merged text when the whole written run still matches.
       for (let i = 0; i < children.length;) {
         const first = children[i++]!;
         if (!(first instanceof Text) || parentNode(first) !== parent) {
+          const gone = first instanceof Text && parentNode(first) === null &&
+              data(first) === '' ? block.text.get(first) : undefined;
+          dropped = gone?.expected === '' ? dropped + gone.original : '';
           continue;
         }
         const value = block.text.get(first)!;
-        const start = i;
-        let original = value.original;
+        let original = dropped + value.original;
         let expected = value.expected;
+        dropped = '';
         while (i < children.length) {
           const next = children[i]!;
           if (!(next instanceof Text) || parentNode(next) !== null) {
@@ -1582,38 +1586,11 @@
           expected += part.expected;
           i++;
         }
+        // A merge proves that the page called normalize(). An emptied text
+        // that is gone without a merge looks the same as one that the page
+        // removed, so it stays gone.
         if (expected !== value.expected && data(first) === expected) {
           setData.call(first, original);
-          for (let j = start; j < i; ++j) {
-            merged.add(children[j]!);
-          }
-        }
-      }
-
-      // normalize() also drops text we emptied. Put it back unless the
-      // survivor already contains its words. Never reattach moved text.
-      // normalize() drops nothing else, so any other missing child means that
-      // the page changed this text itself.
-      if (!children.every(
-              child => parentNode(child) === parent || merged.has(child) ||
-                  (child instanceof Text && data(child) === ''))) {
-        continue;
-      }
-      if (!children.some(child => parentNode(child) === parent)) {
-        continue;
-      }
-      let before: Node | null = null;
-      for (let i = children.length - 1; i >= 0; --i) {
-        const child = children[i]!;
-        if (parentNode(child) === parent) {
-          before = child;
-        } else if (child instanceof Text && parentNode(child) === null &&
-                   data(child) === '' && !merged.has(child)) {
-          const value = block.text.get(child)!;
-          if (value.original && value.expected === '') {
-            Node.prototype.insertBefore.call(parent, child, before);
-            before = child;
-          }
         }
       }
     }
@@ -1908,7 +1885,8 @@
       if (record.type === 'childList') {
         charge = false;
         for (const removed of record.removedNodes) {
-          if (!isConnected(removed)) {
+          // We get no record for an insertion into a shadow root that we skip.
+          if (!isConnected(removed) || isAncestorSkipped(parentNode(removed))) {
             releaseSubtree(removed);
           }
           if (!(removed instanceof Element && isBlockOrBreakTag(localName(removed)))) {
