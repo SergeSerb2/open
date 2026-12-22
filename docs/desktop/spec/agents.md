@@ -86,7 +86,7 @@ The browser asks the person before the action happens. The rules hold at every l
 
 - On a control: this step, and at most 3 requests that it sends at once from this site to the named site. A control that says delete also covers one DELETE there.
 - On requests: the requests in the question. They are of one kind, from one site to one other. Each DELETE has its own question.
-- It ends with the next step, a new page, the arrival of the form, an error, a time limit, a cancelled call or a lower level. It belongs to one step of one agent on one connection. Tabs that the page opened share the step.
+- It ends with the next step, a new page, the arrival of the form, an error, a time limit, a cancelled call or a lower level. It belongs to one step of one agent on one connection. Tabs and windows that the page opens inherit Control at creation and share the step from the first moment.
 
 **"Allow ordinary requests on this site for this session"** covers rule 2 only, for requests from the site to itself. The control must be proven ordinary: Open can read all its names, knows the language, and finds no reason to ask. No name, only an icon, a cut name or a language without a list is not ordinary. It never covers rule 1 or DELETE.
 

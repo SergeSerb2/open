@@ -146,6 +146,36 @@ void Control::RefuseAll(const std::string& agent) {
   }
 }
 
+void Control::AttachOpened(content::WebContents* source,
+                           content::WebContents* opened) {
+  if (!source || !opened || source == opened) {
+    return;
+  }
+  auto* control = FromWebContents(source);
+  if (!control || !control->held()) {
+    return;
+  }
+  auto& child = For(opened);
+  if (!child.paused()) {
+    child.holder_ = Holder::kAgent;
+    child.action_ = control->action_;
+  }
+}
+
+void Control::AttachCreated(content::WebContents* contents) {
+  if (!contents) {
+    return;
+  }
+  content::WebContents* opener =
+      contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+  if (!opener) {
+    if (auto* rfh = contents->GetOpener()) {
+      opener = content::WebContents::FromRenderFrameHost(rfh);
+    }
+  }
+  AttachOpened(opener, contents);
+}
+
 bool Control::Take(Session& session) {
   if (paused()) {
     return false;
@@ -528,11 +558,7 @@ void Control::DidOpenRequestedURL(content::WebContents* new_contents,
                                   ui::PageTransition,
                                   bool,
                                   bool) {
-  if (held()) {
-    auto& opened = For(new_contents);
-    opened.holder_ = Holder::kAgent;
-    opened.action_ = action_;
-  }
+  AttachOpened(web_contents(), new_contents);
 }
 
 // --- Text ---

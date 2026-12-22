@@ -40,6 +40,11 @@ bool Uses(content::WebContents* contents);
 // behind the person's tab. Hold the result until the tab is in the strip.
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params);
 
+// Inherits Control from a guarded opener at WebContents creation, before any
+// navigation or subresource request can start.
+void AttachCreated(content::WebContents* contents);
+void AttachOpened(content::WebContents* source, content::WebContents* opened);
+
 // True if an agent of this profile can do more than read, or is connected.
 bool HasActors(content::BrowserContext* context);
 

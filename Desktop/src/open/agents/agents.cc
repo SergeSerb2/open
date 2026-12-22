@@ -233,6 +233,14 @@ std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
       .SetInsertionSpace(OpenTabData::From(tab).space());
 }
 
+void AttachCreated(content::WebContents* contents) {
+  Control::AttachCreated(contents);
+}
+
+void AttachOpened(content::WebContents* source, content::WebContents* opened) {
+  Control::AttachOpened(source, opened);
+}
+
 bool HasActors(content::BrowserContext* context) {
   auto* profile = Profile::FromBrowserContext(context);
   auto* service = Service::instance();
