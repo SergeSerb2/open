@@ -129,7 +129,8 @@ PAGES = {
       <button onclick="send('/sent')">Show more</button><button onclick="send('/near')">Next</button></html>""",
     # The control is inside a closed shadow root of a plain element, and its form too.
     "/closed": """<!doctype html><html lang=en><title>Closed</title><div id=box></div><script>
-      box.attachShadow({mode: 'closed'}).innerHTML = '<form method=post action=/sent><button>Next</button></form>';</script></html>""",
+      box.attachShadow({mode: 'closed'}).innerHTML = '<form method=post action=/sent><button>Next</button></form><button>More</button>';
+      </script></html>""",
     # The focus is somewhere else each moment, and a press takes time.
     "/keys": """<!doctype html><html lang=en><title>Keys</title><button id=one>Next</button><button id=two>Buy now</button>
       <button id=slow>Show more</button><script>const hits = {one: 0, two: 0, slow: 0};
@@ -245,6 +246,7 @@ class Raw:
         return self.call("hello", version=1, name=name, keys=keys)
 
     def close(self):
+        self.lines.close()  # It holds the connection too.
         self.socket.close()
 
 
@@ -524,7 +526,7 @@ class AgentFlows(Flows):
             browser.relaunch()
             self.window = browser.call("window.list")[0]["id"]
             agent = self.agent()
-            assert "Home" in agent.call("tabs")
+            wait_until(lambda: "Home" in agent.call("tabs"), what="the agent's tab after a restart")
             self.no_prompt()
 
             self.set_level("Agent One", "off")
@@ -676,7 +678,7 @@ class AgentFlows(Flows):
                         text, error = agent.result()
                         time.sleep(1)
                         assert error == (button == "cancel"), (path, way, text)
-                        assert self.site.sent() == (button == "accept"), (path, way, button, self.site.seen)
+                        assert self.site.sent() == (button == "accept"), (path, way, button, self.site.seen, text)
                         self.no_prompt()
                         self.site.seen.clear()
             # A pop-up of the agent's page has the same rule.
@@ -687,13 +689,15 @@ class AgentFlows(Flows):
                 self.told(agent)
                 time.sleep(1)
                 assert self.site.sent() == 0, (name, self.site.seen)
-            # The connection ends while a form waits.
+            # The connection ends while a form waits. If the step still runs, its question goes with it.
             self.visit(agent, "/writer")
-            agent.click("Open auto")
+            agent.send("click", ref=agent.ref("Open auto"))
             wait_until(lambda: self.state()["prompt"], what="question")
             agent.close()
             self.agents.remove(agent)
-            self.decide("cancel", "send data to")
+            time.sleep(1)
+            if self.state()["prompt"]:
+                self.decide("cancel", "send data to")
             time.sleep(1)
             assert self.site.sent() == 0, self.site.seen
             # Control: the person's own tab on the same site, with and without a click.
@@ -989,6 +993,7 @@ class AgentFlows(Flows):
         """Each stop of a redirect is judged from the site that sends it, and a No covers every way to an address."""
         with self.start("agent-redirects"):
             agent = self.agent(level="interact")
+            near, far = self.site.url(""), self.site.url("", "alt.test")
 
             def fresh():
                 self.visit(agent, "/hops")
@@ -1004,8 +1009,8 @@ class AgentFlows(Flows):
                 for button in ("cancel", "accept"):
                     fresh()
                     agent.send("click", ref=agent.ref(name))
-                    self.decide("accept", "send data to alt.test")
-                    self.decide(button, "send data to fixture.test", "a page of alt.test")
+                    self.decide("accept", f"send data to {far}?")
+                    self.decide(button, f"send data to {near}?", f"a page of {far} ")
                     self.told(agent) if button == "cancel" else agent.result()
                     time.sleep(.5)
                     assert self.site.sent() == (button == "accept"), (name, button, self.site.seen)
@@ -1030,15 +1035,16 @@ class AgentFlows(Flows):
         """A control in a closed shadow root always asks."""
         with self.start("agent-closed"):
             agent = self.agent(level="interact")
-            for button in ("cancel", "accept"):
-                self.visit(agent, "/closed")
-                self.site.seen.clear()
-                agent.send("click", ref=agent.ref("Next"))
-                self.decide(button, "hides a part of this control")
-                text, error = agent.result()
-                assert error == (button == "cancel"), text
-                time.sleep(.5)
-                assert self.site.sent() == 0 or button == "accept", self.site.seen
+            for name, reason in (("Next", "The form goes to: " + self.site.url("")), ("More", "hides a part of this control")):
+                for button in ("cancel", "accept"):
+                    self.visit(agent, "/closed")
+                    self.site.seen.clear()
+                    agent.send("click", ref=agent.ref(name))
+                    self.decide(button, reason)
+                    text, error = agent.result()
+                    assert error == (button == "cancel"), text
+                    time.sleep(.5)
+                    assert self.site.sent() == (button == "accept" and name == "Next"), self.site.seen
 
     def check_keys(self):
         """A key or a click that ends early presses nothing."""
