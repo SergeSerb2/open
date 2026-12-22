@@ -317,8 +317,11 @@ BOOL IsOffline(NSError* error) {
     self.phase = OpenUpdatePhaseNeedsMove;
     return;
   }
-  // After a crash an installer can still be at work. It always has a staged app.
-  SetLocked(StagedApp() != nil);
+  // An installer of an earlier run can still be at work. It must not swap the
+  // app under this process. Only a check that finds no installer unlocks.
+  if (StagedApp()) {
+    SetLocked(YES);
+  }
   SPUUpdater* updater =
       [[NSClassFromString(@"SPUUpdater") alloc] initWithHostBundle:app
                                                  applicationBundle:app

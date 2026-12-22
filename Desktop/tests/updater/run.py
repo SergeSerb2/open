@@ -546,9 +546,9 @@ def crash_verifying_damaged(case):
     case.open()
     case.exited()
     case.wait_no_installer()
-    assert case.locked()
-    case.old_app_works()
+    assert case.locked() and case.installed() == "100"
     case.open()  # It tries once more and then refuses.
+    case.phase(PREPARING)
     case.phase(FAILED)
     case.exit("quit")
     refused_for_good(case)
@@ -637,10 +637,32 @@ def no_answer(case):
     assert case.starts() == ["100", "100"], case.log()
     [second] = {entry["pid"] for entry in case.log()} - {first}
     assert case.alive(second) and case.installed() == "100"
+    # The old app gets the update again, and this time all goes well.
+    case.wait(lambda e: e.get("phase") == READY and e["pid"] == second, "the update once more")
+    case.command("restart")
+    assert case.wait(lambda e: "exit" in e and e["pid"] == second, "second exit")["handedOver"]
+    case.phase(UP_TO_DATE, 200)
+    case.same_as(new)
+    case.exit("quit")
+
+
+def reopen_at_once(case):
+    """The person quits with a ready update and opens the app during the swap."""
+    new = start(case)
+    case.open()
+    old = manifest(case.app)
+    case.phase(READY)
     case.exit("quit")
     case.open()
-    case.phase(READY)
-    assert case.exit("restart")["handedOver"]
+    case.wait_no_installer()
+    assert signature_ok(case.app)
+    if case.installed() == "100":  # The new process was first. Nothing swaps under it.
+        assert manifest(case.app) == old
+        assert {entry["build"] for entry in case.log()} == {"100"}
+        case.wait(lambda e: e.get("phase") in (FAILED, READY), "end of the first check")
+        case.command("check")
+        case.phase(READY)
+        assert case.exit("restart")["handedOver"]
     case.phase(UP_TO_DATE, 200)
     case.same_as(new)
     case.exit("quit")
@@ -768,7 +790,7 @@ CASES = [restart, quit_installs, quit_during_download, crash_when_ready, damaged
          damaged_inside, tamper_without_our_check, automatic_off, offline, read_only,
          quit_verifying, crash_verifying, quit_verifying_damaged, restart_verifying_damaged,
          crash_verifying_damaged, quit_refusing, crash_refusing, restart_tampered,
-         slow_answer, no_answer, ready_date, move_past_other_app]
+         slow_answer, no_answer, reopen_at_once, ready_date, move_past_other_app]
 
 
 def main():
