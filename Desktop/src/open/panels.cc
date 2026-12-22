@@ -59,6 +59,8 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -1860,6 +1862,17 @@ mojom::PanelModelPtr Panel::Model() {
         model->navigation.push_back(Item::New(
             "container:" + id, name.GetString(), "", id == data.container()));
       }
+      const auto profiles = g_browser_process->profile_manager()
+                                ->GetProfileAttributesStorage()
+                                .GetAllProfilesAttributesSortedForDisplay();
+      for (const auto* entry : profiles) {
+        if (profiles.size() > 1 && !entry->IsOmitted()) {
+          model->navigation.push_back(
+              Item::New("profile:" + entry->GetPath().AsUTF8Unsafe(),
+                        base::UTF16ToUTF8(entry->GetName()), "",
+                        entry->GetPath() == profile_->GetPath()));
+        }
+      }
     }
     for (const auto& item : downloads_->items()) {
       const bool complete =
@@ -3213,6 +3226,8 @@ void Panel::Activate(const std::string& id) {
       Update();
     } else if (id.starts_with("container:")) {
       SwitchLittleContainer(browser, id.substr(10));
+    } else if (id.starts_with("profile:")) {
+      SwitchLittleProfile(browser, base::FilePath::FromUTF8Unsafe(id.substr(8)));
     } else if (id.starts_with("reveal:") || id.starts_with("dismiss:")) {
       downloads_->Activate(id);
     } else {

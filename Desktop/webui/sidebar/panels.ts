@@ -452,22 +452,60 @@ function welcome(model: PanelModel, previous?: string) {
   }
 }
 
+// Another Profile has its own cookies and logins, so the page loads again.
+function confirmProfile(id: string, name: string) {
+  const sheet = element('div', '', 'picker confirm');
+  sheet.popover = 'auto';
+  sheet.role = 'alertdialog';
+  sheet.ariaLabel = 'Switch to ' + name;
+  sheet.append(
+      element('strong', 'Switch to ' + name + '?'),
+      element('p', 'Each Profile has different browser data, so this webpage might look a little different.'),
+      button('Switch', () => handler.activate(id), 'primary'),
+      button('Cancel', () => sheet.hidePopover()));
+  sheet.addEventListener('toggle', event => {
+    if ((event as ToggleEvent).newState === 'closed') {
+      sheet.remove();
+    }
+  });
+  // Outside the root: an update of the window builds the root again.
+  document.body.append(sheet);
+  sheet.showPopover();
+  sheet.querySelector('button')!.focus();
+}
+
 function little(model: PanelModel) {
   if (model.backEnabled) {
     const back = button('←', () => handler.back(), 'back-button');
     back.ariaLabel = 'Back';
     root.append(back);
   }
-  const container = model.navigation.find(item => item.selected);
+  const containers = model.navigation.filter(item => item.id.startsWith('container:'));
+  const profiles = model.navigation.filter(item => item.id.startsWith('profile:'));
+  const container = containers.find(item => item.selected);
   if (container) {
     const list = element('div', '', 'picker containers');
     list.popover = 'auto';
     const pill = button(container.label, () => list.togglePopover(), 'container');
     pill.ariaLabel = 'Container ' + container.label;
-    for (const item of model.navigation) {
+    for (const item of containers) {
       const option = button(item.label, () => {
         list.hidePopover();
         handler.activate(item.id);
+      });
+      option.dataset['id'] = item.id;
+      option.ariaPressed = String(item.selected);
+      list.append(option);
+    }
+    if (profiles.length) {
+      list.append(element('strong', 'Profile'));
+    }
+    for (const item of profiles) {
+      const option = button(item.label, () => {
+        list.hidePopover();
+        if (!item.selected) {
+          confirmProfile(item.id, item.label);
+        }
       });
       option.dataset['id'] = item.id;
       option.ariaPressed = String(item.selected);

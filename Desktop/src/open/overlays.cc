@@ -95,6 +95,7 @@
 #include "ui/aura/window_observer.h"
 #include "ui/aura/window_targeter.h"
 #include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
@@ -921,13 +922,18 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
       return;
     }
     profile_.Observe(profile);
-    if (!registered_) {
-#if BUILDFLAG(IS_MAC)
-      ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
-#else
-      ui::Accelerator key(ui::VKEY_L, ui::EF_ALT_DOWN);
-#endif
+    // The same chord as in the browser, also after the user changes it.
+    const auto binding = FindEffectiveShortcut(profile, "new-little-window");
+    const ui::Accelerator key(
+        binding ? static_cast<ui::KeyboardCode>(binding->code) : ui::VKEY_UNKNOWN,
+        ui::WebEventModifiersToEventFlags(binding ? binding->modifiers : 0));
+    if (registered_ && key != key_) {
+      listener->UnregisterAccelerators(this);
+      registered_ = false;
+    }
+    if (!registered_ && key.key_code() != ui::VKEY_UNKNOWN) {
       registered_ = listener->RegisterAccelerator(key, this);
+      key_ = key;
     }
   }
   void OnKeyPressed(const ui::Accelerator&) override;
@@ -942,6 +948,8 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
  private:
   base::ScopedObservation<Profile, ProfileObserver> profile_{this};
   bool registered_ = false;
+  ui::Accelerator key_;
+  base::TimeTicks pressed_;
 };
 #endif
 
@@ -1106,7 +1114,7 @@ class Host : public views::View,
     auto* text = row->AddChildView(std::make_unique<views::Label>(
         u"A global shortcut opened Little Open."));
     text->SetSubpixelRenderingEnabled(false);
-    text->SetBounds(16, 0, 340, 36);
+    text->SetBounds(16, 0, 290, 36);
     auto action = [](Host* host, bool disable) {
       if (disable) {
         host->prefs()->SetBoolean("open.keyboard.global_shortcuts", false);
@@ -1120,16 +1128,17 @@ class Host : public views::View,
     };
     auto* disable = row->AddChildView(std::make_unique<views::LabelButton>(
         base::BindRepeating(action, base::Unretained(this), true),
-        u"Disable global shortcuts"));
+        u"Turn Off"));
+    disable->SetTooltipText(u"Turn off global shortcuts");
     disable->SetRequestFocusOnPress(false);
     disable->SetTextSubpixelRenderingEnabled(false);
-    disable->SetBounds(365, 0, 202, 36);
+    disable->SetBounds(310, 0, 84, 36);
     auto* dismiss = row->AddChildView(std::make_unique<views::LabelButton>(
         base::BindRepeating(action, base::Unretained(this), false),
         u"Dismiss"));
     dismiss->SetRequestFocusOnPress(false);
     dismiss->SetTextSubpixelRenderingEnabled(false);
-    dismiss->SetBounds(575, 0, 96, 36);
+    dismiss->SetBounds(398, 0, 84, 36);
     ScheduleFieldResize();
   }
 #endif
@@ -1991,6 +2000,10 @@ Host* Get(views::View* view) {
 }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
+  // One press can arrive twice.
+  const auto now = base::TimeTicks::Now();
+  if (now - std::exchange(pressed_, now) < base::Milliseconds(50))
+    return;
   auto* profile = profile_.GetSource();
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     if (window->GetProfile() != profile || !window->GetWindow()->IsActive())
@@ -2144,7 +2157,7 @@ Window* OpenExternalLittleWindow(Profile* profile, const GURL& url) {
   }
 #endif
   auto* child = OpenLittleWindow(profile, url, container);
-  if (child) {
+  if (child && WindowSpaces::From(child).little()) {
     auto* host = Get(BrowserView::GetBrowserViewForBrowser(child));
     host->caller_activation_ = browser_activation;
     host->return_focus_ = std::move(restore);
