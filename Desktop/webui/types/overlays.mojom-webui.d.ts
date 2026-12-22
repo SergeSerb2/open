@@ -65,6 +65,7 @@ export interface UrlbarHandlerRemote {
   pickResult(id: string): void;
   selectResult(id: string): void;
   focusField(start: number, end: number): void;
+  showEditMenu(x: number, y: number): void;
   clearSearchMode(): void;
   searchSpaces(): void;
   clickNotification(revision: number, index: number): void;

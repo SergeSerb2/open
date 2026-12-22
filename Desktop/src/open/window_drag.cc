@@ -135,6 +135,7 @@ void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile())
     return;
   origin_ = mouse.PositionInScreen();
+  press_point_ = mouse.PositionInWidget();
   press_ = event.TimeStamp();
   tracking_ = true;
 }
@@ -247,8 +248,16 @@ void WindowDrag::Finish(bool started) {
     auto* widget = owner_->GetWidget();
     auto offset = gfx::ToRoundedPoint(origin_) -
                   widget->GetWindowBoundsInScreen().origin();
+    auto drag = weak_.GetWeakPtr();
     widget->RunMoveLoop(offset, views::Widget::MoveLoopSource::kMouse,
                         views::Widget::MoveLoopEscapeBehavior::kDontHide);
+#if !BUILDFLAG(IS_MAC)
+    // The system's move loop takes the release, so the page would keep a
+    // pressed button. AppKit passes the release on. A release that did reach
+    // the page has already reset this gesture and its weak pointers.
+    if (drag && host_.IsObserving())
+      Send(host_.GetSource(), Input::Type::kMouseUp, press_point_);
+#endif
   }
 }
 void WindowDrag::Simulate(gfx::PointF start,

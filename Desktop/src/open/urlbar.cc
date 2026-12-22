@@ -13,6 +13,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -31,6 +32,7 @@
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/ntp_tiles/custom_links_store.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
@@ -47,6 +49,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/url_util.h"
 
@@ -806,6 +809,20 @@ void Urlbar::FocusField(uint32_t start, uint32_t end) {
   field()->SetFocus(false);
   field()->SetSelectionBounds(gfx::Range(start, end));
   Update();
+}
+void Urlbar::ShowEditMenu(int32_t x, int32_t y) {
+  // The visible input is a read-only copy. Only the native field can paste.
+  // An NSMenu runs its own loop, so leave the page's message first.
+  gfx::Point screen(x, y);
+  views::View::ConvertPointToScreen(this, &screen);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Urlbar::RunEditMenu, weak_.GetWeakPtr(), screen));
+}
+void Urlbar::RunEditMenu(const gfx::Point& screen) {
+  field()->SetFocus(false);
+  owner()->GetLocationBarView()->omnibox_view()->ShowContextMenu(
+      screen, ui::mojom::MenuSourceType::kMouse);
 }
 void Urlbar::SelectResult(const std::string& id) {
   if (!std::ranges::contains(model_->results, id, &mojom::UrlbarResult::id))

@@ -53,6 +53,8 @@ interface UrlbarHandler {
   PickResult(string id);
   SelectResult(string id);
   FocusField(uint32 start, uint32 end);
+  // Opens the native field's edit menu at a point in the page.
+  ShowEditMenu(int32 x, int32 y);
   ClearSearchMode();
   SearchSpaces();
   ClickNotification(uint32 revision, uint32 index);

@@ -2,6 +2,7 @@
 #define OPEN_URLBAR_H_
 
 #include "base/callback_list.h"
+#include "base/memory/weak_ptr.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "open/floating_view.h"
 
@@ -45,6 +46,8 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void PickResult(const std::string& id) override;
   void Accept(const std::string& id, int modifiers);
   void FocusField(uint32_t start, uint32_t end) override;
+  void ShowEditMenu(int32_t x, int32_t y) override;
+  void RunEditMenu(const gfx::Point& screen);
   void ClearSearchMode() override;
   void SearchSpaces() override;
   void ClickNotification(uint32_t revision, uint32_t index) override;
@@ -59,6 +62,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   uint32_t revision_ = 0;
   std::vector<Button> buttons_;
   base::CallbackListSubscription spaces_changed_;
+  base::WeakPtrFactory<Urlbar> weak_{this};
 };
 
 enum class UrlbarClose { kDiscard, kDismiss, kBlur, kReplace };

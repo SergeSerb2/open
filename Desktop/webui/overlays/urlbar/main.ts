@@ -37,6 +37,11 @@ const render = mountUrlbar(document.body, {
 // The read-only input receives pointer selections. The native editor keeps
 // keyboard focus, so Blink cannot paint its caret or active selection for us.
 const input = document.querySelector<HTMLInputElement>('[data-open=urlbar-input]')!;
+input.addEventListener('contextmenu', event => {
+  event.preventDefault();
+  handler.focusField(input.selectionStart!, input.selectionEnd!);
+  handler.showEditMenu(Math.round(event.clientX), Math.round(event.clientY));
+});
 const bar = document.querySelector<HTMLElement>('[data-open=urlbar]')!;
 const spaces = document.createElement('button');
 spaces.dataset['open'] = 'urlbar-spaces';
