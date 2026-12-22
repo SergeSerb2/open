@@ -54,6 +54,17 @@ PAGES = {
       <textarea autocomplete=one-time-code aria-label=Token>{SECRET}</textarea>
       <input id=plain aria-label=Plain value=open><script>a.type = b.type = 'text'; c.type = 'button'; a.setAttribute('role', 'slider'); a.ariaLabel = 'Volume';
       b.setAttribute('role', 'heading'); b.ariaLabel = 'Topic';</script></html>""",
+    # Secret fields that are ignored in the accessibility tree but still painted on screen.
+    "/ignored-secrets": f"""<!doctype html><html lang=en><title>IgnoredSecrets</title>
+      <div aria-hidden="true"><input type=password id=ah value={SECRET}></div>
+      <div inert><input type=password id=inrt value={SECRET}></div>
+      <input type=password id=pres disabled role=presentation value={SECRET}>
+      <div style="position:relative;width:220px;height:40px;background:repeating-linear-gradient(45deg,#36c,#36c 10px,#fc3 10px,#fc3 20px)">
+        <input type=password id=over aria-hidden="true" value={SECRET}
+               style="position:absolute;inset:0;background:transparent;border:0;color:#000;opacity:0.5">
+      </div>
+      <input id=plain aria-label=Plain value=open>
+      <script>for (const el of [ah, inrt, pres, over]) el.type = 'text';</script></html>""",
     "/writer": """<title>Writer</title><button onclick="const w = window.open('', 'w');
       w.document.write('<title>Written</title><form id=f method=post action=/sent></form>'); w.f.submit()">Write</button>
       <button onclick="window.open('/auto')">Open auto</button>""",
@@ -1623,6 +1634,29 @@ class AgentFlows(Flows):
             time.sleep(.5)
             assert self.site.sent() == 0, self.site.seen
             browser.call("tab.close", tab=tab)
+            raw.close()
+
+    def check_ignored_secrets(self):
+        """Secret fields inside aria-hidden, inert, role=presentation, or translucent over a picture
+        are still marked and covered in screenshots. Without the repair, Blink omits ignored secret
+        fields from getFullAXTree so Page never adds them to secrets_ and shot captures their text."""
+        with self.start("agent-ignored-secrets") as browser:
+            agent = self.agent(level="interact")
+            agent.call("open", url=self.site.url("/ignored-secrets"))
+            assert SECRET not in agent.call("read", after=0)
+            raw = self.raw("Agent One")
+            tab = {"tab": self.tab("IgnoredSecrets")["id"]}
+            tree = raw.call("tree", **tab)["result"]
+            assert SECRET not in json.dumps(tree), tree
+            picture = lambda: raw.call("shot", **tab)["result"]
+            first = picture()
+            browser.call("page.eval", target=tab,
+                         js="for (const el of [ah, inrt, pres, over]) el.value = 'WWWWWW'; true")
+            assert picture() == first, "An ignored or translucent secret field showed in the picture"
+            assert browser.call("page.eval", target=tab, js="getComputedStyle(over).opacity") == "0.5"
+            # Positive control: changing the plain field changes the picture.
+            browser.call("page.eval", target=tab, js="plain.value = 'WWWWWW'; true")
+            assert picture() != first
             raw.close()
 
 
