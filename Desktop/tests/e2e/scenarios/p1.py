@@ -3091,7 +3091,10 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             interval=0.1,
             what="confirmed Reset All restored non-empty default library-toggle shortcut",
         )
-        set_click(b, w1, "#settings-close-btn")
+        if sys.platform == "darwin":
+            b.call("settings.close", native_button=True)
+        else:
+            set_click(b, w1, "#settings-close-btn")
         wait_until(
             lambda: not b.call("settings.state")["open"],
             timeout=5.0,

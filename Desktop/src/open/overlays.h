@@ -19,6 +19,7 @@
 class BrowserView;
 class BrowserWindowInterface;
 namespace views {
+class NativeWidget;
 class View;
 class WebView;
 class Widget;
@@ -49,9 +50,11 @@ FrameMode GetFrameMode(views::View* view);
 // never participates in sidebar layout or edge tracking.
 bool UsesSidebarLayout(BrowserView* view);
 #if BUILDFLAG(IS_MAC)
+views::NativeWidget* CreateMacDialogWidget(views::Widget* widget);
+int DialogTitlebarHeight(views::Widget* widget);
 int CaptionWidth(BrowserView* view);
 int FullscreenTopInset(views::View* view);
-base::ListValue WindowButtonFrames(BrowserView* view);
+base::ListValue WindowButtonFrames(views::Widget* widget);
 #endif
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
