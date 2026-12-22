@@ -68,8 +68,7 @@ export interface Space {
   readonly locked?: boolean;
   readonly id: string;
   readonly name: string;
-  // An emoji or a single character; null draws the dot in the switcher and
-  // no icon in the header.
+  // An emoji or a single character; null shows the first letter of the name.
   readonly icon: string | null;
   // An outside agent works in this Space. Paused: the person took over a tab.
   readonly agent?: { readonly name: string; readonly paused: boolean } | null;

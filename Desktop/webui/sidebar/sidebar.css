@@ -31,13 +31,8 @@
  */
 
 :root {
-  color-scheme: light;
   font-family: var(--open-font-ui);
   font-size: var(--open-font-size-ui);
-}
-
-:root[scheme='dark'] {
-  color-scheme: dark;
 }
 
 /* Corners stay round: Zen's superellipse (zen-theme.css:350-358) does not
@@ -98,6 +93,22 @@ svg[filled] {
 
   :root[card] & {
     display: none;
+  }
+
+  /* The weave lies over all Space colors at once, so a Space change moves no
+     texture. The native toolbar above has no weave, so it starts softly. */
+  @media not ((prefers-contrast: more) or (prefers-reduced-transparency: reduce)) {
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: var(--open-weave) 0 0 / 24px 24px;
+      mask: linear-gradient(transparent, black 72px);
+
+      :root[scheme='dark'] & {
+        opacity: 0.45;
+      }
+    }
   }
 }
 
@@ -207,6 +218,30 @@ svg[filled] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  position: relative;
+
+  /* A Space becomes active: for 300 ms the sun stands behind its cloth. The
+     color itself follows the fingers (space-pager.ts). */
+  @media not (prefers-reduced-motion: reduce) {
+    &[active]::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      /* A deep flame in dark: a brighter light takes quiet text below 4.5:1 in
+         the first frame, on the cloth and on a hovered row. */
+      background: radial-gradient(120% 60% at 50% 30%, light-dark(rgb(255 240 190 / 0.9), rgb(230 80 20 / 0.13)), transparent);
+      /* No hard line where the page meets the toolbar. */
+      mask-image: linear-gradient(transparent, black 160px);
+      opacity: 0;
+      transition: opacity 300ms ease-out;
+
+      @starting-style {
+        opacity: 1;
+      }
+    }
+  }
 }
 
 /* Space header (.zen-current-workspace-indicator, zen-workspaces.css:166-310) */
@@ -246,11 +281,6 @@ svg[filled] {
   height: var(--open-size-item-small);
   padding-top: 2px;
   font-size: 16px;
-  color: var(--open-contrast-80);
-
-  &[no-icon] {
-    display: none;
-  }
 }
 
 [data-open='space-name'] {
@@ -337,7 +367,6 @@ svg[filled] {
    ========================================================================== */
 
 [data-open='separator'] {
-  --open-separator-color: var(--open-separator);
   position: relative;
   display: flex;
   align-items: center;
@@ -363,15 +392,19 @@ svg[filled] {
 /* toolbarseparator */
 [data-open='separator-line'] {
   flex: 1;
-  height: 1px;
+  height: 2px;
   margin-block: auto;
   margin-inline: 4px 0;
-  background: var(--open-separator-color);
+  /* The seam between pinned and today tabs: a row of stitches with the fold
+     under it. The line ends in a stitch, and the button starts with a gap. */
+  background:
+    repeating-linear-gradient(270deg, var(--open-separator) 0 5px, transparent 5px 8px) 100% 0 / 100% 1px no-repeat,
+    linear-gradient(var(--open-fold), var(--open-fold)) 0 1px / 100% 1px no-repeat;
 }
 
-/* The 'Clear' button. At rest its background carries the line on to 4px
+/* The 'Clear' button. At rest its background carries the seam on to 4px
    before the row end and its label is hidden; with the pointer in the
-   sidebar the line stops at the button and the label shows at 50 %. */
+   sidebar the seam stops at the button and the label shows. */
 [data-open='clear-tabs'] {
   display: flex;
   align-items: center;
@@ -380,7 +413,9 @@ svg[filled] {
   font-size: 10px;
   font-weight: 500;
   pointer-events: none;
-  background: linear-gradient(var(--open-separator-color), var(--open-separator-color)) 0 50% / calc(100% - 4px) 1px no-repeat;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 3px, var(--open-separator) 3px 8px) 0 calc(50% - 0.5px) / calc(100% - 4px) 1px no-repeat,
+    linear-gradient(var(--open-fold), var(--open-fold)) 0 calc(50% + 0.5px) / calc(100% - 4px) 1px no-repeat;
 
   & > svg,
   & > [data-open='clear-tabs-label'] {
@@ -407,7 +442,7 @@ svg[filled] {
 
     & > svg,
     & > [data-open='clear-tabs-label'] {
-      opacity: 0.5;
+      opacity: 0.74;
     }
   }
 
@@ -461,6 +496,22 @@ svg[filled] {
     background: var(--open-selected-bg);
     box-shadow: var(--open-selected-shadow);
   }
+
+  /* Chosen with others, but not the active tab: thinner sail. */
+  [data-open='tab'][multiselected]:not([selected], [essential]) > & {
+    background: light-dark(rgb(255 252 245 / 0.55), rgb(251 243 228 / 0.15));
+    box-shadow: none;
+  }
+
+  /* One focus ring for every control. A row draws it on its own shape. */
+  [data-open='tab']:focus-visible > & {
+    outline: 2px solid var(--open-sky);
+    outline-offset: -1px;
+  }
+}
+
+[data-open='tab']:focus-visible {
+  outline: none;
 }
 
 [data-open='tab-content'] {
@@ -498,7 +549,7 @@ svg[filled] {
      (matching RssLiveFolder.sys.mjs:94-96 fallback). */
   [data-open='folder'][live-folder] [data-open='folder-items'] &[blank]:empty {
     background-color: currentColor;
-    opacity: 0.7;
+    opacity: 0.74;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3.5' cy='12.5' r='1.75' fill='black'/%3E%3Cpath d='M2.75 7.75A5.5 5.5 0 0 1 8.25 13.25M2.75 3.25A10 10 0 0 1 12.75 13.25' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
   }
 
@@ -516,12 +567,12 @@ svg[filled] {
   width: 10px;
   height: 10px;
   border-radius: 3px;
-  background: light-dark(white, #2b2b2b) center / contain no-repeat;
-  outline: 1.5px solid light-dark(white, #2b2b2b);
+  background: var(--open-sail) center / contain no-repeat;
+  outline: 1.5px solid var(--open-sail);
   pointer-events: none;
 
   &[blank] {
-    background-color: light-dark(#8a8a8a, #a0a0a0);
+    background-color: var(--open-icon);
   }
 }
 
@@ -566,7 +617,7 @@ svg[filled] {
   }
 
   & [data-open='tab-sublabel'] {
-    opacity: 0.6;
+    opacity: 0.74;
     transform: translateY(-6px);
   }
 }
@@ -586,7 +637,6 @@ svg[filled] {
   margin-top: -1px;
   border-radius: var(--open-radius-tab-button);
   cursor: pointer;
-  outline: none;
 
   & > svg {
     width: var(--open-size-item-xsmall);
@@ -625,7 +675,6 @@ svg[filled] {
   display: none;
   flex: none;
   border-radius: var(--open-radius-tab-button);
-  outline: none;
 }
 
 [data-open='tab-close'],
@@ -728,7 +777,7 @@ svg[filled] {
       width: 2.5px;
       height: var(--open-size-item-small);
       border-radius: 2px;
-      background: var(--open-reset-pin-divider);
+      background: var(--open-separator);
       transform: rotate(15deg) translateY(-50%);
     }
 
@@ -767,7 +816,7 @@ svg[filled] {
       }
 
       & > [data-open='tab-sublabel'] {
-        opacity: 0.6;
+        opacity: 0.74;
         transform: translateY(-6px);
       }
     }
@@ -807,7 +856,7 @@ svg[filled] {
   margin: var(--open-tab-margin);
   padding-inline: var(--open-tab-padding-inline);
   border-radius: var(--open-radius-item);
-  color: color-mix(in srgb, var(--open-text) 70%, transparent);
+  color: var(--open-text-quiet);
   transition: scale 0.1s ease;
 
   &:hover {
@@ -858,7 +907,7 @@ svg[filled] {
   }
 
   &:is(:hover, [hover]) > [data-open='tab-background'] {
-    background: var(--open-essential-hover-bg);
+    background: var(--open-active-bg);
   }
 
   /* Selected: an inner plate over a blurred, doubled copy of the favicon. */
@@ -885,13 +934,9 @@ svg[filled] {
       z-index: 0;
       margin: 2px;
       border-radius: calc(var(--open-radius-item) - 2px);
-      background: var(--open-essential-selected-bg);
+      background: light-dark(var(--open-selected-bg), rgb(251 243 228 / 0.24));
       transition: background 0.1s ease-in-out;
     }
-  }
-
-  &[selected]:hover > [data-open='tab-background']::before {
-    background: var(--open-essential-selected-bg-hover);
   }
 }
 
@@ -1094,8 +1139,8 @@ svg[filled] {
   }
 
   &[overdue] {
-    background: var(--open-accent);
-    color: light-dark(#fff, var(--open-text));
+    background: var(--open-flame);
+    color: var(--open-sail);
   }
 }
 
@@ -1206,7 +1251,7 @@ svg[filled] {
   font-size: 12px;
   line-height: 0;
   filter: grayscale(1);
-  opacity: 0.7;
+  opacity: 0.74;
   transition:
     filter 0.2s,
     opacity 0.2s,
@@ -1223,14 +1268,6 @@ svg[filled] {
     background-color: var(--open-element-bg);
   }
 
-  &[no-icon]::before {
-    content: '';
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--open-contrast-40);
-  }
-
   [icons-overflow] > & {
     flex: 0 0 16px;
     background: transparent;
@@ -1243,13 +1280,11 @@ svg[filled] {
       height: 4px;
       margin: auto;
       border-radius: 50%;
-      background: color-mix(in srgb, var(--open-accent) 10%, var(--open-contrast-40) 90%);
-      filter: saturate(140%) brightness(110%);
+      background: var(--open-icon);
       opacity: 0;
       transition: opacity 150ms ease-in-out;
     }
 
-    &::before,
     & > [data-open='space-button-icon'] {
       transition: opacity 150ms ease-in-out, scale 150ms ease-in-out;
     }
@@ -1261,7 +1296,6 @@ svg[filled] {
       opacity: 1;
     }
 
-    &::before,
     & > [data-open='space-button-icon'] {
       opacity: 0;
       scale: 0;
@@ -1299,30 +1333,37 @@ svg[filled] {
 #folder-editor,
 #live-folder-editor {
   width: min(200px, 95vw);
-  border: 1px solid var(--open-element-bg);
+  border: none;
   color: var(--open-text);
-  background: var(--open-window-bg);
+  background: var(--open-sail);
   border-radius: 10px;
-  box-shadow: 0 4px 16px #0002;
+  box-shadow: var(--open-lifted-shadow);
   padding: 6px;
 
   button,
-  input {
+  input:not([type=radio]) {
     font: inherit;
     border-radius: 6px;
     padding: 6px 8px;
   }
-  button:hover:not(:disabled) { background: var(--open-hover-bg); }
+  button:hover:not(:disabled, [value=save]) { background: var(--open-hover-bg); }
+  button[value=save] {
+    background: var(--open-sky);
+    color: var(--open-on-sky);
+  }
   button:disabled {
     opacity: 0.6;
     cursor: default;
   }
-  input {
+  input:not([type=radio]) {
     width: 100%;
     margin-block: 4px 8px;
+    border: none;
+    background: var(--open-element-bg);
+    color: inherit;
   }
-  label { display: block; }
-  label[hidden] { display: none; }
+  form > label { display: block; }
+  form > label[hidden] { display: none; }
 }
 
 [data-open='split'] {
@@ -1371,7 +1412,7 @@ svg[filled] {
   padding: 10px 12px;
   border-radius: var(--open-radius-item);
   background: var(--open-text);
-  color: var(--open-branding-bg);
+  color: var(--open-sail);
   box-shadow: var(--open-selected-shadow);
 }
 
@@ -1396,11 +1437,11 @@ svg[filled] {
   position: fixed;
   z-index: 10;
   inset-inline: 8px;
-  background: Canvas;
-  color: CanvasText;
+  background: var(--open-sail);
+  color: var(--open-text);
   border-radius: 12px;
   padding: 14px;
-  box-shadow: 0 4px 16px #0003;
+  box-shadow: var(--open-lifted-shadow);
 }
 
 #calendar-preview button {
@@ -1578,10 +1619,9 @@ svg[filled] {
   width: 100%;
   padding: 4px 6px;
   border-radius: var(--open-radius-item);
-  outline: var(--open-sidebar-notification-outline);
   outline-offset: -1.5px;
-  box-shadow: var(--open-sidebar-notification-shadow);
-  background-color: var(--open-sidebar-notification-bg);
+  box-shadow: var(--open-lifted-shadow);
+  background-color: var(--open-sail);
   color: var(--open-text);
   transform-origin: top center;
   transform: translateY(
@@ -1656,14 +1696,14 @@ svg[filled] {
   &[mic-muted] .icon-mic-on { display: none; }
   &[mic-muted] .icon-mic-off {
     display: block;
-    color: var(--open-media-blocked-fill);
+    color: var(--open-flame);
   }
 
   & .icon-cam-off { display: none; }
   &[camera-muted] .icon-cam-on { display: none; }
   &[camera-muted] .icon-cam-off {
     display: block;
-    color: var(--open-media-blocked-fill);
+    color: var(--open-flame);
   }
 
   &[media-position-hidden] [data-open='media-progress-row'] {
@@ -1737,7 +1777,7 @@ svg[filled] {
   overflow: hidden;
   white-space: nowrap;
   position: relative;
-  mask-image: linear-gradient(to left, transparent, var(--open-sidebar-notification-bg) 0.6em);
+  mask-image: linear-gradient(to left, transparent, var(--open-sail) 0.6em);
 }
 
 [data-open='media-title'],
@@ -1755,7 +1795,7 @@ svg[filled] {
 }
 
 [data-open='media-artist'] {
-  opacity: 0.7;
+  opacity: 0.74;
   font-size: smaller;
 
   &:empty {
@@ -1782,7 +1822,7 @@ svg[filled] {
 [data-open='media-duration'] {
   margin: 0 0 0 1px;
   font-size: x-small;
-  opacity: 0.7;
+  opacity: 0.74;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   flex: none;
@@ -1797,11 +1837,10 @@ svg[filled] {
   border-radius: 2px;
   background: linear-gradient(
     to right,
-    color-mix(in srgb, var(--open-accent) 70%, light-dark(black, white) 30%) var(--open-media-progress, 0%),
+    var(--open-text) var(--open-media-progress, 0%),
     var(--open-element-bg) var(--open-media-progress, 0%)
   );
   cursor: pointer;
-  outline: none;
 
   &::-webkit-slider-runnable-track {
     height: var(--open-media-progress-height);
@@ -1817,7 +1856,7 @@ svg[filled] {
     margin-top: calc(-0.5 * var(--open-media-progress-height));
     border-radius: 50%;
     border: none;
-    background: color-mix(in srgb, var(--open-accent) 70%, light-dark(black, white) 30%);
+    background: var(--open-text);
     transform: scale(0);
     transition: transform 0.15s ease-out;
   }
@@ -1847,7 +1886,7 @@ svg[filled] {
     background: center / contain no-repeat;
 
     &[blank] {
-      background-color: color-mix(in srgb, var(--open-accent) 70%, transparent 30%);
+      background-color: var(--open-icon);
     }
   }
 
@@ -1941,7 +1980,7 @@ svg[filled] {
   margin: 12px 8px;
   text-align: center;
   font-size: small;
-  color: var(--open-contrast-80);
+  color: var(--open-text);
 }
 
 [data-open='space-unlock'] {
@@ -1972,7 +2011,7 @@ svg[filled] {
   border-radius: var(--open-radius-item);
   background: var(--open-element-bg);
   font-size: small;
-  color: var(--open-contrast-80);
+  color: var(--open-text);
 
   &[paused] {
     flex-wrap: wrap;
@@ -2115,14 +2154,6 @@ svg[filled] {
   z-index: 10;
   pointer-events: none;
 
-  /* On the dark color of a Space, a gray row would look brown. */
-  &[space-theme] {
-    --open-drag-surface: light-dark(
-      color-mix(in srgb, var(--open-accent) 6%, white),
-      color-mix(in srgb, var(--open-accent) 34%, rgb(58, 58, 60))
-    );
-  }
-
   /* Holding at a side edge: the next Space comes from there. */
   &::before,
   &::after {
@@ -2136,12 +2167,12 @@ svg[filled] {
 
   &::before {
     left: 0;
-    background: linear-gradient(to right, color-mix(in srgb, var(--open-accent) 45%, transparent), transparent);
+    background: linear-gradient(to right, color-mix(in srgb, var(--open-sky) 45%, transparent), transparent);
   }
 
   &::after {
     right: 0;
-    background: linear-gradient(to left, color-mix(in srgb, var(--open-accent) 45%, transparent), transparent);
+    background: linear-gradient(to left, color-mix(in srgb, var(--open-sky) 45%, transparent), transparent);
   }
 
   [drag-edge='start'] > &::before,
@@ -2178,14 +2209,12 @@ svg[filled] {
     inset: var(--open-tab-margin);
     z-index: -1;
     border-radius: var(--open-radius-item);
-    background: var(--open-drag-surface);
-    box-shadow:
-      0 0 0 0.5px rgba(0, 0, 0, 0.12),
-      0 6px 18px rgba(0, 0, 0, 0.22);
+    background: var(--open-sail);
+    box-shadow: var(--open-lifted-shadow);
     transition: box-shadow var(--open-drag-motion), background-color var(--open-drag-motion);
 
     @starting-style {
-      box-shadow: 0 0 0 0 transparent, 0 0 0 transparent;
+      box-shadow: none;
     }
   }
 
@@ -2215,7 +2244,7 @@ svg[filled] {
 
     &::before,
     &::after {
-      box-shadow: 0 0 0 0 transparent, 0 0 0 transparent;
+      box-shadow: none;
     }
   }
 }
@@ -2228,8 +2257,8 @@ svg[filled] {
   height: 20px;
   padding-inline: 6px;
   border-radius: 10px;
-  background: var(--open-accent);
-  color: white;
+  background: var(--open-sky);
+  color: var(--open-on-sky);
   font-size: 11px;
   font-weight: 600;
   line-height: 20px;
@@ -2238,12 +2267,12 @@ svg[filled] {
 
 [data-open='folder'][drop-target] > [data-open='folder-label']::before {
   background: var(--open-selected-bg);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--open-accent) 60%, transparent);
+  box-shadow: 0 0 0 1.5px var(--open-sky);
 }
 
 [data-open='space-button'][drop-target] {
   background: var(--open-hover-bg);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--open-accent) 60%, transparent);
+  box-shadow: 0 0 0 1.5px var(--open-sky);
 }
 
 [data-open='drag-status'] {

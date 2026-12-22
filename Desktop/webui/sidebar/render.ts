@@ -206,6 +206,11 @@ function descendantTabs(items: readonly Item[]): Tab[] {
   return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
 }
 
+// A Space without an icon shows the first letter of its name.
+function spaceIcon(space: Space): string {
+  return space.icon ?? [...space.name.trim()][0]?.toUpperCase() ?? "";
+}
+
 function createSpaceButton(id: string): HTMLElement {
   const button = el("button", "space-button", { "data-id": id });
   button.append(el("span", "space-button-icon"));
@@ -214,13 +219,12 @@ function createSpaceButton(id: string): HTMLElement {
 
 function updateSpaceButton(button: HTMLElement, space: Space, active: boolean): void {
   toggle(button, "active", active);
-  toggle(button, "no-icon", space.icon === null);
   toggle(button, "locked", !!space.locked);
   toggle(button, "agent", !!space.agent);
   setAttr(button, "aria-label", space.name + (space.locked ? ", locked" : "") +
       (space.agent ? `, ${space.agent.name} works here` : ""));
   setAttr(button, "aria-pressed", String(active));
-  setText(button.firstElementChild!, space.icon ?? "");
+  setText(button.firstElementChild!, spaceIcon(space));
 }
 
 // Firefox fades a tab label only when it overflows (textoverflow); a Space
@@ -770,8 +774,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
           : active && model.authPending ? "Waiting for verification…" : "This Space is locked");
       toggle(view.unlock, "disabled", active && !!model.authPending);
       setText(view.name, space.name);
-      setText(view.icon, space.icon ?? "");
-      toggle(view.icon, "no-icon", space.icon === null);
+      setText(view.icon, spaceIcon(space));
       setTheme(view.space, page.theme);
     });
     setTheme(mediaControls.element, activePage.theme);

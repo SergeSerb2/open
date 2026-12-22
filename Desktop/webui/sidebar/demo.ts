@@ -14,11 +14,9 @@
 //   ?state=drag
 //          -> folders, a split, Essentials, a locked Space and 200 tabs in
 //             "Long" (drag.ts).
-//   ?state=lift
-//          -> five Spaces for the Lift look (brand/lift/README.md).
+//   ?state=cloths
+//          -> five Spaces with the colors of cloths.ts.
 //   ?side=left (default) | right
-//   ?brand=none (default) | lift
-//          -> loads tokens-lift.css, a proposal that no build packages.
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
@@ -28,9 +26,8 @@ import type { Item, MoveAnswer, MoveTarget, SidebarActions, SidebarModel, Space,
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "lift"],
+  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "cloths"],
   side: ["left", "right"],
-  brand: ["none", "lift"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -186,20 +183,16 @@ function dragSpaces(): Fixture {
   };
 }
 
-// The Lift dyes as the browser resolves them (brand/lift/tokens.py --json).
-const kCloth = {
-  sun: { light: "#fde8bd", dark: "#3c301a", accentLight: "#f9b939", accentDark: "#f9b939" },
-  sky: { light: "#d4e7f7", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
-  meadow: { light: "#cee1d4", dark: "#192f20", accentLight: "#2b7d44", accentDark: "#2b7d44" },
-  flame: { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
-  dusk: { light: "#e0d8fb", dark: "#352569", accentLight: "#6941ea", accentDark: "#6941ea" },
-} satisfies Record<string, SpaceTheme>;
+// Five cloths as the browser resolves them (brand/lift/tokens.py --json).
+const kCloths: readonly SpaceTheme[] = [
+  { light: "#fde8bd", dark: "#3c301a", accentLight: "#f9b939", accentDark: "#f9b939" },
+  { light: "#d4e7f7", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
+  { light: "#cee1d4", dark: "#192f20", accentLight: "#2b7d44", accentDark: "#2b7d44" },
+  { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
+  { light: "#e0d8fb", dark: "#352569", accentLight: "#6941ea", accentDark: "#6941ea" },
+];
 
-function liftSpaces(): Fixture {
-  // Without the brand, the same rows with today's nearest colors.
-  const lift = read("brand") === "lift";
-  const themes = lift ? [kCloth.sun, kCloth.sky, kCloth.meadow, kCloth.flame, kCloth.dusk]
-                      : [kThemes[1]!, kThemes[4]!, kThemes[2]!, kThemes[0]!, kThemes[9]!];
+function clothSpaces(): Fixture {
   const names = ["Morning", "Work", "Garden", "Kitchen", "Night"];
   const icons = ["🌤️", "💼", "🌱", "🍳", "🌙"];
   const kWave = favicon("#1a7f8e", 'path d="M1 10q3.5-6 7 0t7 0v5H1z"');
@@ -208,7 +201,7 @@ function liftSpaces(): Fixture {
   const kDrop = favicon("#c2410c", 'path d="M8 1c4 5 5 7 5 9a5 5 0 0 1-10 0c0-2 1-4 5-9z"');
   const pages = names.map((name, index): SpaceData => ({
     space: { id: name.toLowerCase(), name, icon: icons[index]! },
-    theme: themes[index]!,
+    theme: kCloths[index]!,
     pinned: [
       tab("Launch field", { favicon: kWave }),
       {
@@ -229,7 +222,7 @@ function liftSpaces(): Fixture {
 }
 
 const kFixtures: Record<State, () => Fixture> = {
-  lift: liftSpaces,
+  cloths: clothSpaces,
   default: () => oneSpace([], [tab(kNotes), tab(kHome, { active: true })]),
   essentials: () =>
     oneSpace([], [tab(kNotes), tab(kHome, { active: true })], Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`))),
@@ -315,13 +308,6 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 document.documentElement.setAttribute("side", read("side"));
-if (read("brand") === "lift") {
-  document.documentElement.setAttribute("brand", "lift");
-  const sheet = document.createElement("link");
-  sheet.rel = "stylesheet";
-  sheet.href = "tokens-lift.css";
-  document.head.append(sheet);
-}
 
 export const fixture = kFixtures[state]();
 
