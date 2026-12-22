@@ -11,7 +11,10 @@ export function rope(place: HTMLElement, sails: readonly HTMLElement[]) {
   const draw = () => {
     const box = place.getBoundingClientRect(), em = parseFloat(getComputedStyle(place).fontSize), rows = new Map<number, HTMLElement[]>();
     for (const sail of sails) {
-      const row = sail.offsetParent instanceof HTMLElement ? sail.offsetParent.offsetTop : 0;
+      let row = 0;
+      for (let at: Element|null = sail; at instanceof HTMLElement && at !== place; at = at.offsetParent) {
+        row += at.offsetTop;
+      }
       rows.set(row, [...rows.get(row) ?? [], sail]);
     }
     const ways: string[] = [], ties: string[] = [];

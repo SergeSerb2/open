@@ -222,8 +222,9 @@ class Live implements Scene {
     this.floor.speed += (-18 * this.floor.at - 2.6 * this.floor.speed) * seconds;
     this.floor.at += this.floor.speed * seconds;
     this.walked = mix(this.walked, this.flight ? 0 : STRIDE * Math.max(0, this.question), 1 - Math.exp(-seconds * (this.flight ? 4 : 1.7)));
-    if (this.question >= 0 && this.at > OPEN - 1) {
-      this.greeting = Math.max(0, this.greeting - seconds);
+    // The first question takes the place of the letters on the cloth.
+    if (this.question >= 0) {
+      this.greeting = Math.max(0, this.greeting - 2 * seconds);
     }
     const {shade} = this.lift, near = 1 - Math.exp(-seconds * 3);
     shade.deep = mix(shade.deep, this.shade.deep, near);

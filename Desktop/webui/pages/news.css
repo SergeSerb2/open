@@ -1,0 +1,380 @@
+/* "What is new". The scene stays in the window while the stops scroll over it.
+   A still sky is behind it, for the time before the first live picture and for
+   everybody who gets no live one. */
+
+main { position: relative; }
+
+.scene {
+  position: fixed;
+  inset: 0;
+  background: url("day.jpg") center / cover;
+
+  canvas {
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transition: opacity .3s;
+  }
+
+  .lit { opacity: 1; }
+}
+
+.stop {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  height: 170vh;
+  padding: 0 var(--side) 0;
+}
+
+.stop > .sail { display: none; }
+
+/* --- Still pictures -------------------------------------------------------------- */
+
+.still {
+  .stop {
+    isolation: isolate;
+    height: 100vh;
+    padding-bottom: clamp(24px, 6vh, 72px);
+  }
+
+  .card {
+    position: relative;
+    margin: 0;
+  }
+
+  .stop > .sail {
+    position: absolute;
+    top: 15vh;
+    right: calc(var(--side) + 3vw);
+    display: block;
+    width: min(60vw, 88vh);
+    rotate: -.6deg;
+    filter: drop-shadow(0 .8em 1.4em rgb(0 0 0 / .3));
+
+    canvas {
+      display: block;
+      width: 100%;
+      clip-path: shape(from 0 0, curve to 100% 0 with 50% .7%, line to 99.4% 98.4%, curve to 52% 98.7% with 76% 101%, curve to .5% 99.5% with 25% 96.6%, close);
+    }
+
+    /* Folds, and the hem at the upper edge. */
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0 .4% 2.5% 0;
+      background:
+        radial-gradient(60% 34% at 74% 104%, rgb(0 0 0 / .2), transparent),
+        linear-gradient(97deg, transparent 58%, rgb(255 255 255 / .13) 66%, rgb(0 0 0 / .09) 76%, transparent 88%),
+        linear-gradient(to bottom, rgb(0 0 0 / .13), transparent 3%);
+    }
+  }
+
+  .stop .strand { stroke: var(--dye-cream); }
+
+  .stop .tie { stroke: var(--dye-cream); }
+
+  .stop .twist { stroke: color-mix(in oklab, var(--open-on-sun) 45%, var(--dye-cream)); }
+}
+
+@media (prefers-color-scheme: dark) {
+  .scene { background-image: url("night.jpg"); }
+}
+
+/* The words are on a piece of sail, so that each one can be read on each sky. */
+.card {
+  position: sticky;
+  bottom: clamp(24px, 6vh, 72px);
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(27em, 100%);
+  margin-bottom: 76vh;
+  padding: 1.35em 1.6em 1.4em;
+  border-radius: .5em;
+  background: var(--open-weave), var(--open-sail);
+  box-shadow: 0 1.2em 2.6em rgb(0 0 0 / .26), var(--open-lifted-shadow);
+  outline: 1.5px dashed var(--open-separator);
+  outline-offset: -.5em;
+  font-size: 1.12em;
+  text-wrap: pretty;
+}
+
+.cover .card { max-width: min(31em, 100%); }
+
+.card h1 {
+  margin: .22em 0 .3em;
+  font-size: 3em;
+  text-wrap: balance;
+}
+
+/* The poster on the sail says it large. */
+.card:not(.bare) h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.bare h2 { font: 680 1.3em/1.25 var(--open-font-ui); }
+
+.when {
+  color: var(--open-text-quiet);
+
+  b {
+    margin-inline-end: .5em;
+    color: var(--open-ink);
+  }
+}
+
+/* A label of cloth for the kind of a change. */
+.kind {
+  display: block;
+  width: fit-content;
+  margin: 0 0 .7em;
+  padding: .16em .7em .2em;
+  border-radius: .3em;
+  color: var(--open-on-sun);
+  font: 680 1em/1.35 var(--open-font-ui);
+}
+
+.new { background: var(--open-sun); }
+
+.better { background: color-mix(in oklab, var(--dye-sky) 55%, var(--dye-cream)); }
+
+.fixed { background: color-mix(in oklab, var(--dye-green) 60%, var(--dye-cream)); }
+
+/* --- The way ----------------------------------------------------------------- */
+
+nav {
+  position: fixed;
+  top: 14vh;
+  right: calc(var(--side) * .5 - 1.6em);
+  bottom: 20vh;
+  z-index: 1;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: space-between;
+  width: 3.2em;
+  transition: opacity .3s;
+}
+
+.line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+
+  line {
+    stroke: var(--dye-cream);
+    stroke-width: .3em;
+  }
+
+  .twist {
+    stroke: var(--open-on-sun);
+    stroke-dasharray: .3em .25em;
+    stroke-opacity: .5;
+    stroke-width: .11em;
+  }
+}
+
+.knot {
+  position: relative;
+  width: 3.2em;
+  height: 1.6em;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: .4em 1.2em;
+    border-radius: 50%;
+    background: var(--dye-cream);
+    box-shadow: 0 0 0 .12em var(--open-on-sun);
+  }
+
+  span {
+    position: absolute;
+    top: 50%;
+    right: 3.4em;
+    padding: .25em .7em;
+    border-radius: .4em;
+    background: var(--open-sail);
+    box-shadow: var(--open-lifted-shadow);
+    color: var(--open-ink);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(-50%);
+    transition: opacity .15s;
+    pointer-events: none;
+  }
+
+  &:is(:hover, :focus-visible) span { opacity: 1; }
+
+  &:focus-visible {
+    border-radius: .4em;
+    outline: 3px solid var(--dye-cream);
+    box-shadow: 0 0 0 6px var(--open-on-sun);
+  }
+}
+
+.climber {
+  position: absolute;
+  bottom: calc(var(--up, 0) * (100% - 1.6em) - .9em);
+  left: 50%;
+  width: 2.7em;
+  margin-left: -1.35em;
+  filter: drop-shadow(0 .2em .4em rgb(0 0 0 / .35));
+  pointer-events: none;
+}
+
+.burner {
+  position: fixed;
+  right: var(--side);
+  bottom: clamp(24px, 6vh, 72px);
+  z-index: 1;
+  display: flex;
+  gap: .6em;
+  align-items: center;
+  padding: .75em 1.1em .8em;
+  border: none;
+  border-radius: .5em;
+  background: var(--open-weave), var(--open-sun);
+  box-shadow: 0 .9em 2em rgb(0 0 0 / .3), inset 0 .5px 0 #fff;
+  outline: 1.5px dashed color-mix(in srgb, var(--open-on-sun) 45%, transparent);
+  outline-offset: -.32em;
+  color: var(--open-on-sun);
+  font: 700 1.15em/1.2 var(--open-font-ui);
+  transition: translate .3s, opacity .3s;
+
+  svg {
+    width: 1.1em;
+    overflow: visible;
+  }
+
+  kbd {
+    background: color-mix(in oklab, var(--open-sun) 40%, var(--dye-cream));
+    color: var(--open-on-sun);
+    font-size: .82em;
+  }
+
+  &:hover .outer { scale: 1.12 1.3; }
+
+  &:active { translate: 0 .1em; }
+
+  &:focus-visible {
+    outline: 3px solid var(--open-on-sun);
+    box-shadow: 0 0 0 3px var(--dye-cream);
+  }
+}
+
+.outer {
+  fill: var(--dye-red);
+  transform-origin: 50% 90%;
+  transition: scale .25s cubic-bezier(.3, 1.8, .5, 1);
+}
+
+.inner { fill: var(--dye-cream); }
+
+.listed :is(nav, .burner) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* --- The plain list ------------------------------------------------------------ */
+
+.list {
+  position: relative;
+  isolation: isolate;
+  z-index: 2;
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 4.5em var(--side) 5em;
+  background: var(--open-weave), var(--page);
+  box-shadow: 0 -1em 3em rgb(0 0 0 / .25);
+
+  > h2 { font: 400 3.3em/1.05 'Dela Gothic One', var(--open-font-ui); }
+
+  > .when { margin: .8em 0 3.6em; }
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: .6em 0 auto;
+    border-top: 1.5px dashed var(--open-separator);
+  }
+}
+
+/* The newest changes hang on the rope, the older ones lie below it. */
+.list > .parts > .part {
+  padding: 1.5em 1.5em 1.2em;
+  border-radius: .3em;
+  background: var(--open-weave), var(--open-sail);
+  box-shadow: 0 .8em 1.6em rgb(0 0 0 / .1), var(--open-selected-shadow);
+  outline: 1.5px dashed var(--open-separator);
+  outline-offset: -.45em;
+}
+
+.parts {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(18em, 100%), 1fr));
+  gap: 2.8em 2.2em;
+  max-width: 84em;
+
+  li {
+    padding: .8em 0;
+    border-top: 1px solid var(--open-line);
+  }
+
+  li p { color: var(--open-text-quiet); }
+}
+
+details {
+  max-width: 84em;
+  margin-top: 1.4em;
+  border-top: 1.5px dashed var(--open-separator);
+
+  .parts { padding: .6em 0 1.6em; }
+}
+
+summary {
+  padding: 1em 0;
+  color: var(--open-text-quiet);
+
+  b { color: var(--open-ink); }
+
+  &:focus-visible {
+    border-radius: .4em;
+    outline: 2px solid var(--open-sky);
+  }
+}
+
+/* A narrow window: the sail is above, the words are below, the way is hidden. */
+@media (width <= 700px) {
+  nav { display: none; }
+
+  .burner kbd { display: none; }
+
+  .stop .card {
+    bottom: 7em;
+    margin-bottom: 86vh;
+  }
+
+  .still .stop .card {
+    bottom: 5em;
+    margin: 0;
+  }
+
+  .still .stop > .sail {
+    right: var(--side);
+    left: var(--side);
+    width: auto;
+  }
+}
