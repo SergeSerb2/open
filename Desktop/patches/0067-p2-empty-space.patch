@@ -41,14 +41,14 @@
 
 +  // The shared blank has no navigation history or Container of its own.
 +  // Open a real tab through the usual routing and insertion path.
-+  if (params->browser && params->disposition == Disposition::kCurrentTab) {
++  if (params->browser && params->disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) {
 +    auto* active = params->browser->GetTabStripModel()->GetActiveTab();
 +    if (active && open_desktop::OpenTabData::From(active).lock_tab() &&
 +        (!params->source_contents ||
 +         params->source_contents == active->GetContents())) {
 +      const auto& spaces = open_desktop::WindowSpaces::From(params->browser);
 +      if (spaces.empty_selection() && !spaces.Locked(spaces.active())) {
-+        params->disposition = Disposition::kNewForegroundTab;
++        params->disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
 +        params->source_contents = nullptr;
 +      }
 +    }

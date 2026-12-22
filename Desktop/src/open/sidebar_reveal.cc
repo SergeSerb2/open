@@ -8,6 +8,7 @@
 #include "open/sidebar_reveal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <utility>
@@ -45,7 +46,7 @@ constexpr size_t kMaxFrames = 600;
 
 // Progress of the 250 ms reveal at each percent of its time. It overshoots to
 // 1.010904 at 73%.
-constexpr float kSpring[] = {
+constexpr std::array kSpring = {
     0.f, 0.002748f, 0.010544f, 0.022757f, 0.038804f, 0.058151f, 0.080308f,
     0.104828f, 0.131301f, 0.159358f, 0.188662f, 0.21891f, 0.249828f, 0.281172f,
     0.312724f, 0.344288f, 0.375693f, 0.40679f, 0.437447f, 0.467549f, 0.497f,
@@ -78,7 +79,7 @@ float Settle(double t) {
   return 1 - (1 + kFrequency * t) * std::exp(-kFrequency * t);
 }
 
-constexpr const char* kHoldNames[] = {
+constexpr std::array kHoldNames = {
     "hover",    "user-show", "popup",   "flash",  "renaming",
     "dragging", "empty-tab", "editing", "bubble", "menu"};
 
@@ -500,8 +501,8 @@ void SidebarReveal::NativeMenuTracking(bool open) {
 }
 
 base::DictValue SidebarReveal::State() const {
-  constexpr const char* kPhases[] = {"docked", "hidden", "revealing", "shown",
-                                     "hiding"};
+  constexpr std::array kPhases = {"docked", "hidden", "revealing", "shown",
+                                  "hiding"};
   base::ListValue holds;
   for (auto hold : holds_)
     holds.Append(kHoldNames[static_cast<size_t>(hold)]);

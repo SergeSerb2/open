@@ -601,7 +601,7 @@ function confirmProfile(id: string, name: string) {
       button('Switch', () => handler.activate(id), 'primary'),
       button('Cancel', () => sheet.hidePopover()));
   sheet.addEventListener('toggle', event => {
-    if ((event as ToggleEvent).newState === 'closed') {
+    if (event.newState === 'closed') {
       sheet.remove();
     }
   });

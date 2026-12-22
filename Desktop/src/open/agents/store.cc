@@ -1,6 +1,7 @@
 #include "open/agents/store.h"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 #include "base/feature_list.h"
@@ -25,12 +26,12 @@
 namespace open_desktop::agents {
 namespace {
 
-constexpr std::pair<Level, std::string_view> kLevels[] = {
+constexpr auto kLevels = std::to_array<std::pair<Level, std::string_view>>({
     {Level::kOff, "off"},
     {Level::kRead, "read"},
     {Level::kInteract, "interact"},
     {Level::kFull, "full"},
-};
+});
 constexpr char kQuiet[] = "quiet";  // An id never has this form.
 
 BASE_FEATURE(kOpenAgentActions, base::FEATURE_DISABLED_BY_DEFAULT);
