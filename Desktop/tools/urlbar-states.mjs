@@ -516,7 +516,7 @@ async function sheet(host) {
   const page = await open(host);
   const names = Object.keys(kStates).filter(name => !only.length || only.includes(name));
   const cell = (name, theme) => `<img src="data:image/png;base64,${readFileSync(join(out, `${name}.${theme}.png`)).toString('base64')}">`;
-  const html = `<style>body{margin:24px;background:#777;font:600 22px system-ui;color:#fff}section{display:grid;grid-template-columns:repeat(4,820px);gap:12px;margin-bottom:28px}h2{grid-column:1/-1;font-size:22px;margin:0}img{width:820px;height:500px;object-fit:none;object-position:50% 38%;border-radius:8px}</style>` +
+  const html = `<style>body{margin:24px;background:#777;font:600 22px system-ui;color:#fff}section{display:grid;grid-template-columns:repeat(4,820px);gap:12px;margin-bottom:28px}h2{grid-column:1/-1;font-size:22px;margin:0}img{width:820px;height:540px;object-fit:none;object-position:50% 50%;border-radius:8px}</style>` +
       names.map(name => `<section><h2>${name}</h2>${Object.keys(kThemes).map(t => cell(name, t)).join('')}</section>`).join('');
   await page.size(3380, 800);
   await page.run(`document.documentElement.innerHTML = ${JSON.stringify(html)}; Promise.all([...document.images].map(i => i.decode()))`);
