@@ -102,15 +102,15 @@ SpaceColorPickerHost::~SpaceColorPickerHost() {
   spaces_sub_ = {};
 }
 
-SpaceColorPickerHost::PickerView* SpaceColorPickerHost::surface() const {
+SpaceColorPickerHost::PickerView* SpaceColorPickerHost::surface() {
   return static_cast<PickerView*>(view_.view());
 }
 
 bool SpaceColorPickerHost::IsOpen() const {
-  return surface() != nullptr;
+  return view_.view() != nullptr;
 }
 
-views::WebView* SpaceColorPickerHost::overlay() const {
+views::WebView* SpaceColorPickerHost::overlay() {
   return surface();
 }
 

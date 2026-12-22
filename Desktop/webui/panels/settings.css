@@ -636,6 +636,12 @@ body {
   gap: 12px;
 }
 
+.shortcuts-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .shortcuts-toolbar {
   display: flex;
   align-items: center;
@@ -728,13 +734,11 @@ body {
 }
 
 .shortcut-conflict {
+  min-width: 92px;
   height: 28px;
-  padding: 0 6px;
+  padding-block: 0;
   border-radius: 7px;
-  border: 1px solid var(--open-line);
-  background: var(--open-window-bg);
-  color: var(--open-text);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .shortcut-conflict:disabled {

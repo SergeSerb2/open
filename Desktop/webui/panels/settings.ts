@@ -1345,7 +1345,7 @@ function buildPanesOnce(): void {
     alertEl.setAttribute('role', 'alert');
     alertEl.hidden = true;
 
-    const groups = el('div');
+    const groups = el('div', 'shortcuts-groups');
     groups.id = 'shortcuts-groups';
 
     main.append(toolbar, alertEl, groups);
@@ -1743,7 +1743,7 @@ function updateShortcutsList(): void {
       });
       controls.appendChild(keyBtn);
 
-      const polSel = el('select', 'shortcut-conflict');
+      const polSel = el('select', 'pill-select shortcut-conflict');
       polSel.setAttribute('aria-label', `Website conflict policy for ${sc.title}`);
       polSel.disabled = sc.locked;
       for (const [val, label] of [

@@ -32,7 +32,7 @@ class SpaceColorPickerHost {
   bool Open(const std::string& space_id,
             std::optional<gfx::Point> anchor_in_browser);
   bool IsOpen() const;
-  views::WebView* overlay() const;
+  views::WebView* overlay();
 
   void OutsidePress(gfx::Point point);
   void CommitAndClose();
@@ -42,7 +42,7 @@ class SpaceColorPickerHost {
  private:
   class PickerView;
 
-  PickerView* surface() const;
+  PickerView* surface();
   mojom::SpaceColorModelPtr BuildModel() const;
   gfx::Point ComputeAnchor() const;
   std::string BuildThemeJson(
