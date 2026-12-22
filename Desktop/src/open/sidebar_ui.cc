@@ -1364,12 +1364,19 @@ class SidebarUI::Handler
                         const std::string& url,
                         const std::string& name,
                         CreateLiveFolderCallback callback) override {
-    if (!window_ || window_->GetProfile()->IsOffTheRecord() || type != "rss" ||
-        Refuses()) {
+    const bool is_rss = type == "rss";
+    const bool is_github_pr = type == "github:pull-requests";
+    const bool is_github_issues = type == "github:issues";
+    if (!window_ || window_->GetProfile()->IsOffTheRecord() ||
+        (!is_rss && !is_github_pr && !is_github_issues) || Refuses()) {
       return std::move(callback).Run(std::nullopt);
     }
     std::string trimmed;
     base::TrimWhitespaceASCII(url, base::TRIM_ALL, &trimmed);
+    if (trimmed.empty() && !is_rss) {
+      trimmed = is_github_pr ? "https://github.com/pulls"
+                             : "https://github.com/issues/assigned";
+    }
     GURL parsed(trimmed);
     if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS()) {
       if (auto* delegate =

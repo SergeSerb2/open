@@ -48,6 +48,22 @@ function rssGlyph(): SVGElement {
   );
 }
 
+// Own 11x11 branch glyph for GitHub Live Folders (hard rule 1).
+function githubGlyph(): SVGElement {
+  return node(
+    "g",
+    {
+      class: "live-github-glyph",
+      transform: "translate(9.5, 11.5) scale(0.56)",
+      style: "display: none; stroke: var(--open-folder-stroke); fill: none; stroke-width: 1.8; stroke-linecap: round;",
+    },
+    node("circle", { cx: "4.5", cy: "4", r: "1.8" }),
+    node("circle", { cx: "4.5", cy: "12.5", r: "1.8" }),
+    node("circle", { cx: "11.5", cy: "12.5", r: "1.8" }),
+    node("path", { d: "M4.5 5.8v4.9M11.5 10.7V7.5a2 2 0 0 0-2-2H7.2" }),
+  );
+}
+
 // state "open" skews the sheets apart (sidebar.css); active shows the dots
 // in place of the icon when a collapsed folder holds the active tab.
 export function folderIcon(): SVGElement {
@@ -68,6 +84,7 @@ export function folderIcon(): SVGElement {
       { class: "icon" },
       node("image", { href: "", x: "8.5", y: "10.5", width: "11", height: "11", preserveAspectRatio: "xMidYMid meet" }),
       rssGlyph(),
+      githubGlyph(),
     ),
     node(
       "g",
@@ -85,20 +102,29 @@ export function updateFolderIcon(
 ): void {
   const image = svg.querySelector<SVGImageElement>("g.icon > image");
   const rss = svg.querySelector<SVGGElement>("g.icon > g.live-rss-glyph");
-  if (!image || !rss) {
+  const github = svg.querySelector<SVGGElement>("g.icon > g.live-github-glyph");
+  if (!image || !rss || !github) {
     return;
   }
   if (liveFolder?.icon) {
     image.setAttribute("href", liveFolder.icon);
     image.style.display = "";
     rss.style.display = "none";
+    github.style.display = "none";
   } else if (liveFolder?.type === "rss") {
     image.setAttribute("href", "");
     image.style.display = "none";
     rss.style.display = "";
+    github.style.display = "none";
+  } else if (liveFolder?.type.startsWith("github:")) {
+    image.setAttribute("href", "");
+    image.style.display = "none";
+    rss.style.display = "none";
+    github.style.display = "";
   } else {
     image.setAttribute("href", "");
     image.style.display = "none";
     rss.style.display = "none";
+    github.style.display = "none";
   }
 }

@@ -221,8 +221,9 @@ function timeAgo(timestampMs: number): string {
 
 function liveFolderErrorLabel(error: string): string {
   switch (error) {
-    case 'github-no-auth': return 'Not signed in to GitHub';
+    case 'github-no-auth': return 'Sign in to GitHub';
     case 'github-no-filter': return 'Filter is not set';
+    case 'offline': return 'Offline';
     default: return 'Failed to update';
   }
 }
@@ -746,8 +747,12 @@ async function showMenu(target: Element, x: number, y: number) {
     if (id === activeSpace && !space.locked) {
       items.push(
           action('menu-new-folder', 'New Folder', () => create([], null)),
-          submenu('menu-live-folder', 'Live Folder', [
-            action('menu-new-rss-live-folder', 'RSS Feed',
+          submenu('menu-live-folder', 'New Live Folder', [
+            action('menu-new-github-prs-live-folder', 'GitHub Pull Requests',
+                () => void sidebar.createLiveFolder('github:pull-requests', '', 'GitHub Pull Requests')),
+            action('menu-new-github-issues-live-folder', 'GitHub Issues',
+                () => void sidebar.createLiveFolder('github:issues', '', 'GitHub Issues')),
+            action('menu-new-rss-live-folder', 'RSS Feed…',
                 () => editLiveFolderUrl('RSS Feed', '', value => {
                   void sidebar.createLiveFolder('rss', value, '');
                 })),

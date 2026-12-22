@@ -990,6 +990,42 @@ svg[filled] {
   }
 }
 
+[data-open='live-folder-state'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
+  color: var(--open-icon);
+  font-size: small;
+}
+
+[data-open='live-folder-state-text'] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-open='live-folder-state-action'] {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--open-radius-button);
+  background: var(--open-element-bg);
+  color: var(--open-text);
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  &:hover:active {
+    background: var(--open-active-bg);
+  }
+}
+
 [data-open='folder-reset'] {
   position: absolute;
   inset-block-start: var(--open-tab-margin);

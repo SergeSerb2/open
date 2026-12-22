@@ -254,12 +254,36 @@ function createFolder(id: string): HTMLElement {
 function liveFolderErrorTooltip(error: string): string {
   switch (error) {
     case "github-no-auth":
-      return "Sign back in to GitHub.";
+      return "Sign in to GitHub";
+    case "offline":
+      return "Offline. Try again.";
     case "github-no-filter":
       return "No filter set, nothing will be fetched.";
     default:
       return "Failed to update. Try again.";
   }
+}
+
+function createLiveFolderStateRow(
+    state: "empty" | "signed-out" | "offline" | "error",
+    message: string,
+    actionLabel?: string): HTMLElement {
+  const box = el("div", "live-folder-state", { "data-state": state, role: "status" });
+  if (actionLabel && !message) {
+    const btn = el("button", "live-folder-state-action", { type: "button" });
+    btn.textContent = actionLabel;
+    box.append(btn);
+    return box;
+  }
+  const text = el("span", "live-folder-state-text");
+  text.textContent = message;
+  box.append(text);
+  if (actionLabel) {
+    const btn = el("button", "live-folder-state-action", { type: "button" });
+    btn.textContent = actionLabel;
+    box.append(btn);
+  }
+  return box;
 }
 
 function descendantTabs(items: readonly Item[]): Tab[] {
@@ -809,6 +833,10 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
         }
         return actions.unloadFolder(folderId);
       }
+      case "live-folder-state-action": {
+        const folderId = button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!;
+        return actions.retryLiveFolder?.(folderId);
+      }
       case "folder-label": {
         hideFolderPreview();
         return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
@@ -1015,7 +1043,24 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       }
 
       const items = data.collapsed ? revealed : data.items;
-      place(row.querySelector(':scope > [data-open="folder-items"]')!, grouped(items, pinnedItem));
+      const children = grouped(items, pinnedItem);
+      if (live && !data.collapsed) {
+        if (live.error === "github-no-auth") {
+          children.unshift(createLiveFolderStateRow("signed-out", "", "Sign in to GitHub"));
+        } else if (live.error === "offline") {
+          children.unshift(createLiveFolderStateRow("offline", "Offline", "Retry"));
+        } else if (live.error && items.length === 0) {
+          children.unshift(createLiveFolderStateRow("error", "Could not update", "Retry"));
+        } else if (!live.loading && !live.error && live.lastFetchedMs > 0 && items.length === 0) {
+          const emptyMsg = live.type === "github:pull-requests"
+            ? "No open pull requests"
+            : live.type === "github:issues"
+              ? "No open issues"
+              : "No items yet";
+          children.push(createLiveFolderStateRow("empty", emptyMsg));
+        }
+      }
+      place(row.querySelector(':scope > [data-open="folder-items"]')!, children);
       return row;
     };
 
