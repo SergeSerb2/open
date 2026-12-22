@@ -310,11 +310,11 @@ class Agent:
 
 class AgentFlows(Flows):
     @contextlib.contextmanager
-    def start(self, name, features="OpenAgentActions"):
+    def start(self, name, *switches, features="OpenAgentActions"):
         site = Site()
         self.agents = []
         try:
-            with self.open(name, *([f"--enable-features={features}"] if features else []), headless=False) as (browser, fixtures):
+            with self.open(name, *([f"--enable-features={features}"] if features else []), *switches, headless=False) as (browser, fixtures):
                 self.browser, self.site = browser, site
                 self.folder = browser.profile_dir / "agent"
                 self.window, self.space, self.start_tab = bootstrap_start(browser, fixtures)
@@ -1270,7 +1270,9 @@ class AgentFlows(Flows):
 
     def check_cover(self):
         """A floating window cannot cover the question. A page of an agent gets a tab instead of one."""
-        with self.start("agent-cover") as browser:
+        # The switch sizes the floating window too. It opens at the lower right,
+        # and at this size it lies over the question on a 2560 x 1440 screen.
+        with self.start("agent-cover", "--window-size=1900,1100") as browser:
             agent = self.agent(level="interact")
             self.visit(agent, "/act", "localhost")
             tab = self.tab("Act")["id"]
