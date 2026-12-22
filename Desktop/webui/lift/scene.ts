@@ -7,7 +7,7 @@ import {Cloth, STEP, surface} from './cloth.js';
 import {ENVELOPE, PLACE, RIPPLES, SWELLS, crown, room} from './envelope.js';
 import {Device, FULL, nextFrame} from './gl.js';
 import type {Grid, Program, Target} from './gl.js';
-import {CLOTH, CROWN, CROWN_VERTEX, HAZE, ROPE, ROPE_VERTEX, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
+import {CLOTH, CROWN, CROWN_VERTEX, HAZE, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
 import {letters} from './letters.js';
 import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
 import {HULL, WIDE} from './outside.js';
@@ -31,6 +31,7 @@ export interface Weather {
   blind: number;     // how bright the sky is for eyes that come from inside
   outside: boolean;
   wind: number;
+  lean: number;      // how far the wind leans the balloon, in radians
   calm: number;      // 1 is a flat sail with the true colors of the page
 }
 
@@ -59,7 +60,7 @@ export function pixels(width: number, height: number, ratio: number): [number, n
 export class Lift {
   readonly weather: Weather = {
     front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, calm: 0};
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
 
@@ -72,14 +73,12 @@ export class Lift {
   private hazePass: Program;
   private clothPass: Program;
   private crownPass: Program;
-  private ropePass: Program|undefined;
   private wordsPass: Program|undefined;
   private away: Away|undefined;
   private gone = false;
   private sheet: Grid;
   private farSheet: Grid;
   private disc: Grid;
-  private cord: Grid;
   private quad: Grid;
   private words: {texture: WebGLTexture, box: number[]};
   private shown = 0;
@@ -111,7 +110,6 @@ export class Lift {
     this.sheet = device.grid(CELLS[0], CELLS[1]);
     this.farSheet = device.grid(FAR_CELLS[0], FAR_CELLS[1]);
     this.disc = device.grid(48, 6);
-    this.cord = device.grid(128, 1);
     this.sunMap = device.target(SUN_SIZE, SUN_SIZE, gl.RGBA16F, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE, true, 5);
     this.creases = device.target(1024, 1024, gl.RGBA8, gl.LINEAR_MIPMAP_LINEAR, gl.REPEAT);
     if (aniso) {
@@ -155,9 +153,8 @@ export class Lift {
       return;
     }
     this.cloth.wake();
-    this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
     this.frame(STEP);
-    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * canvas.height / canvas.width);
+    const work = build(device, this.quad, WIDE * canvas.height / canvas.width);
     let made = work.next();
     while (!made.done) {
       await nextFrame();

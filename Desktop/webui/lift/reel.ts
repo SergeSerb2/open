@@ -67,8 +67,10 @@ export function arrival(t: number, square: Eye): {weather: Partial<Weather>, eye
   const at = blend(blend(back, blend(HANGING.at, [-1.5, -13.6, -.2], hold), down), square.at, calm);
   const ahead: Vec = [at[0], 0, mix(at[2], HULL[2] + 6.2, away)];
   const look = blend(blend(ahead, HANGING.look, down), square.look, calm);
+  // Free of the ground, the balloon leans into the wind.
+  const lean = smooth(.3, 3.6, s) * (.17 + .02 * Math.sin(s * .8));
   return {
-    weather: {outside: true, flame, twist, veil: 1 - smooth(0, .4, s), blind: mix(1.25, 1, smooth(0, 1.2, s)), wind: 1 - .8 * smooth(6.6, 9, s), calm: smooth(9.2, 11.6, s)},
+    weather: {outside: true, lean, flame, twist, veil: 1 - smooth(0, .4, s), blind: mix(1.25, 1, smooth(0, 1.2, s)), wind: 1 - .8 * smooth(6.6, 9, s), calm: smooth(9.2, 11.6, s)},
     eye: {at, look, up: [0, 0, 1], tall: mix(mix(.5956, HANGING.tall, down), square.tall, calm)},
   };
 }

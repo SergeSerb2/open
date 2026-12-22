@@ -5,39 +5,32 @@ import type {Weave} from './cloth.js';
 import {GORES, PIVOT, ROWS} from './envelope.js';
 import {FILM, NYLON} from './light.js';
 import type {Vec} from './math.js';
-import {SKY} from './sky.js';
-import {FLAME} from './tokens.js';
 
 export const HULL: Vec = [0, 1.2, 5.9];  // the mouth of the person's balloon
 export const RING: Vec = [0, 1.2, 4.75];
 export const WIDE = 11.2;
+export const HEM = 8;  // rows of points around the hem
 export const EYELETS = [.012, .18, .34, .5, .66, .82, .988];
 
-export const FLEET: Array<{at: Vec, turn: number, colors: [string, string, string]}> = [
-  {at: [-62, 130, 6], turn: .4, colors: ['#1488c9', '#fff3dc', '#1488c9']},
-  {at: [70, 190, -22], turn: 1.2, colors: ['#1488c9', '#fff3dc', '#24408f']},
-  {at: [-150, 330, -40], turn: 2.2, colors: ['#1fa67a', '#ffb52b', '#1fa67a']},
-  {at: [124, 420, 52], turn: .1, colors: ['#ff7a1a', '#fff3dc', '#e23b2e']},
-  {at: [-34, 520, -78], turn: 1.9, colors: ['#24408f', '#ffb52b', '#24408f']},
-  {at: [28, 760, 26], turn: 2.8, colors: ['#e23b2e', '#ffb52b', '#e23b2e']},
-  {at: [23, 44, -19], turn: .7, colors: ['#e23b2e', '#ffb52b', '#fff3dc']},
-  {at: [-30, 72, 10], turn: 1.4, colors: [FLAME, '#fff3dc', FLAME]},
-  {at: [52, 260, 24], turn: 2.0, colors: ['#1fa67a', '#fff3dc', '#1fa67a']},
-  {at: [44, 118, 30], turn: 0, colors: ['#ffb52b', '#fff3dc', '#ffb52b']},
-  {at: [-88, 240, 44], turn: .9, colors: ['#ff7a1a', '#24408f', '#fff3dc']},
-];
-
-const EYE = `
+export const EYE = `
 uniform mat4 uView;
 uniform vec3 uEye;`;
 
-const HULL_SHAPE = `
+export const HULL_SHAPE = `
 uniform sampler2D uRest;
 uniform float uTwist;
-vec3 hull(vec2 cell, vec2 cells, out vec3 normal, out vec2 at) {
+// The wind leans a balloon together with its ropes.
+vec3 lean(vec3 p, vec2 by) { return vec3(p.x * by.x + p.z * by.y, p.y, p.z * by.x - p.x * by.y); }
+// The thick hem around the mouth. t runs from its inner side to its top.
+vec3 hem(float a, float t, float mouth, float thick, out vec3 normal) {
+  float turn = 3.14159265 * (1. + 1.4 * t);
+  normal = vec3(vec2(cos(a), sin(a)) * cos(turn), sin(turn));
+  return vec3(vec2(cos(a), sin(a)) * mouth, 0.) + normal * thick;
+}
+vec3 hull(vec2 cell, vec2 cells, float gores, out vec3 normal, out vec2 at) {
   // Stripe 8 looks at the person, as it does inside.
   float a = cell.x / cells.x * 6.2831853 + 1.374 + uTwist * (cell.y / cells.y - ${PIVOT}), row = cell.y / cells.y * ${ROWS - 1}.;
-  float g = cell.x / cells.x * ${GORES}.;
+  float g = cell.x / cells.x * gores;
   int j = min(int(row), ${ROWS - 2});
   vec4 p = texelFetch(uRest, ivec2(j, 0), 0), q = texelFetch(uRest, ivec2(j + 1, 0), 0);
   vec3 r = mix(p.xyz, q.xyz, row - float(j));
@@ -56,15 +49,22 @@ layout(location = 0) in vec2 aCell;
 ${EYE}${HULL_SHAPE}
 uniform vec2 uCells;
 uniform vec3 uHull;
+uniform vec3 uKnot;
+uniform vec2 uLean;
 out vec3 vPlace;
 out vec3 vNormal;
 out vec2 vCloth;
 void main() {
-  vPlace = hull(aCell, uCells, vNormal, vCloth) + uHull;
+  // The first rows are the hem.
+  float row = aCell.y - ${HEM}.;
+  vec3 p = row < 0. ? hem(aCell.x / uCells.x * 6.2831853, aCell.y / ${HEM - 1}., 1.75, .13, vNormal) : hull(vec2(aCell.x, row), uCells, ${GORES}., vNormal, vCloth);
+  if (row < 0.) vCloth = vec2(aCell.x / uCells.x * ${GORES}., -1.);
+  vPlace = lean(p + uHull - uKnot, uLean) + uKnot;
+  vNormal = lean(vNormal, uLean);
   gl_Position = uView * vec4(vPlace, 1.);
 }`;
 
-const DAY = `
+export const DAY = `
 uniform vec3 uSunward;
 uniform vec3 uDaylight;
 vec3 shell(vec3 n) {
@@ -79,9 +79,11 @@ uniform sampler2D uCreases;
 uniform vec3 uFlame;
 uniform vec3 uHull;
 uniform vec4 uVeil;
+uniform vec3 uCord;
 out vec4 outColor;
 void main() {
   Nylon c = nylon(vCloth, fwidth(vCloth));
+  if (vCloth.y < -.5) c = Nylon(uCord, 0., 0.);
   vec3 view = normalize(uEye - vPlace);
   vec3 n = normalize(vNormal);
   float within = step(dot(n, view), 0.);
@@ -99,75 +101,13 @@ void main() {
   outColor = vec4(mix(film(mix(out_ + uDaylight * shine + stain * warm * .5, in_ + dye * warm, within)), uVeil.rgb, uVeil.a), 1.);
 }`;
 
-// Other people's balloons: envelope, basket and lines in one shape. Rows 0-3
-// are the basket, the others the envelope.
-export const FLEET_ROWS = 28;
-export const FLEET_VERTEX = `
-layout(location = 0) in vec2 aCell;
-${EYE}${HULL_SHAPE}
-uniform vec4 uFleet[11];
-uniform vec3 uHues[33];
-uniform float uTime;
-out vec3 vPlace;
-out vec3 vNormal;
-out vec2 vGore;
-flat out vec3 vHue[3];
-flat out float vBasket;
-void main() {
-  vec4 at = uFleet[gl_InstanceID];
-  for (int i = 0; i < 3; i++) vHue[i] = uHues[gl_InstanceID * 3 + i];
-  vec2 cloth;
-  vec3 p;
-  vBasket = aCell.y < 4. ? 1. : 0.;
-  if (aCell.y < 4.) {
-    float a = aCell.x / 64. * 6.2831853;
-    vec2 c = vec2(cos(a), sin(a));
-    float square = min(1. / max(abs(c.x), abs(c.y)), 1.25);
-    float r = aCell.y < 1. ? 0. : .85;
-    p = vec3(c * square * r, -4.05 + (aCell.y > 2. ? 1.3 : 0.));
-    vNormal = vec3(c, .1);
-    cloth = vec2(aCell.x * .5, aCell.y > 2. ? 6. : 0.);
-    if (aCell.y > 2.) p.xy *= 1.08;
-  } else {
-    p = hull(vec2(aCell.x, aCell.y - 4.), vec2(64., ${FLEET_ROWS - 4}.), vNormal, cloth);
-  }
-  vGore = cloth;
-  float a = at.w + .05 * sin(uTime * .13 + at.x), s = sin(a), k = cos(a);
-  mat3 turn = mat3(k, s, 0., -s, k, 0., 0., 0., 1.);
-  vNormal = turn * vNormal;
-  vPlace = turn * p + at.xyz + vec3(0., 0., .5 * sin(uTime * .21 + at.y));
-  gl_Position = uView * vec4(vPlace, 1.);
-}`;
-
-export const FLEET_CLOTH = FILM + EYE + SKY + DAY.replace('uniform vec3 uSunward;', '') + `
-in vec3 vPlace;
-in vec3 vNormal;
-in vec2 vGore;
-flat in vec3 vHue[3];
-flat in float vBasket;
-out vec4 outColor;
-void main() {
-  vec3 n = normalize(vNormal), ray = vPlace - uEye;
-  float far = length(ray);
-  int i = int(mod(floor(vGore.x), 3.));
-  if (vHue[0] == vHue[2]) i = int(mod(floor(vGore.x), 2.));
-  // Wicker: rows of bent cane, and a round rim.
-  float row = floor(vGore.y), fine = clamp(1.5 - fwidth(vGore.y) * 2., 0., 1.);
-  float cane = sqrt(max(0., 1. - pow(fract(vGore.y) * 2. - 1., 2.))) * (.8 + .2 * sin((vGore.x + row * .5) * 6.2831853));
-  vec3 basket = row > 4. ? vec3(.30, .075, .022) : vec3(.62, .27, .075) * mix(.72, .35 + .65 * cane, fine);
-  vec3 dye = mix(vHue[i], basket, vBasket);
-  float lit = max(0., dot(n, uSunward)), behind = max(0., -dot(n, uSunward));
-  float seam = smoothstep(.06, .0, min(fract(vGore.x), 1. - fract(vGore.x))) * (1. - vBasket);
-  vec3 c = dye * (1. - .3 * seam) * (uDaylight * lit * .92 + shell(n) + uDaylight * behind * .12);
-  outColor = vec4(film(mix(c, heaven(vec3(ray.xy / far, .05)), 1. - exp(-far * .0009))), 1.);
-}`;
-
-// Straight lines: ropes, the ring's lines, and the lines of the other baskets.
+// Straight lines: from the sail to the ring, and the ropes of each balloon.
+export const LINES = 64;
 export const LINE_VERTEX = `
 layout(location = 0) in vec2 aCell;
 ${EYE}
-uniform vec4 uFrom[104];
-uniform vec4 uTo[104];
+uniform vec4 uFrom[${LINES}];
+uniform vec4 uTo[${LINES}];
 uniform float uThin;
 out vec2 vLine;
 out vec3 vPlace;
