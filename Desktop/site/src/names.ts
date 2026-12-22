@@ -53,3 +53,11 @@ export function names(): OffscreenCanvas {
   });
   return canvas;
 }
+
+// The letters in main memory, so that the scene can take them at once.
+export function ready(letters: () => OffscreenCanvas): OffscreenCanvas {
+  const canvas = new OffscreenCanvas(1280, 1024), pen = canvas.getContext('2d', {willReadFrequently: true})!;
+  pen.drawImage(letters(), 0, 0);
+  pen.getImageData(0, 0, 1, 1);
+  return canvas;
+}

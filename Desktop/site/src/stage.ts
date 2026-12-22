@@ -5,7 +5,7 @@ import {clamp} from '../../webui/lift/math.js';
 import {Lift, pixels} from '../../webui/lift/scene.js';
 import {FILLED, LANDED, SHAPE, flight, portrait} from './flight.js';
 import {fleet} from './fleet.js';
-import {hello, names} from './names.js';
+import {hello, names, ready} from './names.js';
 
 export interface Page {
   canvas: HTMLCanvasElement;
@@ -33,6 +33,7 @@ export class Stage {
   private late: number[] = [];
   private level = 0;
   private sewn = -1;
+  private cut = [hello, names].map(ready);  // cut before the flight, because it takes longer than a frame
   private view: [number, number] = [1, 1];
   private stops: Array<[from: number, to: number]> = [];
   private dead = false;
@@ -167,7 +168,7 @@ export class Stage {
     const sewn = place < .51 ? 0 : 1;
     if (sewn !== this.sewn) {
       this.sewn = sewn;
-      lift.sew(sewn ? names() : hello());
+      lift.sew(this.cut[sewn]!);
     }
     const {weather, eye} = flight({
       place, filled, time: lift.time, size: this.view, window: () => page.window.getBoundingClientRect()});
