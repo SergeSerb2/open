@@ -29,6 +29,10 @@ class OverlayPipe : public base::SupportsUserData::Data {
   static void Attach(content::WebContents* contents, Interface* handler) {
     contents->SetUserData(&key_, std::make_unique<OverlayPipe>(handler));
   }
+  // Drops the pipe while the page finishes an exit animation.
+  static void Detach(content::WebContents* contents) {
+    contents->RemoveUserData(&key_);
+  }
   static void Bind(content::WebContents* contents,
                    mojo::PendingReceiver<Interface> receiver) {
     if (auto* pipe = static_cast<OverlayPipe*>(contents->GetUserData(&key_))) {

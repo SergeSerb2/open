@@ -1506,7 +1506,7 @@ class Host : public views::View,
     if (panels.Find("library"))
       panels.Dismiss();
     if (bar()) {
-      bool toggle = newtab && bar()->newtab();
+      const bool toggle = newtab == bar()->newtab();
       CloseUrlbar(view_,
                   toggle ? UrlbarClose::kDismiss : UrlbarClose::kReplace);
       if (toggle)
@@ -2247,7 +2247,7 @@ void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
   const bool retain = reason == UrlbarClose::kBlur && host->RetainDraftOnBlur();
   if (newtab &&
       (reason == UrlbarClose::kDismiss || reason == UrlbarClose::kBlur)) {
-    host->saved_query = field->GetText();
+    host->saved_query = host->bar()->typed();
     host->clear_query.Start(
         FROM_HERE,
         base::Milliseconds(
@@ -2255,8 +2255,13 @@ void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
         base::BindOnce([](Host* host) { host->saved_query.clear(); },
                        base::Unretained(host)));
   }
-  {
+  // A draft that stays in the address pill keeps only what the user typed.
+  if (retain && field->GetText() != host->bar()->typed())
+    field->SetUserText(host->bar()->typed(), false);
+  if (reason == UrlbarClose::kReplace) {
     auto removed = host->RemoveChildViewT(host->bar());
+  } else {
+    host->bar()->Retire();
   }
   if (newtab)
     WindowSpaces::From(host->window()).NotifyChanged();
