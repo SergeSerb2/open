@@ -323,27 +323,30 @@ void SidebarReveal::OnCompositingShuttingDown(ui::Compositor*) {
 
 void SidebarReveal::Pointer(gfx::Point point) {
   pointer_ = point;
+  cursor_ = display::Screen::Get()->GetCursorScreenPoint();
   Track();
 }
 
 void SidebarReveal::PointerLost() {
   poll_.Stop();
   SetHovered(false);
-  SetHold(Hold::kHover, false);
+  Leave();
 }
 
 void SidebarReveal::Poll() {
   if (!hovered_ && !Holds(Hold::kHover))
     return poll_.Stop();
-  gfx::Point point = display::Screen::Get()->GetCursorScreenPoint();
-  views::View::ConvertPointFromScreen(view_, &point);
-  if (pointer_ == point) {
-    // A pointer that rests in the window sends an event when it moves again,
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+  if (cursor_ == cursor) {
+    // A cursor that rests in the window sends an event when it moves again,
     // also when it leaves. Outside the window only this timer sees it.
-    if (view_->GetLocalBounds().Contains(point))
+    if (view_->GetBoundsInScreen().Contains(cursor))
       poll_.Stop();
     return;
   }
+  cursor_ = cursor;
+  gfx::Point point = cursor;
+  views::View::ConvertPointFromScreen(view_, &point);
   pointer_ = point;
   Track();
 }
@@ -367,15 +370,21 @@ void SidebarReveal::Track() {
     if (edge || near || inside()) {
       leave_.Stop();
       SetHold(Hold::kHover, true);
-    } else if (Holds(Hold::kHover) && !leave_.IsRunning()) {
-      leave_.Start(FROM_HERE, kLeaveDelay,
-                   base::BindOnce(&SidebarReveal::SetHold,
-                                  base::Unretained(this), Hold::kHover, false));
+    } else {
+      Leave();
     }
   }
   SetHovered(inside());
   if (!poll_.IsRunning() && (hovered_ || Holds(Hold::kHover)))
     poll_.Start(FROM_HERE, kPollInterval, this, &SidebarReveal::Poll);
+}
+
+void SidebarReveal::Leave() {
+  if (Holds(Hold::kHover) && !leave_.IsRunning()) {
+    leave_.Start(FROM_HERE, kLeaveDelay,
+                 base::BindOnce(&SidebarReveal::SetHold, base::Unretained(this),
+                                Hold::kHover, false));
+  }
 }
 
 void SidebarReveal::SetHovered(bool hovered) {
