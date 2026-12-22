@@ -85,6 +85,9 @@ const state = globalThis.state = {
     glance_modifier: 'alt',
     peek_other_sites: true,
     peek_shift_click: false,
+    search_suggest_enabled: true,
+    search_suggest_managed: isPolicy,
+    site_search_enabled: true,
     window_drag_enabled: true,
     loading_indicator: true,
     gpc_enabled: true,
@@ -207,7 +210,10 @@ function buildPayload() {
       {code: 'fr', name: 'Français'},
       {code: 'de', name: 'Deutsch'},
     ],
-    shortcuts: [],
+    shortcuts: [
+      {action: 'key_reload', title: 'Reload', category: 'Navigation', chord: 'Accel+R', display_chord: 'Cmd+R', default_chord: 'Cmd+R', conflict: 'website', locked: false, customized: false},
+      {action: 'rename-tab', title: 'Rename Tab', category: 'Tabs & Windows', chord: '', display_chord: '', default_chord: '', conflict: 'ask', locked: false, customized: false},
+    ],
     spaces: [{id: 's1', name: 'Personal', icon: '🌤️'}],
   });
 }
@@ -244,6 +250,7 @@ const MANAGED_MAP = {
   download_prompt: 'download_prompt_managed',
   app_locale: 'app_locale_managed',
   spellcheck_enabled: 'spellcheck_enabled_managed',
+  search_suggest_enabled: 'search_suggest_managed',
 };
 
 const remote = {

@@ -433,6 +433,45 @@ const flows = {
     await check('light');
     await check('dark');
   },
+
+  // Search pane toggles ("Show search suggestions", "Search a site with Tab")
+  // and policy lock, plus unbound "Rename Tab" slot in Shortcuts.
+  async search_and_rename_slot(page) {
+    assert.equal(await page.evaluate('document.querySelector("#pref-search-suggest").getAttribute("aria-checked")'), 'true');
+    assert.equal(await page.evaluate('document.querySelector("#pref-site-search").getAttribute("aria-checked")'), 'true');
+    const labels = await page.evaluate(`(() => {
+      const r1 = document.querySelector('#row-search-suggest .row-label').textContent.trim();
+      const r2 = document.querySelector('#row-site-search .row-label').textContent.trim();
+      return [r1, r2];
+    })()`);
+    assert.deepEqual(labels, ['Show search suggestions', 'Search a site with Tab']);
+
+    await page.click('#pref-search-suggest');
+    await page.until('state.prefs.search_suggest_enabled === false && document.querySelector("#pref-search-suggest").getAttribute("aria-checked") === "false"',
+        'search_suggest_enabled toggled off');
+    await page.click('#pref-site-search');
+    await page.until('state.prefs.site_search_enabled === false && document.querySelector("#pref-site-search").getAttribute("aria-checked") === "false"',
+        'site_search_enabled toggled off');
+
+    await page.click('.cat-btn[data-pane="shortcuts"]');
+    await page.until('Boolean(document.querySelector(\'.shortcut-row[data-action="rename-tab"]\'))',
+        'rename-tab row rendered');
+    const rename = await page.evaluate(`(() => {
+      const row = document.querySelector('.shortcut-row[data-action="rename-tab"]');
+      return {
+        label: row.querySelector('.shortcut-name')?.textContent.trim() ?? row.textContent.trim(),
+        keycap: row.querySelector('.shortcut-keycap')?.textContent.trim(),
+      };
+    })()`);
+    assert(rename.label.includes('Rename Tab'), JSON.stringify(rename));
+    assert(rename.keycap === 'Not set' || rename.keycap === '', JSON.stringify(rename));
+  },
+
+  async search_policy(page) {
+    assert.equal(await page.evaluate('document.querySelector("#pref-search-suggest").disabled'), true);
+    assert.equal(await page.evaluate('document.querySelector("#row-search-suggest").dataset.managed'), 'true');
+    assert.equal(await page.evaluate('document.querySelector("#pref-site-search").disabled'), false);
+  },
 };
 
 const kQueries = {
@@ -444,6 +483,8 @@ const kQueries = {
   last_supported_lang: 'pane=language&langs=en-US,aa',
   forced_bounds: 'pane=language&langs=en-US,fr,de&forced=en-US',
   policy: 'pane=general&win=1&policy=1',
+  search_and_rename_slot: 'pane=search&mac=1',
+  search_policy: 'pane=search&policy=1',
 };
 
 async function renderStills(root, outDir) {
@@ -461,6 +502,9 @@ async function renderStills(root, outDir) {
     {name: 'language-mac-dark-full', query: 'pane=language&mac=1', width: 900, height: 680, theme: 'dark'},
     {name: 'policy-general-light-full', query: 'pane=general&policy=1', width: 900, height: 860, theme: 'light', scrollTo: '#row-restore-session'},
     {name: 'policy-language-dark-full', query: 'pane=language&win=1&policy=1', width: 900, height: 820, theme: 'dark'},
+    {name: 'search-light-full', query: 'pane=search&mac=1', width: 900, height: 720, theme: 'light'},
+    {name: 'search-dark-full', query: 'pane=search&mac=1', width: 900, height: 720, theme: 'dark'},
+    {name: 'shortcuts-rename-light-full', query: 'pane=shortcuts&mac=1', width: 900, height: 720, theme: 'light'},
   ];
   const queue = [...jobs];
   await Promise.all([1, 2, 3].map(async () => {
