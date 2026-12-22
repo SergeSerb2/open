@@ -150,6 +150,18 @@ sets the final exit status while allowing the other checks to run.
 
 After the focused compile is clean, use the same revision and budget
 start with `--stage build --flows --m1 --incrementals`. Omit `--bootstrap`.
+For example, run the following from the same repository root after
+the focused wave stops and its sandbox list is empty.
+
+```sh
+rev=$(git rev-parse HEAD)
+log=.re/mac/full-$rev-$(date +%s).log
+setsid python3 -Bu Desktop/tools/remote/build-mac.py "$rev" \
+  --budget-start "$(cat .re/mac/budget-start)" --cache .re/mac/wave \
+  --workers 11 --flows --m1 --incrementals >"$log" 2>&1 </dev/null &
+echo "$! $log"
+```
+
 The script checks the M5 app, archives the bundle and its verification
 inputs under the M5 watchdog, and transfers them through the coordinator.
 It checks the archive digest before extracting on `m1-dev`. The copy
@@ -196,3 +208,44 @@ IDs and still sets display names.
 `enable_widevine=true` and `bundle_widevine_cdm=false` enable host support
 only. Keep `checkout_src_internal` off. The Mac module dependency in
 Chromium's DEPS requires that internal checkout. No DRM playback is tested.
+
+## Reference run on 21 December 2026
+
+The M5 built Open commit `357db94a641984c3deea528ee0d5c65177d0235e`
+on integration `8e371680`. The shallow Chromium commit was
+`5a8465c2f0d8a642643ed08b19b7070c354b5cad`. The patch check
+`python3 Desktop/tools/chromium-watch.py --tag 160.0.8195.19` reported
+84 clean patches. The focused build selected 211 objects and 27 generator
+and resource targets. Of 145 patched sources, two Windows sources and the
+disabled CDM host verification source had no Mac compile edge.
+
+| Stage | Time | Result |
+| --- | ---: | --- |
+| M5 checkout import, hooks and initial GN | 618.5 s | Used the previously prepared Boat export |
+| Final proof under the watchdog | 115.6 s | Four fresh remote compiles, one local GRIT action |
+| Serial local replay | 5.7 s | All four objects matched byte for byte |
+| Siso `chrome` after the focused build | 51 min 16.05 s | 36,374 steps, 34,174 remote, zero fallback |
+| C++ touch | 232.71 s | Six steps, including a remote compile and local framework link |
+| WebUI touch | 51.45 s | Eleven steps, including TypeScript, lint, GRIT and resource repack |
+
+These are warm build times. Earlier attempts and focused compiles populated
+the output directory. The full build used 11 workers, one scheduler and
+one M5 link slot. Its watchdog recorded 3 simultaneous local actions, 11
+processes in the session and a peak load1 of 15.48. The final M5 check
+reported 326 GiB free. The output directory used 8.54 GiB. All waves
+together used 53.87 billed hours including setup and retries. Every sandbox
+was deleted. Blink generated up to
+20 Python processes under one action during a focused build. The watchdog
+paused and resumed that session.
+
+Both machines returned the pinned engine in the socket handshake and on
+the version page. Both decoded 48 frames and 17,723 audio bytes from the
+two-second clip. The rebuilt M5 app passed the same checks again.
+Closing a normal tab and a pin with the close preference
+set kept both closed after a restart and preserved the other two pins.
+
+The wider product checks failed. Sidebar state passed 29 of 43 flows and
+Archive passed 29 of 40. In particular, `last_tab` and `split_windows`
+raised SIGSEGV in `OpenTabData::Id` from `PaneMotion::Capture` during
+tab detach. `clear_data` hit a WebUI JavaScript permission assertion.
+Use disposable profiles for this revision.
