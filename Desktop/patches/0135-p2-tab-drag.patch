@@ -1,6 +1,6 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1090,6 +1090,8 @@ source_set("core") {
+@@ -1089,6 +1089,8 @@ source_set("core") {
        "//open/little_downloads.h",
        "//open/sidebar_reveal.cc",
        "//open/sidebar_reveal.h",
@@ -9,14 +9,14 @@
        "//open/protected_media.cc",
        "//open/protected_media.h",
        "//open/site_control.cc",
-@@ -1556,6 +1558,7 @@ source_set("core") {
+@@ -1555,6 +1557,7 @@ source_set("core") {
      deps += [
        "//open/agents:page_script",
        "//open:menu_bar_header",
 +      "//open:sidebar_drop",
+       "//open:space_theme",
        "//open:surfaces",
        "//open:tab_actions",
-       "//open:ui",
 --- a/chrome/browser/ui/tab_contents/BUILD.gn
 +++ b/chrome/browser/ui/tab_contents/BUILD.gn
 @@ -70,6 +70,7 @@ source_set("impl") {
