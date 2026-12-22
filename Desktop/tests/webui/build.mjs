@@ -19,7 +19,7 @@ export function build(web, root) {
     cpSync(join(root, 'src', part), join(root, part), {recursive: true});
     cpSync(join(root, 'js', part), join(root, part), {recursive: true});
   }
-  for (const name of ['overlays', 'sidebar']) {
+  for (const name of ['overlays', 'sidebar', 'translate']) {
     const types = readFileSync(join(root, `src/types/${name}.mojom-webui.d.ts`), 'utf8');
     const lines = ["const {listen, remote} = await import('/pipe.js');"];
     for (const [, id, body] of types.matchAll(/export enum (\w+) \{([^}]*)\}/g)) {

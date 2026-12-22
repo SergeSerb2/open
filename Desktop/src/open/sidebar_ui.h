@@ -17,6 +17,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "open/overlays.mojom.h"
 #include "open/sidebar.mojom.h"
+#include "open/translate/translate.mojom.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/webui/mojo_web_ui_controller.h"
 
@@ -115,6 +116,8 @@ class SidebarUI : public ui::MojoWebUIController {
   void BindInterface(mojo::PendingReceiver<mojom::SiteHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PanelHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<mojom::TranslateBarHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver);
   void BindInterface(
       mojo::PendingReceiver<mojom::ContextMenuHandler> receiver);

@@ -35,6 +35,7 @@ inline constexpr int kForwardButtonId = 819532;
 inline constexpr int kReloadButtonId = 819533;
 inline constexpr int kSiteButtonId = 819515;
 inline constexpr int kDeveloperMarkId = 819516;
+inline constexpr int kTranslateButtonId = 819518;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
 inline constexpr int kSplitPaneHeaderHeight = 34;
 

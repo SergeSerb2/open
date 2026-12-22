@@ -23,6 +23,9 @@ bool CanOpenNewTab(BrowserWindowInterface* window);
 bool CanRunNewTabItem(gfx::NativeWindow window);
 void RunNewTabItem(gfx::NativeWindow window);
 
+// True when Open Desktop's on-device translation feature is configured.
+bool IsTranslateFeatureAvailable();
+
 }  // namespace open_desktop
 
 #endif  // OPEN_MENU_BAR_H_
