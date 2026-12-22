@@ -1,0 +1,201 @@
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
+@@ -28,6 +28,8 @@
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/compositor/layer_tree_owner.h"
++#include "ui/gfx/animation/animation_delegate.h"
++#include "ui/gfx/animation/slide_animation.h"
+ #include "ui/views/widget/widget_observer.h"
+ 
+ class BrowserWindowInterface;
+@@ -42,7 +44,8 @@
+                                  public ExtensionsContainerViews,
+                                  public ToolbarActionView::Delegate,
+                                  public ExtensionsToolbarViewModel::Delegate,
+-                                 public ExtensionsToolbarViewModel::Observer {
++                                 public ExtensionsToolbarViewModel::Observer,
++                                 public gfx::AnimationDelegate {
+   METADATA_HEADER(ExtensionsToolbarDesktop, ToolbarIconContainerView)
+ 
+  public:
+@@ -346,13 +349,18 @@
+   // Updates the `request_access_button_` given the current `web_contents`.
+   void UpdateRequestAccessButton(content::WebContents& web_contents);
+ 
++  // gfx::AnimationDelegate:
++  void AnimationProgressed(const gfx::Animation* animation) override;
++  void AnimationEnded(const gfx::Animation* animation) override;
++
+   // Updates the sidebar extension row visibility and layout.
+-  void UpdateSidebarRowState();
++  void UpdateSidebarRowState(bool allow_animate);
+ 
+   // Maybe displays the In-Product-Help with a specific priority order.
+   void MaybeShowIPH();
+ 
+   bool in_sidebar_row_mode_ = false;
++  gfx::SlideAnimation sidebar_row_animation_{this};
+ 
+   // Tracks the previously active web contents to differentiate tab switches
+   // from navigations.
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -14,6 +14,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/no_destructor.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/scoped_observation.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+@@ -65,6 +66,8 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/ui_base_features.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/tween.h"
+ #include "ui/views/layout/animating_layout_manager.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/layout/flex_layout_types.h"
+@@ -259,6 +262,9 @@
+   GetTargetLayoutManager()->SetDefault(views::kMarginsKey,
+                                        gfx::Insets::VH(0, 2));
+ 
++  sidebar_row_animation_.SetSlideDuration(base::Milliseconds(150));
++  sidebar_row_animation_.SetTweenType(gfx::Tween::EASE_IN_OUT);
++
+   UpdateControlsVisibility();
+ 
+   toolbar_view_model_observation_.Observe(toolbar_view_model_.get());
+@@ -845,7 +851,7 @@
+   }
+ 
+   ReorderAllChildViews();
+-  UpdateSidebarRowState();
++  UpdateSidebarRowState(/*allow_animate=*/false);
+   UpdateContainerVisibility();
+ }
+ 
+@@ -853,7 +859,7 @@
+     const ToolbarActionsModel::ActionId& action_id) {
+   CreateActionViewForId(action_id);
+   ReorderAllChildViews();
+-  UpdateSidebarRowState();
++  UpdateSidebarRowState(/*allow_animate=*/true);
+ 
+   // Auto hide mode should not become visible due to extensions being added,
+   // only due to user interaction.
+@@ -880,7 +886,7 @@
+   }
+ 
+   drop_weak_ptr_factory_.InvalidateWeakPtrs();
+-  UpdateSidebarRowState();
++  UpdateSidebarRowState(/*allow_animate=*/true);
+   UpdateContainerVisibilityAfterAnimation();
+   UpdateControlsVisibility();
+ }
+@@ -920,7 +926,7 @@
+     UpdateIconVisibility(it.first);
+   }
+   ReorderAllChildViews();
+-  UpdateSidebarRowState();
++  UpdateSidebarRowState(/*allow_animate=*/true);
+   UpdateContainerVisibility();
+ 
+   drop_weak_ptr_factory_.InvalidateWeakPtrs();
+@@ -1208,7 +1214,11 @@
+ }
+ 
+ int ExtensionsToolbarDesktop::GetSidebarRowHeight() const {
+-  return (IsSidebarRowMode() && HasPinnedExtensions()) ? kSidebarRowHeight : 0;
++  if (!IsSidebarRowMode()) {
++    return 0;
++  }
++  return base::ClampRound(kSidebarRowHeight *
++                          sidebar_row_animation_.GetCurrentValue());
+ }
+ 
+ bool ExtensionsToolbarDesktop::GetHighlighted() const {
+@@ -1248,7 +1258,35 @@
+   UpdateContainerVisibility();
+ }
+ 
+-void ExtensionsToolbarDesktop::UpdateSidebarRowState() {
++void ExtensionsToolbarDesktop::UpdateSidebarRowState(bool allow_animate) {
++  const bool has_pinned = HasPinnedExtensions();
++  const bool animate = allow_animate && IsSidebarRowMode() && GetWidget() &&
++                       GetWidget()->IsVisible() &&
++                       !gfx::Animation::PrefersReducedMotion() &&
++                       gfx::Animation::ShouldRenderRichAnimation();
++  if (!animate) {
++    sidebar_row_animation_.Reset(has_pinned ? 1.0 : 0.0);
++  } else if (has_pinned) {
++    sidebar_row_animation_.Show();
++  } else {
++    sidebar_row_animation_.Hide();
++  }
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_)) {
++    open_desktop::InvalidateSidebarHeader(browser_view);
++  }
++}
++
++void ExtensionsToolbarDesktop::AnimationProgressed(
++    const gfx::Animation* animation) {
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_)) {
++    open_desktop::InvalidateSidebarHeader(browser_view);
++  }
++}
++
++void ExtensionsToolbarDesktop::AnimationEnded(const gfx::Animation* animation) {
++  UpdateContainerVisibility();
+   if (BrowserView* const browser_view =
+           BrowserView::GetBrowserViewForBrowser(browser_)) {
+     open_desktop::InvalidateSidebarHeader(browser_view);
+@@ -1261,7 +1299,7 @@
+   }
+ 
+   if (IsSidebarRowMode()) {
+-    return HasPinnedExtensions();
++    return HasPinnedExtensions() || sidebar_row_animation_.is_animating();
+   }
+ 
+   // The container (and extensions-menu button) should not be visible if we have
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1655,6 +1655,9 @@
+     int ext_w = 0;
+     if (!sidebar_ext_row && !mode.rail && extensions_container_ &&
+         extensions_container_->GetVisible()) {
++      if (auto* ext_layer = extensions_container_->layer()) {
++        ext_layer->SetClipRect(gfx::Rect());
++      }
+       ext_w = std::min(extensions_container_->GetPreferredSize().width(),
+                        std::max(0, width() - 72));
+       place(extensions_container_, width() - ext_w,
+@@ -1672,11 +1675,23 @@
+         const int row_w = std::max(0, width() - margin - row_left);
+         place(extensions_container_, row_left, addr_y + row_height + 4, row_w,
+               btn, true);
++        if (auto* ext_layer = extensions_container_->layer()) {
++          const int visible_h = std::min(btn, std::max(0, ext_row_h - 4));
++          ext_layer->SetClipRect(
++              visible_h < btn ? gfx::Rect(0, 0, row_w, visible_h)
++                              : gfx::Rect());
++        }
+       } else {
++        if (auto* ext_layer = extensions_container_->layer()) {
++          ext_layer->SetClipRect(gfx::Rect());
++        }
+         extensions_container_->SetVisible(false);
+         extensions_container_->SetBounds(0, 0, 0, 0);
+       }
+     } else if (mode.rail && extensions_container_) {
++      if (auto* ext_layer = extensions_container_->layer()) {
++        ext_layer->SetClipRect(gfx::Rect());
++      }
+       extensions_container_->SetVisible(false);
+       extensions_container_->SetBounds(0, 0, 0, 0);
+     }
