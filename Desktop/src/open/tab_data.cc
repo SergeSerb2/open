@@ -1452,18 +1452,31 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
   }
 }
 
-OpenTabData::~OpenTabData() {
-  const std::string id = id_.AsLowercaseString();
-  Index().erase({profile_, id_});
+namespace {
+
+// A closing window shows nothing new. A new tab can have the id by now.
+void TabGone(const std::string& id) {
   for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
-      if (spaces->placeholder_tab() == id) {
-        spaces->ClearPlaceholder(window);
-      } else if (spaces->synced()) {
-        spaces->NotifyChanged();
-      }
+    auto* spaces = WindowSpaces::MaybeFrom(window);
+    if (!spaces || spaces->closing())
+      continue;
+    if (spaces->placeholder_tab() == id &&
+        !OpenTabData::Find(window->GetProfile(), id)) {
+      spaces->ClearPlaceholder(window);
+    } else if (spaces->synced()) {
+      spaces->NotifyChanged();
     }
   }
+}
+
+}  // namespace
+
+OpenTabData::~OpenTabData() {
+  Index().erase({profile_, id_});
+  // The closing tab is still in its strip here, but nobody can find it by its
+  // id any more. The windows look at their tabs again when it has left.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&TabGone, id_.AsLowercaseString()));
 }
 
 OpenTabData& OpenTabData::From(tabs::TabInterface* tab) {
