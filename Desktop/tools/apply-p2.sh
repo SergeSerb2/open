@@ -48,3 +48,5 @@ if [[ -n "${OPEN_TRANSLATE_ENGINE_DIR:-}" ]]; then
   cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.js" open/webui/translate_engine/vendor/
   cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.wasm" open/webui/translate_engine/vendor/
 fi
+mkdir -p open/webui/panels/overlays/translate
+cp "$desktop/webui/overlays/translate/"{main.ts,model.ts,render.ts,translate.css,translate.html} open/webui/panels/overlays/translate/

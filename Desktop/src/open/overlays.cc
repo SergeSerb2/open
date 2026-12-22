@@ -90,6 +90,8 @@
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_drag.h"
+#include "open/translate/bar_overlay.h"
+#include "open/translate/config.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
@@ -1276,6 +1278,7 @@ class Host : public views::View,
   // The window closes. TabChanged() does not run without a tab, and there is no
   // page that could get the focus back.
   void TabStripEmpty() override {
+    translate_bars.DismissAll();
     if (auto* open = bar())
       open->Retire();
   }
@@ -1412,6 +1415,7 @@ class Host : public views::View,
     std::vector<content::WebContents*> front;
     if (surface())
       front.push_back(surface()->web_contents());
+    translate_bars.AppendNativeViews(front);
     front.push_back(
         static_cast<views::WebView*>(view_->GetViewByID(kSidebarViewId))
             ->web_contents());
@@ -1712,6 +1716,7 @@ class Host : public views::View,
     PageChanged();
     SyncCrashNotice();
     panels.TabChanged(contents);
+    translate_bars.SyncPanes();
     UpdateEmptyTab();
     saved_query.clear();
     if (bar())
@@ -1843,6 +1848,8 @@ class Host : public views::View,
         return false;
       }
       if (panels.Escape())
+        return true;
+      if (translate_bars.HandleEscape())
         return true;
     }
     if (panels.Find("welcome"))
@@ -2037,6 +2044,7 @@ class Host : public views::View,
   raw_ptr<views::LabelButton> close_field_ = nullptr;
   base::OneShotTimer blur_;
   Panels panels;
+  translate::TranslateBarHost translate_bars{view_};
   PrefChangeRegistrar changes;
   SidebarReveal reveal;
   bool compact;
@@ -2398,6 +2406,7 @@ void LayoutOverlays(BrowserView* view) {
       surface->SetBoundsRect(view->GetLocalBounds());
       surface->Position();
     }
+    host->translate_bars.SyncPanes();
     host->reveal.Layout();
     UpdateLibraryAnchor(view);
     host->SyncZOrder();
@@ -2719,6 +2728,9 @@ void RunNewTabItem(gfx::NativeWindow window) {
   }
   target->GetWindow()->Activate();
   RunAction(target, "new-tab");
+}
+bool IsTranslateFeatureAvailable() {
+  return translate::IsFeatureAvailable();
 }
 #endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key) {

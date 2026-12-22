@@ -1,0 +1,414 @@
+/* The translate bar: one row of sail at the top right of the page. */
+
+body {
+  margin: 0;
+  background: transparent;
+}
+
+[data-open='translate-overlay'] {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bar,
+.bar *,
+.bar ::before,
+.bar ::after {
+  box-sizing: border-box;
+}
+
+.bar {
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: fixed;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  flex-direction: column;
+  max-width: min(400px, calc(100vw - 20px));
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--open-sail);
+  box-shadow: var(--open-lifted-shadow);
+  color: var(--open-text);
+  font: 500 13px/18px var(--open-font-ui);
+  pointer-events: auto;
+  user-select: none;
+  animation: open-translate-enter 180ms var(--ease) both;
+}
+
+.bar[side='left'] {
+  right: auto;
+  left: 10px;
+}
+
+.bar[closing] {
+  animation: open-translate-leave 120ms ease-out forwards;
+  pointer-events: none;
+}
+
+.bar:focus {
+  outline: none;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 44px;
+  padding-inline: 12px 6px;
+}
+
+.glyph {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-inline-end: 4px;
+  color: var(--open-icon);
+}
+
+.glyph.breathing {
+  animation: open-translate-breathe 1.2s ease-in-out infinite;
+}
+
+.glyph,
+.icon svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* A language is a quiet button. Its list is the native menu of <select>. */
+.lang {
+  appearance: none;
+  flex-shrink: 1;
+  min-width: 0;
+  height: 30px;
+  max-width: 130px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: normal;
+  field-sizing: content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lang:hover,
+.icon:hover {
+  background: var(--open-hover-bg);
+}
+
+.lang.empty {
+  color: var(--open-text-quiet);
+}
+
+.arrow {
+  flex: none;
+  width: 14px;
+  color: var(--open-text-quiet);
+  line-height: normal;
+  text-align: center;
+}
+
+:dir(rtl) .arrow {
+  transform: scaleX(-1);
+}
+
+.gap {
+  flex: 1;
+}
+
+.say {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 4px 12px;
+}
+
+.say b {
+  display: block;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row:not(.two) .say b {
+  line-height: normal;
+}
+
+.say small {
+  display: block;
+  overflow: hidden;
+  color: var(--open-text-quiet);
+  font: 400 11.5px/15px var(--open-font-ui);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One width for all steps of a download: the bar never jumps. */
+.row.two {
+  width: min(340px, calc(100vw - 20px));
+  height: 56px;
+}
+
+.do {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  margin-inline: 8px 4px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--open-sky);
+  color: var(--open-on-sky);
+  font: 600 13px/normal var(--open-font-ui);
+}
+
+.do.quiet {
+  background: var(--open-element-bg);
+  color: inherit;
+  font-weight: 500;
+}
+
+.do:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--open-icon);
+}
+
+.icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* The download fills the sail itself from the left, as wind does. */
+.fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.fill::before {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--open-sky) 16%, transparent);
+  content: '';
+  transform: scaleX(var(--done, 0));
+  transform-origin: left;
+  transition: transform 0.25s linear;
+}
+
+:dir(rtl) .fill::before {
+  transform-origin: right;
+}
+
+/* After the translation: a switch between the two languages. */
+.switch {
+  position: relative;
+  display: grid;
+  flex-shrink: 1;
+  min-width: 0;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--open-element-bg);
+}
+
+.switch button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 130px;
+  height: 26px;
+  padding: 0 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--open-text-quiet);
+  font: inherit;
+  line-height: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch button[aria-pressed='true'] {
+  color: var(--open-ink);
+}
+
+.switch::before {
+  position: absolute;
+  inset: 3px 50% 3px 3px;
+  border-radius: 7px;
+  background: var(--open-selected-bg);
+  box-shadow: var(--open-selected-shadow);
+  content: '';
+  transition: transform 0.22s var(--ease);
+}
+
+:dir(rtl) .switch::before {
+  inset: 3px 3px 3px 50%;
+}
+
+.switch.translated::before {
+  transform: translateX(100%);
+}
+
+:dir(rtl) .switch.translated::before {
+  transform: translateX(-100%);
+}
+
+.row.small {
+  padding-inline-start: 7px;
+}
+
+.failed .glyph,
+.failed .say b {
+  color: var(--open-flame);
+}
+
+.menu {
+  padding: 6px;
+  border-top: 1px solid var(--open-line);
+}
+
+.menu button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  padding-block: 0;
+  padding-inline: 32px 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: normal;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu button:hover {
+  background: var(--open-hover-bg);
+}
+
+.menu button[aria-checked='true']::before {
+  box-sizing: content-box;
+  position: absolute;
+  inset-inline-start: 12px;
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  content: '';
+  transform: translateY(-1px) rotate(42deg);
+}
+
+.menu p {
+  margin: 4px 10px 6px;
+  color: var(--open-text-quiet);
+  font: 400 11.5px/15px var(--open-font-ui);
+}
+
+.bar :focus-visible {
+  outline: 2px solid var(--open-sky);
+  outline-offset: 1px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@keyframes open-translate-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes open-translate-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes open-translate-leave {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes open-translate-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: open-translate-fade-in 100ms ease-out both;
+  }
+
+  .bar[closing] {
+    animation: open-translate-leave 100ms ease-out forwards;
+  }
+
+  .glyph.breathing {
+    animation: none;
+  }
+
+  .bar *,
+  .bar ::before {
+    transition: none;
+  }
+}

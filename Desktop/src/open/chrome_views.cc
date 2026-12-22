@@ -15,6 +15,7 @@
 
 #include "base/functional/bind.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -26,6 +27,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -48,6 +50,9 @@
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/tab_drag.h"
+#include "open/translate/bar_entry.h"
+#include "open/translate/config.h"
+#include "open/translate/controller.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -108,6 +113,7 @@ enum class IconKind {
   kSliders,
   kSplitLayout,
   kClose,
+  kTranslate,
 };
 
 void PaintGlyph(gfx::Canvas* canvas,
@@ -291,6 +297,26 @@ void PaintGlyph(gfx::Canvas* canvas,
       p.lineTo(pt(12.f, 12.f));
       p.moveTo(pt(12.f, 4.f));
       p.lineTo(pt(4.f, 12.f));
+      canvas->DrawPath(p.detach(), stroke);
+      break;
+    }
+    case IconKind::kTranslate: {
+      // Same 18x18 glyph as overlays/translate/render.ts.
+      auto tp = [&](float x, float y) {
+        return SkPoint::Make(ox + x * s / 18.f, oy + y * s / 18.f);
+      };
+      stroke.setStrokeWidth(s * 1.5f / 18.f);
+      SkPathBuilder p;
+      p.moveTo(tp(2.5f, 4.5f)).lineTo(tp(9.5f, 4.5f));
+      p.moveTo(tp(6.f, 2.75f)).lineTo(tp(6.f, 4.5f));
+      p.moveTo(tp(8.4f, 4.5f))
+          .cubicTo(tp(7.7f, 7.6f), tp(5.6f, 9.9f), tp(2.9f, 11.f));
+      p.moveTo(tp(3.9f, 6.7f))
+          .cubicTo(tp(4.7f, 8.4f), tp(6.2f, 9.7f), tp(8.1f, 10.5f));
+      p.moveTo(tp(9.f, 15.25f))
+          .lineTo(tp(12.25f, 7.75f))
+          .lineTo(tp(15.5f, 15.25f));
+      p.moveTo(tp(10.1f, 12.75f)).lineTo(tp(14.4f, 12.75f));
       canvas->DrawPath(p.detach(), stroke);
       break;
     }
@@ -522,7 +548,11 @@ class WindowFrameBackground : public FrameBackground {
   }
 };
 
-class UrlbarTrailingControls : public views::View {
+class UrlbarTrailingControls
+    : public views::View,
+      public TabStripModelObserver,
+      public content::WebContentsObserver,
+      public translate::TranslateController::Observer {
   METADATA_HEADER(UrlbarTrailingControls, views::View)
  public:
   explicit UrlbarTrailingControls(BrowserWindowInterface* browser)
@@ -531,6 +561,17 @@ class UrlbarTrailingControls : public views::View {
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 2));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
+
+    if (translate::IsFeatureAvailable()) {
+      translate_button_ = AddChildView(std::make_unique<IconButton>(
+          base::BindRepeating(&UrlbarTrailingControls::OnTranslate,
+                              base::Unretained(this)),
+          IconKind::kTranslate, u"Translate", 26, 15));
+      translate_button_->SetID(kTranslateButtonId);
+      translate_button_->SetVisible(false);
+      browser_->GetTabStripModel()->AddObserver(this);
+      ObserveActiveTab();
+    }
 
     copy_button_ = AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(&UrlbarTrailingControls::OnCopyUrl,
@@ -544,23 +585,144 @@ class UrlbarTrailingControls : public views::View {
     SetVisible(false);
   }
 
-  void SetShown(bool show, bool invalidate) {
-    copy_button_->SetEnabled(!LacksPageFor(browser_, IDC_COPY_URL));
-    if (GetVisible() != show) {
-      SetVisible(show);
-      if (invalidate && parent())
-        parent()->InvalidateLayout();
+  ~UrlbarTrailingControls() override {
+    translate_observation_.Reset();
+    Observe(nullptr);
+    if (translate_button_ && browser_) {
+      browser_->GetTabStripModel()->RemoveObserver(this);
     }
+  }
+
+  void SetState(bool hovered, bool floating, bool invalidate) {
+    hovered_ = hovered;
+    floating_ = floating;
+    if (translate_button_) {
+      ObserveActiveTab();
+    }
+    SyncVisibility(invalidate);
   }
 
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
-    const SkColor color = QuietInkColor(IsDarkTheme(this));
-    copy_button_->SetIconColor(color);
-    site_button_->SetIconColor(color);
+    UpdateColors();
+  }
+
+  // TabStripModelObserver:
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override {
+    if (!translate_button_) {
+      return;
+    }
+    if (selection.active_tab_changed() ||
+        change.type() == TabStripModelChange::kReplaced) {
+      ObserveActiveTab();
+      SyncVisibility(/*invalidate=*/true);
+    }
+  }
+
+  // content::WebContentsObserver:
+  void WebContentsDestroyed() override {
+    translate_observation_.Reset();
+    Observe(nullptr);
+    translate_state_ = mojom::TranslateState::kNone;
+    SyncVisibility(/*invalidate=*/true);
+  }
+
+  // translate::TranslateController::Observer:
+  void OnTranslateStateChanged(
+      content::WebContents* contents,
+      const mojom::TranslateBarModel& model) override {
+    if (contents != web_contents()) {
+      return;
+    }
+    translate_state_ = model.state;
+    SyncVisibility(/*invalidate=*/true);
   }
 
  private:
+  void ObserveActiveTab() {
+    auto* active =
+        browser_ ? browser_->GetTabStripModel()->GetActiveWebContents()
+                 : nullptr;
+    if (active == web_contents() &&
+        (!active || translate_observation_.IsObserving())) {
+      return;
+    }
+    translate_observation_.Reset();
+    Observe(active);
+    translate_state_ = mojom::TranslateState::kNone;
+    if (active) {
+      if (auto* ctrl =
+              translate::TranslateController::FromWebContents(active)) {
+        translate_observation_.Observe(ctrl);
+        translate_state_ = ctrl->state();
+      }
+    }
+  }
+
+  void UpdateColors() {
+    const bool dark = IsDarkTheme(this);
+    const SkColor color = QuietInkColor(dark);
+    copy_button_->SetIconColor(color);
+    site_button_->SetIconColor(color);
+    if (translate_button_) {
+      const bool active =
+          translate_state_ == mojom::TranslateState::kTranslated ||
+          translate_state_ == mojom::TranslateState::kTranslating;
+      translate_button_->SetIconColor(
+          active ? ThemeColor(space_theme::kSky, dark) : color);
+    }
+  }
+
+  void SyncVisibility(bool invalidate) {
+    copy_button_->SetEnabled(!LacksPageFor(browser_, IDC_COPY_URL));
+    const bool show_hover = hovered_ && !floating_;
+    const bool show_translate =
+        translate_button_ && !floating_ &&
+        translate_state_ != mojom::TranslateState::kNone;
+    bool changed = false;
+    if (copy_button_->GetVisible() != show_hover) {
+      copy_button_->SetVisible(show_hover);
+      changed = true;
+    }
+    if (site_button_->GetVisible() != show_hover) {
+      site_button_->SetVisible(show_hover);
+      changed = true;
+    }
+    if (translate_button_ && translate_button_->GetVisible() != show_translate) {
+      translate_button_->SetVisible(show_translate);
+      changed = true;
+    }
+    UpdateColors();
+    const bool show_any = show_hover || show_translate;
+    if (GetVisible() != show_any) {
+      SetVisible(show_any);
+      changed = true;
+    }
+    if (changed && invalidate && parent()) {
+      parent()->InvalidateLayout();
+    }
+  }
+
+  void OnTranslate() {
+    auto* contents =
+        browser_ ? browser_->GetTabStripModel()->GetActiveWebContents()
+                 : nullptr;
+    if (!contents) {
+      return;
+    }
+    if (translate::IsBarOpenForContents(contents)) {
+      if (auto* ctrl =
+              translate::TranslateController::FromWebContents(contents)) {
+        ctrl->Dismiss();
+      }
+      return;
+    }
+    translate::ShowBarForContents(contents, /*focus=*/false);
+  }
+
   void OnCopyUrl() {
     auto* tab = browser_->GetTabStripModel()->GetActiveTab();
     if (!tab)
@@ -583,8 +745,15 @@ class UrlbarTrailingControls : public views::View {
   }
 
   raw_ptr<BrowserWindowInterface> browser_;
+  raw_ptr<IconButton> translate_button_ = nullptr;
   raw_ptr<IconButton> copy_button_ = nullptr;
   raw_ptr<IconButton> site_button_ = nullptr;
+  bool hovered_ = false;
+  bool floating_ = false;
+  mojom::TranslateState translate_state_ = mojom::TranslateState::kNone;
+  base::ScopedObservation<translate::TranslateController,
+                          translate::TranslateController::Observer>
+      translate_observation_{this};
 };
 BEGIN_METADATA(UrlbarTrailingControls)
 END_METADATA
@@ -756,7 +925,9 @@ bool IsPaneSiteButton(BrowserView* owner, gfx::Point point) {
   return false;
 }
 
-class SplitPaneHeader : public views::View, public content::WebContentsObserver {
+class SplitPaneHeader : public views::View,
+                        public content::WebContentsObserver,
+                        public translate::TranslateController::Observer {
   METADATA_HEADER(SplitPaneHeader, views::View)
  public:
   SplitPaneHeader(BrowserView* browser_view, ContentsWebView* contents_view)
@@ -831,6 +1002,13 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     host_label_->SetElideBehavior(gfx::ELIDE_TAIL);
     host_label_->SetAutoColorReadabilityEnabled(false);
 
+    if (translate::IsFeatureAvailable()) {
+      translate_ = AddChildView(std::make_unique<IconButton>(
+          base::BindRepeating(&SplitPaneHeader::OpenTranslate,
+                              base::Unretained(this)),
+          IconKind::kTranslate, u"Translate", 26, 15));
+      translate_->SetVisible(false);
+    }
     site_ = AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(&SplitPaneHeader::OpenSiteMenu,
                             base::Unretained(this)),
@@ -862,12 +1040,24 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
   void Attached(views::WebView* view) {
     Observe(view->web_contents());
+    ObserveTranslate(view->web_contents());
     Refresh();
   }
   void Detached(views::WebView*) {
     ClosePortrait();
+    translate_observation_.Reset();
     Observe(nullptr);
     SetVisible(false);
+  }
+  void WebContentsDestroyed() override {
+    translate_observation_.Reset();
+    Observe(nullptr);
+  }
+  void OnTranslateStateChanged(content::WebContents* contents,
+                               const mojom::TranslateBarModel&) override {
+    if (contents == web_contents() && GetVisible()) {
+      Refresh();
+    }
   }
 
 #if BUILDFLAG(IS_MAC)
@@ -913,6 +1103,7 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     is_active_ = is_active;
     if (web_contents() != contents) {
       Observe(contents);
+      ObserveTranslate(contents);
     }
     Refresh();
   }
@@ -1104,6 +1295,33 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     }
   }
 
+  void ObserveTranslate(content::WebContents* contents) {
+    translate_observation_.Reset();
+    if (!translate_ || !contents) {
+      return;
+    }
+    if (auto* ctrl =
+            translate::TranslateController::FromWebContents(contents)) {
+      translate_observation_.Observe(ctrl);
+    }
+  }
+
+  void OpenTranslate() {
+    FocusPaneTab();
+    auto* contents = contents_view_->web_contents();
+    if (!contents) {
+      return;
+    }
+    if (translate::IsBarOpenForContents(contents)) {
+      if (auto* ctrl =
+              translate::TranslateController::FromWebContents(contents)) {
+        ctrl->Dismiss();
+      }
+      return;
+    }
+    translate::ShowBarForContents(contents, /*focus=*/false);
+  }
+
   void OpenSiteMenu() {
     FocusPaneTab();
     if (auto* ctrl = site_control::SiteControlController::From(
@@ -1207,6 +1425,20 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     // layout buttons on inactive panes while keeping back/forward/host/close.
     reload_->SetVisible(!developer_ && is_active_);
     site_->SetVisible(!developer_ && is_active_);
+    if (translate_) {
+      auto* ctrl = translate::TranslateController::FromWebContents(contents);
+      const auto state =
+          ctrl ? ctrl->state() : mojom::TranslateState::kNone;
+      const bool show_translate =
+          !developer_ && state != mojom::TranslateState::kNone;
+      translate_->SetVisible(show_translate);
+      if (show_translate) {
+        const bool active = state == mojom::TranslateState::kTranslated ||
+                            state == mojom::TranslateState::kTranslating;
+        translate_->SetIconColor(
+            active ? ThemeColor(space_theme::kSky, !light_surface) : icon_fg);
+      }
+    }
 
     InvalidateLayout();
     SchedulePaint();
@@ -1237,9 +1469,13 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   raw_ptr<IconButton> reload_ = nullptr;
   raw_ptr<IconButton> copy_icon_ = nullptr;
   raw_ptr<views::Label> host_label_ = nullptr;
+  raw_ptr<IconButton> translate_ = nullptr;
   raw_ptr<IconButton> site_ = nullptr;
   raw_ptr<IconButton> split_layout_ = nullptr;
   raw_ptr<IconButton> close_ = nullptr;
+  base::ScopedObservation<translate::TranslateController,
+                          translate::TranslateController::Observer>
+      translate_observation_{this};
   std::unique_ptr<PortraitDialog> capture_dialog_;
   std::unique_ptr<views::Widget> capture_widget_;
   base::WeakPtrFactory<SplitPaneHeader> weak_{this};
@@ -1467,8 +1703,8 @@ void UpdateUrlbarTrailingControls(views::View* controls,
                                   bool invalidate) {
   if (!controls)
     return;
-  static_cast<UrlbarTrailingControls*>(controls)->SetShown(
-      hovered && !floating_open, invalidate);
+  static_cast<UrlbarTrailingControls*>(controls)->SetState(
+      hovered, floating_open, invalidate);
 }
 
 std::unique_ptr<views::View> CreateSplitPaneHeader(

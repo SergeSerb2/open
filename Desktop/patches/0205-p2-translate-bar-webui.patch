@@ -1,0 +1,24 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1078,6 +1078,9 @@
+       "//open/window_drag.h",
+       "//open/overlays.cc",
+       "//open/overlays.h",
++      "//open/translate/bar_entry.h",
++      "//open/translate/bar_overlay.cc",
++      "//open/translate/bar_overlay.h",
+       "//open/panels.cc",
+       "//open/panels.h",
+       "//open/library_media.cc",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -612,7 +612,8 @@
+       .Add<open_desktop::mojom::ContextMenuHandler>()
+       .Add<open_desktop::mojom::PanelHandler>()
+       .Add<open_desktop::mojom::PageSurfaceHandler>()
+-      .Add<open_desktop::mojom::ToastHandler>();
++      .Add<open_desktop::mojom::ToastHandler>()
++      .Add<open_desktop::mojom::TranslateBarHandler>();
+ 
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+     registry.ForWebUI<WebUIBrowserUI>()

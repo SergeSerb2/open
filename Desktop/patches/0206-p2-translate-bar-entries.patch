@@ -1,0 +1,316 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -1765,6 +1765,9 @@
+       <message name="IDS_OPEN_BASICS" desc="The text label of the Help menu item which opens the page with the first things to try in the browser.">
+         Open basics
+       </message>
++      <message name="IDS_OPEN_TRANSLATE_PAGE" desc="The text label of the View menu item which opens the on-device page translate bar.">
++        Translate Page...
++      </message>
+       <message name="IDS_CHROME_WHATS_NEW" desc="The text label of the Help menu item which takes the user to the Chrome What's New page.">
+         What's new
+       </message>
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -670,6 +670,7 @@
+     sources = [ "browser_command_controller.cc" ]
+     public_deps = [ ":browser_command_controller" ]
+     deps = [
++      "//open:translate_bar_header",
+       ":accelerator_table",
+       ":browser_actions",
+       ":browser_commands",
+@@ -781,6 +782,7 @@
+     public_deps = [ ":browser_commands" ]
+     deps = [
+       "//open:tab_actions",
++      "//open:translate_bar_header",
+       ":accelerator_utils_headers",
+       ":browser_command_controller",
+       ":browser_element_identifiers",
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "open/tab_actions.h"
++#include "open/translate/bar_entry.h"
+ 
+ #include <algorithm>
+ #include <string>
+@@ -1172,11 +1173,16 @@
+   command_updater_->UpdateCommandEnabled(IDC_QRCODE_GENERATOR,
+                                          CanGenerateQrCode(browser_));
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  const bool can_translate =
++      open_desktop::translate::CanShowBar(current_web_contents);
++#else
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(current_web_contents);
+   const bool can_translate =
+       chrome_translate_client &&
+       chrome_translate_client->GetTranslateManager()->CanManuallyTranslate();
++#endif
+   command_updater_->UpdateCommandEnabled(IDC_SHOW_TRANSLATE, can_translate);
+ 
+   bool is_isolated_app =
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "open/tab_actions.h"
++#include "open/translate/bar_entry.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -2408,6 +2409,10 @@
+ 
+   WebContents* const web_contents =
+       browser->GetTabStripModel()->GetActiveWebContents();
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  open_desktop::translate::ShowBarForContents(web_contents, /*focus=*/true);
++}
++#else
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(web_contents);
+ 
+@@ -2445,6 +2450,7 @@
+       web_contents, step, source_language, target_language,
+       translate::TranslateErrors::NONE, true);
+ }
++#endif
+ 
+ void ManagePasswordsForPage(BrowserWindowInterface* browser) {
+   auto* const user_education = BrowserUserEducationInterface::From(browser);
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -21,6 +21,7 @@
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
++#include "open/menu_bar.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/web_distiller/core/web_distiller_features.h"
+ #include "ui/base/accelerators/platform_accelerator_cocoa.h"
+@@ -353,9 +354,10 @@
+               Item().is_separator(),
+               Item(IDS_MEDIA_ROUTER_MENU_ITEM_TITLE)
+                   .command_id(IDC_ROUTE_MEDIA),
+-              Item(IDS_SHOW_TRANSLATE)
++              Item(IDS_OPEN_TRANSLATE_PAGE)
+                   .command_id(IDC_SHOW_TRANSLATE)
+-                  .remove_if(is_pwa),
++                  .remove_if(is_pwa ||
++                             !open_desktop::IsTranslateFeatureAvailable()),
+               Item(IDS_SHOW_READING_MODE_SIDE_PANEL)
+                   .command_id(IDC_SHOW_READING_MODE)
+                   .remove_if(is_pwa),
+--- a/chrome/browser/ui/toolbar/BUILD.gn
++++ b/chrome/browser/ui/toolbar/BUILD.gn
+@@ -130,6 +130,7 @@
+       "//chrome/app:command_ids",
+       "//chrome/app:generated_resources",
+       "//chrome/app/theme:theme_resources",
++      "//open:translate_bar_header",
+       "//chrome/app/vector_icons",
+       "//chrome/browser:browser_process",
+       "//chrome/browser:defaults",
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/toolbar/app_menu_model.h"
++#include "open/translate/bar_entry.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -2455,8 +2456,14 @@
+     }
+   }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  if (open_desktop::translate::IsBarAvailable()) {
++    AddItemWithStringId(IDC_SHOW_TRANSLATE, IDS_OPEN_TRANSLATE_PAGE);
++  }
++#else
+   AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_TRANSLATE, IDS_SHOW_TRANSLATE,
+                                    vector_icons::kGTranslateIcon);
++#endif
+ 
+   CreateFindAndEditSubMenu();
+ 
+--- a/chrome/browser/ui/views/app_menu/BUILD.gn
++++ b/chrome/browser/ui/views/app_menu/BUILD.gn
+@@ -93,6 +93,7 @@
+     "//chrome/app:command_ids",
+     "//chrome/app:generated_resources",
+     "//chrome/app/vector_icons",
++    "//open:translate_bar_header",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:command_updater_impl",
+     "//chrome/browser:defaults",
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/app_menu/action_app_menu_manager.h"
++#include "open/translate/bar_entry.h"
+ 
+ #include <cstddef>
+ #include <memory>
+@@ -1019,7 +1020,13 @@
+           }
+         }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++        if (open_desktop::translate::IsBarAvailable()) {
++          section.AddAction(kActionShowTranslate);
++        }
++#else
+         section.AddAction(kActionShowTranslate);
++#endif
+ 
+         const bool chro_menu_search_enabled =
+             base::FeatureList::IsEnabled(features::kChroMenuSearch);
+--- a/chrome/browser/ui/views/translate/translate_page_action_controller.cc
++++ b/chrome/browser/ui/views/translate/translate_page_action_controller.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/check_deref.h"
+ #include "base/functional/bind.h"
++#include "build/build_config.h"
+ #include "chrome/browser/translate/chrome_translate_client.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+@@ -87,15 +88,19 @@
+     return;
+   }
+ 
++  page_actions::PageActionController* page_action_controller =
++      page_actions::PageActionController::From(&tab_interface_.get());
++  CHECK(page_action_controller);
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  // Open Desktop renders its own translate icon in the address field.
++  page_action_controller->Hide(kActionShowTranslate);
++  return;
++#else
+   ChromeTranslateClient& translate_client =
+       GetTranslateClient(tab_interface_.get());
+   const translate::LanguageState& language_state =
+       translate_client.GetLanguageState();
+   const bool translate_enabled = language_state.translate_enabled();
+-
+-  page_actions::PageActionController* page_action_controller =
+-      page_actions::PageActionController::From(&tab_interface_.get());
+-  CHECK(page_action_controller);
+ 
+   if (translate_enabled) {
+     // TODO(crbug.com/404190582): Currently, the translate manager doesn't
+@@ -118,4 +122,5 @@
+       bubble_controller->CloseBubble();
+     }
+   }
++#endif
+ }
+--- a/chrome/browser/renderer_context_menu/BUILD.gn
++++ b/chrome/browser/renderer_context_menu/BUILD.gn
+@@ -116,6 +116,7 @@
+       "//chrome/app:command_ids",
+       "//chrome/app:generated_resources",
+       "//chrome/browser:browser_features",
++      "//open:translate_bar_header",
+       "//chrome/browser:browser_process",
+       "//chrome/browser/accessibility",
+       "//chrome/browser/apps/app_service",
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -179,6 +179,7 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
++#include "open/translate/bar_entry.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/content/browser/content_autofill_driver.h"
+ #include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
+@@ -2968,6 +2969,13 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  menu_model_.AddItem(
++      IDC_CONTENT_CONTEXT_TRANSLATE,
++      l10n_util::GetStringFUTF16(
++          IDS_CONTENT_CONTEXT_TRANSLATE,
++          open_desktop::translate::TargetLanguageDisplayName(GetProfile())));
++#else
+   menu_model_.AddItemWithIcon(
+       IDC_CONTENT_CONTEXT_TRANSLATE,
+       l10n_util::GetStringFUTF16(
+@@ -2975,10 +2983,15 @@
+           GetTargetLanguageDisplayName(/*is_full_page_translation=*/true)),
+       ui::ImageModel::FromVectorIcon(vector_icons::kGTranslateIcon,
+                                      ui::kColorMenuIcon, kTabMenuIconSize));
++#endif
+ }
+ 
+ void RenderViewContextMenu::AppendTranslateOrPartialTranslateItem() {
+-#if !BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  if (CanTranslate(/*menu_logging=*/false)) {
++    AppendTranslateItem();
++  }
++#elif !BUILDFLAG(IS_CHROMEOS)
+   if (search::DefaultSearchProviderIsGoogle(GetProfile())) {
+     // If the target language isn't supported in partial translation, fall
+     // back to showing the full page translate menu item. Partial translate
+@@ -5878,6 +5891,10 @@
+ }
+ 
+ void RenderViewContextMenu::ExecTranslate() {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  open_desktop::translate::ShowBarForContents(embedder_web_contents_,
++                                              /*focus=*/true);
++#else
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+   if (!chrome_translate_client) {
+@@ -5889,6 +5906,7 @@
+   CHECK(manager, base::NotFatalUntil::M163);
+   manager->ShowTranslateUI(/*auto_translate=*/true,
+                            /*triggered_from_menu=*/true);
++#endif
+ }
+ 
+ void RenderViewContextMenu::ExecPartialTranslate() {
+@@ -6258,19 +6276,27 @@
+ }
+ 
+ bool RenderViewContextMenu::CanTranslate(bool menu_logging) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  return open_desktop::translate::CanShowBar(embedder_web_contents_);
++#else
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+   return chrome_translate_client &&
+          chrome_translate_client->GetTranslateManager()->CanManuallyTranslate(
+              menu_logging);
++#endif
+ }
+ 
+ bool RenderViewContextMenu::CanPartiallyTranslate() {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  return false;
++#else
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+   return chrome_translate_client &&
+          chrome_translate_client->GetTranslateManager()
+              ->CanPartiallyTranslate();
++#endif
+ }
+ 
+ void RenderViewContextMenu::MaybePrepareForLensQuery() {

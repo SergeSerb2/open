@@ -58,6 +58,7 @@
 #include "open/shortcuts.h"
 #include "open/site_control.h"
 #include "open/tab_actions.h"
+#include "open/translate/bar_entry.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -158,6 +159,7 @@ constexpr Action kActions[] = {
      "delete history|delete cookies|clear cache"},
     {"dev-tools", "Open Developer Tools", IDC_DEV_TOOLS, "inspect|console"},
     {"view-source", "View Page Source", IDC_VIEW_SOURCE, "html source"},
+    {"translate-page", "Translate page", 0, "translate|language"},
 };
 
 Scheme Appearance(std::string_view id) {
@@ -196,6 +198,8 @@ bool Available(Window* window, const Action& action) {
   if (id == "new-boost")
     return !spaces.little() && boosts::IsEnabled(profile) &&
            tab->GetContents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
+  if (id == "translate-page")
+    return translate::CanShowBar(tab->GetContents());
   if (id == "pin-tab")
     return editable && data.kind() == TabKind::kNormal;
   if (id == "unpin-tab")
@@ -955,6 +959,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   else if (id == "new-boost") {
     return site_control::SiteControlController::From(window)->OpenBoostEditor(
         {});
+  } else if (id == "translate-page") {
+    translate::ShowBarForContents(tab->GetContents(), /*focus=*/true);
   } else if (id == "tabs-right") {
     auto* prefs = window->GetProfile()->GetPrefs();
     prefs->SetBoolean("open.sidebar.on_right",

@@ -467,6 +467,29 @@ class TranslateFlows:
         browser.wait_for_load(tab, expected_url=url)
         return tab
 
+    @staticmethod
+    def _accessible_nodes(browser: OpenBackend, window: int):
+        def walk(node: dict[str, Any]):
+            yield node
+            for child in node.get("children", []):
+                yield from walk(child)
+
+        return list(walk(browser.call("ui.accessible", window=window)))
+
+    @classmethod
+    def _has_translate_icon(cls, browser: OpenBackend, window: int) -> bool:
+        return any(
+            node.get("role") == "button" and node.get("name") == "Translate"
+            for node in cls._accessible_nodes(browser, window)
+        )
+
+    @classmethod
+    def _has_translate_bar(cls, browser: OpenBackend, window: int) -> bool:
+        return any(
+            node.get("name") == "Translate bar"
+            for node in cls._accessible_nodes(browser, window)
+        )
+
     def _wait_state(
         self,
         browser: OpenBackend,
@@ -681,12 +704,41 @@ class TranslateFlows:
             exp_comp, exp_uncomp = cdn.pair_sizes("fren")
             tab = self._open_page(browser, window, pages.url("/fr/rich"))
             self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="CLD3 fr detection")
+            wait_until(
+                lambda: self._has_translate_icon(browser, window),
+                timeout=10.0,
+                what="address field translate icon visible on French page",
+            )
+            assert not self._has_translate_bar(browser, window), "Bar must not exist before ShowBar"
+
             browser.call("translate.action", tab=tab, action="show_bar")
-            st = self._wait_state(browser, tab, lambda s: s["can_translate"], what="pair plan loaded")
+            st = self._wait_state(
+                browser, tab, lambda s: s["bar_open"] and s["can_translate"], what="pair plan loaded"
+            )
+            wait_until(
+                lambda: self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar overlay mounted after ShowBar",
+            )
             assert int(st["download_bytes"]) == exp_comp, (st, exp_comp)
             assert int(st["disk_bytes"]) == exp_uncomp, (st, exp_uncomp)
             assert cdn.model_requests() == [], f"Model fetched before consent: {cdn.model_requests()}"
 
+            # Dismiss removes the overlay while keeping the address field icon.
+            browser.call("translate.action", tab=tab, action="dismiss")
+            wait_until(
+                lambda: not self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar overlay removed after dismiss",
+            )
+            assert self._has_translate_icon(browser, window), "Translate icon must remain after dismiss"
+
+            browser.call("translate.action", tab=tab, action="show_bar")
+            wait_until(
+                lambda: self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar re-opens on second ShowBar",
+            )
             browser.call("translate.action", tab=tab, action="translate")
             st = self._wait_state(browser, tab, lambda s: s["state"] == "needs_download", what="needs_download prompt")
             assert int(st["download_bytes"]) == exp_comp and int(st["disk_bytes"]) == exp_uncomp, st
@@ -694,6 +746,7 @@ class TranslateFlows:
 
             browser.call("translate.action", tab=tab, action="confirm_download")
             self._wait_state(browser, tab, lambda s: s["state"] == "translated", what="translated after download")
+            assert self._has_translate_icon(browser, window), "Translate icon stays visible while translated"
             cdn.assert_clean_headers()
 
             listed = browser.call("translate.models", window=window, action="list")["models"]
@@ -730,6 +783,8 @@ class TranslateFlows:
             time.sleep(2.0)
             st_blocked = browser.call("translate.state", tab=blocked_tab)
             assert st_blocked["state"] == "none", st_blocked
+            assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-site"
+            assert not self._has_translate_bar(browser, window), "Bar must stay hidden on never-site"
 
             allowed_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
             self._wait_state(browser, allowed_tab, lambda s: s["state"] == "offered", what="offered on alt.test")
@@ -748,6 +803,8 @@ class TranslateFlows:
             time.sleep(2.0)
             st_never_lang = browser.call("translate.state", tab=never_lang_tab)
             assert st_never_lang["state"] == "none", st_never_lang
+            assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-lang"
+            assert not self._has_translate_bar(browser, window), "Bar must stay hidden on never-lang"
 
             # Model removal deletes pair from store and disk.
             removed = browser.call("translate.models", window=window, action="remove", pair="fren")
@@ -1042,10 +1099,14 @@ class TranslateFlows:
             assert st["command_enabled"] is False, st
             assert st["bar_open"] is False, st
             assert st["state"] == "none", st
+            assert not self._has_translate_icon(browser, window), "Icon must not exist without server address"
+            assert not self._has_translate_bar(browser, window), "Bar must not exist without server address"
 
             # Attempting to open the bar stays a no-op.
             st_after = browser.call("translate.action", tab=tab, action="show_bar")
             assert st_after["bar_open"] is False and st_after["state"] == "none", st_after
+            assert not self._has_translate_icon(browser, window), "Icon must stay absent after show_bar"
+            assert not self._has_translate_bar(browser, window), "Bar must stay absent after show_bar"
 
             # On macOS, the menu bar Translate entry must not be enabled/invocable.
             if sys.platform == "darwin":
