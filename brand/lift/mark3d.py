@@ -110,7 +110,7 @@ def wayout():
     far = np.clip((r-hem)/.3, 0, 1)
     Y = -.10 + .10*far*np.clip(r-hem, 0, 1)/.7 - .05*pl*far + .06*np.sin(X*2.2+Z*1.3)*far
     q = (np.abs(X/W)**6+np.abs(Z/W)**6)
-    grid('sail', np.stack([X2, Y, Z2], -1), np.stack([u, r*2], -1), cloth('sail', '#f8702a', .38, second='#ff8a45'), (r > hole+.05) & (q < 1.0))
+    grid('sail', np.stack([X2, Y, Z2], -1), np.stack([u, r*2], -1), cloth('sail', '#2a78d0', .38, second='#4a97e4'), (r > hole+.05) & (q < 1.0))
     m = cloth('hem', CREAM, .15)
     ob = lathe('hem', [(hole, .02), (hole+.015, .022), (hem-.02, .026), (hem, .0), (hem-.02, -.012), (hole+.015, -.012), (hole, .02)], m, 200)
     ob.rotation_euler, ob.location = (math.pi/2, 0, 0), (0, -.105, 0)
@@ -125,6 +125,13 @@ def wayout():
             e.rotation_euler, e.location = (math.pi/2, 0, 0), (sx*c, -.0, sz*c)
             tube('rope', [(sx*c, 0, sz*c), (sx*(c+1.9), .3, sz*(c+1.5))], .012, ROPE)
     sun((.10, .62, -.30), .50)
+
+    def dawn(g, b):
+        z = g.n('ShaderNodeSeparateXYZ', Vector=g.coord('Generated')).outputs[1]
+        return g.n('ShaderNodeEmission', Color=g.ramp(z, [(0, srgb('#ffc07a')), (.5, srgb('#f8773a')), (1, srgb('#c93a1c'))]), Strength=.95).outputs[0]
+    # the lit cloth of the balloon behind the sail, only seen through the opening
+    d = lathe('dawn', [(.001, 0), (.66, 0)], mat('dawn', dawn), 96)
+    d.rotation_euler, d.location = (math.pi/2, 0, 0), (.17, 1.2, .12)
     camera((-1.0, -6.3, -1.0), (0, 0, -.02), 80)
 
 

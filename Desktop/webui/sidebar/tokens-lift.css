@@ -155,7 +155,10 @@
       inset: 0;
       z-index: -1;
       pointer-events: none;
-      background: radial-gradient(120% 60% at 50% 30%, light-dark(rgb(255 240 190 / 0.9), rgb(255 190 90 / 0.3)), transparent);
+      /* 16 % in dark: at 30 % the quiet text falls to 3.7:1 in the first frame. */
+      background: radial-gradient(120% 60% at 50% 30%, light-dark(rgb(255 240 190 / 0.9), rgb(255 190 90 / 0.16)), transparent);
+      /* No hard line where the page meets the toolbar. */
+      mask-image: linear-gradient(transparent, #000 160px);
       opacity: 0;
       transition: opacity 300ms ease-out;
 

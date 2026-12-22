@@ -2,7 +2,7 @@
 """The three finished marks for Open, drawn from numbers.
 
   1 gores   The letter O is two gores of cloth, and the light is between them.
-  2 wayout  The tile is cloth. A hemmed round opening shows the sunrise.
+  2 wayout  The tile is blue cloth. A hemmed round opening shows the sunrise.
   3 flyaway The tile is two flaps of cloth. The wind takes one, and the sun is behind it.
 
 art(key, n)    -> list of layers (name, body, defs) in n x n units
@@ -93,18 +93,27 @@ def above(cx, cy, r, sy, sr):
 
 
 # --- 1 Two Gores -------------------------------------------------------------
+def ellip(cx, cy, r, w):
+    """The whole opening between the two gores."""
+    q = f(rho(r, w))
+    return f'M{f(cx)} {f(cy-r)}A{q} {q} 0 0 1 {f(cx)} {f(cy+r)}A{q} {q} 0 0 1 {f(cx)} {f(cy-r)}Z'
+
+
 def gores(n):
-    sky = ('sky', full(1024 if n >= 128 else n, 'url(#sky)'), lin('sky', [(0, '#1450b8'), (1, '#3d95e4')], y2=1024 if n >= 128 else n))
+    b = 1024 if n >= 128 else n
+    tile = ('tile', full(b, 'url(#tile)'), lin('tile', [(0, '#ff8a3a'), (1, '#ea4c17')], y2=b))
+    sky = lin('sky', [(0, '#0f47a6'), (1, '#5fb0ee')], y1=b*.14, y2=b*.86)
     if n >= 128:
         cx, cy, R, r, w = 512, 512, 380, 366, 204
-        out = [sky, ('sun', C(cx, cy+130, 244, 'url(#sun)'), lin('sun', [(0, '#ffe27a'), (1, '#ffbf28')], y1=cy-114, y2=cy+R))]
+        out = [tile, ('opening', P(ellip(cx, cy, r+4, w+6), 'url(#sky)'), sky),
+               ('sun', C(cx, cy+130, 244, 'url(#sun)'), lin('sun', [(0, '#ffe27a'), (1, '#ffbf28')], y1=cy-114, y2=cy+R))]
         # Each fold is drawn whole, from the outside in, so no hairline shows between two folds.
-        folds = ((R, '#f3d8aa'), (326, '#fff6e6'), (258, '#ffe0a8')) if n >= 512 else ((R, '#fff3dc'), (262, '#ffe0a8'))
+        folds = ((R, '#f6dcb0'), (326, '#fff6e6'), (258, '#ffe3b0')) if n >= 512 else ((R, '#fff3dc'), (262, '#ffe3b0'))
         out.append(('cloth', ''.join(P(gore(cx, cy, R, a, w, side, r), ink) for a, ink in folds for side in (-1, 1)), ''))
         return out
     c = n/2
     R, r, w, sr, sy = {64: (25, 24, 13.5, 16, 8.5), 32: (13, 12, 7, 8.2, 4.5), 16: (7, 6.4, 4, 4.6, 2.6)}[n]
-    return [sky, ('sun', C(c, c+sy, sr, '#ffcb35'), ''),
+    return [tile, ('opening', P(ellip(c, c, r, w+.2), '#1757b8'), ''), ('sun', C(c, c+sy, sr, '#ffcb35'), ''),
             ('cloth', P(gore(c, c, R, R, w, -1, r), CREAM) + P(gore(c, c, R, R, w, 1, r), CREAM), '')]
 
 
@@ -124,10 +133,10 @@ def wayout(n):
     if n >= 128:
         cx, cy, R, r = 512, 512, 322, 242
         sy, sr = cy+172, 218
-        body, defs = full(1024, '#f8702a') + panels(cx, cy, 12, .10, .20, ('#fb7a30', '#f0601f')), ''
+        body, defs = full(1024, '#2a75cc') + panels(cx, cy, 12, .10, .20, ('#2f7fd8', '#246bc0')), ''
         out = [('cloth', body, defs)]
-        out.append(('sky', C(cx, cy, r+6, 'url(#sky)'), lin('sky', [(0, '#0d3f9c'), (.55, '#2f86dc'), (1, '#9fd2f3')], y1=cy-r, y2=cy+r)))
-        out.append(('sun', P(cap(cx, cy, r+6, sy, sr), 'url(#sun)'), lin('sun', [(0, '#ffe27a'), (1, '#ffbf28')], y1=sy-sr, y2=cy+r)))
+        out.append(('sky', C(cx, cy, r+6, 'url(#sky)'), lin('sky', [(0, '#c93a1c'), (.5, '#f8773a'), (1, '#ffc07a')], y1=cy-r, y2=cy+r)))
+        out.append(('sun', P(cap(cx, cy, r+6, sy, sr), 'url(#sun)'), lin('sun', [(0, '#fff0a0'), (1, '#ffc93a')], y1=sy-sr, y2=cy+r)))
         hem = f'M{cx-R} {cy}a{R} {R} 0 1 1 {2*R} 0a{R} {R} 0 1 1 {-2*R} 0zM{cx-r} {cy}a{r} {r} 0 1 0 {2*r} 0a{r} {r} 0 1 0 {-2*r} 0z'
         h = P(hem, 'url(#hem)', 'fill-rule="evenodd"')
         if n >= 512:
@@ -138,8 +147,8 @@ def wayout(n):
         return out
     c = n/2
     R, r, sy, sr = {64: (22, 16, 12, 15), 32: (11, 8, 6, 7.5), 16: (6, 4.2, 3.4, 4.2)}[n]
-    return [('cloth', full(n, 'url(#cloth)'), lin('cloth', [(0, '#ff8a30'), (1, '#ea4f19')], y2=n)),
-            ('hem', C(c, c, R, CREAM), ''), ('sky', C(c, c, r, '#1a5cc0'), ''),
+    return [('cloth', full(n, 'url(#cloth)'), lin('cloth', [(0, '#3585de'), (1, '#1d5cb0')], y2=n)),
+            ('hem', C(c, c, R, CREAM), ''), ('sky', C(c, c, r, '#ea5a26'), ''),
             ('sun', P(cap(c, c, r, c+sy, sr), '#ffcb35'), '')]
 
 
@@ -150,7 +159,7 @@ FLAP = {
     'left': (((680, -30), (610, 340), (344, 404), (270, 1060)), ((560, -200), (300, -140), (-300, 60), (-1100, 900))),
     'right': (((680, -30), (724, 372), (866, 520), (1080, 604)), ((760, -200), (860, 0), (980, 60), (1300, 120))),
 }
-TONES = {'left': ('#fff4de', '#f7e0b6', '#fff4de', '#f9e6c3', '#fff4de'), 'right': ('#f4571f', '#d9400f', '#f4571f')}
+TONES = {'left': ('#fff5e2', '#fae8c8', '#fff5e2'), 'right': ('#f4571f', '#de4513')}
 
 
 def mix(a, b, t):
@@ -181,7 +190,7 @@ def flyaway(n):
         sx, sy, sr = 640, 726, 232
         out = [('sky', full(1024, 'url(#sky)'), lin('sky', [(0, '#0d3f9c'), (.5, '#2377d2'), (1, '#8cc9f2')])),
                ('sun', C(sx, sy, sr, 'url(#sun)'), lin('sun', [(0, '#fff0a8'), (.5, '#ffd84a'), (1, '#ffbf28')], y1=sy-sr, y2=sy+sr))]
-        fl, fr = ((0, .10, .21, .36, .52, 1), (0, .24, .52, 1)) if n >= 512 else ((0, .16, 1), (0, .4, 1))
+        fl, fr = ((0, .13, .34, 1), (0, .36, 1)) if n >= 512 else ((0, .16, 1), (0, 1))
         out.append(('right', flap('right', fr), ''))
         out.append(('left', flap('left', fl), ''))
         return out
@@ -231,3 +240,54 @@ def svg(key, n, size=None, uid=''):
         s = re.sub(r'id="(\w+)"', rf'id="{uid}\1"', s)
         s = re.sub(r'url\(#(\w+)\)', rf'url(#{uid}\1)', s)
     return s
+
+
+# --- files -------------------------------------------------------------------
+SIZES = (16, 32, 64, 128, 512, 1024)
+
+
+def outline(n):
+    """The tile of the web, Windows and Linux files. macOS cuts its own corners."""
+    if n < 128:
+        r = {16: 3.5, 32: 7, 64: 14}[n]
+        return f'<rect width="{n}" height="{n}" rx="{r}"/>'
+    R = 265     # fits the corner that Apple's icon tool cuts: 1 px of 1024, 7 px in the first two rows
+    a, b, c, d, e, g, h = (R*v for v in (1.528665, 1.08849296, .86840694, .63149379, .07491139, .37282383, .16905956))
+    q = [(a, 0), (b, 0), (c, 0), (d, e), (g, h), (h, g), (e, d), (0, c), (0, b), (0, a)]    # one corner, from the top edge to the left edge
+    out = 'M'
+    for i in range(4):
+        pts = q
+        for _ in range(i):
+            pts = [(y, 1024-x) for x, y in pts]
+        out += ('L' if i else '') + f'{f(pts[0][0])} {f(pts[0][1])}C' + ' '.join(f'{f(x)} {f(y)}' for x, y in pts[1:])
+    return f'<path d="{out}Z"/>'
+
+
+def trimmed(key, n):
+    """The layers for a flat picture. Flyaway's sky ends under the flaps, so no blue shows at the edge of the tile."""
+    ls = art(key, n)
+    if key == 'flyaway':
+        k = (1024 if n >= 128 else n)/1024
+        e, r = ([(x*k+d*k, y*k) for x, y in FLAP[side][0]] for side, d in (('left', -24), ('right', 24)))
+        fill = 'url(#sky)' if n >= 128 else '#1a63c4'
+        ls = [('sky', P(cub(e) + f'H{f(r[3][0])}' + cub(r, True, False) + 'Z', fill), ls[0][2])] + ls[1:]
+    return ls
+
+
+def icon(key, n):
+    base = 1024 if n >= 128 else n
+    ls = trimmed(key, n)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{n}" height="{n}" viewBox="0 0 {base} {base}"><title>Open</title><defs><clipPath id="edge">{outline(n)}</clipPath>'
+            + ''.join(d for _, _, d in ls) + '</defs><g clip-path="url(#edge)">' + ''.join(b for _, b, _ in ls) + '</g></svg>\n')
+
+
+if __name__ == '__main__':
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    for key in KEYS:
+        d = f'{here}/svg/{key}'
+        os.makedirs(d, exist_ok=True)
+        for n in SIZES:
+            open(f'{d}/icon-{n}.svg', 'w').write(icon(key, n))
+        for n in (16, 32, 1024):
+            open(f'{d}/one-color-{n}.svg', 'w').write(mono(key, n) + '\n')

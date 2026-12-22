@@ -196,4 +196,4 @@ if __name__ == '__main__':
     cells = ''
     for i, (name, f) in enumerate(K):
         cells += f'<div><p><b>{i+1}</b> {name}</p>' + svg(f, f'a{i}', COL, 130) + svg(f, f'b{i}', MONO, 90) + '<span>' + svg(f, f'c{i}', COL, 32) + svg(f, f'd{i}', COL, 16) + svg(f, f'e{i}', MONO, 32) + svg(f, f'f{i}', MONO, 16) + '</span></div>'
-    open(sys.argv[1], 'w').write('<meta charset=utf-8><style>body{margin:20px;background:#dcd9d2;font:13px sans-serif;display:grid;grid-template-columns:repeat(5,1fr);gap:16px}p{margin:0 0 4px}div>svg{margin-right:6px}span{display:inline-flex;flex-direction:column;gap:5px}</style>' + cells)
+    open(sys.argv[1], 'w').write('<meta charset=utf-8><style>body{margin:20px;background:#dcd9d2;font:13px sans-serif;display:grid;align-content:start;grid-template-columns:repeat(5,1fr);gap:16px}p{margin:0 0 4px}div>svg{margin-right:6px}span{display:inline-flex;flex-direction:column;gap:5px}</style>' + cells)
