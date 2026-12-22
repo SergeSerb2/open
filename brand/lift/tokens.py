@@ -10,7 +10,8 @@ A cloth is one color. The browser turns it into a light and a dark sidebar
 import itertools, json, math, pathlib, re, sys
 
 DESKTOP = pathlib.Path(__file__).resolve().parents[2] / 'Desktop'
-css = (DESKTOP / 'webui/sidebar/tokens.css').read_text()
+# The build wants #fff for #ffffff.
+css = re.sub(r'#(\w)(\w)(\w)\b', r'#\1\1\2\2\3\3', (DESKTOP / 'webui/sidebar/tokens.css').read_text())
 CLOTH = {k.lower(): v for k, v in re.findall(r"(\w+): '(#\w{6})'", (DESKTOP / 'webui/sidebar/cloths.ts').read_text())}
 BASE = {k: (a, b) for k, a, b in re.findall(r'--open-([\w-]+): light-dark\((#\w{6}), (#\w{6})\)', css)}
 BASE['ground'] = BASE.pop('window-bg')

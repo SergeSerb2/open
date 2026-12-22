@@ -34,7 +34,7 @@
   --open-sail: light-dark(#fffcf5, #2f384c);       /* panels, menus, toasts, cards */
   --open-ink: light-dark(#231a12, #fbf3e4);
   --open-sky: light-dark(#155bb5, #86bcf7);        /* focus ring, links, main button */
-  --open-on-sky: light-dark(#ffffff, #0b1a33);
+  --open-on-sky: light-dark(#fff, #0b1a33);
   --open-flame: light-dark(#a5330a, #ff9a66);      /* it needs you: prompts and errors */
   --open-sun: #ffbf28;                             /* marked text, with --open-on-sun */
   --open-on-sun: #231a12;
