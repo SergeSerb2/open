@@ -31,6 +31,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -49,6 +50,12 @@ namespace open_desktop {
 namespace {
 
 constexpr char kLockTab[] = "open.lock-tab";
+constexpr char kSavedTitle[] = "open.saved-title";
+
+struct SavedTitle : base::SupportsUserData::Data {
+  explicit SavedTitle(int id) : id(id) {}
+  const int id;
+};
 
 using OpenTabIndex =
     std::map<std::pair<const Profile*, OpenTabId>, tabs::TabHandle>;
@@ -1248,7 +1255,24 @@ class OpenTabData::Interaction
     focus_ = details.node_bounds_in_screen;
   }
 
-  void TitleWasSet(content::NavigationEntry*) override { NotifyTabPeers(); }
+  void TitleWasSet(content::NavigationEntry* entry) override {
+    // SessionTabHelper saves the navigation before a late title arrives.
+    // Skip the blank start page and save only the first title per entry.
+    auto& controller = web_contents()->GetController();
+    if (entry && entry == controller.GetLastCommittedEntry() &&
+        !entry->IsInitialEntry() && !entry->GetURL().IsAboutBlank() &&
+        !entry->GetTitle().empty()) {
+      const auto* saved =
+          static_cast<SavedTitle*>(entry->GetUserData(kSavedTitle));
+      if (!saved || saved->id != entry->GetUniqueID()) {
+        // Mark before notifying observers, including any reentrant updates.
+        entry->SetUserData(kSavedTitle,
+                           std::make_unique<SavedTitle>(entry->GetUniqueID()));
+        controller.NotifyEntryChanged(entry);
+      }
+    }
+    NotifyTabPeers();
+  }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
