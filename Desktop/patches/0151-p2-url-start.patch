@@ -1,0 +1,22 @@
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -782,16 +782,9 @@
+             open_desktop::QuietInkColor(
+                 open_desktop::IsDarkTheme(GetNativeTheme())));
+         text->SetElideBehavior(gfx::FADE_TAIL);
+-        const int overflow = text->GetContentWidth() - bounds.width();
+-        // The normal field has a gutter on each side. Keep this much
+-        // text beyond the right edge when scrolling the origin into view.
+-        const int gutter = location_bar_view_->width() - bounds.width();
+-        if (overflow > gutter) {
+-          text->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+-          text->SetDisplayOffset(gutter - overflow / 2);
+-        } else {
+-          text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-        }
++        // Keep the scheme and host visible. With left alignment FADE_TAIL
++        // applies a gradient only to the trailing edge, also during Peek.
++        text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+         text->Draw(canvas);
+       } else if (!floating) {
+         Textfield::OnPaint(canvas);
