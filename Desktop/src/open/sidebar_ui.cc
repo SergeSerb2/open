@@ -15,6 +15,7 @@
 #include "open/media_controls.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
+#include "open/sidebar_store.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
@@ -278,6 +279,26 @@ class SidebarUI::Handler
     pref_registrar_.Add("open.view.show_newtab_button_top", on_pref);
     pref_registrar_.Add("open.tabs.rename_tabs", on_pref);
     SendModel();
+    // An edit waits for the complete sidebar, and the order of edits stays.
+    if (Loading()) {
+      receiver_.Pause();
+      SidebarStore::For(window_->GetProfile())
+          ->WhenSettled(
+              base::BindOnce(&Handler::Resume, settled_.GetWeakPtr()));
+    }
+  }
+
+  bool Loading() {
+    auto* store = SidebarStore::For(window_->GetProfile());
+    return store && spaces().synced() && !store->Settled();
+  }
+
+  // The notice in the sidebar says why.
+  bool Refuses() { return !SidebarRefusal(window_.get()).empty(); }
+
+  void Resume() {
+    if (receiver_.is_bound())
+      receiver_.Resume();
   }
 
   WindowSpaces& spaces() { return WindowSpaces::From(window_.get()); }
@@ -332,6 +353,10 @@ class SidebarUI::Handler
         "open.tabs.show_newtab_vertical");
     model->new_tab_top = window_->GetProfile()->GetPrefs()->GetBoolean(
         "open.view.show_newtab_button_top");
+    model->loading = Loading();
+    if (auto* store = SidebarStore::For(window_->GetProfile());
+        store && spaces().synced())
+      model->notice = store->Notice();
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
@@ -488,7 +513,8 @@ class SidebarUI::Handler
   }
 
   tabs::TabInterface* Find(const std::string& id) {
-    auto* tab = OpenTabData::Find(id);
+    auto* tab =
+        window_ ? OpenTabData::Find(window_->GetProfile(), id) : nullptr;
     return tab && window_ && !OpenTabData::From(tab).parent() &&
                    std::ranges::contains(SidebarTabs(window_.get()), tab) &&
                    OpenTabData::From(tab).Visible(spaces())
@@ -501,6 +527,7 @@ class SidebarUI::Handler
                  RenameTabCallback callback) override {
     auto* tab = Find(id);
     if (!tab || OpenTabData::From(tab).kind() == TabKind::kEssential ||
+        (tab->IsPinned() && Refuses()) ||
         !window_->GetProfile()->GetPrefs()->GetBoolean(
             "open.tabs.rename_tabs")) {
       return std::move(callback).Run(false);
@@ -683,7 +710,7 @@ class SidebarUI::Handler
   void ImportFile(const std::string& source,
                   const std::string& json,
                   ImportFileCallback callback) override {
-    if (!window_ || window_->GetProfile()->IsOffTheRecord())
+    if (!window_ || window_->GetProfile()->IsOffTheRecord() || Refuses())
       return std::move(callback).Run(false);
     auto doc = json.size() <= kMaxImportBytes
                    ? base::JSONReader::Read(json, base::JSON_PARSE_RFC)
@@ -726,8 +753,9 @@ class SidebarUI::Handler
   }
 
   void Activate(const std::string& id) override {
-    auto* tab = OpenTabData::Find(id);
-    if (window_ && tab && !OpenTabData::From(tab).parent() &&
+    auto* tab =
+        window_ ? OpenTabData::Find(window_->GetProfile(), id) : nullptr;
+    if (tab && !OpenTabData::From(tab).parent() &&
         std::ranges::contains(SidebarTabs(window_.get()), tab) &&
         OpenTabData::From(tab).Visible(spaces())) {
       ActivateInWindow(window_.get(), tab);
@@ -896,7 +924,7 @@ class SidebarUI::Handler
   }
 
   void RenameFolder(const std::string& id, const std::string& name) override {
-    if (FindFolder(id) && name.size() <= 400) {
+    if (FindFolder(id) && name.size() <= 400 && !Refuses()) {
       spaces().RenameFolder(window_.get(), id, name.empty() ? "Folder" : name);
     }
   }
@@ -987,7 +1015,7 @@ class SidebarUI::Handler
 
   void CreateSpace(const std::string& name,
                    const std::optional<std::string>& icon) override {
-    if (window_ && ValidSpace(name, icon) &&
+    if (window_ && ValidSpace(name, icon) && !Refuses() &&
         !window_->GetProfile()->IsOffTheRecord()) {
       auto id = spaces().Create(window_.get(), name, icon);
       SwitchSpace(id);
@@ -996,7 +1024,7 @@ class SidebarUI::Handler
 
   void RenameSpace(const std::string& id, const std::string& name) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr;
-        space && ValidSpace(name, std::nullopt)) {
+        space && ValidSpace(name, std::nullopt) && !Refuses()) {
       spaces().Rename(window_.get(), *space, name);
     }
   }
@@ -1038,7 +1066,7 @@ class SidebarUI::Handler
     if (!window_) {
       return nullptr;
     }
-    auto* tab = OpenTabData::Find(id);
+    auto* tab = OpenTabData::Find(window_->GetProfile(), id);
     return tab && tab->GetBrowserWindowInterface() == window_.get() &&
                    !OpenTabData::From(tab).Locked(spaces()) &&
                    !OpenTabData::From(tab).lock_tab()
@@ -1073,7 +1101,8 @@ class SidebarUI::Handler
                         const std::string& url,
                         const std::string& name,
                         CreateLiveFolderCallback callback) override {
-    if (!window_ || window_->GetProfile()->IsOffTheRecord() || type != "rss") {
+    if (!window_ || window_->GetProfile()->IsOffTheRecord() || type != "rss" ||
+        Refuses()) {
       return std::move(callback).Run(std::nullopt);
     }
     std::string trimmed;
@@ -1142,9 +1171,14 @@ class SidebarUI::Handler
   }
 
   void DeleteFolder(const std::string& id) override {
-    if (FindFolder(id)) {
+    if (FindFolder(id) && !Refuses()) {
       live_folders::DeleteFolder(window_.get(), id);
     }
+  }
+
+  void AcceptSidebar() override {
+    if (window_)
+      SidebarStore::For(window_->GetProfile())->Accept();
   }
 
   void RestartToUpdate() override {
@@ -1169,6 +1203,7 @@ class SidebarUI::Handler
   mojo::Remote<mojom::SidebarPage> page_;
   mojo::Receiver<mojom::Sidebar> receiver_;
   base::WeakPtrFactory<Handler> weak_{this};
+  base::WeakPtrFactory<Handler> settled_{this};
 };
 
 WEB_UI_CONTROLLER_TYPE_IMPL(SidebarUI)

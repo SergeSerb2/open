@@ -149,6 +149,10 @@ export interface SidebarModel {
   readonly urlbarNewtab?: boolean;
   readonly showNewTab?: boolean;
   readonly newTabTop?: boolean;
+  // The lists are not complete yet.
+  readonly loading?: boolean;
+  // Why the sidebar is not saved or cannot change, or empty.
+  readonly notice?: string;
   readonly update?: "ready" | "overdue";
 }
 
@@ -174,6 +178,7 @@ export interface SidebarActions {
   requestSpaceUnlock?(): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
+  acceptSidebar?(): void; // mojom Sidebar.AcceptSidebar
   restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;

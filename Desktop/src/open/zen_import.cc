@@ -29,6 +29,7 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "open/sidebar_file.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
@@ -253,7 +254,7 @@ bool ZenImporter::AddSidebar() {
       auto& row = value.GetDict();
       const auto id = Text(row, "id");
       const auto split = Text(row, "split");
-      if (OpenTabData::Find(id)) {
+      if (OpenTabData::Find(profile, id)) {
         ++result_.present;
         // The other panes stay separate.
         if (!split.empty())
@@ -326,7 +327,8 @@ bool ZenImporter::AddSidebar() {
 
 void ZenImporter::InsertTabs() {
   // The page of an open tab can still stop the window from closing.
-  if (window_->GetTabStripModel()->closing_all()) {
+  if (window_->GetTabStripModel()->closing_all() ||
+      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&ZenImporter::InsertTabs, weak_.GetWeakPtr()),
         base::Seconds(1));
@@ -374,7 +376,8 @@ void ZenImporter::FinishSidebar() {
   for (const auto& row : rows_) {
     if (const auto* split = row.FindString("split")) {
       // The person can close a tab while the import runs.
-      if (auto* tab = OpenTabData::Find(*row.FindString("id"))) {
+      if (auto* tab = OpenTabData::Find(browser_profile_,
+                                        *row.FindString("id"))) {
         splits[*split].first = Text(row, "layout");
         splits[*split].second.push_back(tab);
       }

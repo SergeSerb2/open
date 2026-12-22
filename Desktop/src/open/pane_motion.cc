@@ -464,8 +464,8 @@ void PaneMotion::LaidOut(std::vector<Pane> panes) {
   panes_.clear();
   if (contents_->size() != captured_size_)
     held_.clear();
-  std::erase_if(pages_, [](const auto& entry) {
-    return !OpenTabData::Find(entry.first);
+  std::erase_if(pages_, [this](const auto& entry) {
+    return !window_ || !OpenTabData::Find(window_->GetProfile(), entry.first);
   });
   for (const auto& pane : panes) {
     panes_.emplace_back(std::make_unique<views::ViewTracker>(pane.container),
@@ -756,7 +756,7 @@ void PaneMotion::Start() {
     if (seen.dimmed) {
       to.opacity = 0.f;
     } else if (seen.peek) {
-      auto* tab = OpenTabData::Find(seen.tab);
+      auto* tab = OpenTabData::Find(window_->GetProfile(), seen.tab);
       const bool below =
           tab && root && std::ranges::contains(OpenTabData::From(root).peeks(),
                                                tab);
