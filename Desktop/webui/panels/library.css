@@ -1123,8 +1123,21 @@ body {
   background-color: var(--open-sail);
 }
 
-.archive-row[data-selected='true'] {
+.archive-row[data-selected='true'],
+.list-row[data-selected='true'] {
   background-color: color-mix(in srgb, var(--open-sky) 16%, transparent);
+}
+
+.selection-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.selection-sep {
+  color: var(--open-text-quiet);
 }
 
 .archive-row-loading::before {

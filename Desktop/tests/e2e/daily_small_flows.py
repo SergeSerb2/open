@@ -158,6 +158,45 @@ class Flows:
         )
         self.call("library.toggle", window=self.window)
 
+    def library_multiselect(self):
+        for i in range(4):
+            tab = self._open_loopback(f"p/ms-{i}", space=self.space, foreground=True)
+            self.call("tab.close", tab=tab)
+        self.call("library.toggle", window=self.window, tab="history")
+        wait_until(
+            lambda: panel_read(self.browser, self.window, "library",
+                               "document.querySelectorAll('.history-row').length") >= 4,
+            timeout=10, what="history rows rendered",
+        )
+        # Cmd+click row 0 and Shift+click row 2 -> 3 selected · Delete -> Escape -> re-select -> Delete.
+        summary = panel_read(
+            self.browser, self.window, "library",
+            """(() => {
+              const rows = document.querySelectorAll('.history-row .row-main');
+              rows[0].dispatchEvent(new MouseEvent('click', {bubbles: true, metaKey: true}));
+              rows[2].dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}));
+              return document.querySelector('#history-footer .selection-summary')?.textContent?.trim() || '';
+            })()""",
+        )
+        assert summary == "3 selected · Delete", summary
+        self.call("input.key", window=self.window, chord="Escape")
+        wait_until(
+            lambda: not panel_read(self.browser, self.window, "library",
+                                   "Boolean(document.querySelector('#history-footer .selection-summary'))"),
+            timeout=5, what="Escape cleared history selection",
+        )
+        panel_read(
+            self.browser, self.window, "library",
+            """(() => {
+              const rows = document.querySelectorAll('.history-row .row-main');
+              rows[0].dispatchEvent(new MouseEvent('click', {bubbles: true, metaKey: true}));
+              rows[2].dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}));
+              document.querySelector('#history-footer .selection-delete-btn').click();
+              return true;
+            })()""",
+        )
+        self.call("library.toggle", window=self.window)
+
 
 FLOWS = [name for name in vars(Flows) if not name.startswith("_")]
 

@@ -209,6 +209,13 @@ let activeRenderedSection = '';
 
 // Local section UI state preserved across model updates.
 let clearMenuOpen = false;
+const historySelected = new Set<string>();
+let historyAnchor = -1;
+let historyVisibleKeys: string[] = [];
+const historyEntryByKey = new Map<string, HistoryEntry>();
+const downloadsSelected = new Set<string>();
+let downloadsAnchor = -1;
+let downloadsVisibleGuids: string[] = [];
 let downloadsQuery = '';
 let downloadsType = 'all';
 let downloadsWhen = 'all';
@@ -272,7 +279,110 @@ const archive = new ArchiveView(
     handler, (title, message, ok, run) => showConfirm(title, message, run, '', ok));
 document.addEventListener('click', () => archive.closeMenu());
 
+function isTextInput(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
+       target.tagName === 'SELECT' || target.isContentEditable);
+}
+
+function toggleMultiSelect(
+    selected: Set<string>, keys: string[], index: number, anchor: number,
+    range: boolean): number {
+  const from = range && anchor >= 0 ? Math.min(anchor, index) : index;
+  const to = range && anchor >= 0 ? Math.max(anchor, index) : index;
+  const key = keys[index];
+  if (key === undefined)
+    return anchor;
+  const add = range || !selected.has(key);
+  for (let i = from; i <= to; ++i) {
+    const k = keys[i];
+    if (k === undefined)
+      continue;
+    if (add)
+      selected.add(k);
+    else
+      selected.delete(k);
+  }
+  return index;
+}
+
+function renderSelectionBar(
+    bar: HTMLElement, count: number, onClear: () => void,
+    onDelete: () => void): void {
+  const cancel = el('button', 'icon-btn');
+  cancel.type = 'button';
+  cancel.title = 'Clear selection';
+  cancel.setAttribute('aria-label', 'Clear selection');
+  cancel.appendChild(svgIcon('close', 13));
+  cancel.addEventListener('click', onClear);
+
+  const summary = el('span', 'selection-summary');
+  const del = el('button', 'pill-btn danger-btn selection-delete-btn', 'Delete');
+  del.type = 'button';
+  del.addEventListener('click', onDelete);
+  summary.append(
+      el('span', 'selection-count', `${count.toLocaleString()} selected`),
+      el('span', 'selection-sep', ' · '),
+      del);
+  bar.replaceChildren(cancel, summary);
+}
+
+function clearHistorySelection(): void {
+  historySelected.clear();
+  historyAnchor = -1;
+}
+
+function deleteSelectedHistory(): void {
+  if (historySelected.size === 0)
+    return;
+  const items = [...historySelected]
+      .map(key => historyEntryByKey.get(key))
+      .filter((entry): entry is HistoryEntry => entry !== undefined)
+      .map(entry => ({
+        url: entry.url,
+        closed: entry.is_closed,
+        closed_id: entry.closed_id ?? 0,
+      }));
+  clearHistorySelection();
+  updateHistoryView();
+  if (items.length > 0)
+    void runCommand(handler, 'history.forget_many', {items});
+}
+
+function clearDownloadsSelection(): void {
+  downloadsSelected.clear();
+  downloadsAnchor = -1;
+}
+
+function deleteSelectedDownloads(): void {
+  if (downloadsSelected.size === 0)
+    return;
+  const guids = [...downloadsSelected];
+  clearDownloadsSelection();
+  updateDownloadsView();
+  void runCommand(handler, 'downloads.remove_many', {guids});
+}
+
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    if (confirmDialog.open || !lightboxEl.hidden || isTextInput(ev.target))
+      return;
+    if (currentModel?.section === 'history' && historySelected.size > 0) {
+      ev.preventDefault();
+      deleteSelectedHistory();
+      return;
+    }
+    if (currentModel?.section === 'downloads' && downloadsSelected.size > 0) {
+      ev.preventDefault();
+      deleteSelectedDownloads();
+      return;
+    }
+    if (currentModel?.section === 'archive' && archive.deleteSelected()) {
+      ev.preventDefault();
+      return;
+    }
+    return;
+  }
   if (ev.key !== 'Escape')
     return;
   if (confirmDialog.open) {
@@ -287,6 +397,18 @@ document.addEventListener('keydown', (ev) => {
   }
   if (currentModel?.section === 'archive' && archive.escape()) {
     ev.preventDefault();
+    return;
+  }
+  if (currentModel?.section === 'history' && historySelected.size > 0) {
+    ev.preventDefault();
+    clearHistorySelection();
+    updateHistoryView();
+    return;
+  }
+  if (currentModel?.section === 'downloads' && downloadsSelected.size > 0) {
+    ev.preventDefault();
+    clearDownloadsSelection();
+    updateDownloadsView();
     return;
   }
   if (clearMenuOpen) {
@@ -649,6 +771,7 @@ function buildHistoryShell(): void {
   });
 
   const footer = el('div', 'section-footer');
+  footer.id = 'history-footer';
   const openAllBtn = el('button', 'pill-btn', 'Open All History');
   openAllBtn.id = 'history-open-all';
   openAllBtn.type = 'button';
@@ -695,6 +818,43 @@ function updateHistoryView(): void {
   const list = document.getElementById('history-list');
   if (!list)
     return;
+  const entryKey = (e: HistoryEntry): string =>
+      e.is_closed && e.closed_id !== undefined ? `closed:${e.closed_id}` : e.url;
+  historyVisibleKeys = hist.entries.map(entryKey);
+  historyEntryByKey.clear();
+  for (const e of hist.entries)
+    historyEntryByKey.set(entryKey(e), e);
+  for (const key of [...historySelected]) {
+    if (!historyEntryByKey.has(key))
+      historySelected.delete(key);
+  }
+  if (historySelected.size === 0)
+    historyAnchor = -1;
+
+  const updateHistoryFooter = (): void => {
+    const footer = document.getElementById('history-footer');
+    if (!footer)
+      return;
+    if (historySelected.size > 0) {
+      renderSelectionBar(
+          footer, historySelected.size,
+          () => {
+            clearHistorySelection();
+            updateHistoryView();
+          },
+          deleteSelectedHistory);
+    } else {
+      const openAllBtn = el('button', 'pill-btn', 'Open All History');
+      openAllBtn.id = 'history-open-all';
+      openAllBtn.type = 'button';
+      openAllBtn.addEventListener('click', () => {
+        void runCommand(handler, 'history.open_legacy');
+      });
+      footer.replaceChildren(openAllBtn);
+    }
+  };
+  updateHistoryFooter();
+
   list.replaceChildren();
   if (hist.entries.length === 0) {
     const empty = el('div', 'empty-state');
@@ -705,7 +865,9 @@ function updateHistoryView(): void {
   }
 
   let lastGroup = '';
-  for (const entry of hist.entries) {
+  for (let idx = 0; idx < hist.entries.length; ++idx) {
+    const entry = hist.entries[idx]!;
+    const key = historyVisibleKeys[idx]!;
     let group = '';
     if (hist.sort === 'date')
       group = entry.is_closed ? 'Recently Closed' : formatRelativeDate(entry.timestamp_ms);
@@ -720,6 +882,7 @@ function updateHistoryView(): void {
     const row = el('div', 'list-row history-row');
     row.dataset['url'] = entry.url;
     row.dataset['host'] = entry.host;
+    row.dataset['selected'] = String(historySelected.has(key));
     if (entry.is_closed && entry.closed_id !== undefined)
       row.dataset['closedId'] = String(entry.closed_id);
 
@@ -736,9 +899,16 @@ function updateHistoryView(): void {
     main.appendChild(el('span', 'row-sub', subParts.join(' · ')));
 
     main.addEventListener('click', (ev) => {
+      if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+        ev.preventDefault();
+        historyAnchor = toggleMultiSelect(
+            historySelected, historyVisibleKeys, idx, historyAnchor, ev.shiftKey);
+        updateHistoryView();
+        return;
+      }
       void runCommand(handler, 'history.open', {
         url: entry.url,
-        background: ev.metaKey || ev.ctrlKey,
+        background: false,
         closed: entry.is_closed,
         closed_id: entry.closed_id ?? 0,
       });
@@ -878,6 +1048,7 @@ function buildDownloadsShell(): void {
   body.id = 'downloads-list';
 
   const footer = el('div', 'section-footer');
+  footer.id = 'downloads-footer';
   const openLegacyBtn = el('button', 'pill-btn', 'All Downloads');
   openLegacyBtn.id = 'downloads-open-legacy';
   openLegacyBtn.type = 'button';
@@ -939,6 +1110,36 @@ function updateDownloadsView(): void {
     return true;
   });
 
+  downloadsVisibleGuids = items.map(d => d.guid);
+  const visibleSet = new Set(downloadsVisibleGuids);
+  for (const guid of [...downloadsSelected]) {
+    if (!visibleSet.has(guid))
+      downloadsSelected.delete(guid);
+  }
+  if (downloadsSelected.size === 0)
+    downloadsAnchor = -1;
+
+  const footer = document.getElementById('downloads-footer');
+  if (footer) {
+    if (downloadsSelected.size > 0) {
+      renderSelectionBar(
+          footer, downloadsSelected.size,
+          () => {
+            clearDownloadsSelection();
+            updateDownloadsView();
+          },
+          deleteSelectedDownloads);
+    } else {
+      const openLegacyBtn = el('button', 'pill-btn', 'All Downloads');
+      openLegacyBtn.id = 'downloads-open-legacy';
+      openLegacyBtn.type = 'button';
+      openLegacyBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.open_legacy');
+      });
+      footer.replaceChildren(openLegacyBtn);
+    }
+  }
+
   list.replaceChildren();
   if (downloadsErrorText) {
     const errBanner = el('div', 'form-error', downloadsErrorText);
@@ -953,10 +1154,12 @@ function updateDownloadsView(): void {
     return;
   }
 
-  for (const item of items) {
+  for (let idx = 0; idx < items.length; ++idx) {
+    const item = items[idx]!;
     const row = el('div', 'list-row download-row');
     row.dataset['guid'] = item.guid;
     row.dataset['state'] = item.state;
+    row.dataset['selected'] = String(downloadsSelected.has(item.guid));
     const deleted = item.state === 'complete' && !item.file_exists;
     if (item.needs_answer)
       row.dataset['needsAnswer'] = 'true';
@@ -1008,7 +1211,14 @@ function updateDownloadsView(): void {
     sub.appendChild(document.createTextNode(metaParts.join(' · ')));
     main.appendChild(sub);
 
-    main.addEventListener('click', () => {
+    main.addEventListener('click', (ev) => {
+      if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+        ev.preventDefault();
+        downloadsAnchor = toggleMultiSelect(
+            downloadsSelected, downloadsVisibleGuids, idx, downloadsAnchor, ev.shiftKey);
+        updateDownloadsView();
+        return;
+      }
       if (!deleted)
         void runCommand(handler, 'downloads.open', {guid: item.guid});
     });
@@ -2174,6 +2384,8 @@ function renderSection(forceRebuild = false): void {
   if (!currentModel)
     return;
   if (forceRebuild || activeRenderedSection !== currentModel.section) {
+    clearHistorySelection();
+    clearDownloadsSelection();
     activeRenderedSection = currentModel.section;
     switch (currentModel.section) {
       case 'history':

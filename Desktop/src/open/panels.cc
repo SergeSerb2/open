@@ -2740,6 +2740,47 @@ void Panel::HandleLibraryCommand(const std::string& action,
     return;
   }
 
+  if (action == "history.forget_many") {
+    const auto* items = data.FindList("items");
+    if (!items || items->empty())
+      return std::move(callback).Run(JsonError("invalid-args"));
+    std::vector<GURL> urls;
+    std::set<std::string> removed_urls;
+    bool removed_closed = false;
+    for (const auto& entry : *items) {
+      if (!entry.is_dict())
+        continue;
+      const auto& d = entry.GetDict();
+      if (d.FindBool("closed").value_or(false)) {
+        if (auto cid = d.FindInt("closed_id"); cid && restore_) {
+          const auto id = SessionID::FromSerializedValue(*cid);
+          if (auto* archive = Archive::For(profile_))
+            archive->ForgetClosedEntry(id);
+          restore_->RemoveEntryById(id);
+          removed_closed = true;
+        }
+      } else if (const auto* url = d.FindString("url"); url && !url->empty()) {
+        urls.emplace_back(*url);
+        removed_urls.insert(*url);
+      }
+    }
+    if (!urls.empty()) {
+      if (auto* service = HistoryServiceFactory::GetForProfile(
+              profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+        service->DeleteURLs(urls);
+        std::erase_if(history_rows_, [&](const HistoryRow& r) {
+          return !r.is_closed && removed_urls.contains(r.url);
+        });
+        Update();
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&Panel::QueryHistory, weak_.GetWeakPtr()));
+      }
+    } else if (removed_closed) {
+      QueryHistory();
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
   if (action == "history.forget") {
     const auto* url = data.FindString("url");
     if (!url || url->empty())
@@ -2898,6 +2939,19 @@ void Panel::HandleLibraryCommand(const std::string& action,
       for (download::DownloadItem* item : all) {
         if (item->GetState() != download::DownloadItem::IN_PROGRESS)
           item->Remove();
+      }
+      Update();
+      return std::move(callback).Run(JsonOk());
+    }
+    if (action == "downloads.remove_many") {
+      const auto* guids = data.FindList("guids");
+      if (!guids || guids->empty())
+        return std::move(callback).Run(JsonError("invalid-args"));
+      for (const auto& val : *guids) {
+        if (const auto* g = val.GetIfString()) {
+          if (auto* item = download_manager_->GetDownloadByGuid(*g))
+            item->Remove();
+        }
       }
       Update();
       return std::move(callback).Run(JsonOk());

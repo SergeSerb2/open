@@ -152,6 +152,155 @@ const flows = {
       rmSync(root, {recursive: true, force: true});
     }
   },
+
+  async library_multiselect() {
+    const root = mkdtempSync(join(tmpdir(), 'open-daily-small-'));
+    let page;
+    try {
+      build(here('../../webui'), root);
+      // Record every PanelHandler.command() call in window.__cmds.
+      writeFileSync(join(root, 'pipe.js'), `
+const on = {};
+window.__cmds = [];
+window.send = (name, ...values) => on[name].forEach(cb => cb(...values));
+window.replies = {};
+export const listen = new Proxy({}, {get: (_, name) => name === '$' ? {bindNewPipeAndPassRemote: () => ({})}
+    : {addListener: cb => (on[name] ??= []).push(cb)}});
+export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
+  if (name === 'command') {
+    window.__cmds.push([values[0], JSON.parse(values[1] || '{}')]);
+    const reply = typeof window.replies[values[0]] === 'function'
+      ? window.replies[values[0]](JSON.parse(values[1] || '{}'))
+      : (window.replies[values[0]] ?? {ok: true});
+    return {result: JSON.stringify(reply)};
+  }
+  return window.replies[name] ?? {accepted: true, dataUrl: null, id: ''};
+}});
+`);
+      page = await openPage('library.html', {
+        root, width: 760, height: 640, scale: 2, reducedMotion: true,
+        media: {'prefers-color-scheme': 'light'},
+      });
+      await waitFor(page, 'typeof window.send === "function"', 'library loaded');
+      const now = Date.now();
+      const makeModel = (section, overrides = {}) => ({
+        kind: 'library',
+        section,
+        query: '',
+        customizing: false,
+        navigation: [
+          {id: 'history', label: 'History', detail: '', selected: true},
+          {id: 'archive', label: 'Archive', detail: '', selected: true},
+          {id: 'downloads', label: 'Downloads', detail: '', selected: true},
+        ],
+        items: [],
+        payload: JSON.stringify({
+          mac: true,
+          otr: false,
+          section,
+          history: {
+            sort: 'date', when: 0, closed_tabs: false,
+            entries: [1, 2, 3, 4].map(i => ({
+              id: `h${i}`, url: `https://example.com/${i}`, title: `Page ${i}`,
+              host: 'example.com', site_domain: 'example.com',
+              timestamp_ms: now - i * 1000, visit_count: 1, is_closed: false,
+            })),
+          },
+          archive: {revision: 1, hours: 12, spaces: [{id: 's1', name: 'Main'}]},
+          downloads: {
+            items: [1, 2, 3, 4].map(i => ({
+              guid: `dl-${i}`, id: i, filename: `file-${i}.txt`, url: `https://example.com/file-${i}.txt`,
+              host: 'example.com', state: 'complete', paused: false,
+              received_bytes: 100, total_bytes: 100, percent: 100, speed: 0,
+              start_time_ms: now - i * 1000, end_time_ms: now - i * 1000,
+              file_exists: true, open_when_complete: false, can_resume: false, file_group: 'documents',
+            })),
+          },
+          media: {enabled: false, folders_pref: '', loading: false, roots: [], items: []},
+          boosts: {enabled: true, items: []},
+          space_routing: {default_external: 'most-recent-space', rules: [], spaces: [], containers: []},
+          ...overrides,
+        }),
+      });
+
+      const key = async (k, vk) => {
+        await page.send('Input.dispatchKeyEvent', {type: 'keyDown', key: k, code: k, windowsVirtualKeyCode: vk});
+        await page.send('Input.dispatchKeyEvent', {type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: vk});
+      };
+
+      // --- 1. History: Cmd+click, Shift+click, bar text, Escape, Delete, single click ---
+      await page.evaluate(`window.send('update', ${JSON.stringify(makeModel('history'))})`);
+      await waitFor(page, 'document.querySelectorAll(".history-row").length === 4', 'history rows');
+      // Single click opens as today.
+      await clickCenter(page, '.history-row:nth-of-type(2) .row-main', 0);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "history.open")', 'single click history.open');
+      // Cmd+click row 1, then Shift+click row 3 -> 3 selected.
+      await clickCenter(page, '.history-row:nth-of-type(2) .row-main', 4); // Meta
+      await clickCenter(page, '.history-row:nth-of-type(4) .row-main', 8); // Shift
+      await waitFor(page, 'document.querySelector("#history-footer .selection-summary")', 'history bar');
+      const histText = await page.evaluate('document.querySelector("#history-footer .selection-summary").textContent.trim()');
+      assert.equal(histText, '3 selected · Delete');
+      await capture(page, 'item3-history-multiselect.png');
+      // Escape clears selection.
+      await key('Escape', 27);
+      await waitFor(page, '!document.querySelector("#history-footer .selection-summary")', 'history escape clear');
+      // Re-select 3 and press Delete.
+      await clickCenter(page, '.history-row:nth-of-type(2) .row-main', 4);
+      await clickCenter(page, '.history-row:nth-of-type(4) .row-main', 8);
+      await waitFor(page, 'document.querySelector("#history-footer .selection-summary")', 'history bar 2');
+      await key('Delete', 46);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "history.forget_many" && c[1].items.length === 3)', 'history.forget_many');
+
+      // --- 2. Downloads: Cmd+click, Shift+click, bar text, Escape, Delete, single click ---
+      await page.evaluate(`window.send('update', ${JSON.stringify(makeModel('downloads'))})`);
+      await waitFor(page, 'document.querySelectorAll(".download-row").length === 4', 'download rows');
+      await clickCenter(page, '.download-row:nth-of-type(1) .row-main', 0);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "downloads.open")', 'single click downloads.open');
+      await clickCenter(page, '.download-row:nth-of-type(1) .row-main', 4); // Meta
+      await clickCenter(page, '.download-row:nth-of-type(3) .row-main', 8); // Shift
+      await waitFor(page, 'document.querySelector("#downloads-footer .selection-summary")', 'downloads bar');
+      const dlText = await page.evaluate('document.querySelector("#downloads-footer .selection-summary").textContent.trim()');
+      assert.equal(dlText, '3 selected · Delete');
+      await key('Escape', 27);
+      await waitFor(page, '!document.querySelector("#downloads-footer .selection-summary")', 'downloads escape clear');
+      await clickCenter(page, '.download-row:nth-of-type(1) .row-main', 4);
+      await clickCenter(page, '.download-row:nth-of-type(3) .row-main', 8);
+      await waitFor(page, 'document.querySelector("#downloads-footer .selection-summary")', 'downloads bar 2');
+      await key('Delete', 46);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "downloads.remove_many" && c[1].guids.length === 3)', 'downloads.remove_many');
+
+      // --- 3. Archive: Cmd+click, Shift+click, bar text, Escape, Delete, single click ---
+      await page.evaluate(`window.replies['archive.query'] = ${JSON.stringify({
+        total: 4, all: 4,
+        days: [{start_ms: now, count: 4}],
+        spaces: [{id: 's1', name: 'Main', deleted: false, count: 4}],
+        rows: [1, 2, 3, 4].map(i => ({
+          id: `a${i}`, time_ms: now - i * 1000, reason: 0, space: 's1', space_name: 'Main',
+          deleted: false, url: `https://example.com/a${i}`, address: `example.com/a${i}`,
+          host: 'example.com', title: `Archived ${i}`, icon: '',
+        })),
+      })}; window.replies['archive.restore'] = {restored: 1, damaged: 0, homeless: []};`);
+      await page.evaluate(`window.send('update', ${JSON.stringify(makeModel('archive'))})`);
+      await waitFor(page, 'document.querySelectorAll(".archive-row").length === 4', 'archive rows');
+      await clickCenter(page, '.archive-row[data-index="0"] .row-main', 0);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "archive.restore")', 'single click archive.restore');
+      await clickCenter(page, '.archive-row[data-index="0"] .row-main', 4); // Meta
+      await clickCenter(page, '.archive-row[data-index="2"] .row-main', 8); // Shift
+      await waitFor(page, 'document.querySelector("#archive-bar .selection-summary")', 'archive bar');
+      const archText = await page.evaluate('document.querySelector("#archive-bar .selection-summary").textContent.trim()');
+      assert.equal(archText, '3 selected · Delete');
+      await key('Escape', 27);
+      await waitFor(page, '!document.querySelector("#archive-bar .selection-summary")', 'archive escape clear');
+      await clickCenter(page, '.archive-row[data-index="0"] .row-main', 4);
+      await clickCenter(page, '.archive-row[data-index="2"] .row-main', 8);
+      await waitFor(page, 'document.querySelector("#archive-bar .selection-summary")', 'archive bar 2');
+      await key('Delete', 46);
+      await waitFor(page, 'window.__cmds.some(c => c[0] === "archive.delete" && c[1].ids.length === 3)', 'archive.delete');
+    } finally {
+      await page?.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
 };
 
 const selected = process.argv.slice(2);
