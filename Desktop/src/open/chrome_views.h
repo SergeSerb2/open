@@ -2,10 +2,8 @@
 #define OPEN_CHROME_VIEWS_H_
 
 #include <memory>
-#include <optional>
 
 #include "base/callback_list.h"
-#include "open/space_theme.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/models/image_model.h"
 
@@ -30,8 +28,6 @@ class View;
 
 namespace open_desktop {
 
-struct Space;
-
 inline constexpr int kSiteButtonId = 819515;
 inline constexpr int kDeveloperMarkId = 819516;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
@@ -40,8 +36,6 @@ inline constexpr float kContentCardRadius = 5.0f;
 
 bool IsDarkTheme(const ui::NativeTheme* theme);
 SkColor WindowBgColor(bool dark);
-// The colors of a Space's theme, or null for a Space without one.
-std::optional<space_theme::Colors> SpaceColors(const Space& space);
 // The window fill: the active Space's color, or the step of the sidebar's
 // current Space swipe. `changed` runs when it changes.
 SkColor FrameColor(BrowserWindowInterface* window, bool dark);
