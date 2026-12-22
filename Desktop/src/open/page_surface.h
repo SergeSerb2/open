@@ -17,11 +17,17 @@ class PageSurface : public PageBase,
   ~PageSurface() override;
   void SetLoading(bool loading, base::TimeTicks start);
   void Preview(const base::DictValue& link, const GURL& url);
+  void ShowCrashHold(bool can_load);
   void Update() override;
   void Position();
   void AcceptShare() override;
+  void LoadHeldTab() override;
   bool ConfirmShare();
   bool HasPreview() const { return preview_rendered_ && !doc_.empty(); }
+  bool HasCrashHold() const {
+    return crash_hold_rendered_ && model_->crash_hold;
+  }
+  bool IsCrashHold() const { return model_->crash_hold; }
   bool LoadingVisible() const { return page_.is_bound() && model_->loading; }
   bool HasShare() const { return !model_->share_type.empty(); }
   const mojom::PageSurfaceModel& model() const { return *model_; }
@@ -30,6 +36,7 @@ class PageSurface : public PageBase,
   void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
   bool ImportAndClose();
   bool preview_rendered_ = false;
+  bool crash_hold_rendered_ = false;
   void OnDataReceived(std::string_view bytes,
                       base::OnceClosure resume) override;
   void OnComplete(bool success) override;

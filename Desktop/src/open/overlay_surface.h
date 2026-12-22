@@ -54,6 +54,7 @@ class OverlaySurface : public views::WebView {
   // Where a revealed surface takes input. No value stands for all of it.
   virtual std::optional<std::vector<gfx::RectF>> InputRects() const;
   virtual void OnRevealed() {}
+  virtual void OnConcealed() {}
 
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;

@@ -34,9 +34,11 @@
   font-family: var(--open-font-ui);
   font-size: var(--open-font-size-ui);
   --open-drag-motion: 180ms cubic-bezier(0.2, 0, 0, 1);
+  --open-dl-motion: 160ms cubic-bezier(0.2, 0, 0, 1);
 
   @media (prefers-reduced-motion: reduce) {
     --open-drag-motion: 0s;
+    --open-dl-motion: 0s;
   }
 }
 
@@ -87,6 +89,7 @@ svg[filled] {
   user-select: none;
   position: relative;
   isolation: isolate;
+  container-type: inline-size;
 }
 
 /* The colors of the Spaces, one opaque layer each (space-pager.ts). The
@@ -1229,10 +1232,152 @@ svg[filled] {
     }
   }
 
-  /* The Library sprite is 20px (zen-library-widget.css:22). */
-  & > [data-open='library'] > svg {
-    width: 20px;
-    height: 20px;
+  /* The Library sprite is 20px (zen-library-widget.css:22) with an optional
+     24px download progress ring, 900ms completion check mark and 6px dot. */
+  & > [data-open='library'] {
+    position: relative;
+
+    & > * {
+      grid-area: 1 / 1;
+    }
+
+    & > [data-open='library-icon'] {
+      width: 20px;
+      height: 20px;
+      transition:
+        scale var(--open-dl-motion),
+        opacity var(--open-dl-motion);
+    }
+
+    & > [data-open='library-check'] {
+      width: 16px;
+      height: 16px;
+      stroke-width: 2;
+      color: var(--open-ink);
+      opacity: 0;
+      scale: 0.7;
+      pointer-events: none;
+      transition:
+        scale var(--open-dl-motion),
+        opacity var(--open-dl-motion);
+    }
+
+    & > [data-open='library-ring'] {
+      width: 24px;
+      height: 24px;
+      opacity: 0;
+      pointer-events: none;
+      rotate: -90deg;
+      transition: opacity var(--open-dl-motion);
+
+      & > [data-open='library-ring-track'] {
+        fill: none;
+        stroke: var(--open-line);
+        stroke-width: 2;
+      }
+
+      & > [data-open='library-ring-arc'] {
+        fill: none;
+        stroke: var(--open-ink);
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-dasharray: 69.115px;
+        stroke-dashoffset: calc(69.115px * (1 - var(--dl-progress, 0)));
+        transition: stroke-dashoffset var(--open-dl-motion);
+      }
+    }
+
+    & > [data-open='library-dot'] {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      opacity: 0;
+      scale: 0.5;
+      pointer-events: none;
+      transition:
+        scale var(--open-dl-motion),
+        opacity var(--open-dl-motion);
+    }
+
+    &[data-dl-ring] {
+      & > [data-open='library-icon'] {
+        scale: 0.8;
+      }
+
+      & > [data-open='library-ring'] {
+        opacity: 1;
+      }
+    }
+
+    &[data-dl-ring='paused'] > [data-open='library-ring'] {
+      opacity: 0.45;
+    }
+
+    &[data-dl-indeterminate] > [data-open='library-ring'] > [data-open='library-ring-arc'] {
+      stroke-dasharray: 17.279px 69.115px;
+      stroke-dashoffset: 0;
+      transition: none;
+    }
+
+    &[data-dl-ring='running'][data-dl-indeterminate] > [data-open='library-ring'] {
+      @media not (prefers-reduced-motion: reduce) {
+        animation: open-dl-spin 1.2s linear infinite;
+      }
+    }
+
+    &[data-dl-check] {
+      & > [data-open='library-icon'] {
+        opacity: 0;
+        scale: 0.8;
+      }
+
+      & > [data-open='library-check'] {
+        opacity: 1;
+        scale: 1;
+      }
+
+      & > [data-open='library-ring'] {
+        opacity: 0;
+        transition: opacity var(--open-dl-motion) var(--open-dl-motion);
+      }
+    }
+
+    &[data-dl-badge='done'] > [data-open='library-dot'] {
+      background: var(--open-accent);
+      opacity: 1;
+      scale: 1;
+    }
+
+    &[data-dl-badge='warning'] > [data-open='library-dot'] {
+      background: var(--open-flame);
+      opacity: 1;
+      scale: 1;
+    }
+  }
+}
+
+@keyframes open-dl-spin {
+  from {
+    rotate: -90deg;
+  }
+  to {
+    rotate: 270deg;
+  }
+}
+
+@container (width < 72px) {
+  [data-open='sidebar-footer'] {
+    flex-direction: column-reverse;
+    align-items: center;
+    margin-inline-start: 0;
+  }
+
+  [data-open='space-switcher'] {
+    flex-direction: column;
+    overflow: hidden;
   }
 }
 
@@ -2088,6 +2233,19 @@ svg[filled] {
   outline-offset: 2px;
 }
 
+/* A page of the app that waits behind the person's own page. */
+[data-open='tab'][unread] [data-open='tab-icon']::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--open-sun);
+  box-shadow: 0 0 0 1.5px var(--open-on-sun);
+}
+
 [data-open='space-button'][agent]::after {
   content: '';
   position: absolute;
@@ -2309,7 +2467,8 @@ svg[filled] {
   box-shadow: 0 0 0 1.5px var(--open-sky);
 }
 
-[data-open='drag-status'] {
+[data-open='drag-status'],
+[data-open='download-status'] {
   position: absolute;
   width: 1px;
   height: 1px;

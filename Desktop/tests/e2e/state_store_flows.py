@@ -13,12 +13,13 @@ import traceback
 from pathlib import Path
 
 from backend_open import OpenBackend
+from empty_space_flows import enable_last_tab_per_space
 from fixtures_server import FixtureServer
 from order_flows import Orders
 from protocol import ProtocolError, wait_until
 from scenarios.p0 import (bootstrap_start, find_folder_in_tree, find_space, flatten_tree_tabs,
                           wait_durable, withhold_open_session)
-from scenarios.p1 import active_tab_id, lib_element, set_click
+from scenarios.p1 import lib_element, set_click
 from sync_flows import ControlFailure, new_id, record, remove, snapshot
 
 LOG_TO_STDERR = "--enable-logging=stderr"
@@ -393,6 +394,7 @@ class Flows:
 
     def check_remembered(self):
         """Finding 9: a Space remembers an Essential and never loads an unrelated pin."""
+        enable_last_tab_per_space(self.browser, self.window)
         self.fill()
         quiet = self.call("space.create", window=self.window, name="Quiet")["space"]
         pin = self.page("quiet-pin", space=quiet)
@@ -422,7 +424,7 @@ class Flows:
         kept = []
         for name in ("one", "two"):
             peer = self.call("window.new", synced=True)["window"]
-            unused = active_tab_id(self.browser, peer)
+            unused = self.call("tab.open", window=peer, url="chrome://newtab/")["tab"]
             assert self.call("tab.get", tab=unused)["kind"] == "normal"
             kept.append(self.page(name, window=peer))
             if self.negative:
@@ -800,6 +802,25 @@ class Flows:
     def check_loading(self):
         """Findings 11 and 22: a slow disk shows a window, and an edit waits for it."""
         self.wait_saved(self.fill())
+        # Session restore waits for the sidebar before it reconciles pins.
+        # Exercise opening a new window instead. Use Settings because Chromium
+        # protects the startup preference against edits to Preferences on Mac.
+        second = self.second_profile()
+        self.call("window.focus", window=second)
+        self.call("settings.open", pane="general")
+        if self.call("settings.state")["restore_session"]:
+            set_click(self.browser, second, "#pref-restore-session")
+        wait_until(lambda: self.call("settings.state")["restore_on_startup"] == 5,
+                   what="open a new tab on startup")
+        self.call("settings.close")
+        self.browser.quit()
+        self.browser.extra_args.append("--profile-directory=Default")
+        try:
+            self.browser.relaunch()
+        finally:
+            self.browser.extra_args.pop()
+        self.window = self.synced()[0]
+        assert len(self.call("window.list")) == 1
         if not self.negative:
             self.fault("slow-read")
         window = self.second_profile()
@@ -892,9 +913,17 @@ class Flows:
         assert self.shape(window)["pages"] == {} and self.shape() == shape
 
     def check_lost_container(self):
-        """Finding 13: a pin whose container is gone does not load with the default cookies."""
+        """Finding 13: a pin can use the default jar only after confirmation."""
+        def markers(tab):
+            return self.call("page.eval", target={"tab": tab},
+                             js="[localStorage.getItem('jar'), document.cookie]")
+
         jar = self.call("container.create", name="Gone")["container"]
         pin = self.page("jar", container=jar)
+        for tab, value in ((self.root, "default"), (pin, "gone")):
+            self.call("page.eval", target={"tab": tab},
+                      js=f"(localStorage.jar = '{value}', document.cookie = 'jar={value}; path=/; max-age=9999')")
+            assert markers(tab) == [value, f"jar={value}"]
         self.call("tab.set_kind", tab=pin, kind="pinned")
         self.page("other", foreground=True)
         self.wait_saved(self.shape())
@@ -910,12 +939,17 @@ class Flows:
         self.call("tab.activate", window=self.window, tab=pin)
         time.sleep(1.5)
         info = self.call("tab.get", tab=pin)
-        self.target(info["loaded"], False, "pin of a missing container")
+        # A live renderer can still be waiting for the answer. Check the
+        # document itself before accepting the question.
+        self.target(markers(pin) if info["loaded"] else None, None,
+                    "page of a missing container before confirmation")
         assert info["container"] == jar, info
         # Yes in the question: open it without a container.
         self.call("input.key", window=self.window, chord="Enter")
+        wait_until(lambda: markers(pin) == ["default", "jar=default"],
+                   timeout=8, what="pin opened with only the default storage")
         info = self.browser.wait_for_load(pin, expected_url=self.fixtures.url("p/jar"))
-        assert info["container"] is None and info["kind"] == "pinned", info
+        assert info["container"] in ("", None) and info["kind"] == "pinned", info
 
     def check_container_pins(self):
         """Finding 13: deleting a container asks about its pins."""
@@ -936,7 +970,7 @@ class Flows:
             left = [t for t in self.tabs() if t["id"] == pin]
             self.target(len(left), int(answer == "keep"), f"pins after {answer}")
             for tab in left:
-                assert tab["container"] is None and not tab["loaded"], tab
+                assert tab["container"] in ("", None) and not tab["loaded"], tab
 
     def check_split(self):
         """Findings 15 to 17: a split is pinned, moved, restored and separated as one item."""
@@ -998,10 +1032,8 @@ class Flows:
             self.call("tab.set_kind", tab=tab, kind="pinned")
         # The only tab of its window is one of the panes.
         peer = self.call("window.new", synced=True)["window"]
-        unused = active_tab_id(self.browser, peer)
         far = self.page("far", window=peer)
         self.call("tab.set_kind", tab=far, kind="pinned")
-        self.call("tab.close", tab=unused)
         wait_durable(self.browser, [self.root, a, b, c, far])
         self.browser.quit()
         doc = json.loads(self.store.read_text())

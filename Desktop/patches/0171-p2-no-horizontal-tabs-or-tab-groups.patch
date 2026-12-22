@@ -1,0 +1,474 @@
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -1212,9 +1212,6 @@
+ 
+   // Process "New Tab to the Right" / "New Tab Below" items.
+   updateMenuState(IDC_NEW_TAB_TO_RIGHT, enabled);
+-
+-  // Process "Close Tabs to the Right" / "Close Tabs Below" items.
+-  updateMenuState(IDC_WINDOW_CLOSE_TABS_TO_RIGHT, enabled);
+ }
+ 
+ // Called when shutting down or logging out.
+--- a/chrome/browser/resources/bookmarks/command_manager.ts
++++ b/chrome/browser/resources/bookmarks/command_manager.ts
+@@ -809,7 +809,6 @@
+           Command.PASTE,
+           Command.OPEN_INCOGNITO,
+           Command.OPEN_ISOLATED,
+-          Command.OPEN_NEW_GROUP,
+           Command.OPEN_NEW_TAB,
+           Command.OPEN_NEW_WINDOW,
+           Command.OPEN_SPLIT_VIEW,
+@@ -826,7 +825,6 @@
+             Command.OPEN_NEW_TAB,
+             Command.OPEN_NEW_WINDOW,
+             Command.OPEN_SPLIT_VIEW,
+-            Command.OPEN_NEW_GROUP,
+             Command.OPEN_INCOGNITO,
+             Command.OPEN_ISOLATED,
+           ];
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.ts
+@@ -174,7 +174,6 @@
+       // <if expr="is_macosx">
+       glassEffectOptions_: {type: Array},
+       // </if>
+-      tabStripOptions_: {type: Array},
+       bookmarksBarOptions_: {type: Array},
+       showResetPinnedActionsButton_: {type: Boolean},
+       sidePanelAlignmentOptions_: {type: Array},
+@@ -262,11 +261,6 @@
+   ];
+   // </if>
+ 
+-  protected accessor tabStripOptions_: DropdownMenuOptionList = [
+-    {value: 'true', name: loadTimeData.getString('uiFeatureAlignSide')},
+-    {value: 'false', name: loadTimeData.getString('uiFeatureAlignTop')},
+-  ];
+-
+   // The values in this array must match the BookmarkBarVisibilityState enum
+   // defined in components/bookmarks/common/bookmark_bar_visibility_state.h.
+   protected accessor bookmarksBarOptions_: DropdownMenuOptionList = [
+@@ -638,12 +632,6 @@
+     return previousIsVisible && nextIsVisible;
+   }
+ 
+-  protected onTabStripPositionSettingsControlChange_(event: Event) {
+-    const dropdown = event.target as SettingsDropdownMenuElement;
+-    const enabled = dropdown.getSelectedValue() === 'true';
+-    this.appearanceBrowserProxy_.recordVerticalTabStripModeChanged(enabled);
+-  }
+-
+   protected showEverythingMenuToggle_(): boolean {
+     return !this.showOrganizerPanelEnabled_ && this.showEverythingMenuEnabled_;
+   }
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
+@@ -160,16 +160,6 @@
+ </if>
+ 
+ 
+-    <div class="cr-row">
+-      <div class="flex cr-padded-text" aria-hidden="true">
+-        $i18n{tabStripPosition}
+-      </div>
+-      <settings-dropdown-menu id="tabStripPosition"
+-          label="$i18n{tabStripPosition}" pref-key="vertical_tabs.enabled"
+-          .menuOptions="${this.tabStripOptions_}" @settings-control-change="${
+-              this.onTabStripPositionSettingsControlChange_}">
+-      </settings-dropdown-menu>
+-    </div>
+     <div class="list-frame indented-toggles"
+         ?hidden="${!this.verticalTabsEnabledPref_?.value}">
+       ${this.showVerticalTabsExpandOnHoverSetting_() ? html`
+--- a/chrome/browser/resources/side_panel/bookmarks/power_bookmarks_context_menu.ts
++++ b/chrome/browser/resources/side_panel/bookmarks/power_bookmarks_context_menu.ts
+@@ -181,17 +181,6 @@
+ 
+     menuItems.push(...this.getIncognitoAndIsolatedMenuItems_());
+ 
+-    if (this.bookmarks_.length !== 1 || !firstBookmark.url) {
+-      menuItems.push({
+-        id: MenuItemId.OPEN_NEW_TAB_GROUP,
+-        label: bookmarkCount < 2 ?
+-            loadTimeData.getString('menuOpenNewTabGroup') :
+-            loadTimeData.getStringF(
+-                'menuOpenNewTabGroupWithCount', bookmarkCount),
+-        disabled: bookmarkCount === 0,
+-      });
+-    }
+-
+     if (this.bookmarks_.length !== 1) {
+       menuItems.push(
+           {id: MenuItemId.DIVIDER},
+@@ -233,14 +222,6 @@
+                   'menuOpenNewWindowWithCount', bookmarkCount),
+           disabled: bookmarkCount === 0,
+         },
+-        {
+-          id: MenuItemId.OPEN_NEW_TAB_GROUP,
+-          label: bookmarkCount < 2 ?
+-              loadTimeData.getString('menuOpenNewTabGroup') :
+-              loadTimeData.getStringF(
+-                  'menuOpenNewTabGroupWithCount', bookmarkCount),
+-          disabled: bookmarkCount === 0,
+-        },
+       ];
+ 
+       revisedItems.push(...this.getIncognitoAndIsolatedMenuItems_());
+--- a/chrome/browser/ui/bookmarks/bookmark_context_menu_controller.cc
++++ b/chrome/browser/ui/bookmarks/bookmark_context_menu_controller.cc
+@@ -272,10 +272,6 @@
+                 IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_NEW_WINDOW, count));
+ 
+     if (features::IsMenuSimplificationEnabled()) {
+-      AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP,
+-              l10n_util::GetPluralStringFUTF16(
+-                  IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_NEW_TAB_GROUP, count));
+-
+       int incognito_count = bookmarks::OpenCount(selection_, profile_);
+       AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_INCOGNITO,
+               l10n_util::GetPluralStringFUTF16(
+@@ -295,10 +291,6 @@
+                 l10n_util::GetPluralStringFUTF16(
+                     IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_ISOLATED, incognito_count));
+       }
+-
+-      AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_NEW_TAB_GROUP,
+-              l10n_util::GetPluralStringFUTF16(
+-                  IDS_BOOKMARK_BAR_OPEN_ALL_COUNT_NEW_TAB_GROUP, count));
+     }
+   }
+ 
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -692,11 +692,11 @@
+ 
+   // Tab group commands
+   command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_TAB_TO_GROUP, true);
+-  command_updater_->UpdateCommandEnabled(IDC_CREATE_NEW_TAB_GROUP, true);
++  command_updater_->UpdateCommandEnabled(IDC_CREATE_NEW_TAB_GROUP, false);
+   command_updater_->UpdateCommandEnabled(IDC_FOCUS_NEXT_TAB_GROUP, true);
+   command_updater_->UpdateCommandEnabled(IDC_FOCUS_PREV_TAB_GROUP, true);
+   command_updater_->UpdateCommandEnabled(IDC_CLOSE_TAB_GROUP, true);
+-  command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, true);
++  command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS, false);
+   command_updater_->UpdateCommandEnabled(IDC_ADD_NEW_TAB_RECENT_GROUP, true);
+ 
+   // Omnibox commands
+@@ -721,7 +721,7 @@
+   UpdateTabRestoreCommandState();
+   command_updater_->UpdateCommandEnabled(IDC_EXIT, true);
+   command_updater_->UpdateCommandEnabled(IDC_NAME_WINDOW, true);
+-  command_updater_->UpdateCommandEnabled(IDC_TOGGLE_VERTICAL_TABS, true);
++  command_updater_->UpdateCommandEnabled(IDC_TOGGLE_VERTICAL_TABS, false);
+   command_updater_->UpdateCommandEnabled(IDC_VERTICAL_TABS_SEND_FEEDBACK, true);
+   command_updater_->UpdateCommandEnabled(
+       IDC_TOGGLE_VERTICAL_TABS_EXPAND_ON_HOVER, true);
+@@ -944,7 +944,7 @@
+ 
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_MUTE_SITE, normal_window);
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, normal_window);
+-  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, normal_window);
++  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_CLOSE_TABS_TO_RIGHT,
+                                          normal_window);
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_CLOSE_OTHER_TABS,
+@@ -1144,7 +1144,7 @@
+                                          !is_app && CanDuplicateTab(browser_));
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_MUTE_SITE, !is_app);
+   command_updater_->UpdateCommandEnabled(IDC_WINDOW_PIN_TAB, is_normal);
+-  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, is_normal);
++  command_updater_->UpdateCommandEnabled(IDC_WINDOW_GROUP_TAB, false);
+ 
+   // Page-related commands
+   command_updater_->UpdateCommandEnabled(IDC_VIEW_SOURCE,
+@@ -1779,8 +1779,7 @@
+       IDC_MUTE_TARGET_SITE, normal_window && target_index.has_value());
+   command_updater_->UpdateCommandEnabled(
+       IDC_PIN_TARGET_TAB, normal_window && target_index.has_value());
+-  command_updater_->UpdateCommandEnabled(
+-      IDC_GROUP_TARGET_TAB, normal_window && target_index.has_value());
++  command_updater_->UpdateCommandEnabled(IDC_GROUP_TARGET_TAB, false);
+ }
+ 
+ void BrowserCommandController::UpdateCommandsForWebContentsFocus() {
+@@ -1816,8 +1815,6 @@
+   command_updater_->UpdateCommandEnabled(
+       IDC_NEW_SPLIT_TAB,
+       browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL);
+-  command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS,
+-                                         CanGroupAllUngroupedTabs(browser_));
+ 
+   UpdateCommandsForBookmarkEditing();
+ }
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -320,8 +320,6 @@
+                    .command_id(IDC_SHOW_AI_MODE_OMNIBOX_BUTTON),
+               Item(IDS_CONTEXT_MENU_SHOW_SEARCH_TOOLS)
+                   .command_id(IDC_SHOW_SEARCH_TOOLS),
+-               Item(IDS_SWITCH_TO_VERTICAL_TAB_MAC)
+-                   .command_id(IDC_TOGGLE_VERTICAL_TABS),
+               Item(IDS_VERTICAL_TABS_VIEW_MENU_TOGGLE_COLLAPSE)
+                   .command_id(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE)
+                   .key_equivalent(@"L", NSEventModifierFlagCommand),
+@@ -563,36 +561,10 @@
+                   .command_id(IDC_CYCLE_TO_PREV_TAB),
+               Item(IDS_DUPLICATE_TAB_MAC)
+                   .command_id(IDC_DUPLICATE_TAB),
+-              Item(IDS_DUPLICATE_TARGET_TAB_MAC)
+-                  .command_id(IDC_DUPLICATE_TARGET_TAB)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
+               Item(IDS_MUTE_SITE_MAC)
+                   .command_id(IDC_WINDOW_MUTE_SITE),
+-              Item(IDS_MUTE_TARGET_SITE_MAC)
+-                  .command_id(IDC_MUTE_TARGET_SITE)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
+               Item(IDS_PIN_TAB_MAC)
+                   .command_id(IDC_WINDOW_PIN_TAB),
+-              Item(IDS_PIN_TARGET_TAB_MAC)
+-                  .command_id(IDC_PIN_TARGET_TAB)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
+-              Item(IDS_GROUP_TAB_MAC)
+-                  .command_id(IDC_WINDOW_GROUP_TAB),
+-              Item(IDS_GROUP_TARGET_TAB_MAC)
+-                  .command_id(IDC_GROUP_TARGET_TAB)
+-                  .is_alternate()
+-                  .key_equivalent(@"", NSEventModifierFlagOption),
+-              Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
+-                  .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
+-              Item(is_rtl ? IDS_TAB_CXMENU_CLOSETABSTOLEFT
+-                          : IDS_TAB_CXMENU_CLOSETABSTORIGHT)
+-                  .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT),
+-              Item(IDS_TAB_CXMENU_CLOSETABSBELOW)
+-                  .command_id(IDC_WINDOW_CLOSE_TABS_TO_RIGHT)
+-                  .set_hidden(true),
+               Item(IDS_MOVE_TAB_TO_NEW_WINDOW)
+                   .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
+               Item(IDS_TAB_CXMENU_ADD_TAB_TO_NEW_SPLIT)
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -3442,7 +3442,7 @@
+       return true;
+ 
+     case CommandToggleVertical:
+-      return true;
++      return false;
+   }
+   SCOPED_CRASH_KEY_NUMBER("TabStripModel", "command_id", command_id);
+   NOTREACHED() << "Unsupported command: " << command_id;
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
+@@ -57,13 +57,8 @@
+       browser_window_(browser_window) {
+   pref_change_registrar_.Init(pref_service_);
+ 
+-  is_vertical_tabs_enabled_ =
+-      pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+-
+-  pref_change_registrar_.Add(
+-      prefs::kVerticalTabsEnabled,
+-      base::BindRepeating(&VerticalTabStripStateControllerImpl::OnModeChanged,
+-                          base::Unretained(this)));
++  // Open has no horizontal tabs, so a stored "false" does not count.
++  is_vertical_tabs_enabled_ = true;
+ 
+   is_expand_on_hover_enabled_ =
+       pref_service_->GetBoolean(prefs::kVerticalTabsExpandOnHoverEnabled);
+@@ -164,17 +159,8 @@
+   return is_vertical_tabs_enabled_;
+ }
+ 
+-void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(bool enabled) {
+-  // If the user already has a pending mode switch, but tries to change tab
+-  // strip mode again, ensure the toast is displayed.
+-  if (enable_state_lock_count_ > 0 && enabled != is_vertical_tabs_enabled_ &&
+-      pref_service_->GetBoolean(prefs::kVerticalTabsEnabled) == enabled) {
+-    MaybeShowDelayedToast(enabled);
+-    return;
+-  }
+-  NotifyModeWillChange();
+-  pref_service_->SetBoolean(prefs::kVerticalTabsEnabled, enabled);
+-}
++void VerticalTabStripStateControllerImpl::SetVerticalTabsEnabled(
++    bool enabled) {}
+ 
+ bool VerticalTabStripStateControllerImpl::IsCollapsed() const {
+   return state_.collapsed;
+@@ -257,28 +243,6 @@
+   UpdatePrefService();
+ }
+ 
+-void VerticalTabStripStateControllerImpl::OnModeChanged() {
+-  const bool new_enabled =
+-      pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+-  if (new_enabled &&
+-      !pref_service_->GetBoolean(prefs::kVerticalTabsEnabledFirstTime)) {
+-    base::RecordAction(
+-        base::UserMetricsAction("VerticalTabs_EnabledFirstTime"));
+-    pref_service_->SetBoolean(prefs::kVerticalTabsEnabledFirstTime, true);
+-  }
+-  if (enable_state_lock_count_ > 0) {
+-    if (new_enabled != is_vertical_tabs_enabled_) {
+-      MaybeShowDelayedToast(new_enabled);
+-    }
+-    return;
+-  }
+-
+-  is_vertical_tabs_enabled_ = new_enabled;
+-
+-  NotifyModeChanged();
+-  UpdateCollapseActionItem();
+-}
+-
+ void VerticalTabStripStateControllerImpl::OnExpandOnHoverEnabledChanged() {
+   is_expand_on_hover_enabled_ =
+       pref_service_->GetBoolean(prefs::kVerticalTabsExpandOnHoverEnabled);
+@@ -312,15 +276,6 @@
+ void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
+   CHECK_GT(enable_state_lock_count_, 0);
+   enable_state_lock_count_--;
+-
+-  if (enable_state_lock_count_ == 0) {
+-    bool new_state = pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+-    if (new_state != is_vertical_tabs_enabled_) {
+-      is_vertical_tabs_enabled_ = new_state;
+-      NotifyModeChanged();
+-      UpdateCollapseActionItem();
+-    }
+-  }
+ }
+ 
+ void VerticalTabStripStateControllerImpl::UpdateSessionService() {
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h
+@@ -74,7 +74,6 @@
+ 
+   void NotifyCollapseChanged();
+ 
+-  void OnModeChanged();
+   void OnExpandOnHoverEnabledChanged();
+ 
+   // Directly sets the collapse state.
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -1104,27 +1104,6 @@
+       this, IDC_NAME_WINDOW, IDS_NAME_WINDOW,
+       features::IsRoundedIconsEnabled() ? kWebAssetIcon : kNameWindowOldIcon);
+ 
+-  if (auto* controller = tabs::VerticalTabStripStateController::From(browser)) {
+-    if (controller->ShouldDisplayVerticalTabs()) {
+-      AddItemWithStringIdAndVectorIcon(
+-          this, IDC_TOGGLE_VERTICAL_TABS, IDS_SWITCH_TO_HORIZONTAL_TAB,
+-          features::IsRoundedIconsEnabled() ? kToolbarIcon : kToolbarOldIcon);
+-    } else {
+-      AddItemWithStringIdAndVectorIcon(
+-          this, IDC_TOGGLE_VERTICAL_TABS, IDS_SWITCH_TO_VERTICAL_TAB,
+-          base::i18n::IsRTL() ? features::IsRoundedIconsEnabled()
+-                                    ? kDockToLeftIcon
+-                                    : kDockToRightOldIcon
+-          : features::IsRoundedIconsEnabled() ? kDockToRightIcon
+-                                              : kDockToLeftOldIcon);
+-      const user_education::DisplayNewBadge show_badge =
+-          UserEducationService::MaybeShowNewBadge(browser->GetProfile(),
+-                                                  tabs::kVerticalTabsNewBadge);
+-      SetIsNewFeatureAt(GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS).value(),
+-                        show_badge, ui::NewBadgeType::kNew);
+-    }
+-  }
+-
+   if (CustomizeChromePageHandler::IsSupported(
+           NtpCustomBackgroundServiceFactory::GetForProfile(
+               browser->GetProfile()),
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
+@@ -1157,38 +1157,6 @@
+ 
+               sub.AddAction(kActionNameWindow);
+ 
+-              if (auto* controller =
+-                      tabs::VerticalTabStripStateController::From(
+-                          browser_window_interface_.get())) {
+-                if (controller->ShouldDisplayVerticalTabs()) {
+-                  sub.AddAction(
+-                      kActionToggleVerticalTabs,
+-                      {.text_override = l10n_util::GetStringUTF16(
+-                           IDS_SWITCH_TO_HORIZONTAL_TAB),
+-                       .icon_override = ui::ImageModel::FromVectorIcon(
+-                           features::IsRoundedIconsEnabled() ? kToolbarIcon
+-                                                             : kToolbarOldIcon,
+-                           ui::kColorMenuIcon,
+-                           ui::SimpleMenuModel::kDefaultIconSize)});
+-                } else {
+-                  sub.AddAction(
+-                      kActionToggleVerticalTabs,
+-                      {.text_override = l10n_util::GetStringUTF16(
+-                           IDS_SWITCH_TO_VERTICAL_TAB),
+-                       .icon_override = ui::ImageModel::FromVectorIcon(
+-                           base::i18n::IsRTL()
+-                               ? (features::IsRoundedIconsEnabled()
+-                                      ? kDockToLeftIcon
+-                                      : kDockToRightOldIcon)
+-                               : (features::IsRoundedIconsEnabled()
+-                                      ? kDockToRightIcon
+-                                      : kDockToLeftOldIcon),
+-                           ui::kColorMenuIcon,
+-                           ui::SimpleMenuModel::kDefaultIconSize),
+-                       .new_badge_feature = &tabs::kVerticalTabsNewBadge});
+-                }
+-              }
+-
+               Profile* profile = browser_window_interface_->GetProfile();
+               if (CustomizeChromePageHandler::IsSupported(
+                       NtpCustomBackgroundServiceFactory::GetForProfile(profile),
+--- a/chrome/browser/ui/views/frame/system_menu_model_builder.cc
++++ b/chrome/browser/ui/views/frame/system_menu_model_builder.cc
+@@ -212,23 +212,7 @@
+ 
+     model->AddSeparator(ui::NORMAL_SEPARATOR);
+ 
+-    const int switch_to_horizontal_id =
+-#if BUILDFLAG(IS_MAC)
+-        IDS_SWITCH_TO_HORIZONTAL_TAB_MAC;
+-#else
+-        IDS_SWITCH_TO_HORIZONTAL_TAB;
+-#endif
+-
+-    const int switch_to_vertical_id =
+-#if BUILDFLAG(IS_MAC)
+-        IDS_SWITCH_TO_VERTICAL_TAB_MAC;
+-#else
+-        IDS_SWITCH_TO_VERTICAL_TAB;
+-#endif
+     if (display_vertical_tabs) {
+-      model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS,
+-                                 switch_to_horizontal_id);
+-
+       model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE,
+                                  controller->IsCollapsed()
+                                      ? IDS_EXPAND_VERTICAL_TABS
+@@ -246,19 +230,7 @@
+           model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS_EXPAND_ON_HOVER)
+               .value(),
+           kToggleVerticalTabsExpandOnHoverElementId);
+-    } else {
+-      model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS,
+-                                 switch_to_vertical_id);
+-      const user_education::DisplayNewBadge show_badge =
+-          UserEducationService::MaybeShowNewBadge(browser()->GetProfile(),
+-                                                  tabs::kVerticalTabsNewBadge);
+-      model->SetIsNewFeatureAt(
+-          model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS).value(),
+-          show_badge, ui::NewBadgeType::kNew);
+     }
+-    model->SetElementIdentifierAt(
+-        model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS).value(),
+-        kToggleVerticalTabsElementId);
+ 
+     model->AddItemWithStringId(IDC_VERTICAL_TABS_SEND_FEEDBACK,
+                                IDS_VERTICAL_TABS_SEND_FEEDBACK);

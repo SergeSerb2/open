@@ -37,7 +37,7 @@
      "includes": [5370],
    },
 +  "<(SHARED_INTERMEDIATE_DIR)/open/webui/resources.grd": {
-+    "META": {"sizes": {"includes": [70]}},
++    "META": {"sizes": {"includes": [100]}},
 +    "includes": [5430],
 +  },
    # END chrome/ WebUI resources section

@@ -17,6 +17,8 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
+#include "open/tab_actions.h"
+#include "open/tab_data.h"
 #include "open/urlbar.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -62,11 +64,11 @@ void PageSurface::SetLoading(bool loading, base::TimeTicks start) {
                        self->Update();
                      },
                      base::Unretained(this)));
-  } else if (!HasShare()) {
+  } else if (!HasShare() && !model_->crash_hold) {
     timer_.Start(FROM_HERE, base::Milliseconds(300),
                  base::BindOnce(
                      [](PageSurface* self) {
-                       if (!self->HasShare())
+                       if (!self->HasShare() && !self->model_->crash_hold)
                          self->Remove();
                      },
                      base::Unretained(this)));
@@ -167,12 +169,34 @@ void PageSurface::OnComplete(bool success) {
   }
   Update();
 }
+void PageSurface::ShowCrashHold(bool can_load) {
+  model_->crash_hold = true;
+  model_->can_load_held = can_load;
+  Update();
+}
 void PageSurface::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
   preview_rendered_ = !rects.empty() && !doc_.empty();
+  crash_hold_rendered_ = !rects.empty() && model_->crash_hold;
   UpdateRects(rects);
 }
 void PageSurface::AcceptShare() {
   ConfirmShare();
+}
+void PageSurface::LoadHeldTab() {
+  if (!model_->crash_hold)
+    return;
+  auto* browser = window();
+  auto& spaces = WindowSpaces::From(browser);
+  const std::string id = spaces.crash_hold_tab();
+  if (auto* tab = id.empty()
+                      ? nullptr
+                      : OpenTabData::Find(browser->GetProfile(), id)) {
+    // Activating the tab removes this surface inside Host::TabChanged.
+    ActivateInWindow(browser, tab);
+    return;
+  }
+  spaces.ClearCrashHold();
+  Remove();
 }
 bool PageSurface::ConfirmShare() {
   return HasPreview() && ImportAndClose();
@@ -202,15 +226,19 @@ bool PageSurface::ImportAndClose() {
         break;
       }
     }
-    if (!target)
+    if (!target) {
+      auto alive = source->GetWeakPtr();
       target = chrome::OpenEmptyWindow(source->GetProfile(), false);
+      if (!alive)
+        return false;
+    }
   }
   // Activating a standalone split can destroy the preview synchronously.
   if (target && ImportShare(target, document)) {
     ShowToast(BrowserView::GetBrowserViewForBrowser(target), "share-imported",
               "Import complete");
     if (target == source && only_tab && strip->GetActiveTab() == tab)
-      chrome::NewTab(source, NewTabTypes::kNoUserAction);
+      ShowStart(source);
     strip->CloseTab(handle, CLOSE_NONE);
     return true;
   }

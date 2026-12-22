@@ -191,7 +191,10 @@ class Flows:
         self.call("window.close", window=peer)
         wait_until(lambda: len(self.call("window.list")) == 1, timeout=5, what="peer closed")
         assert self.call("tab.get", tab=self.root, window=self.window)["live_in_window"] == self.window
-        assert len(flatten_tree_tabs(self.call("sidebar.tree", window=self.window))) == 3
+        # The new Space has no tab row (spec/start.md). Both panes must return.
+        tabs = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+        assert [t["id"] for t in tabs] == [self.root, other], tabs
+        assert self.call("tab.get", tab=other, window=self.window)["live_in_window"] == self.window
 
     def check_folder_transfer(self):
         a, b = self.page("one"), self.page("two")

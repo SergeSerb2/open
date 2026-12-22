@@ -141,6 +141,8 @@ export interface PageSurfaceModel {
   author: string;
   rows: ShareRow[];
   failed: boolean;
+  crashHold: boolean;
+  canLoadHeld: boolean;
 }
 
 export interface PageSurfacePageRemote {}
@@ -154,6 +156,7 @@ export interface PageSurfaceHandlerRemote {
   observe(page: PageSurfacePageRemote): void;
   setSolidRects(rects: SolidRect[]): void;
   acceptShare(): void;
+  loadHeldTab(): void;
 }
 
 export class PageSurfaceHandler {

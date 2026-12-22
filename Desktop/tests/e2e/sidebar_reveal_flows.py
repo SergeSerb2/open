@@ -352,7 +352,9 @@ class Reveal:
             assert all(a["x"] + a["width"] <= b["x"]
                        for a, b in zip(controls, controls[1:])), frame
             if horizontal:
-                assert pill["width"] > strip["width"] and page["y"] >= pill["y"] + pill["height"], frame
+                # The page reserves the resting height. The system bars move
+                # the toolbar over the page without resizing the page.
+                assert pill["width"] > strip["width"] and page["y"] >= pill["y"] - inset + pill["height"], frame
                 assert r["sidebar_body"]["y"] <= strip["y"] + 2, frame
                 for control in (pill, r["reload"]):
                     assert control["x"] + control["width"] == page["x"] + page["width"], frame
@@ -393,11 +395,23 @@ class Reveal:
                     if name.startswith("pane:"):
                         assert now[name] == rest[name], (name, rest, now)
                 if click and percent == 100:
+                    def suggestions():
+                        # The native omnibox popup is an owned window. The
+                        # floating command bar's results do not include it.
+                        root = self.call("ui.accessible", window=self.window)
+                        return any(child.get("role") == "window" for child in root["children"])
+
+                    assert not suggestions()
                     self.call("input.click", window=self.window,
                               target={"surface": "urlbar", "tab": self.tab})
                     wait_until(lambda: state()["focus"]["area"] == "urlbar", what="moved address hit")
+                    wait_until(suggestions, what="address suggestions")
                     self.key("Escape")
-                    wait_until(lambda: not state()["urlbar"]["open"], what="moved address closed")
+                    wait_until(lambda: not suggestions(), what="address suggestions closed")
+                    if state()["focus"]["area"] == "urlbar":
+                        self.key("Escape")
+                    wait_until(lambda: state()["focus"]["area"] == "page", what="focus back in page")
+                    assert not state()["urlbar"]["open"]
 
         def compact_edges(right):
             self.compact()
@@ -780,6 +794,10 @@ def main():
             extra_args=[] if name in ("bubble", "window_buttons", "narrow_history", "fullscreen") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
+        if name == "fill":
+            # PAGE is an exact CSS sRGB triple. A Display P3 capture encodes
+            # the same color with different channel values.
+            browser.extra_args.append("--force-color-profile=srgb")
         try:
             browser.launch()
             FLOWS[name](Reveal(browser, fixtures, out))

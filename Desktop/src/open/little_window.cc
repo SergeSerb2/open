@@ -8,6 +8,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -213,10 +215,11 @@ Window* OpenLittleWindow(Profile* profile,
 
 void OpenLittleLinkInBrowser(Window* source, const GURL& url) {
   auto* profile = source->GetProfile();
+  auto alive = source->GetWeakPtr();
   auto* target = RegularWindow(profile);
   if (!target)
     target = chrome::OpenEmptyWindow(profile, false);
-  if (!target)
+  if (!target || !alive)
     return;
   NavigateParams params(target, url, ui::PAGE_TRANSITION_LINK);
   params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
@@ -320,10 +323,11 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
   if (!state.little() || state.urlbar_only())
     return result;
   auto* profile = source->GetProfile();
+  auto alive = source->GetWeakPtr();
   auto* destination = RegularWindow(profile);
   if (!destination)
     destination = chrome::OpenEmptyWindow(profile, false);
-  if (!destination)
+  if (!destination || !alive)
     return result;
   auto& spaces = WindowSpaces::From(destination);
   auto* target = spaces.Find(space);
@@ -356,6 +360,11 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
       OpenTabData::From(tab).SetDetachedSpace(*target);
       to->InsertDetachedTabAt(to->count(), std::move(detached),
                               AddTabTypes::ADD_NONE);
+      // The session leaves a small window out, so it has no page of this tab.
+      // Without one, the next start drops the tab.
+      if (auto* service =
+              SessionServiceFactory::GetForProfileIfExisting(profile))
+        service->TabRestored(tab->GetContents(), tab->IsPinned());
     }
   }
   ActivateInWindow(destination, std::ranges::contains(tabs, selected)

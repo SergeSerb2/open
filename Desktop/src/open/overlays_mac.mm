@@ -5,6 +5,7 @@
  * src/zen/toolkit/common/cocoa/ZenPreviousApplication.mm. */
 
 #include "open/overlays.h"
+#include "open/chrome_views.h"
 #include "open/little_window.h"
 #include "open/panels.h"
 #include "open/sidebar_reveal.h"
@@ -24,6 +25,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
 #include "content/public/browser/web_contents.h"
+#include "skia/ext/skia_utils_mac.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/native_widget_mac.h"
@@ -94,6 +96,16 @@ void Panel::FinishDialogReveal(bool timed_out) {
   widget->widget_delegate()->SetCanActivate(true);
   if (!timed_out && NSApp.isActive && window.isVisible && window.isOnActiveSpace)
     widget->Activate();
+}
+
+// AppKit exposes the window itself beyond the last compositor frame while
+// growing. Leave transparent windows to Chromium's glass frame controller.
+void SetWindowFrameColor(views::Widget* widget, SkColor color) {
+  if (!widget || widget->IsClosed())
+    return;
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  if (window.isOpaque)
+    window.backgroundColor = skia::SkColorToSRGBNSColor(color);
 }
 
 int DialogTitlebarHeight(views::Widget* widget) {

@@ -11,8 +11,12 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
 #include "open/agents/agents.h"
+#include "open/basics.h"
+#include "open/little_downloads.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
+#include "open/news.h"
+#include "open/pages_ui.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -135,6 +139,8 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
   if (data.icon().starts_with("data:image/"))
     row->favicon_url = data.icon();
+  else if (tab->GetURL() == kBasicsUrl || tab->GetURL() == kNewsUrl)
+    row->favicon_url = "chrome://open-sidebar/mark.png";
   else if (has_favicon)
     row->favicon_url = Favicon(tab->GetURL());
   row->unloaded =
@@ -142,6 +148,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->agent = agents::WorksOn(tab);
+  row->unread = !row->active && IsUnread(contents);
   row->audible = contents->IsCurrentlyAudible();
   row->muted = contents->IsAudioMuted();
   if (data.live_folder_item_id().has_value()) {
@@ -291,6 +298,11 @@ class SidebarUI::Handler
     }
     update_changes_ = updates::Observe(base::BindRepeating(
         &Handler::ScheduleUpdate, base::Unretained(this)));
+    if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
+      sent_download_event_seq_ = downloads->Snapshot().event_seq;
+      download_changes_ = downloads->Observe(base::BindRepeating(
+          &Handler::ScheduleUpdate, base::Unretained(this)));
+    }
     pref_registrar_.Init(window_->GetProfile()->GetPrefs());
     auto on_pref = base::BindRepeating(&Handler::ScheduleUpdate,
                                        base::Unretained(this));
@@ -334,6 +346,7 @@ class SidebarUI::Handler
     changes_ = {};
     move_selected_ = {};
     media_changes_ = {};
+    download_changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
     scheduled_ = false;
@@ -343,11 +356,19 @@ class SidebarUI::Handler
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
   void ScheduleUpdate() {
-    if (page_.is_bound() && !scheduled_) {
-      scheduled_ = true;
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
-    }
+    if (!window_ || !page_.is_bound() || scheduled_)
+      return;
+    // The setup covers this sidebar until its import ends. FinishAdd() then
+    // calls this again.
+    auto* store = SidebarStore::For(window_->GetProfile());
+    auto* overlays =
+        SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost());
+    if (store && store->state() == SidebarStore::State::kAdding && overlays &&
+        overlays->IsSetupOpen())
+      return;
+    scheduled_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
   }
 
   void SendModel() {
@@ -381,6 +402,32 @@ class SidebarUI::Handler
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
+    if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
+      const DownloadSnapshot snap = downloads->Snapshot();
+      const bool announce = snap.event_seq > sent_download_event_seq_;
+      if (announce) {
+        sent_download_event_seq_ = snap.event_seq;
+      }
+      if (snap.ring != mojom::DownloadRing::kNone ||
+          snap.badge != mojom::DownloadBadge::kNone || announce) {
+        auto progress = mojom::DownloadProgress::New();
+        progress->ring = snap.ring;
+        progress->badge = snap.badge;
+        progress->progress = snap.progress;
+        progress->active_count = snap.active_count;
+        progress->remaining_seconds = snap.remaining_seconds;
+        progress->filename = snap.filename;
+        progress->needs_answer = snap.needs_answer;
+        progress->complete_seq = snap.complete_seq;
+        progress->just_completed = snap.just_completed;
+        progress->event_seq = announce ? snap.event_seq : 0;
+        progress->event_kind =
+            announce ? snap.event_kind : mojom::DownloadEventKind::kNone;
+        progress->event_filename =
+            announce ? snap.event_filename : std::string();
+        model->downloads = std::move(progress);
+      }
+    }
     auto panel = CalendarPanel(window_.get(), "");
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
@@ -416,8 +463,8 @@ class SidebarUI::Handler
           break;
       }
     }
-    for (const auto& item :
-         PinnedItems(window_.get(), model->active_space_id, items)) {
+    auto pinned = PinnedItems(window_.get(), items);
+    for (const auto& item : pinned[model->active_space_id]) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
     for (auto* tab : tabs) {
@@ -465,7 +512,7 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
-    SendSpaces(items, tabs);
+    SendSpaces(pinned, tabs);
     page_->ShowSidebar(std::move(model));
   }
 
@@ -476,8 +523,9 @@ class SidebarUI::Handler
 
   // Sends the pages that changed since the last call. Rows of a locked Space
   // stay concealed (MakeRow, MakeItem).
-  void SendSpaces(const std::vector<std::string>& items,
-                  const Panes& all_tabs) {
+  void SendSpaces(
+      const std::map<std::string, std::vector<PinnedItem>>& pinned,
+      const Panes& all_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
@@ -511,7 +559,7 @@ class SidebarUI::Handler
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
         page->pinned.emplace();
-        for (const auto& item : PinnedItems(window_.get(), space.id, items))
+        for (const auto& item : pinned.at(space.id))
           page->pinned->push_back(MakeItem(window_.get(), item));
         auto* tab = TabToResume(window_.get(), space, all_tabs);
         if (tab && !spaces().Locked(space.id))
@@ -1013,6 +1061,8 @@ class SidebarUI::Handler
 
   void SwitchSpace(const std::string& id) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr) {
+      if (id != spaces().active())
+        RecordMove(window_->GetProfile(), kMoveSpace);
       ActivateSpace(window_.get(), *space);
     }
   }
@@ -1107,8 +1157,25 @@ class SidebarUI::Handler
     auto* delegate =
         window_ ? SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
                 : nullptr;
-    if (delegate)
-      delegate->ToggleLibrary();
+    if (delegate) {
+      auto* downloads = DownloadTracker::For(window_->GetProfile());
+      const DownloadSnapshot snap =
+          downloads ? downloads->Snapshot() : DownloadSnapshot();
+      if (snap.needs_answer && !snap.attention_guid.empty() &&
+          delegate->OpenDownloadWarningBubble(snap.attention_guid)) {
+        // Opened (or closed) Chromium's warning bubble for this item.
+      } else if (snap.needs_answer) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/true);
+      } else if (snap.ring != mojom::DownloadRing::kNone ||
+                 snap.badge != mojom::DownloadBadge::kNone) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/false);
+      } else {
+        delegate->ToggleLibrary("", /*allow_hidden=*/false,
+                                /*keep_open=*/false);
+      }
+    }
     std::move(done).Run(delegate != nullptr);
   }
 
@@ -1289,6 +1356,7 @@ class SidebarUI::Handler
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
   uint32_t serial_ = 0;
+  uint32_t sent_download_event_seq_ = 0;
   bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.
@@ -1298,6 +1366,7 @@ class SidebarUI::Handler
   base::CallbackListSubscription media_changes_;
   base::CallbackListSubscription move_selected_;
   base::CallbackListSubscription update_changes_;
+  base::CallbackListSubscription download_changes_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>
@@ -1474,6 +1543,7 @@ void RegisterConfigs(content::WebUIConfigMap& map) {
       content::kChromeUIScheme, "open-sidebar"));
   map.AddWebUIConfig(std::make_unique<content::DefaultWebUIConfig<OverlayUI>>(
       content::kChromeUIScheme, "open-overlay"));
+  map.AddWebUIConfig(std::make_unique<PagesUIConfig>());
 }
 
 }  // namespace open_desktop

@@ -51,6 +51,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/url_formatter.h"
+#include "open/basics.h"
 #include "open/boosts.h"
 #include "open/overlays.h"
 #include "open/panels.h"
@@ -175,14 +176,8 @@ bool Available(Window* window, const Action& action) {
   if (action.command == IDC_NEW_SPLIT_TAB && !CanStartNativeSplit(window))
     return false;
   // Accel+W on a Space blank closes the window. Never advertise that as
-  // Close Tab, or offer other actions that require a real document.
-  if (data.lock_tab() &&
-      (action.command == IDC_CLOSE_TAB || action.command == IDC_DUPLICATE_TAB ||
-       action.command == IDC_SHARING_HUB_SCREENSHOT ||
-       action.command == IDC_FIND || action.command == IDC_PRINT ||
-       action.command == IDC_BOOKMARK_THIS_TAB ||
-       action.command == IDC_WINDOW_MUTE_SITE ||
-       action.command == IDC_DEV_TOOLS || action.command == IDC_VIEW_SOURCE))
+  // Close Tab.
+  if (data.lock_tab() && action.command == IDC_CLOSE_TAB)
     return false;
   if (action.command)
     return chrome::SupportsCommand(window, action.command) &&
@@ -191,6 +186,8 @@ bool Available(Window* window, const Action& action) {
   auto* profile = window->GetProfile();
   bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
                   !data.parent() && !data.lock_tab() && !locked;
+  if (id == "copy-url")
+    return !LacksPageFor(window, IDC_COPY_URL);
   if (id == "expand-view")
     return tab->IsSplit();
   if (id == "library" || id == "space-routing")
@@ -911,6 +908,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   auto* window = owner->browser();
   auto* tab = window->GetTabStripModel()->GetActiveTab();
   if (id == "copy-url" || id == "copy-url-markdown") {
+    if (LacksPageFor(window, IDC_COPY_URL))
+      return false;
     CopyUrl(window, id == "copy-url-markdown");
     ShowToast(owner, "copy-url", "Copied current URL!");
     return true;
@@ -1698,8 +1697,10 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else if (picked->kind == Kind::kAction) {
     RunAction(browser, picked->id);
   } else if (picked->kind == Kind::kSpace) {
-    if (auto* space = spaces.Find(picked->id))
+    if (auto* space = spaces.Find(picked->id)) {
+      RecordMove(browser->GetProfile(), kMoveSpace);
       ActivateSpace(browser, *space);
+    }
   } else if (picked->kind == Kind::kExtension) {
     if (auto* action = EnabledExtension(browser, picked->id))
       action->ExecuteUserAction(

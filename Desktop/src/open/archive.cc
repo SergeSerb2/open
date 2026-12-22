@@ -305,8 +305,10 @@ bool Archive::TabClosing(content::WebContents* contents) {
   if (!archive)
     return true;
   const std::string id = OpenTabData::Id(tab);
+  // The sweep already filed this tab as unused. Keep that reason and let
+  // Chromium record the close for Reopen Closed Tab.
   if (archive->closing_.contains(tab->GetHandle()))
-    return false;
+    return true;
   const auto& data = OpenTabData::From(tab);
   if (data.parent() || data.lock_tab() || OpenTabData::UnusedNewTab(tab) ||
       OpenTabData::LeavesNoHistory(contents)) {
@@ -565,7 +567,7 @@ void Archive::Written(std::vector<std::vector<tabs::TabHandle>> groups,
         note_.push_back(id);
       closed = true;
       pane->GetBrowserWindowInterface()->GetTabStripModel()->CloseTab(
-          handle, TabCloseTypes::CLOSE_NONE);
+          handle, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
     }
   }
   if (closed)

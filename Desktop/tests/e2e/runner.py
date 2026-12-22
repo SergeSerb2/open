@@ -157,6 +157,10 @@ def run_one(
             if open_binary is None:
                 raise ValueError("--open-binary is required for --backend open")
             flags = ["--headless", "--screen-info={3200x2000}"] if open_headless else []
+            if open_headless and sys.platform == "darwin" and spec.id == "P1-16":
+                # An occluded Settings window stops producing the compositor
+                # frames that input.click waits for before hit testing.
+                flags.append("--disable-backgrounding-occluded-windows")
             if spec.id in ("P1-06", "P1-07"):
                 flags.append("--host-resolver-rules=MAP fixture.test 127.0.0.1, MAP alt.test 127.0.0.1, "
                              "MAP a.test 127.0.0.1, MAP b.test 127.0.0.1, MAP sub.fixture.test 127.0.0.1")
@@ -166,7 +170,7 @@ def run_one(
                 fixture_origin=fx.origin,
                 log_dir=log_dir,
             )
-            if spec.id == "P1-03":
+            if spec.id in ("P1-01", "P1-03"):
                 profile = backend.profile_dir / "Default"
                 profile.mkdir()
                 (profile / "Preferences").write_text(json.dumps({

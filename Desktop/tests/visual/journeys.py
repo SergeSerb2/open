@@ -335,6 +335,39 @@ class WindowResize(Journey):
         rest()
 
 
+class WindowGrowth(Journey):
+    """Open on the Mac. Keep a colored page under each change of size."""
+
+    def steps(self, b, url):
+        if b.name != "open":
+            raise NotDriven("window-growth uses the Mac Open window delegate")
+        x, y, w, h = WINDOW
+        for full in (True, False):
+            yield "entry" if full else "exit"
+            b.key("Ctrl+Accel+F")
+            rest(1.6)
+            screen = b.call("ui.layout", window=b.window)["screen"]
+            if screen["transitioning"] or screen["native_fullscreen"] != full:
+                raise NotDriven(f"fullscreen did not settle: {screen}")
+        yield "shrink"
+        b.frame(x, y, w - 320, h - 160, 300)
+        rest(0.4)
+        yield "edge-drag"
+        b.point(f"resize {w} {h} 600")
+        rest(0.5)
+        if b.call("ui.layout", window=b.window)["client"] != {"width": w, "height": h}:
+            raise NotDriven("live resize did not reach the target size")
+        yield "zoom"
+        b.point("zoom")
+        rest()
+        yield "restore"
+        b.frame(x, y, w, h, 0)
+        rest(0.5)
+        yield "new-window"
+        b.call("window.new", synced=True)
+        rest(1.2)
+
+
 class Launch(Journey):
     """First launch on an empty profile, recorded from before the process starts."""
 
@@ -355,7 +388,7 @@ class Control(Journey):
 
     detect.py must fail every `bad-` step and must not fail a `good-` step."""
 
-    SETUP = """(() => { window.play = (ms, f) => { const s = performance.now(); requestAnimationFrame(function g(t) {
+    SETUP = """(() => { window.play = (ms, f) => { let s; requestAnimationFrame(function g(t) { s ??= t;
       const p = Math.min(1, Math.max(0, t - s) / ms); f(p, 1 - (1 - p) ** 3); if (p < 1) requestAnimationFrame(g); }); };
       window.frames_ = (n, on, off) => requestAnimationFrame(function g() {
         if (n-- > 0) { on(); requestAnimationFrame(g); } else off(); });
@@ -425,4 +458,4 @@ ALL = {
     "tab-drag": TabDrag, "drag": Drag, "folder": Folder, "pinned-close": PinnedClose, "address-bar": AddressBar,
     "split-view": SplitView, "glance": Glance, "window-resize": WindowResize, "restore": Restore,
 }
-CONTROL = {"control": Control}
+CONTROL = {"control": Control, "window-growth": WindowGrowth}

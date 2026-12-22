@@ -6,22 +6,28 @@
 
 #include "base/functional/bind.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
+#include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/upgrade_detector/build_state.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector_impl.h"
+#include "chrome/common/pref_names.h"
+#include "components/language/core/browser/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/tab_restore_service.h"
+#include "components/spellcheck/browser/pref_names.h"
 #include "open/little_window.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -110,6 +116,27 @@ Dict DialogState(Panel* dialog, Profile* profile) {
     result.Set(
         "hw_accel_visible",
         std::ranges::contains(model->items, "hardware", &mojom::PanelItem::id));
+    auto* prefs = profile->GetPrefs();
+    result.Set("restore_on_startup",
+               prefs->GetInteger(prefs::kRestoreOnStartup));
+    result.Set(
+        "restore_session",
+        SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession());
+    result.Set("continue_where_left_off",
+               prefs->GetBoolean("open.spaces.continue_where_left_off"));
+    result.Set("download_dir",
+               prefs->GetFilePath(prefs::kDownloadDefaultDirectory)
+                   .AsUTF8Unsafe());
+    result.Set("download_prompt", prefs->GetBoolean(prefs::kPromptForDownload));
+    result.Set("accept_languages",
+               prefs->GetString(language::prefs::kAcceptLanguages));
+    result.Set("selected_languages",
+               prefs->GetString(language::prefs::kSelectedLanguages));
+    result.Set("spellcheck_enabled",
+               prefs->GetBoolean(spellcheck::prefs::kSpellCheckEnable));
+    result.Set(
+        "spellcheck_dictionaries",
+        prefs->GetList(spellcheck::prefs::kSpellCheckDictionaries).Clone());
   }
   return result;
 }
@@ -301,6 +328,47 @@ void PanelCommand(std::string_view cmd,
   auto* panels = GetPanels(window);
   if (!panels)
     return std::move(reply).Run(Rejected("unsupported-window"));
+  if (cmd == "downloads.allow_automatic") {
+    const GURL origin(*args.FindString("url"));
+    if (!origin.is_valid())
+      return std::move(reply).Run(Error("invalid_args", "Invalid URL"));
+    HostContentSettingsMapFactory::GetForProfile(profile)
+        ->SetContentSettingDefaultScope(
+            origin, GURL(), ContentSettingsType::AUTOMATIC_DOWNLOADS,
+            CONTENT_SETTING_ALLOW);
+    return std::move(reply).Run(Success(Value(Dict().Set("allowed", true))));
+  }
+  if (cmd == "downloads.bubble_state") {
+    auto* controller = DownloadToolbarUIController::From(window);
+    const bool open = controller && controller->IsShowingDetails();
+    auto* contents = open ? controller->bubble_contents_for_testing() : nullptr;
+    List guids;
+    std::string security_guid;
+    bool security_page = false;
+    if (contents) {
+      security_page =
+          contents->VisiblePage() == DownloadBubbleContentsView::Page::kSecurity;
+      if (const auto& id = contents->info().security_view_info().content_id();
+          id.has_value()) {
+        security_guid = id->id;
+      }
+      for (const auto& row : contents->info().row_list_view_info().rows()) {
+        if (auto* model = row.model()) {
+          if (auto* item = model->GetDownloadItem()) {
+            guids.Append(item->GetGuid());
+          } else {
+            guids.Append(model->GetContentId().id);
+          }
+        }
+      }
+    }
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("open", open)
+            .Set("security_page", security_page)
+            .Set("security_guid", std::move(security_guid))
+            .Set("guids", std::move(guids)))));
+  }
   if (cmd.starts_with("library."))
     return LibraryCommand(cmd, window, args, std::move(reply));
   auto* view = BrowserView::GetBrowserViewForBrowser(window);

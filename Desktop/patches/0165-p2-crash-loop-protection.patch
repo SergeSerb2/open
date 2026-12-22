@@ -1,0 +1,125 @@
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -183,6 +183,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "open/crash_loop.h"
+ #include "open/sidebar_file.h"
+ #include "pdf/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+@@ -509,6 +510,12 @@
+   } else {
+     profile_metrics::SetBrowserProfileType(
+         this, profile_metrics::BrowserProfileType::kRegular);
++    // Record the startup attempt on disk before any page can load so quick
++    // crash loops are caught even if a restored page crashes immediately.
++    {
++      ScopedAllowBlockingForProfile allow_blocking;
++      open_desktop::CrashLoop::Attach(this, path);
++    }
+   }
+ 
+ #if BUILDFLAG(IS_WIN)
+--- a/chrome/browser/sessions/exit_type_service.cc
++++ b/chrome/browser/sessions/exit_type_service.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "open/crash_loop.h"
+ 
+ namespace {
+ 
+@@ -155,6 +156,9 @@
+ }
+ 
+ void ExitTypeService::SetCurrentSessionExitType(ExitType exit_type) {
++  if (exit_type == ExitType::kClean) {
++    open_desktop::CrashLoop::MarkClean(profile_);
++  }
+   if (waiting_for_user_to_ack_crash_) {
+     if (!exit_type_to_apply_on_ack_.has_value()) {
+       exit_type_to_apply_on_ack_ = exit_type;
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/sessions/session_restore.h"
++#include "open/crash_loop.h"
+ #include "open/sidebar_file.h"
+ #include "open/sidebar_store.h"
+ #include "open/tab_data.h"
+@@ -617,12 +618,16 @@
+     std::erase_if(restored_tabs,
+                   [](RestoredTab& tab) { return tab.contents() == nullptr; });
+ 
+-    if (succeeded) {
++    const bool hold_loads = open_desktop::CrashLoop::HoldLoads(profile_);
++    if (succeeded && !hold_loads) {
+       // Sort the tabs in the order they should be restored, and start loading
+       // them.
+       std::stable_sort(restored_tabs.begin(), restored_tabs.end());
+       SessionRestoreDelegate::RestoreTabs(restored_tabs, restore_started_);
+     }
++    if (hold_loads) {
++      open_desktop::CrashLoop::ConsumeHold(profile_);
++    }
+ 
+     if (!synchronous_) {
+       // If we're not synchronous we need to delete ourself.
+@@ -1182,6 +1187,7 @@
+     // so the fallback index can name a tab the strip refuses to activate.
+     // Create that tab hidden from the outset and show the blank instead.
+     auto& spaces = open_desktop::WindowSpaces::From(browser);
++    int held_selection = -1;
+     if (auto* active = browser->GetTabStripModel()->GetActiveTab();
+         spaces.restoring() && active &&
+         open_desktop::OpenTabData::From(active).lock_tab()) {
+@@ -1197,6 +1203,10 @@
+       if (keep_blank) {
+         selected_contents = active->GetContents();
+         selection = -1;
++      } else if (spaces.crash_hold()) {
++        held_selection = selection;
++        selected_contents = active->GetContents();
++        selection = -1;
+       }
+     }
+     for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
+@@ -1232,6 +1242,8 @@
+           tab.last_active_time);
+       if (is_selected_tab) {
+         selected_contents = contents;
++      } else if (i == held_selection && contents) {
++        spaces.SetCrashHoldTab(open_desktop::OpenTabData::Id(contents));
+       }
+     }
+ 
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -217,8 +217,9 @@
+   // bubble would then offer to open the same pages a second time.
+   const bool should_display_bubble =
+       !is_web_app && HasPendingUncleanExit(browser->GetProfile()) &&
+-      !SessionStartupPref::GetStartupPref(browser->GetProfile())
+-           .ShouldRestoreLastSession();
++      !StartupBrowserCreator::GetSessionStartupPref(startup_command_line,
++                                                    browser->GetProfile())
++           .ShouldRestoreLastSession();
+   base::UmaHistogramBoolean("Startup.CrashBubbleShown", should_display_bubble);
+   if (should_display_bubble) {
+     ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -881,7 +881,8 @@
+         (!params->source_contents ||
+          params->source_contents == active->GetContents())) {
+       const auto& spaces = open_desktop::WindowSpaces::From(params->browser);
+-      if (spaces.empty_selection() && !spaces.Locked(spaces.active())) {
++      if ((spaces.empty_selection() || spaces.crash_hold()) &&
++          !spaces.Locked(spaces.active())) {
+         params->disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+         params->source_contents = nullptr;
+       }

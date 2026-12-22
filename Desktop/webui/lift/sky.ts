@@ -65,6 +65,7 @@ void main() {
 
 export const SKY = `
 uniform vec3 uSunward;
+uniform float uNight;
 vec3 heaven(vec3 d) {
   float z = max(d.z, 0.);
   vec3 c = mix(vec3(1.02, .66, .33), vec3(1., .77, .50), smoothstep(0., .035, z));
@@ -72,7 +73,17 @@ vec3 heaven(vec3 d) {
   c = mix(c, vec3(.105, .385, .67), smoothstep(.10, .36, z));
   c = mix(c, vec3(.020, .155, .43), smoothstep(.30, .95, z));
   float s = max(dot(d, uSunward), 0.);
-  return c * .80 + vec3(1., .62, .30) * (pow(s, 5.) * .22 + pow(s, 60.) * .5);
+  c = c * .80 + vec3(1., .62, .30) * (pow(s, 5.) * .22 + pow(s, 60.) * .5);
+  if (uNight <= 0.) return c;
+  // The last light stays at the edge of the clouds, where the sun went down.
+  float last = .35 + .65 * pow(.5 + .5 * dot(normalize(d.xy + 1e-5), normalize(uSunward.xy)), 2.);
+  vec3 dark = mix(vec3(.62, .20, .10) * last, vec3(.30, .10, .17) * last, smoothstep(0., .07, z));
+  dark = mix(dark, vec3(.050, .052, .165), smoothstep(.04, .22, z));
+  dark = mix(dark, vec3(.010, .020, .075), smoothstep(.18, .70, z));
+  // On the way to the night the whole sky is red for a moment.
+  float dusk = 4. * uNight * (1. - uNight);
+  c = mix(c, c * vec3(1.05, .62, .66), dusk);
+  return mix(c, dark, smoothstep(0., 1., uNight));
 }`;
 
 // Drawn small: sky and cloud have no hard edges.
@@ -92,7 +103,7 @@ void main() {
     q = mat2(.86, .51, -.51, .86) * q;
     vec2 bend = .05 * textureLod(uClouds, q * .16, 5.).rg;
     float veil = textureLod(uClouds, q * vec2(.07, .20) + bend + uDrift * .00006, 4.).r * .7 + textureLod(uClouds, q * vec2(.16, .62) + bend, 3.).r * .3;
-    sky = mix(sky, vec3(.80, .84, .86), smoothstep(.40, .80, veil) * .24 * smoothstep(.05, .5, ray.z));
+    sky = mix(sky, mix(vec3(.80, .84, .86), vec3(.07, .08, .17), uNight), smoothstep(.40, .80, veil) * .24 * smoothstep(.05, .5, ray.z));
   }
   if (ray.z > -.004) {
     outColor = vec4(sky, 1.);
@@ -118,17 +129,40 @@ void main() {
   }
   vec3 c = textureLod(uClouds, ((uEye + ray * t).xy + vec2(uDrift, 0.)) / ${PERIOD}., max(0., log2(t * .0012))).rgb;
   vec3 lit = vec3(1.10, .95, .77) * (1.06 * c.g) + vec3(.21, .39, .72) * (.14 + .66 * c.b);
+  lit = mix(lit, vec3(.115, .110, .215) * (.35 + .9 * c.g) + vec3(.030, .045, .115) * c.b, smoothstep(0., 1., uNight));
   outColor = vec4(mix(lit, rim, 1. - exp(-t * .00026)), 1.);
 }`;
 
-export const BACKDROP = FILM + `
+// The stars are points, so they are drawn here at the full size.
+export const BACKDROP = FILM + SPIN + `
 in vec2 vAt;
 uniform sampler2D uBackdrop;
 uniform float uBlind;
+uniform float uNight;
+uniform float uTime;
+uniform mat4 uRays;
 out vec4 outColor;
+vec3 stars(vec3 d) {
+  vec3 sum = vec3(0.);
+  for (int k = 0; k < 2; k++) {
+    float cells = k == 0 ? 26. : 61.;
+    vec2 p = vec2(atan(d.x, d.y) * .95, asin(d.z)) * cells, i = floor(p);
+    vec3 r = spin(i + float(k) * 71.);
+    float size = r.z * r.z, wide = max(length(fwidth(d)) * cells * .62, .012);
+    float off = length((p - i - .15 - .7 * r.xy) * vec2(cos(asin(d.z)), 1.));
+    float blink = .72 + .28 * sin(uTime * (1.2 + 3. * r.x) + r.y * 40.);
+    sum += mix(vec3(1., .82, .62), vec3(.70, .84, 1.), r.x) * smoothstep(wide * 1.9, 0., off) * step(k == 0 ? .35 : .55, r.z) * size * blink * (k == 0 ? 1.7 : .8);
+  }
+  return sum * smoothstep(.05, .34, d.z);
+}
 void main() {
   // Four soft reads take the steps out of the small picture.
   vec2 e = .6 / vec2(textureSize(uBackdrop, 0));
   vec3 c = texture(uBackdrop, vAt + e).rgb + texture(uBackdrop, vAt - e).rgb + texture(uBackdrop, vAt + vec2(e.x, -e.y)).rgb + texture(uBackdrop, vAt + vec2(-e.x, e.y)).rgb;
-  outColor = vec4(film(c * .25 * uBlind), 1.);
+  c *= .25;
+  if (uNight > .5) {
+    vec3 ray = normalize((uRays * vec4(vAt * 2. - 1., 1., 0.)).xyz);
+    if (ray.z > .04) c += stars(ray) * smoothstep(.5, 1., uNight);
+  }
+  outColor = vec4(film(c * uBlind), 1.);
 }`;

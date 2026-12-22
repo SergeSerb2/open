@@ -69,6 +69,9 @@ class SpaceLock final : public base::SupportsUserData::Data,
                 SpaceAuthResult result);
 
   base::WeakPtr<Profile> profile_;
+  // The value of the preference that only SetEnabled() writes. Each row of the
+  // sidebar asks for it.
+  std::set<std::string> protected_;
   std::set<std::string> unlocked_;
   int generation_ = 0;
   int requests_ = 0;

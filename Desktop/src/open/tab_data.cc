@@ -1,5 +1,6 @@
 #include "open/tab_data.h"
 
+#include "open/crash_loop.h"
 #include "open/live_folders.h"
 #include "open/sidebar_store.h"
 
@@ -30,6 +31,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -48,6 +50,12 @@ namespace open_desktop {
 namespace {
 
 constexpr char kLockTab[] = "open.lock-tab";
+constexpr char kSavedTitle[] = "open.saved-title";
+
+struct SavedTitle : base::SupportsUserData::Data {
+  explicit SavedTitle(int id) : id(id) {}
+  const int id;
+};
 
 using OpenTabIndex =
     std::map<std::pair<const Profile*, OpenTabId>, tabs::TabHandle>;
@@ -911,10 +919,12 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
   };
   int start = 0;
   std::vector<Path> section;
-  for (int i = 0; i < strip.count(); ++i) {
-    if (i >= moving && i < moving + moving_count)
+  int i = -1;
+  // GetTabAtIndex() counts from the first tab at each call.
+  for (auto* other_tab : strip) {
+    if (++i >= moving && i < moving + moving_count)
       continue;
-    const auto& data = OpenTabData::From(strip.GetTabAtIndex(i));
+    const auto& data = OpenTabData::From(other_tab);
     const auto other = rank(data.kind(), data.space());
     start += other < target;
     if (other == target)
@@ -1007,7 +1017,8 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   if (data.lock_tab()) {
     // Closing the last selectable tab can select the shared blank directly,
     // without going through ActivateSpace. Keep the unlocked Space usable.
-    if (!empty_selection_ && !Locked(active_) && placeholder_tab_.empty()) {
+    if (!empty_selection_ && !Locked(active_) && placeholder_tab_.empty() &&
+        !crash_hold_) {
       empty_selection_ = true;
       Save(tab->GetBrowserWindowInterface());
     }
@@ -1015,10 +1026,16 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   }
   const bool replaced_preview = !placeholder_tab_.empty();
   placeholder_tab_.clear();
-  if (std::exchange(empty_selection_, false) || replaced_preview) {
+  const bool replaced_hold = std::exchange(crash_hold_, false);
+  if (replaced_hold) {
+    crash_hold_tab_.clear();
+  }
+  auto* browser = tab->GetBrowserWindowInterface();
+  if (std::exchange(empty_selection_, false) || replaced_preview ||
+      replaced_hold) {
     // DidActivate runs inside the strip's mutation guard. Retire the blank
     // afterwards so it cannot keep a window alive after its last real tab.
-    PostDiscardUnusedBlank(tab->GetBrowserWindowInterface());
+    PostDiscardUnusedBlank(browser);
   }
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
@@ -1073,6 +1090,8 @@ ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
                            const ExtraData& extra_data) {
+  // The start page that a restore replaces is not a part of the session.
+  empty_selection_ = false;
   const auto record = ReadWindowRecord(extra_data);
   if (!record.has_value()) {
     if (record.error() == NoRecord::kMalformed) {
@@ -1118,8 +1137,13 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
                                 const ExtraData& extra_data) {
   restoring_ = true;
   Restore(window, extra_data);
-  if (empty_selection_ || HasLockedSpace())
-    EnsureBlank(window, empty_selection_ || Locked(active_));
+  const bool hold_loads = CrashLoop::HoldLoads(window->GetProfile());
+  if (hold_loads) {
+    crash_hold_ = true;
+    crash_hold_tab_.clear();
+  }
+  if (empty_selection_ || HasLockedSpace() || hold_loads)
+    EnsureBlank(window, empty_selection_ || Locked(active_) || hold_loads);
 }
 
 bool WindowSpaces::Synced(const ExtraData& extra_data) {
@@ -1149,11 +1173,19 @@ void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
   }
   if (auto* active = window->GetTabStripModel()->GetActiveTab()) {
     // The window can have had only the blank, under a preview of another tab.
-    if (OpenTabData::From(active).lock_tab() && !Locked(active_))
+    if (OpenTabData::From(active).lock_tab() && !Locked(active_) &&
+        !crash_hold_)
       empty_selection_ = true;
     // A restored selection should be visible without changing the saved
     // collapse state.
-    RevealSelectedTab(active, false);
+    if (crash_hold_ && !crash_hold_tab_.empty()) {
+      if (auto* held =
+              OpenTabData::Find(window->GetProfile(), crash_hold_tab_)) {
+        RevealSelectedTab(held, false);
+      }
+    } else {
+      RevealSelectedTab(active, false);
+    }
   }
   Save(window);
 }
@@ -1223,7 +1255,24 @@ class OpenTabData::Interaction
     focus_ = details.node_bounds_in_screen;
   }
 
-  void TitleWasSet(content::NavigationEntry*) override { NotifyTabPeers(); }
+  void TitleWasSet(content::NavigationEntry* entry) override {
+    // SessionTabHelper saves the navigation before a late title arrives.
+    // Skip the blank start page and save only the first title per entry.
+    auto& controller = web_contents()->GetController();
+    if (entry && entry == controller.GetLastCommittedEntry() &&
+        !entry->IsInitialEntry() && !entry->GetURL().IsAboutBlank() &&
+        !entry->GetTitle().empty()) {
+      const auto* saved =
+          static_cast<SavedTitle*>(entry->GetUserData(kSavedTitle));
+      if (!saved || saved->id != entry->GetUniqueID()) {
+        // Mark before notifying observers, including any reentrant updates.
+        entry->SetUserData(kSavedTitle,
+                           std::make_unique<SavedTitle>(entry->GetUniqueID()));
+        controller.NotifyEntryChanged(entry);
+      }
+    }
+    NotifyTabPeers();
+  }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
     if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
@@ -1358,7 +1407,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
                  .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   const std::string insertion_space = space_;
-  lock_tab_ = tab.GetContents()->GetUserData(kLockTab) != nullptr;
+  lock_tab_ = IsLockTab(tab.GetContents());
   if (lock_tab_)
     space_.clear();
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
@@ -1678,6 +1727,10 @@ std::unique_ptr<content::WebContents> OpenTabData::CreateLockTab(
   return blank;
 }
 
+bool OpenTabData::IsLockTab(const content::WebContents* contents) {
+  return contents->GetUserData(kLockTab) != nullptr;
+}
+
 bool OpenTabData::Locked(const WindowSpaces& spaces) const {
   const auto& owner = parent_ ? From(parent_.get()) : *this;
   return !owner.lock_tab_ && owner.kind_ != TabKind::kEssential &&
@@ -1689,7 +1742,7 @@ bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
   // restore. Chromium's replacement selection can be from a different Space.
   return Locked(spaces) ||
          (spaces.restoring() && !lock_tab_ &&
-          (spaces.restoring_blank() ||
+          (spaces.restoring_blank() || spaces.crash_hold() ||
            (spaces.Locked(spaces.active()) && kind_ != TabKind::kEssential)));
 }
 

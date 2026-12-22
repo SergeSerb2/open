@@ -9,6 +9,8 @@
 //   path X Y MS          move there in MS milliseconds (drags while pressed)
 //   down | up            left button
 //   frame X Y W H MS     move and size the window to this screen rect
+//   resize W H MS        drag the bottom right corner through the window delegate
+//   zoom                 perform the window's zoom action
 //   hide                 give the pointer position back to the system
 #import <AppKit/AppKit.h>
 #import <mach/mach_time.h>
@@ -19,6 +21,7 @@
 static BOOL active, pressed;
 static NSPoint where;  // Top-left window points.
 static NSView* hovered;
+static __weak NSWindow* resizing;
 
 static NSWindow* Browser(void) {
   NSWindow* best = nil;
@@ -42,6 +45,11 @@ static NSPoint OnScreen(void) {
 + (NSUInteger)ov_pressedMouseButtons { return active ? pressed : [self ov_pressedMouseButtons]; }
 @end
 @implementation NSWindow (OpenVisual)
+- (BOOL)ov_inLiveResize { return self == resizing || [self ov_inLiveResize]; }
+- (NSUInteger)ov_liveResizeEdges {
+  // NSWindowLiveResizeEdgesBottom | Right in views_nswindow_delegate.h.
+  return self == resizing ? (1 << 1) | (1 << 2) : [self ov_liveResizeEdges];
+}
 - (NSPoint)ov_mouseLocationOutsideOfEventStream {
   return active ? [self convertPointFromScreen:OnScreen()] : [self ov_mouseLocationOutsideOfEventStream];
 }
@@ -97,6 +105,15 @@ static void Animate(double ms, void (^step)(double)) {
   dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (ms + 5000) * NSEC_PER_MSEC));
 }
 
+static void Swap(Class cls, SEL a, SEL b) {
+  method_exchangeImplementations(class_getInstanceMethod(cls, a), class_getInstanceMethod(cls, b));
+}
+
+static void SwapResizeMethods(void) {
+  Swap(NSWindow.class, @selector(inLiveResize), @selector(ov_inLiveResize));
+  Swap(NSWindow.class, NSSelectorFromString(@"liveResizeEdges"), @selector(ov_liveResizeEdges));
+}
+
 static uint64_t Run(NSString* line) {
   NSArray<NSString*>* a = [line componentsSeparatedByString:@" "];
   __block uint64_t first = 0;
@@ -119,6 +136,37 @@ static uint64_t Run(NSString* line) {
       Send(down ? NSEventTypeLeftMouseDown : NSEventTypeLeftMouseUp);
     });
     mark();
+  } else if ([a[0] isEqual:@"zoom"]) {
+    dispatch_sync(dispatch_get_main_queue(), ^{ mark(); [Browser() performZoom:nil]; });
+  } else if ([a[0] isEqual:@"resize"]) {
+    // Drive the same delegate callbacks as AppKit. Chromium can reject each
+    // proposed size and apply it later when the compositor frame arrives.
+    __block NSSize from;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      SwapResizeMethods();
+      resizing = Browser();
+      from = resizing.frame.size;
+      [resizing.delegate windowWillStartLiveResize:
+          [NSNotification notificationWithName:NSWindowWillStartLiveResizeNotification object:resizing]];
+    });
+    Animate(a[3].doubleValue, ^(double p) {
+      NSWindow* w = resizing;
+      mark();
+      NSSize size = NSMakeSize(round(from.width + (a[1].doubleValue - from.width) * p),
+                               round(from.height + (a[2].doubleValue - from.height) * p));
+      NSSize accepted = [w.delegate windowWillResize:w toSize:size];
+      NSRect r = w.frame;
+      if (!NSEqualSizes(accepted, r.size))
+        [w setFrame:NSMakeRect(r.origin.x, NSMaxY(r) - accepted.height,
+                               accepted.width, accepted.height) display:YES];
+    });
+    dispatch_sync(dispatch_get_main_queue(), ^{
+      NSWindow* w = resizing;
+      resizing = nil;
+      SwapResizeMethods();
+      [w.delegate windowDidEndLiveResize:
+          [NSNotification notificationWithName:NSWindowDidEndLiveResizeNotification object:w]];
+    });
   } else if ([a[0] isEqual:@"frame"]) {
     NSRect to = NSMakeRect(a[1].doubleValue, 0, a[3].doubleValue, a[4].doubleValue);
     to.origin.y = NSScreen.screens[0].frame.size.height - a[2].doubleValue - to.size.height;
@@ -139,10 +187,6 @@ static uint64_t Run(NSString* line) {
     mark();
   }
   return first;
-}
-
-static void Swap(Class cls, SEL a, SEL b) {
-  method_exchangeImplementations(class_getInstanceMethod(cls, a), class_getInstanceMethod(cls, b));
 }
 
 __attribute__((constructor)) static void Start(void) {

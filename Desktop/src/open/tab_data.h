@@ -145,6 +145,13 @@ class WindowSpaces {
   FrameBlend frame_blend;
   bool restoring() const { return restoring_; }
   bool restoring_blank() const { return restoring_blank_; }
+  bool crash_hold() const { return crash_hold_; }
+  const std::string& crash_hold_tab() const { return crash_hold_tab_; }
+  void SetCrashHoldTab(std::string id) { crash_hold_tab_ = std::move(id); }
+  void ClearCrashHold() {
+    crash_hold_ = false;
+    crash_hold_tab_.clear();
+  }
   bool synced() const { return synced_; }
   bool separate_essentials() const { return separate_essentials_; }
   void SetSeparateEssentials(bool separate);
@@ -223,6 +230,7 @@ class WindowSpaces {
   void SelectEmpty(const Space& space) {
     active_ = space.id;
     empty_selection_ = !Locked(active_);
+    ClearCrashHold();
   }
   bool empty_selection() const { return empty_selection_; }
   // An Essential shows in many Spaces, so selecting it does not say which.
@@ -323,6 +331,8 @@ class WindowSpaces {
   std::string insertion_space_;
   bool restoring_ = false;
   bool restoring_blank_ = false;
+  bool crash_hold_ = false;
+  std::string crash_hold_tab_;
   bool empty_selection_ = false;
   base::RepeatingClosureList changed_;
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
@@ -413,6 +423,7 @@ class OpenTabData {
   void SetGrid(tabs::TabInterface* tab, bool grid);
   // Shared non-session blank. Check WindowSpaces::Locked for lock policy.
   static std::unique_ptr<content::WebContents> CreateLockTab(Profile* profile);
+  static bool IsLockTab(const content::WebContents* contents);
   bool lock_tab() const { return lock_tab_; }
   bool Locked(const WindowSpaces& spaces) const;
   bool BlocksSelection(const WindowSpaces& spaces) const;

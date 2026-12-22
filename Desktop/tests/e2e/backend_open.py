@@ -6,6 +6,8 @@ Automation Socket Protocol v1 (docs/desktop/scenarios/PROTOCOL.md).
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import os
 import shutil
@@ -14,9 +16,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from protocol import (
     CLOSED_ERROR_CODES,
@@ -96,6 +100,7 @@ P1_COMMANDS = frozenset(
         "ui.loading_indicator",
         "ui.show_toast",
         "ui.menu_bar",
+        "ui.app_menu",
         "integrations.show_panel",
         "integrations.panel_state",
         "integrations.panel_action",
@@ -463,10 +468,14 @@ class OpenBackend:
             return PartialRead(cmd, result, result["missing"])
         return result
 
-    def quit(self) -> None:
+    def quit(self, *, via_devtools: bool = False) -> None:
         if self._client is not None:
             try:
-                self._client.call("app.quit")
+                if via_devtools:
+                    with self.devtools() as browser:
+                        browser("Browser.close")
+                else:
+                    self._client.call("app.quit")
             finally:
                 self._client.close()
                 self._client = None
@@ -518,6 +527,46 @@ class OpenBackend:
             return info
 
         return wait_until(_check, timeout=timeout, interval=0.1, what=f"tab {tab} load ({expected_url})")
+
+    @contextlib.contextmanager
+    def devtools(self, url: str | None = None):
+        """Connect to this test browser or a fixture page in it."""
+        port, browser_path = (self.profile_dir / "DevToolsActivePort").read_text().splitlines()
+        if url is None:
+            address = urlsplit(f"ws://127.0.0.1:{port}{browser_path}")
+        else:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as reply:
+                target = next(t for t in json.load(reply) if t["url"] == url)
+            address = urlsplit(target["webSocketDebuggerUrl"])
+        with socket.create_connection((address.hostname, address.port), timeout=10) as link:
+            key = base64.b64encode(os.urandom(16)).decode()
+            link.sendall(f"GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n"
+                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                         "Sec-WebSocket-Version: 13\r\n\r\n".encode())
+            stream = link.makefile("rb")
+            assert b" 101 " in stream.readline()
+            while stream.readline().strip():
+                pass
+
+            def method(name, **params):
+                body = json.dumps({"id": 1, "method": name, "params": params}).encode()
+                # A client must mask its frames. A mask of zeros changes nothing.
+                link.sendall(b"\x81\xfe" + len(body).to_bytes(2, "big") + bytes(4) + body)
+                while True:
+                    size = stream.read(2)[1]
+                    if size >= 126:
+                        size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
+                    message = json.loads(stream.read(size))
+                    if message.get("id") == 1:
+                        assert "error" not in message, message
+                        return message["result"]
+
+            # The caller can still hold method after the context exits.
+            # Its buffered reader keeps the debugger attached until closed.
+            try:
+                yield method
+            finally:
+                stream.close()
 
     def close(self) -> None:
         if self._proc is not None:

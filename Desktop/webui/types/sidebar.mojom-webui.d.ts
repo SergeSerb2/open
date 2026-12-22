@@ -24,6 +24,7 @@ export interface Row {
   splitId: string | null;
   sublabel: string | null;
   agent: boolean;
+  unread: boolean;
   peek: Peek | null;
 }
 
@@ -91,6 +92,41 @@ export interface Space {
   agent: SpaceAgent | null;
 }
 
+export enum DownloadRing {
+  kNone = 0,
+  kRunning = 1,
+  kPaused = 2,
+}
+
+export enum DownloadBadge {
+  kNone = 0,
+  kDone = 1,
+  kWarning = 2,
+}
+
+export enum DownloadEventKind {
+  kNone = 0,
+  kStarted = 1,
+  kFinished = 2,
+  kFailed = 3,
+  kNeedsAnswer = 4,
+}
+
+export interface DownloadProgress {
+  ring: DownloadRing;
+  badge: DownloadBadge;
+  progress: number;
+  activeCount: number;
+  remainingSeconds: number;
+  filename: string;
+  needsAnswer: boolean;
+  completeSeq: number;
+  justCompleted: boolean;
+  eventSeq: number;
+  eventKind: DownloadEventKind;
+  eventFilename: string;
+}
+
 export interface SidebarModel {
   urlbarNewtab: boolean;
   revealFolder: string | null;
@@ -120,6 +156,7 @@ export interface SidebarModel {
   notice: string;
   updateReady: boolean;
   updateOverdue: boolean;
+  downloads: DownloadProgress | null;
 }
 
 export interface SpaceTheme {

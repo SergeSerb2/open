@@ -11,19 +11,13 @@ NOT VERIFIED: no build has run these flows yet.
 """
 
 import argparse
-import base64
 import contextlib
-import json
-import os
 import re
-import socket
 import sqlite3
 import sys
 import time
 import traceback
-import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
@@ -113,43 +107,6 @@ class Flows:
     def restart(self):
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
-
-    @contextlib.contextmanager
-    def devtools(self, url):
-        """Yields a function that calls a DevTools method of the page at url."""
-        port, _ = (self.browser.profile_dir / "DevToolsActivePort").read_text().split("\n", 1)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
-            target = next(t for t in json.load(reply) if t["url"] == url)
-        address = urlsplit(target["webSocketDebuggerUrl"])
-        with socket.create_connection((address.hostname, address.port), timeout=10) as link:
-            key = base64.b64encode(os.urandom(16)).decode()
-            link.sendall(f"GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n"
-                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                         "Sec-WebSocket-Version: 13\r\n\r\n".encode())
-            stream = link.makefile("rb")
-            assert b" 101 " in stream.readline()
-            while stream.readline().strip():
-                pass
-
-            def method(name, **params):
-                body = json.dumps({"id": 1, "method": name, "params": params}).encode()
-                # A client must mask its frames. A mask of zeros changes nothing.
-                link.sendall(b"\x81\xfe" + len(body).to_bytes(2, "big") + bytes(4) + body)
-                while True:
-                    size = stream.read(2)[1]
-                    if size >= 126:
-                        size = int.from_bytes(stream.read(2 if size == 126 else 8), "big")
-                    message = json.loads(stream.read(size))
-                    if message.get("id") == 1:
-                        assert "error" not in message, message
-                        return message["result"]
-
-            # The caller can still hold method after the context exits.
-            # Its buffered reader keeps the debugger attached until closed.
-            try:
-                yield method
-            finally:
-                stream.close()
 
     # What leaves
 
@@ -349,7 +306,7 @@ class Flows:
         self.eval(tab, "document.body.insertAdjacentHTML('afterbegin', '<input id=file type=file>'); 0")
         file = self.browser.profile_dir / "given.txt"
         file.write_text("to send")
-        with self.devtools(self.fixtures.url("p/upload")) as page:
+        with self.browser.devtools(self.fixtures.url("p/upload")) as page:
             element = page("Runtime.evaluate", expression="document.getElementById('file')")["result"]
             page("DOM.setFileInputFiles", files=[str(file)], objectId=element["objectId"])
         assert self.eval(tab, "document.querySelector('#file').files[0].name") == file.name
@@ -370,7 +327,7 @@ class Flows:
     def agent(self):
         """An attached debugger. agent_flows.py has the tools to connect a named agent."""
         tab = self.open("agent")
-        with self.devtools(self.fixtures.url("p/agent")):
+        with self.browser.devtools(self.fixtures.url("p/agent")):
             self.keeps(tab, "agent")
         time.sleep(1)
         self.advance(13)
@@ -544,10 +501,13 @@ class Flows:
         tab = self.open("stale")
         self.advance(13)
         self.gone(tab)
+        entry = self.row("p/stale")
+        assert (entry["id"], entry["reason"]) == (tab, UNUSED), entry
         self.call("input.key", window=self.window, chord="Accel+Shift+T")
         reopened = wait_until(lambda: (t := active_tab_id(self.browser, self.window))
                              and t != self.root and t, timeout=5, what="reopened tab selected")
         self.browser.wait_for_load(reopened, expected_url=self.fixtures.url("p/stale"))
+        assert reopened == tab, (reopened, tab)
         assert not self.rows(text="stale"), "the reopened tab stayed in the Archive"
 
     def restored_then_closed(self):
@@ -624,14 +584,24 @@ class Flows:
         fill("clearme")
         settings = self.call("tab.open", window=self.window, url="chrome://settings/", foreground=True)["tab"]
         self.browser.wait_for_load(settings, expected_url="chrome://settings/")
-        with self.devtools("chrome://settings/") as page:
-            page("Runtime.evaluate", expression="chrome.send('clearBrowsingData', "
-                                                "['e2e', ['browser.clear_data.browsing_history'], 4])")
+        with self.browser.devtools("chrome://settings/") as page:
+            # Follow the Settings dialog's initialization and wait for the
+            # callback before navigating away from the WebUI.
+            result = page("Runtime.evaluate", awaitPromise=True, expression="""
+                (async () => {
+                  const {sendWithPromise} = await import('chrome://resources/js/cr.js');
+                  await sendWithPromise('initializeClearBrowsingData');
+                  await sendWithPromise('clearBrowsingData', ['browser.clear_data.browsing_history'], 4);
+                })()
+            """)
+            assert "exceptionDetails" not in result, result
         wait_until(lambda: not self.rows(text="clearme"), timeout=15, what="Clear Data")
         fill("wipeme")
         self.call("archive.clear", window=self.window)
         assert not self.rows(text="wipeme"), "Clear Archive left an entry"
-        self.browser.quit()
+        # On headless Mac the remote debugging server keeps the process
+        # alive after app.quit. Ask that server to close the browser.
+        self.browser.quit(via_devtools=sys.platform == "darwin")
         found = set(re.findall(rb"(?:clear|wipe)me", self.database().read_bytes()))
         assert not found, f"the file still has {found}"
         with contextlib.closing(sqlite3.connect(self.database())) as db:
@@ -743,7 +713,7 @@ class Flows:
 FLOWS = [name for name in vars(Flows)
          if not name.startswith("_") and name not in {
              "open", "tabs", "notes", "order", "rows", "row", "advance", "gone", "eval", "click", "button",
-             "keeps", "because", "capture", "database", "restart", "devtools"}]
+             "keeps", "because", "capture", "database", "restart"}]
 
 
 def main():

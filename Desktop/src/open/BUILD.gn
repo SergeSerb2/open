@@ -2,15 +2,23 @@ import("//build/config/ui.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojom") {
-  sources = [ "sidebar.mojom", "overlays.mojom" ]
+  sources = [ "sidebar.mojom", "overlays.mojom", "pages.mojom" ]
   webui_module_path = "/"
 }
 
 source_set("ui") {
   sources = [
+    "low_power.cc",
+    "low_power.h",
+    "pages_ui.cc",
+    "pages_ui.h",
     "sidebar_ui.cc",
     "sidebar_ui.h",
   ]
+  if (is_mac) {
+    sources += [ "low_power_mac.mm" ]
+    frameworks = [ "Foundation.framework" ]
+  }
   public_deps = [
     ":mojom",
     ":updates",
@@ -19,6 +27,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":downloads_header",
     ":space_theme",
     ":tab_actions",
     "//base",
@@ -100,6 +109,23 @@ source_set("agents_header") {
   public_deps = [ "//base" ]
 }
 
+# Declarations only. //chrome/browser:core defines them and //open:ui,
+# //chrome/browser:core, and //chrome/browser/ui/views/download include them.
+source_set("downloads_header") {
+  public = [
+    "download_bubble.h",
+    "little_downloads.h",
+  ]
+  public_deps = [
+    ":mojom",
+    "//base",
+    "//components/download/public/common:public",
+    "//content/public/browser",
+    "//ui/gfx/geometry",
+    "//ui/views",
+  ]
+}
+
 source_set("content_card") {
   public = [ "content_card.h" ]
 }
@@ -147,9 +173,11 @@ source_set("surfaces") {
   }
 }
 
-# The profile target reads this file, so it must not depend on Chromium code.
+# The profile target reads these files, so they must not depend on Chromium code.
 source_set("sidebar_file") {
   sources = [
+    "crash_loop.cc",
+    "crash_loop.h",
     "sidebar_file.cc",
     "sidebar_file.h",
   ]
@@ -202,6 +230,12 @@ source_set("tab_actions") {
     "archive.h",
     "archive_database.cc",
     "archive_database.h",
+    "basics.cc",
+    "basics.h",
+    "news.cc",
+    "news.h",
+    # Declarations only. //chrome/browser defines them.
+    "pages.h",
     "sidebar_import.cc",
     "sidebar_import.h",
     "sidebar_store.cc",
@@ -237,6 +271,7 @@ source_set("tab_actions") {
   deps = [
     ":agents_header",
     "//base:i18n",
+    "//chrome/browser:browser_process",
     "//chrome/browser/history",
     "//chrome/browser/lifetime",
     "//chrome/browser/media/webrtc",
@@ -271,6 +306,7 @@ source_set("tab_actions") {
     "//third_party/blink/public/common",
     "//third_party/blink/public/mojom:mojom_core_headers",
     "//ui/events:events_base",
+    "//open/webui:resources",
     "//ui/base/idle",
     "//net",
     "//ui/gfx",

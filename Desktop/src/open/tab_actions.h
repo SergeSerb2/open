@@ -1,6 +1,7 @@
 #ifndef OPEN_TAB_ACTIONS_H_
 #define OPEN_TAB_ACTIONS_H_
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,8 +68,15 @@ void TakeTab(BrowserWindowInterface* window,
 void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);
+// Shows the start page of the active Space in a window that has nothing else to
+// show. The new tab page of an extension opens in a tab instead.
+void ShowStart(BrowserWindowInterface* window);
 void InitializeWindow(BrowserWindowInterface* window);
 bool CreatingLittleWindow();
+// Brings back the windows of the last run when no normal window has opened in
+// this one, for example after a start with a Little window. Returns one of
+// them, or null when there is nothing to bring back. Runs a nested loop.
+BrowserWindowInterface* RestoreWaitingSession(Profile* profile);
 BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little = false);
 bool IsActiveInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab);
 void RestorePreview(BrowserWindowInterface* window);
@@ -76,6 +84,9 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer);
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
 bool CanStartNativeSplit(BrowserWindowInterface* window);
+// True if `command` acts on a page and the active tab is the blank of a Space.
+// The menus, the shortcuts and the address bar all ask this.
+bool LacksPageFor(BrowserWindowInterface* window, int command);
 std::string CreateSplit(
     Panes panes,
     std::string_view layout,
@@ -133,9 +144,10 @@ struct PinnedItem {
 };
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
-std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
-                                    const std::string& space,
-                                    const std::vector<std::string>& items);
+// The same for each Space. `items` is the result of SidebarItems().
+std::map<std::string, std::vector<PinnedItem>> PinnedItems(
+    BrowserWindowInterface* window,
+    const std::vector<std::string>& items);
 void ResetPin(tabs::TabInterface* tab, bool unload);
 
 // A tab of a deleted container does not load until the user agrees to open it

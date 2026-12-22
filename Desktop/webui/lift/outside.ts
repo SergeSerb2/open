@@ -67,8 +67,10 @@ void main() {
 export const DAY = `
 uniform vec3 uSunward;
 uniform vec3 uDaylight;
+uniform float uNight;
 vec3 shell(vec3 n) {
-  return mix(vec3(.62, .52, .40), vec3(.34, .54, .80), smoothstep(-.7, .8, n.z)) * .62;
+  vec3 day = mix(vec3(.62, .52, .40), vec3(.34, .54, .80), smoothstep(-.7, .8, n.z)) * .62;
+  return mix(day, mix(vec3(.050, .040, .085), vec3(.030, .045, .115), smoothstep(-.7, .8, n.z)), uNight);
 }`;
 
 export const HULL_CLOTH = FILM + EYE + NYLON + DAY + `
@@ -96,8 +98,12 @@ void main() {
   float fd = dot(fire, fire);
   vec3 out_ = dye * (uDaylight * lit * .92 + shell(n)) + stain * uDaylight * behind * .16;
   vec3 in_ = stain * (uDaylight * lit * .78 + shell(n) * .4) + dye * uDaylight * behind * .18 + dye * vec3(.30, .24, .18);
-  vec3 warm = uFlame * 22. / (9. + fd);
+  vec3 warm = uFlame * 22. / (9. + fd) * (1. - .55 * uNight);
   float shine = pow(max(dot(n, normalize(view + uSunward)), 0.), 40.) * .10;
+  // At night the burner lights the whole balloon from within, like a lamp.
+  vec3 lamp = stain * vec3(1.25, .86, .52) * uNight * (.42 + .10 * uFlame.r) * (.45 + 20. / (24. + fd));
+  out_ += lamp;
+  in_ += lamp;
   outColor = vec4(mix(film(mix(out_ + uDaylight * shine + stain * warm * .5, in_ + dye * warm, within)), uVeil.rgb, uVeil.a), 1.);
 }`;
 
@@ -276,6 +282,8 @@ void main() {
   ink *= 1. - .02 * grain - .20 * hem - .22 * stitch;
   float lit = max(0., dot(n, uSunward)), behind = max(0., -dot(n, uSunward));
   vec3 c = ink * (uDaylight * (lit * .86 + behind * .5 + .14) + shell(n) * .70);
+  // The light of the burner falls on the sail at night, more near the ring.
+  c += ink * vec3(1.02, .84, .64) * uNight * (.50 + .32 * vAt.y) * (.72 + .28 * abs(dot(n, view)));
   float shine = pow(max(dot(n, normalize(view + uSunward)), 0.), 24.) * .05;
   c = film(c + uDaylight * shine);
   // Brass rings hold the lines.

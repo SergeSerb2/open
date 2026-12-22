@@ -1,4 +1,6 @@
 #include "open/automation/commands.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
@@ -56,6 +58,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/app_menu/action_app_menu.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -64,6 +67,7 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
@@ -104,12 +108,18 @@
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
+#include "open/start_page.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/tab_drag.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/accessibility/ax_enum_util.h"
+#include "ui/accessibility/ax_node_data.h"
+#include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
+#include "ui/actions/actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -125,6 +135,9 @@
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -165,6 +178,8 @@ constexpr Command kCommands[] = {
     {"library.history_items", "window:i closed_tabs:b?"},
     {"library.history_restore", "window:i url:s"},
     {"library.rendered", "window:i selector:s"},
+    {"downloads.bubble_state", "window:i"},
+    {"downloads.allow_automatic", "window:i url:s"},
     {"little_window.open", "url:s? container:s?"},
     {"little_window.state", "window:i"},
     {"little_window.open_in_space", "window:i space:s?"},
@@ -203,6 +218,7 @@ constexpr Command kCommands[] = {
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
+    {"ui.accessible", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
     {"migration.import_arc_sidebar", "window:i sidebar_json:d profile_id:s?"},
@@ -226,6 +242,7 @@ constexpr Command kCommands[] = {
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
     {"ui.menu_bar", "window:i item:s"},
+    {"ui.app_menu", "window:i item:s"},
     {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
@@ -725,6 +742,34 @@ Dict Tree(Window* window) {
       .Set("essentials", std::move(essentials));
 }
 
+// What the system gives to a screen reader, from `native` down.
+Dict AccessibleTree(gfx::NativeViewAccessible native) {
+  Dict tree;
+  auto* node = ui::AXPlatformNode::FromNativeViewAccessible(native);
+  if (!node)
+    return tree;
+  auto* delegate = node->GetDelegate();
+  const auto& data = delegate->GetData();
+  tree.Set("role", ui::ToString(data.role));
+  for (const auto& [key, attribute] :
+       {std::pair("name", ax::mojom::StringAttribute::kName),
+        std::pair("description", ax::mojom::StringAttribute::kDescription),
+        std::pair("keys", ax::mojom::StringAttribute::kKeyShortcuts)}) {
+    if (data.HasStringAttribute(attribute))
+      tree.Set(key, data.GetStringAttribute(attribute));
+  }
+  List children;
+  for (size_t i = 0; i < delegate->GetChildCount(); ++i) {
+    auto child = delegate->ChildAtIndex(i);
+    auto* child_node = ui::AXPlatformNode::FromNativeViewAccessible(child);
+    // A hidden view stays in the tree, and a screen reader skips it.
+    if (child_node && !child_node->GetDelegate()->IsInvisibleOrIgnored())
+      children.Append(AccessibleTree(child));
+  }
+  tree.Set("children", std::move(children));
+  return tree;
+}
+
 gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
   auto bounds = child->GetBoundsInScreen();
   bounds.Offset(
@@ -813,6 +858,10 @@ void Layout(Window* window, Reply reply) {
   reply_layout.Set("screen", MacScreenGeometry(view));
   if (auto* access = BrowserViewExclusiveAccessContext::From(window))
     reply_layout.Set("exit_notice", access->IsExclusiveAccessBubbleDisplayed());
+  auto* focused_view = view->GetFocusManager()->GetFocusedView();
+  const bool side_panel_focused = view->side_panel() && focused_view &&
+                                  view->side_panel()->Contains(focused_view);
+  reply_layout.Set("side_panel_focused", side_panel_focused);
   reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
   reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif
@@ -1073,7 +1122,20 @@ Dict State(Window* window) {
                          .Set("tab", page ? SelectedTabId(active) : Value()));
   List toasts;
   state.Set("toasts", std::move(toasts));
+  List bubbles;
+  if (auto* widget = view->GetWidget()) {
+    for (views::Widget* owned :
+         views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
+      if (owned->IsVisible() && owned->widget_delegate() &&
+          owned->widget_delegate()->AsBubbleDialogDelegate()) {
+        bubbles.Append(
+            base::UTF16ToUTF8(owned->widget_delegate()->GetWindowTitle()));
+      }
+    }
+  }
+  state.Set("bubbles", std::move(bubbles));
   ReadOverlays(view, state);
+  ReadStartPage(view, state);
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -1493,6 +1555,28 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "Address bar hidden"));
     return std::move(reply).Run(
         SendClick(window, ClientBounds(view, bar).CenterPoint(), args));
+  } else if (surface == "start") {
+    auto* pane = PageTarget(view, tab);
+    auto* line = pane ? pane->GetViewByID(kStartLineId) : nullptr;
+    if (!line || !line->IsDrawn())
+      return std::move(reply).Run(Error("not_visible", "No start page"));
+    return std::move(reply).Run(
+        SendClick(window, ClientBounds(view, line).CenterPoint(), args));
+  } else if (surface == "bubble") {
+    // The default button of a native bubble.
+    for (views::Widget* owned : views::Widget::GetAllOwnedWidgets(
+             view->GetWidget()->GetNativeView())) {
+      auto* bubble = owned->IsVisible() && owned->widget_delegate()
+                         ? owned->widget_delegate()->AsBubbleDialogDelegate()
+                         : nullptr;
+      if (!bubble || !bubble->GetOkButton())
+        continue;
+      auto bounds = bubble->GetOkButton()->GetBoundsInScreen();
+      bounds.Offset(-owned->GetClientAreaBoundsInScreen().OffsetFromOrigin());
+      return std::move(reply).Run(SendClickNative(owned->GetNativeWindow(),
+                                                  bounds.CenterPoint(), args));
+    }
+    return std::move(reply).Run(Error("not_visible", "No bubble"));
   } else if (surface == "little-close") {
     auto* close = view->GetViewByID(kLittleCloseId);
     if (!close || !close->IsDrawn())
@@ -1726,12 +1810,16 @@ void ClickSidebarSelector(Window* window,
           ISOLATED_WORLD_ID_OPEN_AUTOMATION);
 }
 
-Panel* FindPanelBySurface(Window* window, const std::string& kind) {
+FloatingView* FindPanelBySurface(Window* window, const std::string& kind) {
   if (kind == "settings")
     return FindDialog(ProfileManager::GetLastUsedProfile(), "settings");
   if (kind == "library" && window) {
     auto* panels = GetPanels(window);
     return panels ? panels->Find("library") : nullptr;
+  }
+  if (kind == "page-surface" && window) {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    return view ? GetPageSurface(view) : nullptr;
   }
   return nullptr;
 }
@@ -1826,7 +1914,7 @@ void ClickPanelSelectorAt(base::WeakPtr<Window> window,
                           Dict args,
                           Reply reply,
                           Value geometry) {
-  if (kind == "library" && !window)
+  if (kind != "settings" && !window)
     return std::move(reply).Run(Error("no_such_window", "Window closed"));
   if (geometry.is_none())
     return std::move(reply).Run(
@@ -2462,8 +2550,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                  *args.FindString("path"), std::move(reply));
   }
   if (cmd.starts_with("library.") || cmd.starts_with("little_window.") ||
-      cmd.starts_with("welcome.") || cmd.starts_with("settings.") ||
-      cmd.starts_with("popover.") || cmd.starts_with("about.")) {
+      cmd.starts_with("downloads.") || cmd.starts_with("welcome.") ||
+      cmd.starts_with("settings.") || cmd.starts_with("popover.") ||
+      cmd.starts_with("about.")) {
     return PanelCommand(cmd, window, args, std::move(reply));
   }
   if (cmd.starts_with("archive."))
@@ -2989,10 +3078,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         window, gfx::Point(*args.FindInt("x"), *args.FindInt("y"))));
   }
   if (cmd == "sidebar.minimum_width") {
-    tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
-        args.FindBool("restore").value_or(false)
-            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
-            : tabs::kVerticalTabStripUncollapsedMinWidth);
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    auto* sidebar = view->vertical_tab_strip_region_view_for_testing();
+    const int change = (args.FindBool("restore").value_or(false)
+                            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
+                            : tabs::kVerticalTabStripUncollapsedMinWidth) -
+                       sidebar->width();
+    // The same call as from the handle, which moves the other way on the right.
+    sidebar->OnResize(GetFrameMode(view).right ? -change : change, true);
     return std::move(reply).Run(Success());
   }
 #endif
@@ -3017,6 +3110,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
+  }
+  if (cmd == "ui.accessible") {
+    auto* root = BrowserView::GetBrowserViewForBrowser(window)
+                     ->GetWidget()
+                     ->GetRootView();
+    return std::move(reply).Run(
+        Success(Value(AccessibleTree(root->GetNativeViewAccessible()))));
   }
   if (cmd == "tab.open") {
     return std::move(reply).Run(OpenTab(window, args));
@@ -3294,6 +3394,40 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Error("not_implemented", cmd));
 #endif
   }
+  if (cmd == "ui.app_menu") {
+    const auto& item = *args.FindString("item");
+    if (item != "basics" && item != "news") {
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected basics|news"));
+    }
+    auto* menu = BrowserView::GetBrowserViewForBrowser(window)
+                     ->toolbar_button_provider()
+                     ->GetAppMenuControl();
+    menu->ShowMenu();
+    const int command = item == "basics" ? IDC_CHROME_TIPS : IDC_CHROME_WHATS_NEW;
+    bool offered = false;
+    if (auto* action_menu = menu->GetActionAppMenuForTesting()) {
+      // The action menu registers footer buttons in its command map. They
+      // share a single MenuItemView and have no individual menu rows.
+      const auto& entries = action_menu->command_to_action_map_for_testing();
+      auto entry = entries.find(item == "basics" ? kActionChromeTips
+                                                 : kActionChromeWhatsNew);
+      if (entry != entries.end()) {
+        auto* action = entry->second->GetActionItem();
+        offered = action->GetVisible() && action->GetEnabled();
+      }
+    } else {
+      auto* row =
+          menu->GetRootMenuItemViewForTesting()->GetMenuItemByID(command);
+      offered = row && row->GetVisible() && row->GetEnabled();
+    }
+    // What a click on the row does, with its count in the metrics.
+    if (offered)
+      menu->ExecuteCommandForTesting(command, 0);
+    menu->CloseMenu();
+    return std::move(reply).Run(
+        offered ? Success() : Error("not_visible", "The menu has no such item"));
+  }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (!view || !view->GetIsNormalType()) {
@@ -3493,7 +3627,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         web = VisibleSidebar(view);
       else if (surface == "urlbar")
         web = FloatingUrlbar(view);
-      else if (surface == "library" || surface == "settings")
+      else if (surface == "library" || surface == "settings" ||
+               surface == "page-surface")
         web = FindPanelBySurface(win, surface);
       else
         web = InputPanel(win, surface);
@@ -3520,7 +3655,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     if (cmd == "input.click" && target->FindString("surface") &&
         (*target->FindString("surface") == "library" ||
-         *target->FindString("surface") == "settings") &&
+         *target->FindString("surface") == "settings" ||
+         *target->FindString("surface") == "page-surface") &&
         target->FindString("selector") && !target->FindString("tab")) {
       if (!Valid(*target, "surface:s selector:s")) {
         return std::move(reply).Run(Error("invalid_args", "Panel selector"));
@@ -3529,12 +3665,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                 std::move(reply));
     }
     if (!Valid(*target,
-               cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {
+               cmd == "page.eval" ? "tab:s" : "surface:s tab:s? selector:s?")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid target"));
     }
   }
-  const auto& id = *(target ? *target : args).FindString("tab");
-  auto* tab = FindTab(window, id);
+  // Without a tab a click is in the selected one, which can be the blank of an
+  // empty Space.
+  const auto* named = (target ? *target : args).FindString("tab");
+  const std::string id = named ? *named : std::string();
+  auto* tab =
+      named ? FindTab(window, id) : window->GetTabStripModel()->GetActiveTab();
   if (!tab) {
     return std::move(reply).Run(
         Error("no_such_tab", cmd, Dict().Set("tab", id)));

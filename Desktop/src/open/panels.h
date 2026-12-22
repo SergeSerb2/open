@@ -22,6 +22,7 @@
 #include "components/sessions/core/tab_restore_service_observer.h"
 #include "content/public/browser/download_manager.h"
 #include "chrome/browser/ui/webui/help/version_updater.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "open/floating_view.h"
 #include "open/library_media.h"
 #include "open/shortcuts.h"
@@ -63,12 +64,14 @@ class Panel : public PanelBase,
               public content::DownloadManager::Observer,
               public download::DownloadItem::Observer,
               public BrowserCollectionObserver,
-              public TabStripModelObserver {
+              public TabStripModelObserver,
+              public ui::SelectFileDialog::Listener {
   METADATA_HEADER(Panel, FloatingView)
  public:
   Panel(Profile* profile, BrowserView* view, std::string kind);
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
   void OnRevealed() override;
+  void OnConcealed() override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
@@ -90,6 +93,9 @@ class Panel : public PanelBase,
   bool customizing() const { return customizing_; }
   bool copied() const { return copied_.IsRunning(); }
   bool HasSection(const std::string& section) const;
+  void PrepareInitialSection(const std::string& section, bool allow_hidden);
+  void ShowSectionTemporarily(const std::string& section);
+  void SyncDownloadsViewer();
   bool ChangeHidden(const std::string& section, bool hidden);
   bool SetLayout(const std::string& layout);
   void SetRecommended(bool enabled);
@@ -99,6 +105,9 @@ class Panel : public PanelBase,
                       bool background = false);
 
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+  void VisibilityChanged(views::View* starting_from, bool is_visible) override;
+  void AddedToWidget() override;
+  void RemovedFromWidget() override;
 
   // mojom::PanelHandler
   void Dismiss() override;
@@ -142,11 +151,30 @@ class Panel : public PanelBase,
   void HandleSettingsCommand(const std::string& action,
                              const base::DictValue& data,
                              CommandCallback callback);
+  void SelectDownloadFolder();
+  bool IsSpellcheckLanguageSupported(
+      const std::string& code,
+      const base::flat_set<std::string>& hunspell_supported) const;
+#if !BUILDFLAG(IS_MAC)
+  std::vector<std::string> CollectSpellcheckLanguageCodes(
+      const std::vector<std::string>& supported_preferred,
+      const base::flat_set<std::string>& hunspell_supported) const;
+  void SyncSingleSpellcheckDictionary(
+      const std::vector<std::string>& spellcheck_codes,
+      bool enabled);
+#endif
+#if BUILDFLAG(IS_WIN)
+  void OnSpellcheckDictionariesInitialized();
+#endif
   void RestartChanged();
   void CheckForUpdate();
   void Settle();
   void Portray();
-  void Portrayed(std::unique_ptr<viz::CopyOutputResult> result);
+  void PortrayWindow(const SkBitmap& page);
+  void Portrayed(const SkBitmap& page,
+                 const gfx::RectF& place,
+                 float radius,
+                 std::unique_ptr<viz::CopyOutputResult> result);
   void UpdateStatus(VersionUpdater::Status status,
                     int progress,
                     bool,
@@ -192,6 +220,15 @@ class Panel : public PanelBase,
       const TabStripSelectionChange& selection) override;
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
+
+  // ui::SelectFileDialog::Listener
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override;
+  void FileSelectionCanceled() override;
+
+  scoped_refptr<ui::SelectFileDialog> select_folder_dialog_;
+#if BUILDFLAG(IS_WIN)
+  bool win_dictionaries_initialized_ = false;
+#endif
 
   std::unique_ptr<LittleDownloads> downloads_;
   std::unique_ptr<VersionUpdater> updater_;
@@ -266,12 +303,14 @@ class Panel : public PanelBase,
   uint64_t media_scan_generation_ = 0;
   MediaScanResult media_scan_;
   std::set<std::string> scanned_media_paths_;
+  bool started_ = false;
   bool is_default_browser_ = false;
   base::CallbackListSubscription spaces_sub_;
   base::CallbackListSubscription update_changes_;
   base::CallbackListSubscription protected_media_sub_;
   base::OneShotTimer copied_;
   PrefChangeRegistrar changes_;
+  PrefChangeRegistrar local_changes_;
   base::WeakPtrFactory<Panel> weak_{this};
 };
 
@@ -280,13 +319,17 @@ class Panels {
  public:
   Panels(BrowserView* owner, views::View* host);
   ~Panels();
-  Panel* Show(const std::string& kind);
+  Panel* Show(const std::string& kind,
+              const std::string& initial_section = "",
+              bool allow_hidden = false);
   void ShowImport();
   Panel* Find(const std::string& kind) const;
   Panel* overlay() const { return overlay_; }
   int LibraryWidth() const;
   void Dismiss();
-  bool ToggleLibrary(const std::string& section);
+  bool ToggleLibrary(const std::string& section,
+                     bool allow_hidden = false,
+                     bool keep_open = false);
   void MaybeWelcome();
   bool Escape();
   void LayoutChanged();

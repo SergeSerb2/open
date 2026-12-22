@@ -137,6 +137,31 @@ option for a new local comparison.
   Check `boat billing` before and after each wave. Keep the cumulative
   charge under 200 included hours. Never enable extra starts or top up.
 
+## Type-check individual Mac files
+
+Run this on the M5 after GN and the generated headers are ready. Set
+`run` to the directory printed by the build. Use a fresh log name for each
+invocation. The launcher checks the queue and starts the guarded job in a
+separate session.
+
+```bash
+cd ~/Developer/open-desktop
+run='climb/<build-directory>'
+py=/opt/homebrew/bin/python3
+"$py" "$run/kit/start.py" "$run/check-$(date +%s).log" \
+  "$py" -Bu "$run/kit/check-mac.py" --jobs 2 \
+  obj/chrome/browser/core/little_downloads.o obj/open/ui/sidebar_ui.o
+```
+
+Use object paths relative to `src/out/Open`. The checker reads the exact
+commands with `ninja -t commands -s`, removes dependency and object output
+arguments and runs Clang with `-fsyntax-only`. It requires the
+`find-bad-constructs` and `raw-ptr-plugin` plugins and the raw pointer field
+check. The container check runs inside Chromium's plugin. To check a
+candidate without changing the checkout, pass `--overlay FILE` with a Clang
+VFS overlay mapping absolute source paths to the candidate files. Read
+the per-file results and require a final `guard=0` in the log.
+
 ## Resume
 
 The coordinator prints the M5 directory under `~/Developer/open-desktop/climb`.

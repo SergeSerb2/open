@@ -1,4 +1,5 @@
 #include "open/overlays.h"
+#include "open/download_bubble.h"
 #include "open/page_surface.h"
 #include "open/share.h"
 #include "open/sidebar_reveal.h"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <tuple>
 #include <utility>
 
 #include "base/command_line.h"
@@ -25,12 +27,16 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/rtl.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
+#include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -43,6 +49,8 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
+#include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -50,6 +58,7 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/webui_url_constants.h"
@@ -57,6 +66,8 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -65,14 +76,17 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
+#include "open/basics.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
+#include "open/pages.h"
 #include "open/panels.h"
 #include "open/peek.h"
 #include "open/peek_stack.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
+#include "open/start_page.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_drag.h"
@@ -89,6 +103,7 @@
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
+#include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/focus/focus_manager.h"
@@ -493,9 +508,11 @@ void RunTabMenuItem(BrowserView* browser_view,
         }
       }
       if (panes.size() < 2) {
-        SplitWithNewTab({tab}, "vsep");
+        if (SplitWithNewTab({tab}, "vsep").empty())
+          RecordMove(browser->GetProfile(), kMoveSplit);
       }
       if (panes.size() >= 2) {
+        RecordMove(browser->GetProfile(), kMoveSplit);
         CreateSplit(std::move(panes), "vsep");
       }
     }
@@ -536,13 +553,20 @@ void RunTabMenuItem(BrowserView* browser_view,
   } else if (id == "move-new-window") {
     if (auto* created = chrome::OpenEmptyWindow(browser->GetProfile(), false)) {
       auto* created_strip = created->GetTabStripModel();
-      auto* blank = created_strip->GetActiveTab();
+      const auto blank = created_strip->GetActiveTab()->GetHandle();
       ActivateInWindow(created, tab);
-      // A source with no other tab takes the new window's blank tab in the
-      // exchange. Otherwise the blank stays behind and has no use.
-      if (created_strip->count() > 1 &&
-          created_strip->GetIndexOfTab(blank) != TabStripModel::kNoTab)
-        created_strip->CloseTab(blank->GetHandle(), CLOSE_NONE);
+      // The new tab page of an extension can stay behind and has no use. The
+      // window removes its own blank.
+      if (auto* unused = blank.Get();
+          unused && created_strip->count() > 1 &&
+          created_strip->GetIndexOfTab(unused) != TabStripModel::kNoTab &&
+          !OpenTabData::From(unused).lock_tab())
+        created_strip->CloseTab(blank, CLOSE_NONE);
+      // The window that had the tab can be another one than the window of the
+      // menu. With no other tab it has nothing to go back to.
+      if (owner_strip->count() == 1 &&
+          OpenTabData::From(owner_strip->GetActiveTab()).lock_tab())
+        ShowStart(owner_win);
     }
   } else if (id.starts_with("move-space:")) {
     if (auto* space = owner_spaces.Find(id.substr(11))) {
@@ -955,6 +979,8 @@ class Host : public views::View,
       archive_changes_ = archive->Observe(base::BindRepeating(
           &Host::ShowArchiveNote, base::Unretained(this)));
     }
+    crash_notice_sub_ = WindowSpaces::From(window()).Observe(
+        base::BindRepeating(&Host::SyncCrashNotice, base::Unretained(this)));
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -974,10 +1000,32 @@ class Host : public views::View,
     }
   }
   void OnKeyEvent(ui::KeyEvent* event) override {
-    if (event->type() == ui::EventType::kKeyPressed && !event->is_char() &&
-        OverlayKey(view_, input::NativeWebKeyboardEvent(*event))) {
+    if (event->type() != ui::EventType::kKeyPressed || event->is_char())
+      return;
+    const bool was_open = bar() != nullptr;
+    if (OverlayKey(view_, input::NativeWebKeyboardEvent(*event)))
       event->StopPropagation();
-    }
+    else if (!was_open && bar())
+      StartInput(event);
+  }
+  // This key opened the address bar. The input method saw it before the field
+  // had the keyboard.
+  void StartInput(ui::KeyEvent* event) {
+#if BUILDFLAG(IS_LINUX)
+    ui::KeyEvent again(*event);
+    event->StopPropagation();
+    std::ignore = GetWidget()->GetInputMethod()->DispatchKeyEvent(&again);
+#elif BUILDFLAG(IS_WIN)
+    // Windows gives the character of this key to the field. An input method
+    // for these languages can no longer have it, and its bare letter would be
+    // wrong. The field then starts empty.
+    const auto language = PRIMARYLANGID(
+        LOWORD(reinterpret_cast<uintptr_t>(::GetKeyboardLayout(0))));
+    if (!event->IsControlDown() &&
+        (language == LANG_CHINESE || language == LANG_JAPANESE ||
+         language == LANG_KOREAN))
+      event->StopPropagation();
+#endif
   }
   void OnMouseEvent(ui::MouseEvent* event) override {
     if (event->type() != ui::EventType::kMousePressed &&
@@ -1005,14 +1053,22 @@ class Host : public views::View,
     menu_.reset();
     widget_.Reset();
   }
+  void OnWidgetVisibilityChanged(views::Widget*, bool) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
+  }
   void OnWidgetBoundsChanged(views::Widget* widget,
                              const gfx::Rect& bounds) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
     if (!panels.Find("little") || widget->IsMaximized() ||
         widget->IsMinimized() || widget->IsFullscreen())
       return;
     little_size_ = bounds.size();
   }
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
     if (!active) {
       // A waiting shortcut must not run in the background. The queue can also
       // be draining here, with nothing pending.
@@ -1126,11 +1182,54 @@ class Host : public views::View,
       GetWidget()->Close();
   }
   void NewTab() override { RunAction(window(), "new-tab"); }
+  void AttemptMove(std::string_view move,
+                   content::WebContents* page) override {
+    open_desktop::AttemptMove(window(), move, page);
+  }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
-  void ToggleLibrary() override {
+  bool IsSetupOpen() override { return panels.Find("welcome"); }
+  void ToggleLibrary(const std::string& section,
+                     bool allow_hidden,
+                     bool keep_open) override {
     CloseMenu();
     DismissUrlbar();
-    panels.ToggleLibrary("");
+    panels.ToggleLibrary(section, allow_hidden, keep_open);
+  }
+  bool OpenDownloadWarningBubble(const std::string& guid) override {
+    CloseMenu();
+    DismissUrlbar();
+    auto* controller = DownloadToolbarUIController::From(window());
+    auto* manager = view_->GetProfile()->GetDownloadManager();
+    auto* item = manager ? manager->GetDownloadByGuid(guid) : nullptr;
+    auto* bubble = controller ? controller->bubble_controller() : nullptr;
+    if (!controller || !item || !bubble)
+      return false;
+    const auto content_id = OfflineItemUtils::GetContentIdForDownload(item);
+    if (controller->IsShowingDetails()) {
+      auto* contents = controller->bubble_contents_for_testing();
+      if (contents &&
+          contents->VisiblePage() == DownloadBubbleContentsView::Page::kSecurity &&
+          contents->info().security_view_info().content_id() == content_id) {
+        controller->HideDetails();
+        return true;
+      }
+    }
+    auto models = bubble->GetMainView();
+    const bool in_bubble =
+        std::ranges::any_of(models, [&](const auto& model) {
+          return model && model->GetContentId() == content_id;
+        });
+    if (!in_bubble) {
+      if (controller->IsShowingDetails())
+        controller->HideDetails();
+      return false;
+    }
+    if (controller->IsShowingDetails()) {
+      if (auto* contents = controller->bubble_contents_for_testing())
+        contents->info().UpdateModels(std::move(models));
+    }
+    controller->OpenSecurityDialog(content_id);
+    return true;
   }
   void DismissUrlbar() override {
     if (bar())
@@ -1477,6 +1576,7 @@ class Host : public views::View,
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
+    RecordMove(window()->GetProfile(), kMoveBar);
     if (newtab)
       WindowSpaces::From(window()).NotifyChanged();
     SyncZOrder();
@@ -1492,8 +1592,10 @@ class Host : public views::View,
     if (!web_contents())
       return;
     const auto& url = web_contents()->GetVisibleURL();
-    reveal.SetHold(Hold::kEmptyTab, url == chrome::kChromeUINewTabURL ||
-                                        url == chrome::kChromeUINewTabPageURL);
+    reveal.SetHold(Hold::kEmptyTab,
+                   url == chrome::kChromeUINewTabURL ||
+                       url == chrome::kChromeUINewTabPageURL ||
+                       ShowsStartPage(window(), web_contents()));
   }
 
   // Belongs to the page, so the sidebar and its header cover it.
@@ -1608,6 +1710,7 @@ class Host : public views::View,
     if (surface())
       view_->RemoveChildViewT(surface());
     PageChanged();
+    SyncCrashNotice();
     panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
@@ -1615,6 +1718,22 @@ class Host : public views::View,
       CloseUrlbar(view_, UrlbarClose::kDiscard);
     CancelOverride();
     CancelKey();
+  }
+  void SyncCrashNotice() {
+    auto& spaces = WindowSpaces::From(window());
+    auto* current = active();
+    // Every window that holds its page back says so. A locked Space has its own
+    // page there.
+    const bool want = spaces.crash_hold() && !spaces.restoring() &&
+                      !spaces.Locked(spaces.active()) && current &&
+                      OpenTabData::From(current).lock_tab();
+    if (want) {
+      auto* page = EnsureSurface();
+      if (!page->IsCrashHold())
+        page->ShowCrashHold(!spaces.crash_hold_tab().empty());
+    } else if (auto* page = surface(); page && page->IsCrashHold()) {
+      view_->RemoveChildViewT(page);
+    }
   }
   void CancelOverride() {
     blocked.reset();
@@ -1656,6 +1775,30 @@ class Host : public views::View,
     const bool command = mods & (kCtrl | kAlt);
 #endif
     return !command || IsTextEditingChord(code, mods);
+  }
+  // True for a key that writes, starts to write or pastes text.
+  static bool StartsText(const input::NativeWebKeyboardEvent& event) {
+#if BUILDFLAG(IS_MAC)
+    constexpr int kPaste = kCmd;
+    // Option writes text.
+    constexpr int kCommands = kCmd | kCtrl;
+#else
+    constexpr int kPaste = kCtrl;
+    constexpr int kCommands = kCmd | kCtrl | kAlt;
+#endif
+    const int code = event.windows_key_code;
+    const int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (event.GetModifiers() & Event::kIsAutoRepeat)
+      return false;
+    if (code == ui::VKEY_V && mods == kPaste)
+      return true;
+    if (mods & kCommands)
+      return false;
+    const auto key = static_cast<ui::DomKey>(event.dom_key);
+    return code == ui::VKEY_PROCESSKEY || key == ui::DomKey::PROCESS ||
+           key.IsDeadKey() ||
+           (key.IsCharacter() && !base::IsUnicodeWhitespace(key.ToCharacter()) &&
+            !base::IsUnicodeControl(key.ToCharacter()));
   }
   // Order: composition text, then a text chord in the focused field, then
   // the shortcut table. In the table a small locked set never waits for the
@@ -1760,6 +1903,7 @@ class Host : public views::View,
       // Closing the address bar moves focus to the page, but the key was not
       // typed there.
       if (policy == "browser" || from_bar || page_hung_ ||
+          StartPageHasFocus(view_) ||
           !view_->GetActiveContentsWebView()->Contains(
               view_->GetFocusManager()->GetFocusedView()) ||
           !web->GetFocusedFrame()) {
@@ -1801,6 +1945,11 @@ class Host : public views::View,
     if (mods == kCtrl && code == ui::VKEY_T)
       return !Urlbar::CanOpen(window(), /*newtab=*/true);
 #endif
+    // The first letter, or a paste, opens the address bar. The same event then
+    // goes on to its field, so the field gets it once and an input method can
+    // start in it.
+    if (!bar() && StartsText(event) && StartPageHasFocus(view_))
+      OpenBarFromStart(window());
     return false;
   }
   void OnInputEventAck(const content::RenderWidgetHost&,
@@ -1900,6 +2049,7 @@ class Host : public views::View,
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
   base::CallbackListSubscription archive_changes_;
+  base::CallbackListSubscription crash_notice_sub_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2016,12 +2166,18 @@ FrameMode GetFrameMode(views::View* view) {
   const bool single =
       expanded && prefs->GetBoolean("open.view.use_single_toolbar");
   auto* setup = host->panels.Find("welcome");
+  const int library_width = host->panels.LibraryWidth();
+  const auto* tab = host->window()->GetTabStripModel()->GetActiveTab();
+  const auto* side_panel = host->view_->side_panel();
   FrameMode mode{prefs->GetBoolean("open.sidebar.on_right"),
                  !single,
                  WindowSpaces::From(host->window()).little(),
                  setup && !setup->settled(),
                  WindowSpaces::From(host->window()).urlbar_only(),
-                 host->panels.LibraryWidth()};
+                 library_width,
+                 tab && !tab->IsSplit() && !library_width &&
+                     !(side_panel && side_panel->GetVisible()) &&
+                     ShowsStartPage(host->window(), tab->GetContents())};
 #if BUILDFLAG(IS_MAC)
   if (auto* little = host->panels.Find("little")) {
     mode.little_back = little->little_back();
@@ -2097,6 +2253,139 @@ void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
   host->SyncZOrder();
 }
 
+void UpdateLibraryAnchor(BrowserView* view) {
+  auto* strip = view ? view->vertical_tab_strip_region_view_for_testing()
+                     : nullptr;
+  auto* sidebar = view ? VisibleSidebar(view) : nullptr;
+  if (!strip || !sidebar) {
+    return;
+  }
+  auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+  if (!anchor) {
+    return;
+  }
+  const int w = sidebar->width();
+  const int h = sidebar->height();
+  constexpr int kButton = 28;
+  const int x =
+      w < 72 ? (w - kButton) / 2 : (base::i18n::IsRTL() ? w - 7 - kButton : 7);
+  const int y = std::max(0, h - 5 - kButton);
+  const gfx::Rect local(x, y, kButton, kButton);
+  anchor->SetBoundsRect(views::View::ConvertRectToTarget(sidebar, strip, local));
+}
+
+DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  if (!host) {
+    return {};
+  }
+  const bool sidebar_shown =
+      UsesSidebarLayout(view) && (!IsCompact(view) || host->reveal.revealed());
+  if (sidebar_shown) {
+    auto* strip = view->vertical_tab_strip_region_view_for_testing();
+    auto* sidebar = VisibleSidebar(view);
+    if (strip && sidebar && strip->IsDrawn() && sidebar->width() > 0 &&
+        sidebar->height() > 0) {
+      auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+      if (!anchor) {
+        auto created = std::make_unique<views::View>();
+        created->SetID(kLibraryAnchorId);
+        created->SetProperty(views::kViewIgnoredByLayoutKey, true);
+        created->SetCanProcessEventsWithinSubtree(false);
+        created->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+        anchor = strip->AddChildView(std::move(created));
+      }
+      UpdateLibraryAnchor(view);
+      return {
+          .anchor_view = anchor,
+          .anchor_rect = anchor->GetAnchorBoundsInScreen(),
+          .arrow = GetFrameMode(view).right ? views::BubbleBorder::BOTTOM_RIGHT
+                                            : views::BubbleBorder::BOTTOM_LEFT,
+          .valid = true,
+      };
+    }
+  }
+  // Compact Mode with hidden sidebar (or a window without a sidebar): anchor
+  // to the page's bottom left with no sidebar anchor view so SidebarReveal
+  // does not move the sidebar.
+  const gfx::Rect contents = view->contents_container()->GetBoundsInScreen();
+  return {
+      .anchor_view = nullptr,
+      .anchor_rect = gfx::Rect(contents.x() + 12, contents.bottom() - 12, 0, 0),
+      .arrow = views::BubbleBorder::BOTTOM_LEFT,
+      .valid = true,
+  };
+}
+
+namespace {
+struct AutoShownWarningData : public base::SupportsUserData::Data {
+  download::DownloadDangerType danger_type =
+      download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+  download::DownloadItem::InsecureDownloadStatus insecure_status =
+      download::DownloadItem::InsecureDownloadStatus::UNKNOWN;
+};
+int kAutoShownWarningKey = 0;
+}  // namespace
+
+bool CanAutoShowDownloadBubble(BrowserView* view, download::DownloadItem* item) {
+  if (!view || !item)
+    return false;
+  auto* widget = view->GetWidget();
+  if (!widget || !widget->IsVisible() || widget->IsMinimized())
+    return false;
+  auto* profile = Profile::FromBrowserContext(
+      content::DownloadItemUtils::GetBrowserContext(item));
+  if (view->GetProfile() != profile)
+    return false;
+
+  auto* contents = content::DownloadItemUtils::GetWebContents(item);
+  auto* tab =
+      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  auto* item_browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  const bool from_little =
+      item_browser && WindowSpaces::From(item_browser).little();
+
+  BrowserWindowInterface* best = nullptr;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface* browser) {
+        if (!browser || browser->GetProfile() != profile)
+          return true;
+        const bool is_little = WindowSpaces::From(browser).little();
+        if (from_little ? (browser != item_browser) : is_little)
+          return true;
+        auto* bv = BrowserView::GetBrowserViewForBrowser(browser);
+        auto* w = bv ? bv->GetWidget() : nullptr;
+        if (!bv || !w || !w->IsVisible() || w->IsMinimized())
+          return true;
+        best = browser;
+        return false;
+      });
+  return best == view->browser();
+}
+
+bool WasDownloadWarningAutoShown(const download::DownloadItem* item) {
+  if (!item)
+    return false;
+  auto* data = static_cast<const AutoShownWarningData*>(
+      item->GetUserData(&kAutoShownWarningKey));
+  return data && data->danger_type == item->GetDangerType() &&
+         data->insecure_status == item->GetInsecureDownloadStatus();
+}
+
+void MarkDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (!item)
+    return;
+  auto data = std::make_unique<AutoShownWarningData>();
+  data->danger_type = item->GetDangerType();
+  data->insecure_status = item->GetInsecureDownloadStatus();
+  item->SetUserData(&kAutoShownWarningKey, std::move(data));
+}
+
+void ClearDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (item)
+    item->RemoveUserData(&kAutoShownWarningKey);
+}
+
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
@@ -2110,6 +2399,7 @@ void LayoutOverlays(BrowserView* view) {
       surface->Position();
     }
     host->reveal.Layout();
+    UpdateLibraryAnchor(view);
     host->SyncZOrder();
   }
 }
@@ -2209,6 +2499,15 @@ bool FloatingEdit(Window* window) {
   if (!host || !host->bar())
     return false;
   host->bar()->Edit();
+  return true;
+}
+bool OpenBarFromStart(Window* window) {
+  auto* host = Get(BrowserView::GetBrowserViewForBrowser(window));
+  if (!host || !host->active() || host->panels.Find("welcome") ||
+      !Urlbar::CanOpen(window, /*newtab=*/true))
+    return false;
+  if (!host->bar())
+    host->Open(/*newtab=*/true);
   return true;
 }
 void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
@@ -2315,7 +2614,7 @@ bool RunAction(Window* window, std::string_view id) {
                             OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
-    host->ToggleLibrary();
+    host->ToggleLibrary("", /*allow_hidden=*/false, /*keep_open=*/false);
     return true;
   }
   if (id == "glance-expand" || id == "glance-split")
@@ -2342,14 +2641,17 @@ bool RunAction(Window* window, std::string_view id) {
     const auto* layout = id == "split-view-grid"         ? "grid"
                          : id == "split-view-horizontal" ? "hsep"
                                                          : "vsep";
-    return (panes.size() == 1 || id == "new-empty-split-view"
-                ? SplitWithNewTab(std::move(panes), layout)
-                : CreateSplit(std::move(panes), layout))
-        .empty();
+    const auto error = panes.size() == 1 || id == "new-empty-split-view"
+                           ? SplitWithNewTab(std::move(panes), layout)
+                           : CreateSplit(std::move(panes), layout);
+    if (error.empty())
+      RecordMove(window->GetProfile(), kMoveSplit);
+    return error.empty();
   }
-  if (id == "compact-mode-toggle")
+  if (id == "compact-mode-toggle") {
+    RecordMove(window->GetProfile(), kMoveCompact);
     host->prefs()->SetBoolean("open.compact", !host->compact);
-  else if (id == "compact-mode-show-sidebar") {
+  } else if (id == "compact-mode-show-sidebar") {
     if (!IsCompact(view))
       return false;
     host->reveal.SetHold(Hold::kUserShow,
@@ -2489,5 +2791,10 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     state.Set("urlbar", host->bar()->State());
   if (host->toasts())
     host->toasts()->Append(*state.FindList("toasts"));
+  auto* page = host->surface();
+  state.Set("crash_hold",
+            base::DictValue()
+                .Set("visible", page && page->HasCrashHold())
+                .Set("tab", WindowSpaces::From(host->window()).crash_hold_tab()));
 }
 }  // namespace open_desktop

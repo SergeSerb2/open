@@ -327,7 +327,8 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
             )
 
         # 5) Downloads section: live slow download -> Pause -> Cancel via real UI clicks.
-        dl_url = fx.url("download-trigger")
+        # Plain HTTP on fixture.test needs a review before Pause is available.
+        dl_url = f"{fx.loopback_origin}/download-trigger"
         dl_tab = b.call("tab.open", window=w1, url=dl_url, space=s1, foreground=True)["tab"]
         b.wait_for_load(dl_tab, expected_url=dl_url)
         b.call("input.click", window=w1, target={"surface": "page", "tab": dl_tab, "selector": "#start-download"})
@@ -500,7 +501,7 @@ def panel_click(b: Any, window: int, surface: str, selector: str) -> None:
         # DOM layout can precede the next native input-region update.
         try:
             b.call("input.click", window=window, target={
-                "surface": surface, "tab": active_tab_id(b, window), "selector": selector})
+                "surface": surface, "selector": selector})
         except ProtocolError as error:
             if error.code == "not_visible":
                 return False
@@ -1030,6 +1031,8 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
         site_click(b, w1, t, "#boost-share")
         ctx.assert_eq(site_element(b, w1, "#transfer-submit")["text"], "Copy Boost",
                       "share form exposes a local transfer")
+        # The captured page moves the submit button when the preview appears.
+        site_element(b, w1, "#transfer canvas:not([hidden])")
         site_click(b, w1, t, "#transfer-submit")
         copied = wait_until(lambda: b.call("site_control.copied_boost", window=w1, id=active),
                             timeout=5, interval=.08, what="Boost JSON on the clipboard")

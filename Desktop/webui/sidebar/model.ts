@@ -34,6 +34,8 @@ export interface Tab {
   readonly sublabel?: string | null;
   // An outside agent uses this tab.
   readonly agent?: boolean;
+  // It opened behind the person's page, and nobody has looked at it.
+  readonly unread?: boolean;
   // The top Peek of this tab: a badge with the favicon of its page.
   readonly peek?: { readonly favicon: string | null; readonly title: string } | null;
 }
@@ -106,6 +108,24 @@ export interface MediaBarState {
   readonly cards: readonly MediaCard[];
 }
 
+export interface DownloadProgress {
+  readonly ring: "none" | "running" | "paused";
+  readonly badge: "none" | "done" | "warning";
+  // 0..1 when total bytes are known; negative when any active download has
+  // unknown size.
+  readonly progress: number;
+  readonly activeCount: number;
+  // Estimated seconds left across active downloads; negative when unknown.
+  readonly remainingSeconds: number;
+  readonly filename: string;
+  readonly needsAnswer: boolean;
+  readonly completeSeq: number;
+  readonly justCompleted: boolean;
+  readonly eventSeq: number;
+  readonly eventKind: "none" | "started" | "finished" | "failed" | "needs-answer";
+  readonly eventFilename: string;
+}
+
 // The colors of one Space as CSS colors, one per color scheme. The browser
 // resolves them, so the window frame paints the same values.
 export interface SpaceTheme {
@@ -159,6 +179,7 @@ export interface SidebarModel {
   // Why the sidebar is not saved or cannot change, or empty.
   readonly notice?: string;
   readonly update?: "ready" | "overdue";
+  readonly downloads?: DownloadProgress | null;
 }
 
 // mojom MoveTarget: a place in the sidebar. Without a neighbor the browser
@@ -230,7 +251,7 @@ export interface SidebarActions {
   stopAgent?(spaceId: string): void;
   continueAgent?(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
-  openLibrary(): void;
+  openLibrary(target?: "downloads" | "warning"): void;
   restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;
