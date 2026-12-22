@@ -2796,7 +2796,7 @@ bool RunAction(Window* window, std::string_view id) {
   const bool little = WindowSpaces::From(window).little();
   if ((little || host->panels.Find("library")) &&
       (id == "toggle-sidebar" || id == "compact-mode-toggle" ||
-       id == "compact-mode-show-sidebar"))
+       id == "compact-mode-show-sidebar" || id == "rename-tab"))
     return false;
   if (little && id == "glance-expand")
     return !AdoptLittleTabs(window, "").tabs.empty();
@@ -2896,6 +2896,8 @@ bool RunAction(Window* window, std::string_view id) {
                                           ? TabKind::kNormal
                                           : TabKind::kPinned)
         .empty();
+  } else if (id == "rename-tab") {
+    return BeginTabEdit(view, active, /*new_folder=*/false);
   } else
     return Urlbar::Run(view, id);
   return true;

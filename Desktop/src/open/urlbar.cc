@@ -130,6 +130,7 @@ constexpr Action kActions[] = {
      IDC_RESTORE_TAB, "undo close|restore tab"},
     {"duplicate-tab", "Duplicate Current Tab", IDC_DUPLICATE_TAB,
      "copy tab|clone tab"},
+    {"rename-tab", "Rename Tab", 0, "change label|edit tab title"},
     {"pinned-tab-reset-shortcut", "Reset Pinned Tab"},
     {"key_reload", "Reload Tab", IDC_RELOAD, "refresh page"},
     {"reload-no-cache", "Reload Tab Without Cache", IDC_RELOAD_BYPASSING_CACHE,
@@ -204,6 +205,11 @@ bool Available(Window* window, const Action& action) {
     return editable && data.kind() == TabKind::kNormal;
   if (id == "unpin-tab")
     return editable && data.kind() == TabKind::kPinned;
+  if (id == "rename-tab") {
+    return !spaces.little() && !data.lock_tab() && !data.parent() && !locked &&
+           data.kind() != TabKind::kEssential &&
+           profile->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
+  }
   if (id == "add-essential")
     return editable && data.kind() != TabKind::kEssential;
   if (id == "remove-essential")

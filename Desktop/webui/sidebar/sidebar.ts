@@ -327,6 +327,7 @@ function editTab(id: string) {
       }
     };
   });
+  tab.scrollIntoView({block: 'nearest'});
   label.append(input);
   document.documentElement.toggleAttribute('renaming-tab', true);
   input.focus();

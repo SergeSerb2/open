@@ -516,7 +516,8 @@ std::string ShortcutCategory(std::string_view action) {
     return "Navigation";
   if (action == "close-tab" || action == "close-window" || action == "new-tab" ||
       action == "toggle-pin-tab" || action == "pinned-tab-reset-shortcut" ||
-      action == "duplicate-tab" || action == "close-all-unpinned-tabs" ||
+      action == "duplicate-tab" || action == "rename-tab" ||
+      action == "close-all-unpinned-tabs" ||
       action == "next-tab" || action == "previous-tab" ||
       action == "new-unsynced-window" || action == "new-little-window" ||
       action == "key_newNavigator" || action == "key_privatebrowsing" ||
