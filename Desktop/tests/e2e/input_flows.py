@@ -364,6 +364,29 @@ class Flows(UrlbarFlows):
         wait_until(self.settings_open, timeout=8, what="Open's Settings")
         assert len(flatten_tree_tabs(self.tree())) == tabs, "Chromium's settings page opened"
 
+    def check_menu_commands(self):
+        if not MAC:
+            self.expect_error("not_implemented", "ui.menu_bar", window=self.window, item="list")
+            return
+        self.page("mac-menu")
+        self.expect_error("invalid_args", "ui.menu_bar", window=self.window, item="unknown")
+        entries = self.call("ui.menu_bar", window=self.window, item="list")
+        for group in (
+            ("copy-link", "send-tab", "qr-code", "create-shortcut"),
+            ("translate", "reading-mode"),
+            ("web-store", "passwords", "payments", "contact-info", "performance"),
+        ):
+            parents = set()
+            for name in group:
+                matches = [entry for entry in entries if entry["item"] == name]
+                assert len(matches) == 1, (name, entries)
+                entry = matches[0]
+                assert not entry["hidden"] and entry["title"], entry
+                parents.add(entry["menu"])
+                if not entry["enabled"]:
+                    self.expect_error("not_visible", "ui.menu_bar", window=self.window, item=name)
+            assert len(parents) == 1, (group, entries)
+
     def check_menu_bar_popup(self):
         if not MAC:
             print("menu_bar_popup: macOS only, nothing checked")

@@ -280,6 +280,84 @@ kbd {
 
 .containers:popover-open { right: 216px; }
 
+/* The native field ends six points before this measured action group. */
+[data-open=little][data-platform=mac] {
+  inset: 7px 8px auto auto;
+  height: 38px;
+  gap: 4px;
+  max-width: min(320px, 46vw);
+  border-radius: var(--open-radius-item);
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+
+  & > button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 30px;
+    height: 32px;
+    padding: 0 7px;
+    border-radius: 10px;
+    color: var(--open-icon);
+  }
+
+  & > button:hover { background: var(--open-hover-bg); }
+
+  & > button:active { background: var(--open-active-bg); }
+
+  & svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    stroke: currentcolor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.5;
+    fill: none;
+    pointer-events: none;
+  }
+
+  & .back-button {
+    inset: 10px auto auto 0;
+    width: 32px;
+  }
+
+  & .container {
+    position: static;
+    color: var(--open-sky);
+    background: var(--open-element-bg);
+    box-shadow: none;
+    justify-content: start;
+  }
+
+  & .container::before { content: none; }
+
+  & .containers:popover-open { right: min(112px, 100vw - 206px); }
+
+  & .promote {
+    display: block;
+    color: var(--open-text);
+    font-weight: 500;
+  }
+
+  & kbd {
+    font: 12px system-ui, sans-serif;
+    background: var(--open-element-bg);
+    border-radius: 6px;
+  }
+
+  @media (width < 500px) {
+    & kbd { display: none; }
+
+    & .container {
+      width: 30px;
+      font-size: 0;
+    }
+  }
+}
+
 .containers strong {
   padding: 8px 6px 4px;
   font-size: 11px;

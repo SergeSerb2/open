@@ -52,6 +52,7 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -67,6 +68,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
 #include "open/basics.h"
+#include "open/crash_loop.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -86,6 +88,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/hit_test.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -941,6 +944,7 @@ class Host : public views::View,
                               base::Unretained(this)),
           u"×"));
       close_field_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      close_field_->SetID(kLittleCloseId);
       close_field_->SetTextSubpixelRenderingEnabled(false);
       close_field_->SetTooltipText(u"Close Little Open");
       close_field_->SetVisible(false);
@@ -966,6 +970,12 @@ class Host : public views::View,
     if (auto* archive = Archive::For(window()->GetProfile())) {
       archive_changes_ = archive->Observe(base::BindRepeating(
           &Host::ShowArchiveNote, base::Unretained(this)));
+    }
+    crash_notice_sub_ = WindowSpaces::From(window()).Observe(
+        base::BindRepeating(&Host::SyncCrashNotice, base::Unretained(this)));
+    if (auto* guard = CrashLoop::Get(window()->GetProfile())) {
+      crash_dismiss_sub_ = guard->ObserveTabActivated(base::BindRepeating(
+          &Host::DismissCrashNotice, base::Unretained(this)));
     }
   }
   ~Host() override { CancelKey(); }
@@ -1289,8 +1299,12 @@ class Host : public views::View,
   }
   bool DoesIntersectRect(const views::View*,
                          const gfx::Rect& rect) const override {
-    return std::ranges::any_of(children(), [&](const auto& child) {
-      return child->HitTestRect(rect);
+    // A floating surface can start after the native caption buttons. Match
+    // ViewTargeterDelegate's child selection and use each child's coordinates.
+    return std::ranges::any_of(children(), [&](views::View* child) {
+      return child->GetVisible() && child->GetCanProcessEventsWithinSubtree() &&
+             child->HitTestRect(
+                 views::View::ConvertRectToTarget(this, child, rect));
     });
   }
   Window* window() const { return view_->browser(); }
@@ -1652,6 +1666,7 @@ class Host : public views::View,
     if (surface())
       view_->RemoveChildViewT(surface());
     PageChanged();
+    SyncCrashNotice();
     panels.TabChanged(contents);
     UpdateEmptyTab();
     saved_query.clear();
@@ -1659,6 +1674,24 @@ class Host : public views::View,
       CloseUrlbar(view_, UrlbarClose::kDiscard);
     CancelOverride();
     CancelKey();
+  }
+  void SyncCrashNotice() {
+    auto& spaces = WindowSpaces::From(window());
+    auto* current = active();
+    const bool want = spaces.show_crash_notice() && spaces.crash_hold() &&
+                      current && OpenTabData::From(current).lock_tab();
+    if (want) {
+      auto* page = EnsureSurface();
+      if (!page->IsCrashHold())
+        page->ShowCrashHold(!spaces.crash_hold_tab().empty());
+    } else if (auto* page = surface(); page && page->IsCrashHold()) {
+      view_->RemoveChildViewT(page);
+    }
+  }
+  void DismissCrashNotice() {
+    WindowSpaces::From(window()).DismissCrashNotice();
+    if (auto* page = surface(); page && page->IsCrashHold())
+      view_->RemoveChildViewT(page);
   }
   void CancelOverride() {
     blocked.reset();
@@ -1967,6 +2000,8 @@ class Host : public views::View,
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
   base::CallbackListSubscription archive_changes_;
+  base::CallbackListSubscription crash_notice_sub_;
+  base::CallbackListSubscription crash_dismiss_sub_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2036,6 +2071,33 @@ Panels* GetPanels(Window* window) {
   return host ? &host->panels : nullptr;
 }
 
+#if BUILDFLAG(IS_MAC)
+int SurfaceHitTest(BrowserView* view, const gfx::Point& point) {
+  auto* host = Get(view);
+  if (!host || !host->IsDrawn() || !view->GetLocalBounds().Contains(point))
+    return HTNOWHERE;
+
+  // Only solid controls win over caption space. A transparent part of a
+  // WebView must still let a click reach the address field or drag the frame.
+  if (host->HitTestPoint(views::View::ConvertPointToTarget(view, host, point)))
+    return HTCLIENT;
+
+  auto* toolbar = view->toolbar();
+  if (!toolbar || !toolbar->IsDrawn() ||
+      !toolbar->GetCanProcessEventsWithinSubtree())
+    return HTNOWHERE;
+  const auto local = views::View::ConvertPointToTarget(view, toolbar, point);
+  if (!toolbar->HitTestPoint(local))
+    return HTNOWHERE;
+  if (!toolbar->IsPositionInWindowCaption(local))
+    return HTCLIENT;
+
+  // Both kinds of Little window have a native close control, hidden on a
+  // page. They have no visible tab strip to claim the remaining background.
+  return host->close_field_ ? HTCAPTION : HTNOWHERE;
+}
+#endif
+
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   auto* host = Get(view);
   if (!host)
@@ -2056,13 +2118,20 @@ FrameMode GetFrameMode(views::View* view) {
   const bool single =
       expanded && prefs->GetBoolean("open.view.use_single_toolbar");
   auto* setup = host->panels.Find("welcome");
-  return {prefs->GetBoolean("open.sidebar.on_right"),
-          !single,
-          WindowSpaces::From(host->window()).little(),
-          setup && !setup->settled(),
-          WindowSpaces::From(host->window()).urlbar_only(),
-          host->panels.LibraryWidth(),
-          StartPageFillsWindow(host->window())};
+  FrameMode mode{prefs->GetBoolean("open.sidebar.on_right"),
+                 !single,
+                 WindowSpaces::From(host->window()).little(),
+                 setup && !setup->settled(),
+                 WindowSpaces::From(host->window()).urlbar_only(),
+                 host->panels.LibraryWidth(),
+                 StartPageFillsWindow(host->window())};
+#if BUILDFLAG(IS_MAC)
+  if (auto* little = host->panels.Find("little")) {
+    mode.little_back = little->little_back();
+    mode.little_actions = little->little_actions();
+  }
+#endif
+  return mode;
 }
 
 void ResizeLittleField(Window* window, int height) {
@@ -2535,5 +2604,10 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     state.Set("urlbar", host->bar()->State());
   if (host->toasts())
     host->toasts()->Append(*state.FindList("toasts"));
+  auto* page = host->surface();
+  state.Set("crash_hold",
+            base::DictValue()
+                .Set("visible", page && page->HasCrashHold())
+                .Set("tab", WindowSpaces::From(host->window()).crash_hold_tab()));
 }
 }  // namespace open_desktop

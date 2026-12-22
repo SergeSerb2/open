@@ -2,13 +2,17 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <array>
+
 #include "base/command_line.h"
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/app/chrome_command_ids.h"
 #import "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view_mac.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -17,6 +21,7 @@
 #include "open/site_control.h"
 #include "open/surfaces.h"
 #include "ui/base/base_window.h"
+#include "ui/base/hit_test.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
@@ -346,8 +351,51 @@ base::DictValue MacScreenGeometry(BrowserView* view) {
       .Set("safe_top", screen.safeAreaInsets.top)
       .Set("screen_height", NSHeight(screen.frame))
       .Set("reveal_inset", FullscreenTopInset(view))
+      .Set("titlebar_offset", view->browser_widget()->GetFrameView()
+                                  ->GetBrowserLayoutParams().open_titlebar_offset)
       .Set("native_fullscreen",
            (window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+}
+
+base::DictValue SetMacMenubarProgress(BrowserWindowInterface* window,
+                                      int percent) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  if (!view || !view->GetIsNormalType() || !view->IsFullscreen() ||
+      !UsesSidebarLayout(view) || percent < 0 || percent > 100)
+    return Error("invalid_args", "Expected browser fullscreen and 0..100");
+  // The Mac frame factory uses BrowserFrameViewMac for normal windows.
+  auto* frame = static_cast<BrowserFrameViewMac*>(
+      view->browser_widget()->GetFrameView());
+  frame->SetMenubarProgressForTesting(percent / 100.0);
+  return Success();
+}
+
+base::DictValue DragMacCaption(BrowserWindowInterface* window,
+                               const base::DictValue& args) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view ? view->GetWidget() : nullptr;
+  if (!widget || widget->IsClosed())
+    return Error("no_such_window", "Window closed");
+  widget->LayoutRootViewIfNecessary();
+  NSWindow* native = widget->GetNativeWindow().GetNativeNSWindow();
+  NSView* content = native.contentView;
+  const gfx::Point start(*args.FindInt("x"), *args.FindInt("y"));
+  const NSPoint local = NSMakePoint(
+      start.x(),
+      content.isFlipped ? start.y() : NSHeight(content.bounds) - start.y());
+  if (!native.movable || widget->GetNonClientComponent(start) != HTCAPTION ||
+      [content hitTest:[content convertPoint:local toView:content.superview]])
+    return Error("not_visible", "Window did not yield this point to AppKit");
+
+  // Stop at performWindowDragWithEvent: which tracks the system pointer.
+  // Apply the synthetic drag delta only after both real hit tests pass.
+  auto bounds = widget->GetWindowBoundsInScreen();
+  const auto origin = bounds.origin();
+  bounds.Offset(*args.FindInt("dx"), *args.FindInt("dy"));
+  widget->SetBounds(bounds);
+  const auto moved = widget->GetWindowBoundsInScreen().origin() - origin;
+  return Success(base::Value(
+      base::DictValue().Set("dx", moved.x()).Set("dy", moved.y())));
 }
 
 base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point) {
@@ -374,19 +422,67 @@ base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point) {
 }
 
 base::DictValue ChooseMenuBarItem(std::string_view item) {
+  // Limit the socket to known commands. Window and history menus can also
+  // contain titles of open or recently visited pages.
+  struct Command {
+    std::string_view name;
+    int tag;
+  };
+  static constexpr auto commands = std::to_array<Command>({
+      {"new-tab", IDC_NEW_TAB},
+      {"basics", IDC_CHROME_TIPS},
+      {"news", IDC_CHROME_WHATS_NEW},
+      {"copy-link", IDC_COPY_URL},
+      {"send-tab", IDC_SEND_TAB_TO_SELF},
+      {"qr-code", IDC_QRCODE_GENERATOR},
+      {"create-shortcut", IDC_CREATE_SHORTCUT},
+      {"translate", IDC_SHOW_TRANSLATE},
+      {"reading-mode", IDC_SHOW_READING_MODE},
+      {"search-tabs", IDC_TAB_SEARCH},
+      {"new-tab-to-right", IDC_NEW_TAB_TO_RIGHT},
+      {"pin-tab", IDC_WINDOW_PIN_TAB},
+      {"move-tab-to-window", IDC_MOVE_TAB_TO_NEW_WINDOW},
+      {"web-store", IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE},
+      {"passwords", IDC_SHOW_PASSWORD_MANAGER},
+      {"payments", IDC_SHOW_PAYMENT_METHODS},
+      {"contact-info", IDC_SHOW_CONTACT_INFO},
+      {"performance", IDC_PERFORMANCE},
+  });
   const bool settings = item == "settings";
-  const int command = item == "new-tab"  ? IDC_NEW_TAB
-                      : item == "basics" ? IDC_CHROME_TIPS
-                      : item == "news"   ? IDC_CHROME_WHATS_NEW
-                                         : 0;
-  if (!settings && !command)
-    return Error("invalid_args", "Expected new-tab|settings|basics|news");
+  const bool list = item == "list";
+  int tag = 0;
+  for (const auto& command : commands) {
+    if (command.name == item)
+      tag = command.tag;
+  }
+  if (!list && !settings && !tag)
+    return Error("invalid_args", "Unknown menu bar item");
+  base::ListValue entries;
   for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
+    if (list)
+      [top.submenu update];
     for (NSMenuItem* entry in top.submenu.itemArray) {
+      if (list) {
+        for (const auto& command : commands) {
+          if (entry.tag == command.tag) {
+            entries.Append(base::DictValue()
+                               .Set("item", std::string(command.name))
+                               .Set("menu", base::SysNSStringToUTF8(top.title))
+                               .Set("title", base::SysNSStringToUTF8(entry.title))
+                               .Set("enabled", !!entry.enabled)
+                               .Set("hidden", !!entry.hidden));
+          }
+        }
+        continue;
+      }
       if (settings ? entry.action == @selector(showPreferences:)
-                   : entry.tag == command) {
+                   : entry.tag == tag) {
         // Validates the item, then uses its real target and action.
         [top.submenu update];
+        // New Tab to the Right and New Tab Below share their command ID.
+        // Dispatch only the variant that the menu actually presents.
+        if (entry.hidden)
+          continue;
         if (!entry.enabled)
           return Error("not_visible", "The menu bar item is disabled");
         [top.submenu
@@ -395,6 +491,8 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       }
     }
   }
+  if (list)
+    return Success(base::Value(std::move(entries)));
   return Error("not_visible", "No such menu bar item");
 }
 

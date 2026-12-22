@@ -33,6 +33,34 @@ An SSH session has no Screen Recording permission. The recorder runs under `~/Ap
 - `detect.py` explains each kind of fault at the top of the file.
 - A step can say what its picture must show with `Journey.expect` in `journeys.py`. The pane checks below use the colored fixtures. `positions` counts pictures between start and end.
 
+## Mac window growth
+
+Use the current pointer helper and a fresh output directory. Run the following
+on the M1 with the visual Python environment active, between build lane runs.
+Set `APP` to the absolute path of the test build, `BIN` to the directory
+from `build.sh` and `RUN` to the capture directory.
+
+```sh
+/usr/bin/lockf -k /tmp/open-onscreen-e2e.lock sh -ec '
+  python -c "import os, sys; sys.exit(os.getloadavg()[0] >= 8)"
+  python Desktop/tests/visual/run.py --open "$1" --bin "$2" --out "$3" --journey window-growth
+' sh "$APP" "$BIN" "$RUN"
+python Desktop/tests/visual/detect.py "$RUN/window-growth/open"
+```
+
+Check all seven steps in `verdict.json`. The Open-only journey enters and exits
+fullscreen, shrinks the window, drags its bottom right corner, zooms, restores
+and opens a second window. The virtual drag sends the live resize callbacks to
+Chromium's window delegate and supplies the active edges inside Open. It does
+not drive the system pointer or test AppKit's own mouse tracking.
+
+Look for `white` events. These mark a strip at least 120 points long and one
+tile wide on the colored fixture. The new tab can be white, so that step
+checks the outer six points on the right and bottom. On 0ad3939ca the detector
+found white for 362.5 ms on entry and 266.7 ms on zoom. Check the other events
+separately. The page can still lag, and macOS moves the blue backdrop off
+screen during fullscreen entry, which affects the general edge detector.
+
 ## Pane and drag checks
 
 - `glance` checks the growing card for white even when it moves (`white`), a card that appears at full size (`plate`), and missing page edges at rest (`band`). Both Escape and a page calling `window.close()` must shrink the card (`snap`) and restore contrast outside it gradually (`backdrop`).

@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "build/build_config.h"
 #include "open/content_card.h"
 #include "open/space_theme.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -20,12 +21,10 @@ class RoundedCornersF;
 namespace content {
 class WebContents;
 }
-namespace ui {
-class NativeTheme;
-}
 namespace views {
 class Background;
 class View;
+class Widget;
 }  // namespace views
 
 namespace open_desktop {
@@ -39,7 +38,7 @@ inline constexpr int kDeveloperMarkId = 819516;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
 inline constexpr int kSplitPaneHeaderHeight = 34;
 
-bool IsDarkTheme(const ui::NativeTheme* theme);
+bool IsDarkTheme(const views::View* view);
 SkColor ThemeColor(const space_theme::Role& role,
                    bool dark,
                    double strength = 1);
@@ -51,6 +50,9 @@ SkColor QuietInkColor(bool dark);
 SkColor FrameColor(BrowserWindowInterface* window, bool dark);
 base::CallbackListSubscription ObserveFrameColor(BrowserWindowInterface* window,
                                                  base::RepeatingClosure changed);
+#if BUILDFLAG(IS_MAC)
+void SetWindowFrameColor(views::Widget* widget, SkColor color);
+#endif
 SkColor UrlbarPillColor(BrowserWindowInterface* window,
                         bool dark,
                         bool hovered);

@@ -16,6 +16,7 @@
 #include "open/panels.h"
 #include "open/site_control.h"
 #include "base/json/json_writer.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/base64.h"
 #include "base/strings/escape.h"
 #include "components/url_formatter/elide_url.h"
@@ -46,6 +47,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -81,6 +83,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
@@ -2038,9 +2041,20 @@ mojom::PanelModelPtr Panel::Model() {
     }
   } else if (kind_ == "little") {
     auto little_sc = FindEffectiveShortcut(profile_, "glance-expand");
+#if BUILDFLAG(IS_MAC)
+    if (little_sc && little_sc->code)
+      model->title = base::UTF16ToUTF8(little_sc->Key().GetShortcutText());
+#else
     model->title = little_sc ? little_sc->Chord(true) : "";
+#endif
     auto* tab = window()->GetTabStripModel()->GetActiveWebContents();
     model->back_enabled = tab && tab->GetController().CanGoBack();
+#if BUILDFLAG(IS_MAC)
+    if (little_back_ != model->back_enabled) {
+      little_back_ = model->back_enabled;
+      owner()->toolbar()->InvalidateLayout();
+    }
+#endif
     model->intro = !prefs()->GetBoolean("open.little.intro_dismissed");
     if (tab && tab->GetVisibleURL().SchemeIsHTTPOrHTTPS() &&
         !owner()->GetLocationBarView()->IsFocusWithin()) {
@@ -2157,6 +2171,17 @@ void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
         owner()->InvalidateLayout();
     }
   }
+#if BUILDFLAG(IS_MAC)
+  // The first region is <main>, the trailing actions. Fixed-position Back,
+  // pickers and notices do not contribute to its intrinsic width.
+  if (kind_ == "little" && !rects.empty()) {
+    const int width = base::ClampCeil(rects.front()->width);
+    if (little_actions_ != width) {
+      little_actions_ = width;
+      owner()->toolbar()->InvalidateLayout();
+    }
+  }
+#endif
   UpdateRects(rects);
 #if BUILDFLAG(IS_MAC)
   if (kind_ == "little" || kind_ == "app-menu")

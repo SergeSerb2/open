@@ -1,5 +1,6 @@
 #include "open/tab_data.h"
 
+#include "open/crash_loop.h"
 #include "open/live_folders.h"
 #include "open/sidebar_store.h"
 
@@ -1009,7 +1010,8 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   if (data.lock_tab()) {
     // Closing the last selectable tab can select the shared blank directly,
     // without going through ActivateSpace. Keep the unlocked Space usable.
-    if (!empty_selection_ && !Locked(active_) && placeholder_tab_.empty()) {
+    if (!empty_selection_ && !Locked(active_) && placeholder_tab_.empty() &&
+        !crash_hold_) {
       empty_selection_ = true;
       Save(tab->GetBrowserWindowInterface());
     }
@@ -1017,11 +1019,19 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   }
   const bool replaced_preview = !placeholder_tab_.empty();
   placeholder_tab_.clear();
-  if (std::exchange(empty_selection_, false) || replaced_preview) {
+  const bool replaced_hold = std::exchange(crash_hold_, false);
+  if (replaced_hold) {
+    show_crash_notice_ = false;
+    crash_hold_tab_.clear();
+  }
+  auto* browser = tab->GetBrowserWindowInterface();
+  if (std::exchange(empty_selection_, false) || replaced_preview ||
+      replaced_hold) {
     // DidActivate runs inside the strip's mutation guard. Retire the blank
     // afterwards so it cannot keep a window alive after its last real tab.
-    PostDiscardUnusedBlank(tab->GetBrowserWindowInterface());
+    PostDiscardUnusedBlank(browser);
   }
+  CrashLoop::OnTabActivated(browser->GetProfile());
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
       auto match =
@@ -1120,8 +1130,14 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
                                 const ExtraData& extra_data) {
   restoring_ = true;
   Restore(window, extra_data);
-  if (empty_selection_ || HasLockedSpace())
-    EnsureBlank(window, empty_selection_ || Locked(active_));
+  const bool hold_loads = CrashLoop::HoldLoads(window->GetProfile());
+  if (hold_loads) {
+    crash_hold_ = true;
+    show_crash_notice_ = false;
+    crash_hold_tab_.clear();
+  }
+  if (empty_selection_ || HasLockedSpace() || hold_loads)
+    EnsureBlank(window, empty_selection_ || Locked(active_) || hold_loads);
 }
 
 bool WindowSpaces::Synced(const ExtraData& extra_data) {
@@ -1151,11 +1167,19 @@ void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
   }
   if (auto* active = window->GetTabStripModel()->GetActiveTab()) {
     // The window can have had only the blank, under a preview of another tab.
-    if (OpenTabData::From(active).lock_tab() && !Locked(active_))
+    if (OpenTabData::From(active).lock_tab() && !Locked(active_) &&
+        !crash_hold_)
       empty_selection_ = true;
     // A restored selection should be visible without changing the saved
     // collapse state.
-    RevealSelectedTab(active, false);
+    if (crash_hold_ && !crash_hold_tab_.empty()) {
+      if (auto* held =
+              OpenTabData::Find(window->GetProfile(), crash_hold_tab_)) {
+        RevealSelectedTab(held, false);
+      }
+    } else {
+      RevealSelectedTab(active, false);
+    }
   }
   Save(window);
 }
@@ -1695,7 +1719,7 @@ bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
   // restore. Chromium's replacement selection can be from a different Space.
   return Locked(spaces) ||
          (spaces.restoring() && !lock_tab_ &&
-          (spaces.restoring_blank() ||
+          (spaces.restoring_blank() || spaces.crash_hold() ||
            (spaces.Locked(spaces.active()) && kind_ != TabKind::kEssential)));
 }
 

@@ -130,6 +130,8 @@ struct PageSurfaceModel {
   string author;
   array<ShareRow> rows;
   bool failed;
+  bool crash_hold;
+  bool can_load_held;
 };
 interface PageSurfacePage {
   Update(PageSurfaceModel model);
@@ -138,6 +140,7 @@ interface PageSurfaceHandler {
   Observe(pending_remote<PageSurfacePage> page);
   SetSolidRects(array<SolidRect> rects);
   AcceptShare();
+  LoadHeldTab();
 };
 
 // A panel pipe belongs to one hosted WebContents. Item IDs come from

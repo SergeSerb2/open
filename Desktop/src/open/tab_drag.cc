@@ -115,7 +115,7 @@ class Preview : public views::View {
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
     const SkColor color =
-        ThemeColor(space_theme::kSky, IsDarkTheme(GetNativeTheme()));
+        ThemeColor(space_theme::kSky, IsDarkTheme(this));
     SetBackground(views::CreateRoundedRectBackground(SkColorSetA(color, 0x40),
                                                      kPreviewRadius));
     SetBorder(views::CreateRoundedRectBorder(2, kPreviewRadius, color));
@@ -406,7 +406,7 @@ float PictureScale(BrowserView* view) {
 gfx::ImageSkia Picture(BrowserView* view,
                        const Drag& drag,
                        const gfx::Size& size) {
-  const bool dark = IsDarkTheme(view->GetNativeTheme());
+  const bool dark = IsDarkTheme(view);
   const float scale = PictureScale(view);
   gfx::Canvas canvas(size, scale, /*is_opaque=*/false);
   cc::PaintFlags flags;

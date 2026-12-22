@@ -16,6 +16,41 @@
              Command.OPEN_INCOGNITO,
              Command.OPEN_ISOLATED,
            ];
+--- a/chrome/browser/resources/settings/appearance_page/appearance_page.ts
++++ b/chrome/browser/resources/settings/appearance_page/appearance_page.ts
+@@ -174,7 +174,6 @@
+       // <if expr="is_macosx">
+       glassEffectOptions_: {type: Array},
+       // </if>
+-      tabStripOptions_: {type: Array},
+       bookmarksBarOptions_: {type: Array},
+       showResetPinnedActionsButton_: {type: Boolean},
+       sidePanelAlignmentOptions_: {type: Array},
+@@ -262,11 +261,6 @@
+   ];
+   // </if>
+ 
+-  protected accessor tabStripOptions_: DropdownMenuOptionList = [
+-    {value: 'true', name: loadTimeData.getString('uiFeatureAlignSide')},
+-    {value: 'false', name: loadTimeData.getString('uiFeatureAlignTop')},
+-  ];
+-
+   // The values in this array must match the BookmarkBarVisibilityState enum
+   // defined in components/bookmarks/common/bookmark_bar_visibility_state.h.
+   protected accessor bookmarksBarOptions_: DropdownMenuOptionList = [
+@@ -638,12 +632,6 @@
+     return previousIsVisible && nextIsVisible;
+   }
+ 
+-  protected onTabStripPositionSettingsControlChange_(event: Event) {
+-    const dropdown = event.target as SettingsDropdownMenuElement;
+-    const enabled = dropdown.getSelectedValue() === 'true';
+-    this.appearanceBrowserProxy_.recordVerticalTabStripModeChanged(enabled);
+-  }
+-
+   protected showEverythingMenuToggle_(): boolean {
+     return !this.showOrganizerPanelEnabled_ && this.showEverythingMenuEnabled_;
+   }
 --- a/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
 +++ b/chrome/browser/resources/settings/appearance_page/appearance_page.html.ts
 @@ -160,16 +160,6 @@

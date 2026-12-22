@@ -560,7 +560,7 @@ def p1_03_little_window_chrome_and_promote(b: Any, fx: FixtureServer, ctx: Scena
         wait_until(lambda: panel_read(b, wl, "little", "!document.querySelector('.download')"),
                    what="download card dismissed")
         ctx.assert_true(receipt.exists(), "dismissing a completed download keeps the file")
-        panel_click(b, wl, "little", ".container")
+        panel_click(b, wl, "little", '[aria-label="Container Default"]')
         panel_click(b, wl, "little", f'.containers:popover-open [data-id="container:{container}"]')
         switched = wait_until(lambda: t if (t := active_tab_id(b, wl)) != first else None,
                               what="reopened in selected container")

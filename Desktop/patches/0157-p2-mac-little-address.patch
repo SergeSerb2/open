@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1578,11 +1578,14 @@
+         if (child != address)
+           child->SetVisible(false);
+       }
+-      int left = frame.urlbar_only ? 8 : 48;
+ #if BUILDFLAG(IS_MAC)
+-      left += open_desktop::CaptionWidth(browser_view_);
++      const int left = open_desktop::CaptionWidth(browser_view_) +
++                       (frame.little_back ? 38 : 0);
++      const int right = frame.urlbar_only ? 46 : frame.little_actions + 14;
++#else
++      const int left = frame.urlbar_only ? 8 : 48;
++      const int right = frame.urlbar_only ? 46 : 210;
+ #endif
+-      const int right = frame.urlbar_only ? 46 : 210;
+       address->SetBounds(left, 7, std::max(0, width() - left - right), 38);
+       location_bar_view_->SetBounds(0, 0, address->width(), 38);
+       return;

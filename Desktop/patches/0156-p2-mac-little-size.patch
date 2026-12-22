@@ -1,0 +1,30 @@
+--- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+@@ -5,8 +5,10 @@
+ #include "chrome/browser/ui/views/frame/browser_frame_view_mac.h"
+
+ #include <algorithm>
+ #include <vector>
++
++#include "open/overlays.h"
+
+ #include "base/command_line.h"
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/functional/bind.h"
+@@ -435,11 +437,13 @@
+
+ gfx::Size BrowserFrameViewMac::GetMinimumSize() const {
+   gfx::Size client_size = browser_widget()->client_view()->GetMinimumSize();
+
+-  // Headless mode does not enforce macOS desktop window aspect ratio
+-  // constraints.
+-  if (headless::IsHeadlessMode()) {
++  // A Little address field deliberately has no page. Keep its client
++  // minimum even on desktop, including before the first Show().
++  if (headless::IsHeadlessMode() ||
++      (GetBrowserView() &&
++       open_desktop::GetFrameMode(GetBrowserView()).urlbar_only)) {
+     return client_size;
+   }
+
+   // macOS apps generally don't allow their windows to get shorter than a
