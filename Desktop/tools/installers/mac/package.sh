@@ -6,6 +6,7 @@
 # usage: package.sh --app PATH/Chromium.app --out-dir CHROMIUM_OUT
 #                   --agent PATH/open-agent --dest NEW_DIR
 #                   [--webui STAGE_DIR/resources] [--identity NAME|-]
+#                   [--profile FILE.provisionprofile]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 desktop=$(cd "$here/../../.." && pwd)
@@ -14,8 +15,9 @@ branding="$here/../branding"
 export PYTHONDONTWRITEBYTECODE=1
 
 BUNDLE_ID=io.github.sergeserb2.opendesktop
+TEAM_ID=78A5P57U23
 PRODUCT="Open Desktop"
-identity=- webui= app= out= agent= dest=
+identity=- profile= webui= app= out= agent= dest=
 while (($#)); do
   case $1 in
     --app) app=$2 ;;
@@ -24,11 +26,13 @@ while (($#)); do
     --dest) dest=$2 ;;
     --webui) webui=$2 ;;
     --identity) identity=$2 ;;
+    --profile) profile=$2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
 done
-[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,9p "$0" >&2; exit 2; }
+[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,10p "$0" >&2; exit 2; }
+[[ -z $profile || $identity != - ]] || { echo "--profile needs --identity: an ad-hoc signature has no team" >&2; exit 2; }
 [[ ! -e $dest ]] || { echo "$dest already exists" >&2; exit 1; }
 app=$(cd "$app" && pwd) out=$(cd "$out" && pwd)
 src=$(cd "$out/../.." && pwd)
@@ -76,7 +80,7 @@ bundle() {
 bundle write "$target"
 
 # Sign inside out with Chromium's own parts list (chrome/installer/mac/signing/parts.py)
-# and entitlements (chrome/app/*.plist). Only Developer ID signatures use network timestamps.
+# and helper entitlements (chrome/app/*.plist). The app has its own. Only Developer ID signatures use network timestamps.
 timestamp=--timestamp
 full=restrict,library,kill,runtime helper=restrict,kill,runtime
 if [[ $identity == - ]]; then
@@ -88,6 +92,9 @@ if [[ $identity == - ]]; then
   full=kill helper=kill
 fi
 ent=$src/chrome/app
+app_ent="$dest/app-entitlements.plist"
+"$python" "$here/entitlements.py" write "$app_ent" "$TEAM_ID" "$BUNDLE_ID" ${profile:+"$profile"}
+[[ -z $profile ]] || cp -X "$profile" "$target/Contents/embedded.provisionprofile"
 sign() { # path options [entitlements] [identifier]
   local args=(--force --sign "$identity" "$timestamp" --options "$2")
   [[ -z ${3:-} ]] || args+=(--entitlements "$3")
@@ -107,7 +114,7 @@ sign "$fw/Helpers/Chromium Helper (GPU).app" "$helper" "$ent/helper-gpu-entitlem
 sign "$fw/Helpers/Chromium Helper (Alerts).app" "$full"
 codesign --force --sign "$identity" "$timestamp" "$target/$framework"
 sign "$target/Contents/MacOS/open-agent" "$full" "" "$BUNDLE_ID.open-agent"
-sign "$target" "$full" "$ent/app-entitlements.plist"
+sign "$target" "$full" "$app_ent"
 
 verify_app() { # app
   local a=$1 f="$1/$framework/Versions/$version" item
@@ -130,12 +137,14 @@ verify_app() { # app
   done < <(find "$a" -type f -print0)
   ((machos >= 12)) || { echo "only $machos Mach-O files in $a" >&2; exit 1; }
   echo "signatures: bundle --deep --strict and $machos Mach-O files valid"
-  "$python" - "$a" "$f" "$ent" "$identity" <<'PY'
+  "$python" "$here/entitlements.py" verify "$a" "$f/Chromium Framework" "$TEAM_ID" "$BUNDLE_ID" \
+    ${profile:+"$profile"}
+  "$python" - "$a" "$f" "$ent" "$identity" "$app_ent" <<'PY'
 import plistlib, subprocess, sys
 from pathlib import Path
 app, fw, ent, identity = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
 expect = {
-    app: ent / "app-entitlements.plist",
+    app: Path(sys.argv[5]),
     fw / "Helpers/Chromium Helper (Renderer).app": ent / "helper-renderer-entitlements.plist",
     fw / "Helpers/Chromium Helper (GPU).app": ent / "helper-gpu-entitlements.plist",
     fw / "Helpers/Chromium Helper.app": None,
@@ -155,7 +164,7 @@ for path, source in expect.items():
         raise SystemExit(f"unexpected hardened runtime state on {path.name}: {flags}")
     if identity != "-" and f"Authority={identity}" not in info:
         raise SystemExit(f"{path.name} is not signed by {identity}")
-print(f"entitlements: {len(expect)} parts match Chromium's sources; hardened runtime "
+print(f"entitlements: {len(expect)} parts match their sources; hardened runtime "
       f"{'off (ad-hoc)' if identity == '-' else 'on'}")
 PY
 }
