@@ -1,0 +1,127 @@
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -623,9 +623,20 @@
+   // Revisit how to handle that, likely the Widget should Close on removal which
+   // would remove the AnchoredWidget entry.
+   views::View* const anchor_view = GetViewForId(iter->extension_id);
++  views::View* fallback = GetExtensionsButton();
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    if (BrowserView* const browser_view =
++            BrowserView::GetBrowserViewForBrowser(browser_)) {
++      if (views::View* site =
++              open_desktop::GetSiteButtonAnchorView(browser_view)) {
++        fallback = site;
++      }
++    }
++  }
+   widget->widget_delegate()->AsBubbleDialogDelegate()->SetAnchorView(
+-      anchor_view && anchor_view->GetVisible() ? anchor_view
+-                                               : GetExtensionsButton());
++      anchor_view && anchor_view->IsDrawn() && !anchor_view->size().IsEmpty()
++          ? anchor_view
++          : fallback);
+   widget->Show();
+ }
+ 
+@@ -658,6 +669,12 @@
+   CHECK((popup_owner_ != nullptr) ^ (popup_owner != nullptr),
+         base::NotFatalUntil::M162);
+   popup_owner_ = popup_owner;
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_)) {
++    open_desktop::PinPopover(browser_view,
++                             open_desktop::PopoverOwner::kExtensionPopup,
++                             popup_owner != nullptr);
++  }
+ 
+   // Container should become visible if |popup_owner_| and may lose visibility
+   // if not |popup_owner_|. Visibility must be maintained during layout
+@@ -675,6 +692,15 @@
+   // TODO(pbos): Highlight popout differently.
+   CHECK(!popped_out_action_.has_value(), base::NotFatalUntil::M162);
+   popped_out_action_ = action_id;
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    if (GetVisible()) {
++      GetAnimatingLayoutManager()->PostOrQueueAction(std::move(closure));
++    } else {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, std::move(closure));
++    }
++    return;
++  }
+   UpdateIconVisibility(action_id);
+   GetAnimatingLayoutManager()->PostOrQueueAction(std::move(closure));
+   UpdateContainerVisibility();
+@@ -1460,16 +1486,49 @@
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetReferenceButtonForPopup(
+     const extensions::ExtensionId& action_id) {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (IsNarrowRailMode()) {
++    if (views::View* site =
++            open_desktop::GetSiteButtonAnchorView(browser_view)) {
++      return views::BubbleAnchor(site);
++    }
++  }
+   ToolbarActionView* view = GetViewForId(action_id);
++  if (IsSidebarRowMode()) {
++    if (view && model_->IsActionPinned(action_id) && view->IsDrawn() &&
++        !view->size().IsEmpty()) {
++      return views::BubbleAnchor(view);
++    }
++    if (views::View* site =
++            open_desktop::GetSiteButtonAnchorView(browser_view)) {
++      return views::BubbleAnchor(site);
++    }
++  }
+   return view ? view->GetReferenceButtonForPopup()
+               : GetExtensionsButtonAnchor();
+ }
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetExtensionsButtonAnchor() {
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    if (BrowserView* const browser_view =
++            BrowserView::GetBrowserViewForBrowser(browser_)) {
++      if (views::View* site =
++              open_desktop::GetSiteButtonAnchorView(browser_view)) {
++        return views::BubbleAnchor(site);
++      }
++    }
++  }
+   return views::BubbleAnchor(GetExtensionsButton());
+ }
+ 
+ views::BubbleBorder::Arrow ExtensionsToolbarDesktop::GetPopupArrow() const {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (browser_view && IsSidebarRowMode() &&
++      !open_desktop::GetFrameMode(browser_view).right) {
++    return views::BubbleBorder::TOP_LEFT;
++  }
+   return views::BubbleBorder::TOP_RIGHT;
+ }
+ 
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+@@ -372,13 +372,13 @@
+ void ToolbarActionView::OnPopupShown(bool by_user) {
+   // If this was through direct user action, we press the menu button.
+   if (by_user) {
+-    // GetReferenceButtonForPopup returns either |this| or
+-    // delegate_->GetOverflowReferenceView() which is a BrowserAppMenuButton.
+-    // This cast is safe because both will have a MenuButtonController.
+-    views::MenuButtonController* reference_view_controller =
+-        static_cast<views::MenuButtonController*>(
+-            GetReferenceButtonForPopupInternal()->button_controller());
+-    pressed_lock_ = reference_view_controller->TakeLock();
++    views::Button* reference = GetReferenceButtonForPopupInternal();
++    if (reference && reference->IsDrawn() && !reference->size().IsEmpty()) {
++      views::MenuButtonController* reference_view_controller =
++          static_cast<views::MenuButtonController*>(
++              reference->button_controller());
++      pressed_lock_ = reference_view_controller->TakeLock();
++    }
+   }
+ }
+ 

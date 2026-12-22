@@ -368,6 +368,17 @@ class IconButton : public views::Button {
     SchedulePaint();
   }
 
+  gfx::Rect GetAnchorBoundsInScreen() const override {
+    if (GetID() == kSiteButtonId && (!IsDrawn() || size().IsEmpty())) {
+      if (const views::View* bar = parent() ? parent()->parent() : nullptr) {
+        const gfx::Rect bounds = bar->GetBoundsInScreen();
+        return gfx::Rect(bounds.right() - 32, bounds.CenterPoint().y() - 13, 26,
+                         26);
+      }
+    }
+    return views::Button::GetAnchorBoundsInScreen();
+  }
+
   void PaintButtonContents(gfx::Canvas* canvas) override {
     const SkColor fg = custom_color_.value_or(
         QuietInkColor(IsDarkTheme(this)));
