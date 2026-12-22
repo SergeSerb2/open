@@ -43,6 +43,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
@@ -1202,6 +1203,10 @@ class Host : public views::View,
            !location->GetOmniboxView()->GetText().empty();
   }
   void OnDidChangeFocus(views::View* before, views::View* now) override {
+#if BUILDFLAG(IS_MAC)
+    if (!view_->browser_widget() || view_->browser_widget()->IsClosed())
+      return;
+#endif
     // A nested focus change can supersede this notification.
     if (now != focus_.GetSource()->GetFocusedView())
       return;
@@ -2086,8 +2091,16 @@ void OverlayTabChanged(BrowserView* view, content::WebContents* contents) {
 }
 bool UsesSidebarLayout(BrowserView* view) {
 #if BUILDFLAG(IS_MAC)
-  // ShouldDrawTabStrip consults the frame's content-fullscreen policy.
-  return !view->IsFullscreen() || view->ShouldDrawVerticalTabStrip();
+  // Layout can precede window registration and outlive the tab strip.
+  // Read the frame policy directly from this view's widget.
+  auto* widget = view->browser_widget();
+  if (!widget || widget->IsClosed())
+    return false;
+  if (!widget->IsFullscreen())
+    return true;
+  auto* frame = widget->GetFrameView();
+  return frame && view->GetIsNormalType() &&
+         !frame->ShouldHideTopUIInFullscreen();
 #else
   return !view->IsFullscreen();
 #endif

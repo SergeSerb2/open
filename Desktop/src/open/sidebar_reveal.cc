@@ -222,6 +222,10 @@ void SidebarReveal::Relayout(bool reflow) {
 }
 
 void SidebarReveal::Layout() {
+#if BUILDFLAG(IS_MAC)
+  if (!view_->browser_widget() || view_->browser_widget()->IsClosed())
+    return;
+#endif
   if (moving() && !UsesSidebarLayout(view_))
     Resolve();
   if (!moving())

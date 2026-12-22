@@ -71,6 +71,10 @@ ssh m1-dev "cd '$dest' && /usr/bin/lockf -k /tmp/open-onscreen-e2e.lock \
   /opt/homebrew/bin/python3 -Bu Desktop/tests/e2e/sidebar_reveal_flows.py \
   --open-binary src/out/Open/Chromium.app/Contents/MacOS/Chromium \
   fullscreen window_buttons edges offsets right reflow"
+ssh m1-dev "cd '$dest' && /usr/bin/lockf -k /tmp/open-onscreen-e2e.lock \
+  /opt/homebrew/bin/python3 -Bu Desktop/tests/e2e/peek_flows.py \
+  --open-binary src/out/Open/Chromium.app/Contents/MacOS/Chromium \
+  little_reuse little_click little_size"
 ```
 
 Use Python with Pillow. Keep the printed Mac frame data. Check for leftover
@@ -87,6 +91,8 @@ It cannot make AppKit reveal the system menu. Record a system reveal or
 green-button exit only when observed with authorized human input. Leave
 those checks open otherwise. Never drive the system pointer or keyboard.
 
+- Open and close a Little window while the main window is on screen.
+  Check the first frame in both the address-only and page layouts.
 - Capture windowed, entry, settled fullscreen, exit and restored window.
   Film the transitions with a focused page input and with a command bar
   draft. Check for a blank frame, a duplicate header, a lost caret or lost text.

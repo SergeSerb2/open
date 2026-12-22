@@ -57,7 +57,7 @@
 +    bool clear_location_focus = location_bar && location_bar->IsFocusWithin();
 +#if BUILDFLAG(IS_MAC)
 +    // The sidebar editor stays in this widget for browser fullscreen.
-+    if (ShouldDrawVerticalTabStrip() &&
++    if (GetIsNormalType() &&
 +        !fullscreen_utils::IsInContentFullscreen(browser())) {
 +      clear_location_focus = false;
 +    }

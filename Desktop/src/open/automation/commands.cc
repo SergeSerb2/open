@@ -729,7 +729,9 @@ gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
 
 void Layout(Window* window, Reply reply) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
-  auto* widget = view->GetWidget();
+  auto* widget = view ? view->GetWidget() : nullptr;
+  if (!widget || widget->IsClosed() || !view->browser_widget())
+    return std::move(reply).Run(Error("no_such_window", "Window closed"));
   widget->LayoutRootViewIfNecessary();
   const auto client = widget->GetClientAreaBoundsInScreen();
   Dict regions;
@@ -743,6 +745,10 @@ void Layout(Window* window, Reply reply) {
   // A hidden Compact Mode sidebar keeps its final bounds.
   auto* sidebar =
       static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  if (!sidebar || !view->vertical_tab_strip_region_view_for_testing() ||
+      !view->toolbar()) {
+    return std::move(reply).Run(Error("not_visible", "No sidebar layout"));
+  }
   const bool sidebar_visible = sidebar->IsDrawn() && VisibleSidebar(view);
   add("sidebar", view->vertical_tab_strip_region_view_for_testing());
   regions.FindDict("sidebar")->Set("visible", sidebar_visible);

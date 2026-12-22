@@ -857,7 +857,11 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   }
 
 #if BUILDFLAG(IS_MAC)
-  void DidToggleFullscreenModeForTab(bool, bool) override { Refresh(); }
+  void DidToggleFullscreenModeForTab(bool, bool) override {
+    auto* widget = browser_view_->browser_widget();
+    if (widget && !widget->IsClosed())
+      Refresh();
+  }
 #endif
 
   void OnBoundsChanged(const gfx::Rect&) override { SizeTools(); }

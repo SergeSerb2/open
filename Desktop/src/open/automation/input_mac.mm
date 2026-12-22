@@ -314,7 +314,7 @@ base::DictValue MacScreenGeometry(BrowserView* view) {
   NSScreen* screen = window.screen;
   auto* host = views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(
       view->GetNativeWindow());
-  auto* bridge = host->GetInProcessNSWindowBridge();
+  auto* bridge = host ? host->GetInProcessNSWindowBridge() : nullptr;
   return base::DictValue()
       .Set("transitioning", bridge && bridge->in_fullscreen_transition())
       .Set("window_top", NSMaxY(screen.frame) - NSMaxY(window.frame))
@@ -326,7 +326,11 @@ base::DictValue MacScreenGeometry(BrowserView* view) {
 }
 
 base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point) {
-  NSWindow* native = window->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view ? view->browser_widget() : nullptr;
+  if (!widget || widget->IsClosed())
+    return Error("no_such_window", "Window closed");
+  NSWindow* native = widget->GetNativeWindow().GetNativeNSWindow();
   NSView* content = native.contentView;
   const NSPoint local = NSMakePoint(
       point.x(),
