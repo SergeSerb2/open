@@ -165,3 +165,53 @@ body {
     inset: 8px 186px 8px 8px;
   }
 }
+
+/* Mac fixture at sidebar width. The first target starts at x 86 in
+   screen-f0d3ba6de/minimum.png. The app gets this inset from AppKit. */
+:root[frame='mac'] {
+  & [data-demo='toolbar'],
+  & [data-demo='sidebar-view'] { width: 100%; }
+
+  & [data-demo='content'] { display: none; }
+
+  & [data-demo='top-buttons'] {
+    margin-inline-start: calc(86px - var(--open-sidebar-padding));
+    display: flex;
+    align-items: center;
+    container-type: inline-size;
+
+    & > button {
+      position: static;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      min-width: 0;
+      height: 28px;
+    }
+
+    & > button svg { width: 16px; }
+    & > [action='toggle-sidebar'] { margin-inline-end: auto; }
+
+    @container (width < 144px) {
+      & > [action='menu'] { display: none; }
+    }
+
+    @container (width < 112px) {
+      &:not(:has([action='back']:enabled, [action='forward']:enabled)) >
+          :is([action='back'], [action='forward']) {
+        visibility: hidden;
+        animation: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      & > :is([action='back'], [action='forward']) {
+        animation: show-arrows 100ms ease-out;
+      }
+    }
+  }
+}
+
+@keyframes show-arrows {
+  from { opacity: 0; }
+}
