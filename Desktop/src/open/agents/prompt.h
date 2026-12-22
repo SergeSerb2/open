@@ -6,6 +6,7 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/values.h"
 #include "open/agents/store.h"
 
 class BrowserWindowInterface;
@@ -26,6 +27,10 @@ class Prompt {
                                       const base::FilePath& parent,
                                       Answer answer,
                                       base::OnceClosure gone);
+
+  // For the automation socket of the tests. `button` is `accept` or `cancel`.
+  static base::Value Read();
+  static bool Respond(const std::string& button, Level level);
 };
 
 }  // namespace open_desktop::agents

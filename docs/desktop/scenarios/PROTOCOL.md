@@ -385,6 +385,8 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `protected_media.state` | `tab` | `{module: {supported, enabled, state, progress, error}, site, prompt: {visible, title, text, buttons, bounds}}`. `state` is `off`, `loading`, `downloading`, `ready` or `failed`. `site` is `allow`, `block` or `none` |
 | `protected_media.respond` | `tab, button` | Presses `accept` or `cancel` in the consent prompt of `tab` and returns the prompt |
 | `protected_media.set_enabled` | `enabled` | Same as the Settings switch. Returns the module state |
+| `agents.state` | | `{prompt: {title, level} or null, agents: [{name, level, program, last, working}]}`. The permission prompt for outside agents and the list in Settings |
+| `agents.respond` | `button, level?` | Selects `level` (default `read`) and presses `accept` or `cancel` in the permission prompt |
 
 ### 12.7 Media
 
