@@ -61,6 +61,9 @@ interface SettingsPrefs {
   glance_modifier: string;
   peek_other_sites: boolean;
   peek_shift_click: boolean;
+  search_suggest_enabled?: boolean;
+  search_suggest_managed?: boolean;
+  site_search_enabled?: boolean;
   window_drag_enabled: boolean;
   loading_indicator: boolean;
   gpc_enabled: boolean;
@@ -1170,6 +1173,22 @@ function buildPanesOnce(): void {
     });
     defRow.append(defText, defSel);
     defCard.appendChild(defRow);
+    const suggestRow = makeToggleRow(
+        'search-suggest',
+        'Show search suggestions',
+        'Show suggestions from your default search engine as you type.',
+        'search_suggest_enabled');
+    suggestRow.id = 'row-search-suggest';
+    suggestRow.dataset['searchText'] += ' autocomplete query';
+    defCard.appendChild(suggestRow);
+    const siteSearchRow = makeToggleRow(
+        'site-search',
+        'Search a site with Tab',
+        'Press Tab after a site name or shortcut to search inside that site.',
+        'site_search_enabled');
+    siteSearchRow.id = 'row-site-search';
+    siteSearchRow.dataset['searchText'] += ' keyword shortcut site search';
+    defCard.appendChild(siteSearchRow);
     // The command bar says this once.
     const barRow = el('div', 'setting-row');
     barRow.id = 'search-results-info';
@@ -2444,6 +2463,12 @@ function syncControls(): void {
   const hwRow = document.getElementById('row-hw-accel');
   if (hwRow)
     hwRow.hidden = p.recommended_perf;
+
+  // Search specifics
+  syncPolicyState(
+      document.getElementById('row-search-suggest'),
+      document.getElementById('pref-search-suggest') as HTMLButtonElement | null,
+      Boolean(p.search_suggest_managed));
 
   // Dynamic lists
   updateLanguages();

@@ -1373,10 +1373,12 @@ void Urlbar::Complete() {
 }
 
 std::optional<Urlbar::Site> Urlbar::FindSite() const {
+  auto* profile = window()->GetProfile();
+  if (!profile->GetPrefs()->GetBoolean("open.urlbar.site_search"))
+    return std::nullopt;
   const auto text = base::i18n::ToLower(typed_);
   if (model_->mode != Mode::kNone || text.empty() || text.front() == u'@')
     return std::nullopt;
-  auto* profile = window()->GetProfile();
   auto* engines = TemplateURLServiceFactory::GetForProfile(profile);
   auto from_engine = [&](const TemplateURL* engine) -> std::optional<Site> {
     if (!engine || !engine->CanBeUsedForKeywordMatching() ||

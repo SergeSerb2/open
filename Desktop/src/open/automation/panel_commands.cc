@@ -137,6 +137,10 @@ Dict DialogState(Panel* dialog, Profile* profile) {
     result.Set(
         "spellcheck_dictionaries",
         prefs->GetList(spellcheck::prefs::kSpellCheckDictionaries).Clone());
+    result.Set("search_suggest_enabled",
+               prefs->GetBoolean(prefs::kSearchSuggestEnabled));
+    result.Set("site_search_enabled",
+               prefs->GetBoolean("open.urlbar.site_search"));
   }
   return result;
 }

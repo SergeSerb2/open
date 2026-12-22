@@ -1,0 +1,10 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2330,6 +2330,7 @@
+   registry->RegisterBooleanPref("open.urlbar.explained_results", false);
+   registry->RegisterIntegerPref("open.urlbar.wait_to_clear", 45000);
+   registry->RegisterBooleanPref("open.urlbar.open_pinned_in_new_tab", false);
++  registry->RegisterBooleanPref("open.urlbar.site_search", true);
+   registry->RegisterDictionaryPref("open.shortcut_conflicts");
+   registry->RegisterDictionaryPref("open.action_scores");
+   registry->RegisterBooleanPref("open.library.enabled", true);

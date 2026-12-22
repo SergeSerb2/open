@@ -70,6 +70,7 @@
 #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
+#include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -2890,7 +2891,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "device_sync.normal_tabs",
         "tabs.rename_tabs",
         "urlbar.open_pinned_in_new_tab",
+        "urlbar.site_search",
         "urlbar.suggest_openpage",
+        "search.suggest_enabled",
         "urlbar.quick_actions",
         "urlbar.enable_overrides",
         "view.enable_loading_indicator",
@@ -2906,6 +2909,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       std::string key = "open." + name;
       if (name == "privacy.global_privacy_control")
         key = universal_optout::prefs::kUniversalOptOutEnabled;
+      else if (name == "search.suggest_enabled")
+        key = prefs::kSearchSuggestEnabled;
       else if (name == "containers.enabled")
         key = kContainersEnabledPref;
       prefs->SetBoolean(key, *value);
