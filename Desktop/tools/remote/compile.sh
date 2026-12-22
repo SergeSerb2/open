@@ -12,9 +12,13 @@ export PYTHON_CPU_COUNT=2 RAYON_NUM_THREADS=2
 mkdir -p "$log"
 cd src
 cmp "$kit/args.gn" out/Open/args.gn
-# At this Siso revision each named pool has its own semaphore. The global
-# step semaphore encloses all the pools, remote steps and local steps alike.
-export SISO_LIMITS=step=6,remote=6,local=1,scandeps=1,preproc=2,rewrap=1,fastlocal=0
+# Siso creates a separate semaphore per Ninja pool, capped by local_jobs.
+# Allow at most two declared pools plus console, default, rewrap and scanner.
+# Preprocessing encloses dependency scanning. All six limits are one.
+find out/Open -name '*.ninja' -type f -print0 | xargs -0 awk '/^pool / {print $2}' > "$log/pools"
+cat "$log/pools"
+test "$(wc -l < "$log/pools")" -le 2
+export SISO_LIMITS=step=192,remote=160,local=1,scandeps=1,preproc=1,rewrap=1,fastlocal=0
 case "$mode" in
   proof)
     third_party/ninja/ninja -C out/Open -t targets all > "$log/targets"
@@ -33,7 +37,7 @@ case "$mode" in
   *) exit 2 ;;
 esac
 third_party/siso/cipd/siso ninja -C out/Open -project=open-remote \
-  -reapi_address=127.0.0.1:50051 -reapi_insecure -reapi_instance=default_instance \
+  -reapi_address=127.0.0.1:51051 -reapi_insecure -reapi_instance=default_instance \
   -reapi_grpc_conn_pool=8 -reapi_grpc_data_conn_pool=8 -strict_remote \
   -fs_state_compression_threads=2 -local_jobs=1 -log_dir="$log" "${targets[@]}"
 if [[ "$mode" == proof ]]; then

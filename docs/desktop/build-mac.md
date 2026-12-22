@@ -6,7 +6,7 @@ A checkout log or a successful patch run alone does not qualify a build.
 Run from the repository root on the Linux coordinator with `ssh m5` and
 `boat` signed in. The M5 needs the existing unmanaged Mac `.gclient`,
 the pinned `depot_tools` under `~/Developer/open-desktop`, Xcode with
-SDK 27.2, Homebrew Python, and the installed OpenRE queue scripts.
+SDK 27.2, Homebrew Python and zstd, and the installed OpenRE queue scripts.
 Reserve `~/Developer/open-desktop/src` and its `out/Open` for this build.
 The script owns the patched paths and the complete `src/open` overlay.
 
@@ -16,12 +16,25 @@ The script owns the patched paths and the complete `src/open` overlay.
 mkdir -p .re/mac
 rev=$(git rev-parse HEAD)
 log=.re/mac/build-$rev-$(date +%s).log
-setsid python3 -u Desktop/tools/remote/build-mac.py "$rev" >"$log" 2>&1 </dev/null &
+boat billing | python3 -c 'import sys,json;print(json.load(sys.stdin)["limits"]["creditUsedSeconds"])' > .re/mac/budget-start
+setsid python3 -Bu Desktop/tools/remote/build-mac.py "$rev" \
+  --budget-start "$(cat .re/mac/budget-start)" --cache .re/mac/wave \
+  --bootstrap --verify >"$log" 2>&1 </dev/null &
 echo "$! $log"
 tail -f "$log"
 ```
 
-Use `--stage prepare` to stop after GN generation without reserving machines.
+Run `--bootstrap` once. This starts a fresh Linux sandbox with no inherited
+environment. It checks out the pinned Chromium tag at depth one, compresses
+its Git pack, collects source inputs and builds NativeLink v1.8.3 with a
+4 MiB batch limit. The coordinator copies the artifacts, checks their hashes
+and deletes the sandbox. With no existing checkout, the M5 downloads the
+pack over a loopback SSH tunnel and verifies the checksum and shallow commit.
+The M5 alone runs Mac hooks. Keep the cache private. Omit `--bootstrap`
+on subsequent runs. Keep the original budget file for all retries.
+
+Use `--stage prepare` to stop after GN generation. Without `--bootstrap`,
+this stage uses no workers.
 Use `--stage proof` to force a new object comparison. The default command
 prepares, checks for a proof receipt, runs the proof if needed and requests
 `chrome`. The expected last line on success is
@@ -29,9 +42,10 @@ prepares, checks for a proof receipt, runs the proof if needed and requests
 
 The coordinator archives the requested commit's Desktop inputs and stages
 the calling kit separately. The sync checks both pins in
-[VERSIONS](../../Desktop/VERSIONS), clones the tag at depth one, runs
+[VERSIONS](../../Desktop/VERSIONS), requires a shallow checkout, runs
 `gclient sync --no-history --nohooks` with two jobs, then runs hooks with
-one job. Preparation reconstructs patch inputs from Git, runs
+one job. Git uses two pack threads, a 16 MiB window and delta cache, and
+a 64 MiB mapped pack limit. Preparation reconstructs patch inputs from Git, runs
 [apply-p2.sh](../../Desktop/tools/apply-p2.sh) with zero fuzz, and copies
 changed files by checksum. It also installs the pinned Darwin arm64 tsrs
 inside the build directory.
@@ -45,17 +59,21 @@ for output and temporary files.
 ## Checks before a full build
 
 - Each heavy M5 stage starts in its own session under exclusive `heavy.sh`,
-  `taskpolicy -b` and `nice -n 10`. The watchdog requires load1 below 8,
-  memory pressure below 2 and at least 45 GiB free. It pauses the stage
-  at pressure 2 or higher or load1 above 20. It resumes below 2 and 8
-  respectively. It kills the stage below 25 GiB free. It checks kernel
-  session IDs before signaling any process.
+  `taskpolicy -b` and `nice -n 10`. Start requires pressure below 2 and
+  at least 45 GiB free. Load1 must be below 8 for the local compiler
+  comparison and below 12 for sync and remote work. Pressure at least 2
+  or load1 above 20 pauses the session. After ten minutes on hold the
+  watchdog releases its exclusive ticket. It reacquires the ticket and
+  rechecks conditions before resuming. It stops the stage below 25 GiB
+  free. It checks kernel session IDs before signaling any process.
 - Chromium pins Siso `253ebfc3d644e5234cd410d225fc164a93f9d733`.
   Its [local executor](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/exec_local.go)
   gives named pools separate limits. The [builder](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/builder.go)
-  acquires a global step slot before dispatch. The kit sets
-  `SISO_LIMITS=step=6` along with stricter limits for individual pools.
-  This also limits remote concurrency. The watchdog samples Siso children
+  caps each pool at `-local_jobs=1`. The script checks for at most two
+  declared pools. The default pool, console, two declared pools, wrapper
+  and dependency scan each have one slot. Fast local execution is off.
+  The global step limit is 192 and the remote limit is 160.
+  The watchdog samples Siso children
   and nested Python counts every half second. Inspect the peak counts in
   the log. Sampling alone can miss short processes.
 - The proof requires four new remote object records in Siso metrics, two
@@ -63,7 +81,11 @@ for output and temporary files.
   on the M5 and checks each pair with `cmp`. The coordinator rejects a
   proof without a local action sample. Keep the proof log and object hashes.
 - The scheduler and worker use large machines, each billed at twice the
-  default rate. The kit uses `--no-env --no-monitoring --no-snapshots`.
+  default rate. Proof uses one worker. The full wave defaults to ten workers
+  with eight slots each and a four-hour lifetime. Use `--workers 1` for a
+  small incremental build. Before each wave, the coordinator checks the
+  cost for its full lifetime against the remaining task and account limits.
+  The kit uses `--no-env --no-monitoring --no-snapshots`.
   Check `boat billing` before and after each wave. Keep the cumulative
   charge under 200 included hours. Never enable extra starts or top up.
 
@@ -81,8 +103,9 @@ cleanup with `boat list --label "$label"` and `boat list`. If the coordinator
 was killed before cleanup, delete only that run's sandboxes with
 `boat delete --yes --label "$label"` and repeat both checks.
 
-When the stage has exited and the wave is gone, run the same command
-again. Keep the completed checkout and `out/Open` for incremental builds.
+When the stage has exited and the wave is gone, run the command again
+with a new log name and the same budget start. Omit `--bootstrap` if its
+checks finished. Keep `--cache` and `--budget-start` unchanged. Keep the completed checkout and `out/Open` for incremental builds.
 If the initial clone stopped before Git wrote HEAD, first move only the
 incomplete clone from this run aside. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.

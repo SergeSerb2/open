@@ -1,5 +1,5 @@
 // Open remote build: scheduler + CAS/AC (NativeLink 1.8.3).
-// Clients (Siso on the Mac) use 127.0.0.1:50051 through SSH tunnels (the HTTPS relay blocks gRPC).
+// Clients (Siso on the Mac) use 127.0.0.1:51051 through SSH tunnels (the HTTPS relay blocks gRPC).
 // Remote workers reach 50051 (CAS) and 50061 (worker API) through their own SSH tunnels; both bind 127.0.0.1.
 {
   stores: [

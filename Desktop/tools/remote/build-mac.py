@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Linux coordinator for a pinned M5 build. Run from the Open repository."""
+from contextlib import contextmanager
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -12,7 +14,7 @@ import time
 
 from pathlib import Path
 
-from farm import KIT, boat, wave
+from farm import KIT, boat, bootstrap, wave
 
 ROOT = "/Users/serge/Developer/open-desktop"
 
@@ -20,6 +22,45 @@ ROOT = "/Users/serge/Developer/open-desktop"
 def mac(cmd, **kwargs):
     return subprocess.check_output(["ssh", "m5", "cd " + ROOT + " && " + cmd],
                                    **kwargs).decode(errors="replace").strip()
+
+
+@contextmanager
+def checkout_source(directory, cache):
+    if not cache or mac("test -d src && echo yes || echo no") == "yes":
+        yield
+        return
+    pack = cache / "cache"
+    subprocess.run(["sha256sum", "-c", "manifest"], cwd=pack, check=True)
+    server = subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1",
+                               "--directory", pack, "51029"])
+    tunnel = subprocess.Popen(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
+                               "-R", "127.0.0.1:51029:127.0.0.1:51029", "m5"])
+    try:
+        time.sleep(2)
+        if server.poll() is not None or tunnel.poll() is not None:
+            raise RuntimeError("checkout tunnel failed")
+        mac(f"touch {directory}/boat-pack")
+        yield
+    finally:
+        for p in (server, tunnel):
+            p.terminate()
+            p.wait()
+
+
+def wait_before_wave(limit):
+    # Avoid paying for idle workers before the M5 can start. guard.py
+    # repeats this check after the exclusive ticket has been granted.
+    while True:
+        stats = mac('/opt/homebrew/bin/python3 -c "import os,shutil; '
+                    'print(os.getloadavg()[0],shutil.disk_usage(os.getcwd()).free)" '
+                    '&& sysctl -n kern.memorystatus_vm_pressure_level')
+        load, free, pressure = map(float, stats.split())
+        if free < 45 * 2**30:
+            raise SystemExit("M5 below 45 GiB")
+        if pressure < 2 and load < limit:
+            return
+        print("waiting before wave", pressure, load, flush=True)
+        time.sleep(30)
 
 
 def ticket(stage, directory, *args):
@@ -31,7 +72,7 @@ def ticket(stage, directory, *args):
                           log, "bash", f"{directory}/kit/{stage}.sh", *args])), flush=True)
     while True:
         tail = mac("tail -c 4096 " + log)
-        if tail.splitlines() and tail.splitlines()[-1].startswith("guard="):
+        if re.search(r"^guard=", tail, re.M):
             print(tail)
             if not tail.endswith("guard=0"):
                 raise SystemExit(f"failed, see {ROOT}/{log}")
@@ -48,6 +89,10 @@ def ticket(stage, directory, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit")
+    parser.add_argument("--cache", type=Path, help="directory with bootstrap.sh scheduler artifacts")
+    parser.add_argument("--bootstrap", action="store_true", help="populate --cache on a fresh sandbox")
+    parser.add_argument("--budget-start", type=int, help="initial boat creditUsedSeconds for this task")
+    parser.add_argument("--workers", type=int, choices=range(1, 12), default=10)
     parser.add_argument("--verify", action="store_true",
                         help="launch and check the built app after worker cleanup")
     parser.add_argument("--stage", choices=["prepare", "proof", "build"], default="build")
@@ -65,20 +110,35 @@ def main():
          "Desktop/tests/e2e/backend_open.py", "Desktop/tests/e2e/protocol.py"]))
     mac(f"tar -xf - -C {directory}/kit", input=subprocess.check_output(
         ["tar", "-C", KIT, "--exclude=__pycache__", "-cf", "-", "."]))
-    ticket("prepare", directory, f"{ROOT}/{directory}/Desktop")
+    baseline = args.budget_start
+    if baseline is None and (args.bootstrap or args.stage != "prepare"):
+        baseline = json.loads(boat("billing"))["limits"]["creditUsedSeconds"]
+        print("budget start", baseline, flush=True)
+    if args.bootstrap:
+        if not args.cache:
+            parser.error("--bootstrap requires --cache")
+        with tempfile.TemporaryDirectory() as tmp:
+            versions = Path(tmp) / "VERSIONS"
+            versions.write_bytes(subprocess.check_output(["git", "show", sha + ":Desktop/VERSIONS"]))
+            bootstrap(args.cache, versions, baseline)
+    with checkout_source(directory, args.cache):
+        ticket("prepare", directory, f"{ROOT}/{directory}/Desktop")
     if args.stage == "prepare":
         return
-    limits = json.loads(boat("billing"))["limits"]
-    ttl = 3600 if args.stage == "proof" else 12 * 3600
-    if limits["keepGoing"]["enabled"] or limits["creditBalanceSeconds"] < 4 * ttl:
-        raise SystemExit("check included hours and extra-starts")
-    proof = "climb/proven-" + subprocess.check_output(
-        ["git", "rev-parse", sha + ":Desktop/VERSIONS"], text=True).strip()
-    with wave(1, ttl):
-        if args.stage == "proof" or mac(f"test -f {proof} && echo yes || echo no") != "yes":
+    proof_hash = hashlib.sha256()
+    for path in [KIT / f for f in ("args.gn", "compile.sh", "guard.py", "clang_remote_wrapper",
+                                   "rewrapper_mac.cfg", "setup-node.sh", "nativelink-worker.json5")]:
+        proof_hash.update(path.read_bytes())
+    proof_hash.update(subprocess.check_output(["git", "show", sha + ":Desktop/VERSIONS"]))
+    proof = "climb/proven-" + proof_hash.hexdigest()
+    if args.stage == "proof" or mac(f"test -f {proof} && echo yes || echo no") != "yes":
+        wait_before_wave(8)
+        with wave(1, 3600, args.cache, baseline):
             ticket("compile", directory, "proof", f"{directory}/proof")
             mac(f"echo {directory} > {proof}")
-        if args.stage == "build":
+    if args.stage == "build":
+        wait_before_wave(12)
+        with wave(args.workers, 4 * 3600, args.cache, baseline):
             ticket("compile", directory, "build", f"{directory}/build")
     if args.verify:
         with tempfile.TemporaryDirectory() as tmp:

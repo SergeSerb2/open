@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
+import os
+import signal
 from pathlib import Path
 import secrets
 import shlex
@@ -22,24 +24,67 @@ def new(label, name, ttl, files):
             "--type", "large", "--ttl", str(ttl), "--name", name, "--label", label]
     for dst, src in files.items():
         args.extend(["--file", f"{dst}={src}"])
-    result = json.loads(boat(*args))
-    return result.get("sandbox", result)["id"]
+    events = [json.loads(line) for line in boat(*args).splitlines()]
+    ready = next(event for event in events if event["event"] == "ready")
+    return ready["id"]
 
 
 def cleanup(label):
-    if json.loads(boat("list", "--label", label))["sandboxes"]:
+    machines = json.loads(boat("list", "--label", label))["sandboxes"]
+    for machine in machines:
+        try:
+            print("usage", boat("usage", machine["id"]), flush=True)
+        except subprocess.CalledProcessError:
+            print("check billing for", machine["id"])
+    if machines:
         print(boat("delete", "--yes", "--label", label))
     for _ in range(30):
         state = json.loads(boat("list", "--label", label))
         if not state["sandboxes"]:
             print("boat list --label", label, state)
+            remaining = json.loads(boat("list"))["sandboxes"]
+            print("boat list count", len(remaining), flush=True)
             return
         time.sleep(2)
     raise RuntimeError(f"check boat list --label {label}")
 
 
+def check_budget(reserved, baseline):
+    limits = json.loads(boat("billing"))["limits"]
+    used = limits["creditUsedSeconds"] - baseline
+    print("charged seconds", used, "max next charge", reserved, flush=True)
+    if used < 0 or used + reserved > 200 * 3600:
+        raise RuntimeError("wave would exceed the 200-hour budget")
+    if limits["keepGoing"]["enabled"] or limits["creditBalanceSeconds"] < reserved:
+        raise RuntimeError("check included hours and extra-starts")
+
+
+def bootstrap(cache, versions, baseline):
+    ttl = 3600
+    check_budget(2 * ttl, baseline)
+    label = "open-mac=" + secrets.token_hex(8)
+    print("bootstrap", label, flush=True)
+    pack = cache / "cache"
+    pack.mkdir(parents=True, exist_ok=True)
+    try:
+        sandbox = new(label, "open-mac-prep", ttl, {
+            "e3/VERSIONS": versions,
+            "e3/bootstrap.sh": KIT / "bootstrap.sh",
+        })
+        subprocess.run(["boat", "--no-update", "ssh", sandbox, "bash ~/e3/bootstrap.sh"],
+                       check=True)
+        for dest, files in ((pack, ["chromium.tar.zst", "manifest"]),
+                            (cache, ["sources.zst", "nativelink-batch4m", "scheduler.sha256"])):
+            for f in files:
+                boat("scp", f"{sandbox}:/opt/e3/export/{f}", dest / f)
+            subprocess.run(["sha256sum", "-c", files[-1]], cwd=dest, check=True)
+    finally:
+        cleanup(label)
+
+
 @contextmanager
-def wave(workers, ttl):
+def wave(workers, ttl, cache, baseline):
+    check_budget(2 * (workers + 1) * ttl, baseline)
     label = "open-mac=" + secrets.token_hex(8)
     print("wave", label, flush=True)
     tunnels = []
@@ -53,11 +98,28 @@ def wave(workers, ttl):
         try:
             scheduler = new(label, "open-mac-scheduler", ttl, {
                 "e3/nativelink-scheduler.json5": KIT / "nativelink-scheduler.json5",
+                "e3/seed.py": KIT / "seed.py",
                 "e3/setup-node.sh": KIT / "setup-node.sh",
             })
-            identity = boat("ssh", scheduler, f"""set -e
+            if cache:
+                print("seeding", scheduler, flush=True)
+                files = ["nativelink-batch4m", "scheduler.sha256"]
+                if workers > 1:
+                    files.append("sources.zst")
+                with ThreadPoolExecutor(max_workers=3) as executor:
+                    list(executor.map(lambda f: boat("scp", cache / f, f"{scheduler}:e3/{f}"), files))
+                seed = """cd /opt/e3
+grep ' nativelink-batch4m$' scheduler.sha256 | sha256sum -c -
+install -m755 nativelink-batch4m nativelink"""
+                if workers > 1:
+                    seed += """
+sha256sum -c scheduler.sha256
+zstd -dc sources.zst | python3 seed.py"""
+            else:
+                seed = "bash /opt/e3/setup-node.sh scheduler"
+            identity = boat("ssh", scheduler, f"""set -eo pipefail
 {setup}
-bash /opt/e3/setup-node.sh scheduler >&2
+{seed}
 mkdir -p /opt/e3/data /opt/e3/log ~/.ssh
 echo {shlex.quote(restrict + ' ' + pub)} >> ~/.ssh/authorized_keys
 setsid nohup /opt/e3/nativelink /opt/e3/nativelink-scheduler.json5 > /opt/e3/log/scheduler.log 2>&1 </dev/null &
@@ -87,15 +149,22 @@ bash /opt/e3/worker-up.sh {shlex.join([ip, hostkey, name, "8"])}"""), flush=True
             ports = [str(p) for p in range(50101, 50107)]
             for port in ports:
                 tunnels.append(subprocess.Popen(["boat", "--no-update", "forward", scheduler,
-                                                 "--local", port, "--remote", "50051"]))
+                                                 "--local", port, "--remote", "50051"],
+                                                start_new_session=True))
             tunnels.append(subprocess.Popen([sys.executable, KIT / "rr-proxy.py", "50051", *ports]))
             tunnels.append(subprocess.Popen(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
-                                             "-R", "127.0.0.1:50051:127.0.0.1:50051", "m5"]))
+                                             "-R", "127.0.0.1:51051:127.0.0.1:50051", "m5"]))
             time.sleep(4)
             if any(p.poll() is not None for p in tunnels):
                 raise RuntimeError("tunnel startup failed")
+            print("scheduler reachable", scheduler, flush=True)
             yield scheduler
         finally:
             for p in tunnels:
-                p.terminate()
+                if p.poll() is not None:
+                    continue
+                if os.getpgid(p.pid) == p.pid:
+                    os.killpg(p.pid, signal.SIGTERM)
+                else:
+                    p.terminate()
             cleanup(label)
