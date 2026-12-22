@@ -121,7 +121,7 @@ class DownloadTracker : public base::SupportsUserData::Data,
   std::vector<NoticeEntry> unseen_done_;
   std::vector<NoticeEntry> unseen_failed_;
   std::vector<NoticeEntry> active_attention_;
-  std::set<const void*> downloads_viewers_;
+  std::set<raw_ptr<const void>> downloads_viewers_;
   uint32_t complete_seq_ = 0;
   base::TimeTicks last_complete_time_;
   uint32_t event_seq_ = 0;
