@@ -985,6 +985,9 @@ OmniboxView* Urlbar::field() const {
 void Urlbar::Open(const std::u16string& value) {
   Load(GURL("chrome://open-sidebar/overlays/urlbar/urlbar.html"));
   field()->SetFocus(false);
+  // The native editor still owns keyboard, IME and accessibility focus.
+  // Only the floating mirror paints its live selection and insertion point.
+  owner()->GetLocationBarView()->omnibox_view()->SetCursorEnabled(false);
   SetText(value);
   field()->SelectAll(false);
   untouched_ = true;
@@ -1713,6 +1716,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
 void Urlbar::Retire() {
   // A new bar takes this ID while the exit still plays.
   SetID(0);
+  field()->ApplyCaretVisibility();
   weak_.InvalidateWeakPtrs();
   spaces_changed_ = {};
   autocomplete_observation_.Reset();
@@ -1760,6 +1764,8 @@ base::DictValue Urlbar::State() const {
       .Set("open", true)
       .Set("newtab", newtab())
       .Set("floating", true)
+      .Set("native_cursor", owner()->GetLocationBarView()->omnibox_view()
+                                 ->GetCursorEnabled())
       .Set("query", typed_)
       .Set("text", model_->value)
       .Set("complete", autocomplete_->done())

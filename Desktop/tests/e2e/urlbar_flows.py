@@ -380,6 +380,12 @@ class Flows(BrowserFlows):
         self.selection(True)
         draft = "  remember me  "
         self.type(draft)
+        wait_until(lambda: self.rendered(
+            "Array.from(document.querySelectorAll('[caret]')).filter("
+            "e => e.checkVisibility() && e.getBoundingClientRect().height > 0).length") == 1,
+            what="one visible insertion point in command bar")
+        assert not self.bar()["native_cursor"], self.bar()
+        assert self.state()["focus"]["area"] == "urlbar", self.state()["focus"]
         self.key("Escape")
         self.key("Accel+T")
         bar = self.bar()
