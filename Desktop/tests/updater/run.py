@@ -338,6 +338,8 @@ class Case:
             os.kill(pid, signal.SIGKILL)
         self.server.shutdown()
         subprocess.run(["defaults", "delete", self.id], capture_output=True)
+        # That leaves an empty file.
+        (Path.home() / "Library/Preferences" / f"{self.id}.plist").unlink(missing_ok=True)
         for folder in ("Caches", "HTTPStorages"):
             shutil.rmtree(Path.home() / "Library" / folder / self.id, ignore_errors=True)
         if not keep:
