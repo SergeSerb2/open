@@ -11,7 +11,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/color/color_variant.h"
 #include "ui/gfx/animation/linear_animation.h"
 #include "ui/gfx/animation/tween.h"
 #include "ui/gfx/geometry/point.h"
@@ -90,6 +92,7 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
     gfx::Rect bounds;
     // The height of the header above the page.
     int header = 0;
+    std::optional<ui::ColorVariant> header_color;
     // The source page behind a Peek.
     bool dimmed = false;
     bool peek = false;
@@ -126,6 +129,10 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   void AnimationEnded(const gfx::Animation* animation) override;
 
   void Start();
+  // The clock of a movement runs from the moment its first picture is on
+  // screen, or from kFirstPicture later in a window that shows no frames.
+  void StartClock();
+  void StopClock();
   void Finish();
   // The panes that move got another tab or another place.
   bool Superseded() const;
@@ -145,6 +152,10 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
                 const gfx::Rect& bounds) const;
   Look BesideEdge(const gfx::Rect& bounds) const;
   Item& Add(views::View* view, Look from, Look to);
+  // The lowest place among the views of the page area that is below its panes.
+  size_t BelowPanes() const;
+  // The place of the header of `pane`, in the color of that header.
+  void AddBand(gfx::Rect pane, int header, ui::ColorVariant color);
   views::View* AddGhost(Seen& seen, bool above);
   views::View* Foreground() const;
   // The tab of a page view. A closed tab has left the window and lost its data,
@@ -173,10 +184,12 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   double growth_start_ = 0;
   gfx::Tween::Type curve_ = gfx::Tween::LINEAR;
   gfx::LinearAnimation animation_;
+  base::OneShotTimer first_picture_;
   // The page area owns these, and can destroy them first.
   views::ViewTracker shadow_;
   views::ViewTracker plate_;
   std::string plate_tab_;
+  base::WeakPtrFactory<PaneMotion> presented_{this};
 };
 
 // For the page area of any window: without a PaneMotion these do nothing.

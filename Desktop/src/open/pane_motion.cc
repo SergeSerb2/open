@@ -7,10 +7,10 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_timing_details.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -21,6 +21,7 @@
 #include "open/tab_data.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_provider_key.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
@@ -47,6 +48,8 @@ constexpr auto kOpening = base::Milliseconds(200);
 constexpr auto kClosing = base::Milliseconds(150);
 constexpr auto kReducedFade = base::Milliseconds(100);
 constexpr auto kLoadingDelay = base::Milliseconds(150);
+// The longest wait for the first picture of a movement to reach the screen.
+constexpr auto kFirstPicture = base::Milliseconds(100);
 constexpr int kShadowReach = 24;
 // The source page behind a Peek.
 constexpr float kBackdropScale = .97f;
@@ -98,6 +101,18 @@ gfx::RectF Scaled(const gfx::RectF& rect,
   return gfx::RectF(center.x() + (rect.x() - center.x()) * scale,
                     center.y() + (rect.y() - center.y()) * scale,
                     rect.width() * scale, rect.height() * scale);
+}
+
+// The color of the header that fills the top `height` of a pane.
+std::optional<ui::ColorVariant> HeaderColor(const views::View* container,
+                                            int height) {
+  for (const views::View* child : container->children()) {
+    if (height > 0 && child->GetVisible() && child->background() &&
+        child->bounds() == gfx::Rect(container->width(), height)) {
+      return child->background()->color();
+    }
+  }
+  return std::nullopt;
 }
 
 float Between(float a, float b, double progress) {
@@ -191,6 +206,29 @@ class PaneMotion::Plate : public views::View,
 
   bool waiting() const { return web_contents() != nullptr; }
 
+  // The page has a frame. A cover that still fades in with its card first
+  // becomes opaque: the page would show through it, vanish and come back.
+  void Dissolve() {
+    if (!drawn_ || layer()->opacity() < 1.f)
+      return;
+    drawn_ = false;
+    host_->layer()->GetAnimator()->AbortAllAnimations();
+    if (ReducedMotion()) {
+      SetVisible(false);
+      return;
+    }
+    views::AnimationBuilder()
+        .OnEnded(base::BindOnce(
+            [](base::WeakPtr<Plate> plate) {
+              if (plate)
+                plate->SetVisible(false);
+            },
+            weak_.GetWeakPtr()))
+        .Once()
+        .SetDuration(base::Milliseconds(80))
+        .SetOpacity(cover_->layer(), 0.f, gfx::Tween::LINEAR);
+  }
+
  private:
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
@@ -236,21 +274,8 @@ class PaneMotion::Plate : public views::View,
   void Uncover() {
     wait_.Stop();
     content::WebContentsObserver::Observe(nullptr);
-    host_->layer()->GetAnimator()->AbortAllAnimations();
-    if (ReducedMotion()) {
-      SetVisible(false);
-      return;
-    }
-    views::AnimationBuilder()
-        .OnEnded(base::BindOnce(
-            [](base::WeakPtr<Plate> plate) {
-              if (plate)
-                plate->SetVisible(false);
-            },
-            weak_.GetWeakPtr()))
-        .Once()
-        .SetDuration(base::Milliseconds(80))
-        .SetOpacity(cover_->layer(), 0.f, gfx::Tween::LINEAR);
+    drawn_ = true;
+    Dissolve();
   }
   // Neither load completion nor Blink's paint notification guarantees a
   // submitted frame. A document with no visible content only sends the former.
@@ -277,6 +302,7 @@ class PaneMotion::Plate : public views::View,
 
   raw_ptr<views::View> cover_;
   raw_ptr<views::Label> host_;
+  bool drawn_ = false;
   base::OneShotTimer wait_;
   base::WeakPtrFactory<Plate> weak_{this};
 };
@@ -402,6 +428,7 @@ void PaneMotion::Capture() {
     seen.bounds = view->bounds();
     seen.look = LookOf(view);
     seen.header = page == view ? 0 : page->y();
+    seen.header_color = HeaderColor(view, seen.header);
     seen.dimmed = dimmed;
     seen.peek = !dimmed && OpenTabData::From(tab).parent();
     if (const auto* origin = PeekOrigin::Of(tab->GetContents())) {
@@ -520,7 +547,7 @@ void PaneMotion::LaidOut(std::vector<Pane> panes) {
   } else if (Superseded()) {
     Finish();
   }
-  if (!animation_.is_animating()) {
+  if (items_.empty()) {
     if (auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
       const gfx::Rect area = contents_->GetLocalBounds();
       Show(backdrop, {Scaled(gfx::RectF(area), area, BackdropScale()),
@@ -674,21 +701,38 @@ PaneMotion::Item& PaneMotion::Add(views::View* view, Look from, Look to) {
   return items_.emplace_back(std::move(item));
 }
 
+size_t PaneMotion::BelowPanes() const {
+  size_t index = contents_->children().size();
+  for (const auto& [container, page] : panes_) {
+    if (container->view() && container->view()->GetVisible())
+      index =
+          std::min(index, contents_->GetIndexOf(container->view()).value());
+  }
+  // The shadow of the Peek above stays on top of the page below it.
+  if (shadow_)
+    index = std::min(index, contents_->GetIndexOf(shadow_.view()).value());
+  return index;
+}
+
+void PaneMotion::AddBand(gfx::Rect pane, int header, ui::ColorVariant color) {
+  auto band = std::make_unique<views::View>();
+  band->SetProperty(views::kViewIgnoredByLayoutKey, true);
+  band->SetCanProcessEventsWithinSubtree(false);
+  band->SetBackground(views::CreateSolidBackground(color));
+  auto* view = contents_->AddChildViewAt(std::move(band), BelowPanes());
+  pane.set_height(header);
+  view->SetBoundsRect(pane);
+  const Look rest{gfx::RectF(pane), 1.f, 1.f};
+  Add(view, rest, rest).ghost = true;
+  view->layer()->SetRoundedCornerRadius(
+      gfx::RoundedCornersF(kContentCardRadius, kContentCardRadius, 0, 0));
+}
+
 views::View* PaneMotion::AddGhost(Seen& seen, bool above) {
   auto ghost = std::make_unique<Ghost>(std::move(seen.picture));
   ghost->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kContentCardRadius));
-  size_t index = contents_->children().size();
-  if (!above) {
-    for (const auto& [container, page] : panes_) {
-      if (container->view() && container->view()->GetVisible())
-        index = std::min(index,
-                         contents_->GetIndexOf(container->view()).value());
-    }
-    // The shadow of the Peek above stays on top of the page below it.
-    if (shadow_)
-      index = std::min(index, contents_->GetIndexOf(shadow_.view()).value());
-  }
-  auto* view = contents_->AddChildViewAt(std::move(ghost), index);
+  auto* view = contents_->AddChildViewAt(
+      std::move(ghost), above ? contents_->children().size() : BelowPanes());
   view->SetBoundsRect(seen.bounds);
   // A close during loading takes the painted cover back to the link too.
   if (seen.peek && plate_ && plate_tab_ == seen.tab) {
@@ -712,7 +756,7 @@ void PaneMotion::Start() {
       Reset(view);
   }
   items_.clear();
-  animation_.Stop();
+  StopClock();
 
   // Split mode moves and resizes the host itself. Rebase the old picture
   // into the new host, including when the active pane changes sides.
@@ -733,6 +777,7 @@ void PaneMotion::Start() {
   const bool opens = root && origin && std::exchange(origin->fresh, false);
   bool survives = false;
   bool arrives = false;
+  bool uncovered = false;
   std::vector<std::string> present;
 
   for (const auto& [container, page] : panes_) {
@@ -760,8 +805,16 @@ void PaneMotion::Start() {
       // moves to its new place with the pane.
       const float header = page->view()->y() - seen->header;
       Look start = before;
-      if (!seen->dimmed && header < 0)
+      if (!seen->dimmed && header < 0) {
         start.rect.Inset(gfx::InsetsF::TLBR(-header, 0, 0, 0));
+        uncovered = true;
+      }
+      // The page slides down from under the top of the window. The new header
+      // still moves to its place: keep that place in its color.
+      if (auto color = HeaderColor(view, page->view()->y());
+          color && !reduced && !seen->dimmed && header > 0) {
+        AddBand(bounds, page->view()->y(), *color);
+      }
       if (start != rest)
         Add(view, start, rest).tab = tab;
       // The new page is already at its final size. Carry the old surface
@@ -870,6 +923,13 @@ void PaneMotion::Start() {
     item.link = seen.link;
   }
 
+  // The headers of a split that ends leave at once. Their color stays until the
+  // page that remains has risen over it.
+  for (const auto& seen : seen_) {
+    if (survives && uncovered && !reduced && !seen.dimmed && seen.header_color)
+      AddBand(seen.bounds, seen.header, *seen.header_color);
+  }
+
   if (!Foreground()) {
     Remove(plate_);
     plate_tab_.clear();
@@ -949,8 +1009,29 @@ void PaneMotion::Start() {
   animation_.SetDuration(reduced                ? kReducedFade
                          : leaves && !arrives ? kClosing
                                               : kOpening);
-  animation_.Start();
+  // The first picture can wait for the surfaces of pages that changed places.
+  // A clock that already runs then skips the start of the movement.
+  animation_.SetCurrentValue(0);
   AnimationProgressed(&animation_);
+  first_picture_.Start(FROM_HERE, kFirstPicture, this, &PaneMotion::StartClock);
+  GetWidget()->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+      base::BindOnce(
+          [](base::WeakPtr<PaneMotion> motion, const viz::FrameTimingDetails&) {
+            if (motion)
+              motion->StartClock();
+          },
+          presented_.GetWeakPtr()));
+}
+
+void PaneMotion::StartClock() {
+  StopClock();
+  animation_.Start();
+}
+
+void PaneMotion::StopClock() {
+  first_picture_.Stop();
+  presented_.InvalidateWeakPtrs();
+  animation_.Stop();
 }
 
 void PaneMotion::AnimationProgressed(const gfx::Animation* animation) {
@@ -962,6 +1043,12 @@ void PaneMotion::AnimationProgressed(const gfx::Animation* animation) {
     if (auto* view = item.view->view())
       Show(view, At(item, animation->GetCurrentValue()));
   }
+  if (plate_) {
+    auto* page = Foreground();
+    if (page && plate_.view()->layer()->opacity() < 1.f)
+      page->layer()->SetOpacity(0.f);
+    static_cast<Plate*>(plate_.view())->Dissolve();
+  }
 }
 
 void PaneMotion::AnimationEnded(const gfx::Animation* animation) {
@@ -970,7 +1057,7 @@ void PaneMotion::AnimationEnded(const gfx::Animation* animation) {
 
 void PaneMotion::Finish() {
   auto items = std::exchange(items_, {});
-  animation_.Stop();
+  StopClock();
   for (auto& item : items) {
     auto* view = item.view->view();
     if (!view)
@@ -982,6 +1069,8 @@ void PaneMotion::Finish() {
     else
       Reset(view);
   }
+  if (plate_)
+    static_cast<Plate*>(plate_.view())->Dissolve();
   for (const auto& [container, page] : panes_) {
     if (container->view() && container->view()->layer())
       container->view()->layer()->SetRoundedCornerRadius({});
