@@ -14,6 +14,12 @@ The look is Open's own (DECISIONS 40). The person stands in a hot-air balloon wh
 | Questions and controls | `Desktop/webui/welcome/welcome.ts`, `import.ts` | Real text and buttons over the scene |
 | What stands behind them | `Desktop/webui/welcome/scene.ts` | The live balloon, or still pictures |
 | The balloon | `Desktop/webui/lift/` | WebGL2, own code. It knows no question, so other pages can use it. |
+| Colors | `Desktop/webui/lift/tokens.ts`, `Desktop/webui/sidebar/tokens.css` | The first has the colors of the cloth, the second those of controls and texts |
+
+- **Type.** The questions use Dela Gothic One, the display face of the landing page, at 5.1 % of the window width. `face.ts` carries the font as text: the build reads resources as UTF-8, and the policy of the page allows no font in a style. All sizes follow the window.
+- **Shade.** Less light falls on the lower left corner of the cloth, as far as the words of the question go (`SHADE` in `lift/interior.ts`, `reach` in `scene.ts`). There is no glow or outline. The limit is a cloth with cream stripes only, at the brightest moment, with the burner on: 3 to 1 for headings, 4.5 to 1 for the rest.
+- **No other browser.** The import question then has no list. It says what was found, and the main button is "Start fresh". While the search runs, the button waits.
+- **First picture.** The question is on the display before the graphics chip gets its first work, because that work can take a second on the first start.
 
 - **Pace.** The film starts with the first picture. The questions, Skip and Escape are there from the start. The first answer makes the opening 2.4 times faster. Each question goes 0.55 m nearer to the crown. The flight takes 15 s.
 - **Skip.** Escape or "Skip setup" ends the setup from every step, also in the flight. A question without an answer keeps its default: nothing is imported, the search engine stays, ads are blocked, no Essentials. An import that runs comes to its end first.

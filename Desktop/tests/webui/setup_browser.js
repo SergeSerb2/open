@@ -1,7 +1,8 @@
 // Stands in for the browser side of the setup (panels.cc) in a test page: the
 // same questions, choices and rules, with sample data. `calls` keeps what the
 // page asked for. ?step=N starts at a question, ?only shows the import that a
-// person opens from Settings.
+// person opens from Settings, ?alone has no other browser, and ?looking is
+// still searching for one.
 const query = new URLSearchParams(location.search), only = query.has('only');
 const STEPS = [
   ['splash', 'Welcome to Open'], ['import', 'Make yourself at home'], ['colors', 'Choose a color for your Space'],
@@ -10,14 +11,15 @@ const STEPS = [
 ];
 const ENGINES = ['Google', 'DuckDuckGo', 'Bing', 'Ecosia', 'Yahoo!'];
 const STARTERS = ['Obsidian', 'Discord', 'Trello', 'Slack', 'GitHub', 'Tuta', 'Notion', 'Calendar', 'Figma'];
-const SOURCES = [['First browser', 'Personal'], ['First browser', 'Work'], ['Second browser', 'Default']];
+const SOURCES = query.has('alone') || query.has('looking') ? [] :
+    [['First browser', 'Personal'], ['First browser', 'Work'], ['Second browser', 'Default']];
 const REVIEWED = 2;  // this source has a review before the import
 const COUNTS = {spaces: 3, folders: 4, essentials: 6, pins: 12, tabs: 41};
 
 const calls = globalThis.calls = [];
 const chosen = {source: null, engine: 0, block: true, essentials: [], accent: '#5ca4e0'};
 const parts = {sidebar: true, bookmarks: true, history: true};
-let step = Number(query.get('step') ?? 0), stage = '', busy = false, percent = 0, closed = false;
+let step = Number(query.get('step') ?? 0), stage = '', busy = query.has('looking'), percent = 0, closed = false;
 let show = () => {};
 
 const item = (id, label, detail, selected) => ({id: String(id), label, detail, selected});
@@ -58,7 +60,7 @@ function update() {
   setTimeout(() => show({
     kind: 'welcome', section: section(), title: only ? 'Import from another browser' : STEPS[step][1], query: '', layout: '',
     right: false, customizing: false, closedTabs: false, copied: false, backEnabled: step > 1 && !busy, platform: 'mac',
-    accent: chosen.accent, message: '', busy, intro: false, maxHeight: 0, downloads: [], navigation: [], items: items(),
+    accent: chosen.accent, message: only && !busy && !SOURCES.length ? 'No other browser was found on this computer.' : '', busy, intro: false, maxHeight: 0, downloads: [], navigation: [], items: items(),
     payload: section() === 'import' ? payload() : '',
   }), 4);
 }

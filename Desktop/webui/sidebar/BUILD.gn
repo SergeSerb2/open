@@ -65,6 +65,7 @@ build_webui("build") {
     "sidebar/drag-layout.ts",
     "sidebar/drag.ts",
     "sidebar/sidebar.ts",
+    "welcome/face.ts",
     "welcome/import.ts",
     "welcome/scene.ts",
     "welcome/welcome.ts",
