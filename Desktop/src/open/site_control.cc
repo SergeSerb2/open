@@ -70,6 +70,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_capability_type.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_util.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
@@ -806,6 +807,10 @@ base::DictValue SiteControlController::GetState() const {
           extensions::Manifest::IsUnpackedLocation(extension->location());
       if (!extension->is_extension() ||
           (!unpacked && !extension->from_webstore())) {
+        continue;
+      }
+      if (profile->IsOffTheRecord() &&
+          !extensions::util::IsIncognitoEnabled(extension->id(), profile)) {
         continue;
       }
       auto* container = ExtensionsContainer::From(*window_);
