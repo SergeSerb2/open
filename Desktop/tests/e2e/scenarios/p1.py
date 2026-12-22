@@ -2994,7 +2994,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         set_element(b, '.shortcut-keycap[data-action="library-toggle"]')
 
         defaults = chords_for("library-toggle")
-        ctx.assert_non_empty(defaults, "Library has a default shortcut")
+        ctx.assert_eq(defaults, ["Accel+Shift+L"], "Library has its default shortcut")
         set_click(b, w1, '.shortcut-keycap[data-action="library-toggle"]')
         set_element(b, '.shortcut-keycap[data-action="library-toggle"][data-recording="true"]')
         set_click(b, w1, "#settings-filter")
@@ -3004,7 +3004,9 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         address_keys = ["F6"]
         if sys.platform == "darwin":
             address_keys.append("Accel+k")
-        reserved = {"Accel+w": "Close Tab", "Alt+f": "Application Menu"}
+        reserved = {"Accel+w": "Close Tab"}
+        if sys.platform != "darwin":
+            reserved["Alt+f"] = "Application Menu"
         reserved.update(dict.fromkeys(address_keys, "Focus Address Bar"))
         for chord, owner in reserved.items():
             record("library-toggle", chord)
@@ -3025,7 +3027,10 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         # A modified F6 and non-Mac Ctrl+K remain editable.
         record("library-toggle", "Shift+F6")
         wait_until(lambda: chords_for("library-toggle") == ["Shift+F6"], what="Shift+F6 is editable")
-        if sys.platform != "darwin":
+        if sys.platform == "darwin":
+            record("library-toggle", "Alt+f")
+            wait_until(lambda: chords_for("library-toggle") == ["Alt+F"], what="Option+F is editable")
+        else:
             record("library-toggle", "Accel+k")
             wait_until(lambda: chords_for("library-toggle") == ["Accel+K"], what="Ctrl+K is editable")
 
@@ -3089,7 +3094,7 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
             what="Settings visible close button closed Settings window",
         )
         b.call("window.focus", window=w1)
-        b.call("input.key", window=w1, chord="Alt+Shift+l")
+        b.call("input.key", window=w1, chord=defaults[0])
         wait_until(lambda: b.call("library.state", window=w1)["open"],
                    what="restored default shortcut opened Library")
         b.call("library.toggle", window=w1)

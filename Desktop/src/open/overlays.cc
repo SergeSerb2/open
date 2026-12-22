@@ -415,6 +415,13 @@ void ReplyWithGesture(base::WeakPtr<content::WebContents> page,
                       const std::string& id) {
   if (!page)
     return;
+  // Right-click can leave native focus in the tab. showModal() selects the
+  // sidebar input in the DOM but cannot move keyboard focus between WebContents.
+  if (id == "folder-menu-rename" || id == "folder-menu-subfolder" ||
+      id == "menu-new-folder" || id == "menu-new-rss-live-folder" ||
+      id == "lf-edit-url") {
+    page->Focus();
+  }
   auto* frame = page->GetPrimaryMainFrame();
   frame->NotifyUserActivation(
       blink::mojom::UserActivationNotificationType::kInteraction);

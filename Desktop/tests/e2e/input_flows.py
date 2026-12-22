@@ -120,6 +120,8 @@ class Flows(UrlbarFlows):
         assert self.bar()["open"] and self.bar()["query"] == "", self.bar()
 
     def check_composition(self):
+        # Keep a second result after composition even without network suggestions.
+        self.page("fixtureni", foreground=False)
         self.query("fixture")
 
         def selected():
@@ -257,6 +259,8 @@ class Flows(UrlbarFlows):
         self.browser.wait_for_load(new, expected_url=target)
         assert self.url(tab) == self.fixtures.url("p/current")
         self.activate(tab)
+        # Reusing the first address would select Switch to Tab.
+        target = self.fixtures.url("p/plain-enter")
         # Negative control: plain Enter uses the current tab.
         self.query(target)
         self.key("Enter")
@@ -347,6 +351,8 @@ class Flows(UrlbarFlows):
             self.expect_error("not_implemented", "ui.menu_bar", window=self.window, item="new-tab")
             return
 
+        # The initial tab can retain focus in the native address field.
+        self.page("menu-bar")
         tabs = len(flatten_tree_tabs(self.tree()))
         # Negative control: neither surface is open before the menu runs.
         assert not self.bar()["open"] and not self.settings_open()

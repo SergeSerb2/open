@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from shared import free_percent
+
 
 def sample():
     pressure = int(subprocess.check_output(
@@ -86,7 +88,12 @@ def run(result):
     status = None
     free = 0
     # The proof replays four compiler commands on the host.
-    limit = 8 if any(arg.endswith("/compare.sh") for arg in sys.argv[1:]) else 12
+    shared = Path(__file__).with_name("shared-m5").exists()
+    limit = 16 if shared else 12
+    if (any(arg.endswith("/compare.sh") for arg in sys.argv[1:])
+            and not Path(__file__).with_name("local.sha256").exists()):
+        limit = 8
+    cap = 2 if shared else 6
     try:
         while not result.exists():
             pressure, load, free = sample()
@@ -95,15 +102,20 @@ def run(result):
                 raise RuntimeError(f"disk limit: {free:.1f} GiB free")
             if ticket and ticket.poll() is not None:
                 raise RuntimeError("lost exclusive ticket")
+            if not ticket or sid is None or paused is not None:
+                memory = free_percent() if shared else None
+                ready = pressure < 2 and load < limit
+                if shared:
+                    ready = ready and pressure == 1 and memory >= 45
             if not ticket:
-                if pressure >= 2 or load >= limit:
+                if not ready:
                     time.sleep(5)
                     continue
                 ticket = acquire()
                 continue  # recheck after any queue wait
             if sid is None:
-                print("preflight", pressure, load, free)
-                if pressure >= 2 or load >= limit:
+                print("preflight", pressure, load, free, "memory_percent", memory, "cap", cap)
+                if not ready:
                     release(ticket)
                     ticket = None
                     continue
@@ -117,7 +129,7 @@ def run(result):
                     paused = time.monotonic()
                 send(sid, signal.SIGSTOP)
             if paused is not None:
-                if pressure < 2 and load < limit:
+                if pressure < 2 and load < limit and ready:
                     print("resume", pressure, load, free)
                     send(sid, signal.SIGCONT)
                     paused = None
@@ -139,7 +151,7 @@ def run(result):
             max_actions = max(max_actions, len(actions))
             max_python = max(max_python, python)
             max_procs = max(max_procs, len(procs))
-            if max_actions > 6:
+            if max_actions > cap:
                 raise RuntimeError("local cap exceeded")
             time.sleep(0.5)
         status = int(result.read_text())

@@ -191,6 +191,8 @@ def exercise(client):
     key("Accel+L")
     key("Accel+A")
     key("Backspace")
+    bar = state()["urlbar"]
+    assert bar["open"] and bar["query"] == "", bar
     key("Tab")
     assert state()["urlbar"]["search_mode"] == "commands"
     assert not any(r["action"] in commands for r in results(""))
