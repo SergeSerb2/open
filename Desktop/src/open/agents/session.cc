@@ -793,6 +793,7 @@ void Session::Arrive(content::WebContents* contents,
   auto& control = Control::For(contents);
   control.Take(*this);
   control.SetRunning(*this, true);
+  target_ = id;  // A cancel has to find a new tab too.
   if (!pages_.contains(id)) {
     pages_[id] = std::make_unique<Page>(*this, contents);
   }
