@@ -55,6 +55,11 @@ inline constexpr char kSeparateEssentialsPref[] =
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
+// The time that decides when an unused tab goes to the Archive. Wall-clock
+// time, so it runs while Open is closed. Tests can move it forward.
+base::Time UseClock();
+void AdvanceUseClock(base::TimeDelta delta);
+
 struct ContainerInfo {
   std::string id;
   std::string name;
@@ -366,6 +371,9 @@ class OpenTabData {
   static bool IsOpen(const Profile* profile,
                      const std::map<std::string, std::string>& extra_data);
   base::TimeTicks last_selected() const { return last_selected_; }
+  // The last time that a person selected this tab or did something in it.
+  base::Time last_used() const { return last_used_; }
+  void Use(tabs::TabInterface* tab);
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
     space_ = space.id;
@@ -443,6 +451,7 @@ class OpenTabData {
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;
+  base::Time last_used_ = UseClock();
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
   std::string container_;
@@ -453,6 +462,7 @@ class OpenTabData {
   std::optional<std::string> live_folder_item_id_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
+  base::CallbackListSubscription hiding_;
   base::CallbackListSubscription pinned_;
   base::CallbackListSubscription detaching_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;

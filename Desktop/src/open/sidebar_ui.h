@@ -87,6 +87,9 @@ class SidebarUI : public ui::MojoWebUIController {
   static SidebarUI* ForContents(content::WebContents* contents);
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
+  // Lets a page that is not a sidebar open native menus in this window.
+  static void AllowMenus(content::WebContents* contents,
+                         BrowserWindowInterface* window);
   void RevealFolder(const std::string& id);
   void SetImplicitHover(bool hovered);
   void SetPresentation(bool card, bool concealed);

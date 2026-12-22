@@ -350,6 +350,20 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `library.history_items` | `window, [closed_tabs=false]` | `[{title, url}]`. Reads History or Recently Closed Tabs entries |
 | `library.history_restore` | `window, url` | `{tab}`. Restores a recently closed tab entry from Library History |
 
+#### Archive
+
+These commands exist only in Open. A private window returns `rejected` with `reason: private-window`. See [archive.md](../spec/archive.md).
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `archive.advance` | `seconds` | Moves the clock that decides when a tab is unused, then looks for unused tabs. Real time and history keep their clock |
+| `archive.wake` | none | Acts as if the computer slept and woke now. The quiet time starts again |
+| `archive.keeps` | `tab` | `{reason, unused_seconds}`. Why the tab stays now: `pinned`, `essential`, `folder`, `locked-space`, `preview`, `window`, `on-screen`, `blank`, `sound`, `capture`, `download`, `form`, `leave-prompt`, `agent`. Empty if it can leave |
+| `archive.list` | `window, [text], [space], [reason=-1], [offset=0], [limit=100]` | `{total, all, rows: [{id, title, url, space, container, has_icon, reason}]}`. `reason`: `0` unused, `1` closed, `2` cleared |
+| `archive.restore` | `window, ids, [space], [select=false]` | `{restored, homeless: [id]}`. `homeless` tabs stay archived until the call names a `space` |
+| `archive.delete` | `window, ids` | Deletes entries |
+| `archive.clear` | `window` | Deletes all entries |
+
 ### 12.2 Little Open
 
 | Command | Args | Result / effect |
@@ -511,6 +525,7 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | Pref | Default | Zen pref |
 | --- | --- | --- |
 | `library.enabled` | `true` | `zen.library.enabled` |
+| `archive.hours` | `12` | none: Open only. One of `0` (never), `12`, `24`, `168`, `720` |
 | `library.history.closed_tabs` | `false` | `zen.library.history.closed-tabs` |
 | `boosts.enabled` | `true` | `zen.boosts.enabled` |
 | `media.controls_enabled` | `true` | `zen.mediacontrols.enabled` |
