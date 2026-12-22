@@ -69,4 +69,4 @@ The prompt is native. It names the agent, the site and the action, quotes the co
 
 **What this cannot detect.** A GET that changes something. A message on a WebSocket that was already open (many chat apps), when the label gives no hint. An editor that saves or shares while the agent types. An action that the page starts later than 5 seconds. A page that lies about a label and uses GET. Data that the agent puts in a URL. A browser cannot recognize every purchase or message.
 
-**Until this exists**, the browser cancels each form submission in a controlled tab and in tabs that it opened, except from localhost to localhost, and refuses page tools in the same way. This does **not** stop a button that sends with `fetch`. Do not give Interact on real accounts before the approval step ships.
+**Until this works in a real build**, the browser gives no agent more than Read. The prompt and Settings offer only Off and Read, and every other command gets `read_only`. The feature `OpenAgentActions` (off) opens the other levels for the test flows. The browser also cancels each form submission in a controlled tab and in tabs that it opened, except from localhost to localhost.

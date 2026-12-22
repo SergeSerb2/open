@@ -289,6 +289,7 @@ base::ListValue List(Profile* profile) {
     list.Append(base::DictValue()
                     .Set("name", name)
                     .Set("level", LevelName(entry->level))
+                    .Set("most", LevelName(MostLevel()))
                     .Set("program", entry->program)
                     .Set("last", entry->last)
                     .Set("working",
@@ -302,7 +303,7 @@ bool SetLevel(Profile* profile,
               const std::string& level) {
   auto entry = Load(profile, name);
   const auto parsed = ParseLevel(level);
-  if (!entry || !parsed) {
+  if (!entry || !parsed || *parsed > MostLevel()) {
     return false;
   }
   entry->level = *parsed;

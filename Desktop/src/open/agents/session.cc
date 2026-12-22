@@ -448,6 +448,9 @@ void Session::Dispatch(const std::string& command,
   if (now == Level::kOff) {
     return End();
   }
+  if (known->level > MostLevel()) {
+    return std::move(reply).Run(base::unexpected("read_only"));
+  }
   if (now < known->level) {
     return std::move(reply).Run(base::unexpected(
         known->level == Level::kFull ? "needs_full" : "needs_interact"));

@@ -47,8 +47,10 @@ class NativePrompt : public Prompt {
             const base::FilePath& parent) {
     std::vector<ui::SimpleComboboxModel::Item> levels;
     levels.emplace_back(u"Read pages");
-    levels.emplace_back(u"Interact: also click, type and upload");
-    levels.emplace_back(u"Full: also your other Spaces and cookies");
+    if (MostLevel() > Level::kRead) {
+      levels.emplace_back(u"Interact: also click, type and upload");
+      levels.emplace_back(u"Full: also your other Spaces and cookies");
+    }
     auto model =
         ui::DialogModel::Builder()
             .SetInternalName("OpenAgentPrompt")
@@ -165,7 +167,7 @@ bool Prompt::Respond(const std::string& button, Level level) {
     prompt->dialog()->CancelDialog();
     return true;
   }
-  if (button != "accept" || level == Level::kOff) {
+  if (button != "accept" || level == Level::kOff || level > MostLevel()) {
     return false;
   }
   prompt->levels()->SetSelectedIndex(static_cast<size_t>(level) - 1);

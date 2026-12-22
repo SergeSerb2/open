@@ -1,7 +1,9 @@
 #include "open/agents/store.h"
 
+#include <algorithm>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/i18n/char_iterator.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -26,6 +28,8 @@ constexpr std::pair<Level, std::string_view> kLevels[] = {
 };
 constexpr size_t kMaxName = 40;
 
+BASE_FEATURE(kOpenAgentActions, base::FEATURE_DISABLED_BY_DEFAULT);
+
 }  // namespace
 
 std::string_view LevelName(Level level) {
@@ -41,6 +45,11 @@ std::optional<Level> ParseLevel(std::string_view name) {
   return std::nullopt;
 }
 
+Level MostLevel() {
+  return base::FeatureList::IsEnabled(kOpenAgentActions) ? Level::kFull
+                                                         : Level::kRead;
+}
+
 std::optional<Entry> Load(Profile* profile, const std::string& name) {
   const auto* saved = profile->GetPrefs()->GetDict(kAgentsPref).FindDict(name);
   if (!saved) {
@@ -50,7 +59,9 @@ std::optional<Entry> Load(Profile* profile, const std::string& name) {
     const auto* value = saved->FindString(key);
     return value ? *value : std::string();
   };
-  return Entry{ParseLevel(text("level")).value_or(Level::kOff), text("key"),
+  return Entry{std::min(ParseLevel(text("level")).value_or(Level::kOff),
+                        MostLevel()),
+               text("key"),
                text("program"), saved->FindDouble("last").value_or(0),
                text("space")};
 }

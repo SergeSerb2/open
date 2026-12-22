@@ -105,6 +105,8 @@ interface ShortcutItem {
 interface AgentItem {
   name: string;
   level: 'off'|'read'|'interact'|'full';
+  // The highest level that this version of Open allows.
+  most: string;
   program: string;
   // Milliseconds since the Unix epoch.
   last: number;
@@ -1673,6 +1675,9 @@ function updateAgentsList(): void {
       option.value = value!;
       option.textContent = label!;
       level.appendChild(option);
+      if (value === agent.most) {
+        break;
+      }
     }
     level.value = agent.level;
     level.addEventListener('change', () => {

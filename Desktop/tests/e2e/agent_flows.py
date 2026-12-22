@@ -178,11 +178,11 @@ class Agent:
 
 class AgentFlows(Flows):
     @contextlib.contextmanager
-    def start(self, name, *args):
+    def start(self, name, features="OpenAgentActions"):
         site = Site()
         self.agents = []
         try:
-            with self.open(name, *args, headless=False) as (browser, fixtures):
+            with self.open(name, *([f"--enable-features={features}"] if features else []), headless=False) as (browser, fixtures):
                 self.browser, self.site = browser, site
                 self.folder = browser.profile_dir / "agent"
                 self.window, self.space, self.start_tab = bootstrap_start(browser, fixtures)
@@ -259,6 +259,44 @@ class AgentFlows(Flows):
         return agent
 
     # --- Flows ---
+
+    def check_gate(self):
+        """Without the feature OpenAgentActions, no answer, setting or raw command gives more than Read."""
+        with self.start("agent-gate", features="") as browser:
+            agent = self.agent()
+            agent.send("tabs")
+            wait_until(lambda: self.state()["prompt"], what="permission prompt")
+            for level in ("interact", "full"):
+                try:
+                    browser.call("agents.respond", button="accept", level=level)
+                except Exception:
+                    continue
+                raise AssertionError(f"The prompt gave {level}")
+            self.answer(level="read", name="Agent One")
+            assert not agent.result()[1]
+            # Control: reading works.
+            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            button = agent.ref("Press")
+            browser.call("settings.open", pane="agents")
+            options = self.browser.call("page.eval", target={"surface": "settings", "window": self.window},
+                                        js="[...document.querySelectorAll('#agents-list option')].map(o => o.value).join()")
+            assert options == "off,read", options
+            # The page can only send the command. The browser decides.
+            for level in ("interact", "full"):
+                self.browser.call("page.eval", target={"surface": "settings", "window": self.window},
+                                  js="(e => { e.firstChild.value = '" + level + "'; e.value = '" + level + "';"
+                                     " e.dispatchEvent(new Event('change')); return true; })"
+                                     "(document.querySelector('#agents-list select'))")
+                time.sleep(.5)
+                assert self.row("Agent One")["level"] == "read"
+            browser.call("settings.close")
+            agent.fail("read_only", "click", ref=button)
+            assert "clicked" not in agent.call("read")
+            raw = self.raw("Agent One")
+            tab = self.tab("Home")["id"]
+            for cmd in ("click", "type", "key", "select", "download", "upload", "call", "cookies"):
+                assert raw.call(cmd, tab=tab, node="1.1", key="Enter", text="x")["error"] == "read_only", cmd
+            raw.close()
 
     def check_permission(self):
         """One question per agent, levels from Settings, Off, Remove, and a restart."""
@@ -489,7 +527,7 @@ class AgentFlows(Flows):
 
     def check_page_tools(self):
         """A page's tool is labeled with its site, is not one of ours, and does not run on a real site."""
-        with self.start("agent-page-tools", "--enable-features=WebMCP"):
+        with self.start("agent-page-tools", "OpenAgentActions,WebMCP"):
             agent = self.agent(level="interact")
             agent.call("open", url=self.site.url("/tools"))
             listed = agent.call("site")

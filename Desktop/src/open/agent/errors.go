@@ -25,6 +25,7 @@ var nextStep = map[string]string{
 	"navigation_failed":   "The page did not load. Check the address.",
 	"needs_full":          "This needs the level Full. The person can change it in Settings > Agents.",
 	"needs_interact":      "The person allowed reading only. They can change it in Settings > Agents.",
+	"read_only":           "Agents can only read in this version of Open. Ask the person to do this step in the tab.",
 	"no_files":            "No file is available. Start open-agent with --file PATH for each file the page may get.",
 	"no_history":          "There is no page in that direction.",
 	"no_option":           "No enabled option has that label. Take a snapshot to see the options.",

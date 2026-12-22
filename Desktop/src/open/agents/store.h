@@ -12,6 +12,9 @@ namespace open_desktop::agents {
 enum class Level { kOff, kRead, kInteract, kFull };
 std::string_view LevelName(Level level);
 std::optional<Level> ParseLevel(std::string_view name);
+// The highest level that an agent can have. Read, until the approval of
+// actions works in a real build: --enable-features=OpenAgentActions.
+Level MostLevel();
 
 struct Entry {
   Level level = Level::kOff;
