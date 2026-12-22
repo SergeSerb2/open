@@ -1921,6 +1921,8 @@ Panels* GetPanels(Window* window) {
 
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   auto* host = Get(view);
+  if (!host)
+    return;  // Popups and web app windows have no sidebar to keep open.
   if (pinned)
     host->popover_holds_.insert(owner);
   else

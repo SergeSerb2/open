@@ -31,7 +31,7 @@ typedef NS_ENUM(NSInteger, OpenUpdatePhase) {
 @property(readonly) NSString* version;            // Of the found update, or nil.
 @property(readonly) NSURL* releaseNotes;          // Of the found update, or nil.
 @property(readonly) BOOL security;                // The feed marks it critical.
-@property(readonly) NSDate* readySince;           // When this update got ready.
+@property(readonly) NSDate* readySince;           // Never nil in OpenUpdatePhaseReady.
 @property(readonly) NSDate* lastSuccess;          // Of a check, or the first start.
 @property BOOL automatic;
 @property(copy) void (^changed)(void);
@@ -44,8 +44,8 @@ typedef NS_ENUM(NSInteger, OpenUpdatePhase) {
 - (void)download;
 
 // Call when nothing can stop the exit any more. Verifies the waiting update
-// again and drops it if it changed. With `relaunch`, returns YES when Sparkle
-// took over the relaunch, so that the caller must not start the app itself.
+// again and drops it if it changed. With `relaunch`, the result names the one
+// who starts the app: YES is Sparkle, NO is the caller.
 - (BOOL)prepareForExitWithRelaunch:(BOOL)relaunch;
 
 // Copies this app to the Applications folder. `done` gets the copy, or nil.

@@ -1672,9 +1672,13 @@ std::string Panel::BuildSettingsPayload() const {
 }
 
 void Panel::RestartChanged() {
-  if (section_ == "restarting" &&
-      !g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+  if (g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+    return;
+  // A page or a person stopped the restart, so the button comes back.
+  if (section_ == "restarting")
     UpdateStatus(VersionUpdater::NEARLY_UPDATED, 0, false, false, {}, 0, {});
+  else if (section_ == "moving")
+    CheckForUpdate();
 }
 
 void Panel::CheckForUpdate() {
@@ -3186,7 +3190,7 @@ void Panel::Activate(const std::string& id) {
         Update();
         chrome::AttemptRestart();
       } else if (section_ == "move") {
-        section_ = "applying";
+        section_ = "moving";
         update_label_ = "Moving to Applications…";
         update_action_.clear();
         Update();
