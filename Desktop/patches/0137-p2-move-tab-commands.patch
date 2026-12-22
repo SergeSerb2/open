@@ -1,0 +1,17 @@
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1672,12 +1672,12 @@ void CycleToMruTab(BrowserWindowInterface* browser,
+ 
+ void MoveTabNext(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("MoveTabNext"));
+-  browser->GetTabStripModel()->MoveTabNext();
++  open_desktop::WindowSpaces::From(browser).MoveSelected(/*down=*/true);
+ }
+ 
+ void MoveTabPrevious(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("MoveTabPrevious"));
+-  browser->GetTabStripModel()->MoveTabPrevious();
++  open_desktop::WindowSpaces::From(browser).MoveSelected(/*down=*/false);
+ }
+ 
+ void SelectNumberedTab(BrowserWindowInterface* browser,

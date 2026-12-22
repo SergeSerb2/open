@@ -8,11 +8,11 @@
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
-import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
+import type {Folder, Item, LiveFolderState, MediaCard, MoveTarget, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
-import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
-import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import type {Item as WireItem, MediaCard as WireMediaCard, MoveTarget as WireMoveTarget, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
+import {DragEnd, Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
 import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
 
@@ -192,10 +192,21 @@ function liveFolderErrorLabel(error: string): string {
   }
 }
 
+function place({section, space, folder, neighbor, before}: MoveTarget): WireMoveTarget {
+  const kinds = {essential: Kind.kEssential, pinned: Kind.kPinned, normal: Kind.kNormal};
+  return {section: kinds[section], space, folder, neighbor, before};
+}
+
 const actions: SidebarActions = {
   activate: (id, split) => split ? sidebar.toggleSplit(id) : sidebar.activate(id),
   close: id => sidebar.close(id),
-  dropLink: async (id, url) => (await sidebar.dropLink(id, url)).accepted,
+  moveItems: async (ids, target) => (await sidebar.moveItems([...ids], place(target))).error,
+  openDropped: async target => (await sidebar.openDropped(place(target))).error,
+  dragOut: async (ids, picture) => {
+    const { end } = await sidebar.dragOut([...ids], picture);
+    return end === DragEnd.kDropped ? "dropped" : end === DragEnd.kMoved ? "moved" : "back";
+  },
+  dragOffer: async () => (await sidebar.getDrag()).offer,
   newTab: () => sidebar.newTab(),
   closeUnpinned: () => sidebar.closeUnpinned(),
   resetPinnedTab: (id, duplicate) => sidebar.resetPinnedTab(id, duplicate),
@@ -224,11 +235,12 @@ const actions: SidebarActions = {
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
 };
-const render = mountSidebar(root, {
+const {render, moveSelected} = mountSidebar(root, {
   ...actions,
   blendSpaces: (from, to, progress) => sidebar.blendSpaces(from, to, progress),
 });
 watchHolds(sidebar);
+page.moveSelected.addListener(moveSelected);
 
 let canRename = false;
 let calendarTabs: string[] = [];
@@ -485,7 +497,7 @@ page.getRowBounds.addListener(async () => {
   await slideEnd();
   const shown = Array.from(root.querySelectorAll<HTMLElement>(
       '[data-open=tab], [data-open=folder-label], [data-open=space-switcher], [data-open=new-tab]'))
-      .filter(element => !element.closest('[data-open=space-page][inert], [data-open=essentials][inert]'));
+      .filter(element => !element.closest('[data-open=space-page][inert], [data-open=essentials][inert], [data-open=drag-layer]'));
   const rows = shown.map(element => {
     const folder = element.closest<HTMLElement>('[data-open=folder]');
     const id = element.matches('[data-open=tab]')
