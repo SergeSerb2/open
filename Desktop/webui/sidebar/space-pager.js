@@ -190,11 +190,15 @@ export class SpacePager {
             }
         });
     }
-    setMoving(moving) {
+    // `by`: "fingers" for a swipe, which also ends the light of the open Space.
+    setMoving(moving, by = "") {
         this.moving = moving;
         this.sliding &&= moving;
-        this.element.toggleAttribute("moving", moving);
-        if (!moving) {
+        if (moving) {
+            this.element.setAttribute("moving", by);
+        }
+        else {
+            this.element.removeAttribute("moving");
             this.element.dispatchEvent(new Event("space-pager-settled"));
         }
     }
@@ -204,7 +208,7 @@ export class SpacePager {
         }
         const position = this.position();
         if (!this.moving && Math.abs(position - this.indexOf(this.target)) * this.width > 0.5) {
-            this.setMoving(true);
+            this.setMoving(true, "fingers");
         }
         this.blend(position);
     }
@@ -223,6 +227,7 @@ export class SpacePager {
         this.blend(index);
         if (page.id !== this.target) {
             this.target = page.id;
+            this.setMoving(true); // The fingers are done: the new Space gets its light.
             void this.commit(page.id);
         }
         this.setMoving(false);
@@ -263,6 +268,7 @@ export class SpacePager {
     stopSlide(event) {
         if (this.sliding && event.cancelable && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
             this.sliding = false;
+            this.setMoving(true, "fingers");
             this.drag(0);
         }
     }

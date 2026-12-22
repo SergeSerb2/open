@@ -244,6 +244,12 @@ svg[filled] {
   }
 }
 
+/* The next swipe ends the light. Without data-open in the selector: every
+   element has it, so each swipe would compute the style of the whole page. */
+[moving='fingers'] [active]::before {
+  transition: none;
+}
+
 /* Space header (.zen-current-workspace-indicator, zen-workspaces.css:166-310) */
 [data-open='space-header'] {
   position: relative;
