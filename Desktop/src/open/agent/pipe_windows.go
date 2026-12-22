@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -18,4 +19,9 @@ func start(cmd *exec.Cmd, input, output *os.File) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: handles}
 	cmd.Args = append(cmd.Args, fmt.Sprintf("--remote-debugging-io-pipes=%d,%d", handles[0], handles[1]))
 	return cmd.Start()
+}
+
+// One request is open at a time, so a synchronous handle is enough.
+func dial(folder string) (io.ReadWriteCloser, error) {
+	return os.OpenFile(pipeName(folder), os.O_RDWR, 0)
 }

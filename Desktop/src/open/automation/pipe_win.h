@@ -61,7 +61,8 @@ class PipeOperation : public base::win::ObjectWatcher::Delegate {
 };
 
 inline base::win::ScopedHandle CreateAutomationPipe(const std::wstring& path,
-                                                   bool first) {
+                                                   bool first,
+                                                   int instances = 3) {
   CHECK(path.starts_with(LR"(\\.\pipe\)"));
   auto token = base::win::AccessToken::FromCurrentProcess();
   CHECK(token);
@@ -76,7 +77,7 @@ inline base::win::ScopedHandle CreateAutomationPipe(const std::wstring& path,
   base::win::ScopedHandle pipe(::CreateNamedPipeW(
       path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
                         (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 3, 65536, 65536, 0,
+      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, instances, 65536, 65536, 0,
       &attributes));
   PCHECK(pipe.is_valid());
   return pipe;

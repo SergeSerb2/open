@@ -1,0 +1,44 @@
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/password_manager/chrome_password_manager_client.h"
++#include "open/agents/agents.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -363,6 +364,11 @@
+ bool ChromePasswordManagerClient::IsFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++  // An agent must not get a saved password into a page.
++  if (open_desktop::agents::Controls(web_contents())) {
++    return false;
++  }
++
+   if (origin.opaque() &&
+       base::FeatureList::IsEnabled(
+           password_manager::features::kPasswordBlockOpaqueOrigins)) {
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
++#include "open/agents/agents.h"
+ 
+ #include <utility>
+ 
+@@ -1504,6 +1505,11 @@
+     const PopupOpenArgs& open_args,
+     base::WeakPtr<AutofillSuggestionDelegate> delegate,
+     FieldGlobalId expected_field_id) {
++  // An agent's Enter must not accept the person's saved data.
++  if (open_desktop::agents::Controls(web_contents())) {
++    return;
++  }
++
+   if (expected_field_id &&
+       (!delegate || delegate->GetQueriedFieldId() != expected_field_id) &&
+       base::FeatureList::IsEnabled(
