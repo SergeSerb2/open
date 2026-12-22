@@ -35,6 +35,7 @@
 #include "content/public/browser/web_contents.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_import.h"
+#include "open/start_page.h"
 #include "open/tab_actions.h"
 
 namespace open_desktop {

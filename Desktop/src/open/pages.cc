@@ -16,6 +16,7 @@
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/sidebar_store.h"
+#include "open/start_page.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"

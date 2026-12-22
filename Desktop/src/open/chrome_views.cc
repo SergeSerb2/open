@@ -515,6 +515,8 @@ class WindowFrameBackground : public FrameBackground {
       return;
     }
 
+    if (GetFrameMode(browser_view_).start_page)
+      return;
     PaintSoftCardShadow(canvas, multi->bounds(), kContentCardRadius, shadow,
                         3.f, 8.f);
   }

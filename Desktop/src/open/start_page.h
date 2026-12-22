@@ -33,9 +33,6 @@ bool OwnsNewTab(Profile* profile);
 // picture of a tab in another window and Little Open do not.
 bool ShowsStartPage(BrowserWindowInterface* window,
                     content::WebContents* contents);
-// True if it has the whole page area and not a pane of a split.
-bool StartPageFillsWindow(BrowserWindowInterface* window);
-
 // The view for one pane. It must be a child of the pane's WebView.
 std::unique_ptr<views::View> CreateStartPage(BrowserView* browser_view);
 // Call after the pane's WebView has new contents.

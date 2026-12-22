@@ -76,7 +76,8 @@ constexpr char kShownBy[] = "open.start-page";
 constexpr char16_t kLineText[] = u"Type to go anywhere";
 
 // The floating address bar opens with its field where the line is. See
-// overlays/urlbar/urlbar.css.
+// overlays/urlbar/urlbar.css. The crash notice of webui/sidebar/page.css stands
+// under the same line.
 constexpr int kBarHeight = 432;
 constexpr int kBarTop = 40;
 constexpr int kFieldCenter = 21 + 12;
@@ -134,7 +135,7 @@ bool ShowsCloth(BrowserWindowInterface* window,
     return NewTabEntry(contents) != nullptr;
   // The same blank conceals a locked Space and stands under a preview.
   const auto* spaces = WindowSpaces::MaybeFrom(window);
-  return spaces && spaces->empty_selection() &&
+  return spaces && (spaces->empty_selection() || spaces->crash_hold()) &&
          spaces->placeholder_tab().empty() &&
          !spaces->Locked(spaces->active());
 }
@@ -199,7 +200,7 @@ class KeyCap : public views::View {
         std::max(kSize, label_->GetPreferredSize().width() + 2 * 5), kSize);
   }
   void OnPaint(gfx::Canvas* canvas) override {
-    const bool dark = IsDarkTheme(GetNativeTheme());
+    const bool dark = IsDarkTheme(this);
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
     flags.setColor(ThemeColor(space_theme::kInk, dark, dark ? 0.12 : 0.07));
@@ -207,7 +208,7 @@ class KeyCap : public views::View {
   }
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
-    label_->SetEnabledColor(QuietInkColor(IsDarkTheme(GetNativeTheme())));
+    label_->SetEnabledColor(QuietInkColor(IsDarkTheme(this)));
   }
 
  private:
@@ -270,7 +271,7 @@ class Line : public views::Button {
   void PaintButtonContents(gfx::Canvas* canvas) override {
     if (GetState() != STATE_HOVERED && GetState() != STATE_PRESSED)
       return;
-    const bool dark = IsDarkTheme(GetNativeTheme());
+    const bool dark = IsDarkTheme(this);
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
     flags.setColor(ThemeColor(space_theme::kInk, dark, dark ? 0.12 : 0.07));
@@ -278,7 +279,7 @@ class Line : public views::Button {
   }
   void OnThemeChanged() override {
     views::Button::OnThemeChanged();
-    text_->SetEnabledColor(QuietInkColor(IsDarkTheme(GetNativeTheme())));
+    text_->SetEnabledColor(QuietInkColor(IsDarkTheme(this)));
   }
 
   static constexpr int kLineHeight = 40;
@@ -365,8 +366,7 @@ class StartPage : public views::View, public content::WebContentsObserver {
     return base::DictValue()
         .Set("shown", GetVisible())
         .Set("line", has_line())
-        .Set("fills_window", GetVisible() && StartPageFillsWindow(
-                                                 browser_view_->browser()))
+        .Set("fills_window", GetFrameMode(browser_view_).start_page)
         .Set("focused", focus && Contains(focus->GetFocusedView()))
         .Set("keys", std::move(keys))
         .Set("private_note", GetVisible() && private_note_ != nullptr)
@@ -406,8 +406,7 @@ class StartPage : public views::View, public content::WebContentsObserver {
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
     if (private_note_) {
-      private_note_->SetEnabledColor(
-          QuietInkColor(IsDarkTheme(GetNativeTheme())));
+      private_note_->SetEnabledColor(QuietInkColor(IsDarkTheme(this)));
     }
   }
   bool OnMousePressed(const ui::MouseEvent& event) override {
@@ -529,7 +528,7 @@ sk_sp<cc::PaintShader> Weave(gfx::Point origin) {
 }
 
 void StartPage::OnPaint(gfx::Canvas* canvas) {
-  const bool dark = IsDarkTheme(GetNativeTheme());
+  const bool dark = IsDarkTheme(this);
   canvas->DrawColor(FrameColor(window(), dark));
 
   const float w = width(), h = height();
@@ -615,11 +614,6 @@ bool ShowsStartPage(BrowserWindowInterface* window,
                     content::WebContents* contents) {
   const auto* spaces = WindowSpaces::MaybeFrom(window);
   return spaces && !spaces->little() && ShowsCloth(window, contents);
-}
-
-bool StartPageFillsWindow(BrowserWindowInterface* window) {
-  auto* tab = window->GetTabStripModel()->GetActiveTab();
-  return tab && !tab->IsSplit() && ShowsStartPage(window, tab->GetContents());
 }
 
 std::unique_ptr<views::View> CreateStartPage(BrowserView* browser_view) {

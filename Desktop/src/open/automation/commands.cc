@@ -107,6 +107,7 @@
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
+#include "open/start_page.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
@@ -1095,6 +1096,7 @@ Dict State(Window* window) {
   }
   state.Set("bubbles", std::move(bubbles));
   ReadOverlays(view, state);
+  ReadStartPage(view, state);
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;

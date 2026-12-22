@@ -45,7 +45,7 @@ struct FrameMode {
   bool welcome;
   bool urlbar_only;
   int library_width = 0;
-  // The start page has the whole page area. It has no gap around it.
+  // The start page has the whole page area. It is no card and has no gap.
   bool start_page = false;
 #if BUILDFLAG(IS_MAC)
   bool little_back = false;

@@ -52,6 +52,7 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/webui_url_constants.h"
@@ -1736,14 +1737,21 @@ class Host : public views::View,
   }
   // True for a key that writes, starts to write or pastes text.
   static bool StartsText(const input::NativeWebKeyboardEvent& event) {
+#if BUILDFLAG(IS_MAC)
+    constexpr int kPaste = kCmd;
+    // Option writes text.
+    constexpr int kCommands = kCmd | kCtrl;
+#else
+    constexpr int kPaste = kCtrl;
+    constexpr int kCommands = kCmd | kCtrl | kAlt;
+#endif
     const int code = event.windows_key_code;
     const int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
     if (event.GetModifiers() & Event::kIsAutoRepeat)
       return false;
-    if (code == ui::VKEY_V && mods == (BUILDFLAG(IS_MAC) ? kCmd : kCtrl))
+    if (code == ui::VKEY_V && mods == kPaste)
       return true;
-    // Option writes text on a Mac.
-    if (mods & (BUILDFLAG(IS_MAC) ? kCmd | kCtrl : kCmd | kCtrl | kAlt))
+    if (mods & kCommands)
       return false;
     const auto key = static_cast<ui::DomKey>(event.dom_key);
     return code == ui::VKEY_PROCESSKEY || key == ui::DomKey::PROCESS ||
@@ -2118,13 +2126,18 @@ FrameMode GetFrameMode(views::View* view) {
   const bool single =
       expanded && prefs->GetBoolean("open.view.use_single_toolbar");
   auto* setup = host->panels.Find("welcome");
+  const int library_width = host->panels.LibraryWidth();
+  const auto* tab = host->window()->GetTabStripModel()->GetActiveTab();
+  const auto* side_panel = host->view_->side_panel();
   FrameMode mode{prefs->GetBoolean("open.sidebar.on_right"),
                  !single,
                  WindowSpaces::From(host->window()).little(),
                  setup && !setup->settled(),
                  WindowSpaces::From(host->window()).urlbar_only(),
-                 host->panels.LibraryWidth(),
-                 StartPageFillsWindow(host->window())};
+                 library_width,
+                 tab && !tab->IsSplit() && !library_width &&
+                     !(side_panel && side_panel->GetVisible()) &&
+                     ShowsStartPage(host->window(), tab->GetContents())};
 #if BUILDFLAG(IS_MAC)
   if (auto* little = host->panels.Find("little")) {
     mode.little_back = little->little_back();
