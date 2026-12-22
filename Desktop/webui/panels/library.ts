@@ -261,7 +261,9 @@ confirmOkBtn.addEventListener('click', () => {
   fn?.();
 });
 
-closeBtn.addEventListener('click', () => handler.dismiss());
+closeBtn.addEventListener('click', () => {
+  void runCommand(handler, 'library.toggle');
+});
 customizeBtn.addEventListener('click', () => {
   if (currentModel)
     handler.customize(!currentModel.customizing);

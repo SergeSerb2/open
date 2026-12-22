@@ -2673,6 +2673,18 @@ void Panel::HandleLibraryCommand(const std::string& action,
     return HandleArchiveCommand(action, data, std::move(callback));
   auto* browser = owner() ? window() : nullptr;
 
+  if (action == "library.toggle") {
+    auto* downloads = DownloadTracker::For(profile_);
+    const bool keep_open = downloads && downloads->Snapshot().needs_answer;
+    std::move(callback).Run(JsonOk());
+    if (auto* panels = browser ? GetPanels(browser) : nullptr) {
+      panels->ToggleLibrary(keep_open ? "downloads" : "",
+                            /*allow_hidden=*/keep_open,
+                            /*keep_open=*/keep_open);
+    }
+    return;
+  }
+
   if (action == "history.set_query") {
     if (const auto* sort = data.FindString("sort")) {
       if (*sort == "date" || *sort == "site" || *sort == "mostvisited" ||
