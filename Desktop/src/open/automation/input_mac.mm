@@ -88,6 +88,10 @@ ui::KeyboardCode Key(std::string_view name) {
     return ui::VKEY_UP;
   if (name == "ArrowDown")
     return ui::VKEY_DOWN;
+  if (name == "PageUp")
+    return ui::VKEY_PRIOR;
+  if (name == "PageDown")
+    return ui::VKEY_NEXT;
   return ui::VKEY_UNKNOWN;
 }
 
