@@ -15,11 +15,11 @@ Outside agents (Claude Code, Codex, any MCP client) use the person's running bro
 | Attacker | Attack | Defense | What stays open |
 | --- | --- | --- | --- |
 | Malicious page | Orders to the agent in text, labels or page tools | Results are marked as page data. No page text sets a level, a Space or an approval | The agent can believe the page, within its level and Space |
-| | Turns a password field into text | Snapshots hold no field values. A field that was ever a password field gives nothing. Password fill and autofill are off in a controlled tab | A site that copies a password into page text |
+| | Turns a password field into text | Snapshots hold no field values. A field that was ever a password, code or card field gives nothing, whatever it is now, and Open hides it in screenshots. Password fill and autofill are off in a controlled tab | A site that copies a password into page text |
 | Malicious program of the same user | Opens the socket and claims to be "Claude Code" | The prompt shows the claimed name **and** the program path from the system. A known name without its key is a new program | It can read the key file or start the real agent. A browser cannot stop software that runs as the person |
 | Other user | Opens the socket | Folder 0700, socket 0600, user check | — |
 | | Asks again and again until the person gives in | A refused program is blocked. After two refusals in ten minutes, Open shows no new connection prompts | — |
-| Confused agent | Wrong tab, old control | Space check on each command. A reference belongs to one document and one control. When the page draws the same row again, the new control takes the reference over, but never one of another row that looks alike | Wrong but allowed actions in its Space |
+| Confused agent | Wrong tab, old control | Space check on each command. A reference belongs to one document and one control. When the page draws the same row again, the new control takes the reference over. If only the label is the same, or a link leads elsewhere, the reference is stale. One agent works in a tab at a time; another one waits | Wrong but allowed actions in its Space |
 
 Never available: saved passwords, password field values, private windows, the Keychain, other profiles, locked Spaces, Essentials, `chrome:` and `file:` pages.
 
@@ -30,11 +30,11 @@ The key is the identity. The name is only text.
 1. `open-agent` sends the client's name, and its key if it has one. The profile keeps a SHA-256 of the key.
 2. Without a valid key, a native prompt names the client and its program. Read is selected and Don't Allow is the default button. One prompt shows at a time.
 3. If the name, or a look-alike of it, belongs to an agent already, the title is "Another program calls itself “…”. Let it use Open?". The program becomes a separate agent, "Name (2)". No answer changes the first agent.
-4. After Don't Allow, the program (its path and the path of its parent) is blocked until the person presses Unblock in Settings. After two refusals in ten minutes from any programs, new programs get no prompt until the person presses Ask Again in Settings.
+4. After Don't Allow, the program is blocked until the person presses Unblock in Settings. A program is its path and the path of its parent. Many agents run in one program, such as `node`, so the first refusal there blocks only its name and look-alikes, and the second one blocks the whole pair. If the system does not give both paths, there is no block. A program that starts itself through another parent is a new program: Open does not stop that, but it asks again. After two refusals in ten minutes from any programs, new programs get no prompt until the person presses Ask Again in Settings.
 5. The browser sends the new key once. `open-agent` adds it as one line to `~/.open-agent/keys.jsonl` (0600). Each profile gives its own key, so a name can have several, and `hello` sends the newest 16. `open-agent` sends no key if another user owns the folder or can open it.
 6. Settings > Agents lists each agent with level, last use and Remove. A new level works at once. Off and Remove end control at once. After Stop, the same agent needs a new Allow.
 
-The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user-data-dir`. Windows uses a named pipe for this user only.
+The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user-data-dir`. The file `lock` next to it belongs to the browser that listens. Windows uses a named pipe for this user only.
 
 ## Levels and scope
 
@@ -64,39 +64,53 @@ Read is not harmless: the agent opens addresses with the person's sign-ins, and 
 
 ## Approval for buying, sending and deleting
 
-The browser asks the person before the action happens. The rules hold at every level, also for a program that skips `open-agent`.
+The browser asks the person before the action happens. The rules hold at every level, also for a program that skips `open-agent`. The hold on requests (rule 2) is the protection. Rule 1 reads names, so it can only ask earlier and explain better.
 
-1. **Control** (`page.cc`, `words.cc`). Before each click, choice and Enter, the browser reads the target twice: before the question and again after Allow. If something changed, it asks again. It asks each time when
-   - a name of the control says pay, send, delete, confirm or similar. The lists cover English, French, Spanish, German, Portuguese, Italian, Punjabi, Hindi, Chinese, Japanese and Korean;
-   - it submits a form, except a GET form without password or card fields and with an ordinary button;
+1. **Control** (`page.cc`, `words.cc`). Before each click, choice and key, the browser reads the target. It reads it again before every press, release and character, and stops if something changed. It asks each time when
+   - a visible or hidden name of the control says pay, send, delete, confirm or similar. The lists cover English, French, Spanish, German, Portuguese, Italian, Punjabi, Hindi, Chinese, Japanese and Korean. They are short on purpose: a person who gets too many questions says yes without reading;
+   - it submits a form, except a GET form without password, code or card fields;
    - it is Enter in an editor that is not a search field and not in such a GET form. This covers chats on a WebSocket;
    - it is Delete or Backspace outside an editor;
+   - the page hides a part of it in a closed shadow root;
    - the path of its link says delete, unsubscribe or similar.
 
-   Filling a form does not ask: a text field, and a check box, radio button or list in a form that has a submit button. The submit asks, and it judges the options that the agent chose. So one `fill` with `submit` gives one question. What the page itself sends before the submit waits under rule 2, and one Yes covers the fields that follow at once.
-2. **Effect** (`guard.cc`). For 5 seconds after agent input, each POST, PUT, PATCH and DELETE waits in the browser process: requests of all frames and workers of the tab, form posts, and the same from tabs that it opened. Requests of shared and service workers count when the worker's site is open in the tab. The waiting request is only the two ends of its pipes. If its frame, tab or worker goes away, it cannot start. `sendBeacon` and `<a ping>` pass.
+   Filling a form does not ask: a text field, and a check box, radio button or list in a form with a submit button that works. The submit asks, and it judges the options that the agent chose. So one `fill` with `submit` gives one question.
+2. **Request** (`guard.cc`, `control.cc`). For 5 seconds after agent input, each POST, PUT, PATCH and DELETE waits in the browser process: requests of all frames and workers of the tab, form posts, and the same from tabs that it opened. A method in an override header counts. The waiting request is only the two ends of its pipes. If its frame, tab or worker goes away, it cannot start.
+   - An unsafe request that is redirected to another site is judged again.
+   - `sendBeacon`, pings, reports and new WebSocket and WebTransport connections cannot wait. Open blocks them without a question in the cases where a request would ask. It blocks each changing `fetchLater()` in an agent's tab, and those of tabs that are gone while an agent has more than Read.
+   - A request of a shared or service worker counts for the tabs of its site with agent input in the last 5 seconds. The strictest tab decides. Service workers that ran before an agent got more than Read restart, so that they get the guard too.
 3. **Browser actions.** Payment sheets, passkeys, permission prompts, file dialogs, `confirm()` and external apps always belong to the person.
-4. **Page tools.** Each call asks, unless the person allowed that tool on that site for the session. A tool that says it is `consequential` always asks.
+4. **Page tools.** Each call asks, unless the person allowed that tool on that site for the session. A tool that says it is `consequential`, that changed its description, or that is in a frame without a site always asks.
 
-"Allow ordinary requests on this site for this session" covers rule 2 only, for one origin, one agent and one connection. It never covers rule 1, DELETE, or a control that Open cannot judge (no name, only an icon, a language without a list).
+**What one Yes covers.** Only what the question showed:
 
-**The question** is a native window dialog. It names the agent, the control, the site and the reason. It shows the text that the agent typed, the amount near the control, where the form goes and the names of its fields, if there are any. Don't Allow is the default. It ignores input for the first moment and while something covers it, and it closes floating video windows. The page and the agent have no way to read it or press it. It closes as "no" after two minutes, on Stop, on take-over and when the page goes away.
+- On a control: this step, and at most 3 requests that it sends at once from this site to the named site. A control that says delete also covers one DELETE there.
+- On requests: the requests in the question. They are of one kind, from one site to one other. Each DELETE has its own question.
+- It ends with the next step, a new page, an error, a time limit or a cancelled call. It belongs to one agent and one connection.
 
-**After No**, the agent gets `refused` with the order not to try another way. Later requests to the same address in that tab wait for the person too, at any time. When the page itself goes away, the agent gets `no_answer`, and nothing counts as refused.
+**"Allow ordinary requests on this site for this session"** covers rule 2 only, for requests from the site to itself. The control must be proven ordinary: Open can read all its names, knows the language, and finds no reason to ask. No name, only an icon, a cut name or a language without a list is not ordinary. It never covers rule 1 or DELETE.
+
+**The question** is a native window dialog. It names the agent, the control, the real site of the frame and the reason. It shows the text that the agent typed, where the form goes and the names of its fields. It shows an amount only if exactly one stands near the control. Page text is short and in quotation marks that it cannot close. Don't Allow is the default. The dialog ignores input for the first moment and while something covers it, and it closes floating video windows. The page and the agent have no way to read it or press it. It closes as "no" after two minutes, on Stop, on take-over and when the page goes away. One step gives at most 2 questions about its control and 3 about its requests. Then it ends with an error.
+
+**After No**, the agent gets `refused` with the order not to try another way. The step is over: Open blocks what it still sends. The refused addresses stay blocked in that tab without a new question, until the agent opens a page there again or the person works in the tab. Another approved control can still send to them. When nobody answers or the page goes away, the agent gets `no_answer`, the step is over too, but the next step can ask again.
 
 **While the person decides**, the agent's call waits. Clients give up on a call after about a minute, so it ends after 45 seconds with `waiting_for_person`. This tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
 
-**When the client cancels the call**, `open-agent` sends `{"id": N, "cmd": "cancel"}` for the running command. The browser ends the command, closes its question and refuses the requests that waited. It allows nothing and does not undo what already reached the page. The same happens after the time limit of a command. Then the next call first takes the answer to that command, so a repeated step does not run twice.
+**When the client cancels the call**, `open-agent` sends `{"id": N, "cmd": "cancel"}` for the running command. The browser ends the command, releases a pressed button or key where it presses nothing, and closes the question. It blocks the requests that waited, and later ones, without a question, until the next step. It does not undo what already reached the page. The same happens after the time limit of a command. Then the next call first takes the answer to that command, so a repeated step does not run twice.
 
-**What Open cannot see.** Settings > Agents says this in one sentence.
+**What a hostile page can still do.** Settings > Agents says this in short.
 
-- A GET that changes something, also when a page does it as it opens, or behind a false label. Data that the agent puts in an address.
-- A message on a WebSocket that is already open, when the name of the control gives no hint.
-- An editor that saves or shares while the agent types, on a site with permission for ordinary requests or over a WebSocket.
-- An action that the page starts later than 5 seconds after the agent's step, or as it opens an address.
-- Data in `sendBeacon` or a ping.
-- Another tab of the same site that hears from the agent's tab (`BroadcastChannel`). A worker that ran before the first agent connected.
+- Change something with a GET, also as it opens. Read the data that the agent puts in an address.
+- Send on a WebSocket, WebTransport or WebRTC connection that is already open, on each new WebRTC connection, and on connections of its shared and service workers. WebTransport of other workers is open too.
+- Send while the agent types, on a site with permission for ordinary requests or on an open connection.
+- Wait. An action that starts later than 5 seconds after the agent's step, or as the page opens, is not the agent's step.
+- Lie in a visible label, and send to its own site under that label, on a site with permission for ordinary requests. Put `_method=delete` in the body of a POST: the question says "send or change".
+- React to a click with a handler on a part of the page around the control. Open reads the control, not the handlers.
+- Tell another tab of the same site (`BroadcastChannel`), which then sends.
+- Get up to 3 requests to one site out of one approved step.
+- Send from a shared worker that ran before the agent got more than Read. Chromium cannot give it the guard later.
+- Copy a password into page text.
 
-In the other direction, a service worker serves all tabs of its site. Open can then ask about a request that the person caused in their own tab, within the same 5 seconds.
+In the other direction, a service worker serves all tabs of its site. Open can then ask about, or block, a request that the person caused in their own tab, within the same 5 seconds.
 
-**Until this passes in a real build**, the browser gives no agent more than Read. The prompt and Settings offer only Off and Read, and every other command gets `read_only`. The feature `OpenAgentActions` (off) opens the other levels for the test flows. With it off, a stored higher level becomes Read for good.
+**Until this passes in a real build**, the browser gives no agent more than Read. The prompt and Settings offer only Off and Read, and every other command gets `read_only`. The feature `OpenAgentActions` (off) opens the other levels for the test flows. With it off, a stored higher level works as Read. Open stores it as Read when that agent connects.

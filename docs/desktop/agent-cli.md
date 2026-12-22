@@ -26,13 +26,15 @@ browser use `open-agent --isolated --file /path/cv.pdf mcp`. A page can get
 only files that `--file` names. The option can repeat.
 
 Open asks on the first call. Settings > Agents changes the level or removes
-the agent. Open also asks before each step that can buy, send or delete
-something, and holds the page's request until the person answers:
+the agent. Open also asks when it sees that a step would buy, send or delete
+something, and holds the page's request until the person answers. The limits are
+in [spec/agents.md](spec/agents.md).
 
 | Code | Meaning for the agent |
 | --- | --- |
 | `waiting_for_person` | The question is still open. Ask the person to answer in Open, and stop until they say so |
 | `refused` | The person said no. Do not try it another way |
+| `asked_too_often` | One step made the page send too many different requests. The person must do it |
 | `no_answer` | Nobody answered in two minutes, or the page went away. It did not happen |
 | `allowed_now` | The person allowed the earlier step, and it is done. The text shows what it changed |
 

@@ -1193,7 +1193,7 @@ function buildPanesOnce(): void {
     pane.dataset['filterTitle'] = 'Agents';
     pane.appendChild(el('h2', 'pane-heading', 'Agents'));
     pane.appendChild(el('p', 'row-desc',
-        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time, and each time before one buys, sends or deletes something.'));
+        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time, and again when it sees that a step would buy, send or delete something.'));
     const listCard = el('div', 'card');
     listCard.id = 'agents-list';
     listCard.dataset['searchText'] = 'agents ai mcp claude code codex automation access approval blocked remove';
@@ -1201,7 +1201,8 @@ function buildPanesOnce(): void {
     pane.appendChild(el('p', 'row-desc',
         'Read: open and read pages with your sign-ins. Interact: also click, type, download and add files you pick. ' +
         'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles. ' +
-        'Open cannot see every purchase, message or deletion: a page can act when a link only opens, through a live connection, while the agent types, more than five seconds later, or behind a false label.'));
+        'Open cannot see every purchase, message or deletion. A page can act when a link only opens, through a live connection, more than five seconds later, or in another tab. ' +
+        'On a site where you allow ordinary requests, it can also act while the agent types, or behind a false label.'));
     panesRoot.appendChild(pane);
   }
 
