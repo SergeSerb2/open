@@ -64,9 +64,11 @@ struct TranslateBatchResult {
 // Snapshot pushed from TranslateController to the small translate bar overlay.
 struct TranslateBarModel {
   TranslateState state;
+  string detected_lang;
   string source_lang;
   string target_lang;
   string page_host;
+  bool can_translate;
   array<TranslateLanguage> source_languages;
   array<TranslateLanguage> target_languages;
   // Exact compressed download size and uncompressed on-disk size known before

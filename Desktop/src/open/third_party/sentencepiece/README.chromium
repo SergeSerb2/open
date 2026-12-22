@@ -1,0 +1,14 @@
+Name: SentencePiece
+Short Name: sentencepiece
+URL: https://github.com/google/sentencepiece
+Version: 0.4.5+321be8a
+License: Apache-2.0
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Subword tokenizer linked into the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

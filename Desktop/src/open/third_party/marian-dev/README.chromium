@@ -1,0 +1,14 @@
+Name: Marian NMT
+Short Name: marian-dev
+URL: https://github.com/marian-nmt/marian-dev
+Version: 0.4.5+321be8a
+License: MIT
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Neural machine translation engine linked into the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

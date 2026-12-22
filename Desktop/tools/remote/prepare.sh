@@ -30,6 +30,20 @@ if [[ ! -x climb/go/bin/go ]]; then
   tar -xzf climb/go.tgz -C climb go
 fi
 climb/go/bin/go version | grep 'go1.27.5 darwin/arm64'
+# Pinned Bergamot WASM+SIMD translation engine (fetched by URL + SHA-256).
+mkdir -p climb/translate-engine
+if [[ ! -f climb/translate-engine/bergamot-translator-worker.js ]] || \
+   ! printf '%s  %s\n' "$TRANSLATE_ENGINE_JS_SHA256" climb/translate-engine/bergamot-translator-worker.js | shasum -a 256 -c - >/dev/null 2>&1; then
+  curl -fsSL --retry 3 "$TRANSLATE_ENGINE_JS_URL" -o climb/translate-engine/bergamot-translator-worker.js.tmp
+  printf '%s  %s\n' "$TRANSLATE_ENGINE_JS_SHA256" climb/translate-engine/bergamot-translator-worker.js.tmp | shasum -a 256 -c -
+  mv climb/translate-engine/bergamot-translator-worker.js.tmp climb/translate-engine/bergamot-translator-worker.js
+fi
+if [[ ! -f climb/translate-engine/bergamot-translator-worker.wasm ]] || \
+   ! printf '%s  %s\n' "$TRANSLATE_ENGINE_WASM_SHA256" climb/translate-engine/bergamot-translator-worker.wasm | shasum -a 256 -c - >/dev/null 2>&1; then
+  curl -fsSL --retry 3 "$TRANSLATE_ENGINE_WASM_URL" -o climb/translate-engine/bergamot-translator-worker.wasm.tmp
+  printf '%s  %s\n' "$TRANSLATE_ENGINE_WASM_SHA256" climb/translate-engine/bergamot-translator-worker.wasm.tmp | shasum -a 256 -c -
+  mv climb/translate-engine/bergamot-translator-worker.wasm.tmp climb/translate-engine/bergamot-translator-worker.wasm
+fi
 # Recreate just the patch inputs from the pinned Git objects. Keep unchanged
 # build inputs (including their mtimes) across Open revisions.
 stage=$(mktemp -d "$PWD/climb/stage.XXXXXXXX")
@@ -57,7 +71,7 @@ grep -Fxq chrome/VERSION "$desktop/../base-paths"
 paths=()
 while IFS= read -r path; do paths+=("$path"); done < "$desktop/../base-paths"
 git -C src archive HEAD -- "${paths[@]}" | tar -xf - -C "$stage"
-GIT_DIR="$PWD/src/.git" bash "$desktop/tools/apply-p2.sh" "$stage"
+GIT_DIR="$PWD/src/.git" OPEN_TRANSLATE_ENGINE_DIR="$PWD/climb/translate-engine" bash "$desktop/tools/apply-p2.sh" "$stage"
 find "$stage" -name '*.orig' -delete
 mv climb/patch-paths.tmp climb/patch-paths
 while IFS= read -r path; do

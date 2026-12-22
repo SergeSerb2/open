@@ -39,3 +39,9 @@ mkdir -p open/webui/overlays/site
 cp "$desktop/webui/overlays/site/"{main.ts,editor.ts,controls.ts,site.css,site.html} open/webui/overlays/site/
 mkdir -p open/webui/panels
 cp "$desktop/webui/panels/"{BUILD.gn,archive.ts,common.ts,icons.ts,library.html,library.css,library.ts,settings.html,settings.css,settings.ts} open/webui/panels/
+mkdir -p open/webui/translate_engine/vendor
+cp "$desktop/webui/translate_engine/"{BUILD.gn,index.html,main.ts,engine.ts,worker.ts} open/webui/translate_engine/
+if [[ -n "${OPEN_TRANSLATE_ENGINE_DIR:-}" ]]; then
+  cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.js" open/webui/translate_engine/vendor/
+  cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.wasm" open/webui/translate_engine/vendor/
+fi

@@ -171,8 +171,8 @@ void TranslateController::ShowBar() {
   if (target_lang_.empty()) {
     target_lang_ = ResolveTargetLanguage(GetProfile());
   }
-  if (source_lang_.empty()) {
-    source_lang_ = !detected_lang_.empty() ? detected_lang_ : "en";
+  if (source_lang_.empty() && !detected_lang_.empty()) {
+    source_lang_ = detected_lang_;
   }
   if (state_ == mojom::TranslateState::kNone) {
     state_ = mojom::TranslateState::kOffered;
@@ -184,6 +184,9 @@ void TranslateController::ShowBar() {
     observer.OnTranslateBarRequested(web_contents());
   }
   NotifyBar();
+  if (state_ == mojom::TranslateState::kOffered) {
+    RequestPlan(/*auto_proceed=*/false);
+  }
 }
 
 mojom::TranslateBarModelPtr TranslateController::BuildBarModel() const {
@@ -191,9 +194,14 @@ mojom::TranslateBarModelPtr TranslateController::BuildBarModel() const {
   const std::string host = CurrentPageHost();
   auto model = mojom::TranslateBarModel::New();
   model->state = state_;
+  model->detected_lang = detected_lang_;
   model->source_lang = source_lang_;
   model->target_lang = target_lang_;
   model->page_host = host;
+  model->can_translate =
+      current_plan_.supported && !current_plan_.legs.empty() &&
+      !source_lang_.empty() && !target_lang_.empty() &&
+      source_lang_ != target_lang_;
   model->source_languages = ToMojomLanguages(current_plan_.source_languages);
   model->target_languages = ToMojomLanguages(current_plan_.target_languages);
   model->download_bytes = current_plan_.download_bytes;
@@ -279,6 +287,7 @@ void TranslateController::OnLanguageDetermined(
     error_code_ = mojom::TranslateErrorCode::kNone;
     error_message_.clear();
     NotifyBar();
+    RequestPlan(/*auto_proceed=*/false);
   }
 }
 
@@ -405,8 +414,10 @@ void TranslateController::Translate() {
          "Translation is not configured.");
     return;
   }
-  if (source_lang_.empty() || target_lang_.empty() ||
-      source_lang_ == target_lang_) {
+  if (source_lang_.empty()) {
+    return;
+  }
+  if (target_lang_.empty() || source_lang_ == target_lang_) {
     Fail(mojom::TranslateErrorCode::kUnsupportedPair,
          "Choose two different languages.");
     return;
@@ -625,13 +636,13 @@ void TranslateController::OnPairPlanned(uint64_t token,
     return;
   }
   current_plan_ = std::move(plan);
+  if (!auto_proceed) {
+    NotifyBar();
+    return;
+  }
   if (!current_plan_.supported || current_plan_.legs.empty()) {
     Fail(mojom::TranslateErrorCode::kUnsupportedPair,
          "This language pair is not available.");
-    return;
-  }
-  if (!auto_proceed) {
-    NotifyBar();
     return;
   }
   if (!current_plan_.installed) {

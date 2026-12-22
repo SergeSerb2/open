@@ -7,7 +7,6 @@ import type {SolidRect} from './overlays.mojom-webui.js';
 export interface BigBufferSharedMemoryRegion {
   bufferHandle: {
     mapBuffer(offset: number, numBytes: number): {buffer: ArrayBuffer};
-    unmapBuffer(buffer: ArrayBuffer): void;
     close(): void;
   };
   size: number;
@@ -73,9 +72,11 @@ export interface TranslateBatchResult {
 
 export interface TranslateBarModel {
   state: TranslateState;
+  detectedLang: string;
   sourceLang: string;
   targetLang: string;
   pageHost: string;
+  canTranslate: boolean;
   sourceLanguages: TranslateLanguage[];
   targetLanguages: TranslateLanguage[];
   downloadBytes: bigint;
