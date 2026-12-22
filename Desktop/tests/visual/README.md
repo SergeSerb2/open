@@ -42,4 +42,5 @@ FAIL means that the picture shows a fault, not that Open is worse: compare with 
 
 - `window-resize` sets the window frame at each refresh. It is not the system's live resize with a held mouse button.
 - Zen shows its drag feedback for `tab-drag`, but a Marionette drag does not finish the drop.
+- In `split-view` the page edges belong to two pages. When one border is clipped for a refresh, the detector reads the other page's edge and reports a `reverse` of hundreds of points. Look at the frame; the real effect is a few points.
 - Open is not hardened, so the pointer can be preloaded. A build with the hardened runtime needs the `allow-dyld-environment-variables` entitlement for hover and drag; other journeys work with `--no-pointer`.
