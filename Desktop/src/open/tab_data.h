@@ -198,6 +198,10 @@ class WindowSpaces {
                      const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
   void UpdateSpace(BrowserWindowInterface* window, const Space& space);
+  // Updates a Space's theme in memory for live preview without saving to disk.
+  void PreviewSpaceTheme(BrowserWindowInterface* window,
+                         const std::string& id,
+                         const std::string& theme_json);
   void ShowSplitLimit();
   base::CallbackListSubscription ObserveSplitLimit(
       base::RepeatingClosure callback);

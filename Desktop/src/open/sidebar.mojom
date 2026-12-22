@@ -301,6 +301,7 @@ interface Sidebar {
   // Gives a tab that the person took over back to the agent.
   ContinueAgent(string space_id);
   OpenSpaceMenu(string id);
+  OpenSpaceColorPicker(string id, int32 anchor_x, int32 anchor_y);
   OpenLibrary() => (bool accepted);
   CreateNew();
   // `color` is 0xRRGGBB.
