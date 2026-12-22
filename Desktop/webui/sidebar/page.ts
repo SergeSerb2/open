@@ -6,7 +6,7 @@ const page = new PageSurfacePageCallbackRouter();
 const progress = document.querySelector<HTMLElement>('#progress')!;
 const preview = document.querySelector('section')!;
 const button = document.querySelector('button')!;
-watchSurface('section', handler);
+watchSurface('section', handler, page.update);
 button.onclick = () => {
   button.disabled = true;
   handler.acceptShare();

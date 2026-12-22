@@ -130,7 +130,10 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 ```json
 {
   "window": 1,
-  "sidebar": {"visible": true, "side": "left", "width": 240, "expanded": true},
+  "sidebar": {"visible": true, "side": "left", "width": 240, "expanded": true,
+              "reveal": {"state": "docked|hidden|revealing|shown|hiding", "holds": ["hover"], "card": false,
+                         "over_page": false, "takes_input": true, "hovered": false,
+                         "hidden_offset": -240, "header_offset": 0, "card_offset": 0}},
   "compact": {"enabled": false, "sidebar_held": false},
   "urlbar": {"open": false, "floating": false, "newtab": false,
              "search_mode": "null|commands|site|tabs|history|bookmarks",
@@ -152,6 +155,10 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 ### Layout
 
 `ui.layout` returns `{"scale": 2.0, "client": {"width": 1440, "height": 900}, "regions": {NAME: {"x","y","width","height","visible"}}}`. Units are device-independent pixels from the top-left of the window's client area. Region names: `sidebar`, `essentials`, `space_switcher`, `urlbar`, `toolbar`, `content`, `infobar` (the bars above the page), `side_panel` (with its own margins), `glance`, `tab:<OpenTabId>` (row or tile), `pane:<OpenTabId>`. A region that does not exist is absent.
+
+In Compact Mode the `sidebar` region has the final bounds of the sidebar, also while it is hidden or moves; `visible` is false while it is hidden. `sidebar.reveal` in `ui.state` gives the state of the motion. `holds` names each reason to stay open: `hover`, `user-show`, `popup`, `flash`, `renaming`, `dragging`, `empty-tab`, `editing`, `bubble`, `menu`. Offsets are the horizontal layer translations in DIP.
+
+`ui.reveal_frames` returns the offsets that the browser applied on each compositor frame of a motion since the last call, at most 600: `{"frames": [{"time_ms": 1234.5, "header": -120.5, "card": -120.5, "moving": true}]}`. The last frame of a motion has `moving: false`. These are applied offsets, not a proof that the display showed the frame.
 
 ## 7. Commands
 
@@ -188,6 +195,7 @@ None of these change page or browser state.
 | `tab.get` | `tab, [window], [history=false]` | `Tab` |
 | `ui.state` | `window` | UI state (§6) |
 | `ui.layout` | `window` | Layout (§6) |
+| `ui.reveal_frames` | `window` | Sidebar motion (§6). Clears the list |
 | `shortcuts.list` | — | `[{action, chords: ["Accel+S"], conflict: "browser|website|ask", locked}]` for every registered default and custom shortcut |
 | `extensions.list` | — | `[{id, name, version, enabled, source: "store|unpacked", has_action}]` |
 | `dialog.list` | `[window]` | `[{id, kind: "extension-install|save-file|confirm|other", title}]` |
@@ -203,6 +211,7 @@ None of these change page or browser state.
 | `tab.close` | `tab` | The close command handler that Accel+W reaches. For pinned tabs it applies `pinned.close_behavior` |
 | `tab.set_kind` | `tab, kind` | Pin, unpin, add to or remove from Essentials. Zen refusals → `rejected` |
 | `tab.move` | `tab, space` | Moves the tab to that Space, through the Space-run writer |
+| `sidebar.move` | `window, ids, section, [space], [folder], [neighbor], [before]` | Open only. The same `MoveItems` call as the sidebar page: tabs, or one folder, to `essential`, `pinned` or `normal`. A refusal → `rejected` with `data.reason`, and nothing moves |
 | `space.create` | `window, name, [icon], [container]` | `{space}`. Does not switch Space |
 | `space.activate` | `window, space` | Switches the window's Space |
 | `folder.create` | `tabs, name, [parent]` | `{folder}`. Pins the tabs, as Zen does (folders B2) |
@@ -222,7 +231,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `input.type` | `window, text, [composition]` | Text input to the focused element. With `composition: true` the text stays uncommitted, as an input method shows it (address bar only) |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
 | `ui.context_menu` | `window, [tab], [id], [action="open"]` | Works on the window's native context menu. `open` (requires `tab`) opens the tab's menu. `read` returns the open menu, which can also be a folder or Space menu from a right-click. `choose` (requires `id`) runs an enabled item and closes the menu. `close` closes it without a choice. Items are `{id, label, enabled, checked, submenu, items?}`. On macOS the automation build does not draw the menu, because the system's menu loop would stop the socket; `read` and `choose` use the same model. Result: `{open, tab?, x?, y?, items?}` |
-| `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action |
+| `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action. A disabled item gives `not_visible` |
 | `command.run` | `window, action` | Runs the command bound to `action` (§9.1) through the command table. Use it only for commands that have no default key or button in P0 |
 
 **Chords.** `Mod+…+Key`. Modifiers: `Accel` (Cmd on macOS, Ctrl elsewhere), `Ctrl`, `Alt` (Option on macOS), `Shift`, `Meta`. Keys use DOM `KeyboardEvent.key` names: `W`, `1`, `Tab`, `Enter`, `Escape`, `ArrowLeft`, `` ` ``.

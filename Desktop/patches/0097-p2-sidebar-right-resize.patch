@@ -1,0 +1,28 @@
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -590,9 +590,11 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+ 
+   // Manually position the resize area as it overlaps views handled by the flex
+   // layout.
+-  resize_area_->SetBoundsRect(gfx::Rect(bounds().right() - resize_area_width_,
+-                                        0, resize_area_width_,
+-                                        bounds().height()));
++  // The handle is at the edge next to the page.
++  const bool on_right = open_desktop::GetFrameMode(browser_view()).right;
++  resize_area_->SetBoundsRect(
++      gfx::Rect(on_right ? 0 : width() - resize_area_width_, 0,
++                resize_area_width_, height()));
+   resize_area_->SetVisible(ShouldShowResizeArea());
+   shadow_frame_->SetBoundsRect(GetLocalBounds());
+   gfx::Rect card = GetLocalBounds();
+@@ -825,6 +827,10 @@ gfx::Point VerticalTabStripRegionView::GetLinkDropArrowPosition(
+ void VerticalTabStripRegionView::OnResize(int resize_amount,
+                                           bool done_resizing) {
+   CHECK(tab_strip_view());
++  // A sidebar on the right grows when its handle moves to the left.
++  if (open_desktop::GetFrameMode(browser_view()).right) {
++    resize_amount = -resize_amount;
++  }
+   tab_strip_view()->SetIsAnimatingSize(!done_resizing);
+   if (!starting_width_on_resize_.has_value()) {
+     starting_width_on_resize_ = width();

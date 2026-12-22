@@ -290,6 +290,9 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       if (settings ? entry.action == @selector(showPreferences:)
                    : entry.tag == IDC_NEW_TAB) {
         // Validates the item, then uses its real target and action.
+        [top.submenu update];
+        if (!entry.enabled)
+          return Error("not_visible", "The menu bar item is disabled");
         [top.submenu
             performActionForItemAtIndex:[top.submenu indexOfItem:entry]];
         return Success();

@@ -7,6 +7,7 @@ const handler = UrlbarHandler.getRemote();
 const page = new UrlbarPageCallbackRouter();
 let render: ((model: UrlbarModel) => void)|null = null;
 
+watchSurface('[data-open=urlbar]', handler, page.update);
 page.update.addListener(model => {
   // The bar exists only once there is something to show, so its first frame is
   // already complete and in place.
@@ -15,5 +16,4 @@ page.update.addListener(model => {
 });
 page.close.addListener(() =>
   document.querySelector('[data-open=urlbar]')?.setAttribute('closing', ''));
-watchSurface('[data-open=urlbar]', handler);
 handler.observe(page.$.bindNewPipeAndPassRemote());

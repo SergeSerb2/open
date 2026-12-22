@@ -63,6 +63,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/compositor/layer.h"
 #include "ui/events/event_constants.h"
 #include "url/url_util.h"
 
@@ -1717,10 +1718,15 @@ void Urlbar::Retire() {
   spaces_changed_ = {};
   autocomplete_->Stop(AutocompleteStopReason::kClobbered);
   OverlayPipe<mojom::UrlbarHandler>::Detach(web_contents());
-  UpdateRects({});
+  // A bar that was never drawn has nothing to fade, and must stay unseen.
+  const bool drawn = layer()->opacity() == 1.f;
+  if (drawn)
+    UpdateRects({});
+  else
+    Conceal();
   if (page_)
     page_->Close();
-  exit_.Start(FROM_HERE, kExit,
+  exit_.Start(FROM_HERE, drawn ? kExit : base::TimeDelta(),
               base::BindOnce(&Urlbar::Remove, base::Unretained(this)));
 }
 

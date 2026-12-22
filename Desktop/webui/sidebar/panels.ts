@@ -6,7 +6,7 @@ const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
 const root = document.querySelector('main')!;
 let current: PanelModel|undefined;
-watchSurface('main, .picker, .back-button, .intro, .download, .container', handler);
+watchSurface('main, .picker, .back-button, .intro, .download, .container', handler, page.update);
 
 function element<K extends keyof HTMLElementTagNameMap>(
     tag: K, text = '', className = ''): HTMLElementTagNameMap[K] {

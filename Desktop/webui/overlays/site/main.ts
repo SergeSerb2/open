@@ -176,7 +176,7 @@ function render(model: SiteModel) {
   document.body.replaceChildren(panel);
 }
 
-watchSurface('.solid', handler);
 const page = new SitePageCallbackRouter();
+watchSurface('.solid', handler, page.update);
 page.update.addListener(render);
 handler.observe(page.$.bindNewPipeAndPassRemote());

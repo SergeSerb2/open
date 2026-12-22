@@ -9,7 +9,7 @@ if [[ "$version" != "$CHROMIUM_TAG" ]]; then
   echo "Expected Chromium $CHROMIUM_TAG, found $version" >&2
   exit 1
 fi
-for diff in "$desktop"/patches/0*-p2-*.patch; do
+for diff in "$desktop"/patches/[0-9]*-p2-*.patch; do
   patch -p1 -F0 -t -N < "$diff"
 done
 mkdir -p open/webui
@@ -18,10 +18,10 @@ printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HE
 printf 'inline constexpr char kOpenDesktopVersion[] = "%s";\n' "$OPEN_DESKTOP_VERSION" >> open/chromium_revision.h
 cp "$desktop/webui/prototype/compile.py" open/webui/
 cp "$desktop/webui/sidebar/"{BUILD.gn,page.html,page.ts,page.css,panels.html,panels.css,panels.ts,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css} open/webui/
-mkdir -p open/webui/sidebar open/webui/overlays/{compact,toast,urlbar}
-cp "$desktop/webui/sidebar/"{sidebar,calendar,media,model,render,folder-icon}.ts open/webui/sidebar/
+mkdir -p open/webui/sidebar open/webui/overlays/{toast,urlbar}
+cp "$desktop/webui/sidebar/"{sidebar,calendar,media,model,render,reveal,folder-icon,space-pager}.ts open/webui/sidebar/
 cp "$desktop/webui/overlays/surface.ts" open/webui/overlays/
-for name in compact toast urlbar; do
+for name in toast urlbar; do
   cp "$desktop/webui/overlays/$name/"{main.ts,model.ts,render.ts,"$name.css"} "open/webui/overlays/$name/"
 done
 cp "$desktop/webui/overlays/urlbar/urlbar.html" open/webui/overlays/urlbar/

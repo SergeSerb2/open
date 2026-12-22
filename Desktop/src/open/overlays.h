@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -55,8 +56,15 @@ void LayoutOverlays(BrowserView* view);
 void OverlayTabChanged(BrowserView* view, content::WebContents* contents);
 void FloatingSelection(BrowserWindowInterface* window);
 bool IsCompact(views::View* view);
-bool IsCompactDrawerShown(views::View* view);
-bool ShowCompactToolbar(views::View* view);
+// Where layout puts the sidebar and its header. SidebarReveal owns the value.
+struct SidebarPlacement {
+  // The floating card of Compact Mode, not the docked strip.
+  bool card = false;
+  // The sidebar covers the page, or is hidden. The page keeps its full width.
+  bool over_page = false;
+  bool operator==(const SidebarPlacement&) const = default;
+};
+SidebarPlacement GetSidebarPlacement(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
 class Urlbar;
 Urlbar* FloatingUrlbar(BrowserView* view);
@@ -75,21 +83,25 @@ std::optional<base::ListValue> ReadMenu(BrowserView* view);
 // Runs an enabled item of the open menu and closes it.
 bool ChooseMenuItem(BrowserView* view, const std::string& id);
 void CloseTabContextMenu(BrowserView* view);
-enum class ToolbarHold { kExtensionsMenu, kExtensionPopup };
-void HoldToolbar(BrowserWindowInterface* window, ToolbarHold hold, bool show);
 views::WebView* VisibleSidebar(BrowserView* view);
 bool ImplementsAction(std::string_view id);
 bool RunAction(BrowserWindowInterface* window, std::string_view id);
 void ReadOverlays(BrowserView* view, base::DictValue& state);
+// The sidebar offsets applied since the last call, one entry per frame.
+base::ListValue TakeRevealFrames(BrowserView* view);
+// Input outside `rects` passes through the native view of `contents`.
+void SetInputRects(content::WebContents* contents,
+                   const std::vector<gfx::RectF>& rects);
 void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done);
 
 #if BUILDFLAG(IS_MAC)
 #ifdef __OBJC__
 bool HandleOverlayEvent(NSEvent* event);
 #endif
-void SetNativeRects(content::WebContents* contents,
-                    const std::vector<gfx::RectF>& rects);
 void RaiseNativeView(content::WebContents* contents);
+// Runs when a menu other than the menu bar opens or closes in this app.
+base::ScopedClosureRunner ObserveMenuTracking(
+    base::RepeatingCallback<void(bool)> callback);
 // Keeps the native views of `front` above their siblings, last on top.
 void OrderNativeViews(const std::vector<content::WebContents*>& front);
 // True while the focused text field shows uncommitted input method text.

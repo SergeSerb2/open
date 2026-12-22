@@ -84,6 +84,7 @@
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/shortcuts.h"
+#include "open/sidebar_store.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
@@ -165,6 +166,7 @@ constexpr Command kCommands[] = {
     {"window.close", "window:i"},
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
+    {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
@@ -196,6 +198,8 @@ constexpr Command kCommands[] = {
     {"extensions.open_popup", "id:s window:i"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
+    {"sidebar.move",
+     "window:i ids:l section:s space:s? folder:s? neighbor:s? before:b?"},
     {"split.create", "tabs:l layout:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
@@ -600,13 +604,12 @@ void Layout(Window* window, Reply reply) {
                             "visible", child->IsDrawn() && !bounds.IsEmpty()));
     }
   };
-  // When compact is idle the real strip is hidden but remains laid out.
-  // A held drawer supplies its own sidebar and switcher bounds.
-  auto* sidebar = VisibleSidebar(view);
-  if (!sidebar || !IsCompact(view)) {
-    add("sidebar", view->vertical_tab_strip_region_view_for_testing());
-    sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-  }
+  // A hidden Compact Mode sidebar keeps its final bounds.
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  const bool sidebar_visible = sidebar->IsDrawn() && VisibleSidebar(view);
+  add("sidebar", view->vertical_tab_strip_region_view_for_testing());
+  regions.FindDict("sidebar")->Set("visible", sidebar_visible);
   // The address toolbar is the row containing the native URL field.
   if (auto* field = view->GetLocationBarView())
     add("toolbar", field->parent());
@@ -631,8 +634,7 @@ void Layout(Window* window, Reply reply) {
                              .Set("width", client.width())
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
-  auto* ui =
-      sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+  auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
     reply_layout.Set("missing", List().Append("regions.tab:*"));
     std::move(reply).Run(Success(Value(std::move(reply_layout))));
@@ -650,7 +652,7 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              const bool named = id == "space_switcher" || id == "sidebar" ||
+              const bool named = id == "space_switcher" ||
                                  id == "media_controls" || id == "new_tab";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
@@ -676,7 +678,7 @@ void Layout(Window* window, Reply reply) {
             std::move(done).Run(Success(Value(std::move(layout))));
           },
           std::move(reply), std::move(reply_layout), sidebar_bounds,
-          sidebar->IsDrawn()),
+          sidebar_visible),
       Rows()));
 }
 
@@ -1408,9 +1410,12 @@ void ClickSidebarSelector(Window* window,
   }
   const std::string& selector = *args.FindDict("target")->FindString("selector");
   std::string script = base::StrCat(
-      {"(() => { const el = document.querySelector(",
+      // Every Space keeps its list in the page. The pages that a switch does
+      // not show are inert, so a match in the current one comes first.
+      {"(() => { const all = [...document.querySelectorAll(",
        base::GetQuotedJSONString(selector),
-       "); if (!el) return null; const r = el.getBoundingClientRect();"
+       ")]; const el = all.find(e => !e.closest('[inert]')) ?? all[0];"
+       "if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
        "const x = Math.floor(r.x + r.width / 2);"
        "const y = Math.floor(r.y + r.height / 2);"
@@ -1780,6 +1785,37 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
   }
+  if (cmd == "sidebar.move") {
+    auto* window = FindWindow(*args.FindInt("window"));
+    if (!window)
+      return std::move(reply).Run(Error("no_such_window", "sidebar.move"));
+    std::vector<std::string> ids;
+    for (const auto& id : *args.FindList("ids")) {
+      if (!id.is_string())
+        return std::move(reply).Run(Error("invalid_args", "Invalid ID"));
+      ids.push_back(id.GetString());
+    }
+    auto text = [&](std::string_view key) {
+      const auto* value = args.FindString(key);
+      return value ? *value : std::string();
+    };
+    const auto section = text("section");
+    if (section != "essential" && section != "pinned" && section != "normal")
+      return std::move(reply).Run(Error("invalid_args", "Invalid section"));
+    auto reason = MoveItems(
+        window, ids,
+        {.section = section == "essential" ? TabKind::kEssential
+                    : section == "pinned"  ? TabKind::kPinned
+                                           : TabKind::kNormal,
+         .space = text("space"),
+         .folder = text("folder"),
+         .neighbor = text("neighbor"),
+         .before = args.FindBool("before").value_or(false)});
+    return std::move(reply).Run(
+        reason.empty() ? Success()
+                       : Error("rejected", "Cannot move items",
+                               Dict().Set("reason", reason)));
+  }
   if (cmd == "folder.create") {
     return std::move(reply).Run(CreateFolderCommand(args));
   }
@@ -2105,6 +2141,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           candidate->GetType() != Window::TYPE_NORMAL ||
           !WindowSpaces::From(candidate).synced())
         continue;
+      // Pins that are still missing would look like pins the user deleted.
+      if (!SidebarStore::For(candidate->GetProfile())->ready()) {
+        return std::move(reply).Run(
+            Error("rejected", "The sidebar is still loading",
+                  Dict().Set("reason", "sidebar-loading")));
+      }
       auto result =
           cmd == "device_sync.project"
               ? ProjectSidebar(candidate, uploaded)
@@ -2474,6 +2516,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return Layout(window,
                   base::BindOnce(&CaptureLayout, window->GetWeakPtr(),
                                  *args.FindString("path"), std::move(reply)));
+  }
+  if (cmd == "ui.reveal_frames") {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("frames", TakeRevealFrames(view)))));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));

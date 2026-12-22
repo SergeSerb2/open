@@ -106,7 +106,7 @@ void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
   material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
-void SetNativeRects(content::WebContents* contents,
+void SetInputRects(content::WebContents* contents,
                     const std::vector<gfx::RectF>& rects) {
   NSView* view = contents->GetNativeView().GetNativeNSView();
   NSBezierPath* region = [NSBezierPath bezierPath];
@@ -127,6 +127,30 @@ void RaiseNativeView(content::WebContents* contents) {
   if (!superview || superview.subviews.lastObject == view)
     return;
   [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
+}
+
+base::ScopedClosureRunner ObserveMenuTracking(
+    base::RepeatingCallback<void(bool)> callback) {
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+  id opened = [center
+      addObserverForName:NSMenuDidBeginTrackingNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification* event) {
+                if (event.object != NSApp.mainMenu)
+                  callback.Run(true);
+              }];
+  id closed = [center addObserverForName:NSMenuDidEndTrackingNotification
+                                  object:nil
+                                   queue:nil
+                              usingBlock:^(NSNotification* event) {
+                                if (event.object != NSApp.mainMenu)
+                                  callback.Run(false);
+                              }];
+  return base::ScopedClosureRunner(base::BindOnce(^{
+    [center removeObserver:opened];
+    [center removeObserver:closed];
+  }));
 }
 
 void OrderNativeViews(const std::vector<content::WebContents*>& front) {

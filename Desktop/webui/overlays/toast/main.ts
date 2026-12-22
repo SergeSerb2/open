@@ -16,7 +16,7 @@ const render = mountToasts(document.body, {
   setHovered: (id, value) => handler.setHovered(id, value),
   dismissComplete: (id, revision) => handler.dismissComplete(id, revision),
 });
-watchSurface('[data-open=toast]', handler);
+watchSurface('[data-open=toast]', handler, page.update);
 page.update.addListener(toasts => {
   const items: ToastItem[] = toasts.map(item => ({
     ...item, description: null, button: null,

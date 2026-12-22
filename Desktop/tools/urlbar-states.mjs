@@ -152,9 +152,9 @@ const kStress = ['', '#ffd500', '#00ff5a', '#ff00c8', '#0000ff', '#000000', '#ff
 
 const kStub = `
 const on = {};
-const listen = name => ({addListener: cb => { on[name] = cb; return 1; }});
+const listen = name => ({addListener: cb => (on[name] ??= []).push(cb)});
 window.calls = [];
-window.send = (name, value) => on[name](value);
+window.send = (name, value) => on[name].forEach(cb => cb(value));
 const handler = new Proxy({}, {get: (_, name) => (...values) => {
   if (name !== 'setSolidRects') window.calls.push([name, ...values]);
 }});
@@ -255,11 +255,12 @@ function serve() {
   return new Promise(done => server.listen(0, '127.0.0.1', () => done(server)));
 }
 
-let displays = 90 + process.pid % 400;
 async function browser() {
-  const display = `:${displays++}`;
-  children.push(spawn('Xvfb', [display, '-screen', '0', '1600x1000x24'], {stdio: 'ignore'}));
-  await sleep(400);
+  // The server picks a free display, because other runs have their own.
+  const xvfb = spawn('Xvfb', ['-displayfd', '3', '-screen', '0', '1600x1000x24'],
+      {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
+  children.push(xvfb);
+  const display = `:${String(await new Promise(done => xvfb.stdio[3].once('data', done))).trim()}`;
   const chrome = spawn(kChrome, ['--no-sandbox', '--no-first-run', '--ozone-platform=x11',
     '--force-color-profile=srgb', '--remote-debugging-port=0', '--window-size=1400,960',
     `--user-data-dir=${join(work, `profile${display}`)}`, 'about:blank'],
