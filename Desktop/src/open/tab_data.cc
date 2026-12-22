@@ -911,10 +911,12 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
   };
   int start = 0;
   std::vector<Path> section;
-  for (int i = 0; i < strip.count(); ++i) {
-    if (i >= moving && i < moving + moving_count)
+  int i = -1;
+  // GetTabAtIndex() counts from the first tab at each call.
+  for (auto* other_tab : strip) {
+    if (++i >= moving && i < moving + moving_count)
       continue;
-    const auto& data = OpenTabData::From(strip.GetTabAtIndex(i));
+    const auto& data = OpenTabData::From(other_tab);
     const auto other = rank(data.kind(), data.space());
     start += other < target;
     if (other == target)

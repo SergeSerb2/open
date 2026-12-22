@@ -86,6 +86,7 @@ function row(data: Row): Tab {
     muted: data.muted,
     sublabel: data.sublabel,
     agent: data.agent,
+    unread: data.unread,
     changedUrl: data.changedUrl && {
       favicon: data.changedUrl.faviconUrl,
       title: data.changedUrl.title,

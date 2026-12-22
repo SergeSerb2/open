@@ -128,7 +128,7 @@ export const surfaces = [
   ...panes.map(([id]) => settings(id)),
   {name: 'app-menu', ...panels, size: [340, 420], sent: [panel('app-menu', '', {items: [item('new-window', 'New Window'), item('library', 'Library'), item('settings', 'Settings'), item('about', 'About Open Desktop')]})]},
   {name: 'about', ...panels, size: [280, 398], sent: [panel('about', 'ready', {titlebarHeight: 28, title: 'Open Desktop', message: 'An update is ready.', navigation: [item('restart', 'Restart', '', true)],
-    items: [item('copy', '1.0 (arm64)', 'Chromium 160.0.8195.19'), item('community', 'Community'), item('notes', 'Release notes'), item('donate', 'Donate'),
+    items: [item('copy', '1.0 (arm64)', 'Chromium 160.0.8195.19'), item('community', 'Community'), item('notes', 'What’s new'), item('donate', 'Donate'),
       item('issue', 'Report an issue'), item('license', 'Licenses'), item('rights', 'Rights'), item('privacy', 'Privacy policy')]})]},
   ...[false, true].map(named => ({
     name: named ? 'little-strip-work' : 'little-strip-default', ...panels, size: [700, 148],
@@ -170,4 +170,9 @@ export const surfaces = [
     sent: [panel('welcome', section, {title, accent: '', backEnabled: section !== 'splash' && section !== 'import', ...extra})]})),
   {name: 'page-share', path: 'page.html', size: [900, 560], floats: true, sent: [page({shareType: 'space', title: 'Morning', author: 'Shared with you', rows: [
     {depth: 0, label: 'Plans', folder: true}, {depth: 1, label: 'Crew list', folder: false}, {depth: 0, label: 'Launch field', folder: false}]})]},
+  // The pages of the app: every Space color that has its own rules, and the stops of the flight.
+  ...['sky', 'flame', 'meadow', 'none'].map(space => ({name: 'basics-' + space, path: `pages/basics.html?done=0,3&space=${space}`, size: [1200, 860]})),
+  {name: 'basics-peek', path: 'pages/peek.html', size: [900, 640]},
+  ...[0, 1, 5].map(stop => ({name: 'news-' + stop, path: 'pages/news.html', size: [1200, 860], ready: 900, act: `document.querySelectorAll('.knot')[${stop}].click()`})),
+  {name: 'news-list', path: 'pages/news.html', size: [1200, 1000], ready: 900, act: `document.querySelector('.list').scrollIntoView({behavior: 'instant'}); document.querySelector('details').open = true`},
 ];

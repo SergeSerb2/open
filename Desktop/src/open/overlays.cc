@@ -65,9 +65,11 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
+#include "open/basics.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
+#include "open/pages.h"
 #include "open/panels.h"
 #include "open/peek.h"
 #include "open/peek_stack.h"
@@ -493,9 +495,11 @@ void RunTabMenuItem(BrowserView* browser_view,
         }
       }
       if (panes.size() < 2) {
-        SplitWithNewTab({tab}, "vsep");
+        if (SplitWithNewTab({tab}, "vsep").empty())
+          RecordMove(browser->GetProfile(), kMoveSplit);
       }
       if (panes.size() >= 2) {
+        RecordMove(browser->GetProfile(), kMoveSplit);
         CreateSplit(std::move(panes), "vsep");
       }
     }
@@ -1126,7 +1130,12 @@ class Host : public views::View,
       GetWidget()->Close();
   }
   void NewTab() override { RunAction(window(), "new-tab"); }
+  void AttemptMove(std::string_view move,
+                   content::WebContents* page) override {
+    open_desktop::AttemptMove(window(), move, page);
+  }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
+  bool IsSetupOpen() override { return panels.Find("welcome"); }
   void ToggleLibrary() override {
     CloseMenu();
     DismissUrlbar();
@@ -1477,6 +1486,7 @@ class Host : public views::View,
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
+    RecordMove(window()->GetProfile(), kMoveBar);
     if (newtab)
       WindowSpaces::From(window()).NotifyChanged();
     SyncZOrder();
@@ -2342,14 +2352,17 @@ bool RunAction(Window* window, std::string_view id) {
     const auto* layout = id == "split-view-grid"         ? "grid"
                          : id == "split-view-horizontal" ? "hsep"
                                                          : "vsep";
-    return (panes.size() == 1 || id == "new-empty-split-view"
-                ? SplitWithNewTab(std::move(panes), layout)
-                : CreateSplit(std::move(panes), layout))
-        .empty();
+    const auto error = panes.size() == 1 || id == "new-empty-split-view"
+                           ? SplitWithNewTab(std::move(panes), layout)
+                           : CreateSplit(std::move(panes), layout);
+    if (error.empty())
+      RecordMove(window->GetProfile(), kMoveSplit);
+    return error.empty();
   }
-  if (id == "compact-mode-toggle")
+  if (id == "compact-mode-toggle") {
+    RecordMove(window->GetProfile(), kMoveCompact);
     host->prefs()->SetBoolean("open.compact", !host->compact);
-  else if (id == "compact-mode-show-sidebar") {
+  } else if (id == "compact-mode-show-sidebar") {
     if (!IsCompact(view))
       return false;
     host->reveal.SetHold(Hold::kUserShow,

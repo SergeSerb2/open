@@ -34,6 +34,7 @@ export interface Weather {
   wind: number;
   lean: number;      // how far the wind leans the balloon, in radians
   calm: number;      // 1 is a flat sail with the true colors of the page
+  night: number;     // outside: 0 is day, .5 is dusk, 1 is night with lit balloons
   page: number;      // which picture is on the sail; 1.5 is halfway from picture 1 to 2
 }
 
@@ -62,7 +63,7 @@ export function pixels(width: number, height: number, ratio: number): [number, n
 export class Lift {
   readonly weather: Weather = {
     front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0, page: 0};
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0, night: 0, page: 0};
   // What the world outside is built with. A page can give the sail its own height
   // for each metre of width, and place the other balloons; there are always eleven.
   world: {shape?: number, others: typeof FLEET} = {others: FLEET};

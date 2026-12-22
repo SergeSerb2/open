@@ -120,8 +120,11 @@
 #include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
+#include "open/basics.h"
 #include "open/little_window.h"
+#include "open/news.h"
 #include "open/overlays.h"
+#include "open/pages.h"
 #include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
@@ -209,11 +212,9 @@ struct AboutLink {
   const char* label;
   const char* url;
 };
-constexpr char kReleaseNotes[] =
-    "https://github.com/SergeSerb2/open/releases";
 constexpr AboutLink kAboutLinks[] = {
     {"community", "Community", "https://github.com/SergeSerb2/open"},
-    {"notes", "Release notes", kReleaseNotes},
+    {"notes", "What’s new", kNewsUrl},
     {"donate", "Donate", "https://github.com/sponsors/SergeSerb2"},
     {"issue", "Report an issue",
      "https://github.com/SergeSerb2/open/issues/new"},
@@ -249,6 +250,8 @@ constexpr Setting kSettings[] = {
      "open.check_default_browser"},
     {"general", "warn-on-quit", "Confirm before quitting with shortcut",
      "open.warn_on_quit_shortcut"},
+    {"general", "news-after-update", "Open What’s new after an update",
+     kNewsPref},
     {"general", "library", "Enable Library", "open.library.enabled"},
     {"general", "downloads", "Download location"},
     {"general", "sync", "Device Sync"},
@@ -1669,6 +1672,7 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean("open.spaces.continue_where_left_off"));
   p.Set("check_default_browser",
         prefs()->GetBoolean("open.check_default_browser"));
+  p.Set("news_after_update", prefs()->GetBoolean(kNewsPref));
   p.Set("warn_on_quit", prefs()->GetBoolean("open.warn_on_quit_shortcut"));
   p.Set("library_enabled", prefs()->GetBoolean("open.library.enabled"));
   base::FilePath dl_dir = prefs()->GetFilePath(prefs::kDownloadDefaultDirectory);
@@ -2753,6 +2757,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
       auto weak = weak_.GetWeakPtr();
       {
         base::AutoReset<bool> keep(&keep_open_, true);
+        RecordMove(browser->GetProfile(), kMoveSpace);
         ActivateSpace(browser, *space);
       }
       std::move(callback).Run(JsonOk());
@@ -2975,6 +2980,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
       prefs()->SetBoolean("open.spaces.continue_where_left_off", val->GetBool());
     } else if (*key == "check_default_browser" && val->is_bool()) {
       prefs()->SetBoolean("open.check_default_browser", val->GetBool());
+    } else if (*key == "news_after_update" && val->is_bool()) {
+      prefs()->SetBoolean(kNewsPref, val->GetBool());
     } else if (*key == "warn_on_quit" && val->is_bool()) {
       prefs()->SetBoolean("open.warn_on_quit_shortcut", val->GetBool());
     } else if (*key == "library_enabled" && val->is_bool()) {
@@ -3428,9 +3435,14 @@ void Panel::HandleSettingsCommand(const std::string& action,
   }
 
   if (action == "settings.release_notes") {
-    const std::string notes = updates::GetStatus().notes_url;
-    if (auto* target = DialogTarget(profile_))
-      NavigateTo(target, GURL(notes.empty() ? kReleaseNotes : notes));
+    // The address comes from the update feed.
+    const GURL notes(updates::GetStatus().notes_url);
+    if (auto* target = DialogTarget(profile_)) {
+      if (notes.SchemeIsHTTPOrHTTPS())
+        NavigateTo(target, notes);
+      else
+        ShowNews(target);
+    }
     return std::move(callback).Run(JsonOk());
   }
 
@@ -3474,15 +3486,19 @@ void Panel::Activate(const std::string& id) {
       } else if (update_action_ == "Download") {
         if (auto* target = DialogTarget(profile))
           NavigateTo(target,
-                     GURL(kReleaseNotes));
+                     GURL(kReleasesUrl));
       } else {
         CheckForUpdate();
       }
     } else {
       for (const auto& link : kAboutLinks) {
         if (id == link.id) {
-          if (auto* target = DialogTarget(profile))
-            NavigateTo(target, GURL(link.url));
+          if (auto* target = DialogTarget(profile)) {
+            if (id == "notes")
+              ShowNews(target);
+            else
+              NavigateTo(target, GURL(link.url));
+          }
           break;
         }
       }
@@ -3560,6 +3576,7 @@ void Panel::Activate(const std::string& id) {
       auto weak = weak_.GetWeakPtr();
       {
         base::AutoReset<bool> keep(&keep_open_, true);
+        RecordMove(browser->GetProfile(), kMoveSpace);
         ActivateSpace(browser, *space);
       }
       if (weak)
@@ -3870,7 +3887,6 @@ void Panel::Settle() {
   settled_ = true;
   auto* browser = window();
   auto* strip = browser->GetTabStripModel();
-  auto* starter = strip->GetActiveTab();
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
@@ -3914,8 +3930,8 @@ void Panel::Settle() {
     data.ApplyIdentity(essential, url, app.text, data.container(),
                        "data:image/svg+xml;base64," + base::Base64Encode(svg));
   }
-  if (starter && !starter->IsPinned() && !ZenSidebarAdded())
-    (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
+  if (!ZenSidebarAdded())
+    FileBasics(browser);
 }
 
 void Panel::Land(LandCallback callback) {
@@ -4030,16 +4046,24 @@ void Panels::MaybeWelcome() {
   auto* profile = owner_->browser()->GetProfile();
   auto* prefs = profile->GetPrefs();
   auto* command = base::CommandLine::ForCurrentProcess();
-  if (profile->IsOffTheRecord() || prefs->GetBoolean(kSeen) ||
+  if (profile->IsOffTheRecord() ||
       WindowSpaces::From(owner_->browser()).little() ||
-      (command->HasSwitch("no-first-run") && !prefs->HasPrefPath(kSeen)) ||
       command->HasSwitch("kiosk"))
     return;
+  if (prefs->GetBoolean(kSeen)) {
+    ShowNewsAfterUpdate(owner_->browser());
+    return;
+  }
+  if (command->HasSwitch("no-first-run") && !prefs->HasPrefPath(kSeen))
+    return;
   prefs->SetBoolean(kSeen, true);
+  SkipNews();
   if (command->HasSwitch("headless") && !command->HasSwitch("automation-socket"))
     return;
   owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1440, 900)));
   Show("welcome");
+  // The setup hides the page until the balloon lands. It is ready by then.
+  PrepareBasics(owner_->browser());
 }
 
 Panel* Panels::Find(const std::string& kind) const {

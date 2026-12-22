@@ -1,0 +1,187 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -1762,6 +1762,9 @@
+       <message name="IDS_CHROME_ENTERPRISE_RELEASE_NOTES" desc="Menu item to open the Chrome Enterprise and Education release notes.">
+         Chrome Enterprise release notes
+       </message>
++      <message name="IDS_OPEN_BASICS" desc="The text label of the Help menu item which opens the page with the first things to try in the browser.">
++        Open basics
++      </message>
+       <message name="IDS_CHROME_WHATS_NEW" desc="The text label of the Help menu item which takes the user to the Chrome What's New page.">
+         What's new
+       </message>
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1083,6 +1083,7 @@
+       "//open/library_media.cc",
+       "//open/library_media.h",
+       "//open/chromium_revision.h",
++      "//open/pages.cc",
+       "//open/link_route.cc",
+       "//open/link_route.h",
+       "//open/little_window.cc",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -98,6 +98,7 @@
+ #include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_ui.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser.h"
+ #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
++#include "open/pages_ui.h"
+ #include "open/sidebar_ui.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/autofill/core/browser/ml_model/logging/autofill_ml_internals.mojom.h"
+@@ -601,6 +602,9 @@
+ 
+   registry.ForWebUI<open_desktop::OverlayUI>()
+       .Add<open_desktop::mojom::Glance>();
++  registry.ForWebUI<open_desktop::PagesUI>()
++      .Add<open_desktop::mojom::BasicsHandler>()
++      .Add<open_desktop::mojom::NewsHandler>();
+   registry.ForWebUI<open_desktop::SidebarUI>()
+       .Add<open_desktop::mojom::Sidebar>()
+       .Add<open_desktop::mojom::SiteHandler>()
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -1826,6 +1826,7 @@
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
+   registry->RegisterBooleanPref("open.protected_media.enabled", false);
++  registry->RegisterStringPref("open.news.version", "");
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.
+@@ -2339,6 +2340,8 @@
+   registry->RegisterStringPref("open.layout", "single");
+   registry->RegisterBooleanPref("open.recommended_perf", true);
+   registry->RegisterBooleanPref("open.welcome.seen", false);
++  registry->RegisterListPref("open.basics.done");
++  registry->RegisterBooleanPref("open.news.after_update", true);
+   registry->RegisterIntegerPref("open.little.width", 1185);
+   registry->RegisterIntegerPref("open.little.height", 832);
+   registry->RegisterBooleanPref("open.little.intro_dismissed", false);
+--- a/chrome/browser/ui/browser_actions.cc
++++ b/chrome/browser/ui/browser_actions.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_actions.h"
++#include "open/pages.h"
+ #include "open/tab_actions.h"
+ 
+ #include <memory>
+@@ -5260,27 +5261,30 @@
+           .Build());
+ #endif
+ 
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   root_action_item_->AddChild(
+       actions::ActionItem::Builder(
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
+-                chrome::ShowChromeTips(bwi);
++                open_desktop::ShowBasics(bwi);
+               },
+               bwi))
+           .SetActionId(kActionChromeTips)
++          .SetText(
++              GetCleanTitleText(l10n_util::GetStringUTF16(IDS_OPEN_BASICS)))
++          .SetTooltipText(
++              GetCleanTooltipText(l10n_util::GetStringUTF16(IDS_OPEN_BASICS)))
++          .SetImage(ui::ImageModel::FromVectorIcon(
++              features::IsRoundedIconsEnabled() ? kHelpCustomIcon
++                                                : kHelpMenuOldIcon))
+           .Build());
+-#endif
+ 
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && \
+-    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
+   root_action_item_->AddChild(
+       actions::ActionItem::Builder(
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
+-                chrome::ShowChromeWhatsNew(bwi);
++                open_desktop::ShowNews(bwi);
+               },
+               bwi))
+           .SetActionId(kActionChromeWhatsNew)
+@@ -5292,7 +5296,6 @@
+               features::IsRoundedIconsEnabled() ? kReleaseAlertIcon
+                                                 : kReleaseAlertOldIcon))
+           .Build());
+-#endif
+ 
+   root_action_item_->AddChild(
+       actions::ActionItem::Builder(
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -1416,10 +1416,11 @@
+   command_updater_->UpdateCommandEnabled(IDC_EDIT_SEARCH_ENGINES, show_main_ui);
+   command_updater_->UpdateCommandEnabled(IDC_VIEW_PASSWORDS, show_main_ui);
+   command_updater_->UpdateCommandEnabled(IDC_ABOUT, show_main_ui);
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-  command_updater_->UpdateCommandEnabled(IDC_CHROME_TIPS, show_main_ui);
++  // The pages of the app do not open in a Private or Guest window. There
++  // "What's new" opens the releases on the web.
++  command_updater_->UpdateCommandEnabled(
++      IDC_CHROME_TIPS, show_main_ui && !profile()->IsOffTheRecord());
+   command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_main_ui);
+-#endif
+   command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB, show_main_ui);
+   command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB_SCREENSHOT,
+                                          show_main_ui);
+--- a/chrome/browser/ui/cocoa/main_menu_builder.mm
++++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
+@@ -629,6 +629,8 @@
+                         .command_id(IDC_REPORT_UNSAFE_SITE));
+   }
+ #endif
++  items.push_back(Item(IDS_OPEN_BASICS).command_id(IDC_CHROME_TIPS));
++  items.push_back(Item(IDS_CHROME_WHATS_NEW).command_id(IDC_CHROME_WHATS_NEW));
+   items.push_back(Item(IDS_HELP_MAC)
+                       .string_format_1(product_name)
+                       .command_id(IDC_HELP_PAGE_VIA_MENU));
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -2530,6 +2530,10 @@
+   SetElementIdentifierAt(GetIndexOfCommandId(kHelpMenuPlaceholder).value(),
+                          kHelpMenuItem);
+ #else
++  if (!browser_->GetProfile()->IsOffTheRecord()) {
++    AddItemWithStringId(IDC_CHROME_TIPS, IDS_OPEN_BASICS);
++  }
++  AddItemWithStringId(IDC_CHROME_WHATS_NEW, IDS_CHROME_WHATS_NEW);
+ #if BUILDFLAG(IS_CHROMEOS)
+   AddItem(IDC_ABOUT, l10n_util::GetStringUTF16(IDS_ABOUT));
+ #else
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
+@@ -1277,6 +1277,10 @@
+             },
+             {.element_id = AppMenuModel::kHelpMenuItem});
+ #else
++        if (!browser_window_interface->GetProfile()->IsOffTheRecord()) {
++          section.AddAction(kActionChromeTips);
++        }
++        section.AddAction(kActionChromeWhatsNew);
+         section.AddAction(kActionAbout);
+ #endif
+ 
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_metrics.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_metrics.cc
+@@ -404,13 +404,13 @@
+     case kActionFeedback:
+       RecordAction(MENU_ACTION_FEEDBACK, "Feedback");
+       break;
++#endif
+     case kActionChromeTips:
+       RecordAction(MENU_ACTION_CHROME_TIPS, "ChromeTips");
+       break;
+     case kActionChromeWhatsNew:
+       RecordAction(MENU_ACTION_CHROME_WHATS_NEW, "ChromeWhatsNew");
+       break;
+-#endif
+ 
+     case kActionToggleRequestTabletSite:
+       RecordAction(MENU_ACTION_TOGGLE_REQUEST_TABLET_SITE, "RequestTabletSite");

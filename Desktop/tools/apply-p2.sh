@@ -24,6 +24,9 @@ cp "$desktop/webui/overlays/"{elements,surface}.ts open/webui/overlays/
 mkdir -p open/webui/lift open/webui/welcome
 cp "$desktop/webui/lift/"*.ts open/webui/lift/
 cp "$desktop/webui/welcome/"*.{ts,css,jpg} open/webui/welcome/
+mkdir -p open/webui/pages
+cp "$desktop/webui/pages/"*.{ts,css,html,jpg} open/webui/pages/
+cp "$desktop/site/content/releases.json" open/webui/pages/
 for name in toast urlbar; do
   cp "$desktop/webui/overlays/$name/"{main.ts,model.ts,render.ts,"$name.css"} "open/webui/overlays/$name/"
 done

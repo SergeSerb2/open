@@ -32,6 +32,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "open/archive.h"
+#include "open/basics.h"
 #include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -104,27 +105,35 @@ void ArrangeStrip(BrowserWindowInterface* window,
         InSidebar(spaces, tab) && seen.insert(id).second)
       plan.push_back(tab);
   }
+  // Asking the strip for each place would count from its first tab each time.
+  Panes strip_tabs(strip->begin(), strip->end());
   for (const bool all : {false, true}) {
-    int place = 0;
+    size_t place = 0;
     for (auto* tab : plan) {
       const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
       if (panes.front() != tab)
         continue;
-      const int size = static_cast<int>(panes.size());
-      while (place < strip->count() &&
-             !InSidebar(spaces, strip->GetTabAtIndex(place)))
+      while (place < strip_tabs.size() &&
+             !InSidebar(spaces, strip_tabs[place]))
         ++place;
-      const int from = strip->GetIndexOfTab(tab);
-      if (from != place && (all || std::ranges::contains(moved, tab))) {
+      if (place < strip_tabs.size() && strip_tabs[place] == tab) {
+        place += panes.size();
+        continue;
+      }
+      if (all || std::ranges::contains(moved, tab)) {
+        const int from = strip->GetIndexOfTab(tab);
+        const int target = static_cast<int>(place);
         // The tabs above the place go up by one unit when this one leaves.
-        const int to = from < place ? place - size : place;
+        const int to =
+            from < target ? target - static_cast<int>(panes.size()) : target;
         if (tab->IsSplit())
           strip->MoveSplitTo(*tab->GetSplit(), to, tab->IsPinned(),
                              std::nullopt);
         else
           strip->MoveWebContentsAt(from, to, /*select_after_move=*/false);
+        strip_tabs.assign(strip->begin(), strip->end());
       }
-      place = strip->GetIndexOfTab(tab) + size;
+      place = strip->GetIndexOfTab(tab) + panes.size();
     }
   }
 }
@@ -616,6 +625,7 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
       SetTabKind(peek, TabKind::kPinned);
   }
   panes.push_back(peek);
+  RecordMove(window->GetProfile(), kMoveSplit);
   CreateSplit(std::move(panes), "vsep");
   // The source page is on screen again. The rest of its stack has no place
   // there.
@@ -687,6 +697,7 @@ void ToggleSplit(tabs::TabInterface* tab) {
   if (active != tab) {
     auto panes = active->IsSplit() ? SplitPanes(active) : Panes{active};
     panes.push_back(tab);
+    RecordMove(tab->GetBrowserWindowInterface()->GetProfile(), kMoveSplit);
     CreateSplit(std::move(panes), "vsep");
   }
 }
@@ -842,6 +853,8 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
     if (index >= list.size()) {
       return false;
     }
+    if (list[index].id != spaces.active())
+      RecordMove(window->GetProfile(), kMoveSpace);
     ActivateSpace(window, list[index]);
     return true;
   }
@@ -863,6 +876,7 @@ void CycleSpace(BrowserWindowInterface* window, bool next) {
                                "open.spaces.wrap_around")))
     return;
   index = (index + (next ? 1 : list.size() - 1)) % list.size();
+  RecordMove(window->GetProfile(), kMoveSpace);
   ActivateSpace(window, list[index], /*cycling=*/true);
 }
 
@@ -903,24 +917,25 @@ bool MoveTab(tabs::TabInterface* tab, const Space& space) {
 
 namespace {
 
+// The pinned items of each folder, or of each Space outside its folders.
 using PinnedGroups =
-    std::map<std::optional<std::string>, std::vector<PinnedItem>>;
+    std::map<std::pair<std::string, std::optional<std::string>>,
+             std::vector<PinnedItem>>;
 
 PinnedGroups CollectPinnedItems(BrowserWindowInterface* window,
-                                const std::string& space,
                                 const std::vector<std::string>& items) {
   PinnedGroups siblings;
   const auto& state = WindowSpaces::From(window);
   for (const auto& id : items) {
     if (const auto* folder = state.FindFolder(id)) {
-      if (folder->space == space)
-        siblings[folder->parent].push_back({nullptr, folder, {}});
+      siblings[{folder->space, folder->parent}].push_back(
+          {nullptr, folder, {}});
       continue;
     }
     auto* tab = OpenTabData::Find(window->GetProfile(), id);
     const auto& data = OpenTabData::From(tab);
-    if (data.kind() == TabKind::kPinned && data.space() == space)
-      siblings[data.folder()].push_back({tab, nullptr, {}});
+    if (data.kind() == TabKind::kPinned)
+      siblings[{data.space(), data.folder()}].push_back({tab, nullptr, {}});
   }
   return siblings;
 }
@@ -1401,25 +1416,28 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
 
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space) {
-  return PinnedItems(window, space, SidebarItems(window));
+  return std::move(PinnedItems(window, SidebarItems(window))[space]);
 }
 
-std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
-                                    const std::string& space,
-                                    const std::vector<std::string>& items) {
-  auto siblings = CollectPinnedItems(window, space, items);
+std::map<std::string, std::vector<PinnedItem>> PinnedItems(
+    BrowserWindowInterface* window,
+    const std::vector<std::string>& items) {
+  auto siblings = CollectPinnedItems(window, items);
   auto nest =
-      [&](auto&& self,
+      [&](auto&& self, const std::string& space,
           const std::optional<std::string>& parent) -> std::vector<PinnedItem> {
-    auto items = std::move(siblings[parent]);
-    for (auto& item : items) {
+    auto children = std::move(siblings[{space, parent}]);
+    for (auto& item : children) {
       if (item.folder) {
-        item.children = self(self, item.folder->id);
+        item.children = self(self, space, item.folder->id);
       }
     }
-    return items;
+    return children;
   };
-  return nest(nest, std::nullopt);
+  std::map<std::string, std::vector<PinnedItem>> pinned;
+  for (const auto& space : WindowSpaces::From(window).all())
+    pinned.emplace(space.id, nest(nest, space.id, std::nullopt));
+  return pinned;
 }
 
 namespace {

@@ -438,8 +438,10 @@ std::string_view SidebarStore::Notice() const {
 bool SidebarStore::Settled() const {
   if (state_ == State::kLoading)
     return false;
-  // Without a window there is nothing to put the pins in.
-  return state_ != State::kReady || Windows().empty() || ready();
+  // Without a window there is nothing to put the pins in. A session can still
+  // replace the blank tab of a window that is already open.
+  return state_ != State::kReady || Windows().empty() ||
+         (ready() && !SessionRestore::IsRestoring(profile_));
 }
 
 void SidebarStore::WhenSettled(base::OnceClosure callback) {
@@ -635,7 +637,7 @@ void SidebarStore::Update() {
       }))
     return;
   const bool was_ready = ready();
-  if (!Seed(windows.front())) {
+  if (!Seed(windows.front()) || SessionRestore::IsRestoring(profile_)) {
     timer_.Start(FROM_HERE, kRetryDelay,
                  base::BindOnce(&SidebarStore::Update, base::Unretained(this)));
   }

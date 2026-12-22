@@ -1,4 +1,6 @@
 #include "open/automation/commands.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
@@ -64,6 +66,7 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
@@ -125,6 +128,7 @@
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
@@ -226,6 +230,7 @@ constexpr Command kCommands[] = {
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
     {"ui.menu_bar", "window:i item:s"},
+    {"ui.app_menu", "window:i item:s"},
     {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
@@ -3293,6 +3298,28 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
 #else
     return std::move(reply).Run(Error("not_implemented", cmd));
 #endif
+  }
+  if (cmd == "ui.app_menu") {
+    const auto& item = *args.FindString("item");
+    if (item != "basics" && item != "news") {
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected basics|news"));
+    }
+    auto* menu = BrowserView::GetBrowserViewForBrowser(window)
+                     ->toolbar_button_provider()
+                     ->GetAppMenuControl();
+    menu->ShowMenu();
+    auto* row = menu->GetRootMenuItemViewForTesting()->GetMenuItemByID(
+        item == "basics" ? kActionChromeTips : kActionChromeWhatsNew);
+    const bool offered = row && row->GetEnabled();
+    // What a click on the row does, with its count in the metrics.
+    if (offered) {
+      menu->ExecuteCommandForTesting(
+          item == "basics" ? IDC_CHROME_TIPS : IDC_CHROME_WHATS_NEW, 0);
+    }
+    menu->CloseMenu();
+    return std::move(reply).Run(
+        offered ? Success() : Error("not_visible", "The menu has no such item"));
   }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);

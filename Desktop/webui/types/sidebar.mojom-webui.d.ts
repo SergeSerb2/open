@@ -24,6 +24,7 @@ export interface Row {
   splitId: string | null;
   sublabel: string | null;
   agent: boolean;
+  unread: boolean;
   peek: Peek | null;
 }
 

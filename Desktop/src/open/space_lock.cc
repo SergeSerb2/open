@@ -131,7 +131,9 @@ SpaceLock::SpaceLock(Profile* profile) : profile_(profile->GetWeakPtr()) {
                    ->AddPowerSuspendObserverAndReturnSuspendedState(this);
   screen_subscription_ = ui::AddScreenLockCallback(
       base::BindRepeating(&SpaceLock::OnScreenLock, weak_.GetWeakPtr()));
-  if (!profile->GetPrefs()->GetDict(kProtected).empty())
+  for (const auto [id, value] : profile->GetPrefs()->GetDict(kProtected))
+    protected_.insert(id);
+  if (!protected_.empty())
     poll_.Start(FROM_HERE, base::Seconds(1), this, &SpaceLock::Poll);
 }
 
@@ -140,7 +142,7 @@ SpaceLock::~SpaceLock() {
 }
 
 bool SpaceLock::Enabled(const std::string& id) const {
-  return profile_ && profile_->GetPrefs()->GetDict(kProtected).contains(id);
+  return protected_.contains(id);
 }
 
 bool SpaceLock::Locked(const std::string& id) const {
@@ -152,15 +154,17 @@ void SpaceLock::SetEnabled(const std::string& id, bool enabled) {
   {
     ScopedDictPrefUpdate update(prefs, kProtected);
     if (enabled) {
+      protected_.insert(id);
       unlocked_.insert(id);
       update->Set(id, true);
     } else {
+      protected_.erase(id);
       unlocked_.erase(id);
       update->Remove(id);
     }
   }
   prefs->CommitPendingWrite();
-  if (prefs->GetDict(kProtected).empty()) {
+  if (protected_.empty()) {
     poll_.Stop();
     idle_ = false;
     ask_on_return_ = false;

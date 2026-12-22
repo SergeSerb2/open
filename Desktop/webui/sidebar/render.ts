@@ -141,6 +141,7 @@ function updateTab(tab: HTMLElement, data: Tab, kind: TabKind, duplicate: boolea
   toggle(tab, "audible", data.audible);
   toggle(tab, "muted", muted);
   toggle(tab, "agent", !!data.agent);
+  toggle(tab, "unread", !!data.unread);
   find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
   const sublabel = data.sublabel || (data.changedUrl ? resetHint(duplicate) : "");
   toggle(tab, "custom-sublabel", Boolean(data.sublabel));
@@ -148,7 +149,7 @@ function updateTab(tab: HTMLElement, data: Tab, kind: TabKind, duplicate: boolea
   toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
   tab.setAttribute("aria-selected", String(data.active));
   tab.setAttribute("aria-label", data.title + (data.peek ? `, Peek: ${data.peek.title}` : "") +
-      (data.agent ? ", used by an agent" : ""));
+      (data.agent ? ", used by an agent" : "") + (data.unread ? ", new" : ""));
   tab.tabIndex = data.active ? 0 : -1;
   const icon = find(tab, "tab-icon");
   setIcon(icon, data.favicon);

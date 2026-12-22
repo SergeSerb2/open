@@ -34,6 +34,8 @@ export interface Tab {
   readonly sublabel?: string | null;
   // An outside agent uses this tab.
   readonly agent?: boolean;
+  // It opened behind the person's page, and nobody has looked at it.
+  readonly unread?: boolean;
   // The top Peek of this tab: a badge with the favicon of its page.
   readonly peek?: { readonly favicon: string | null; readonly title: string } | null;
 }
