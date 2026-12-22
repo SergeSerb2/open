@@ -1173,7 +1173,7 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
   if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
           window->GetProfile())) {
     for (const auto& [key, piece] : Serialize(window))
-      service->AddWindowExtraData(window->GetSessionID(), key, piece);
+      service->AddWindowExtraData(window->GetSessionID(), key.c_str(), piece);
   }
   if (Shares(window))
     SidebarStore::For(window->GetProfile())->Changed();
