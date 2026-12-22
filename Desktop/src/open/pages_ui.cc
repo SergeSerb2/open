@@ -106,11 +106,16 @@ class PagesUI::Handler : public mojom::BasicsHandler,
     Watch();
   }
 
-  void Bind(mojo::PendingReceiver<mojom::BasicsHandler> receiver) {
+  // `gone` runs when the page has left, also if its frame stays.
+  void Bind(mojo::PendingReceiver<mojom::BasicsHandler> receiver,
+            base::OnceClosure gone) {
     basics_.Bind(std::move(receiver));
+    basics_.set_disconnect_handler(std::move(gone));
   }
-  void Bind(mojo::PendingReceiver<mojom::NewsHandler> receiver) {
+  void Bind(mojo::PendingReceiver<mojom::NewsHandler> receiver,
+            base::OnceClosure gone) {
     news_.Bind(std::move(receiver));
+    news_.set_disconnect_handler(std::move(gone));
   }
 
  private:
@@ -229,20 +234,28 @@ PagesUI::Handler* PagesUI::Renew() {
   return handler_.get();
 }
 
+void PagesUI::Drop() {
+  handler_.reset();
+}
+
 void PagesUI::BindInterface(
     mojo::PendingReceiver<mojom::BasicsHandler> receiver) {
   if (web_ui()->GetWebContents()->GetLastCommittedURL() != GURL(kBasicsUrl))
     return;
-  if (auto* handler = Renew())
-    handler->Bind(std::move(receiver));
+  if (auto* handler = Renew()) {
+    handler->Bind(std::move(receiver),
+                  base::BindOnce(&PagesUI::Drop, base::Unretained(this)));
+  }
 }
 
 void PagesUI::BindInterface(
     mojo::PendingReceiver<mojom::NewsHandler> receiver) {
   if (web_ui()->GetWebContents()->GetLastCommittedURL() != GURL(kNewsUrl))
     return;
-  if (auto* handler = Renew())
-    handler->Bind(std::move(receiver));
+  if (auto* handler = Renew()) {
+    handler->Bind(std::move(receiver),
+                  base::BindOnce(&PagesUI::Drop, base::Unretained(this)));
+  }
 }
 
 PagesUIConfig::PagesUIConfig()

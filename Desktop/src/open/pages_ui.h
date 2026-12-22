@@ -27,6 +27,7 @@ class PagesUI : public ui::MojoWebUIController {
  private:
   class Handler;
   Handler* Renew();
+  void Drop();
   std::unique_ptr<Handler> handler_;
   WEB_UI_CONTROLLER_TYPE_DECL();
 };

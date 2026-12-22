@@ -59,8 +59,10 @@ bool HasBlankTab(BrowserWindowInterface* window) {
 }
 
 void OpenNews(base::WeakPtr<BrowserWindowInterface> window) {
-  if (!window)
+  // Another window can have opened the page in the meantime.
+  if (!window || !HasNews())
     return;
+  SkipNews();
   if (HasBlankTab(window.get())) {
     Load(window.get(), kNewsUrl, Disposition::kCurrentTab);
     return;
@@ -78,7 +80,8 @@ void ShowBasics(BrowserWindowInterface* window) {
 }
 
 void ShowNews(BrowserWindowInterface* window) {
-  if (ReleaseNotes().empty())
+  // The pages of the app do not open in a Private or Guest window.
+  if (window->GetProfile()->IsOffTheRecord() || ReleaseNotes().empty())
     Load(window, kReleasesUrl, Disposition::kNewForegroundTab);
   else
     ShowPage(window, kNewsUrl);
@@ -104,7 +107,7 @@ void FileBasics(BrowserWindowInterface* window) {
 
 void ShowNewsAfterUpdate(BrowserWindowInterface* window) {
   auto* profile = window->GetProfile();
-  if (!TakeNews() || !profile->GetPrefs()->GetBoolean(kNewsPref))
+  if (!profile->GetPrefs()->GetBoolean(kNewsPref) || !HasNews())
     return;
   auto open = base::BindOnce(&OpenNews, window->GetWeakPtr());
   // The tabs of the last session come first.

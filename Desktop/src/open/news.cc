@@ -67,18 +67,21 @@ base::ListValue ReleaseNotes() {
 }
 
 void SkipNews() {
-  g_browser_process->local_state()->SetString(kNewsVersionPref,
-                                              kOpenDesktopVersion);
+  auto* state = g_browser_process->local_state();
+  const base::Version seen(state->GetString(kNewsVersionPref));
+  // An older version can come back for a while. Its notes are no news again.
+  if (seen.IsValid() && seen >= base::Version(kOpenDesktopVersion))
+    return;
+  state->SetString(kNewsVersionPref, kOpenDesktopVersion);
+  state->CommitPendingWrite();
 }
 
-bool TakeNews() {
+bool HasNews() {
   const base::Version current(kOpenDesktopVersion);
   const base::Version seen(
       g_browser_process->local_state()->GetString(kNewsVersionPref));
-  // An older version can come back for a while. It is no news again after that.
   if (seen.IsValid() && seen >= current)
     return false;
-  SkipNews();
   const auto releases = ReleaseNotes();
   return std::ranges::any_of(releases, [&](const base::Value& release) {
     const auto version = VersionOf(release);

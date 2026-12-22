@@ -112,6 +112,8 @@ main { position: relative; }
   text-wrap: balance;
 }
 
+.card a { color: inherit; }
+
 /* The poster on the sail says it large. */
 .card:not(.bare) h2 {
   position: absolute;

@@ -375,12 +375,16 @@ base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point) {
 
 base::DictValue ChooseMenuBarItem(std::string_view item) {
   const bool settings = item == "settings";
-  if (!settings && item != "new-tab")
-    return Error("invalid_args", "Expected new-tab|settings");
+  const int command = item == "new-tab"  ? IDC_NEW_TAB
+                      : item == "basics" ? IDC_CHROME_TIPS
+                      : item == "news"   ? IDC_CHROME_WHATS_NEW
+                                         : 0;
+  if (!settings && !command)
+    return Error("invalid_args", "Expected new-tab|settings|basics|news");
   for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
     for (NSMenuItem* entry in top.submenu.itemArray) {
       if (settings ? entry.action == @selector(showPreferences:)
-                   : entry.tag == IDC_NEW_TAB) {
+                   : entry.tag == command) {
         // Validates the item, then uses its real target and action.
         [top.submenu update];
         if (!entry.enabled)

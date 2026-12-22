@@ -4,6 +4,7 @@
 //   ?space=flame|none   the color of the Space      ?spaces=1   how many Spaces
 //   ?done=0,3           moves of an earlier day     ?keys=none|other
 //   ?low                the computer saves energy   ?mac        prints Mac keys
+//   ?empty              the app has no release
 import {RELEASES} from './pages_releases.js';
 
 const query = new URLSearchParams(location.search);
@@ -36,4 +37,4 @@ class Router {
 }
 export {Router as BasicsPageCallbackRouter, Router as NewsPageCallbackRouter};
 export const BasicsHandler = {getRemote: () => ({setPage: () => setTimeout(tell), attempt: move => calls.push(move)})};
-export const NewsHandler = {getRemote: () => ({setPage: async () => (setTimeout(tell), {releases: JSON.stringify(RELEASES)})})};
+export const NewsHandler = {getRemote: () => ({setPage: async () => (setTimeout(tell), {releases: JSON.stringify(query.has('empty') ? [] : RELEASES)})})};

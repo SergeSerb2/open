@@ -3410,12 +3410,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
   }
 
   if (action == "settings.release_notes") {
-    const std::string notes = updates::GetStatus().notes_url;
+    // The address comes from the update feed.
+    const GURL notes(updates::GetStatus().notes_url);
     if (auto* target = DialogTarget(profile_)) {
-      if (notes.empty())
-        ShowNews(target);
+      if (notes.SchemeIsHTTPOrHTTPS())
+        NavigateTo(target, notes);
       else
-        NavigateTo(target, GURL(notes));
+        ShowNews(target);
     }
     return std::move(callback).Run(JsonOk());
   }

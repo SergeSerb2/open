@@ -16,16 +16,17 @@ inline constexpr char kReleasesUrl[] =
 
 // A profile's choice to see the page after an update.
 inline constexpr char kNewsPref[] = "open.news.after_update";
-// In Local State: the last version whose notes a person could see.
+// In Local State: the last version whose notes were open, for all profiles.
 inline constexpr char kNewsVersionPref[] = "open.news.version";
 
 // The releases up to this version, the newest first.
 base::ListValue ReleaseNotes();
 
-// The version that runs has no news for a person who starts with it.
+// The version that runs has no more news: a person starts with it, or its page
+// opens now. The version is on disk before a page can end the browser.
 void SkipNews();
-// Whether this version brought a feature since the last call. True only once.
-bool TakeNews();
+// Whether this version brought a feature that nobody has seen here.
+bool HasNews();
 
 // A page that opened behind the person's own page. The sidebar marks it until
 // it is on screen.

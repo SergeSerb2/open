@@ -14,6 +14,7 @@ import {Stage} from './stage.js';
 
 const KINDS: Record<Kind, string> = {new: 'New', better: 'Better', fixed: 'Fixed'};
 const MOST = 6;          // stops for single changes; the list has all of them
+const RELEASES = 'https://github.com/SergeSerb2/open/releases';
 const HOLD = .38;        // the part of a stop where the eye rests
 
 const day = (date: string) => new Date(`${date}T12:00`).toLocaleDateString('en', {day: 'numeric', month: 'long', year: 'numeric'});
@@ -55,7 +56,12 @@ export class Notes {
   // The newest release first. The flight shows the last one with something new;
   // small repairs after it are in the list.
   async show(releases: readonly Release[]) {
-    const release = releases.find(({kind}) => kind === 'feature') ?? releases[0]!, changes = stops(release);
+    const release = releases.find(({kind}) => kind === 'feature') ?? releases[0];
+    if (!release) {
+      this.empty();
+      return;
+    }
+    const changes = stops(release);
     this.version = release.version;
     document.title = `What’s new in Open ${release.version}`;
     const cover = element('section', '', 'stop cover');
@@ -105,6 +111,17 @@ export class Notes {
     this.calm.addEventListener('change', () => this.settle());
     // Nothing is drawn or built before somebody looks at the tab.
     document.addEventListener('visibilitychange', () => this.settle());
+  }
+
+  // Only the address of the page leads here: a menu opens the web instead.
+  private empty() {
+    const cover = element('section', '', 'stop cover'), words = this.card('No notes in this version', 'All releases are on the web.', 'h1');
+    const link = element('a', 'See all releases');
+    link.href = RELEASES;
+    words.append(link);
+    cover.append(words);
+    this.root.classList.add('still');
+    this.root.replaceChildren(this.scene, cover);
   }
 
   // Either the flight, or still pictures: then each poster hangs on a rope in

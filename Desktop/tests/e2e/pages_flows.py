@@ -10,6 +10,7 @@ build with DCHECKs, because only such a build reads --open-test-releases.
 import argparse
 import json
 import math
+import sys
 import tempfile
 import time
 import traceback
@@ -25,6 +26,7 @@ from scenarios.p1 import panel_click, panel_read
 
 BASICS = "chrome://open-pages/basics"
 NEWS = "chrome://open-pages/news"
+RELEASES = "https://github.com/SergeSerb2/open/releases"
 PEEK = "chrome://open-pages/peek"
 MOVES = ["bar", "space", "peek", "split", "compact"]
 OLD = "0.0.9"
@@ -76,9 +78,10 @@ class Pages:
         """The version whose notes the person had. Only while the browser is closed."""
         path = self.browser.profile_dir / "Local State"
         state = json.loads(path.read_text())
-        before = state["open"]["news"]["version"]
+        news = state.setdefault("open", {}).setdefault("news", {})
+        before = news.get("version")
         if version:
-            state["open"]["news"]["version"] = version
+            news["version"] = version
             path.write_text(json.dumps(state))
         return before
 
@@ -246,10 +249,10 @@ def web(p):
 def update(p):
     """A feature update opens the page once, behind the page of the person."""
     p.seed()
-    p.browser.launch()
+    version = p.browser.launch()["version"]
     bootstrap_start(p.browser, p.fixtures)
     p.browser.quit()
-    version = p.last_version(OLD)
+    p.last_version(OLD)
     p.browser.extra_args.append("--open-test-releases=" + notes(version))
     p.browser.relaunch()
     row = wait_until(lambda: (rows := p.tabs(NEWS)) and rows[0], timeout=15, what="the page of the update")
@@ -285,19 +288,62 @@ def update(p):
     assert len(p.tabs(NEWS)) == 1, p.tabs(NEWS)
 
 
+def menus(p):
+    """Both menu entries open their page, and the browser lives on."""
+    p.seed()
+    p.browser.extra_args.append("--open-test-releases=" + notes("0.0.1"))
+    p.browser.launch()
+    bootstrap_start(p.browser, p.fixtures)
+    for command in ["ui.app_menu"] + ["ui.menu_bar"] * (sys.platform == "darwin"):
+        for item, url in (("basics", BASICS), ("news", NEWS)):
+            p.call(command, window=p.window, item=item)
+            row = wait_until(lambda: (rows := p.tabs(url)) and rows[0], what=f"{command} opens {url}")
+            p.browser.wait_for_load(row["id"], expected_url=url)
+            p.call("tab.close", tab=row["id"])
+
+
+def empty(p):
+    """Without a release the address has calm words, and the menu opens the web."""
+    p.seed()
+    p.browser.extra_args.append('--open-test-releases={"releases": []}')
+    p.browser.launch()
+    bootstrap_start(p.browser, p.fixtures)
+    tab = p.call("tab.open", window=p.window, url=NEWS, foreground=True)["tab"]
+    p.browser.wait_for_load(tab, expected_url=NEWS)
+    wait_until(lambda: p.eval(tab, "document.querySelector('main a')?.href") == RELEASES, what="the way to the releases")
+    p.picture("empty")
+    p.call("ui.app_menu", window=p.window, item="news")
+    wait_until(lambda: p.tabs(RELEASES), what="the releases on the web")
+
+
+def guest(p):
+    """A Guest window has no page of the app."""
+    p.browser.extra_args += ["--guest", "--open-test-releases=" + notes("0.0.1")]
+    p.browser.launch()
+    p.call("ui.app_menu", window=p.window, item="news")
+    wait_until(lambda: p.tabs(RELEASES), what="the releases on the web")
+    assert not p.tabs(NEWS), "a page that does not open there"
+    try:
+        p.call("ui.app_menu", window=p.window, item="basics")
+    except ProtocolError as error:
+        assert error.code == "not_visible", error
+    else:
+        raise AssertionError("the menu of a Guest offers Open basics")
+
+
 def quiet(p):
     """Small repairs and a setting that is off open nothing."""
     p.seed()
-    p.browser.launch()
+    version = p.browser.launch()["version"]
     bootstrap_start(p.browser, p.fixtures)
     p.browser.quit()
-    version = p.last_version(OLD)
+    p.last_version(OLD)
     p.browser.extra_args.append("--open-test-releases=" + notes(version, "fix"))
     p.browser.relaunch()
     time.sleep(3)
     assert not p.tabs(NEWS), "a small repair opened the page"
     p.browser.quit()
-    assert p.last_version(OLD) == version
+    assert p.last_version() == OLD, "a version counts when its page opens"
     p.browser.extra_args[-1] = "--open-test-releases=" + notes(version)
     path = p.browser.profile_dir / "Default" / "Preferences"
     prefs = json.loads(path.read_text())
@@ -308,7 +354,7 @@ def quiet(p):
     assert not p.tabs(NEWS), "the setting was off"
     # This run would open the page. The same check must see it.
     p.browser.quit()
-    p.last_version(OLD)
+    assert p.last_version() == OLD, "the setting of one profile hides the page from the others"
     prefs = json.loads(path.read_text())
     prefs["open"]["news"]["after_update"] = True
     path.write_text(json.dumps(prefs))
@@ -316,7 +362,7 @@ def quiet(p):
     wait_until(lambda: p.tabs(NEWS), timeout=15, what="the page with the setting on")
 
 
-FLOWS = {flow.__name__: flow for flow in (setup, moves, web, update, quiet)}
+FLOWS = {flow.__name__: flow for flow in (setup, moves, web, update, quiet, menus, empty, guest)}
 
 
 def main():

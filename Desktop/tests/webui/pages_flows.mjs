@@ -40,7 +40,7 @@ async function open(root, path, {width = 1200, height = 860, dark = false, movin
     assert.fail(what);
   };
   await until(path.startsWith('basics') ? 'document.querySelector("[data-done]")?.dataset.done && document.querySelector("h2 button").textContent' :
-      path.startsWith('news') ? 'document.querySelector(".stop > .sail canvas")' : 'document.querySelector("h1")', 'the page is there');
+      path.startsWith('news.html?empty') ? 'document.querySelector("h1")' : path.startsWith('news') ? 'document.querySelector(".stop > .sail canvas")' : 'document.querySelector("h1")', 'the page is there');
   return {
     ...page, until,
     async key(key, modifiers = 0) {
@@ -174,6 +174,12 @@ const flows = {
     await page.until('document.querySelector(".list").getBoundingClientRect().top < innerHeight / 2', 'the last knot opens the list');
   },
   // The live flight. It stops for a tab that nobody sees.
+  // The address without a release in the app: words and one way on.
+  async empty(page) {
+    assert.deepEqual(await page.evaluate(`[document.querySelectorAll('.stop, nav, .list').length, document.querySelector('a').href]`), [1, 'https://github.com/SergeSerb2/open/releases']);
+    const {wide, cut} = await page.evaluate(fits);
+    assert.deepEqual([wide, cut], [0, []]);
+  },
   async flight(page) {
     await page.until('document.querySelector(".scene canvas") && !document.querySelector("main").classList.contains("still")', 'the flight');
     await page.evaluate(`(() => { window.drawn = 0; const {prototype} = WebGL2RenderingContext;
@@ -213,7 +219,7 @@ const flows = {
 const kOpen = {
   done: ['basics.html', {moving: true}], restart: ['basics.html?done=0,3', {moving: true}], keyboard: ['basics.html'], mac: ['basics.html?mac'],
   changed: ['basics.html?keys=other'], keyless: ['basics.html?keys=none'], alone: ['basics.html?spaces=1'], cloth: ['basics.html'],
-  low: ['basics.html?low', {moving: true}], peek: ['peek.html'], stills: ['news.html'], stops: ['news.html'],
+  low: ['basics.html?low', {moving: true}], peek: ['peek.html'], stills: ['news.html'], stops: ['news.html'], empty: ['news.html?empty'],
   flight: ['news.html', {moving: true}], saver: ['news.html', {moving: true}],
 };
 // Each page in each size, light and dark. "Open basics" is one look.

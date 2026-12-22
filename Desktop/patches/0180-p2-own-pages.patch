@@ -116,18 +116,18 @@
        actions::ActionItem::Builder(
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -1416,10 +1416,10 @@
+@@ -1416,10 +1416,11 @@
    command_updater_->UpdateCommandEnabled(IDC_EDIT_SEARCH_ENGINES, show_main_ui);
    command_updater_->UpdateCommandEnabled(IDC_VIEW_PASSWORDS, show_main_ui);
    command_updater_->UpdateCommandEnabled(IDC_ABOUT, show_main_ui);
 -#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
 -  command_updater_->UpdateCommandEnabled(IDC_CHROME_TIPS, show_main_ui);
--  command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_main_ui);
++  // The pages of the app do not open in a Private or Guest window. There
++  // "What's new" opens the releases on the web.
++  command_updater_->UpdateCommandEnabled(
++      IDC_CHROME_TIPS, show_main_ui && !profile()->IsOffTheRecord());
+   command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_main_ui);
 -#endif
-+  // The pages of the app do not open in a Private window.
-+  const bool show_pages = show_main_ui && !profile()->IsOffTheRecord();
-+  command_updater_->UpdateCommandEnabled(IDC_CHROME_TIPS, show_pages);
-+  command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_pages);
    command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB, show_main_ui);
    command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB_SCREENSHOT,
                                           show_main_ui);
@@ -144,23 +144,44 @@
                        .command_id(IDC_HELP_PAGE_VIA_MENU));
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -2530,6 +2530,8 @@
+@@ -2530,6 +2530,10 @@
    SetElementIdentifierAt(GetIndexOfCommandId(kHelpMenuPlaceholder).value(),
                           kHelpMenuItem);
  #else
-+  AddItemWithStringId(IDC_CHROME_TIPS, IDS_OPEN_BASICS);
++  if (!browser_->GetProfile()->IsOffTheRecord()) {
++    AddItemWithStringId(IDC_CHROME_TIPS, IDS_OPEN_BASICS);
++  }
 +  AddItemWithStringId(IDC_CHROME_WHATS_NEW, IDS_CHROME_WHATS_NEW);
  #if BUILDFLAG(IS_CHROMEOS)
    AddItem(IDC_ABOUT, l10n_util::GetStringUTF16(IDS_ABOUT));
  #else
 --- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
 +++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
-@@ -1277,6 +1277,8 @@
+@@ -1277,6 +1277,10 @@
              },
              {.element_id = AppMenuModel::kHelpMenuItem});
  #else
-+        section.AddAction(kActionChromeTips);
++        if (!browser_window_interface->GetProfile()->IsOffTheRecord()) {
++          section.AddAction(kActionChromeTips);
++        }
 +        section.AddAction(kActionChromeWhatsNew);
          section.AddAction(kActionAbout);
  #endif
  
+--- a/chrome/browser/ui/views/app_menu/action_app_menu_metrics.cc
++++ b/chrome/browser/ui/views/app_menu/action_app_menu_metrics.cc
+@@ -404,13 +404,13 @@
+     case kActionFeedback:
+       RecordAction(MENU_ACTION_FEEDBACK, "Feedback");
+       break;
++#endif
+     case kActionChromeTips:
+       RecordAction(MENU_ACTION_CHROME_TIPS, "ChromeTips");
+       break;
+     case kActionChromeWhatsNew:
+       RecordAction(MENU_ACTION_CHROME_WHATS_NEW, "ChromeWhatsNew");
+       break;
+-#endif
+ 
+     case kActionToggleRequestTabletSite:
+       RecordAction(MENU_ACTION_TOGGLE_REQUEST_TABLET_SITE, "RequestTabletSite");
