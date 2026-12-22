@@ -195,6 +195,17 @@ bool InReach(content::WebContents* contents) {
   });
 }
 
+bool Uses(content::WebContents* contents) {
+  auto* control = Control::FromWebContents(contents);
+  if (control && (control->held() || control->paused()) && InReach(contents)) {
+    return true;
+  }
+  auto* service = Service::instance();
+  return service && service->Find([&](const Session& session) {
+    return session.FindPage(contents) != nullptr;
+  });
+}
+
 void TakenOver(content::WebContents* contents) {
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   for (Session* session : Service::instance()->All(

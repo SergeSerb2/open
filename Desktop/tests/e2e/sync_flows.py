@@ -321,6 +321,39 @@ class Flows:
         self.call("tab.close", tab=local)
         self.project(with_local, changed=[self.space], deleted=[local])
 
+    def check_archived(self):
+        """A tab that one device archived goes to the Archive of the other device too."""
+        self.normal(True)
+        url = self.fixtures.url("p/idle")
+        there = self.call("tab.open", window=self.window, url=url, foreground=False)["tab"]
+        self.browser.wait_for_load(there, expected_url=url)
+        uploaded = snapshot(self.project())
+        self.call("archive.advance", seconds=13 * 3600)
+        wait_until(lambda: there not in self.ids(), timeout=15, what="unused tab leaves")
+        result = self.call("device_sync.project", uploaded=uploaded)
+        assert result["deleted"] == [there] and result["archived"] == {there: 0}, result
+
+        # Now this is the other device. It has two such tabs. The user is in one.
+        idle, used = new_id(), new_id()
+        self.apply(self.tab(idle, "idle-here"), self.tab(used, "used-here"))
+        self.call("archive.advance", seconds=11 * 3600)
+        self.call("tab.activate", window=self.window, tab=used)
+        self.call("tab.activate", window=self.window, tab=self.root)
+        # One more hour, but not by the sweep of this device.
+        self.call("pref.set", name="archive.hours", value=0)
+        self.call("archive.advance", seconds=2 * 3600)
+        gone = [{**remove(key), "archived": 0} for key in (idle, used)]
+        result = self.call("device_sync.apply", records=gone, uploaded={idle: "x", used: "x"})
+        assert result["failed"] == [used] and result["uploaded"] == {used: "x"}, result
+        assert idle not in self.ids() and used in self.ids()
+
+        def rows():
+            return {r["id"]: r["reason"] for r in
+                    self.call("archive.list", window=self.window, limit=1000)["rows"]}
+
+        wait_until(lambda: idle in rows(), timeout=5, what="entry on this device")
+        assert rows()[idle] == 0 and used not in rows(), rows()
+
     def check_ineligible(self):
         self.normal(True)
         url = self.fixtures.url("p/pane")

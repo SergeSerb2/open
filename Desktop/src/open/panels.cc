@@ -2223,9 +2223,11 @@ void Panel::HandleArchiveCommand(const std::string& action,
           List homeless;
           for (auto& id : restored.homeless)
             homeless.Append(std::move(id));
-          return JsonOk(Dict()
-                            .Set("restored", restored.count)
-                            .Set("homeless", std::move(homeless)));
+          return JsonOk(
+              Dict()
+                  .Set("restored", restored.count)
+                  .Set("homeless", std::move(homeless))
+                  .Set("damaged", static_cast<int>(restored.damaged.size())));
         }).Then(std::move(callback)));
   }
   if (action == "archive.delete") {
