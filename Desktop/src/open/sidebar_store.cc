@@ -353,7 +353,8 @@ std::string SidebarStore::id() const {
 }
 
 bool SidebarStore::NeedsLastSession() const {
-  return state_ != State::kReady && state_ != State::kReadOnly;
+  return state_ == State::kLoading || state_ == State::kMigrating ||
+         state_ == State::kFailed;
 }
 
 std::string_view SidebarStore::Refusal() const {
@@ -365,6 +366,8 @@ std::string_view SidebarStore::Refusal() const {
       return "sidebar-not-restored";
     case State::kReadOnly:
       return "sidebar-read-only";
+    case State::kAdding:
+      return "sidebar-importing";
     case State::kReady:
       return {};
   }
@@ -382,6 +385,8 @@ std::string_view SidebarStore::Notice() const {
       return file->found() == SidebarFile::Found::kNewerVersion
                  ? "newer-version"
                  : "unreadable";
+    case State::kAdding:
+      return "importing";
     case State::kReady:
       break;
   }
@@ -629,6 +634,13 @@ void SidebarStore::SeedSplits(const base::ListValue& rows) {
 }
 
 void SidebarStore::Save(const std::vector<BrowserWindowInterface*>& windows) {
+  auto* file = SidebarFile::Get(profile_);
+  if (!file->Write(Snapshot(windows)))
+    file->ReportInconsistent();
+}
+
+base::DictValue SidebarStore::Snapshot(
+    const std::vector<BrowserWindowInterface*>& windows) {
   Window* recent = windows.front();
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](Window* window) {
     if (!std::ranges::contains(windows, window))
@@ -652,25 +664,26 @@ void SidebarStore::Save(const std::vector<BrowserWindowInterface*>& windows) {
   }
   for (const auto& id : order)
     sequence.Append(id);
-  SidebarFile::Get(profile_)->Write(
-      Dict()
-          .Set("active", spaces.active())
-          .Set("spaces", WriteSpaces(spaces.all()))
-          .Set("folders", WriteFolders(spaces.folders()))
-          .Set("tabs", std::move(tabs))
-          .Set("order", std::move(sequence)));
+  return Dict()
+      .Set("active", spaces.active())
+      .Set("spaces", WriteSpaces(spaces.all()))
+      .Set("folders", WriteFolders(spaces.folders()))
+      .Set("tabs", std::move(tabs))
+      .Set("order", std::move(sequence));
 }
 
 void SidebarStore::WindowClosing(BrowserWindowInterface* window) {
   const auto windows = Windows();
-  if (!ready() || !std::ranges::contains(windows, window))
+  if (!seeded_ || (state_ != State::kReady && state_ != State::kAdding) ||
+      !std::ranges::contains(windows, window))
     return;
   // The strip is about to lose its tabs, and with them their places.
   SettleOrder(window);
   // Another synced window takes the tabs, except on quit.
   if (windows.size() > 1 && !browser_shutdown::IsTryingToQuit())
     return;
-  if (std::ranges::none_of(windows, [](Window* other) {
+  // While tabs are added, the document has more than the windows.
+  if (state_ == State::kReady && std::ranges::none_of(windows, [](Window* other) {
         return WindowSpaces::From(other).restoring();
       }))
     Save(windows);
@@ -680,11 +693,12 @@ void SidebarStore::WindowClosing(BrowserWindowInterface* window) {
 }
 
 int SidebarStore::CountStoredPins(const std::string& container) const {
-  if (seeded_ || !document())
+  if (ready() || !document())
     return 0;
   return static_cast<int>(std::ranges::count_if(
       *document()->FindList("tabs"), [&](const auto& row) {
-        return Text(row.GetDict(), "container") == container;
+        return Text(row.GetDict(), "container") == container &&
+               !OpenTabData::Find(profile_, Text(row.GetDict(), "id"));
       }));
 }
 
@@ -707,6 +721,37 @@ void SidebarStore::AskForLastSession() {
         FROM_HERE, base::BindOnce(&SidebarStore::ReadLastSession,
                                   weak_.GetWeakPtr()));
   }
+}
+
+bool SidebarStore::Add(BrowserWindowInterface* window, const Dict& items) {
+  const auto windows = Windows();
+  if (!ready() || !std::ranges::contains(windows, window) ||
+      std::ranges::any_of(windows, [](Window* other) {
+        const auto& spaces = WindowSpaces::From(other);
+        return spaces.restoring() || spaces.transferring();
+      }))
+    return false;
+  // One write holds the sidebar as it is now and everything new.
+  auto merged = Snapshot(windows);
+  for (auto key : {"spaces", "folders", "tabs", "order"}) {
+    for (const auto& row : *items.FindList(key))
+      merged.FindList(key)->Append(row.Clone());
+  }
+  if (!SidebarFile::Get(profile_)->Write(std::move(merged)))
+    return false;
+  SetState(State::kAdding);
+  WindowSpaces::From(window).AdoptNew(window, *document());
+  return true;
+}
+
+void SidebarStore::FinishAdd(bool complete) {
+  if (state_ != State::kAdding)
+    return;
+  // The document has every new pin. Seed() inserts the ones that did not come.
+  if (!complete)
+    seeded_ = false;
+  SetState(State::kReady);
+  Changed();
 }
 
 void SidebarStore::ReadLastSession() {

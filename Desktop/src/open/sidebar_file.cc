@@ -309,16 +309,21 @@ bool SidebarFile::Write(base::DictValue document) {
   if (!Valid(document)) {
     // Never replace a good file with one that the next start would reject.
     LOG(ERROR) << "Refused to save an inconsistent sidebar";
-    ++dirty_;
-    if (std::exchange(error_, Error::kInconsistent) != Error::kInconsistent &&
-        observer_)
-      observer_.Run();
     return false;
   }
   document_ = std::move(document);
   ++dirty_;
   Submit();
   return true;
+}
+
+void SidebarFile::ReportInconsistent() {
+  if (!loaded_ || std::exchange(error_, Error::kInconsistent) ==
+                      Error::kInconsistent)
+    return;
+  ++dirty_;
+  if (observer_)
+    observer_.Run();
 }
 
 void SidebarFile::Flush() {

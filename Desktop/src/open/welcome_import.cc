@@ -13,6 +13,7 @@
 #include "base/path_service.h"
 #include "base/strings/string_util.h"
 #include "open/sidebar_import.h"
+#include "open/zen_profile.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 
@@ -137,6 +138,13 @@ std::vector<ImportSource> FindImportSources() {
                       ImportSource::Format format) {
     base::FileEnumerator dirs(root, false, base::FileEnumerator::DIRECTORIES);
     for (auto dir = dirs.Next(); !dir.empty(); dir = dirs.Next()) {
+      if (format == ImportSource::kZen) {
+        const auto session = dir.AppendASCII("zen-sessions.jsonlz4");
+        add(format, label,
+            base::PathExists(session) ? session
+                                      : dir.AppendASCII("places.sqlite"));
+        continue;
+      }
       add(format, label,
           dir.AppendASCII(format == ImportSource::kChrome ? "Bookmarks"
                                                           : "places.sqlite"));
@@ -153,6 +161,7 @@ std::vector<ImportSource> FindImportSources() {
              ImportSource::kChrome);
     profiles(root.AppendASCII("Firefox"), "Import from Firefox",
              ImportSource::kPlaces);
+    profiles(root.AppendASCII("Zen"), "Import from Zen", ImportSource::kZen);
 #if BUILDFLAG(IS_MAC)
     add(ImportSource::kSafari, "Import from Safari",
         root.AppendASCII("Safari/Bookmarks.plist"));
@@ -182,13 +191,13 @@ std::vector<ImportSource> FindImportSources() {
     auto zen = home.AppendASCII(".zen");
     auto arc = home.AppendASCII(".config/Arc");
     profiles(home.AppendASCII(".var/app/app.zen_browser.zen/.zen"),
-             "Import from Zen", ImportSource::kPlaces);
+             "Import from Zen", ImportSource::kZen);
     profiles(home.AppendASCII("snap/firefox/common/.mozilla/firefox"),
              "Import from Firefox", ImportSource::kPlaces);
 #endif
     profiles(chrome, "Import from Chrome", ImportSource::kChrome);
     profiles(firefox, "Import from Firefox", ImportSource::kPlaces);
-    profiles(zen, "Import from Zen", ImportSource::kPlaces);
+    profiles(zen, "Import from Zen", ImportSource::kZen);
     add(ImportSource::kSidebar, "Import from Arc",
         arc.AppendASCII("StorableSidebar.json"));
   }

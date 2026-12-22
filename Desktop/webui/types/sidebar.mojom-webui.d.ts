@@ -104,6 +104,8 @@ export interface SidebarModel {
   newTabTop: boolean;
   loading: boolean;
   notice: string;
+  updateReady: boolean;
+  updateOverdue: boolean;
 }
 
 export interface SpaceTheme {
@@ -211,6 +213,7 @@ export interface SidebarRemote {
   lockSpacesNow(): void;
   requestSpaceUnlock(): void;
   openSpaceMenu(id: string): void;
+  restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   acceptSidebar(): void;
   createNew(): void;

@@ -176,6 +176,9 @@ class WindowSpaces {
   std::vector<std::string>& Order(BrowserWindowInterface* window);
   // Shows the stored Spaces and folders in a window that has no peers.
   void Adopt(BrowserWindowInterface* window, const base::DictValue& document);
+  // Adds the stored Spaces and folders that this window and its peers lack.
+  void AdoptNew(BrowserWindowInterface* window,
+                const base::DictValue& document);
   void ReorderSpaces(BrowserWindowInterface* window,
                      const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);

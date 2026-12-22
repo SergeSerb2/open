@@ -447,6 +447,29 @@ void WindowSpaces::Adopt(BrowserWindowInterface* window,
   Save(window);
 }
 
+void WindowSpaces::AdoptNew(BrowserWindowInterface* window,
+                            const base::DictValue& document) {
+  const auto spaces =
+      ReadSpaces(window->GetProfile(), *document.FindList("spaces"));
+  const auto folders = ReadFolders(*document.FindList("folders"));
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    for (const auto& space : spaces) {
+      if (!state.Find(space.id))
+        state.spaces_.push_back(space);
+    }
+    for (const auto& folder : folders) {
+      if (!state.FindFolder(folder.id))
+        state.folders_.push_back(folder);
+    }
+  }
+  // Save notifies peer observers, so update every window first.
+  for (auto* owner : owners)
+    From(owner).Save(owner);
+}
+
 bool WindowSpaces::HasLockedSpace() const {
   return lock_ && std::ranges::any_of(spaces_, [this](const Space& space) {
            return Locked(space.id);

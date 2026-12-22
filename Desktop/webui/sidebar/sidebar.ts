@@ -214,6 +214,7 @@ const actions: SidebarActions = {
   requestSpaceUnlock: () => sidebar.requestSpaceUnlock(),
   openLibrary: () => sidebar.openLibrary(),
   acceptSidebar: () => sidebar.acceptSidebar(),
+  restartToUpdate: () => sidebar.restartToUpdate(),
   createNew: () => sidebar.createNew(),
   toggleMute: id => sidebar.toggleMute(id),
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
@@ -455,6 +456,7 @@ page.showSidebar.addListener(model => {
     newTabTop: model.newTabTop,
     loading: model.loading,
     notice: model.notice,
+    update: model.updateOverdue ? "overdue" : model.updateReady ? "ready" : undefined,
   });
   if (model.revealFolder) {
     const label = root.querySelector(

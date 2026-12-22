@@ -151,6 +151,7 @@ export interface SidebarModel {
   readonly loading?: boolean;
   // Why the sidebar is not saved or cannot change, or empty.
   readonly notice?: string;
+  readonly update?: "ready" | "overdue";
 }
 
 // User actions the sidebar sends back to the browser. The browser validates
@@ -176,6 +177,7 @@ export interface SidebarActions {
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
   acceptSidebar?(): void; // mojom Sidebar.AcceptSidebar
+  restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;
   mediaAction?(tabId: string, action: string): void;

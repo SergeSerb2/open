@@ -1046,6 +1046,38 @@ svg[filled] {
   }
 }
 
+/* An update waits for the next restart. Ours, not Zen's. */
+[data-open='update-ready'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  height: 28px;
+  overflow: hidden;
+  white-space: nowrap;
+  padding-inline: var(--open-tab-padding-inline);
+  border-radius: var(--open-radius-button);
+  color: var(--open-icon);
+
+  &[hidden] {
+    display: none;
+  }
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  &:hover:active {
+    background: var(--open-active-bg);
+  }
+
+  &[overdue] {
+    background: var(--open-accent);
+    color: light-dark(#fff, var(--open-text));
+  }
+}
+
 /* ==========================================================================
    Sidebar store: a sidebar that is still loading, and one that is not saved
    ========================================================================== */

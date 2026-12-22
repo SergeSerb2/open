@@ -280,6 +280,7 @@ const kNotices = {
     "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
     "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
     "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
+    "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
     "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
 };
 export function mountSidebar(sidebar, actions) {
@@ -289,6 +290,9 @@ export function mountSidebar(sidebar, actions) {
         blend: (from, to, progress) => actions.blendSpaces?.(from, to, progress),
     });
     const mediaControls = mountMediaControls(actions);
+    const update = el("button", "update-ready", { hidden: "" });
+    update.append("Update ready", el("span", "update-action"));
+    update.lastElementChild.textContent = "Restart";
     const library = el("button", "library", { "aria-label": "Library" });
     library.append(glyph(kLibraryPaths, "0 0 20 20", true));
     const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
@@ -301,7 +305,7 @@ export function mountSidebar(sidebar, actions) {
     const accept = el("button", "store-accept");
     accept.textContent = "Use this sidebar";
     notice.append(noticeText, accept);
-    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, footer);
+    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -371,6 +375,7 @@ export function mountSidebar(sidebar, actions) {
             case "space-actions": return actions.openSpaceMenu(current.activeSpaceId);
             case "space-button": return actions.switchSpace(button.dataset["id"]);
             case "library": return actions.openLibrary();
+            case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
             case "store-accept": return actions.acceptSidebar?.();
         }
@@ -653,6 +658,9 @@ export function mountSidebar(sidebar, actions) {
         setText(noticeText, kNotices[model.notice ?? ""] ?? "");
         toggle(notice, "shown", !!noticeText.textContent);
         toggle(accept, "hidden", model.notice !== "not-restored");
+        setTheme(update, activePage.theme);
+        toggle(update, "hidden", !model.update);
+        toggle(update, "overdue", model.update === "overdue");
         if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
             hoveredPin = null;
         }

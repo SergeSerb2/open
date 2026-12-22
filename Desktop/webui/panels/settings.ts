@@ -59,9 +59,11 @@ interface SettingsPrefs {
   window_drag_enabled: boolean;
   loading_indicator: boolean;
   gpc_enabled: boolean;
+  protected_media_enabled: boolean;
   recommended_perf: boolean;
   hw_accel_enabled: boolean;
   app_locale: string;
+  update_automatic: boolean;
 }
 
 interface ContainerItem {
@@ -99,12 +101,24 @@ interface ShortcutItem {
   customized: boolean;
 }
 
+interface ProtectedMedia {
+  supported: boolean;
+  enabled: boolean;
+  state: 'off'|'loading'|'downloading'|'ready'|'failed';
+  // Percent, or -1 before the download starts.
+  progress: number;
+  error: string;
+}
+
 interface SettingsPayload {
+  protected_media: ProtectedMedia;
   mac: boolean;
   linux: boolean;
   win: boolean;
   app_version: string;
   engine_version: string;
+  updates_supported: boolean;
+  update_problem: string;
   is_default_browser: boolean;
   containers_enabled: boolean;
   sidebar_expanded: boolean;
@@ -462,6 +476,21 @@ resetAllConfirmBtn.addEventListener('click', () => {
 
 // --- Toggle / row builders ---------------------------------------------------
 
+function makeButtonRow(
+    label: string, button: string, action: string): HTMLElement {
+  const row = el('div', 'setting-row');
+  row.dataset['searchText'] = label.toLowerCase();
+  const text = el('div', 'row-text');
+  text.appendChild(el('span', 'row-label', label));
+  const btn = el('button', 'pill-btn', button);
+  btn.type = 'button';
+  btn.addEventListener('click', () => {
+    void runCommand(handler, action);
+  });
+  row.append(text, btn);
+  return row;
+}
+
 function makeToggleRow(
     id: string,
     label: string,
@@ -540,6 +569,23 @@ function buildPanesOnce(): void {
     syncCard.appendChild(syncRow);
     pane.appendChild(syncCard);
 
+    const importCard = el('div', 'card');
+    const importRow = el('div', 'setting-row');
+    importRow.dataset['searchText'] = 'import browser bookmarks history tabs spaces';
+    const importText = el('div', 'row-text');
+    importText.append(
+        el('span', 'row-label', 'Import from another browser'),
+        el('span', 'row-desc', 'Bring over bookmarks. Some browsers also have a sidebar and history.'));
+    const importBtn = el('button', 'pill-btn', 'Import...');
+    importBtn.id = 'general-import-btn';
+    importBtn.type = 'button';
+    importBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_import');
+    });
+    importRow.append(importText, importBtn);
+    importCard.appendChild(importRow);
+    pane.appendChild(importCard);
+
     const startupCard = el('div', 'card');
     startupCard.appendChild(el('div', 'card-title', 'Startup'));
     startupCard.appendChild(makeToggleRow(
@@ -610,6 +656,21 @@ function buildPanesOnce(): void {
     });
     updRow.append(updText, updBtn);
     updCard.appendChild(updRow);
+    if (currentPayload?.mac) {
+      const updItems = el('div');
+      updItems.id = 'general-updates';
+      const updProblem = el('div', 'setting-row');
+      updProblem.id = 'general-update-problem';
+      updItems.append(
+          updProblem,
+          makeToggleRow(
+              'update-automatic', 'Automatic updates',
+              'Downloads updates and installs them when you quit',
+              'update_automatic'),
+          makeButtonRow('Check for updates', 'Check now', 'settings.open_about'),
+          makeButtonRow('Release notes', 'Open', 'settings.release_notes'));
+      updCard.appendChild(updItems);
+    }
     pane.appendChild(updCard);
 
     panesRoot.appendChild(pane);
@@ -920,6 +981,15 @@ function buildPanesOnce(): void {
     });
     defRow.append(defText, defSel);
     defCard.appendChild(defRow);
+    // The command bar says this once.
+    const barRow = el('div', 'setting-row');
+    barRow.id = 'search-results-info';
+    barRow.dataset['searchText'] = 'command bar results open tabs history bookmarks';
+    const barText = el('div', 'row-text');
+    barText.appendChild(el('span', 'row-label', 'Command bar results'));
+    barText.appendChild(el('span', 'row-desc', 'They come from your open tabs, history, bookmarks and search engine.'));
+    barRow.appendChild(barText);
+    defCard.appendChild(barRow);
     pane.appendChild(defCard);
 
     const engCard = el('div', 'card');
@@ -1102,6 +1172,20 @@ function buildPanesOnce(): void {
         'Send Global Privacy Control signal',
         'Tell websites not to sell or share your personal data.',
         'gpc_enabled'));
+    const mediaRow = makeToggleRow(
+        'protected-media',
+        'Play protected media',
+        PROTECTED_MEDIA_DESC,
+        'protected_media_enabled');
+    mediaRow.id = 'row-protected-media';
+    const retry = el('button', 'pill-btn', 'Retry');
+    retry.type = 'button';
+    retry.id = 'protected-media-retry';
+    retry.addEventListener('click', () => {
+      void runCommand(handler, 'settings.retry_protected_media', {});
+    });
+    mediaRow.lastElementChild!.before(retry);
+    behCard.appendChild(mediaRow);
     pane.appendChild(behCard);
 
     const perfCard = el('div', 'card');
@@ -1665,6 +1749,21 @@ function renderSidebar(): void {
   }
 }
 
+const PROTECTED_MEDIA_DESC =
+    'Downloads Google Widevine, a copy protection module, from Google and keeps it up to date. Turn this off to delete it.';
+
+function protectedMediaStatus(media: ProtectedMedia): string {
+  switch (media.state) {
+    case 'downloading':
+      return media.progress < 0 ? 'Contacting Google…' :
+                                  `Downloading Google Widevine: ${media.progress}%`;
+    case 'failed':
+      return media.error;
+    default:
+      return PROTECTED_MEDIA_DESC;
+  }
+}
+
 function syncControls(): void {
   if (!currentModel || !currentPayload)
     return;
@@ -1698,6 +1797,15 @@ function syncControls(): void {
   const verEl = document.getElementById('general-version-text');
   if (verEl)
     verEl.textContent = `Version ${currentPayload.app_version} · ${currentPayload.engine_version}`;
+
+  const updItems = document.getElementById('general-updates');
+  if (updItems)
+    updItems.hidden = !currentPayload.updates_supported;
+  const updProblem = document.getElementById('general-update-problem');
+  if (updProblem) {
+    updProblem.textContent = currentPayload.update_problem;
+    updProblem.hidden = !currentPayload.update_problem;
+  }
 
   // Appearance layout radios
   for (const opt of panesRoot.querySelectorAll<HTMLButtonElement>('.layout-option')) {
@@ -1733,6 +1841,15 @@ function syncControls(): void {
       langSel.appendChild(opt);
     }
     langSel.value = p.app_locale;
+  }
+
+  // Advanced protected media
+  const mediaRow = document.getElementById('row-protected-media');
+  if (mediaRow) {
+    const media = currentPayload.protected_media;
+    mediaRow.hidden = !media.supported;
+    mediaRow.querySelector('.row-desc')!.textContent = protectedMediaStatus(media);
+    document.getElementById('protected-media-retry')!.hidden = media.state !== 'failed';
   }
 
   // Advanced hardware acceleration visibility

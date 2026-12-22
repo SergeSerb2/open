@@ -3,9 +3,8 @@
 Front ends for two transparent on-demand Open Desktop overlay surfaces
 (`docs/desktop/ARCHITECTURE.md` §3):
 
-1. `urlbar/` — floating URL / command bar popup (opened on new tab `Ctrl/Cmd+T`,
-   location focus `Ctrl/Cmd+L`, Commands search mode via `Tab`, and Spaces
-   search mode via `` ` `` + Space; `P0-22`, `P0-23`).
+1. `urlbar/` — the command bar (`Ctrl/Cmd+T` and `Ctrl/Cmd+L`; `P0-22`,
+   `P0-23`). Its look is Open's own (decision 22).
 2. `toast/` — corner toast notifications (copy URL, `P0-25` shortcut-blocked
    with keycap badge, background-tab opened with action button, zoom, Space
    routing).
@@ -24,8 +23,7 @@ asset, or Nucleo icon is copied; all SVG glyphs are our own.
 
 | Path | License | Purpose |
 | --- | --- | --- |
-| `urlbar/urlbar.css` | MPL-2.0 | Floating URL bar, search-mode pill, rows, badges, shortcuts, notification strip, search-mode glow (`zen-omnibox.css`, `zen-animations.css`, `zen-tokens.css`, `zen-buttons.css`, `schemes/*.inc.css`, `omni:…/urlbar/view-proton.css`). |
-| `urlbar/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Data model, DOM renderer with row reuse + keyboard navigation, standalone fixture demo. |
+| `urlbar/{urlbar.css,main.ts,model.ts,render.ts}` | Open | Panel, words and glyphs, DOM renderer with row reuse. |
 | `toast/toast.css` | MPL-2.0 | Corner toast container, gradient pill, shortcut keycap badge, raised action button, enter/reuse/exit keyframes (`zen-popup.css`, `zen-buttons.css`, `zen-tokens.css`, `ZenToasts.mjs`). |
 | `toast/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Toast model, DOM renderer with in-place reuse pulse, standalone fixture demo. |
 
@@ -47,21 +45,46 @@ frame that holds the first report, so a first paint is never visible.
 Views and AppKit hit-test the same clipped regions. The browser passes other
 points through to the underlying view.
 
-### Address bar
+### Command bar
 
-Cmd+T toggles a new-tab session. Cmd+L selects the current URL. Tab on empty
-input toggles Commands and typing a backtick followed by a space selects
-Spaces. The native field feeds an on-demand Chromium `AutocompleteController`
-using the current profile’s providers. This lets the WebUI own popup geometry
-and selection without opening the stock suggestions widget. Command and Space
-queries stay local. `UrlbarPage.Update` carries the text, selection, mode and
-current rows. `PickResult` resolves a browser-supplied ID against that list.
-Arrow keys, Ctrl+N/P and Enter run through the same selection and pick paths.
+Cmd+T and Cmd+L open one centered panel. Cmd+T starts empty and lists the open
+tabs. Cmd+L selects the current address. The same chord closes it; the other
+chord switches it. A click on the address pill keeps the small native edit.
 
-The catalog in `urlbar.cc` follows `docs/desktop/spec/ub-actions.md`. It filters
-by command availability, tab state, profile and active Space. It includes
-enabled extension actions and other Spaces. Entries marked `kUnavailable`
-have no corresponding Open surface yet and are omitted from search results.
+| Key | Effect |
+| --- | --- |
+| Tab | Searches the site that the first row names. On an empty bar, opens Commands. Otherwise moves down. |
+| Backspace | Removes an inline completion. On an empty query, leaves the search mode. |
+| Return | Opens the selected row. |
+| Cmd+Return (Ctrl+Return) | Opens it in a background tab and keeps the bar. |
+| Option+Return (Alt+Return) | Opens it in a new tab. |
+| Shift+Delete | Removes the selected history entry, if the engine allows it. |
+
+The first time a profile sees results, a message below them says where they come
+from. It does not come back. Settings > Search keeps the text.
+
+`@tabs`, `@history` and `@bookmarks` followed by a space search only that source.
+
+Rules that keep typing calm:
+
+- The native field owns the text. Typing never waits for a result.
+- Rows down to the selected one never move or change for the same query. A late
+  result joins below. If the selected row stops being valid, nothing is selected.
+- An open tab replaces the history row of its page. One page appears once.
+- An action that cannot run now is not a row. There is no list of planned ones.
+
+The page holds nothing until the first model arrives, and it has one layout, so
+its first frame is complete and in place. `UrlbarPage.Close` starts a 60 ms
+fade. The browser drops the page's pipe first and removes the view after 80 ms.
+
+The native field feeds an on-demand Chromium `AutocompleteController` with the
+current profile's providers. Tab, Space, folder and command matches come from our
+own data. `PickResult` resolves a browser-supplied ID against the current rows.
+
+Colors keep the hue of the active Space at a fixed lightness, so contrast does
+not depend on the theme. `Desktop/tools/urlbar-states.mjs` draws every state in
+light and dark, and checks contrast (4.5:1), the first frame, the open and close
+times, row stability under a still pointer, and small windows.
 
 ### Compact Mode
 
@@ -95,22 +118,21 @@ otherwise.
 | Toast | Exit | `0.2s` `cubic-bezier(0, 0, 0.58, 1)` opacity `1 -> 0`, scale `1 -> 0.5` | **Measured** (`measure.json` `toast_hide`: 13 frames, 186.44 ms span, confirmed Motion default `easeOut` rmse 0.00695) & source `ZenToasts.mjs:87-92` |
 | Toast | Enter | `0.5s` `--open-toast-spring` scale `0 -> 1` | **Source** (`ZenToasts.mjs:64-68`, same `spring(bounce=0.2, 0.5s)` as measured reuse phase 2) |
 | Toast | Action button hover / active | `::before` `transform` `scale(1.03)` / `scale(0.97)` over `0.12s ease-in-out` | **Source** (`zen-buttons.css:134-144`) |
-| URL bar | Search mode pulse | `@keyframes open-urlbar-mode-pulse` scale `1 -> 0.98 -> 1` over `0.25s` (skipped under reduced motion) | **Source** (`ZenUrlbarController.mjs:437-441`) |
-| URL bar | Search mode glow ring | `::before` `@keyframes open-urlbar-searchmode` `box-shadow` `20px -> 250px` transparent over `1s ease-out forwards` | **Source** (`zen-omnibox.css:290-299`, `zen-animations.css:72-92`) |
-| URL bar | Notification strip enter / exit | `translate 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.3s ease-out` | **Source** (`zen-omnibox.css:759-768`) |
-| URL bar | Selected row scroll | `scrollIntoView({ behavior: "smooth", block: "nearest" })` | **Source** (`UrlbarView-mjs.patch:30`) |
 
 ## Build, capture, compare
 
 ```sh
-# Typecheck both overlays
-npx -y tsrs --noEmit -p Desktop/webui/overlays/urlbar/tsconfig.json
+# Typecheck every page
+npx -y tsrs --noEmit -p Desktop/webui/tsconfig.json
 npx -y tsrs --noEmit -p Desktop/webui/overlays/toast/tsconfig.json
 
 # Capture the 16 Zen 1.26b overlay reference states into .re/zen-capture/
 /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/zen-capture/capture.py overlays
 
-# Compare all 16 states against Chrome for Testing renders (side-by-sides in .re/overlays/)
+# Draw and check the command bar (frames and sheet.png in .re/urlbar/)
+node Desktop/tools/urlbar-states.mjs
+
+# Compare the toast states against Chrome for Testing renders (side-by-sides in .re/overlays/)
 /home/serge/.cache/open-desktop/venv/bin/python Desktop/tools/overlays-compare.py
 ```
 
@@ -122,14 +144,6 @@ at 1440×900, 2x scale. "Element" is the overlay's exact CSS bounding box;
 
 | State | Element mean | >32 px | +Shadow mean | Notes |
 | --- | ---: | ---: | ---: | --- |
-| `urlbar-newtab` | 2.30 | 1.30% | 6.13 | Input row `0.73`, results `2.75`. Remaining diff: own geometric favicons vs Firefox tippytop logos, "Browser" vs "Firefox" label, Gecko vs Blink large-blur shadow kernel. |
-| `urlbar-newtab-dark` | 1.72 | 1.22% | 2.06 | Input row `1.13`, results `1.89`. |
-| `urlbar-focus` | 2.51 | 1.58% | 6.30 | Input row `1.69` (full URL selected), results `2.75`. |
-| `urlbar-focus-dark` | 1.92 | 1.50% | 2.22 | Input row `2.05`, results `1.89`. |
-| `urlbar-commands` | 0.79 | 0.54% | 5.15 | Input row `1.01`, results `0.59`. Selected action row, `Actions` pill, and `CTRL+W` badge match closely. |
-| `urlbar-commands-dark` | 1.71 | 1.03% | 2.18 | Results `0.83`; input row `2.69` because Zen's dark capture re-selected the saved query text. |
-| `urlbar-spaces` | 1.22 | 0.71% | 5.42 | Input row `0.97`, results `1.44` (headless Chrome lacks Zen's bundled `TwemojiMozilla.ttf` for `💼`). |
-| `urlbar-spaces-dark` | 1.63 | 1.12% | 2.13 | Results `0.80`; same saved-query highlight in dark input row (`2.56`). |
 | `toast-copy` | 4.40 | 3.59% | 2.15 | Gradient pill matches; dense 14 px bold text inside a compact 180×42 box amplifies Gecko vs Blink glyph AA. |
 | `toast-copy-dark` | 4.60 | 3.53% | 2.19 | Same glyph AA halo; pill background diff is near zero. |
 | `toast-shortcut` | 4.92 | 4.16% | 2.49 | `P0-25` keycap badge (`Ctrl+Shift+D`) and inline text align with Zen. |

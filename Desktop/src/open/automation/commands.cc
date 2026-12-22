@@ -83,6 +83,7 @@
 #include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_store.h"
@@ -145,6 +146,9 @@ constexpr Command kCommands[] = {
     {"little_window.open_in_space", "window:i space:s?"},
     {"welcome.state", "window:i"},
     {"welcome.advance", "window:i select_essentials:v?"},
+    {"welcome.activate", "window:i id:s"},
+    {"welcome.back", "window:i"},
+    {"welcome.import", "window:i"},
     {"settings.open", "pane:s?"},
     {"settings.state", ""},
     {"settings.filter", "query:s"},
@@ -252,6 +256,9 @@ constexpr Command kCommands[] = {
     {"site_control.rendered", "window:i selector:s"},
     {"site_control.set_permission", "tab:s permission:s state:s"},
     {"site_control.toggle_permission", "window:i permission:s"},
+    {"protected_media.state", "tab:s"},
+    {"protected_media.respond", "tab:s button:s"},
+    {"protected_media.set_enabled", "enabled:b"},
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
@@ -910,6 +917,8 @@ std::string_view Name(SidebarStore::State state) {
       return "migrating";
     case SidebarStore::State::kReady:
       return "ready";
+    case SidebarStore::State::kAdding:
+      return "adding";
     case SidebarStore::State::kFailed:
       return "failed";
     case SidebarStore::State::kReadOnly:
@@ -2182,6 +2191,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
+  if (cmd == "protected_media.set_enabled") {
+    if (!protected_media::IsSupported())
+      return std::move(reply).Run(
+          Error("rejected", "Not supported in this build",
+                Dict().Set("reason", "unsupported")));
+    protected_media::SetEnabled(*args.FindBool("enabled"));
+    return std::move(reply).Run(Success(Value(protected_media::ReadModule())));
+  }
   if (cmd == "dialog.list") {
     List dialogs;
     auto* install = AppendInstallDialog(window, dialogs);
@@ -2371,12 +2388,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "tabs.rename_tabs",
         "urlbar.open_pinned_in_new_tab",
         "urlbar.suggest_openpage",
-        "urlbar.show_pinned",
         "urlbar.quick_actions",
-        "urlbar.hide_one_offs",
-        "urlbar.shortcuts.spaces",
         "urlbar.enable_overrides",
-        "theme.acrylic_urlbar",
         "view.enable_loading_indicator",
         "integrations.enabled",
         "integrations.google_calendar.enabled",
@@ -2403,14 +2416,6 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           static_cast<int>(
               *value ? content_settings::CookieControlsMode::kBlockThirdParty
                      : content_settings::CookieControlsMode::kIncognitoOnly));
-      return std::move(reply).Run(Success());
-    }
-    if (name == "urlbar.behavior") {
-      auto* value = args.FindString("value");
-      if (!value || (*value != "default" && *value != "float" &&
-                     *value != "floating-on-type"))
-        return std::move(reply).Run(Error("invalid_args", "Unknown behavior"));
-      prefs->SetString("open." + name, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "urlbar.wait_to_clear") {
@@ -3266,6 +3271,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             .Set("title", visible ? page->model().title : "")
             .Set("item_count",
                  visible ? static_cast<int>(page->model().rows.size()) : 0))));
+  }
+  if (cmd == "protected_media.state") {
+    const auto site = protected_media::ReadSite(tab->GetContents());
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("module", protected_media::ReadModule())
+            .Set("site", !site ? "none" : *site ? "allow" : "block")
+            .Set("prompt", protected_media::ReadPrompt(tab->GetContents())))));
+  }
+  if (cmd == "protected_media.respond") {
+    if (!protected_media::RespondToPrompt(tab->GetContents(),
+                                          *args.FindString("button")))
+      return std::move(reply).Run(
+          Error("no_such_element", "No such button in the prompt", Dict()));
+    return std::move(reply).Run(Success(
+        Value(protected_media::ReadPrompt(tab->GetContents()))));
   }
   if (cmd == "site_control.set_permission") {
     const auto& perm = *args.FindString("permission");

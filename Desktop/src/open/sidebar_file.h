@@ -73,6 +73,8 @@ class SidebarFile : public base::SupportsUserData::Data {
   // it succeeds. Returns false and keeps the old document if the new one is
   // inconsistent, or if the file on disk must not be replaced.
   bool Write(base::DictValue document);
+  // Reports that the last good document stays, until a later one is good.
+  void ReportInconsistent();
   // Tries a failed write again now.
   void Flush();
   // True once a good file is on disk.

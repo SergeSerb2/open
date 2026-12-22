@@ -63,6 +63,9 @@ class SidebarStore : public base::SupportsUserData::Data,
     // There is no file. The last session of an older build is not read yet.
     kMigrating,
     kReady,
+    // The document has the pins of an import, and the windows do not show all
+    // of them yet. No snapshot replaces it. See Add().
+    kAdding,
     // That session cannot be read. It stays on disk, and nothing is saved until
     // a later read succeeds or the user accepts the sidebar as it is.
     kFailed,
@@ -113,6 +116,15 @@ class SidebarStore : public base::SupportsUserData::Data,
   // or moves them out of the container.
   int CountStoredPins(const std::string& container) const;
   void ReleaseStoredPins(const std::string& container, bool keep);
+  // Adds the rows of `items` (Spaces, folders, pins and their order) in one
+  // write and shows the new Spaces and folders. Returns false and changes
+  // nothing if the sidebar cannot take them. The caller then inserts the tabs,
+  // in as many steps as it needs, and calls FinishAdd(). Until then no snapshot
+  // can drop the pins that are not live yet.
+  bool Add(BrowserWindowInterface* window, const base::DictValue& items);
+  // Without `complete`, the store inserts the pins that are missing. Add() and
+  // this call belong together, also when the caller goes away early.
+  void FinishAdd(bool complete);
   // Makes a saved session agree with the store before windows are restored.
   // `complete` is false if a part of the session could not be read.
   void Reconcile(SessionWindows* windows, bool complete);
@@ -135,6 +147,7 @@ class SidebarStore : public base::SupportsUserData::Data,
   void Update();
   bool Seed(BrowserWindowInterface* window);
   void SeedSplits(const base::ListValue& rows);
+  base::DictValue Snapshot(const std::vector<BrowserWindowInterface*>& windows);
   void Save(const std::vector<BrowserWindowInterface*>& windows);
   void ReadLastSession();
   void Migrate(const SessionWindows& windows, bool complete);
