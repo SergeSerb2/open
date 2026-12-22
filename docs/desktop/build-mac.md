@@ -79,6 +79,29 @@ ThinLTO, and one link at a time. Plan for about 34 GB for the checkout
 ([previous measurement](research/mac-host.md)) plus an estimated 25–35 GiB
 for output and temporary files.
 
+### Sharing the M5
+
+Use `--shared-m5` when the machine is also running a memory-intensive job.
+Each stage waits for load1 below 16, pressure level 1 and at least 45%
+free memory from `memory_pressure -Q`. The disk and pause limits still apply.
+A local compiler comparison still needs load1 below 8.
+
+After GN runs, the kit removes pool assignments in the private Ninja
+manifests. Siso then uses one local execution slot plus one dependency
+scanner. Remote parallelism stays unchanged. A mid-build regeneration
+stops the build so GN cannot restore the independent pools. Rerun the
+entry script to regenerate the graph and resume. Each shared-library
+link checks for 40% free memory and pressure level 1 just before it runs.
+Check the `chrome_framework_shared_library` line in `out/Open/open-link.log`.
+
+For repeat checks on the same pin and flags, `--local-reference FILE`
+accepts a SHA-256 manifest of the four **local** objects from a successful
+comparison. Keep the original order and relative paths. For example,
+`awk 'length($1)==64 && $2 ~ /^obj\/third_party\/angle\// {print $1"  "$2}' comparison.log > local.sha256`
+extracts the local lines from one comparison. A fresh remote proof can
+check those hashes without running the host compiler again. Omit the
+option for a new local comparison.
+
 ## Checks before a full build
 
 - Each heavy M5 stage starts in its own session under exclusive `heavy.sh`,
