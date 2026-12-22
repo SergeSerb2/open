@@ -1183,7 +1183,8 @@ svg[filled] {
   visibility: hidden;
 }
 
-[data-open='store-notice'] {
+[data-open='store-notice'],
+[data-open='integration-offer'] {
   display: none;
   flex: none;
   flex-direction: column;
@@ -1197,6 +1198,42 @@ svg[filled] {
 
   &[shown] {
     display: flex;
+  }
+}
+
+[data-open='integration-offer-actions'] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-open='integration-offer-accept'],
+[data-open='integration-offer-dismiss'] {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: var(--open-radius-button);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-open='integration-offer-accept'] {
+  background: var(--open-accent);
+  color: var(--open-sail);
+
+  &:hover {
+    opacity: 0.9;
+  }
+}
+
+[data-open='integration-offer-dismiss'] {
+  color: var(--open-text);
+
+  &:hover {
+    background: var(--open-hover-bg);
+  }
+
+  &:hover:active {
+    background: var(--open-active-bg);
   }
 }
 

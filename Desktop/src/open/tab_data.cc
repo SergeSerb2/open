@@ -57,6 +57,87 @@ struct SavedTitle : base::SupportsUserData::Data {
   const int id;
 };
 
+constexpr char kIntegrationOffersKey[] = "open.integrations.offers";
+
+struct IntegrationOffers : base::SupportsUserData::Data {
+  std::vector<std::string> pending;
+
+  static IntegrationOffers* For(Profile* profile, bool create) {
+    if (!profile || profile->IsOffTheRecord())
+      return nullptr;
+    auto* data = static_cast<IntegrationOffers*>(
+        profile->GetUserData(kIntegrationOffersKey));
+    if (!data && create) {
+      auto created = std::make_unique<IntegrationOffers>();
+      data = created.get();
+      profile->SetUserData(kIntegrationOffersKey, std::move(created));
+    }
+    return data;
+  }
+};
+
+std::string_view IntegrationServiceForUrl(const GURL& url) {
+  if (!url.is_valid() || url.has_username() || url.has_password() ||
+      !url.SchemeIs("https")) {
+    return {};
+  }
+  if (url.host() == "calendar.google.com")
+    return "google_calendar";
+  if (url.host() == "github.com")
+    return "github";
+  return {};
+}
+
+bool IntegrationEligibleToOffer(Profile* profile, std::string_view service) {
+  if (!profile || profile->IsOffTheRecord())
+    return false;
+  auto* prefs = profile->GetPrefs();
+  if (!prefs)
+    return false;
+  if (service == "google_calendar") {
+    const bool enabled =
+        prefs->GetBoolean("open.integrations.enabled") &&
+        prefs->GetBoolean("open.integrations.google_calendar.enabled");
+    const bool prompted =
+        prefs->GetBoolean("open.integrations.google_calendar.prompted");
+    return !enabled && !prompted;
+  }
+  if (service == "github") {
+    return !prefs->GetBoolean("open.integrations.github.enabled") &&
+           !prefs->GetBoolean("open.integrations.github.prompted");
+  }
+  return false;
+}
+
+void NotifyProfileSidebars(Profile* profile) {
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->GetProfile() != profile) {
+      continue;
+    }
+    if (auto* spaces = WindowSpaces::MaybeFrom(window);
+        spaces && !spaces->little() && !spaces->closing()) {
+      spaces->NotifyChanged();
+    }
+  }
+}
+
+void MaybeOfferIntegration(content::WebContents* contents, const GURL& url) {
+  if (!contents)
+    return;
+  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!profile || profile->IsOffTheRecord())
+    return;
+  const std::string_view service = IntegrationServiceForUrl(url);
+  if (service.empty() || !IntegrationEligibleToOffer(profile, service))
+    return;
+  auto* offers = IntegrationOffers::For(profile, /*create=*/true);
+  if (!offers || std::ranges::contains(offers->pending, service))
+    return;
+  offers->pending.emplace_back(service);
+  NotifyProfileSidebars(profile);
+}
+
 using OpenTabIndex =
     std::map<std::pair<const Profile*, OpenTabId>, tabs::TabHandle>;
 OpenTabIndex& Index() {
@@ -1293,8 +1374,12 @@ class OpenTabData::Interaction
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted())
+    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
       pending_restore_ = false;
+      if (!navigation->IsErrorPage()) {
+        MaybeOfferIntegration(web_contents(), navigation->GetURL());
+      }
+    }
     NotifyTabPeers();
   }
 
@@ -1969,6 +2054,44 @@ void OpenTabData::SetLiveFolderItemId(tabs::TabInterface* tab,
                                       std::optional<std::string> item_id) {
   live_folder_item_id_ = std::move(item_id);
   Save(tab);
+}
+
+std::string PendingIntegrationOffer(Profile* profile) {
+  auto* offers = IntegrationOffers::For(profile, /*create=*/false);
+  if (!offers)
+    return {};
+  std::erase_if(offers->pending, [&](const std::string& service) {
+    return !IntegrationEligibleToOffer(profile, service);
+  });
+  return offers->pending.empty() ? std::string() : offers->pending.front();
+}
+
+void RespondIntegrationOffer(Profile* profile,
+                             std::string_view service,
+                             bool accept) {
+  if (!profile || profile->IsOffTheRecord())
+    return;
+  if (auto* offers = IntegrationOffers::For(profile, /*create=*/false)) {
+    std::erase(offers->pending, service);
+  }
+  auto* prefs = profile->GetPrefs();
+  if (!prefs)
+    return;
+  if (service == "google_calendar") {
+    prefs->SetBoolean("open.integrations.google_calendar.prompted", true);
+    if (accept) {
+      prefs->SetBoolean("open.integrations.enabled", true);
+      prefs->SetBoolean("open.integrations.google_calendar.enabled", true);
+    } else {
+      prefs->SetBoolean("open.integrations.google_calendar.enabled", false);
+    }
+  } else if (service == "github") {
+    prefs->SetBoolean("open.integrations.github.prompted", true);
+    prefs->SetBoolean("open.integrations.github.enabled", accept);
+  } else {
+    return;
+  }
+  NotifyProfileSidebars(profile);
 }
 
 }  // namespace open_desktop

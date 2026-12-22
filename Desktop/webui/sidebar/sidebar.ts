@@ -275,6 +275,7 @@ const actions: SidebarActions = {
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
+  respondIntegrationOffer: (service, accept) => sidebar.respondIntegrationOffer(service, accept),
 };
 const {render, moveSelected} = mountSidebar(root, {
   ...actions,
@@ -514,6 +515,7 @@ page.showSidebar.addListener(model => {
     newTabTop: model.newTabTop,
     loading: model.loading,
     notice: model.notice,
+    integrationOffer: model.integrationOffer,
     update: model.updateOverdue ? "overdue" : model.updateReady ? "ready" : undefined,
     downloads: model.downloads ? downloadProgress(model.downloads) : null,
   });

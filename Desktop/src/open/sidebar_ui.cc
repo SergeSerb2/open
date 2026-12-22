@@ -320,6 +320,11 @@ class SidebarUI::Handler
     pref_registrar_.Add("open.tabs.show_newtab_vertical", on_pref);
     pref_registrar_.Add("open.view.show_newtab_button_top", on_pref);
     pref_registrar_.Add("open.tabs.rename_tabs", on_pref);
+    pref_registrar_.Add("open.integrations.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.prompted", on_pref);
+    pref_registrar_.Add("open.integrations.github.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.github.prompted", on_pref);
     SendModel();
     // An edit waits for the complete sidebar, and the order of edits stays.
     if (Loading()) {
@@ -410,6 +415,7 @@ class SidebarUI::Handler
     if (auto* store = SidebarStore::For(window_->GetProfile());
         store && spaces().synced())
       model->notice = store->Notice();
+    model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
@@ -651,6 +657,15 @@ class SidebarUI::Handler
         (action == "show" || action == "close" || action == "dismiss" ||
          action == "enable"))
       CalendarPanel(window_.get(), action, tab);
+  }
+  void RespondIntegrationOffer(const std::string& service,
+                               bool accept) override {
+    if (!window_)
+      return;
+    if (service == "google_calendar" || service == "github") {
+      open_desktop::RespondIntegrationOffer(window_->GetProfile(), service,
+                                            accept);
+    }
   }
   // Fetch only the signed-in account and agenda for this exact anchor.
   // Never pass the account page or its credentials to the WebUI.

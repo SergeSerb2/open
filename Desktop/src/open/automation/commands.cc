@@ -2910,6 +2910,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "integrations.enabled",
         "integrations.google_calendar.enabled",
         "integrations.google_calendar.prompted",
+        "integrations.github.enabled",
+        "integrations.github.prompted",
         "translate.enabled",
         "privacy.global_privacy_control"};
     if (std::ranges::contains(switches, name)) {

@@ -453,6 +453,11 @@ const kNotices: Readonly<Record<string, string>> = {
   "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
 };
 
+const kIntegrationOffers: Readonly<Record<string, string>> = {
+  "google_calendar": "Show your next meeting here?",
+  "github": "Show your GitHub pull requests and issues here?",
+};
+
 export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): MountedSidebar {
   sidebar.dataset["open"] = "sidebar";
 
@@ -491,13 +496,23 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   const noticeText = el("span", "store-notice-text");
   notice.append(noticeText);
 
+  const offer = el("div", "integration-offer", { role: "region", "aria-label": "Integration offer" });
+  const offerText = el("span", "integration-offer-text");
+  const offerActions = el("div", "integration-offer-actions");
+  const offerAccept = el("button", "integration-offer-accept", { type: "button" });
+  offerAccept.textContent = "Turn On";
+  const offerDismiss = el("button", "integration-offer-dismiss", { type: "button" });
+  offerDismiss.textContent = "Not Now";
+  offerActions.append(offerAccept, offerDismiss);
+  offer.append(offerText, offerActions);
+
   const folderPreview = el("aside", "folder-preview", {
     role: "region",
     "aria-label": "Folder tabs",
     hidden: "",
   });
 
-  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus, folderPreview);
+  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, offer, update, footer, downloadStatus, folderPreview);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -815,6 +830,12 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       }
       case "update-ready": return actions.restartToUpdate?.();
       case "create-new": return actions.createNew();
+      case "integration-offer-accept":
+        if (current?.integrationOffer) actions.respondIntegrationOffer?.(current.integrationOffer, true);
+        return;
+      case "integration-offer-dismiss":
+        if (current?.integrationOffer) actions.respondIntegrationOffer?.(current.integrationOffer, false);
+        return;
     }
     if (tabId) {
       actions.activate(tabId, event.altKey);
@@ -1112,6 +1133,12 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     setAttr(sidebar, "aria-busy", String(!!model.loading));
     setText(noticeText, kNotices[model.notice ?? ""] ?? "");
     toggle(notice, "shown", !!noticeText.textContent);
+    const offerService = model.integrationOffer ?? "";
+    const offerCopy = kIntegrationOffers[offerService] ?? "";
+    setText(offerText, offerCopy);
+    setAttr(offer, "data-service", offerService);
+    toggle(offer, "shown", Boolean(offerCopy));
+    setTheme(offer, activePage.theme);
     setTheme(update, activePage.theme);
     toggle(update, "hidden", !model.update);
     toggle(update, "overdue", model.update === "overdue");

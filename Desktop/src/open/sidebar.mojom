@@ -152,6 +152,9 @@ struct SidebarModel {
   // Why the sidebar is not saved or cannot change (SidebarStore::Notice), or
   // empty.
   string notice;
+  // Quiet one-time offer for a visited integration service ("google_calendar",
+  // "github"), or empty. Always empty in Private windows.
+  string integration_offer;
   // An update installs at the next exit.
   bool update_ready;
   // It is a security update that has waited for 7 days.
@@ -309,6 +312,7 @@ interface Sidebar {
   RenameSpace(string id, string name);
   RenameTab(string id, string text) => (bool accepted);
   Calendar(string id, string action);
+  RespondIntegrationOffer(string service, bool accept);
 FetchAgenda(string id, string dates, string zone) => (string status, string html);
   OpenEvent(string id, string event_id);
   SetPill(string id, bool enabled);

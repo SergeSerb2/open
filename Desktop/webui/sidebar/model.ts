@@ -182,6 +182,8 @@ export interface SidebarModel {
   readonly loading?: boolean;
   // Why the sidebar is not saved or cannot change, or empty.
   readonly notice?: string;
+  // Quiet one-time offer for a visited integration service, or empty.
+  readonly integrationOffer?: string;
   readonly update?: "ready" | "overdue";
   readonly downloads?: DownloadProgress | null;
 }
@@ -262,4 +264,5 @@ export interface SidebarActions {
   mediaAction?(tabId: string, action: string): void;
   mediaSeek?(tabId: string, positionSeconds: number): void;
   retryLiveFolder?(folderId: string): void;
+  respondIntegrationOffer?(service: string, accept: boolean): void;
 }
