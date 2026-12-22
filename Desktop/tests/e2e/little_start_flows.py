@@ -39,11 +39,27 @@ def seed(browser, fixtures):
     call("tab.activate", window=front, tab=left)
     second = call("window.new", synced=True)["window"]
     far = page(second, "far")
+    next_url = fixtures.url("p/farther")
+    call("tab.navigate", tab=far, url=next_url)
+    browser.wait_for_load(far, expected_url=next_url)
     tabs = [left, right, other, far]
     wait_durable(browser, tabs)
     check_session(call, tabs)
+    histories = {tab: history(call, tab) for tab in tabs}
+    assert histories[far] == ([fixtures.url("p/far"), next_url], 1), histories[far]
     browser.quit()
-    return tabs
+    return tabs, histories
+
+
+def history(call, tab):
+    saved = call("tab.get", tab=tab, history=True)["history"]
+    return [entry["url"] for entry in saved["entries"]], saved["index"]
+
+
+def check_histories(call, expected):
+    for tab, before in expected.items():
+        after = history(call, tab)
+        assert after == before, (tab, before, after)
 
 
 def check_session(call, tabs, *, little=None, promoted=None, blank=None):
@@ -94,7 +110,7 @@ def crash_three_times(browser, tabs):
 
 def exercise(browser, fixtures, name, helper):
     call = browser.call
-    tabs = seed(browser, fixtures)
+    tabs, histories = seed(browser, fixtures)
     if name.startswith("crash_"):
         crash_three_times(browser, tabs)
     action = name.removeprefix("crash_")
@@ -125,6 +141,7 @@ def exercise(browser, fixtures, name, helper):
     elif action == "unsynced":
         blank = call("window.new", synced=False)["window"]
     elif action == "promote":
+        histories[outside] = history(call, outside)
         panel_click(browser, little, "little", ".promote")
         wait_until(lambda: all(w["id"] != little for w in call("window.list")),
                    what="Little closed after promotion")
@@ -141,6 +158,7 @@ def exercise(browser, fixtures, name, helper):
             assert calls[1], "no normal window visible at second Dock reopen"
 
     restored = check_session(call, tabs, little=little, promoted=promoted, blank=blank)
+    check_histories(call, histories)
     if returned is not None:
         assert returned in restored, (returned, restored)
     if promoted:
@@ -151,6 +169,7 @@ def exercise(browser, fixtures, name, helper):
     browser.quit()
     browser.relaunch()
     check_session(call, tabs, promoted=promoted)
+    check_histories(call, histories)
     if promoted:
         browser.wait_for_load(promoted, expected_url=link)
     browser.quit()
