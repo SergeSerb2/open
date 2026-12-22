@@ -1,0 +1,12 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -2348,6 +2348,9 @@
+     for (auto* contents_web_view : GetAllVisibleContentsWebViews()) {
+       contents_web_view->InvalidateLayout();
+     }
++    // The header makes room for the window buttons, which are gone in full
++    // screen. The toolbar can keep its bounds then and would not notice.
++    toolbar_->InvalidateLayout();
+     multi_contents_view_->DeprecatedLayoutImmediately();
+   }
+ 
