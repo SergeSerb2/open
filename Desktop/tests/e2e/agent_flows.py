@@ -786,6 +786,25 @@ class AgentFlows(Flows):
                 self.no_prompt()
                 assert self.site.sent() == (button == "accept"), self.site.seen
 
+    def check_no_answer(self):
+        """No answer in two minutes is a No, but it blocks nobody. This flow takes over four minutes."""
+        with self.start("agent-no-answer"):
+            raw = Raw(self.folder)
+            raw.socket.settimeout(150)
+            begin = time.monotonic()
+            assert raw.hello("Quiet")["error"] == "no_answer"
+            assert 110 < time.monotonic() - begin < 140
+            raw.close()
+            assert self.row("Quiet") is None and self.state()["agents"]["asks"], self.state()
+            # Control: the same program can ask again.
+            agent = self.agent(level="interact")
+            agent.call("open", url=self.site.url("/act"))
+            ref = agent.ref("Buy now")
+            agent.fail("waiting_for_person", "click", ref=ref)
+            wait_until(lambda: not self.state()["prompt"], timeout=100, what="end of the question")
+            agent.fail("no_answer", "read")
+            assert "start" in agent.call("read")
+
     def check_control(self):
         """The person sees the agent, takes over, gives back, and stops it."""
         with self.start("agent-control") as browser:

@@ -77,7 +77,7 @@ class NativePrompt : public Prompt, public PictureInPictureOcclusionObserver {
                 base::BindOnce(&NativePrompt::Refuse, weak_.GetWeakPtr()),
                 ui::DialogModel::Button::Params().SetLabel(u"Don’t Allow"))
             .SetCloseActionCallback(
-                base::BindOnce(&NativePrompt::Refuse, weak_.GetWeakPtr()))
+                base::BindOnce(&NativePrompt::Closed, weak_.GetWeakPtr()))
             .SetDialogDestroyingCallback(
                 base::BindOnce(&NativePrompt::Gone, weak_.GetWeakPtr()))
             .OverrideDefaultButton(ui::mojom::DialogButton::kCancel)
@@ -123,6 +123,11 @@ class NativePrompt : public Prompt, public PictureInPictureOcclusionObserver {
     return true;
   }
   void Refuse() { answer_.given = true; }
+  void Closed() {
+    // The time limit and the end of the window are no answer.
+    answer_.given = widget_ && widget_->closed_reason() !=
+                                   views::Widget::ClosedReason::kUnspecified;
+  }
 
   // Runs last, after the button's callback.
   void Gone() {
