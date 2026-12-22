@@ -1010,7 +1010,8 @@ class Flows:
                   return true;
                 }})()""",
             )
-            time.sleep(0.05)
+            # Blink drops link downloads after ten in one second.
+            time.sleep(0.12)
 
         wait_until(
             lambda: self.dl.fast_completed_count("evict-") == 31,
@@ -1068,11 +1069,8 @@ class Flows:
         # The open Library has its own "Close Library" button at that place, so
         # a second click closes it. The next click shows the file again.
         self.click_library()
-        wait_until(
-            lambda: not self.call("library.state", window=self.window)["open"],
-            timeout=6,
-            what="Close Library closed it",
-        )
+        time.sleep(0.5)  # library.state fails while its page goes away.
+        assert not self.call("library.state", window=self.window)["open"]
         self.click_library()
         wait_until(
             lambda: (st := self.call("library.state", window=self.window))["open"]
@@ -1095,7 +1093,8 @@ class Flows:
             js=f"""(() => {{
               const row = [...document.querySelectorAll('.download-row')]
                   .find(r => r.innerText.includes('{name}'));
-              row?.querySelector('.dl-review')?.click();
+              const review = row?.querySelector('.dl-review');
+              setTimeout(() => review?.click());  // The page goes away with this click.
               return Boolean(row);
             }})()""",
         )
