@@ -1,0 +1,24 @@
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_features.h"
+ #include "chrome/browser/obsolete_system/obsolete_system.h"
++#include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/session_crashed_bubble.h"
+@@ -212,8 +213,12 @@
+   }
+ 
+   // Web apps should not display the session restore bubble (crbug.com/40800614)
++  // Startup has already restored the last session if the setting says so. The
++  // bubble would then offer to open the same pages a second time.
+   const bool should_display_bubble =
+-      !is_web_app && HasPendingUncleanExit(browser->GetProfile());
++      !is_web_app && HasPendingUncleanExit(browser->GetProfile()) &&
++      !SessionStartupPref::GetStartupPref(browser->GetProfile())
++           .ShouldRestoreLastSession();
+   base::UmaHistogramBoolean("Startup.CrashBubbleShown", should_display_bubble);
+   if (should_display_bubble) {
+     ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
