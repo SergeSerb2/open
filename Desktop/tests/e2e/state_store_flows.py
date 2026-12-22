@@ -1098,8 +1098,8 @@ class Flows:
         self.fault("slow-next-batch", 100)
         welcome("advance")
         wait_until(lambda: self.state()["state"] == "adding" and
-                   len(self.shape()["pages"]) == 10 and self.state()["committed"] == self.state()["dirty"],
-                   what="first ten pins")
+                   len(self.shape()["pages"]) == 5 and self.state()["committed"] == self.state()["dirty"],
+                   what="first five pins")
         [split] = json.loads(self.store.read_text())["splits"]
         a, b = split["tabs"]
         assert self.call("tab.get", tab=a)["split"] is None

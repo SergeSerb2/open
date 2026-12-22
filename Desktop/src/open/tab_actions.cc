@@ -87,109 +87,45 @@ bool InSidebar(const WindowSpaces& spaces, const tabs::TabInterface* tab) {
 }
 
 // Fills the places that sidebar tabs have in this strip in sidebar order.
-// Previews and the blank keep their places. Moves only the minimum set of
-// out-of-order units (weighted away from moving `moved` tabs' neighbors).
+// Previews and the blank keep their places. Puts the `moved` tabs in their
+// places first. When only those are out of order, no other tab moves.
 void ArrangeStrip(BrowserWindowInterface* window,
                   const std::vector<std::string>& ids,
-                  const base::flat_set<std::string>& moved) {
+                  const Panes& moved) {
   auto& spaces = WindowSpaces::From(window);
   auto* strip = window->GetTabStripModel();
   auto arranging = spaces.BeginArrange();
   // Only members of this strip can take its places, each of them once.
-  std::vector<Panes> unit_panes;
-  std::vector<int> unit_index;
-  std::vector<size_t> unit_weight;
+  std::vector<tabs::TabInterface*> plan;
   std::set<std::string> seen;
   for (const auto& id : ids) {
     auto* tab = OpenTabData::Find(window->GetProfile(), id);
-    if (!tab || tab->GetBrowserWindowInterface() != window ||
-        !InSidebar(spaces, tab) || !seen.insert(id).second)
-      continue;
-    auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
-    if (panes.front() != tab)
-      continue;
-    const bool is_moved = std::ranges::any_of(panes, [&](auto* pane) {
-      return moved.contains(OpenTabData::Id(pane));
-    });
-    unit_index.push_back(strip->GetIndexOfTab(tab));
-    unit_panes.push_back(std::move(panes));
-    unit_weight.push_back(is_moved ? 1 : 0);
+    if (tab && tab->GetBrowserWindowInterface() == window &&
+        InSidebar(spaces, tab) && seen.insert(id).second)
+      plan.push_back(tab);
   }
-  const size_t count = unit_panes.size();
-  bool sorted = true;
-  for (size_t i = 1; i < count; ++i) {
-    if (unit_index[i] <= unit_index[i - 1]) {
-      sorted = false;
-      break;
+  for (const bool all : {false, true}) {
+    int place = 0;
+    for (auto* tab : plan) {
+      const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+      if (panes.front() != tab)
+        continue;
+      const int size = static_cast<int>(panes.size());
+      while (place < strip->count() &&
+             !InSidebar(spaces, strip->GetTabAtIndex(place)))
+        ++place;
+      const int from = strip->GetIndexOfTab(tab);
+      if (from != place && (all || std::ranges::contains(moved, tab))) {
+        // The tabs above the place go up by one unit when this one leaves.
+        const int to = from < place ? place - size : place;
+        if (tab->IsSplit())
+          strip->MoveSplitTo(*tab->GetSplit(), to, tab->IsPinned(),
+                             std::nullopt);
+        else
+          strip->MoveWebContentsAt(from, to, /*select_after_move=*/false);
+      }
+      place = strip->GetIndexOfTab(tab) + size;
     }
-  }
-  if (sorted)
-    return;
-
-  // Give unmoved units weight `count + 1` so any tie moves the requested tab
-  // rather than shifting stationary neighbors.
-  const size_t stationary_weight = count + 1;
-  for (size_t& weight : unit_weight) {
-    if (weight == 0)
-      weight = stationary_weight;
-  }
-
-  // Maximum-weight strictly increasing subsequence by current strip index.
-  std::vector<std::pair<size_t, int>> bit(
-      static_cast<size_t>(strip->count()) + 1, {0, -1});
-  std::vector<int> parent(count, -1);
-  size_t best_weight = 0;
-  int best_end = -1;
-  for (size_t i = 0; i < count; ++i) {
-    std::pair<size_t, int> best = {0, -1};
-    for (int pos = unit_index[i]; pos > 0; pos -= pos & -pos) {
-      if (bit[pos].first > best.first)
-        best = bit[pos];
-    }
-    const size_t total = best.first + unit_weight[i];
-    parent[i] = best.second;
-    if (total > best_weight) {
-      best_weight = total;
-      best_end = static_cast<int>(i);
-    }
-    for (int pos = unit_index[i] + 1; pos < static_cast<int>(bit.size());
-         pos += pos & -pos) {
-      if (total > bit[pos].first)
-        bit[pos] = {total, static_cast<int>(i)};
-    }
-  }
-
-  std::vector<bool> keep(count, false);
-  for (int idx = best_end; idx >= 0; idx = parent[idx])
-    keep[idx] = true;
-  size_t first_keep = 0;
-  while (first_keep < count && !keep[first_keep])
-    ++first_keep;
-
-  for (size_t i = 0; i < count; ++i) {
-    if (keep[i])
-      continue;
-    const auto& panes = unit_panes[i];
-    const int size = static_cast<int>(panes.size());
-    const int from = strip->GetIndexOfTab(panes.front());
-    int target = from;
-    if (i > 0) {
-      const auto& prev = unit_panes[i - 1];
-      const int after_prev =
-          strip->GetIndexOfTab(prev.front()) + static_cast<int>(prev.size());
-      target = from < after_prev ? after_prev - size : after_prev;
-    } else if (first_keep < count) {
-      const int before_next =
-          strip->GetIndexOfTab(unit_panes[first_keep].front());
-      target = from < before_next ? before_next - size : before_next;
-    }
-    if (from == target)
-      continue;
-    if (panes.front()->IsSplit())
-      strip->MoveSplitTo(*panes.front()->GetSplit(), target,
-                         panes.front()->IsPinned(), std::nullopt);
-    else
-      strip->MoveWebContentsAt(from, target, /*select_after_move=*/false);
   }
 }
 
@@ -261,8 +197,13 @@ std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
 }
 
 Panes SidebarTabs(BrowserWindowInterface* window) {
+  return SidebarTabs(window, SidebarItems(window));
+}
+
+Panes SidebarTabs(BrowserWindowInterface* window,
+                  const std::vector<std::string>& items) {
   Panes tabs;
-  for (const auto& id : SidebarItems(window)) {
+  for (const auto& id : items) {
     if (auto* tab = OpenTabData::Find(window->GetProfile(), id))
       tabs.push_back(tab);
   }
@@ -276,7 +217,7 @@ void SettleOrder(BrowserWindowInterface* window) {
 
 void ApplyOrder(BrowserWindowInterface* window,
                 std::vector<std::string> order,
-                const base::flat_set<std::string>& moved) {
+                const Panes& moved) {
   auto& saved = WindowSpaces::From(window).Order(window);
   saved = std::move(order);
   const auto items = SidebarItems(window, /*strip_wins=*/false);
@@ -722,16 +663,13 @@ void ActivateTab(tabs::TabInterface* tab) {
 }
 
 tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
-                                const Space& space) {
+                                const Space& space,
+                                const Panes& tabs) {
   // Only the tab that this Space showed last may load.
   auto* last = OpenTabData::Find(window->GetProfile(), space.last_tab);
-  if (!last)
-    return nullptr;
-  const auto& spaces = WindowSpaces::From(window);
-  return std::ranges::contains(Owners(window),
-                               last->GetBrowserWindowInterface()) &&
-                 InSidebar(spaces, last) &&
-                 OpenTabData::From(last).VisibleIn(spaces, space.id)
+  return last && std::ranges::contains(tabs, last) &&
+                 OpenTabData::From(last).VisibleIn(WindowSpaces::From(window),
+                                                   space.id)
              ? last
              : nullptr;
 }
@@ -750,7 +688,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     return;
   spaces.lock_state.settle.Stop();
   spaces.lock_state.waiting_for.clear();
-  if (auto* last = TabToResume(window, space)) {
+  if (auto* last = TabToResume(window, space, SidebarTabs(window))) {
     const bool essential =
         OpenTabData::From(last).kind() == TabKind::kEssential;
     if (essential)
@@ -935,8 +873,6 @@ PinnedGroups CollectPinnedItems(BrowserWindowInterface* window,
       continue;
     }
     auto* tab = OpenTabData::Find(window->GetProfile(), id);
-    if (!tab)
-      continue;
     const auto& data = OpenTabData::From(tab);
     if (data.kind() == TabKind::kPinned && data.space() == space)
       siblings[data.folder()].push_back({tab, nullptr, {}});
@@ -1246,11 +1182,7 @@ std::string MoveItems(BrowserWindowInterface* window,
       strip->SetSplitPinned(*tab->GetSplit(), pin);
     }
   }
-  base::flat_set<std::string> moved_ids;
-  moved_ids.reserve(tabs.size());
-  for (auto* tab : tabs)
-    moved_ids.insert(OpenTabData::Id(tab));
-  ApplyOrder(window, std::move(order), moved_ids);
+  ApplyOrder(window, std::move(order), tabs);
   return {};
 }
 
@@ -1422,11 +1354,15 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
   spaces.CollapseUnloadedFolder(window, folder);
 }
 
-std::vector<PinnedItem> PinnedItemsFromOrder(
-    BrowserWindowInterface* window,
-    const std::string& space,
-    const std::vector<std::string>& order) {
-  auto siblings = CollectPinnedItems(window, space, order);
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space) {
+  return PinnedItems(window, space, SidebarItems(window));
+}
+
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space,
+                                    const std::vector<std::string>& items) {
+  auto siblings = CollectPinnedItems(window, space, items);
   auto nest =
       [&](auto&& self,
           const std::optional<std::string>& parent) -> std::vector<PinnedItem> {
@@ -1439,11 +1375,6 @@ std::vector<PinnedItem> PinnedItemsFromOrder(
     return items;
   };
   return nest(nest, std::nullopt);
-}
-
-std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
-                                    const std::string& space) {
-  return PinnedItemsFromOrder(window, space, SidebarItems(window));
 }
 
 namespace {
