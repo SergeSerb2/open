@@ -332,6 +332,21 @@ func (a *agent) look(tab string) (*outline, error) {
 			delete(a.refs, ref)
 		}
 	}
+	if v := a.views[tab]; v != nil && v.now != nil && v.now.doc == o.doc {
+		if names := o.inherit(v.now); len(names) > 0 {
+			heirs := map[string]bool{}
+			for _, ref := range names {
+				heirs[ref] = true
+			}
+			for key, ref := range a.nodes {
+				if heirs[ref] {
+					delete(a.nodes, key) // The node that is gone.
+				} else if names[ref] != "" {
+					a.nodes[key] = names[ref]
+				}
+			}
+		}
+	}
 	return o, nil
 }
 
@@ -565,6 +580,10 @@ func wrap(lines []*line) []*line {
 				if end == longLine/2 {
 					end = longLine
 				}
+				// Not inside a control.
+				if at := strings.LastIndex(string(rest[:end]), " ["); at > 0 && strings.Contains(string(rest[end:]), "](@") {
+					end = len([]rune(string(rest[:end])[:at]))
+				}
 			}
 			piece := *l
 			piece.text, rest = strings.TrimSpace(string(rest[:end])), rest[end:]
@@ -707,68 +726,6 @@ func whole(text, phrase string) bool {
 		}
 		from = start + len(phrase)
 	}
-}
-
-// Tells what is new since the last look.
-func (a *agent) changes(o *outline) string {
-	v := a.views[o.tab]
-	if v.read == v.page.text() {
-		v.read = o.text()
-	}
-	left, gone := map[string]int{}, 0
-	for _, l := range v.page.visible() {
-		left[l.text]++
-		gone++
-	}
-	lines := o.visible()
-	var fresh, back []int
-	for i, l := range lines {
-		if left[l.text] > 0 {
-			left[l.text]--
-			gone--
-		} else if v.known[l.text] {
-			back = append(back, i)
-		} else {
-			fresh = append(fresh, i)
-		}
-	}
-	if len(back) <= 8 {
-		fresh, back = append(fresh, back...), nil
-		slices.Sort(fresh)
-	}
-	if len(fresh)+len(back)+gone == 0 {
-		return "[Nothing changed.]"
-	}
-	var out []string
-	size := 0
-	for n, i := range fresh {
-		if size += len([]rune(lines[i].text)) + 1; size > partSize {
-			out = append(out, fmt.Sprintf("[%d more new lines: read after=%d]", len(fresh)-n, i))
-			v.read = ""
-			break
-		}
-		out = append(out, lines[i].text)
-	}
-	if len(back) > 0 {
-		out = append(out, fmt.Sprintf("[%d lines from before are back.]", len(back)))
-	}
-	// A line that lost to a new version of itself is not gone.
-	text := strings.Join(out, "\n")
-	var lost []string
-	for _, l := range v.page.visible() {
-		if left[l.text] > 0 {
-			left[l.text]--
-			if !slices.ContainsFunc(refPattern.FindAllString(l.text, -1), func(ref string) bool { return mentions(text, ref) }) {
-				lost = append(lost, clip(l.text, 100))
-			}
-		}
-	}
-	if len(lost) > 3 {
-		out = append(out, fmt.Sprintf("[%d lines gone or hidden]", len(lost)))
-	} else if len(lost) > 0 {
-		out = append(out, "[gone: "+strings.Join(lost, " / ")+"]")
-	}
-	return strings.Join(out, "\n")
 }
 
 // --- Acting ---
