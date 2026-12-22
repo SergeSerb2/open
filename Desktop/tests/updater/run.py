@@ -42,8 +42,20 @@ def run(*command, **options):
     return result.stdout
 
 
-# macOS refuses some disk image commands while another one runs.
+# macOS refuses some disk image commands while another one runs. The lock orders
+# ours. Sparkle's installers in the other cases mount images too, so repeat.
 IMAGES = threading.Lock()
+
+
+def run_image(*command):
+    for attempt in range(10):
+        try:
+            return run(*command)
+        except RuntimeError as error:
+            if attempt == 9 or "hdiutil" not in str(error):
+                raise
+            print(f"  macOS refused a disk image command: {str(error).strip().splitlines()[-1][:300]}")
+            time.sleep(1)
 
 
 def signature_ok(app):
@@ -213,8 +225,8 @@ class Case:
         dmg = self.web / "update.dmg"
         dmg.unlink(missing_ok=True)
         with IMAGES:
-            run("hdiutil", "create", "-volname", self.name, "-srcfolder", folder, "-format", "UDZO", dmg)
-            run(sys.executable, TOOLS / "appcast.py", "--archive", dmg,
+            run_image("hdiutil", "create", "-volname", self.name, "-srcfolder", folder, "-format", "UDZO", dmg)
+            run_image(sys.executable, TOOLS / "appcast.py", "--archive", dmg,
                 "--url", f"http://127.0.0.1:{self.server.server_port}/update.dmg",
                 "--notes-url", "https://example.com/notes", "--out", self.web / "appcast.xml",
                 "--sparkle-bin", self.shared.bin / "bin", "--ed-key-file", self.shared.root / "ours.seed",
@@ -499,7 +511,7 @@ def start_damaged(case):
         run("ditto", new, folder / new.name)
         dmg = case.web / "update.dmg"
         dmg.unlink()
-        run("hdiutil", "create", "-volname", case.name, "-srcfolder", folder, "-format", "UDZO", dmg)
+        run_image("hdiutil", "create", "-volname", case.name, "-srcfolder", folder, "-format", "UDZO", dmg)
     signature = run(case.shared.bin / "bin/sign_update", "--ed-key-file",
                     case.shared.root / "ours.seed", "-p", dmg).strip()
     case.resign_feed(lambda text: re.sub(r'length="[0-9]+"', f'length="{dmg.stat().st_size}"', re.sub(
@@ -751,8 +763,8 @@ def move_from_image(case, applications):
     mount = case.root / "mount"
     mount.mkdir()
     with IMAGES:
-        run("hdiutil", "create", "-volname", case.name, "-srcfolder", app.parent, "-format", "UDZO", dmg)
-        run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
+        run_image("hdiutil", "create", "-volname", case.name, "-srcfolder", app.parent, "-format", "UDZO", dmg)
+        run_image("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
     target = applications / app.name
     assert not target.exists()
     try:
