@@ -326,11 +326,14 @@ class Case:
         [app] = cache.glob("*/*/*.app")
         return app
 
-    def close(self, keep):
+    def kill_apps(self):
         self.log()
         for pid in self.pids:
             if self.alive(pid):
                 os.kill(pid, signal.SIGKILL)
+
+    def close(self, keep):
+        self.kill_apps()
         for pid in self.installers():
             os.kill(pid, signal.SIGKILL)
         self.server.shutdown()
@@ -508,9 +511,10 @@ def damaged_inside(case):
 
 def refused_for_good(case):
     """The old app stays, and the next check opens the lock but skips the update."""
-    old = manifest(case.app)
     case.wait_no_installer()
+    assert case.installed() == "100", "the refused update is installed"
     assert case.locked()
+    old = manifest(case.app)
     case.open()
     limit = time.monotonic() + 30
     while case.locked():
@@ -546,7 +550,8 @@ def crash_verifying_damaged(case):
     case.open()
     case.exited()
     case.wait_no_installer()
-    assert case.locked() and case.installed() == "100"
+    assert case.installed() == "100", "an update that nobody verified is installed"
+    assert case.locked()
     case.open()  # It tries once more and then refuses.
     case.phase(PREPARING)
     case.phase(FAILED)
@@ -573,7 +578,8 @@ def crash_verifying(case):
     case.open()
     case.exited()
     case.wait_no_installer()
-    assert case.locked() and case.installed() == "100"
+    assert case.installed() == "100", "an update that nobody verified is installed"
+    assert case.locked()
     case.open()
     case.phase(READY)
     assert not case.locked()
@@ -757,6 +763,7 @@ def move_from_image(case, applications):
         case.wait(lambda e: e.get("phase") == IDLE, "working updater")
         case.exit("quit")
     finally:
+        case.kill_apps()  # An app on the image keeps it mounted.
         shutil.rmtree(target, ignore_errors=True)
         with IMAGES:
             for _ in range(20):
