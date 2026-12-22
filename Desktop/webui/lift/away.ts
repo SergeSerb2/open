@@ -17,7 +17,7 @@ import {BRASS, CORD, LINE as LINE_COLOR, dyes} from './tokens.js';
 const SAIL_CELLS: [number, number] = [168, 108];
 const BRASSES = 41;
 const SUNWARD = unit([.72, -.55, .42]);
-const HUES = FLEET.flatMap(({colors}) => dyes(colors).slice(0, 3).flat());
+const hues = (fleet: typeof FLEET) => fleet.flatMap(({colors}) => dyes(colors).slice(0, 3).flat());
 
 export interface Look {
   eye: Eye;
@@ -41,7 +41,7 @@ interface Parts {
 }
 
 // Builds one piece at a time, so that the page can answer between two pieces.
-export function* build(device: Device, quad: Grid, tall: number): Generator<void, Away> {
+export function* build(device: Device, quad: Grid, tall: number, others = FLEET): Generator<void, Away> {
   const {gl} = device;
   const weave = sail(tall);
   const cloth = new Cloth(device, 'sail', weave);
@@ -81,7 +81,7 @@ export function* build(device: Device, quad: Grid, tall: number): Generator<void
   device.mips(clouds.texture);
   device.release(heights);
   yield;
-  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, sail: cloth, clouds, quad}, tall);
+  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, sail: cloth, clouds, quad}, tall, others);
 }
 
 export class Away {
@@ -89,23 +89,28 @@ export class Away {
   private fleet: Grid;
   private lines: Grid;
   private sheet: Grid;
-  private page: WebGLTexture;
+  private pages: WebGLTexture[];
+  private hues: number[];
   private backdrop: Target|undefined;
   private lengths = {fleet: new Float32Array(FLEET.length * 4), leans: new Float32Array(FLEET.length * 4),
     from: new Float32Array(LINES * 4), to: new Float32Array(LINES * 4), brass: new Float32Array(BRASSES * 4), next: new Float32Array(BRASSES * 4)};
 
-  constructor(private device: Device, private parts: Parts, private tall: number) {
+  constructor(private device: Device, private parts: Parts, private tall: number, private others: typeof FLEET) {
+    this.hues = hues(others);
     this.hull = device.grid(128, HEM + 96);
     this.fleet = device.grid(FLEET_COLUMNS, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(SAIL_CELLS[0], SAIL_CELLS[1]);
     // White cloth until there is a picture.
-    this.page = device.picture(new ImageData(new Uint8ClampedArray([255, 252, 245, 255]), 1, 1), 1, 1);
+    this.pages = [device.picture(new ImageData(new Uint8ClampedArray([255, 252, 245, 255]), 1, 1), 1, 1)];
   }
 
-  show(picture: TexImageSource, width: number, height: number) {
-    this.device.drop(this.page);
-    this.page = this.device.picture(picture, width, height);
+  show(picture: TexImageSource, width: number, height: number, page = 0) {
+    const old = this.pages[page];
+    if (old) {
+      this.device.drop(old);
+    }
+    this.pages[page] = this.device.picture(picture, width, height);
   }
 
   step(values: Uniforms, weather: Weather, time: number) {
@@ -134,7 +139,7 @@ export class Away {
   // costs a frame. So each pass can also draw alone, before it is needed.
   // The front comes first and the sky last, so that hidden parts cost nothing.
   passes({weather: w, eye, time, size, shared}: Look): Array<() => void> {
-    const {device, device: {gl}, parts, tall} = this;
+    const {device, device: {gl}, parts, tall, pages} = this, page = Math.floor(w.page), first = pages[page] ?? pages[0]!;
     const rigging = this.rigging(time, tall, w.lean);
     const common = {
       ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
@@ -153,7 +158,7 @@ export class Away {
       () => {
         solid();
         parts.sheet.use({
-          ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: this.page, uCalm: w.calm, uSpan: [WIDE, tall],
+          ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: first, uNextPage: pages[page + 1] ?? first, uPrint: w.page - page, uCalm: w.calm, uSpan: [WIDE, tall],
           uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
         device.draw(this.sheet);
       },
@@ -164,7 +169,7 @@ export class Away {
       },
       () => {
         solid();
-        parts.fleet.use({...common, uFleet: rigging.fleet, uLeans: rigging.leans, uHues: HUES, uCord: CORD});
+        parts.fleet.use({...common, uFleet: rigging.fleet, uLeans: rigging.leans, uHues: this.hues, uCord: CORD});
         device.draw(this.fleet, FLEET.length);
       },
       () => {
@@ -216,7 +221,7 @@ export class Away {
       const angle = corner * Math.PI, mouth = add(sub(HULL, RING), [Math.cos(angle) * 1.75, Math.sin(angle) * 1.75, 0]);
       run(onRing(angle), add(RING, leaning(mouth, lean)), .07, 0);
     }
-    poses(time).forEach((pose, i) => {
+    poses(time, this.others).forEach((pose, i) => {
       fleet.set([...pose.at, pose.turn], i * 4);
       leans.set([Math.cos(pose.lean), Math.sin(pose.lean)], i * 4);
       ropes(pose).forEach(([a, b]) => run(a, b, .13, 0));

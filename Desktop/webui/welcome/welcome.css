@@ -15,7 +15,8 @@
   color: var(--open-ink);
   font: 500 14px system-ui;
 
-  .scene, .scene > * {
+  .scene,
+  .scene > * {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -37,8 +38,6 @@
     overflow: visible;
   }
 
-  .words p { color: inherit; }
-
   .words {
     width: fit-content;
     padding-inline-start: 6px;
@@ -59,7 +58,10 @@
   /* The scene shows the same words in the light of the room. */
   .sewn .words { color: transparent; }
 
-  .words h1:focus { outline: none; box-shadow: none; }
+  .words h1:focus {
+    outline: none;
+    box-shadow: none;
+  }
 
   h1 {
     margin: 0 0 4px;
@@ -72,6 +74,7 @@
 
   .words p {
     margin: 0;
+    color: inherit;
     font-size: 17px;
     line-height: 1.35;
     white-space: nowrap;
@@ -95,10 +98,15 @@
     scrollbar-width: thin;
   }
 
-  .card[data-page=colors] { display: block; padding: 16px 14px 6px; }
+  .card[data-page=colors] {
+    display: block;
+    padding: 16px 14px 6px;
+  }
   .card[data-page=essentials] { grid-template-columns: repeat(3, 1fr); }
 
-  .choice, .profile, .part {
+  .choice,
+  .profile,
+  .part {
     min-height: 38px;
     padding: 6px 12px;
     border: none;
@@ -111,12 +119,14 @@
 
   :is(.choice, .profile, .part):enabled:hover { background: var(--open-hover-bg); }
 
-  [aria-pressed=true]:is(.choice, .profile), .part[aria-checked=true] {
+  [aria-pressed=true]:is(.choice, .profile),
+  .part[aria-checked=true] {
     background: var(--open-active-bg);
     font-weight: 650;
   }
 
-  [aria-pressed=true]:is(.choice, .profile)::after, .part[aria-checked=true] strong::after {
+  [aria-pressed=true]:is(.choice, .profile)::after,
+  .part[aria-checked=true] strong::after {
     content: '✓';
     float: inline-end;
   }
@@ -124,8 +134,14 @@
   .source { display: contents; }
   .profile { padding-inline-start: 28px; }
 
-  .part { grid-column: 1 / -1; display: grid; }
-  .part span { font-size: 13px; color: var(--open-text-quiet); }
+  .part {
+    grid-column: 1 / -1;
+    display: grid;
+  }
+  .part span {
+    font-size: 13px;
+    color: var(--open-text-quiet);
+  }
 
   .card :is(.note, progress, h2, ul) {
     grid-column: 1 / -1;
@@ -135,9 +151,17 @@
   }
   .card h2 { font-weight: 650; }
   .card ul { padding-inline-start: 16px; }
-  .card progress { width: auto; accent-color: var(--open-sky); }
+  .card progress {
+    width: auto;
+    accent-color: var(--open-sky);
+  }
 
-  .ways, .tags { display: flex; align-items: center; gap: 8px; }
+  .ways,
+  .tags {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
 
   .tags {
     position: absolute;
@@ -157,7 +181,10 @@
     color: inherit;
     font: 600 14px system-ui;
   }
-  .tag span { font-weight: 500; opacity: .8; }
+  .tag span {
+    font-weight: 500;
+    opacity: .8;
+  }
   .tag:is(button):enabled:hover { background: var(--shade); }
   .tag:disabled { display: none; }
 
@@ -181,7 +208,8 @@
     font: 600 11px system-ui;
   }
 
-  .primary, .main {
+  .primary,
+  .main {
     color-scheme: light;
     height: 40px;
     padding: 0 20px;
@@ -202,7 +230,10 @@
   }
   .default-browser .primary:enabled:hover { background: var(--shade); }
 
-  .ways > .tag { height: 40px; border-radius: 11px; }
+  .ways > .tag {
+    height: 40px;
+    border-radius: 11px;
+  }
   /* Blue on a cream edge: one of the two stands out on each stripe. */
   :focus-visible {
     color-scheme: light;
@@ -210,13 +241,24 @@
     outline-offset: 2px;
     box-shadow: 0 0 0 5px var(--open-sail);
   }
-  .choice:focus-visible { outline-offset: -2px; box-shadow: none; }
+  .choice:focus-visible {
+    outline-offset: -2px;
+    box-shadow: none;
+  }
 
   &.still .sound { display: none; }
   /* The balloon flies with the window. Only the way out stays. */
-  &.flight > section { opacity: 0; pointer-events: none; transition: opacity .3s; }
+  &.flight > section {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .3s;
+  }
   /* It leaves before the window is there, and Escape still works. */
-  &.flight .tags { visibility: hidden; opacity: 0; transition: opacity .6s 10s, visibility 0s 10.6s; }
+  &.flight .tags {
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity .6s 10s, visibility 0s 10.6s;
+  }
 
   /* Stripes behind the first question must not hide it. */
   .splash .words { margin-bottom: 6px; }

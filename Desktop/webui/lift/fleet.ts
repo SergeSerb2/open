@@ -153,7 +153,7 @@ export const leaning = ([x, y, z]: Vec, by: number): Vec =>
     [x * Math.cos(by) + z * Math.sin(by), y, z * Math.cos(by) - x * Math.sin(by)];
 
 // Each balloon floats a little on its own.
-export const poses = (time: number): Pose[] => FLEET.map(({at, turn, lean}) => ({
+export const poses = (time: number, fleet = FLEET): Pose[] => fleet.map(({at, turn, lean}) => ({
   at: add(at, [0, 0, .5 * Math.sin(time * .21 + at[1])]),
   turn: turn + .05 * Math.sin(time * .13 + at[0]),
   lean: lean + .025 * Math.sin(time * .31 + at[0]),

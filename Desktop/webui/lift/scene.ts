@@ -5,6 +5,7 @@ import {build} from './away.js';
 import type {Away, Look} from './away.js';
 import {Cloth, STEP, surface} from './cloth.js';
 import {ENVELOPE, PLACE, RIPPLES, SWELLS, crown, room} from './envelope.js';
+import {FLEET} from './fleet.js';
 import {Device, FULL, nextFrame} from './gl.js';
 import type {Grid, Program, Target} from './gl.js';
 import {CLOTH, CROWN, CROWN_VERTEX, HAZE, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
@@ -33,6 +34,7 @@ export interface Weather {
   wind: number;
   lean: number;      // how far the wind leans the balloon, in radians
   calm: number;      // 1 is a flat sail with the true colors of the page
+  page: number;      // which picture is on the sail; 1.5 is halfway from picture 1 to 2
 }
 
 export interface Eye {
@@ -60,7 +62,10 @@ export function pixels(width: number, height: number, ratio: number): [number, n
 export class Lift {
   readonly weather: Weather = {
     front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0};
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0, page: 0};
+  // What the world outside is built with. A page can give the sail its own height
+  // for each metre of width, and place the other balloons; there are always eleven.
+  world: {shape?: number, others: typeof FLEET} = {others: FLEET};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
   awake = false;  // true when all inside the balloon is ready
@@ -124,10 +129,7 @@ export class Lift {
     }
     this.words = {texture: device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE), box: [0, 0, 0, 0]};
     this.letters = device.texture(1280, 1024, gl.R8, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, letters());
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    this.sew(letters());
   }
 
   // The first picture needs only the passes of the closed room. Each pass costs
@@ -168,7 +170,7 @@ export class Lift {
   }
 
   private *pieces(): Generator<void, void> {
-    const {canvas, device} = this;
+    const {canvas, device, world} = this;
     this.cloth.wake();
     while (!device.ready()) {
       yield;
@@ -184,7 +186,7 @@ export class Lift {
     yield;
     this.awake = true;
     yield;
-    const away = yield* build(device, this.quad, WIDE * canvas.height / canvas.width);
+    const away = yield* build(device, this.quad, WIDE * (world.shape ?? canvas.height / canvas.width), world.others);
     away.step(this.touching(1), this.weather, 0);
     yield;
     away.drawSky(this.look());
@@ -204,8 +206,19 @@ export class Lift {
   }
 
   // The picture on the sail: what the browser window shows after the setup.
-  show(picture: TexImageSource, width: number, height: number) {
-    this.away!.show(picture, width, height);
+  // weather.page goes through the pictures.
+  show(picture: TexImageSource, width: number, height: number, page = 0) {
+    this.away!.show(picture, width, height, page);
+  }
+
+  // Other letters on the cloth. Change them while weather.sewn is 0.
+  sew(picture: OffscreenCanvas) {
+    const {gl} = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.letters);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, picture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   // Words in the room. The box is left, bottom, width and height, from -1 to 1.

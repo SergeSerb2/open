@@ -12,7 +12,7 @@ export const FULL_ROOM: Eye = {at: [.35, 2.6, 1.75], look: [-1.3, 16, 4.6], up: 
 const TUNNEL: Eye = {at: [.7, 2.3, .8], look: [-2.4, 7.4, 9.4], up: [0, 0, 1], tall: .62};
 
 export function between(a: Eye, b: Eye, t: number): Eye {
-  return {at: blend(a.at, b.at, t), look: blend(a.look, b.look, t), up: blend(a.up, b.up, t) as Vec, tall: mix(a.tall, b.tall, t)};
+  return {at: blend(a.at, b.at, t), look: blend(a.look, b.look, t), up: blend(a.up, b.up, t), tall: mix(a.tall, b.tall, t)};
 }
 
 export function opening(t: number): {weather: Partial<Weather>, eye: Eye} {

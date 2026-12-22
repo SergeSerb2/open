@@ -240,13 +240,22 @@ in vec3 vPlace;
 in vec3 vAcross;
 in vec2 vAt;
 uniform sampler2D uPage;
+uniform sampler2D uNextPage;
+uniform float uPrint;
 uniform sampler2D uCreases;
 uniform vec2 uSpan;
 uniform float uCalm;
 out vec4 outColor;
 vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), step(.04045, c)); }
 void main() {
-  vec4 page = texture(uPage, vec2(vAt.x, 1. - vAt.y));
+  vec2 spot = vec2(vAt.x, 1. - vAt.y);
+  vec4 page = texture(uPage, spot);
+  if (uPrint > 0.) {
+    // The next picture runs through the cloth, with wet light at its front.
+    float front = uPrint * 1.5 - .2 - vAt.x * .9 - spot.y * .1 - (texture(uCreases, vAt * vec2(.9, .5)).z - .5) * .12;
+    page = mix(page, texture(uNextPage, spot), smoothstep(0., .035, front));
+    page.rgb = mix(page.rgb, vec3(1., .93, .78), exp(-front * front * 900.) * .85);
+  }
   if (page.a < .5) discard;
   if (uCalm >= 1.) {
     outColor = vec4(page.rgb, 1.);
