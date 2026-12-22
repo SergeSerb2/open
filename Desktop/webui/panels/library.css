@@ -523,7 +523,8 @@ body {
   border-radius: 11px;
 }
 
-.dl-ring {
+.dl-ring,
+.dl-file {
   flex: none;
   width: 28px;
   height: 28px;
@@ -531,6 +532,12 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.dl-file img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
 }
 
 .dl-ring svg {

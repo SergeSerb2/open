@@ -38,6 +38,7 @@ source_set("ui") {
     "//chrome/browser/ui/tabs/tab_strip_api",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/webui:favicon_source",
+    "//chrome/browser/ui/webui:fileicon_source",
     "//chrome/browser/ui:browser_commands",
     "//components/browser_apis/tab_strip:service",
     "//components/favicon_base",

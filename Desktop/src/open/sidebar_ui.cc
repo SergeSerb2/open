@@ -52,6 +52,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
+#include "chrome/browser/ui/webui/fileicon_source.h"
 #include "chrome/grit/open_desktop_resources.h"
 #include "chrome/grit/open_desktop_resources_map.h"
 #include "chrome/grit/open_panels_resources_map.h"
@@ -94,7 +95,8 @@ struct Host : base::SupportsUserData::Data {
 };
 
 std::optional<std::string> Favicon(const GURL& url) {
-  if (!url.SchemeIsHTTPOrHTTPS()) {
+  if (!url.SchemeIsHTTPOrHTTPS() &&
+      !url.SchemeIs(content::kChromeUIScheme)) {
     return std::nullopt;
   }
   return "chrome://favicon2/?size=16&forceEmptyDefaultFavicon=1&pageUrl=" +
@@ -136,7 +138,10 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
                                                    : std::nullopt);
   }
   auto* entry = contents->GetController().GetVisibleEntry();
-  const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
+  // Settings and the other browser pages have an icon without an address.
+  const bool has_favicon =
+      entry && (!entry->GetFavicon().url.is_empty() ||
+                tab->GetURL().SchemeIs(content::kChromeUIScheme));
   if (data.icon().starts_with("data:image/"))
     row->favicon_url = data.icon();
   else if (tab->GetURL() == kBasicsUrl || tab->GetURL() == kNewsUrl)
@@ -1387,6 +1392,8 @@ SidebarUI::SidebarUI(content::WebUI* web_ui) : ui::MojoWebUIController(web_ui) {
       context,
       std::make_unique<FaviconSource>(Profile::FromBrowserContext(context),
                                       chrome::FaviconUrlFormat::kFavicon2));
+  // Library shows each download with the icon that the system gives its file.
+  content::URLDataSource::Add(context, std::make_unique<FileIconSource>());
   Serve(web_ui, "open-sidebar", IDR_OPEN_DESKTOP_SIDEBAR_HTML);
 }
 
