@@ -139,7 +139,7 @@ constexpr Command kCommands[] = {
     {"app.quit", ""},
     {"events.subscribe", "names:l"},
     {"pref.set", "name:s value:v"},
-    {"archive.advance", "seconds:n"},
+    {"archive.advance", "seconds:n jump:b?"},
     {"archive.wake", ""},
     {"archive.keeps", "tab:s"},
     {"archive.list",
@@ -290,7 +290,8 @@ std::vector<std::string> Strings(const List& list) {
 }
 
 // Drives the Archive of the last used profile. `advance` moves the clock that
-// decides when a tab is unused; real time and history keep theirs.
+// decides when a tab is unused; real time and history keep theirs. With `jump`,
+// that clock is set and no time passes.
 void ArchiveCommand(std::string_view cmd,
                     Window* window,
                     const Dict& args,
@@ -302,7 +303,8 @@ void ArchiveCommand(std::string_view cmd,
                                       Dict().Set("reason", "private-window")));
   }
   if (cmd == "archive.advance") {
-    archive->AdvanceForTesting(base::Seconds(*args.FindDouble("seconds")));
+    archive->AdvanceForTesting(base::Seconds(*args.FindDouble("seconds")),
+                               args.FindBool("jump").value_or(false));
     return std::move(reply).Run(Success());
   }
   if (cmd == "archive.wake") {
@@ -359,9 +361,13 @@ void ArchiveCommand(std::string_view cmd,
           List homeless;
           for (auto& id : restored.homeless)
             homeless.Append(std::move(id));
+          List damaged;
+          for (auto& id : restored.damaged)
+            damaged.Append(std::move(id));
           return Success(Value(Dict()
                                    .Set("restored", restored.count)
-                                   .Set("homeless", std::move(homeless))));
+                                   .Set("homeless", std::move(homeless))
+                                   .Set("damaged", std::move(damaged))));
         }).Then(std::move(reply)));
   }
   auto done = base::BindOnce(std::move(reply), Success());
@@ -2420,7 +2426,24 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
               ? ProjectSidebar(candidate, uploaded)
               : ApplySidebar(candidate, *args.FindList("records"), uploaded);
       result.Set("profile", store->id());
-      return std::move(reply).Run(Success(Value(std::move(result))));
+      const auto* deleted =
+          cmd == "device_sync.project" ? result.FindList("deleted") : nullptr;
+      if (!deleted || deleted->empty())
+        return std::move(reply).Run(Success(Value(std::move(result))));
+      // The tombstones say which tabs went to the Archive, and why.
+      auto ids = Strings(*deleted);
+      return Archive::For(profile)->FindReasons(
+          std::move(ids),
+          base::BindOnce(
+              [](Dict result, Archive::Reasons reasons) {
+                Dict archived;
+                for (const auto& [id, reason] : reasons)
+                  archived.Set(id, static_cast<int>(reason));
+                result.Set("archived", std::move(archived));
+                return Success(Value(std::move(result)));
+              },
+              std::move(result))
+              .Then(std::move(reply)));
     }
     return std::move(reply).Run(Error("rejected", "Cannot sync this sidebar",
                                       Dict().Set("reason", reason)));

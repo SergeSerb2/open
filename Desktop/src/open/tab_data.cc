@@ -1389,8 +1389,13 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
     if (const auto* label = data.FindString("custom_title"))
       custom_title_ = *label;
     if (auto used = data.FindDouble("used")) {
-      last_used_ =
-          std::min(last_used_, base::Time::FromSecondsSinceUnixEpoch(*used));
+      // A time from before the first Open Desktop or from the future is a
+      // wrong clock or a damaged record. That tab counts as used now.
+      constexpr base::Time kFirst =
+          base::Time::FromSecondsSinceUnixEpoch(1796083200);  // 2026-12-01
+      const auto time = base::Time::FromSecondsSinceUnixEpoch(*used);
+      if (time >= kFirst && time < last_used_)
+        last_used_ = time;
     }
     single_left_ = data.FindBool("single_left").value_or(false);
     grid_ = data.FindBool("grid").value_or(false);
@@ -1580,11 +1585,17 @@ std::string OpenTabData::Serialize(content::WebContents* contents,
 
 void OpenTabData::Use(tabs::TabInterface* tab) {
   const base::Time now = UseClock();
-  const bool save = now - last_used_ >= base::Minutes(1);
-  last_used_ = now;
   if (parent_)
     From(parent_.get()).Use(parent_.get());
-  if (!save || kind_ != TabKind::kNormal)
+  if (now - last_used_ >= base::Minutes(1))
+    SetLastUsed(tab, now);
+  else
+    last_used_ = now;
+}
+
+void OpenTabData::SetLastUsed(tabs::TabInterface* tab, base::Time time) {
+  last_used_ = time;
+  if (kind_ != TabKind::kNormal)
     return;
   // Only the session file reads this. The sidebar did not change.
   auto* window = tab->GetBrowserWindowInterface();

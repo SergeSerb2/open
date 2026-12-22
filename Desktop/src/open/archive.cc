@@ -13,10 +13,13 @@
 #include "base/pickle.h"
 #include "base/power_monitor/power_monitor.h"
 #include "base/task/thread_pool.h"
+#include "base/uuid.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
+#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -42,10 +45,11 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_capability_type.h"
 #include "open/agents/agents.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_store.h"
-#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"
+#include "ui/base/base_window.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
@@ -63,8 +67,8 @@ constexpr base::TimeDelta kRetry = base::Minutes(10);
 // Many tabs can be due at once. Small batches keep the window responsive.
 constexpr size_t kBatch = 20;
 constexpr base::TimeDelta kNextBatch = base::Seconds(2);
-// The session file is at most a few seconds behind the sidebar.
-constexpr base::TimeDelta kSessionDelay = base::Seconds(10);
+// The wall clock and the ticks can drift apart by less than this.
+constexpr base::TimeDelta kClockSet = base::Minutes(1);
 
 // The limits of the recently closed tabs.
 constexpr int kPagesEachWay = 5;
@@ -75,34 +79,17 @@ bool SamePlace(const OpenTabData& a, const OpenTabData& b) {
          a.folder() == b.folder() && !b.parent() && !b.lock_tab();
 }
 
-bool Downloading(content::WebContents* contents) {
+// The tabs that a running download came from, also after they moved on to
+// another page.
+std::set<content::WebContents*> Downloading(Profile* profile) {
   content::DownloadManager::DownloadVector items;
-  contents->GetBrowserContext()->GetDownloadManager()->GetAllDownloads(&items);
-  return std::ranges::any_of(items, [&](download::DownloadItem* item) {
-    return item->GetState() == download::DownloadItem::IN_PROGRESS &&
-           content::DownloadItemUtils::GetWebContents(item) == contents;
-  });
-}
-
-bool Capturing(content::WebContents* contents) {
-  auto indicator = MediaCaptureDevicesDispatcher::GetInstance()
-                       ->GetMediaStreamCaptureIndicator();
-  return contents->IsBeingCaptured() ||
-         indicator->IsCapturingUserMedia(contents) ||
-         indicator->IsBeingMirrored(contents) ||
-         indicator->IsCapturingTab(contents) ||
-         indicator->IsCapturingWindow(contents) ||
-         indicator->IsCapturingDisplay(contents);
-}
-
-bool HasLeavePrompt(content::WebContents* contents) {
-  bool found = false;
-  contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
-      [&](content::RenderFrameHost* frame) {
-        found |= frame->GetSuddenTerminationDisablerState(
-            blink::mojom::SuddenTerminationDisablerType::kBeforeUnloadHandler);
-      });
-  return found;
+  profile->GetDownloadManager()->GetAllDownloads(&items);
+  std::set<content::WebContents*> tabs;
+  for (auto* item : items) {
+    if (item->GetState() == download::DownloadItem::IN_PROGRESS)
+      tabs.insert(content::DownloadItemUtils::GetOriginalWebContents(item));
+  }
+  return tabs;
 }
 
 bool OnScreen(tabs::TabInterface* tab) {
@@ -114,6 +101,85 @@ bool OnScreen(tabs::TabInterface* tab) {
     const auto* spaces = WindowSpaces::MaybeFrom(other);
     return spaces && spaces->placeholder_tab() == id;
   });
+}
+
+bool Blank(content::WebContents* contents) {
+  const GURL& url = contents->GetLastCommittedURL();
+  return url.is_empty() || url.IsAboutBlank();
+}
+
+// Why this tab must not close now, or an empty string. This is the whole rule.
+std::string_view InUse(tabs::TabInterface* tab,
+                       const std::set<content::WebContents*>& downloading) {
+  const auto& data = OpenTabData::From(tab);
+  const auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  auto* contents = tab->GetContents();
+
+  // The place of the tab.
+  if (data.folder() || data.live_folder_item_id())
+    return "folder";
+  if (data.kind() == TabKind::kPinned)
+    return "pinned";
+  if (data.kind() == TabKind::kEssential)
+    return "essential";
+  if (data.lock_tab() || data.Locked(spaces))
+    return "locked-space";
+  if (data.parent() || data.glance())
+    return "preview";
+  if (spaces.little() || spaces.restoring() || spaces.transferring() ||
+      spaces.closing())
+    return "window";
+  if (OnScreen(tab))
+    return "on-screen";
+  if (OpenTabData::UnusedNewTab(tab) || Blank(contents))
+    return "blank";
+
+  // Work that goes on around the page.
+  if (contents->IsLoading())
+    return "loading";
+  if (downloading.contains(contents))
+    return "download";
+  if (agents::Uses(contents) ||
+      content::DevToolsAgentHost::IsDebuggerAttached(contents))
+    return "agent";
+
+  // No page runs in a tab that was not loaded yet, was discarded or crashed.
+  if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive())
+    return {};
+
+  // What Chromium's rule for discarding a tab does not cover.
+  if (contents->NeedToFireBeforeUnload())
+    return "leave-prompt";
+  if (contents->HasFileSystemAccessHandles())
+    return "files";
+  if (contents->IsCapabilityActive(content::WebContentsCapabilityType::kHID) ||
+      contents->IsCapabilityActive(content::WebContentsCapabilityType::kSerial))
+    return "device";
+  if (contents->IsBeingCaptured() ||
+      MediaCaptureDevicesDispatcher::GetInstance()
+          ->GetMediaStreamCaptureIndicator()
+          ->IsCapturingTab(contents))
+    return "capture";
+
+  using performance_manager::policies::CannotDiscardReason;
+  using performance_manager::policies::DiscardEligibilityPolicy;
+  const auto page = performance_manager::PerformanceManager::
+      GetPrimaryPageNodeForWebContents(contents);
+  const auto* policy = DiscardEligibilityPolicy::GetFromGraph();
+  if (!page || !policy)
+    return "unknown";
+  if (page->UsesWebRTC())
+    return "call";
+  // Sound, camera, screen, devices, typed text, given files, PDF and more.
+  std::vector<CannotDiscardReason> reasons;
+  policy->CanDiscard(page.get(),
+                     DiscardEligibilityPolicy::DiscardReason::URGENT,
+                     /*ignore_recent_visibility=*/true, &reasons);
+  // A page from a file or an extension is not in use for that reason alone.
+  std::erase(reasons, CannotDiscardReason::kNotWebOrInternal);
+  return reasons.empty() ? std::string_view()
+                         : performance_manager::policies::
+                               CannotDiscardReasonToString(reasons.front());
 }
 
 // Calls `visit` with the ID and the pages of every tab in this entry.
@@ -150,7 +216,7 @@ void ForEachClosedTab(const sessions::tab_restore::Entry& entry, Visit visit) {
 // static
 Archive* Archive::For(Profile* profile) {
   // Private and guest profiles have no sidebar file either.
-  if (!SidebarFile::Get(profile))
+  if (!SidebarFile::Get(profile) || profile->ShutdownStarted())
     return nullptr;
   if (!profile->GetUserData(kArchive))
     profile->SetUserData(kArchive, std::make_unique<Archive>(profile));
@@ -162,8 +228,7 @@ Archive::Archive(Profile* profile)
       database_(base::ThreadPool::CreateSequencedTaskRunner(
                     {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
                      base::TaskShutdownBehavior::BLOCK_SHUTDOWN}),
-                profile->GetPath().Append(kFile)),
-      quiet_until_(UseClock() + kQuiet) {
+                profile->GetPath().Append(kFile)) {
   profile_observation_.Observe(profile);
   base::PowerMonitor::GetInstance()->AddPowerSuspendObserver(this);
   if (auto* history = HistoryServiceFactory::GetForProfile(
@@ -175,12 +240,11 @@ Archive::Archive(Profile* profile)
   prefs_.Add(kArchiveHoursPref,
              base::BindRepeating(&Archive::WaitFor, base::Unretained(this),
                                  base::Minutes(1)));
-  WaitFor(kQuiet);
+  StartQuiet();
 }
 
 Archive::~Archive() {
   base::PowerMonitor::GetInstance()->RemovePowerSuspendObserver(this);
-  DropReopened();
 }
 
 void Archive::OnProfileWillBeDestroyed(Profile* profile) {
@@ -199,25 +263,17 @@ void Archive::Opened(tabs::TabInterface* tab) {
   const std::string id = OpenTabData::Id(tab);
   writing_.erase(id);
   closing_.erase(id);
-  reopened_.insert(id);
-  if (!drop_reopened_.IsRunning()) {
-    drop_reopened_.Start(FROM_HERE, kSessionDelay, this,
-                         &Archive::DropReopened);
-  }
 }
 
-void Archive::DropReopened() {
-  if (reopened_.empty())
-    return;
-  // No session is written while the store holds the last one.
-  if (SidebarStore::For(profile_)->NeedsLastSession()) {
-    drop_reopened_.Start(FROM_HERE, kSessionDelay, this,
-                         &Archive::DropReopened);
-    return;
+Panes Archive::OpenTabs() const {
+  Panes open;
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile_ || !WindowSpaces::MaybeFrom(window))
+      continue;
+    for (auto* tab : *window->GetTabStripModel())
+      open.push_back(tab);
   }
-  database_.AsyncCall(base::IgnoreResult(&ArchiveDatabase::Remove))
-      .WithArgs(std::vector<std::string>(reopened_.begin(), reopened_.end()));
-  reopened_.clear();
+  return open;
 }
 
 void Archive::OnTabStripModelChanged(TabStripModel* strip,
@@ -244,10 +300,8 @@ bool Archive::TabClosing(content::WebContents* contents) {
   if (archive->closing_.contains(id))
     return false;
   const auto& data = OpenTabData::From(tab);
-  const GURL& url = contents->GetLastCommittedURL();
   if (data.parent() || data.lock_tab() || OpenTabData::UnusedNewTab(tab) ||
-      OpenTabData::LeavesNoHistory(contents) || url.is_empty() ||
-      url.IsAboutBlank()) {
+      OpenTabData::LeavesNoHistory(contents)) {
     return true;
   }
   // These tabs come back with the next launch. They are not closed.
@@ -255,21 +309,32 @@ bool Archive::TabClosing(content::WebContents* contents) {
       SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession()) {
     return true;
   }
+  archive->File(tab, archive->clearing_.erase(id) ? ArchiveReason::kCleared
+                                                  : ArchiveReason::kClosed);
+  return true;
+}
+
+void Archive::File(tabs::TabInterface* tab, ArchiveReason reason) {
+  if (Blank(tab->GetContents()))
+    return;
   std::vector<ArchiveEntry> entries;
-  entries.push_back(archive->Capture(tab, archive->clearing_.erase(id)
-                                              ? ArchiveReason::kCleared
-                                              : ArchiveReason::kClosed));
-  archive->writing_.erase(id);
-  archive->reopened_.erase(id);
-  archive->database_.AsyncCall(&ArchiveDatabase::Add)
+  entries.push_back(Capture(tab, reason));
+  writing_.erase(entries.back().id);
+  database_.AsyncCall(&ArchiveDatabase::Add)
       .WithArgs(std::move(entries))
       .Then(base::BindOnce(
           [](base::WeakPtr<Archive> archive, bool) {
             if (archive)
               archive->changed_.Notify();
           },
-          archive->weak_.GetWeakPtr()));
-  return true;
+          weak_.GetWeakPtr()));
+}
+
+void Archive::FindReasons(std::vector<std::string> ids,
+                          base::OnceCallback<void(Reasons)> done) {
+  database_.AsyncCall(&ArchiveDatabase::Reasons)
+      .WithArgs(std::move(ids))
+      .Then(std::move(done));
 }
 
 void Archive::Clearing(const Panes& tabs) {
@@ -337,52 +402,21 @@ ArchiveEntry Archive::Capture(tabs::TabInterface* tab, ArchiveReason reason) {
 
 // static
 std::string_view Archive::Keeps(tabs::TabInterface* tab) {
-  const auto& data = OpenTabData::From(tab);
-  const auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
-  auto* contents = tab->GetContents();
-  if (data.folder() || data.live_folder_item_id())
-    return "folder";
-  if (data.kind() == TabKind::kPinned)
-    return "pinned";
-  if (data.kind() == TabKind::kEssential)
-    return "essential";
-  if (data.lock_tab() || data.Locked(spaces))
-    return "locked-space";
-  if (data.parent() || data.glance())
-    return "preview";
-  if (spaces.little() || spaces.restoring() || spaces.transferring() ||
-      spaces.closing())
-    return "window";
-  if (OnScreen(tab))
-    return "on-screen";
-  if (OpenTabData::UnusedNewTab(tab) ||
-      contents->GetLastCommittedURL().is_empty() ||
-      contents->GetLastCommittedURL().IsAboutBlank())
-    return "blank";
-  if (contents->IsCurrentlyAudible() || contents->HasPictureInPictureVideo() ||
-      contents->HasPictureInPictureDocument())
-    return "sound";
-  if (Capturing(contents))
-    return "capture";
-  if (Downloading(contents))
-    return "download";
-  if (auto page = performance_manager::PerformanceManager::
-          GetPrimaryPageNodeForWebContents(contents);
-      page && page->HadUserEdits())
-    return "form";
-  if (HasLeavePrompt(contents))
-    return "leave-prompt";
-  if (agents::Controls(contents) || agents::WorksOn(tab) ||
-      content::DevToolsAgentHost::IsDebuggerAttached(contents))
-    return "agent";
-  return {};
+  return InUse(tab,
+               Downloading(tab->GetBrowserWindowInterface()->GetProfile()));
 }
 
 void Archive::WaitFor(base::TimeDelta delay) {
-  const base::Time now = UseClock();
   sweep_.Start(FROM_HERE,
-               base::Time::Now() + std::max(delay, quiet_until_ - now), this,
+               std::max(delay, quiet_until_ - base::TimeTicks::Now()), this,
                &Archive::Sweep);
+}
+
+void Archive::StartQuiet() {
+  clock_ = UseClock();
+  clock_ticks_ = base::TimeTicks::Now();
+  quiet_until_ = clock_ticks_ + kQuiet;
+  WaitFor(kQuiet);
 }
 
 void Archive::OnSuspend() {
@@ -390,16 +424,38 @@ void Archive::OnSuspend() {
 }
 
 void Archive::OnResume() {
-  quiet_until_ = UseClock() + kQuiet;
-  WaitFor(kQuiet);
+  // The ticks can stand still during sleep. That time counts as not used.
+  StartQuiet();
 }
 
-void Archive::AdvanceForTesting(base::TimeDelta delta) {
+void Archive::FollowClock() {
+  const base::Time now = UseClock();
+  const base::TimeTicks ticks = base::TimeTicks::Now();
+  const base::TimeDelta set = (now - clock_) - (ticks - clock_ticks_);
+  clock_ = now;
+  clock_ticks_ = ticks;
+  if (set.magnitude() < kClockSet)
+    return;
+  // No tab gets older by this, and none was used in the future.
+  for (auto* tab : OpenTabs()) {
+    auto& data = OpenTabData::From(tab);
+    data.SetLastUsed(
+        tab, std::min(now, data.last_used() + std::max(set, base::TimeDelta())));
+  }
+}
+
+void Archive::AdvanceForTesting(base::TimeDelta delta, bool jump) {
   AdvanceUseClock(delta);
+  if (!jump) {
+    clock_ += delta;
+    quiet_until_ -= delta;
+  }
   Sweep();
 }
 
-bool Archive::Due(const Panes& panes, base::Time* when) const {
+bool Archive::Due(const Panes& panes,
+                  const std::set<content::WebContents*>& downloading,
+                  base::Time* when) const {
   const int hours = profile_->GetPrefs()->GetInteger(kArchiveHoursPref);
   if (hours == 0)
     return false;
@@ -411,8 +467,9 @@ bool Archive::Due(const Panes& panes, base::Time* when) const {
     *when = std::min(*when, due);
     return false;
   }
-  if (std::ranges::any_of(panes,
-                          [](auto* pane) { return !Keeps(pane).empty(); })) {
+  if (std::ranges::any_of(panes, [&](auto* pane) {
+        return !InUse(pane, downloading).empty();
+      })) {
     *when = std::min(*when, now + kRetry);
     return false;
   }
@@ -420,28 +477,26 @@ bool Archive::Due(const Panes& panes, base::Time* when) const {
 }
 
 void Archive::Sweep() {
+  FollowClock();
   const int hours = profile_->GetPrefs()->GetInteger(kArchiveHoursPref);
-  const base::Time now = UseClock();
   if (hours == 0 || !writing_.empty())
     return;
-  if (now < quiet_until_)
+  if (base::TimeTicks::Now() < quiet_until_)
     return WaitFor(base::TimeDelta());
   // The sidebar is still loading, takes an import or was not restored.
   if (!SidebarStore::For(profile_)->Refusal().empty())
     return WaitFor(kRetry);
 
   // A tab that opens later is not due before this either.
+  const base::Time now = UseClock();
   base::Time next = now + base::Hours(hours);
+  const auto downloading = Downloading(profile_);
   std::vector<Panes> due;
-  for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetProfile() != profile_ || !WindowSpaces::MaybeFrom(window))
-      continue;
-    for (auto* tab : *window->GetTabStripModel()) {
-      const Panes panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
-      if (OpenTabData::From(tab).kind() == TabKind::kNormal &&
-          panes.front() == tab && Due(panes, &next)) {
-        due.push_back(panes);
-      }
+  for (auto* tab : OpenTabs()) {
+    const Panes panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+    if (OpenTabData::From(tab).kind() == TabKind::kNormal &&
+        panes.front() == tab && Due(panes, downloading, &next)) {
+      due.push_back(panes);
     }
   }
   more_ = due.size() > kBatch;
@@ -458,7 +513,6 @@ void Archive::Sweep() {
     auto& group = groups.emplace_back();
     for (auto* pane : panes) {
       entries.push_back(Capture(pane, ArchiveReason::kUnused));
-      reopened_.erase(entries.back().id);
       writing_.insert(entries.back().id);
       group.push_back(pane->GetHandle());
     }
@@ -477,7 +531,7 @@ void Archive::Written(std::vector<std::vector<tabs::TabHandle>> groups,
   if (!written)
     return WaitFor(kRetry);
 
-  std::vector<std::string> stay;
+  const auto downloading = Downloading(profile_);
   bool closed = false;
   for (const auto& group : groups) {
     Panes panes;
@@ -485,32 +539,31 @@ void Archive::Written(std::vector<std::vector<tabs::TabHandle>> groups,
       if (auto* tab = handle.Get())
         panes.push_back(tab);
     }
-    // Somebody may have come back to a tab while its entry was written.
+    // Somebody may have come back to a tab while its entry was written. The
+    // entry of a tab that stays is hidden, as for every open tab.
     base::Time ignored;
-    const bool go =
-        panes.size() == group.size() && UseClock() >= quiet_until_ &&
-        std::ranges::all_of(panes,
-                            [&](auto* pane) {
-                              return untouched.contains(OpenTabData::Id(pane));
-                            }) &&
-        Due(panes, &ignored);
-    for (auto* pane : panes) {
-      const std::string id = OpenTabData::Id(pane);
-      if (!go) {
-        stay.push_back(id);
+    if (panes.size() != group.size() ||
+        base::TimeTicks::Now() < quiet_until_ ||
+        !std::ranges::all_of(panes,
+                             [&](auto* pane) {
+                               return untouched.contains(OpenTabData::Id(pane));
+                             }) ||
+        !Due(panes, downloading, &ignored)) {
+      continue;
+    }
+    for (auto handle : group) {
+      // Closing one pane can take the other with it.
+      auto* pane = handle.Get();
+      if (!pane)
         continue;
-      }
+      const std::string id = OpenTabData::Id(pane);
       closing_.insert(id);
       if (!profile_->GetPrefs()->GetBoolean(kArchiveNotedPref))
         note_.push_back(id);
       closed = true;
       pane->GetBrowserWindowInterface()->GetTabStripModel()->CloseTab(
-          pane->GetHandle(), TabCloseTypes::CLOSE_NONE);
+          handle, TabCloseTypes::CLOSE_NONE);
     }
-  }
-  if (!stay.empty()) {
-    database_.AsyncCall(base::IgnoreResult(&ArchiveDatabase::Remove))
-        .WithArgs(std::move(stay));
   }
   if (closed)
     changed_.Notify();
@@ -530,7 +583,8 @@ void Archive::Query(ArchiveQuery query,
                     BrowserWindowInterface* window,
                     base::OnceCallback<void(ArchiveResult)> done) {
   query.hidden_spaces = LockedSpaces(window);
-  query.hidden_ids.assign(reopened_.begin(), reopened_.end());
+  for (auto* tab : OpenTabs())
+    query.hidden_ids.push_back(OpenTabData::Id(tab));
   database_.AsyncCall(&ArchiveDatabase::Query)
       .WithArgs(std::move(query))
       .Then(std::move(done));
@@ -558,20 +612,27 @@ void Archive::Loaded(base::WeakPtr<BrowserWindowInterface> window,
   // Newest first, the reverse of how they left. Each tab finds the neighbors
   // that it had.
   for (const auto& entry : entries) {
-    if (!window || OpenTabData::Find(entry.id))
+    if (OpenTabData::Find(profile_, entry.id))
       continue;
-    auto& spaces = WindowSpaces::From(window.get());
-    const std::string& target = space.empty() ? entry.space : space;
     // Only an Essential has no Space.
-    if (!target.empty() && !spaces.Find(target)) {
+    const std::string& target = space.empty() ? entry.space : space;
+    auto* owner = WindowFor(window.get(), target);
+    if (!owner) {
       result.homeless.push_back(entry.id);
       continue;
     }
-    if (spaces.Locked(target))
+    if (WindowSpaces::From(owner).Locked(target))
       continue;
-    auto* tab = Reopen(window.get(), entry, space);
-    if (select && opened.empty())
-      ActivateInWindow(window.get(), tab);
+    auto* tab = Reopen(owner, entry, space);
+    if (!tab) {
+      result.damaged.push_back(entry.id);
+      continue;
+    }
+    if (select && opened.empty()) {
+      ActivateInWindow(owner, tab);
+      if (owner != window.get())
+        owner->GetWindow()->Activate();
+    }
     opened.push_back(entry.id);
   }
   result.count = static_cast<int>(opened.size());
@@ -579,11 +640,66 @@ void Archive::Loaded(base::WeakPtr<BrowserWindowInterface> window,
   std::move(done).Run(std::move(result));
 }
 
+BrowserWindowInterface* Archive::WindowFor(BrowserWindowInterface* window,
+                                           const std::string& space) const {
+  auto takes = [&](BrowserWindowInterface* other) {
+    const auto* spaces = WindowSpaces::MaybeFrom(other);
+    return spaces && other->GetProfile() == profile_ && !spaces->little() &&
+           !spaces->closing() && (space.empty() || spaces->Find(space));
+  };
+  if (window && takes(window))
+    return window;
+  const auto windows = GetAllBrowserWindowInterfaces();
+  const auto it = std::ranges::find_if(windows, takes);
+  return it == windows.end() ? nullptr : *it;
+}
+
 tabs::TabInterface* Archive::Reopen(BrowserWindowInterface* window,
                                     const ArchiveEntry& entry,
                                     const std::string& space) {
-  auto record =
-      base::JSONReader::ReadDict(entry.record, base::JSON_PARSE_RFC).value();
+  if (!base::Uuid::ParseLowercase(entry.id).is_valid())
+    return nullptr;
+  std::vector<sessions::SerializedNavigationEntry> pages;
+  int current = 0;
+  for (size_t i = 0; i < entry.pages.size(); ++i) {
+    const auto state =
+        base::Pickle::WithUnownedBuffer(base::as_byte_span(entry.pages[i].state));
+    base::PickleIterator reader(state);
+    sessions::SerializedNavigationEntry page;
+    const bool shown = static_cast<int>(i) == entry.page;
+    if (!page.ReadFromPickle(&reader) || !page.virtual_url().is_valid()) {
+      page = sessions::SerializedNavigationEntry();
+      // The entry itself also has the address of the page that was open.
+      if (shown) {
+        page.set_virtual_url(GURL(entry.url));
+        page.set_title(entry.title);
+      }
+    }
+    page.set_index(static_cast<int>(pages.size()));
+    if (page.virtual_url().is_valid())
+      pages.push_back(std::move(page));
+    // Without it, this is the page before it.
+    if (shown)
+      current = std::max(0, static_cast<int>(pages.size()) - 1);
+  }
+  if (pages.empty())
+    return nullptr;
+
+  const base::DictValue plain = base::DictValue()
+                                    .Set("id", entry.id)
+                                    .Set("space", entry.space)
+                                    .Set("container", entry.container);
+  // A record that the sidebar cannot read keeps only the place of the tab.
+  auto read = ReadTabRecord({{kTabKey, entry.record}});
+  base::DictValue record = read.has_value() ? *std::move(read) : plain.Clone();
+  record.Merge(plain.Clone());
+  const auto* pinned = record.FindString("pin");
+  if (!pinned || !GURL(*pinned).is_valid()) {
+    for (const auto* key : {"pin", "title", "folder", "live_item"})
+      record.Remove(key);
+    if (entry.space.empty())
+      record.Set("space", WindowSpaces::From(window).active());
+  }
   if (!space.empty()) {
     record.Set("space", space);
     record.Remove("folder");
@@ -591,17 +707,10 @@ tabs::TabInterface* Archive::Reopen(BrowserWindowInterface* window,
     if (entry.space.empty())
       record.Remove("pin");
   }
-  std::vector<sessions::SerializedNavigationEntry> pages;
-  for (const auto& page : entry.pages) {
-    const auto state =
-        base::Pickle::WithUnownedBuffer(base::as_byte_span(page.state));
-    base::PickleIterator reader(state);
-    CHECK(pages.emplace_back().ReadFromPickle(&reader));
-  }
   const bool pin = record.contains("pin");
   auto* strip = window->GetTabStripModel();
   auto* contents = chrome::AddRestoredTab(
-      window, pages, strip->count(), entry.page, /*extension_app_id=*/{},
+      window, pages, strip->count(), current, /*extension_app_id=*/{},
       /*group=*/std::nullopt, /*select=*/false, pin, base::TimeTicks::Now(),
       base::Time::Now(), /*session_storage_namespace=*/nullptr,
       sessions::SerializedUserAgentOverride(),
@@ -650,8 +759,7 @@ std::vector<std::string> Archive::LockedSpaces(BrowserWindowInterface* window) {
 void Archive::Delete(std::vector<std::string> ids, base::OnceClosure done) {
   database_.AsyncCall(&ArchiveDatabase::Remove)
       .WithArgs(std::move(ids))
-      .Then(base::BindOnce(&Archive::Removed, weak_.GetWeakPtr())
-                .Then(std::move(done)));
+      .Then(Removing().Then(std::move(done)));
 }
 
 void Archive::Clear(BrowserWindowInterface* window,
@@ -660,14 +768,21 @@ void Archive::Clear(BrowserWindowInterface* window,
   // Nobody can see the tabs of a locked Space, so nobody can mean them.
   database_.AsyncCall(&ArchiveDatabase::Clear)
       .WithArgs(begin, base::Time::Max(), LockedSpaces(window))
-      .Then(base::BindOnce(&Archive::Removed, weak_.GetWeakPtr())
-                .Then(std::move(done)));
+      .Then(Removing().Then(std::move(done)));
 }
 
 void Archive::ForgetSite(const std::string& domain) {
   database_.AsyncCall(&ArchiveDatabase::ForgetSite)
       .WithArgs(domain)
-      .Then(base::BindOnce(&Archive::Removed, weak_.GetWeakPtr()));
+      .Then(Removing());
+}
+
+void Archive::ForgetHistory(base::Time begin,
+                            base::Time end,
+                            base::OnceClosure done) {
+  database_.AsyncCall(&ArchiveDatabase::Forget)
+      .WithArgs(begin, end, std::nullopt)
+      .Then(Removing().Then(std::move(done)));
 }
 
 void Archive::OnHistoryDeletions(history::HistoryService*,
@@ -698,7 +813,14 @@ void Archive::OnHistoryDeletions(history::HistoryService*,
   }
   database_.AsyncCall(&ArchiveDatabase::Forget)
       .WithArgs(begin, end, std::move(urls))
-      .Then(base::BindOnce(&Archive::Removed, weak_.GetWeakPtr()));
+      .Then(Removing());
+}
+
+base::OnceCallback<void(std::vector<std::string>)> Archive::Removing() {
+  // A tab whose entry is on its way to the disk stays open. Its entry can be
+  // one of those that go.
+  writing_.clear();
+  return base::BindOnce(&Archive::Removed, weak_.GetWeakPtr());
 }
 
 void Archive::Removed(std::vector<std::string> ids) {

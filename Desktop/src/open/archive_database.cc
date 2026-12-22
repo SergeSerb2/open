@@ -1,7 +1,9 @@
 #include "open/archive_database.h"
 
 #include <algorithm>
+#include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -9,6 +11,8 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/i18n/case_conversion.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/strings/escape.h"
 #include "base/strings/strcat.h"
@@ -98,6 +102,22 @@ void Bind(sql::Statement& statement, const std::vector<std::string>& texts) {
     statement.BindString(static_cast<int>(i), texts[i]);
 }
 
+// The record of a tab without its pinned address, if that matches. A record that
+// nobody can read may hold one too.
+std::optional<std::string> WithoutPin(
+    const std::string& record,
+    base::FunctionRef<bool(const std::string&)> match) {
+  auto row = base::JSONReader::ReadDict(record, base::JSON_PARSE_RFC);
+  if (!row)
+    return "{}";
+  const auto* pin = row->FindString("pin");
+  if (!pin || !match(*pin))
+    return std::nullopt;
+  for (const auto* key : {"pin", "title", "folder", "live_item"})
+    row->Remove(key);
+  return base::WriteJson(*row);
+}
+
 }  // namespace
 
 ArchiveEntry::ArchiveEntry() = default;
@@ -149,14 +169,31 @@ void ArchiveDatabase::OnError(int error, sql::Statement*) {
   }
 }
 
+bool ArchiveDatabase::Write(base::FunctionRef<bool()> change) {
+  // OnError() recovers a damaged file. The change must still reach what is left.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (!Open())
+      continue;
+    sql::Transaction transaction(&db_);
+    if (transaction.Begin() && change() &&
+        db_.Execute("DELETE FROM pages WHERE id NOT IN "
+                    "(SELECT id FROM entries)") &&
+        db_.Execute("DELETE FROM icons WHERE id NOT IN "
+                    "(SELECT icon FROM entries WHERE icon IS NOT NULL)") &&
+        transaction.Commit()) {
+      return true;
+    }
+    if (open_)
+      return false;
+  }
+  return false;
+}
+
 bool ArchiveDatabase::Add(std::vector<ArchiveEntry> entries) {
-  if (!Open())
-    return false;
-  sql::Transaction transaction(&db_);
-  return transaction.Begin() &&
-         std::ranges::all_of(
-             entries, [&](const auto& entry) { return AddOne(entry); }) &&
-         transaction.Commit();
+  return Write([&] {
+    return std::ranges::all_of(
+        entries, [&](const auto& entry) { return AddOne(entry); });
+  });
 }
 
 bool ArchiveDatabase::AddOne(const ArchiveEntry& entry) {
@@ -312,13 +349,23 @@ std::vector<ArchiveEntry> ArchiveDatabase::Load(
     sql::Statement pages(db_.GetUniqueStatement(
         "SELECT n,url,time,state FROM pages WHERE id=? ORDER BY n"));
     pages.BindString(0, id);
+    // History can lose pages, so the number is not the index. A damaged file
+    // can lose the page that was open. The entry still has its address.
+    bool shown = false;
+    auto show = [&](bool found) {
+      entry.page = static_cast<int>(entry.pages.size());
+      if (!found)
+        entry.pages.push_back({entry.url, entry.time, std::string()});
+      shown = true;
+    };
     while (pages.Step()) {
-      // History can lose pages, so the number is not the index.
-      if (pages.ColumnInt(0) == current)
-        entry.page = static_cast<int>(entry.pages.size());
+      if (!shown && pages.ColumnInt(0) >= current)
+        show(pages.ColumnInt(0) == current);
       entry.pages.push_back({pages.ColumnString(1), pages.ColumnTime(2),
                              pages.ColumnBlobAsString(3)});
     }
+    if (!shown)
+      show(false);
     found.emplace_back(row.ColumnInt64(0), std::move(entry));
   }
   std::ranges::sort(found, [](const auto& a, const auto& b) {
@@ -329,125 +376,159 @@ std::vector<ArchiveEntry> ArchiveDatabase::Load(
   return entries;
 }
 
-std::vector<std::string> ArchiveDatabase::DeleteWhere(
-    const std::string& condition,
-    const std::vector<std::string>& texts,
-    const std::vector<base::Time>& times) {
-  std::vector<std::string> ids;
-  sql::Statement find(db_.GetUniqueStatement(
-      base::StrCat({"SELECT id FROM entries WHERE ", condition})));
-  int index = 0;
-  for (const auto& time : times)
-    find.BindTime(index++, time);
-  for (const auto& text : texts)
-    find.BindString(index++, text);
-  while (find.Step())
-    ids.push_back(find.ColumnString(0));
-  if (!find.Succeeded())
-    return {};
+std::map<std::string, ArchiveReason> ArchiveDatabase::Reasons(
+    const std::vector<std::string>& ids) {
+  std::map<std::string, ArchiveReason> reasons;
+  if (!Open())
+    return reasons;
   for (const auto& id : ids) {
-    for (const base::cstring_view sql :
-         {base::cstring_view("DELETE FROM pages WHERE id=?"),
-          base::cstring_view("DELETE FROM entries WHERE id=?")}) {
-      sql::Statement remove(db_.GetUniqueStatement(sql));
-      remove.BindString(0, id);
-      if (!remove.Run())
-        return {};
-    }
+    sql::Statement row(
+        db_.GetUniqueStatement("SELECT reason FROM entries WHERE id=?"));
+    row.BindString(0, id);
+    if (row.Step())
+      reasons.emplace(id, static_cast<ArchiveReason>(row.ColumnInt(0)));
   }
-  if (!ids.empty() &&
-      !db_.Execute("DELETE FROM icons WHERE id NOT IN "
-                   "(SELECT icon FROM entries WHERE icon IS NOT NULL)")) {
-    return {};
+  return reasons;
+}
+
+bool ArchiveDatabase::Erase(const std::vector<std::string>& ids,
+                            std::vector<std::string>* removed) {
+  for (const auto& id : ids) {
+    sql::Statement remove(
+        db_.GetUniqueStatement("DELETE FROM entries WHERE id=?"));
+    remove.BindString(0, id);
+    if (!remove.Run())
+      return false;
+    if (db_.GetLastChangeCount() > 0)
+      removed->push_back(id);
   }
-  return ids;
+  return true;
 }
 
 std::vector<std::string> ArchiveDatabase::Remove(
     const std::vector<std::string>& ids) {
-  if (!Open())
-    return {};
   std::vector<std::string> removed;
-  sql::Transaction transaction(&db_);
-  if (!transaction.Begin())
-    return {};
-  // SQLite limits how many values one statement takes.
-  for (size_t from = 0; from < ids.size(); from += 500) {
-    const std::vector<std::string> part(
-        ids.begin() + from, ids.begin() + std::min(from + 500, ids.size()));
-    for (auto& id : DeleteWhere("id IN (" + Marks(part.size()) + ")", part))
-      removed.push_back(std::move(id));
-  }
-  return transaction.Commit() ? removed : std::vector<std::string>();
+  const bool done = Write([&] {
+    removed.clear();
+    return Erase(ids, &removed);
+  });
+  return done ? removed : std::vector<std::string>();
 }
 
 std::vector<std::string> ArchiveDatabase::Clear(
     base::Time begin,
     base::Time end,
     const std::vector<std::string>& keep_spaces) {
-  if (!Open())
-    return {};
   Filter filter{.where = "time>=? AND time<?"};
   filter.NotIn("space", keep_spaces);
-  sql::Transaction transaction(&db_);
-  if (!transaction.Begin())
-    return {};
-  auto removed = DeleteWhere(filter.where, filter.texts, {begin, end});
-  return transaction.Commit() ? removed : std::vector<std::string>();
+  std::vector<std::string> removed;
+  const bool done = Write([&] {
+    removed.clear();
+    std::vector<std::string> ids;
+    sql::Statement find(db_.GetUniqueStatement(
+        base::StrCat({"SELECT id FROM entries WHERE ", filter.where})));
+    find.BindTime(0, begin);
+    find.BindTime(1, end);
+    for (size_t i = 0; i < filter.texts.size(); ++i)
+      find.BindString(static_cast<int>(i) + 2, filter.texts[i]);
+    while (find.Step())
+      ids.push_back(find.ColumnString(0));
+    return find.Succeeded() && Erase(ids, &removed);
+  });
+  // Nothing of what is gone stays in the free pages of the file.
+  if (done && !removed.empty())
+    std::ignore = db_.Vacuum();
+  return done ? removed : std::vector<std::string>();
 }
 
 std::vector<std::string> ArchiveDatabase::Forget(
     base::Time begin,
     base::Time end,
     const std::optional<std::vector<std::string>>& urls) {
-  if (!Open())
-    return {};
-  std::vector<std::string> removed;
-  sql::Transaction transaction(&db_);
-  if (!transaction.Begin())
-    return {};
-  auto forget = [&](const std::string& address,
-                    const std::vector<std::string>& texts) {
-    // The page that a tab showed makes the entry. Without it, nothing is left.
-    for (auto& id : DeleteWhere(
-             "seq IN (SELECT e.seq FROM pages p JOIN entries e ON e.id=p.id "
-             "AND e.page=p.n WHERE p.time>=? AND p.time<?" +
-                 address + ")",
-             texts, {begin, end})) {
-      removed.push_back(std::move(id));
-    }
-    sql::Statement pages(db_.GetUniqueStatement(
-        base::StrCat({"DELETE FROM pages AS p WHERE p.time>=? AND p.time<?",
-                      address})));
-    pages.BindTime(0, begin);
-    pages.BindTime(1, end);
-    for (size_t i = 0; i < texts.size(); ++i)
-      pages.BindString(static_cast<int>(i) + 2, texts[i]);
-    return pages.Run();
-  };
-  bool done = true;
-  if (urls) {
-    for (const auto& url : *urls)
-      done = done && forget(" AND p.url=?", {url});
-  } else {
-    done = forget("", {});
-  }
-  return done && transaction.Commit() ? removed : std::vector<std::string>();
+  std::set<std::string> wanted;
+  if (urls)
+    wanted.insert(urls->begin(), urls->end());
+  return ForgetWhere(begin, end, urls.has_value(), [&](const std::string& url) {
+    return !urls || wanted.contains(url);
+  });
 }
 
 std::vector<std::string> ArchiveDatabase::ForgetSite(
     const std::string& domain) {
-  if (!Open())
-    return {};
-  std::vector<std::string> urls;
-  sql::Statement pages(
-      db_.GetUniqueStatement("SELECT DISTINCT url FROM pages"));
-  while (pages.Step()) {
-    std::string url = pages.ColumnString(0);
-    if (GURL(url).DomainIs(domain))
-      urls.push_back(std::move(url));
-  }
-  return Forget(base::Time::Min(), base::Time::Max(), std::move(urls));
+  return ForgetWhere(
+      base::Time::Min(), base::Time::Max(), /*pins=*/true,
+      [&](const std::string& url) { return GURL(url).DomainIs(domain); });
+}
+
+std::vector<std::string> ArchiveDatabase::ForgetWhere(
+    base::Time begin,
+    base::Time end,
+    bool pins,
+    base::FunctionRef<bool(const std::string&)> match) {
+  auto goes = [&](const std::string& url, base::Time time) {
+    return time >= begin && time < end && match(url);
+  };
+  std::vector<std::string> removed;
+  bool changed = false;
+  const bool done = Write([&] {
+    removed.clear();
+    // The page that a tab showed makes the entry. Without it, nothing is left.
+    std::set<std::string> gone;
+    std::map<std::string, base::Time> shown;
+    std::vector<int64_t> rows;
+    sql::Statement pages(db_.GetUniqueStatement(
+        "SELECT p.rowid,p.id,p.url,p.time,p.n=e.page "
+        "FROM pages p JOIN entries e ON e.id=p.id"));
+    while (pages.Step()) {
+      const std::string id = pages.ColumnString(1);
+      const base::Time time = pages.ColumnTime(3);
+      if (pages.ColumnBool(4))
+        shown.emplace(id, time);
+      if (!goes(pages.ColumnString(2), time))
+        continue;
+      if (pages.ColumnBool(4))
+        gone.insert(id);
+      else
+        rows.push_back(pages.ColumnInt64(0));
+    }
+    // The entry has the address too. Its time counts if that page is lost.
+    std::vector<std::pair<std::string, std::string>> records;
+    sql::Statement entries(
+        db_.GetUniqueStatement("SELECT id,url,time,record FROM entries"));
+    while (entries.Step()) {
+      const std::string id = entries.ColumnString(0);
+      const auto page = shown.find(id);
+      if (goes(entries.ColumnString(1),
+               page == shown.end() ? entries.ColumnTime(2) : page->second)) {
+        gone.insert(id);
+      } else if (pins) {
+        if (auto record = WithoutPin(entries.ColumnString(3), match))
+          records.emplace_back(id, *std::move(record));
+      }
+    }
+    if (!pages.Succeeded() || !entries.Succeeded())
+      return false;
+    for (int64_t row : rows) {
+      sql::Statement remove(
+          db_.GetUniqueStatement("DELETE FROM pages WHERE rowid=?"));
+      remove.BindInt64(0, row);
+      if (!remove.Run())
+        return false;
+    }
+    for (const auto& [id, record] : records) {
+      sql::Statement update(
+          db_.GetUniqueStatement("UPDATE entries SET record=? WHERE id=?"));
+      update.BindString(0, record);
+      update.BindString(1, id);
+      if (!update.Run())
+        return false;
+    }
+    changed = !gone.empty() || !rows.empty() || !records.empty();
+    return Erase({gone.begin(), gone.end()}, &removed);
+  });
+  if (done && changed)
+    std::ignore = db_.Vacuum();
+  return done ? removed : std::vector<std::string>();
 }
 
 }  // namespace open_desktop
