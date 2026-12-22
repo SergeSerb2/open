@@ -176,9 +176,12 @@ class Flows:
                     call("page.eval", target={"tab": tab}, js=f"document.cookie = 'who={value}; path=/'; true")
                 return call("page.eval", target={"tab": tab}, js="document.cookie")
 
-            def restart():
+            def visited(container):
+                return container in json.dumps(call("sidebar.tree", window=window))
+
+            def restart(stop=browser.quit):
                 time.sleep(35)  # The cookie store writes its queue every 30 seconds.
-                browser.quit()
+                stop()
                 browser.relaunch()
                 return call("window.list")[0]["id"]
 
@@ -205,6 +208,37 @@ class Flows:
             window = restart()
             assert cookie(window, "") == ""
             assert cookie(window, jar) == ""
+
+            # A container that nobody opens after the clean quit loses it too.
+            # A crash restores cookies, so it would bring back a kept one.
+            assert cookie(window, jar, "ended") == "who=ended"
+            assert visited(jar)
+            window = restart()
+            assert not visited(jar), "This step needs a session that does not open the container"
+            window = restart(browser.kill)
+            assert cookie(window, jar) == ""
+
+            # Negative control: a crash keeps the cookies of the crashed session.
+            for container in ("", jar, other):
+                assert cookie(window, container, "crashed") == "who=crashed"
+            window = restart(browser.kill)
+            assert cookie(window, "") == "who=crashed"
+            assert cookie(window, other) == "who=crashed"
+
+            # The last normal window closes while a private window keeps the app
+            # alive. On a Mac the default container keeps its cookies then.
+            assert not visited(jar), "This step needs a container that is not loaded"
+            windows = {item["id"] for item in call("window.list")}
+            call("input.key", window=window, chord="Accel+Shift+P")
+            wait_until(lambda: {item["id"] for item in call("window.list")} - windows, what="private window")
+            for item in windows:
+                call("window.close", window=item)
+            wait_until(lambda: not windows & {item["id"] for item in call("window.list")},
+                       what="closed normal windows")
+            window = call("window.new")["window"]
+            kept = "who=crashed" if sys.platform == "darwin" else ""
+            for container in ("", other, jar):
+                assert cookie(window, container) == kept, (container, kept)
 
     def check_native_messaging(self):
         """Hosts that apps installed for Chrome or Chromium also work in Open."""
