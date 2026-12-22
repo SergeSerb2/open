@@ -299,7 +299,7 @@ class Flows:
         wait_until(lambda: self.rows(text="closed"), timeout=5, what="closed row")
         assert self.row("p/closed")["reason"] == CLOSED
         self.open("cleared")
-        self.call("command.run", window=self.window, action="close-unpinned")
+        self.call("command.run", window=self.window, action="close-all-unpinned-tabs")
         wait_until(lambda: self.rows(text="cleared"), timeout=5, what="cleared row")
         assert self.row("p/cleared")["reason"] == CLEARED
         # The filters of the Library.
@@ -308,7 +308,7 @@ class Flows:
 
     def private(self):
         before = len(self.rows(limit=1000))
-        self.call("command.run", window=self.window, action="new-private-window")
+        self.call("input.key", window=self.window, chord="Accel+Shift+P")
         wait_until(lambda: len(self.call("window.list")) == 2, timeout=8, what="private window")
         private = next(w["id"] for w in self.call("window.list") if w["id"] != self.window)
         url = self.fixtures.url("p/private-one")
@@ -350,10 +350,9 @@ class Flows:
         tab = self.open("trip", space=other)
         self.call("tab.close", tab=tab)
         wait_until(lambda: self.rows(text="trip"), timeout=5, what="row")
-        self.call("space.activate", window=self.window, space=other)
-        self.call("command.run", window=self.window, action="delete-space")
-        for dialog in self.call("dialog.list"):
-            self.call("dialog.respond", dialog=dialog["id"], button="ok")
+        self.call("library.toggle", window=self.window, tab="spaces")
+        lib_click(self.browser, self.window, f'.space-card[data-space-id="{other}"] .space-delete')
+        lib_click(self.browser, self.window, "#confirm-ok")
         wait_until(lambda: not find_space(self.call("sidebar.tree", window=self.window), other),
                    timeout=5, what="Space deleted")
         entry = self.row("p/trip")["id"]
