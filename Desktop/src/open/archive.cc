@@ -855,9 +855,9 @@ void Archive::ForgetClosed(const std::vector<std::string>& ids) {
   if (pages.empty())
     return;
   service->DeleteNavigationEntries(base::BindRepeating(
-      [](const std::set<std::pair<std::string, base::Time>>& pages,
+      [](const std::set<std::pair<std::string, base::Time>>& gone,
          const sessions::SerializedNavigationEntry& page) {
-        return pages.contains({page.virtual_url().spec(), page.timestamp()});
+        return gone.contains({page.virtual_url().spec(), page.timestamp()});
       },
       std::move(pages)));
 }
