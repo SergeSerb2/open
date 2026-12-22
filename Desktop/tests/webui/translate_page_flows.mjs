@@ -633,7 +633,266 @@ async function run() {
     }
   }
 
+  // Each review case starts in a fresh document. Keep the same next() pending
+  // across idle periods so a mutation cannot race a second consumer.
+  async function living(name, html, exercise, mime = 'text/html') {
+    await runFlow(name, async () => {
+      const tab = await browser.newTab();
+      try {
+        await tab.navigate(`data:${mime};charset=utf-8,${encodeURIComponent(html)}`);
+        const world = await tab.createIsolatedWorld();
+        const call = expr => tab.evalWorld(world, 'globalThis.__openTranslate.' + expr);
+        await tab.evalWorld(world, pageScriptCode);
+        let session = 0;
+        let pending;
+        async function start() {
+          pending = null;
+          const result = await call(`start({session:${++session},sourceLang:'fr',targetLang:'en'})`);
+          assert.equal(result.ok, true);
+        }
+        async function pull(ms) {
+          pending ??= call(`next(${session})`);
+          const batch = await Promise.race([pending, sleep(ms).then(() => null)]);
+          if (batch) {
+            pending = null;
+            assert.equal(batch.done, false);
+          }
+          return batch;
+        }
+        async function next() {
+          const batch = await pull(1200);
+          assert.ok(batch?.pieces.length, 'Expected a translation batch');
+          return batch;
+        }
+        async function apply(batch, texts = fakeTranslate(batch.pieces)) {
+          const pieces = batch.pieces.map(({id}, i) => ({id, text: texts[i]}));
+          const result = await call(`apply(${JSON.stringify({
+            session, batchId: batch.batchId, pieces,
+          })})`);
+          assert.equal(result.ok, true);
+        }
+        async function drain() {
+          const sent = [];
+          for (let batch = await next(); batch; batch = await pull(250)) {
+            assert.ok(sent.length < 100, 'Translation did not settle');
+            sent.push(...batch.pieces.map(p => p.text));
+            await apply(batch);
+          }
+          return sent.join('\n');
+        }
+        await start();
+        await exercise({
+          main: tab.evalMain, start, next, apply, drain, pull,
+          stop: () => call(`stop(${session})`),
+          revert: () => call(`revert(${session})`),
+        });
+        assert.deepEqual(tab.errors, []);
+      } finally {
+        await tab.close();
+      }
+    });
+  }
+
   try {
+    await living('04_stale_price', '<p id="p">Vieux prix</p>',
+        async ({main, next, apply, drain, revert}) => {
+          const stale = await next();
+          await main("p.firstChild.data = 'Nouveau prix'");
+          await apply(stale);
+          assert.equal(await main('p.textContent'), 'Nouveau prix');
+          assert.equal(await drain(), 'Nouveau prix');
+          assert.match(await main('p.textContent'), /EN:/);
+          await revert();
+          assert.equal(await main('p.textContent'), 'Nouveau prix');
+        });
+
+    await living('04_bounded_clock', '<p id="p">Heure zéro</p>',
+        async ({main, next, apply, pull}) => {
+          let batch = await next();
+          let changes = 0;
+          while (batch && changes < 10) {
+            await main(`p.firstChild.data = 'Heure ${++changes}'`);
+            await apply(batch);
+            batch = await pull(350);
+          }
+          assert.ok(changes > 1 && !batch, 'Expected bounded retries');
+          assert.equal(await main('p.textContent'), 'Heure ' + changes);
+        });
+
+    await living('05_retranslate_siblings', '<p id="p">Bonjour <b id="b">un</b></p>',
+        async ({main, drain, revert}) => {
+          await drain();
+          assert.match(await main('p.textContent'), /EN:/);
+          await main("b.firstChild.data = 'deux'");
+          assert.equal(await drain(), 'Bonjour <b i="0">deux</b>');
+          assert.match(await main('b.textContent'), /EN:/);
+          await revert();
+          assert.equal(await main('p.textContent'), 'Bonjour deux');
+        });
+
+    await living('06_changed_links',
+        '<p id="p">Va <a id="a">ici</a> et <a id="b">là</a></p>',
+        async ({main, next, apply, revert}) => {
+          const stale = await next();
+          await main(`window.field = document.createElement('input');
+            field.value = 'saisie'; a.append(field); b.remove()`);
+          await apply(stale);
+          const state = '[field.parentNode === a, field.value, p.querySelectorAll("a").length, p.textContent]';
+          const expected = [true, 'saisie', 1, 'Va ici et '];
+          assert.deepEqual(await main(state), expected);
+          await revert();
+          assert.deepEqual(await main(state), expected);
+        });
+
+    await living('07_adjacent_text_and_comments',
+        `<p id="p">Bonjour <span id="s">cher <!--marker-->ami</span></p>
+         <script>window.marker=s.childNodes[1]; window.nameNode=document.createTextNode('Marie');
+         p.append(document.createTextNode(' ici '), nameNode)</script>`,
+        async ({main, drain, revert}) => {
+          await drain();
+          assert.match(await main('p.textContent'), /EN:/);
+          assert.equal(await main('marker.parentNode === s'), true);
+          assert.equal(await main("nameNode.data='Paul'; p.textContent.endsWith('Paul')"), true);
+          await main('p.removeChild(nameNode); void 0');
+          await revert();
+          assert.equal(await main('p.textContent'), 'Bonjour cher ami ici ');
+        });
+
+    await living('08_eligibility_changes',
+        '<p id="p">Note</p><p id="q">Texte</p><input id="i" placeholder="Secret">',
+        async ({main, next, apply, revert}) => {
+          const batch = await next();
+          assert.equal(batch.pieces.length, 3);
+          await main(`p.contentEditable='true'; p.focus(); p.firstChild.data='Saisie';
+            q.translate=false; i.type='password'`);
+          await apply(batch);
+          const state = '[p.textContent, q.textContent, i.placeholder]';
+          assert.deepEqual(await main(state), ['Saisie', 'Texte', 'Secret']);
+          await revert();
+          assert.deepEqual(await main(state), ['Saisie', 'Texte', 'Secret']);
+        });
+
+    await living('09_svg', `<div>Bonjour<svg><style>.prive{fill:red}</style>
+        <script>window.prive=1</script></svg></div>`,
+        async ({drain}) => assert.equal(await drain(), 'Bonjour'));
+
+    await living('09_xhtml', `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <div>Bonjour<form><textarea>Brouillon</textarea><input type="password"
+        placeholder="Secret"/><select><option>Rouge</option></select></form></div>
+        </body></html>`, async ({drain}) => assert.equal(await drain(), 'Bonjour'),
+        'application/xhtml+xml');
+
+    await living('10_long_inline_utf8',
+        `<p><span>${'漢字 et chocolat. '.repeat(350)}</span></p><p>Suite</p>`,
+        async ({next, pull, apply}) => {
+          const sent = [];
+          for (let batch = await next(); batch; batch = await pull(250)) {
+            for (const {text} of batch.pieces) {
+              assert.ok(Buffer.byteLength(text) <= 4096, 'Oversized UTF-8 piece');
+              sent.push(text);
+            }
+            await apply(batch);
+          }
+          assert.ok(sent.includes('Suite'));
+          assert.ok(sent.length > 2);
+        });
+
+    await living('batch_character_budget', `<p>${'Bonjour '.repeat(65)}</p>`.repeat(8),
+        async ({next, pull, apply}) => {
+          let count = 0;
+          for (let batch = await next(); batch; batch = await pull(250)) {
+            const chars = batch.pieces.reduce((sum, p) => sum + p.text.length, 0);
+            assert.ok(chars <= 1500 || batch.pieces.length === 1, String(chars));
+            count += batch.pieces.length;
+            await apply(batch);
+          }
+          assert.equal(count, 8);
+        });
+
+    await living('11_retry_after_stop', '<p id="p">Bonjour</p>',
+        async ({stop, start, drain, revert, main}) => {
+          await drain();
+          await stop();
+          await start();
+          assert.equal(await drain(), 'Bonjour');
+          assert.match(await main('p.textContent'), /EN:/);
+          await revert();
+          assert.equal(await main('p.textContent'), 'Bonjour');
+        });
+
+    await living('12_detached_at_revert', '<p id="p" title="Note">Bonjour</p>',
+        async ({main, drain, revert}) => {
+          await drain();
+          assert.match(await main('p.textContent'), /EN:/);
+          await main('window.saved=p; saved.remove()');
+          await revert();
+          assert.deepEqual(await main('[saved.isConnected,saved.textContent,saved.title]'),
+                           [false, 'Bonjour', 'Note']);
+        });
+
+    for (const [name, action] of [
+      ['14_untrusted_pagehide', "dispatchEvent(new Event('pagehide'))"],
+      ['14_cleared_timers', `setInterval(() => {
+        const last = setTimeout(() => {});
+        for (let i = 1; i <= last; i++) clearTimeout(i);
+      }, 5)`],
+    ]) {
+      await living(name, '<p>Bonjour</p>', async ({main, drain}) => {
+        await drain();
+        await main(`${action}; const q=document.createElement('p');
+          q.textContent='Encore'; document.body.append(q)`);
+        assert.equal(await drain(), 'Encore');
+      });
+    }
+
+    await living('17_form_named_methods', `<form><input name="getAttribute">
+        <input name="hasAttribute"><p>Bonjour</p></form>`,
+        async ({drain}) => assert.equal(await drain(), 'Bonjour'));
+
+    await living('18_hidden_inline', '<p>Bonjour<span hidden>Secret</span></p>',
+        async ({drain}) => assert.equal(await drain(), 'Bonjour'));
+
+    await living('06_reorder_and_keep_page_edits',
+        '<p id="p"><b id="b">un</b><!--m--><a id="a" href="#">deux</a></p>',
+        async ({main, next, apply, revert}) => {
+          await main('window.marker = p.childNodes[1]; a.focus()');
+          await apply(await next(), ['<a i="1">two</a> then <b i="0">one</b>']);
+          assert.equal(await main('p.textContent'), 'two then one');
+          assert.equal(await main('p.firstChild === a && document.activeElement === a'), true);
+          await main(`window.gap = [...p.childNodes].find(n => n.nodeType === 3);
+            gap.data = ' page '; b.firstChild.data = 'trois'`);
+          await revert();
+          assert.equal(await main('marker.parentNode === p && gap.parentNode === p'), true);
+          assert.equal(await main('p.textContent'), 'trois page deux');
+        });
+
+    await living('12_detached_reordered_nodes',
+        '<p id="p"><b>un</b> puis <a>deux</a></p>',
+        async ({main, next, apply, revert}) => {
+          const original = await main('p.innerHTML');
+          await apply(await next(), ['<a i="1">two</a> then <b i="0">one</b>']);
+          assert.equal(await main('p.textContent'), 'two then one');
+          await main('window.saved = p; saved.remove()');
+          await revert();
+          assert.equal(await main('saved.innerHTML'), original);
+        });
+
+    await living('05_title_and_attribute',
+        '<title>Accueil</title><p id="p" title="Note">Bonjour</p>',
+        async ({main, drain, revert}) => {
+          await main('window.t = document.querySelector("title").firstChild; void 0');
+          await drain();
+          assert.equal(await main('t.isConnected && t.data === document.title'), true);
+          await main("t.data = 'Page'; p.title = 'Autre'");
+          const sent = await drain();
+          assert.match(sent, /Page/);
+          assert.match(sent, /Autre/);
+          assert.doesNotMatch(sent, /EN:/);
+          await revert();
+          assert.deepEqual(await main('[document.title,p.title,p.textContent]'),
+                           ['Page', 'Autre', 'Bonjour']);
+        });
+
     // 1. Rich HTML, sensitive input exclusion, focus/listeners, exact revert &
     //    revert after page changed other parts.
     await runFlow('rich_html_and_exact_revert', async () => {
