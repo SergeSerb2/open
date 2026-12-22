@@ -122,6 +122,10 @@ export function formatRelativeDate(timestampMs: number): string {
   return date.toLocaleDateString(undefined, {month: 'long', year: 'numeric'});
 }
 
+export function hoursLabel(hours: number): string {
+  return hours > 24 ? `${hours / 24} days` : `${hours} hours`;
+}
+
 export function formatTime(timestampMs: number): string {
   if (!timestampMs)
     return '';

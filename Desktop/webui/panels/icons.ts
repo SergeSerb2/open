@@ -37,6 +37,11 @@ export function svgIcon(
       add('circle', {cx: '10', cy: '10', r: '7.2'});
       add('path', {d: 'M10 6v4.2l2.8 1.8'});
       break;
+    case 'archive':
+      add('rect', {x: '3', y: '4', width: '14', height: '4', rx: '1.4'});
+      add('path', {d: 'M4.3 8v6.2a1.8 1.8 0 0 0 1.8 1.8h7.8a1.8 1.8 0 0 0 1.8-1.8V8'});
+      add('path', {d: 'M8 11.2h4'});
+      break;
     case 'downloads':
       add('path', {d: 'M10 3.5v9'});
       add('path', {d: 'M6.5 9.5L10 13l3.5-3.5'});

@@ -29,4 +29,4 @@ cp "$desktop/webui/overlays/toast/toast.html" open/webui/overlays/toast/
 mkdir -p open/webui/overlays/site
 cp "$desktop/webui/overlays/site/"{main.ts,editor.ts,controls.ts,site.css,site.html} open/webui/overlays/site/
 mkdir -p open/webui/panels
-cp "$desktop/webui/panels/"{BUILD.gn,common.ts,icons.ts,library.html,library.css,library.ts,settings.html,settings.css,settings.ts} open/webui/panels/
+cp "$desktop/webui/panels/"{BUILD.gn,archive.ts,common.ts,icons.ts,library.html,library.css,library.ts,settings.html,settings.css,settings.ts} open/webui/panels/
