@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "base/memory/weak_ptr.h"
+#include "base/process/kill.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/controls/webview/webview.h"
 
@@ -19,8 +20,10 @@ namespace open_desktop {
 // gives it all of its input again.
 void SetInputRects(content::WebContents* contents,
                    std::optional<std::vector<gfx::RectF>> rects);
-// Call when the primary main frame's process is gone.
-void ReloadAfterCrash(content::WebContents* contents);
+// Call when the primary main frame's process is gone. A process that ended
+// normally is not a crash and gets no new document.
+void ReloadAfterCrash(content::WebContents* contents,
+                      base::TerminationStatus status);
 
 // The one rule for every web page above the browser's own: it is concealed, or
 // it is drawn and takes input and focus. A document paints before its scripts

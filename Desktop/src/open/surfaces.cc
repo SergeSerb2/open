@@ -150,7 +150,7 @@ class Surface : public views::WebView {
  private:
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
-    ReloadAfterCrash(web_contents());
+    ReloadAfterCrash(web_contents(), status);
   }
 };
 
