@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/callback_list.h"
@@ -75,6 +76,9 @@ class SidebarOverlayDelegate {
   virtual void BindMenu(
       mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
       content::WebContents* page) = 0;
+  // See basics.h.
+  virtual void AttemptMove(std::string_view move,
+                           content::WebContents* page) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;

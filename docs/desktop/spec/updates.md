@@ -12,7 +12,7 @@ Goal: a person never thinks about updates, and Chromium security fixes reach the
 - Download in the background. Install when the person quits, or at once after "Restart to update". Never restart on our own and never take focus.
 - Restart brings back every window, Space, Split View and scroll position. If a page has unsaved input, the normal leave prompt can cancel the restart.
 - "Update ready" is one quiet row at the bottom of the sidebar. After 7 days with a waiting security update, it gets the accent color. No dialogs.
-- Settings: automatic updates (on by default), check now, release notes.
+- Settings: automatic updates (on by default), check now, What's new ([pages.md](pages.md)).
 
 ## Failure rules
 

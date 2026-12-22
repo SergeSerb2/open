@@ -25,6 +25,7 @@
 #include "content/public/common/referrer.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/agents/agents.h"
+#include "open/basics.h"
 #include "open/little_window.h"
 #include "open/peek.h"
 #include "open/peek_stack.h"
@@ -58,10 +59,11 @@ bool OpensPeek(tabs::TabInterface* tab, const GURL& to, bool asked) {
          !WindowSpaces::From(window).little() && tab->IsActivated() &&
          // A Peek is out of an agent's reach, and would open over the person's
          // tab.
-         !agents::Controls(page) && to.SchemeIsHTTPOrHTTPS() &&
-         !NeedsTab(from) && !NeedsTab(to) &&
-         (asked || PeeksOtherSite(window->GetProfile(), OpenTabData::From(tab),
-                                  from, to));
+         !agents::Controls(page) &&
+         (IsBasicsPeek(from, to) ||
+          (to.SchemeIsHTTPOrHTTPS() && !NeedsTab(from) && !NeedsTab(to) &&
+           (asked || PeeksOtherSite(window->GetProfile(),
+                                    OpenTabData::From(tab), from, to))));
 }
 
 // In a full stack the top page follows the link itself.
@@ -225,8 +227,10 @@ LinkRoute RouteLink(NavigateParams& params) {
   // The data of a form would be lost on the way to another page.
   if (!tab || (!new_page && !params.open_peek) || params.post_data ||
       params.window_features.is_form_submission ||
-      params.window_features.is_split || !params.url.SchemeIsHTTPOrHTTPS() ||
-      !params.user_gesture) {
+      params.window_features.is_split || !params.user_gesture ||
+      (!params.url.SchemeIsHTTPOrHTTPS() &&
+       !IsBasicsPeek(params.source_contents->GetLastCommittedURL(),
+                     params.url))) {
     return route;
   }
   auto* window = tab->GetBrowserWindowInterface();
@@ -300,6 +304,7 @@ void AttachPeek(const LinkRoute& route, content::WebContents* page) {
   PeekOrigin::Set(page, OpenTabData::Id(from), route.link);
   PeekOrigin::Of(page)->in_place = route.in_place;
   PeekStack::Push(source ? source : from, peek);
+  RecordMove(from->GetBrowserWindowInterface()->GetProfile(), kMovePeek);
   PeekStack::HideOffers(peek->GetBrowserWindowInterface());
   ActivateTab(peek);
 }

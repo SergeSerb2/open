@@ -11,8 +11,11 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
 #include "open/agents/agents.h"
+#include "open/basics.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
+#include "open/news.h"
+#include "open/pages_ui.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -135,6 +138,8 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
   if (data.icon().starts_with("data:image/"))
     row->favicon_url = data.icon();
+  else if (tab->GetURL() == kBasicsUrl || tab->GetURL() == kNewsUrl)
+    row->favicon_url = "chrome://open-sidebar/mark.png";
   else if (has_favicon)
     row->favicon_url = Favicon(tab->GetURL());
   row->unloaded =
@@ -142,6 +147,7 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   row->multiselected = local && tab->IsSelected() &&
                        window->GetTabStripModel()->selection_model().size() > 1;
   row->agent = agents::WorksOn(tab);
+  row->unread = !row->active && IsUnread(contents);
   row->audible = contents->IsCurrentlyAudible();
   row->muted = contents->IsAudioMuted();
   if (data.live_folder_item_id().has_value()) {
@@ -1022,6 +1028,8 @@ class SidebarUI::Handler
 
   void SwitchSpace(const std::string& id) override {
     if (auto* space = window_ ? spaces().Find(id) : nullptr) {
+      if (id != spaces().active())
+        RecordMove(window_->GetProfile(), kMoveSpace);
       ActivateSpace(window_.get(), *space);
     }
   }
@@ -1483,6 +1491,7 @@ void RegisterConfigs(content::WebUIConfigMap& map) {
       content::kChromeUIScheme, "open-sidebar"));
   map.AddWebUIConfig(std::make_unique<content::DefaultWebUIConfig<OverlayUI>>(
       content::kChromeUIScheme, "open-overlay"));
+  map.AddWebUIConfig(std::make_unique<PagesUIConfig>());
 }
 
 }  // namespace open_desktop

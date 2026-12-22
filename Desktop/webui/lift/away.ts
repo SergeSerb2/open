@@ -5,7 +5,7 @@ import {Cloth, surface} from './cloth.js';
 import {FLEET, FLEET_CLOTH, FLEET_COLUMNS, FLEET_ROWS, FLEET_VERTEX, leaning, poses, ropes} from './fleet.js';
 import {FULL} from './gl.js';
 import type {Device, Grid, Program, Target, Uniforms} from './gl.js';
-import {add, cross, scale, sub, unit} from './math.js';
+import {add, blend, cross, scale, sub, unit} from './math.js';
 import type {Vec} from './math.js';
 import {
   EYELETS, FIRE, FIRE_VERTEX, HEM, HULL, HULL_CLOTH, HULL_VERTEX, LINE, LINES, LINE_VERTEX, RING, SAIL, SAIL_COLUMNS, SAIL_ROWS, WIDE, sail,
@@ -84,6 +84,12 @@ export function* build(device: Device, quad: Grid, tall: number, others = FLEET)
   return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, sail: cloth, clouds, quad}, tall, others);
 }
 
+// The direction through each point of the picture.
+function spread(eye: Eye, wide: number): number[] {
+  const f = unit(sub(eye.look, eye.at)), r = unit(cross(f, eye.up)), u = cross(r, f);
+  return [...scale(r, eye.tall * wide), 0, ...scale(u, eye.tall), 0, ...f, 0, 0, 0, 0, 1];
+}
+
 export class Away {
   private hull: Grid;
   private fleet: Grid;
@@ -118,15 +124,13 @@ export class Away {
   }
 
   // Sky and clouds, small. They have no hard edges.
-  drawSky({eye, time, size: [width, height]}: Look) {
-    const {device, device: {gl}, parts} = this;
-    const f = unit(sub(eye.look, eye.at)), r = unit(cross(f, eye.up)), u = cross(r, f), wide = eye.tall * width / height;
+  drawSky({eye, time, size: [width, height], weather}: Look) {
+    const {device, device: {gl}, parts} = this, rays = spread(eye, width / height);
     this.backdrop = device.smaller(this.backdrop, width / 3, height / 3);
     gl.disable(gl.DEPTH_TEST);
     device.into(this.backdrop);
     parts.sky.use({
-      uClouds: parts.clouds.texture, uSunward: SUNWARD, uDrift: time * 2.2, uEye: eye.at,
-      uRays: [...scale(r, wide), 0, ...scale(u, eye.tall), 0, ...f, 0, 0, 0, 0, 1],
+      uClouds: parts.clouds.texture, uSunward: SUNWARD, uDrift: time * 2.2, uEye: eye.at, uNight: weather.night, uRays: rays,
     });
     device.fill();
   }
@@ -142,7 +146,7 @@ export class Away {
     const {device, device: {gl}, parts, tall, pages} = this, page = Math.floor(w.page), first = pages[page] ?? pages[0]!;
     const rigging = this.rigging(time, tall, w.lean);
     const common = {
-      ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
+      ...shared, uSunward: SUNWARD, uDaylight: blend([1.32, 1.08, .79], [.10, .12, .25], w.night), uNight: w.night, uExposure: 1, uTime: time,
       uFlame: scale([1, .46, .12], w.flame * 3.4 + .25), uHull: HULL,
     };
     const solid = () => {
@@ -175,7 +179,7 @@ export class Away {
       () => {
         solid();
         gl.depthFunc(gl.LEQUAL);
-        parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
+        parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind, uRays: spread(eye, size[0] / size[1])});
         device.fill();
         gl.depthFunc(gl.LESS);
       },

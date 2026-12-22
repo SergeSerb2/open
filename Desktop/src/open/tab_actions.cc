@@ -32,6 +32,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "open/archive.h"
+#include "open/basics.h"
 #include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -624,6 +625,7 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
       SetTabKind(peek, TabKind::kPinned);
   }
   panes.push_back(peek);
+  RecordMove(window->GetProfile(), kMoveSplit);
   CreateSplit(std::move(panes), "vsep");
   // The source page is on screen again. The rest of its stack has no place
   // there.
@@ -695,6 +697,7 @@ void ToggleSplit(tabs::TabInterface* tab) {
   if (active != tab) {
     auto panes = active->IsSplit() ? SplitPanes(active) : Panes{active};
     panes.push_back(tab);
+    RecordMove(tab->GetBrowserWindowInterface()->GetProfile(), kMoveSplit);
     CreateSplit(std::move(panes), "vsep");
   }
 }
@@ -850,6 +853,8 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
     if (index >= list.size()) {
       return false;
     }
+    if (list[index].id != spaces.active())
+      RecordMove(window->GetProfile(), kMoveSpace);
     ActivateSpace(window, list[index]);
     return true;
   }
@@ -871,6 +876,7 @@ void CycleSpace(BrowserWindowInterface* window, bool next) {
                                "open.spaces.wrap_around")))
     return;
   index = (index + (next ? 1 : list.size() - 1)) % list.size();
+  RecordMove(window->GetProfile(), kMoveSpace);
   ActivateSpace(window, list[index], /*cycling=*/true);
 }
 

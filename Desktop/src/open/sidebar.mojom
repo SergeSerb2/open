@@ -19,6 +19,8 @@ struct Row {
   string? sublabel;
   // An outside agent uses this tab.
   bool agent;
+  // It opened behind the person's page, and nobody has looked at it.
+  bool unread;
   Peek? peek;
 };
 

@@ -40,6 +40,7 @@
 #include "content/public/common/drop_data.h"
 #include "net/base/filename_util.h"
 #include "net/base/mime_util.h"
+#include "open/basics.h"
 #include "open/chrome_views.h"
 #include "open/overlays.h"
 #include "open/sidebar_drop.h"
@@ -335,8 +336,10 @@ bool Split(const Drag& drag, const SplitPlace& place) {
   if (place.side == Side::kRight || place.side == Side::kBottom)
     ++at;
   panes.insert(at, added.begin(), added.end());
-  if (CreateSplit(panes, layout).empty())
+  if (CreateSplit(panes, layout).empty()) {
+    RecordMove(window->GetProfile(), kMoveSplit);
     ActivateTab(added.front());
+  }
   // The tabs did move, also when the pages did not join.
   return true;
 }

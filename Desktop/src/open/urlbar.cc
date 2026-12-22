@@ -51,6 +51,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/url_formatter.h"
+#include "open/basics.h"
 #include "open/boosts.h"
 #include "open/overlays.h"
 #include "open/panels.h"
@@ -1698,8 +1699,10 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else if (picked->kind == Kind::kAction) {
     RunAction(browser, picked->id);
   } else if (picked->kind == Kind::kSpace) {
-    if (auto* space = spaces.Find(picked->id))
+    if (auto* space = spaces.Find(picked->id)) {
+      RecordMove(browser->GetProfile(), kMoveSpace);
       ActivateSpace(browser, *space);
+    }
   } else if (picked->kind == Kind::kExtension) {
     if (auto* action = EnabledExtension(browser, picked->id))
       action->ExecuteUserAction(

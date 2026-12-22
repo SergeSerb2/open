@@ -1,0 +1,35 @@
+/* The page that "Open basics" shows in a Peek: the sky, and a
+   note that says how to get back. */
+
+:root {
+  background: url('day.jpg') center / cover;
+}
+
+body {
+  box-sizing: border-box;
+  display: grid;
+  min-height: 100vh;
+  padding: var(--side);
+  align-items: end;
+}
+
+main {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 34em;
+  padding: 2em 2.2em 2.2em;
+  border-radius: .5em;
+  background: var(--open-sail);
+  box-shadow: 0 1em 2.5em rgb(0 0 0 / .28);
+
+  p {
+    margin-top: 1em;
+    text-wrap: pretty;
+  }
+}
+
+h1 { font-size: 3em; }
+
+@media (prefers-color-scheme: dark) {
+  :root { background-image: url('night.jpg'); }
+}

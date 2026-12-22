@@ -2,6 +2,7 @@
 import {execFileSync} from 'node:child_process';
 import {cpSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 // The layout of the packaged pages, with a pipe that only records calls.
 export function build(web, root) {
@@ -14,7 +15,7 @@ export function build(web, root) {
       if (from.endsWith('sidebar')) cpSync(join(root, from, file), join(root, 'sidebar', file));
     }
   }
-  for (const part of ['overlays', 'lift', 'welcome']) {
+  for (const part of ['overlays', 'lift', 'welcome', 'pages']) {
     cpSync(join(root, 'src', part), join(root, part), {recursive: true});
     cpSync(join(root, 'js', part), join(root, part), {recursive: true});
   }
@@ -30,6 +31,9 @@ export function build(web, root) {
     }
     writeFileSync(join(root, name + '.mojom-webui.js'), lines.join('\n'));
   }
+  // The two pages of the app have a browser of their own.
+  cpSync(fileURLToPath(new URL('pages_browser.js', import.meta.url)), join(root, 'pages.mojom-webui.js'));
+  cpSync(fileURLToPath(new URL('pages_releases.js', import.meta.url)), join(root, 'pages_releases.js'));
   writeFileSync(join(root, 'pipe.js'), `
 const on = {};
 window.send = (name, ...values) => on[name].forEach(cb => cb(...values));

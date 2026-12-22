@@ -2088,6 +2088,19 @@ svg[filled] {
   outline-offset: 2px;
 }
 
+/* A page of the app that waits behind the person's own page. */
+[data-open='tab'][unread] [data-open='tab-icon']::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--open-sun);
+  box-shadow: 0 0 0 1.5px var(--open-on-sun);
+}
+
 [data-open='space-button'][agent]::after {
   content: '';
   position: absolute;
