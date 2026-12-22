@@ -8,10 +8,13 @@
        "//open/sidebar_reveal.cc",
        "//open/sidebar_reveal.h",
        "//open/start_page.cc",
-@@ -1563,6 +1562,7 @@
+@@ -1563,6 +1562,10 @@
    if (is_mac || is_linux || is_win) {
      deps += [
        "//open/agents:page_script",
++      "//chrome/browser/download",
++      "//chrome/browser/download/bubble",
++      "//chrome/browser/ui/views/download",
 +      "//open:downloads_header",
        "//open:menu_bar_header",
        "//open:sidebar_drop",
@@ -195,25 +198,21 @@
      button->AnnounceAccessibleAlert(alert_text);
    }
  }
-@@ -310,12 +314,15 @@
+@@ -310,12 +314,17 @@
    if (bubble_delegate_ || pending_bubble_) {
      return;
    }
--  base::TimeDelta delay = GetAutoCloseDelay();
--  if (use_auto_close_bubble_timer_ && !delay.is_max()) {
--    auto_close_bubble_timer_.Start(
--        FROM_HERE, delay,
--        base::BindRepeating(&DownloadToolbarUIController::AutoClosePartialView,
--                            base::Unretained(this)));
-+  if (!open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
-+    base::TimeDelta delay = GetAutoCloseDelay();
-+    if (use_auto_close_bubble_timer_ && !delay.is_max()) {
-+      auto_close_bubble_timer_.Start(
-+          FROM_HERE, delay,
-+          base::BindRepeating(
-+              &DownloadToolbarUIController::AutoClosePartialView,
-+              base::Unretained(this)));
-+    }
++  // Open Desktop auto-opens warning bubbles once per transition into an
++  // unresolved warning in a visible, non-minimized window of the exact profile.
++  if (open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
++    return;
++  }
+   base::TimeDelta delay = GetAutoCloseDelay();
+   if (use_auto_close_bubble_timer_ && !delay.is_max()) {
+     auto_close_bubble_timer_.Start(
+         FROM_HERE, delay,
+         base::BindRepeating(&DownloadToolbarUIController::AutoClosePartialView,
+                             base::Unretained(this)));
    }
    ShowBubble(DownloadBubbleMode::kPartial);
  }

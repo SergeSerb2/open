@@ -58,6 +58,7 @@ interface DownloadEntry {
   file_exists: boolean;
   open_when_complete: boolean;
   can_resume: boolean;
+  needs_answer?: boolean;
   file_group: string;
 }
 
@@ -989,7 +990,26 @@ function updateDownloadsView(): void {
     });
 
     const actions = el('div', 'row-actions');
-    if (item.state === 'in_progress') {
+    if (item.needs_answer) {
+      const keepBtn = el('button', 'pill-btn dl-keep', 'Keep');
+      keepBtn.type = 'button';
+      keepBtn.title = 'Keep';
+      keepBtn.setAttribute('aria-label', `Keep ${item.filename}`);
+      keepBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.keep', {guid: item.guid});
+      });
+      actions.appendChild(keepBtn);
+
+      const discardBtn = el('button', 'pill-btn dl-discard', 'Delete');
+      discardBtn.type = 'button';
+      discardBtn.title = 'Delete';
+      discardBtn.setAttribute('aria-label', `Delete ${item.filename}`);
+      discardBtn.addEventListener('click', () => {
+        void runCommand(handler, 'downloads.discard', {guid: item.guid});
+      });
+      actions.appendChild(discardBtn);
+    }
+    if (item.state === 'in_progress' && !item.needs_answer) {
       const pauseBtn = el('button', 'icon-btn dl-pause');
       pauseBtn.type = 'button';
       pauseBtn.title = 'Pause';
@@ -1000,7 +1020,8 @@ function updateDownloadsView(): void {
       });
       actions.appendChild(pauseBtn);
     }
-    if (item.state === 'paused') {
+    if (item.state === 'paused' ||
+        (item.state === 'interrupted' && item.can_resume && !item.needs_answer)) {
       const resumeBtn = el('button', 'icon-btn dl-resume');
       resumeBtn.type = 'button';
       resumeBtn.title = 'Resume';
@@ -1011,7 +1032,8 @@ function updateDownloadsView(): void {
       });
       actions.appendChild(resumeBtn);
     }
-    if (item.state === 'in_progress' || item.state === 'paused') {
+    if ((item.state === 'in_progress' || item.state === 'paused') &&
+        !item.needs_answer) {
       const cancelBtn = el('button', 'icon-btn dl-cancel');
       cancelBtn.type = 'button';
       cancelBtn.title = 'Cancel';
@@ -1022,7 +1044,9 @@ function updateDownloadsView(): void {
       });
       actions.appendChild(cancelBtn);
     }
-    if (item.state === 'cancelled' || item.state === 'interrupted') {
+    if ((item.state === 'cancelled' ||
+         (item.state === 'interrupted' && !item.can_resume)) &&
+        !item.needs_answer) {
       const retryBtn = el('button', 'icon-btn dl-retry');
       retryBtn.type = 'button';
       retryBtn.title = 'Retry';

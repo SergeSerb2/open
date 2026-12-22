@@ -921,11 +921,6 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     changes_.Add(kContainersMetaPref,
                  base::BindRepeating(&Panel::Update, base::Unretained(this)));
     AttachDownloads();
-    if (section_ == "downloads") {
-      if (auto* tracker = DownloadTracker::For(profile_)) {
-        tracker->SetDownloadsViewVisible(this, true);
-      }
-    }
     if (owner()) {
       auto* browser = window();
       // SpaceLock::Refresh saves every window, including when only a
@@ -1060,8 +1055,51 @@ void Panel::Start() {
       CheckForUpdate();
     }
   }
+  started_ = true;
+  SyncDownloadsViewer();
   if (kind_ != "little")
     RequestFocus();
+}
+
+void Panel::VisibilityChanged(views::View*, bool) {
+  SyncDownloadsViewer();
+}
+
+void Panel::AddedToWidget() {
+  SyncDownloadsViewer();
+}
+
+void Panel::RemovedFromWidget() {
+  if (kind_ == "library") {
+    if (auto* tracker = DownloadTracker::For(profile_)) {
+      tracker->SetDownloadsViewVisible(this, false);
+    }
+  }
+}
+
+void Panel::SyncDownloadsViewer() {
+  if (kind_ != "library")
+    return;
+  auto* tracker = DownloadTracker::For(profile_);
+  if (!tracker)
+    return;
+  views::Widget* widget = GetWidget();
+  const bool visible = started_ && section_ == "downloads" && IsDrawn() &&
+                       widget && widget->IsVisible() && !widget->IsMinimized();
+  tracker->SetDownloadsViewVisible(this, visible);
+}
+
+void Panel::PrepareInitialSection(const std::string& section,
+                                  bool allow_hidden) {
+  if (kind_ != "library" || section.empty() || !HasSection(section))
+    return;
+  const bool hidden = prefs()->GetList(kHidden).contains(section);
+  if (hidden && !allow_hidden)
+    return;
+  if (!hidden)
+    prefs()->SetString(kLast, section);
+  section_ = section;
+  query_.clear();
 }
 
 PanelItems Panel::Navigation() const {
@@ -1099,9 +1137,7 @@ void Panel::SelectSection(const std::string& section) {
   section_ = section;
   query_.clear();
   if (kind_ == "library") {
-    if (auto* tracker = DownloadTracker::For(profile_)) {
-      tracker->SetDownloadsViewVisible(this, section_ == "downloads");
-    }
+    SyncDownloadsViewer();
     if (section_ == "history") {
       history_limit_ = 100;
       QueryHistory();
@@ -1123,9 +1159,7 @@ void Panel::ShowSectionTemporarily(const std::string& section) {
   // or last_tab preferences.
   section_ = section;
   query_.clear();
-  if (auto* tracker = DownloadTracker::For(profile_)) {
-    tracker->SetDownloadsViewVisible(this, section_ == "downloads");
-  }
+  SyncDownloadsViewer();
   if (section_ == "history") {
     history_limit_ = 100;
     QueryHistory();
@@ -1652,6 +1686,15 @@ std::string Panel::BuildLibraryPayload() const {
                   !item->GetFileExternallyRemoved());
         d.Set("open_when_complete", item->GetOpenWhenComplete());
         d.Set("can_resume", item->CanResume());
+        const auto insecure = item->GetInsecureDownloadStatus();
+        const bool needs_answer =
+            item->GetState() != download::DownloadItem::CANCELLED &&
+            (item->IsDangerous() ||
+             insecure ==
+                 download::DownloadItem::InsecureDownloadStatus::WARN ||
+             insecure ==
+                 download::DownloadItem::InsecureDownloadStatus::BLOCK);
+        d.Set("needs_answer", needs_answer);
         d.Set("file_group", FileGroupForName(filename));
         items.Append(std::move(d));
       }
@@ -2879,6 +2922,16 @@ void Panel::HandleLibraryCommand(const std::string& action,
             weak_.GetWeakPtr(), *guid, std::move(callback)));
         return;
       }
+      item->Remove();
+    } else if (action == "downloads.keep") {
+      const auto insecure = item->GetInsecureDownloadStatus();
+      if (insecure == download::DownloadItem::InsecureDownloadStatus::WARN ||
+          insecure == download::DownloadItem::InsecureDownloadStatus::BLOCK) {
+        item->ValidateInsecureDownload();
+      } else if (item->IsDangerous()) {
+        item->ValidateDangerousDownload();
+      }
+    } else if (action == "downloads.discard") {
       item->Remove();
     } else if (action == "downloads.retry") {
       if (auto* tracker = DownloadTracker::For(profile_)) {
@@ -4773,7 +4826,9 @@ Panel* Panels::Find(const std::string& kind) const {
   return overlay_ && overlay_->kind() == kind ? overlay_.get() : nullptr;
 }
 
-Panel* Panels::Show(const std::string& kind) {
+Panel* Panels::Show(const std::string& kind,
+                    const std::string& initial_section,
+                    bool allow_hidden) {
   if (auto* site = site_control::SiteControlController::From(owner_->browser()))
     site->Close();
   if (kind == "settings" || kind == "about") {
@@ -4887,6 +4942,8 @@ Panel* Panels::Show(const std::string& kind) {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, false);
   overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
+  if (kind == "library" && !initial_section.empty())
+    overlay_->PrepareInitialSection(initial_section, allow_hidden);
   if (kind == "app-menu")
     PinPopover(owner_, PopoverOwner::kAppMenu, true);
   if (kind == "welcome")
@@ -4944,8 +5001,10 @@ bool Panels::ToggleLibrary(const std::string& section, bool allow_hidden) {
     Dismiss();
     return true;
   }
-  if (!panel)
-    panel = Show("library");
+  if (!panel) {
+    panel = Show("library", section, allow_hidden);
+    return true;
+  }
   if (!section.empty()) {
     if (allow_hidden) {
       panel->ShowSectionTemporarily(section);

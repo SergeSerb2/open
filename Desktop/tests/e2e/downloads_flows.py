@@ -758,7 +758,7 @@ class Flows:
         self.close_library()
 
     def check_little_window_excluded(self):
-        """Item 9: downloads started in a Little window do not count in the sidebar."""
+        """Items 1 & 9: Little downloads stay out of sidebar, get updates, and survive external removal."""
         gate = self.dl.gate("littlefile")
         little_url = self.dl.trigger_url("/slow/littlefile", "littlefile.bin")
         little_win = self.call("little_window.open", url=little_url)["window"]
@@ -779,8 +779,64 @@ class Flows:
             normal_during = self.read_library(self.window)
             assert normal_during["ring"] is None and normal_during["badge"] is None, normal_during
 
-            gate.release_all()
-            time.sleep(1.2)
+            # Advance bytes so LittleDownloads receives progress updates.
+            gate.mid.set()
+            time.sleep(0.4)
+            normal_mid = self.read_library(self.window)
+            assert normal_mid["ring"] is None and normal_mid["badge"] is None, normal_mid
+
+            # Finding 1: cancel and remove the Little download from Library in
+            # the normal window, then update the Little window — no dangling
+            # pointer crash and normal sidebar stays idle.
+            self.call("library.toggle", window=self.window, tab="downloads")
+            wait_until(
+                lambda: self.call(
+                    "page.eval",
+                    target={"surface": "library", "window": self.window},
+                    js="document.body.innerText.includes('littlefile.bin')",
+                ),
+                timeout=10,
+                what="littlefile row visible in Library Downloads",
+            )
+            self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js="""(() => {
+                  const row = [...document.querySelectorAll('.download-row')]
+                      .find(r => r.innerText.includes('littlefile.bin'));
+                  row?.querySelector('.dl-cancel')?.click();
+                  return Boolean(row);
+                })()""",
+            )
+            wait_until(
+                lambda: self.call(
+                    "page.eval",
+                    target={"surface": "library", "window": self.window},
+                    js="""(() => {
+                  const row = [...document.querySelectorAll('.download-row')]
+                      .find(r => r.innerText.includes('littlefile.bin'));
+                  return Boolean(row?.querySelector('.dl-remove'));
+                })()""",
+                ),
+                timeout=10,
+                what="littlefile removable after cancel",
+            )
+            self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js="""(() => {
+                  const row = [...document.querySelectorAll('.download-row')]
+                      .find(r => r.innerText.includes('littlefile.bin'));
+                  row?.querySelector('.dl-remove')?.click();
+                  return Boolean(row);
+                })()""",
+            )
+            self.close_library()
+
+            # Focus Little window to force Panel::Update() after item destruction.
+            self.call("window.focus", window=little_win)
+            state = self.call("little_window.state", window=little_win)
+            assert state, state
             normal_after = self.read_library(self.window)
             assert (
                 normal_after["ring"] is None
@@ -792,7 +848,7 @@ class Flows:
             self.call("window.close", window=little_win)
 
     def check_dangerous_warning_bubble(self):
-        """Item 3: warning dot stays across Library open; button click opens bubble, not Library."""
+        """Items 3, 4 & 7: real warning bubble opens once with matching GUID; click re-opens it."""
         ext = "exe" if sys.platform == "win32" else ("dmg" if sys.platform == "darwin" else "sh")
         name = f"warning-test.{ext}"
         self.start_download(f"/dangerous/{name}", name)
@@ -806,6 +862,29 @@ class Flows:
         )
         assert name in (warn["ariaLabel"] or ""), warn
 
+        # Auto-prompt opens the real Chromium warning bubble once for this GUID.
+        auto_bubble = wait_until(
+            lambda: (b := self.call("downloads.bubble_state", window=self.window))
+            and b["open"]
+            and b["guids"]
+            and b,
+            timeout=10,
+            what="automatic warning bubble opened",
+        )
+        warn_guid = auto_bubble["security_guid"] or auto_bubble["guids"][0]
+        assert warn_guid in auto_bubble["guids"], auto_bubble
+
+        # Close the bubble; warning dot must stay and bubble must not auto-reopen.
+        self.call("input.key", window=self.window, chord="Escape")
+        wait_until(
+            lambda: not self.call("downloads.bubble_state", window=self.window)["open"],
+            timeout=5,
+            what="warning bubble dismissed",
+        )
+        time.sleep(0.6)
+        assert not self.call("downloads.bubble_state", window=self.window)["open"]
+        assert self.read_library()["badge"] == "warning"
+
         # Opening Library directly at Downloads does NOT clear an unresolved warning dot.
         self.call("library.toggle", window=self.window, tab="downloads")
         wait_until(
@@ -815,16 +894,113 @@ class Flows:
             what="Library opened directly",
         )
         time.sleep(0.4)
-        still_warn = self.read_library()
-        assert still_warn["badge"] == "warning", still_warn
+        assert self.read_library()["badge"] == "warning"
         self.close_library()
 
-        # Clicking the sidebar Library button while unresolved opens the bubble, NOT Library.
+        # Clicking the sidebar Library button re-opens the real warning bubble
+        # on the security page for the exact GUID, NOT the Library.
         self.click_library()
-        time.sleep(0.4)
-        lib_state = self.call("library.state", window=self.window)
-        assert not lib_state["open"], f"Expected warning bubble, not Library: {lib_state}"
-        assert self.read_library()["badge"] == "warning"
+        reopened = wait_until(
+            lambda: (b := self.call("downloads.bubble_state", window=self.window))
+            and b["open"]
+            and b["security_page"]
+            and b["security_guid"] == warn_guid
+            and b,
+            timeout=10,
+            what="warning bubble re-opened on click with matching GUID",
+        )
+        assert not self.call("library.state", window=self.window)["open"]
+        assert warn_guid in reopened["guids"], reopened
+
+    def check_warning_bubble_fallback_to_library(self):
+        """Item 2: when a warned item ages out of the 30-item bubble list, click opens Library Downloads."""
+        ext = "exe" if sys.platform == "win32" else ("dmg" if sys.platform == "darwin" else "sh")
+        name = f"evicted-warning.{ext}"
+        self.start_download(f"/dangerous/{name}", name)
+        wait_until(
+            lambda: (s := self.read_library())
+            and s["badge"] == "warning"
+            and name in (s["ariaLabel"] or ""),
+            timeout=15,
+            what="warned download registered before eviction",
+        )
+        # Dismiss any auto-opened bubble.
+        if self.call("downloads.bubble_state", window=self.window)["open"]:
+            self.call("input.key", window=self.window, chord="Escape")
+
+        # Complete 31 tiny local downloads so Chromium's 30-item bubble cache
+        # evicts the warned download.
+        tab = self.call(
+            "tab.open",
+            window=self.window,
+            url=self.dl.trigger_url("/fast/evict-0", "evict-0.bin"),
+        )["tab"]
+        self.browser.wait_for_load(tab)
+        for i in range(31):
+            self.call(
+                "page.eval",
+                target={"tab": tab},
+                js=f"""(() => {{
+                  const a = document.createElement('a');
+                  a.href = '/fast/evict-{i}';
+                  a.download = 'evict-{i}.bin';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  return true;
+                }})()""",
+            )
+            time.sleep(0.05)
+
+        wait_until(
+            lambda: (s := self.read_library())
+            and s["ring"] is None
+            and s["badge"] == "warning"
+            and name in (s["ariaLabel"] or ""),
+            timeout=20,
+            what="warning dot persists after 31 newer downloads",
+        )
+
+        # Clicking the sidebar button falls back to Library Downloads with Keep
+        # and Delete controls instead of doing nothing.
+        self.click_library()
+        opened = wait_until(
+            lambda: (st := self.call("library.state", window=self.window))["open"]
+            and st["active_tab"] == "downloads"
+            and st,
+            timeout=10,
+            what="fallback opened Library on Downloads",
+        )
+        assert opened["open"] and opened["active_tab"] == "downloads", opened
+        wait_until(
+            lambda: self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js=f"""(() => {{
+                  const row = [...document.querySelectorAll('.download-row')]
+                      .find(r => r.innerText.includes('{name}'));
+                  return Boolean(row?.querySelector('.dl-keep') && row?.querySelector('.dl-discard'));
+                }})()""",
+            ),
+            timeout=10,
+            what="Keep and Delete buttons shown for evicted warned item",
+        )
+        self.call(
+            "page.eval",
+            target={"surface": "library", "window": self.window},
+            js=f"""(() => {{
+              const row = [...document.querySelectorAll('.download-row')]
+                  .find(r => r.innerText.includes('{name}'));
+              row?.querySelector('.dl-discard')?.click();
+              return Boolean(row);
+            }})()""",
+        )
+        wait_until(
+            lambda: (s := self.read_library()) and s["badge"] is None,
+            timeout=10,
+            what="warning dot cleared after Delete in Library",
+        )
+        self.close_library()
 
     def check_private_window_isolation(self):
         """Item 2: Private windows show only their own downloads and never normal-profile downloads."""
@@ -998,13 +1174,19 @@ def main() -> int:
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     failed = False
+    windowed_flows = {"dangerous_warning_bubble"}
     for name in args.flows or flows:
         flow = flows[name]
         fixtures = FixtureServer()
         dl_server = DownloadFixtureServer()
+        extra_args = (
+            []
+            if name in windowed_flows
+            else ["--headless", "--screen-info={1600x1000}"]
+        )
         browser = OpenBackend(
             args.open_binary,
-            extra_args=["--headless", "--screen-info={1600x1000}"],
+            extra_args=extra_args,
             fixture_origin=fixtures.origin,
             log_dir=args.out_dir / name,
         )

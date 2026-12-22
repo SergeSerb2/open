@@ -1161,8 +1161,9 @@ class SidebarUI::Handler
       auto* downloads = DownloadTracker::For(window_->GetProfile());
       const DownloadSnapshot snap =
           downloads ? downloads->Snapshot() : DownloadSnapshot();
-      if (snap.needs_answer && !snap.attention_guid.empty()) {
-        delegate->OpenDownloadWarningBubble(snap.attention_guid);
+      if (snap.needs_answer && !snap.attention_guid.empty() &&
+          delegate->OpenDownloadWarningBubble(snap.attention_guid)) {
+        // Opened (or closed) Chromium's warning bubble for this item.
       } else if (snap.ring != mojom::DownloadRing::kNone ||
                  snap.badge != mojom::DownloadBadge::kNone) {
         delegate->ToggleLibrary("downloads", /*allow_hidden=*/true);

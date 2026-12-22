@@ -178,6 +178,7 @@ constexpr Command kCommands[] = {
     {"library.history_items", "window:i closed_tabs:b?"},
     {"library.history_restore", "window:i url:s"},
     {"library.rendered", "window:i selector:s"},
+    {"downloads.bubble_state", "window:i"},
     {"little_window.open", "url:s? container:s?"},
     {"little_window.state", "window:i"},
     {"little_window.open_in_space", "window:i space:s?"},
@@ -2548,8 +2549,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                  *args.FindString("path"), std::move(reply));
   }
   if (cmd.starts_with("library.") || cmd.starts_with("little_window.") ||
-      cmd.starts_with("welcome.") || cmd.starts_with("settings.") ||
-      cmd.starts_with("popover.") || cmd.starts_with("about.")) {
+      cmd.starts_with("downloads.") || cmd.starts_with("welcome.") ||
+      cmd.starts_with("settings.") || cmd.starts_with("popover.") ||
+      cmd.starts_with("about.")) {
     return PanelCommand(cmd, window, args, std::move(reply));
   }
   if (cmd.starts_with("archive."))

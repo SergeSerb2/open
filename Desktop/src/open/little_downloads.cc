@@ -9,6 +9,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/download_item_utils.h"
+#include "open/download_bubble.h"
 #include "open/panels.h"
 #include "open/tab_actions.h"
 
@@ -106,7 +107,7 @@ DownloadTracker* DownloadTracker::For(Profile* profile) {
   return raw;
 }
 
-DownloadTracker::DownloadTracker(Profile* profile) {
+DownloadTracker::DownloadTracker(Profile* profile) : profile_(profile) {
   if (auto* manager = profile->GetDownloadManager()) {
     manager_.Observe(manager);
     content::DownloadManager::DownloadVector existing;
@@ -117,7 +118,10 @@ DownloadTracker::DownloadTracker(Profile* profile) {
       }
       const std::string guid = item->GetGuid();
       if (IsLittleWindowDownload(item)) {
-        little_guids_.insert(guid);
+        if (!items_.IsObservingSource(item)) {
+          items_.AddObservation(item);
+        }
+        little_needs_answer_[guid] = NeedsAnswer(item);
         continue;
       }
       if (item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
@@ -159,6 +163,39 @@ base::CallbackListSubscription DownloadTracker::ObserveItems(
   return item_events_.Add(std::move(callback));
 }
 
+void DownloadTracker::QueueAutoPrompt(const std::string& guid) {
+  if (!std::ranges::contains(pending_auto_prompts_, guid)) {
+    pending_auto_prompts_.push_back(guid);
+  }
+  FlushPendingAutoPrompts();
+}
+
+void DownloadTracker::EraseAutoPrompt(const std::string& guid) {
+  std::erase(pending_auto_prompts_, guid);
+}
+
+void DownloadTracker::FlushPendingAutoPrompts() {
+  if (pending_auto_prompts_.empty() || !profile_) {
+    return;
+  }
+  auto* manager = profile_->GetDownloadManager();
+  if (!manager) {
+    pending_auto_prompts_.clear();
+    return;
+  }
+  std::vector<std::string> remaining;
+  for (const std::string& guid : pending_auto_prompts_) {
+    Item* item = manager->GetDownloadByGuid(guid);
+    if (!item || !NeedsAnswer(item)) {
+      continue;
+    }
+    if (!TryAutoOpenDownloadWarning(profile_.get(), item)) {
+      remaining.push_back(guid);
+    }
+  }
+  pending_auto_prompts_ = std::move(remaining);
+}
+
 void DownloadTracker::RecordEvent(mojom::DownloadEventKind kind,
                                   const std::string& filename) {
   ++event_seq_;
@@ -167,15 +204,25 @@ void DownloadTracker::RecordEvent(mojom::DownloadEventKind kind,
 }
 
 void DownloadTracker::OnDownloadCreated(content::DownloadManager*, Item* item) {
-  item_events_.Notify(ItemEvent::kCreated, item);
   if (item->IsTransient()) {
     return;
   }
   const std::string guid = item->GetGuid();
   if (IsLittleWindowDownload(item)) {
-    little_guids_.insert(guid);
+    // Observe every item a Little card may hold so progress updates and
+    // removal/destruction notifications always reach LittleDownloads.
+    if (!items_.IsObservingSource(item)) {
+      items_.AddObservation(item);
+    }
+    const bool needs_answer = NeedsAnswer(item);
+    little_needs_answer_[guid] = needs_answer;
+    item_events_.Notify(ItemEvent::kCreated, item);
+    if (needs_answer) {
+      QueueAutoPrompt(guid);
+    }
     return;
   }
+  item_events_.Notify(ItemEvent::kCreated, item);
   if (item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
     if (IsResumableHistoryItem(item)) {
       if (!items_.IsObservingSource(item)) {
@@ -199,6 +246,7 @@ void DownloadTracker::OnDownloadCreated(content::DownloadManager*, Item* item) {
   if (curr.needs_answer) {
     UpsertNotice(active_attention_, guid, filename);
     RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
+    QueueAutoPrompt(guid);
   } else if (curr.state == Item::IN_PROGRESS) {
     RecordEvent(mojom::DownloadEventKind::kStarted, filename);
   } else if (curr.state == Item::COMPLETE) {
@@ -223,7 +271,8 @@ void DownloadTracker::ManagerGoingDown(content::DownloadManager*) {
   manager_.Reset();
   tracked_.clear();
   dormant_restored_.clear();
-  little_guids_.clear();
+  little_needs_answer_.clear();
+  pending_auto_prompts_.clear();
   unseen_done_.clear();
   unseen_failed_.clear();
   active_attention_.clear();
@@ -234,7 +283,16 @@ void DownloadTracker::ManagerGoingDown(content::DownloadManager*) {
 void DownloadTracker::OnDownloadUpdated(Item* item) {
   item_events_.Notify(ItemEvent::kUpdated, item);
   const std::string guid = item->GetGuid();
-  if (little_guids_.contains(guid)) {
+  if (auto little_it = little_needs_answer_.find(guid);
+      little_it != little_needs_answer_.end()) {
+    const bool prev_needs_answer = little_it->second;
+    const bool curr_needs_answer = NeedsAnswer(item);
+    little_it->second = curr_needs_answer;
+    if (!prev_needs_answer && curr_needs_answer) {
+      QueueAutoPrompt(guid);
+    } else if (prev_needs_answer && !curr_needs_answer) {
+      EraseAutoPrompt(guid);
+    }
     return;
   }
 
@@ -256,6 +314,7 @@ void DownloadTracker::OnDownloadUpdated(Item* item) {
       if (curr.needs_answer) {
         UpsertNotice(active_attention_, guid, filename);
         RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
+        QueueAutoPrompt(guid);
       } else {
         RecordEvent(mojom::DownloadEventKind::kStarted, filename);
       }
@@ -284,8 +343,10 @@ void DownloadTracker::OnDownloadUpdated(Item* item) {
   if (!prev.needs_answer && curr.needs_answer) {
     UpsertNotice(active_attention_, guid, filename);
     RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
+    QueueAutoPrompt(guid);
   } else if (prev.needs_answer && !curr.needs_answer) {
     EraseNotice(active_attention_, guid);
+    EraseAutoPrompt(guid);
   } else if (curr.needs_answer) {
     // Keep the filename up to date if it resolves after creation.
     for (auto& entry : active_attention_) {
@@ -313,6 +374,7 @@ void DownloadTracker::OnDownloadUpdated(Item* item) {
   } else if (prev.state != Item::CANCELLED && curr.state == Item::CANCELLED) {
     EraseNotice(unseen_failed_, guid);
     EraseNotice(active_attention_, guid);
+    EraseAutoPrompt(guid);
   } else if (prev.state == Item::INTERRUPTED &&
              curr.state == Item::IN_PROGRESS && !curr.needs_answer) {
     EraseNotice(unseen_failed_, guid);
@@ -332,8 +394,9 @@ void DownloadTracker::OnDownloadDestroyed(Item* item) {
     items_.RemoveObservation(item);
   }
   const std::string guid = item->GetGuid();
-  little_guids_.erase(guid);
+  little_needs_answer_.erase(guid);
   dormant_restored_.erase(guid);
+  EraseAutoPrompt(guid);
   const bool had = tracked_.erase(guid) > 0;
   const bool removed_done = EraseNotice(unseen_done_, guid);
   const bool removed_failed = EraseNotice(unseen_failed_, guid);
