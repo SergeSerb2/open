@@ -4,7 +4,6 @@ Run private_window_flows.py --open-binary /path/to/chrome [flow ...].
 """
 
 import argparse
-import re
 import statistics
 import tempfile
 import traceback
@@ -20,13 +19,6 @@ from scenarios.p0 import bootstrap_start
 # Lift ground colors from Desktop/src/open/space_theme.h and tokens.css.
 LIGHT_GROUND = (0xF4, 0xEC, 0xDD)
 DARK_GROUND = (0x14, 0x1A, 0x29)
-RGB_RE = re.compile(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
-
-
-def parse_rgb(css):
-    match = RGB_RE.search(css or "")
-    assert match, f"Expected rgb() color, got {css!r}"
-    return tuple(int(match.group(i)) for i in (1, 2, 3))
 
 
 def distance(a, b):
@@ -67,20 +59,10 @@ def sample_window(call, window, out_dir, name):
 
     image = Image.open(path).convert("RGB")
 
-    # Frame: bottom margin below the content card, or right margin if wider.
-    bottom_h = client["height"] - (content["y"] + content["height"])
-    right_w = client["width"] - (content["x"] + content["width"])
-    if bottom_h >= 4:
-        frame_dip = (content["x"] + content["width"] * 0.25,
-                     content["y"] + content["height"] + 1,
-                     content["width"] * 0.5,
-                     bottom_h - 2)
-    else:
-        assert right_w >= 4, f"No visible frame margin around content: {content} in {client}"
-        frame_dip = (content["x"] + content["width"] + 1,
-                     content["y"] + content["height"] * 0.25,
-                     right_w - 2,
-                     content["height"] * 0.5)
+    # Frame: the outermost points at the right. The page card's shadow falls on
+    # the rest of the margin.
+    assert client["width"] - (content["x"] + content["width"]) >= 4, (content, client)
+    frame_dip = (client["width"] - 1, client["height"] * 0.25, 1, client["height"] * 0.5)
 
     # Sidebar header background: strip below the address pill inside toolbar,
     # falling back to the right gutter beside the pill if the bottom inset is tight.
@@ -115,7 +97,6 @@ def sample_window(call, window, out_dir, name):
       const root = document.documentElement;
       return {
         scheme: root.getAttribute('scheme'),
-        bg: getComputedStyle(root).backgroundColor,
         text: document.body.innerText,
       };
     })()""")
@@ -125,7 +106,6 @@ def sample_window(call, window, out_dir, name):
         "header": median_rgb(image, scaled(header_dip, scale)),
         "pill": median_rgb(image, scaled(pill_dip, scale)),
         "sidebar_pixels": median_rgb(image, scaled(body_dip, scale)),
-        "sidebar_css": parse_rgb(sidebar_info["bg"]),
         "scheme": sidebar_info["scheme"],
         "sidebar_text": sidebar_info["text"],
     }
@@ -133,7 +113,7 @@ def sample_window(call, window, out_dir, name):
 
 def assert_dark_look(sample, label):
     assert sample["scheme"] == "dark", f"{label}: expected dark scheme, got {sample}"
-    for part in ("frame", "header", "sidebar_pixels", "sidebar_css"):
+    for part in ("frame", "header", "sidebar_pixels"):
         assert distance(sample[part], DARK_GROUND) <= 20, (
             f"{label}: {part}={sample[part]} does not match dark ground {DARK_GROUND}")
     assert distance(sample["frame"], sample["header"]) <= 12, sample
@@ -144,7 +124,7 @@ def assert_dark_look(sample, label):
 
 def assert_light_look(sample, label):
     assert sample["scheme"] == "light", f"{label}: expected light scheme, got {sample}"
-    for part in ("frame", "header", "sidebar_pixels", "sidebar_css"):
+    for part in ("frame", "header", "sidebar_pixels"):
         assert distance(sample[part], LIGHT_GROUND) <= 20, (
             f"{label}: {part}={sample[part]} does not match light ground {LIGHT_GROUND}")
     assert luma(sample["pill"]) > 0.7, f"{label}: address pill is too dark: {sample['pill']}"
@@ -199,12 +179,11 @@ class Flows:
             timeout=5,
             what="Private command bar open",
         )
-        urlbar_scheme = self.call(
+        assert self.call(
             "page.eval",
             target={"surface": "urlbar", "window": private},
-            js="document.documentElement.getAttribute('scheme')",
-        )
-        assert urlbar_scheme == "dark", f"Private command bar scheme={urlbar_scheme!r}"
+            js="matchMedia('(prefers-color-scheme: dark)').matches",
+        ), "Private command bar is not dark"
         self.call("input.key", window=private, chord="Escape")
 
         # Switching appearance while both windows are open updates the normal

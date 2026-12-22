@@ -3014,10 +3014,14 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         window, gfx::Point(*args.FindInt("x"), *args.FindInt("y"))));
   }
   if (cmd == "sidebar.minimum_width") {
-    tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
-        args.FindBool("restore").value_or(false)
-            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
-            : tabs::kVerticalTabStripUncollapsedMinWidth);
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    auto* sidebar = view->vertical_tab_strip_region_view_for_testing();
+    const int change = (args.FindBool("restore").value_or(false)
+                            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
+                            : tabs::kVerticalTabStripUncollapsedMinWidth) -
+                       sidebar->width();
+    // The same call as from the handle, which moves the other way on the right.
+    sidebar->OnResize(GetFrameMode(view).right ? -change : change, true);
     return std::move(reply).Run(Success());
   }
 #endif
