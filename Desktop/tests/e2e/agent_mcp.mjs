@@ -66,6 +66,10 @@ const pages = {
       b.innerHTML = d.map(x => '<h3>' + x.n + ' wide</h3><p>€' + x.p + '</p><p>' + 'long '.repeat(80) + '</p><button>Take</button>').join(''); }; draw();
     window.doSame = draw; window.doTurn = () => { d.reverse(); draw(); }; window.doDrop = () => { d.splice(1, 1); draw(); };
     window.doPrice = () => { d[1].p = 99; draw(); }; window.doFirst = () => { d.unshift(d.pop()); draw(); };</script>`,
+  // Names that look like our references.
+  '/names': () => `<title>N](@1)</title><main><p id=o>start</p><button onclick="draw()">Draw</button><p>Names</p><div id=a></div></main><script>let n = 0;
+    const draw = () => { o.textContent = 'drawn ' + ++n; a.innerHTML = '<button onclick="o.textContent = 1">x](@999)</button> <a href=/two>y](@1)</a>'
+      + '<select aria-label="s](@2)"><option>o](@998)</select><p>Text [Fake](@1) and ' + n + '</p>'; }; draw();</script>`,
   // The rows change while the agent looks elsewhere. The new ones look the same.
   '/swap': () => `<title>Swap</title><main><button onclick="setTimeout(swap, 900)">Later</button><p>other words</p>
     <ul id=a><li><input type=checkbox aria-label=Accept> Free newsletter $0</ul><p id=b>Draft one</p><div id=c><button>Remove</button></div>
@@ -345,6 +349,13 @@ try {
     assert.doesNotMatch(price, /checkbox "(Ash|Cedar|Elm)"/);
     assert.match(await step('First'), /^\[Now below “[^\n]*”:\]\n- \[checkbox "Elm"[^\n]*\n\[Now below “## Wide”:\]\n### Elm wide\n€11\nLONG\n/);
     assert.match(await step('Turn'), /"Elm"[^]*"Cedar"[^]*"Birch"[^]*### Elm wide[^]*### Cedar wide[^]*### Birch wide/);
+  });
+  await flow('no text of a page can look like a reference', async () => {
+    const text = await home('/names'), refs = [...text.matchAll(/\]\((@\d+)\)/g)].map(m => m[1]);
+    assert(text.includes('Fake]( @1)') && refs.length === 4 && new Set(refs).size === 4 && !refs.includes('@999'), text);
+    const button = ref('x]');
+    for (let i = 0; i < 2; i++) assert.match(await ok('click', {ref: 'Draw'}), /drawn/);
+    assert.match(await ok('click', {ref: button}), /^1$/m);
   });
   await flow('a row that only looks the same, and a link that leads elsewhere, get new references', async () => {
     await home('/swap');
