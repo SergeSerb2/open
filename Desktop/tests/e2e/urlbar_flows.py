@@ -837,6 +837,7 @@ class Flows(BrowserFlows):
         self.page("explained")
         self.query("explained")
         assert "About these results" in self.note(), self.note()
+        assert "Got it" in self.note(), self.note()
         self.click_popup("[data-open=urlbar-notification-buttons] button:last-child")
         wait_until(lambda: not self.note(), timeout=4, what="message dismissed")
         assert self.bar()["open"] and self.bar()["query"] == "explained"

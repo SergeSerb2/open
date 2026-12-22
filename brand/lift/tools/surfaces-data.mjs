@@ -118,7 +118,7 @@ export const surfaces = [
     result(7, 'Work', 'Space', {hint: 'Switch to Space', accent: '#5ca4e0'})])]},
   {name: 'command-bar-commands', path: 'overlays/urlbar/urlbar.html', size: [860, 560], floats: true, sent: [bar('', [
     result(6, 'New Split View', '', {shortcut: '⌃⇧='}), result(6, 'Copy Current URL', '', {shortcut: '⇧⌘C'}), result(6, 'New Space')],
-    {mode: 1, selected: 1, notification: {revision: 1, title: 'About these results', description: 'They come from your open tabs, history and bookmarks.', buttons: ['Search Settings', 'Done']}})]},
+    {mode: 1, selected: 1, notification: {revision: 1, title: 'About these results', description: 'From open tabs, history, bookmarks and your search engine.', buttons: ['Search Settings', 'Got it']}})]},
   {name: 'toasts', path: 'overlays/toast/toast.html', size: [520, 220], floats: true, ready: 900, sent: [['update', [
     toast('t1', [{text: 'Link copied'}]), toast('t2', [{text: 'Reopen the tab with'}, {shortcut: '⇧⌘T'}], {canUndo: true})]]]},
   {name: 'site-control', path: 'overlays/site/site.html', size: [420, 560], floats: true, sent: [['update', site]]},

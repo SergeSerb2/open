@@ -415,13 +415,15 @@
 [data-open='urlbar-notification'] {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 12px 12px 12px 20px;
-  background: color-mix(in srgb, var(--fill) 45%, var(--open-sail));
-  font-size: 13px;
+  gap: 10px;
+  padding: 6px 10px 6px 20px;
+  border-block-start: 1px solid var(--open-line);
+  background: var(--open-sail);
+  font-size: 12px;
   line-height: 18px;
 
   & p {
+    display: inline;
     margin: 0;
   }
 }
@@ -432,6 +434,7 @@
 }
 
 [data-open='urlbar-notification-title'] {
+  padding-inline-end: 6px;
   font-weight: 600;
 }
 
@@ -441,14 +444,18 @@
   gap: 6px;
 
   & > button {
-    height: 30px;
-    padding-inline: 12px;
+    height: 28px;
+    padding-inline: 9px;
     border-radius: 8px;
     font-weight: 550;
 
-    &:hover,
+    &:hover {
+      background: var(--open-hover-bg);
+    }
+
     &:last-child {
-      background: var(--fill);
+      background: var(--open-element-bg);
+      &:hover { background: var(--open-active-bg); }
     }
   }
 }

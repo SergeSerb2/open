@@ -1488,10 +1488,9 @@ void Urlbar::ExplainOnce() {
                                                   ->SelectSection("search");
                                             },
                                             owner())});
-  buttons.push_back({"Done", base::DoNothing()});
+  buttons.push_back({"Got it", base::DoNothing()});
   ShowNotification("About these results",
-                   "They come from your open tabs, history, bookmarks and "
-                   "search engine.",
+                   "From open tabs, history, bookmarks and your search engine.",
                    std::move(buttons));
 }
 
