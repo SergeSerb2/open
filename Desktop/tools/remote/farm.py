@@ -120,21 +120,30 @@ def bootstrap(cache, versions, baseline):
 
 @contextmanager
 def wave(workers, ttl, cache, baseline):
-    check_budget(2 * (workers + 1) * ttl, baseline)
+    machines = 1 if workers == 1 else workers + 1
+    check_budget(2 * machines * ttl, baseline)
     label = "open-mac=" + secrets.token_hex(8)
     print("wave", label, flush=True)
     tunnels = []
     with tempfile.TemporaryDirectory() as tmp:
         key = Path(tmp) / "worker"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
-        pub = key.with_suffix(".pub").read_text().strip()
-        restrict = ('restrict,port-forwarding,command="/bin/false",'
-                    'permitopen="127.0.0.1:50051",permitopen="127.0.0.1:50061"')
+        authorize = ""
+        worker_files = {
+            "e3/nativelink-worker.json5": KIT / "nativelink-worker.json5",
+            "e3/worker-up.sh": KIT / "worker-up.sh",
+        }
+        if workers > 1:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            pub = key.with_suffix(".pub").read_text().strip()
+            restrict = ('restrict,port-forwarding,command="/bin/false",'
+                        'permitopen="127.0.0.1:50051",permitopen="127.0.0.1:50061"')
+            authorize = f"echo {shlex.quote(restrict + ' ' + pub)} >> ~/.ssh/authorized_keys"
         setup = "sudo mkdir -p /opt/e3 && sudo chown user:user /opt/e3 && cp ~/e3/* /opt/e3/"
         try:
             scheduler = new(label, "open-mac-scheduler", ttl, {
                 "e3/nativelink-scheduler.json5": KIT / "nativelink-scheduler.json5",
                 "e3/seed.py": KIT / "seed.py",
+                **(worker_files if workers == 1 else {}),
                 "e3/setup-node.sh": KIT / "setup-node.sh",
             })
             if cache:
@@ -153,11 +162,16 @@ sha256sum -c scheduler.sha256
 zstd -dc sources.zst | python3 seed.py"""
             else:
                 seed = "bash /opt/e3/setup-node.sh scheduler"
+            if workers == 1:
+                ready = "bash /opt/e3/worker-up.sh local - open-mac-w0 4"
+            else:
+                ready = """ip -6 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1
+cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub"""
             identity = boat("ssh", scheduler, f"""set -eo pipefail
 {setup}
 {seed}
 mkdir -p /opt/e3/data /opt/e3/log ~/.ssh
-echo {shlex.quote(restrict + ' ' + pub)} >> ~/.ssh/authorized_keys
+{authorize}
 setsid nohup /opt/e3/nativelink /opt/e3/nativelink-scheduler.json5 > /opt/e3/log/scheduler.log 2>&1 </dev/null &
 pid=$!
 for i in $(seq 1 120); do
@@ -166,27 +180,28 @@ for i in $(seq 1 120); do
   sleep 1
 done
 (echo > /dev/tcp/127.0.0.1/50051) || {{ tail -c 1200 /opt/e3/log/scheduler.log >&2; exit 1; }}
-ip -6 -o addr show scope global | awk '{{print $4}}' | cut -d/ -f1 | head -1
-cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub""")
-            ip, hostkey = identity.splitlines()[-2:]
-            if ":" not in ip or not hostkey.startswith("ssh-ed25519 "):
-                raise ValueError("scheduler SSH identity missing")
+{ready}""")
+            if workers == 1:
+                print("open-mac-w0", identity.splitlines()[-1], flush=True)
+            else:
+                ip, hostkey = identity.splitlines()[-2:]
+                if ":" not in ip or not hostkey.startswith("ssh-ed25519 "):
+                    raise ValueError("scheduler SSH identity missing")
 
-            def worker(n):
-                name = f"open-mac-w{n}"
-                node = new(label, name, ttl, {
-                    ".ssh/e3_worker": key,
-                    "e3/setup-node.sh": KIT / "setup-node.sh",
-                    "e3/nativelink-worker.json5": KIT / "nativelink-worker.json5",
-                    "e3/worker-up.sh": KIT / "worker-up.sh",
-                })
-                print(name, boat("ssh", node, f"""set -e
+                def worker(n):
+                    name = f"open-mac-w{n}"
+                    node = new(label, name, ttl, {
+                        ".ssh/e3_worker": key,
+                        "e3/setup-node.sh": KIT / "setup-node.sh",
+                        **worker_files,
+                    })
+                    print(name, boat("ssh", node, f"""set -e
 chmod 600 ~/.ssh/e3_worker
 {setup}
 bash /opt/e3/worker-up.sh {shlex.join([ip, hostkey, name, "8"])}"""), flush=True)
 
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                list(executor.map(worker, range(workers)))
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    list(executor.map(worker, range(workers)))
             # Reserve distinct free loopback ports until each listener starts.
             with ExitStack() as stack:
                 sockets = [stack.enter_context(socket.socket()) for _ in range(7)]

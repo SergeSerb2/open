@@ -23,8 +23,8 @@
       fast_slow: {
         fast: {
           filesystem: {
-            content_path: "/opt/e3/data/cas",
-            temp_path: "/opt/e3/data/cas-tmp",
+            content_path: "/opt/e3/worker-cache/cas",
+            temp_path: "/opt/e3/worker-cache/cas-tmp",
             eviction_policy: { max_bytes: "${E3_CAS_BYTES:-40000000000}" },
           },
         },
