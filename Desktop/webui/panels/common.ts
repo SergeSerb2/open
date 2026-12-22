@@ -40,6 +40,12 @@ export function watchSurface(
           return {x, y, width, height};
         });
     handler.setSolidRects(rects);
+    // Track finite enter/resize animations, then go idle.
+    if (document.getAnimations().some(
+            a => a.playState === 'running' &&
+                a.effect?.getComputedTiming().iterations !== Infinity)) {
+      schedule();
+    }
   }
   function schedule(): void {
     if (!pending) {

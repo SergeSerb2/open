@@ -483,14 +483,21 @@ class Server : public ChromeBrowserMainExtraParts,
   base::WeakPtrFactory<Server> weak_{this};
 };
 
+bool g_automation_enabled = false;
+
 }  // namespace
 
 void Register(ChromeBrowserMainParts& parts) {
   const auto* command = base::CommandLine::ForCurrentProcess();
   if (command->HasSwitch(kSwitch)) {
+    g_automation_enabled = true;
     parts.AddParts(
         std::make_unique<Server>(command->GetSwitchValuePath(kSwitch)));
   }
+}
+
+bool IsEnabled() {
+  return g_automation_enabled;
 }
 
 }  // namespace open_desktop::automation

@@ -1487,6 +1487,12 @@ void SidebarUI::BindInterface(
 }
 
 void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::TranslateBarHandler> receiver) {
+  OverlayPipe<mojom::TranslateBarHandler>::Bind(web_ui()->GetWebContents(),
+                                                std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::SiteHandler> receiver) {
   OverlayPipe<mojom::SiteHandler>::Bind(web_ui()->GetWebContents(),
                                         std::move(receiver));

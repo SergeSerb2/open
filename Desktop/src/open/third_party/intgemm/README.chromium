@@ -1,0 +1,14 @@
+Name: intgemm
+Short Name: intgemm
+URL: https://github.com/kpu/intgemm
+Version: 0.4.5+321be8a
+License: MIT
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+8-bit and 16-bit integer matrix multiplication library linked into the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

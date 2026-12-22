@@ -1,0 +1,141 @@
+--- a/tools/gritsettings/resource_ids.spec
++++ b/tools/gritsettings/resource_ids.spec
+@@ -1827,6 +1827,11 @@
+     "includes": [10300],
+   },
+ 
++  "<(SHARED_INTERMEDIATE_DIR)/open/webui/translate_engine/resources.grd": {
++    "META": {"sizes": {"includes": [20]}},
++    "includes": [10400],
++  },
++
+   "<(SHARED_INTERMEDIATE_DIR)/THIS_IS_A_PLACEHOLDER.grd": {
+     "META": {"sizes": {"includes": [800]}},
+     "includes": [12000],
+--- a/chrome/chrome_paks.gni
++++ b/chrome/chrome_paks.gni
+@@ -290,6 +290,7 @@
+         "$root_gen_dir/chrome/webnn_internals_resources.pak",
+         "$root_gen_dir/chrome/open_desktop_resources.pak",
+         "$root_gen_dir/chrome/open_panels_resources.pak",
++        "$root_gen_dir/chrome/open_translate_engine_resources.pak",
+         "$root_gen_dir/chrome/webui_browser_resources.pak",
+         "$root_gen_dir/chrome/webui_gallery_resources.pak",
+         "$root_gen_dir/chrome/webui_toolbar_resources.pak",
+@@ -307,6 +308,7 @@
+         "//components/headless/command_handler",
+         "//open/webui:resources",
+         "//open/webui/panels:resources",
++        "//open/webui/translate_engine:resources",
+         "//content/browser/tracing:resources",
+       ]
+       if (is_chrome_branded) {
+--- a/tools/typescript/ts_library.gni
++++ b/tools/typescript/ts_library.gni
+@@ -9,7 +9,8 @@
+   node(target_name) {
+     script = "//tools/typescript/ts_library.py"
+     _open_ts_dir = get_label_info(":$target_name", "dir")
+-    if (_open_ts_dir == "//open/webui" || _open_ts_dir == "//open/webui/panels") {
++    if (_open_ts_dir == "//open/webui" || _open_ts_dir == "//open/webui/panels" ||
++        _open_ts_dir == "//open/webui/translate_engine") {
+       script = "//open/webui/compile.py"
+     }
+ 
+--- a/chrome/browser/ui/webui/chrome_untrusted_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_untrusted_web_ui_configs.cc
+@@ -43,6 +43,9 @@
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/webui/drive_picker_host/untrusted/drive_picker_host_untrusted_ui.h"
+ #include "chrome/browser/ui/webui/ntp_microsoft_auth/ntp_microsoft_auth_untrusted_ui.h"
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "open/translate/engine_ui.h"
++#endif
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -112,5 +115,9 @@
+       std::make_unique<DrivePickerUntrustedHostUIConfig>());
+   map.AddUntrustedWebUIConfig(
+       std::make_unique<NtpMicrosoftAuthUntrustedUIConfig>());
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  map.AddUntrustedWebUIConfig(
++      std::make_unique<open_desktop::translate::TranslateEngineUIConfig>());
++#endif
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -160,6 +160,7 @@
+       "//chrome/browser/ui/webui/webui_toolbar",
+       "//chrome/browser/ui/webui_browser",
+       "//open:ui",
++      "//open/translate:engine_ui",
+     ]
+ 
+     if (!is_chromeos) {
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -100,6 +100,7 @@
+ #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
+ #include "open/pages_ui.h"
+ #include "open/sidebar_ui.h"
++#include "open/translate/engine_ui.h"
+ #include "chrome/common/chrome_features.h"
+ #include "components/autofill/core/browser/ml_model/logging/autofill_ml_internals.mojom.h"
+ #include "components/browser_apis/bookmarks/bookmarks_api.mojom.h"
+@@ -674,6 +675,8 @@
+ 
+   registry.ForWebUI<DrivePickerUntrustedHostUI>()
+       .Add<drive_picker_host_untrusted::mojom::PageHandlerFactory>();
++  registry.ForWebUI<open_desktop::translate::TranslateEngineUI>()
++      .Add<open_desktop::mojom::TranslateEngineHost>();
+ }
+ 
+ }  // namespace chrome::internal
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -8,6 +8,7 @@
+ #include "open/archive.h"
+ #include "open/automation/server.h"
+ #include "open/protected_media.h"
++#include "open/translate/engine_host.h"
+ #endif
+ 
+ #include <memory>
+@@ -894,6 +895,7 @@
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   open_desktop::automation::Register(*main_parts);
+   open_desktop::agents::Register(*main_parts);
++  open_desktop::translate::RegisterEngineBackend();
+ #endif
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -511,6 +511,7 @@
+     sources = [ "chrome_browser_interface_binders_webui_parts_desktop.cc" ]
+     deps = [
+       "//open:ui",
++      "//open/translate:engine_ui",
+       ":chrome_browser_interface_binders_webui_parts",
+       "//base",
+       "//chrome/browser/actor/ui:actor_overlay",
+@@ -1112,6 +1113,8 @@
+       "//open/translate/controller.h",
+       "//open/translate/prefs.cc",
+       "//open/translate/prefs.h",
++      "//open/translate/engine_host.cc",
++      "//open/translate/engine_host.h",
+     ]
+   }
+ 
+@@ -1581,6 +1584,8 @@
+       "//open:tab_actions",
+       "//open:ui",
+       "//open/translate:mojom",
++      "//open/translate:engine_ui",
++      "//open/webui/translate_engine:resources",
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
+       "//chrome/browser/ui/extensions",

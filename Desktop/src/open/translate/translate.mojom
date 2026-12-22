@@ -1,0 +1,141 @@
+module open_desktop.mojom;
+
+import "mojo/public/mojom/base/big_buffer.mojom";
+import "open/overlays.mojom";
+
+// Lifecycle states of on-device page translation for one tab.
+enum TranslateState {
+  kNone,
+  kOffered,
+  kNeedsDownload,
+  kDownloading,
+  kTranslating,
+  kTranslated,
+  kFailed,
+};
+
+enum TranslateErrorCode {
+  kNone,
+  kFeatureDisabled,
+  kUnsupportedPair,
+  kOfflineOrNetwork,
+  kSignatureInvalid,
+  kHashMismatch,
+  kDiskQuotaExceeded,
+  kEngineCrashed,
+  kCancelled,
+  kUnknown,
+};
+
+struct TranslateLanguage {
+  string code;
+  string name;
+};
+
+// ---------------------------------------------------------------------------
+// 1. Page side <-> Controller
+//
+// The browser pulls text from the primary main HTTP(S) document through
+// ChromeRenderFrame.ExecuteOpenTranslateScript in ISOLATED_WORLD_ID_OPEN_TRANSLATE
+// (driven by open_desktop::translate::PageSide). A page renderer has no Mojo
+// interface to call into the browser.
+// ---------------------------------------------------------------------------
+
+// Verified model files streamed read-only from the browser process to the
+// sandboxed engine renderer.
+struct TranslateModelBuffers {
+  mojo_base.mojom.BigBuffer model;
+  mojo_base.mojom.BigBuffer lex;
+  mojo_base.mojom.BigBuffer vocab;
+  string gemm_precision;
+};
+
+struct TranslateBatchResult {
+  bool ok;
+  bool cancelled;
+  array<string> outputs;
+  string error;
+};
+
+// Snapshot pushed from TranslateController to the small translate bar overlay.
+struct TranslateBarModel {
+  TranslateState state;
+  string detected_lang;
+  string source_lang;
+  string target_lang;
+  string page_host;
+  bool can_translate;
+  array<TranslateLanguage> source_languages;
+  array<TranslateLanguage> target_languages;
+  // Exact compressed download size and uncompressed on-disk size known before
+  // any model bytes are fetched. Zero when required models are already on disk.
+  uint64 download_bytes;
+  uint64 disk_bytes;
+  uint64 downloaded_bytes;
+  // Range [0, 1] while state == kDownloading.
+  float download_progress;
+  uint32 translated_pieces;
+  uint32 total_pieces;
+  bool always_translate_lang;
+  bool never_translate_lang;
+  bool never_translate_site;
+  // In Private windows, no always/never rules are written and nothing persists.
+  bool is_private_window;
+  TranslateErrorCode error_code;
+  string error_message;
+  // True when translating through English as an intermediate language.
+  bool using_pivot;
+};
+
+// ---------------------------------------------------------------------------
+// 2. Controller <-> Engine page (chrome-untrusted://open-translate-engine/)
+//
+// Bound only to the hidden profile-scoped engine WebContents. Zero network
+// access and zero filesystem access in the renderer; the browser streams
+// verified WASM and model bytes over Mojo BigBuffer.
+// ---------------------------------------------------------------------------
+
+// Implemented by the sandboxed chrome-untrusted engine page.
+interface TranslateEngine {
+  // True when system RAM >= 16 GiB allows keeping both pivot models loaded in
+  // one worker; false runs English-pivoted legs one after the other.
+  Configure(bool allow_dual_models_in_worker);
+  TranslateBatch(uint64 request_id, array<string> legs, array<string> pieces,
+                 bool html_mode) => (TranslateBatchResult result);
+  Cancel(uint64 request_id);
+  CancelAll();
+  Unload();
+};
+
+// Implemented in the browser process by TranslateEngineHost.
+interface TranslateEngineHost {
+  Ready(pending_remote<TranslateEngine> engine);
+  FetchWasm() => (mojo_base.mojom.BigBuffer? wasm);
+  FetchModelFiles(string pair) => (TranslateModelBuffers? files);
+};
+
+// ---------------------------------------------------------------------------
+// 3. Controller <-> Translate bar overlay
+// ---------------------------------------------------------------------------
+
+// Implemented by the small translate bar WebUI overlay.
+interface TranslateBarPage {
+  Update(TranslateBarModel model);
+  Close();
+};
+
+// Implemented in the browser process by TranslateController.
+interface TranslateBarHandler {
+  Observe(pending_remote<TranslateBarPage> page);
+  SetSolidRects(array<SolidRect> rects);
+  SelectLanguages(string source_lang, string target_lang);
+  Translate();
+  ConfirmDownload();
+  CancelDownload();
+  ShowOriginal();
+  Retry();
+  SetAlwaysTranslateLanguage(bool enabled);
+  SetNeverTranslateLanguage(bool enabled);
+  SetNeverTranslateSite(bool enabled);
+  Dismiss();
+};

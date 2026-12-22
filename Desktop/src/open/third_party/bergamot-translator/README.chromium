@@ -1,0 +1,14 @@
+Name: Bergamot Translator
+Short Name: bergamot-translator
+URL: https://github.com/browsermt/bergamot-translator
+Version: 0.4.5+321be8a
+License: MPL-2.0
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+On-device neural machine translation WebAssembly inference engine. Source code for MPL-2.0 covered files is available at https://github.com/browsermt/bergamot-translator.
+
+Local Modifications:
+None.
