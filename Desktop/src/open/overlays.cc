@@ -254,8 +254,16 @@ class Toasts : public ToastBase {
   }
   void Append(base::ListValue& list) const {
     for (const auto& [id, entry] : entries_) {
-      if (entry.item->phase != Phase::kExiting)
-        list.Append(base::DictValue().Set("kind", id));
+      if (entry.item->phase == Phase::kExiting)
+        continue;
+      auto toast = base::DictValue().Set("kind", id);
+      for (const auto& segment : entry.item->segments) {
+        if (segment->is_shortcut())
+          toast.Set("shortcut", segment->get_shortcut());
+        else
+          toast.Set("text", segment->get_text());
+      }
+      list.Append(std::move(toast));
     }
   }
 

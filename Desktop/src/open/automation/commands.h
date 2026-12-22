@@ -5,6 +5,7 @@
 
 #include "base/functional/callback.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -45,6 +46,10 @@ base::DictValue SendTextNative(gfx::NativeWindow native,
 base::DictValue SendClickNative(gfx::NativeWindow native,
                                 gfx::Point point,
                                 const base::DictValue& args);
+#if BUILDFLAG(IS_MAC)
+// Chooses "new-tab" or "settings" in the application's menu bar.
+base::DictValue ChooseMenuBarItem(std::string_view item);
+#endif
 
 }  // namespace open_desktop::automation
 #endif  // OPEN_AUTOMATION_COMMANDS_H_

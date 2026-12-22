@@ -9,7 +9,7 @@ import sys
 import time
 
 from backend_open import OpenSocketClient
-from protocol import ProtocolError
+from protocol import ProtocolError, choose_menu, read_menu
 from scenarios.p0 import find_folder_in_tree
 
 
@@ -46,8 +46,7 @@ def exercise(client, mode):
 
     def lock_menu(command, w=window):
         click('[data-open="space-header"]', "right", w)
-        click('[data-open="space-lock-menu"] summary', w=w)
-        click(f'[data-open="space-lock-{command}"]', w=w)
+        choose_menu(call, w, f"space-lock-{command}")
 
     def concealed():
         assert state()["locked"] and state()["blank"], state()
@@ -77,8 +76,9 @@ def exercise(client, mode):
         assert mode == "basic"
         assert not state()["supported"] and not state()["enabled"]
         click('[data-open="space-header"]', "right")
-        assert sidebar("!!document.querySelector('#tab-menu:popover-open [data-open=menu-new-folder]')")
-        assert not sidebar("!!document.querySelector('[data-open=space-lock-menu]')")
+        menu = read_menu(call, window)
+        assert "menu-new-folder" in menu and "space-lock-menu" not in menu, menu
+        call("ui.context_menu", window=window, action="close")
         return
 
     assert state()["supported"], state()

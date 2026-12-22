@@ -11,7 +11,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend, OpenSocketClient
 from fixtures_server import FixtureServer
-from protocol import wait_until
+from protocol import choose_menu, wait_until
 from scenarios.p0 import NEXT_SPACE_CHORD, bootstrap_start, find_space, flatten_tree_tabs, wait_durable
 
 
@@ -52,8 +52,7 @@ def lock_menu(call, window, item):
              target={"surface": "sidebar", "selector": selector})
 
     click("[data-open=space-header]", "right")
-    click("[data-open=space-lock-menu] summary")
-    click(f"[data-open=space-lock-{item}]")
+    choose_menu(call, window, f"space-lock-{item}")
 
 
 def close_with_locked_sibling(browser, fixtures):

@@ -90,6 +90,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
+#include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
@@ -181,6 +182,7 @@ constexpr Command kCommands[] = {
     {"integrations.set_pill", "tab:s enabled:b"},
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
+    {"ui.menu_bar", "window:i item:s"},
     {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
@@ -208,7 +210,7 @@ constexpr Command kCommands[] = {
     {"page.nonce.get", "tab:s"},
     {"page.eval", "target:d js:s"},
     {"input.key", "window:i chord:s repeat:i? surface:s?"},
-    {"input.type", "window:i text:s surface:s?"},
+    {"input.type", "window:i text:s surface:s? composition:b?"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
@@ -2735,6 +2737,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             },
             std::move(reply)));
   }
+  if (cmd == "ui.menu_bar") {
+#if BUILDFLAG(IS_MAC)
+    return std::move(reply).Run(ChooseMenuBarItem(*args.FindString("item")));
+#else
+    return std::move(reply).Run(Error("not_implemented", cmd));
+#endif
+  }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (!view || !view->GetIsNormalType()) {
@@ -2870,11 +2879,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!editor)
         return std::move(reply).Run(
             Error("not_visible", "No focused text input"));
+      if (args.FindBool("composition").value_or(false)) {
+        // Uncommitted text, as an input method shows it.
+        ui::CompositionText composition;
+        composition.text = base::UTF8ToUTF16(*args.FindString("text"));
+        composition.selection = gfx::Range(composition.text.size());
+        editor->SetCompositionText(composition);
+        return std::move(reply).Run(Success());
+      }
       editor->InsertText(
           base::UTF8ToUTF16(*args.FindString("text")),
           ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
       return std::move(reply).Run(Success());
     }
+    if (args.FindBool("composition").value_or(false))
+      return std::move(reply).Run(
+          Error("invalid_args", "Composition needs the address bar"));
     auto* focused = view->GetFocusManager()->GetFocusedView();
     auto* sidebar = VisibleSidebar(view);
     auto* page = view->GetActiveContentsWebView();

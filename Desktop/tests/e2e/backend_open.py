@@ -89,6 +89,7 @@ P1_COMMANDS = frozenset(
         "ui.rename_tab",
         "ui.loading_indicator",
         "ui.show_toast",
+        "ui.menu_bar",
         "integrations.show_panel",
         "integrations.panel_state",
         "integrations.panel_action",
