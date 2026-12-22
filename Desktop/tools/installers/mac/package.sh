@@ -7,6 +7,10 @@
 #                   --agent PATH/open-agent --dest NEW_DIR
 #                   [--webui STAGE_DIR/resources] [--identity NAME|-]
 #                   [--profile FILE.provisionprofile]
+#                   [--sparkle Sparkle-VERSION.tar.xz] [--update-key PUBLIC_KEY]
+#
+# With --sparkle and an update key (the argument, or OPEN_DESKTOP_UPDATE_KEY in
+# VERSIONS) the app can update itself. See docs/desktop/updates-mac.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 desktop=$(cd "$here/../../.." && pwd)
@@ -17,7 +21,7 @@ export PYTHONDONTWRITEBYTECODE=1
 BUNDLE_ID=io.github.sergeserb2.opendesktop
 TEAM_ID=78A5P57U23
 PRODUCT="Open Desktop"
-identity=- profile= webui= app= out= agent= dest=
+identity=- profile= webui= app= out= agent= dest= sparkle= update_key=$OPEN_DESKTOP_UPDATE_KEY
 while (($#)); do
   case $1 in
     --app) app=$2 ;;
@@ -27,11 +31,13 @@ while (($#)); do
     --webui) webui=$2 ;;
     --identity) identity=$2 ;;
     --profile) profile=$2 ;;
+    --sparkle) sparkle=$2 ;;
+    --update-key) update_key=$2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
 done
-[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,10p "$0" >&2; exit 2; }
+[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,14p "$0" >&2; exit 2; }
 [[ -z $profile || $identity != - ]] || { echo "--profile needs --identity: an ad-hoc signature has no team" >&2; exit 2; }
 [[ ! -e $dest ]] || { echo "$dest already exists" >&2; exit 1; }
 app=$(cd "$app" && pwd) out=$(cd "$out" && pwd)
@@ -73,9 +79,20 @@ cp "$agent" "$target/Contents/MacOS/open-agent"
 chmod 755 "$target/Contents/MacOS/open-agent"
 
 log "set identity $BUNDLE_ID, profile dir ~/Library/Application Support/$PRODUCT"
+# Minutes since 2026-01-01 UTC. It rises with every package and has nothing to
+# do with the Chromium version. appcast.py refuses a number that does not rise.
+build=$((($(date +%s) - 1767225600) / 60))
+feed=
+if [[ -n $sparkle && -n $update_key ]]; then
+  feed=$OPEN_DESKTOP_FEED_URL
+else
+  log "UPDATES ARE OFF: this package needs --sparkle and an update key"
+  update_key=
+fi
 bundle() {
   "$python" "$here/bundle.py" "$1" "$2" "$2/$framework/Versions/$version" \
-    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION"
+    "$art/VolumeIcon.icns" "$PRODUCT" "$BUNDLE_ID" "$OPEN_DESKTOP_VERSION" \
+    "$build" "$feed" "$update_key"
 }
 bundle write "$target"
 
@@ -102,6 +119,7 @@ sign() { # path options [entitlements] [identifier]
   codesign "${args[@]}" "$1"
 }
 log "sign with identity '$identity'"
+[[ -z $feed ]] || "$here/embed-sparkle.sh" "$sparkle" "$fw/Frameworks" "$identity" "$timestamp"
 for lib in "$fw/Libraries/"*.dylib; do
   codesign --force --sign "$identity" "$timestamp" "$lib"
 done
@@ -151,6 +169,11 @@ expect = {
     fw / "Helpers/Chromium Helper (Alerts).app": None,
     app / "Contents/MacOS/open-agent": None,
 }
+sparkle = fw / "Frameworks/Sparkle.framework/Versions/B"
+if sparkle.exists():
+    # embed-sparkle.sh drops the entitlements of the archive.
+    expect |= {sparkle / part: None for part in ("Autoupdate", "Updater.app",
+               "XPCServices/Downloader.xpc", "XPCServices/Installer.xpc")}
 for path, source in expect.items():
     raw = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)],
                          capture_output=True, check=True).stdout
