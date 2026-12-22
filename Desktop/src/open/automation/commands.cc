@@ -193,7 +193,7 @@ constexpr Command kCommands[] = {
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
 #if BUILDFLAG(IS_MAC)
-    {"sidebar.minimum_width", "window:i"},
+    {"sidebar.minimum_width", "window:i restore:b?"},
     {"input.sidebar_move", "window:i x:i y:i"},
 #endif
     {"ui.reveal_frames", "window:i"},
@@ -2953,7 +2953,9 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "sidebar.minimum_width") {
     tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
-        tabs::kVerticalTabStripUncollapsedMinWidth);
+        args.FindBool("restore").value_or(false)
+            ? tabs::kVerticalTabStripDefaultUncollapsedWidth
+            : tabs::kVerticalTabStripUncollapsedMinWidth);
     return std::move(reply).Run(Success());
   }
 #endif

@@ -17,6 +17,7 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -57,6 +58,7 @@
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/animation/animation.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_conversions.h"
 #include "ui/gfx/color_utils.h"
@@ -72,6 +74,7 @@
 #include "ui/gfx/skia_paint_util.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/button.h"
@@ -1357,14 +1360,23 @@ class TopRowControls : public views::View {
 
   void Update(bool in_split) {
     in_split_ = in_split;
+#if !BUILDFLAG(IS_MAC)
     back_->SetVisible(!in_split);
     forward_->SetVisible(!in_split);
+#endif
     reload_->SetVisible(!in_split);
     if (!in_split && browser_) {
       auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+#if BUILDFLAG(IS_MAC)
+      // Use Chromium's command predicates, including Back to opener.
+      back_->SetEnabled(contents && chrome::ShouldEnableBackButton(browser_));
+      forward_->SetEnabled(contents &&
+                           chrome::ShouldEnableForwardButton(browser_));
+#else
       back_->SetEnabled(contents && contents->GetController().CanGoBack());
       forward_->SetEnabled(contents &&
                            contents->GetController().CanGoForward());
+#endif
       reload_->SetEnabled(contents != nullptr);
     }
     DeprecatedLayoutImmediately();
@@ -1375,13 +1387,32 @@ class TopRowControls : public views::View {
     constexpr int btn = 28;
     const int y = std::max(0, (height() - btn) / 2);
 #if BUILDFLAG(IS_MAC)
-    // Keep all four targets disjoint as the sidebar approaches its minimum.
+    const bool hide = width() < 4 * btn && !back_->GetEnabled() &&
+                      !forward_->GetEnabled();
+    const bool show = !in_split_ && !hide;
+    const bool fade = show && !back_->GetVisible() && IsDrawn() &&
+                      !gfx::Animation::PrefersReducedMotion() &&
+                      gfx::Animation::ShouldRenderRichAnimation();
+    for (IconButton* arrow : {back_.get(), forward_.get()}) {
+      arrow->SetVisible(show);
+      if (fade) {
+        arrow->SetPaintToLayer();
+        arrow->layer()->SetFillsBoundsOpaquely(false);
+        arrow->layer()->SetOpacity(0.f);
+        views::AnimationBuilder()
+            .Once()
+            .SetDuration(base::Milliseconds(100))
+            .SetOpacity(arrow->layer(), 1.f, gfx::Tween::EASE_OUT);
+      }
+    }
+    // Give up the gaps before shrinking the four targets. Their slots depend
+    // only on width, so neither outer button moves when history changes.
     if (!in_split_ && width() < btn + 88) {
       const int cell = width() / 4;
       sidebar_->SetBounds(0, y, cell, btn);
       back_->SetBounds(cell, y, cell, btn);
-      forward_->SetBounds(2 * cell, y, cell, btn);
-      reload_->SetBounds(3 * cell, y, cell, btn);
+      forward_->SetBounds(width() - 2 * cell, y, cell, btn);
+      reload_->SetBounds(width() - cell, y, cell, btn);
       return;
     }
 #endif

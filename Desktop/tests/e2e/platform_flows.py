@@ -123,7 +123,9 @@ class Flows:
                     return state
 
             def show(kind):
-                call(kind + ".open")
+                # The open reply samples the widget before waiting for WebUI.
+                initial = call(kind + ".open")["native"]
+                assert not initial["key"] or initial["opacity"] == 1, initial
                 state = wait_until(lambda: front(kind), what=f"{kind} drawn and key")
                 native = state["native"]
                 print(kind, native, flush=True)

@@ -3,8 +3,8 @@
 // disposable profile and drives it over the DevTools protocol.
 //
 //   CHROME=<path to Chrome for Testing>  [CHROME_ARGS="--headless=new ..."]
-import {spawn} from 'node:child_process';
-import {createReadStream, mkdtempSync, rmSync} from 'node:fs';
+import {execFileSync, spawn} from 'node:child_process';
+import {createReadStream, existsSync, mkdtempSync, rmSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {extname, join, normalize} from 'node:path';
@@ -15,9 +15,20 @@ const kTypes = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// The demo from the sources of now. A demo.js in the tree can be older than they are.
+let demo;
+function buildDemo() {
+  if (demo) return demo;
+  demo = mkdtempSync(join(tmpdir(), 'open-demo-'));
+  process.on('exit', () => rmSync(demo, {recursive: true, force: true}));
+  execFileSync('npx', ['-y', 'tsrs', '-p', join(kRoot, 'sidebar/tsconfig.json'), '--outDir', join(demo, 'sidebar')],
+               {stdio: 'inherit'});
+  return demo;
+}
+
 // Opens the sidebar demo. `media` sets media features, for example {'prefers-contrast': 'more'}.
 export async function openDemo(query, options = {}) {
-  const page = await openPage('sidebar/demo.html?' + query, options);
+  const page = await openPage('sidebar/demo.html?' + query, {built: buildDemo(), ...options});
   // `demo` is the module of the page; `$` finds one element by data-open name.
   await page.evaluate(`(async () => {
     window.demo = await import('./demo.js');
@@ -34,11 +45,11 @@ const running = new Set();
 process.on('exit', () => running.forEach(chrome => chrome.kill('SIGKILL')));
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
 
-export async function openPage(path, {root = kRoot, width = 186, height = 700, scale = 1, reducedMotion = false, media = {}} = {}) {
+export async function openPage(path, {root = kRoot, built = root, width = 186, height = 700, scale = 1, reducedMotion = false, media = {}} = {}) {
   const server = createServer((request, response) => {
     const path = normalize(new URL(request.url, 'http://x').pathname);
     response.setHeader('content-type', kTypes[extname(path)] ?? 'application/octet-stream');
-    createReadStream(join(root, path)).on('error', () => response.writeHead(404).end()).pipe(response);
+    createReadStream(join(existsSync(join(built, path)) ? built : root, path)).on('error', () => response.writeHead(404).end()).pipe(response);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = mkdtempSync(join(tmpdir(), 'open-webui-'));
@@ -46,6 +57,9 @@ export async function openPage(path, {root = kRoot, width = 186, height = 700, s
     '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run',
     // Chrome drops a key that comes before the page has drawn its first frame.
     '--allow-pre-commit-input',
+    // Windows of tests that run side by side cover each other, and Chrome
+    // stops the frames of a covered window.
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     '--no-default-browser-check', '--no-sandbox', '--use-mock-keychain',
     `--window-size=${Math.max(width, 500)},${height + 100}`,
     ...(process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean), 'about:blank',

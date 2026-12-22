@@ -13,6 +13,7 @@
 #include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -114,6 +115,9 @@ class Panel : public PanelBase,
                      ReadMediaDataCallback callback) override;
 
  private:
+#if BUILDFLAG(IS_MAC)
+  void FinishDialogReveal(bool timed_out);
+#endif
   PrefService* prefs() const;
   PanelItems Navigation() const;
   std::string BuildLibraryPayload() const;
