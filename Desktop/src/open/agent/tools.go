@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,8 +36,10 @@ type agent struct {
 	nodes   map[string]string // tab and node -> reference
 	next    int
 	views   map[string]*view
-	menus   map[string]bool // Folded parts that the agent saw.
-	site    []string        // Every page tool that was listed. "p1" is the first.
+	held    map[string]bool   // Tabs with something in the three maps above.
+	menus   map[[32]byte]bool // Folded parts that the agent saw, without their text.
+	site    []string          // Every page tool that was listed. "p1" is the first.
+	job     job               // The running call.
 }
 
 // What the agent saw last in one tab.
@@ -48,7 +52,7 @@ type view struct {
 
 func newAgent(start func() (backend, error)) *agent {
 	return &agent{start: start, refs: map[string]control{}, nodes: map[string]string{},
-		views: map[string]*view{}, menus: map[string]bool{}}
+		views: map[string]*view{}, held: map[string]bool{}, menus: map[[32]byte]bool{}, job: noJob}
 }
 
 func (a *agent) close() error {
@@ -59,30 +63,65 @@ func (a *agent) close() error {
 }
 
 func (a *agent) do(command string, args object) (object, error) {
+	if a.job.Err() != nil {
+		return nil, errCancelled
+	}
 	if a.backend == nil {
 		var err error
 		if a.backend, err = a.start(); err != nil {
 			return nil, err
 		}
 	}
-	result, err := a.backend.do(command, args)
-	if f, ok := err.(fault); ok && (f.code == "stopped" || f.code == "browser_unavailable") {
+	result, err := a.backend.do(a.job, command, args)
+	if err == nil && command == "tabs" {
+		for tab := range a.held {
+			if pick(result, tab) == nil {
+				a.forget(tab)
+			}
+		}
+	}
+	f, _ := err.(fault)
+	if f.code == "no_tab" {
+		a.forget(str(args, "tab"))
+	}
+	if f.code == "stopped" || f.code == "browser_unavailable" {
 		// The next call starts again, with no tab and no reference.
 		a.backend.close()
 		a.backend, a.tab, a.site = nil, "", nil
 		clear(a.refs)
 		clear(a.nodes)
 		clear(a.views)
+		clear(a.held)
 		clear(a.menus)
 	}
+	if a.job.Err() != nil {
+		return nil, errCancelled
+	}
 	return result, err
+}
+
+// Keeps nothing of a tab that closed.
+func (a *agent) forget(tab string) {
+	delete(a.held, tab)
+	delete(a.views, tab)
+	maps.DeleteFunc(a.refs, func(_ string, c control) bool { return c.tab == tab })
+	maps.DeleteFunc(a.nodes, func(key, _ string) bool { return strings.HasPrefix(key, tab+"/") })
+	if a.tab == tab {
+		a.tab = ""
+	}
+}
+
+// Nobody read the last result, so the next one comes whole.
+func (a *agent) unseen() {
+	clear(a.views)
+	clear(a.menus)
 }
 
 // Runs one tool. Every argument was checked against the schema in mcp.go. The
 // text is for a model. A picture is the only other result.
 func (a *agent) run(tool string, args object) (text, picture string, err error) {
 	if c, ok := a.backend.(*connected); ok {
-		done, err := c.resume()
+		done, err := c.resume(a.job)
 		f, _ := err.(fault)
 		if err != nil && f.code != "refused" && f.code != "no_answer" {
 			return "", "", err
@@ -167,9 +206,7 @@ func (a *agent) tabs(gone string) (string, error) {
 		if _, err := a.do("close", object{"tab": gone}); err != nil {
 			return "", err
 		}
-		if a.tab == gone {
-			a.tab = ""
-		}
+		a.forget(gone)
 	}
 	result, err := a.do("tabs", object{})
 	if err != nil {
@@ -266,6 +303,7 @@ func (a *agent) open(tab string, args object) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	late := state["loading"] == true
 	o, err := a.settle(a.tab, nil)
 	if err != nil {
 		return "", err
@@ -276,6 +314,9 @@ func (a *agent) open(tab string, args object) (string, error) {
 	head := place(state)
 	if tabs, _ := a.do("tabs", object{}); len(list(tabs["tabs"])) > 1 {
 		head = a.tab + " " + head
+	}
+	if late && state["loading"] == true {
+		head += "\n" + stillLoading
 	}
 	return a.arrive(o, head), nil
 }
@@ -297,10 +338,14 @@ func pick(tabs object, id string) object {
 	return nil
 }
 
+const stillLoading = "[Still loading.]"
+
 // The query and fragment can hold private data, so they stay out.
 func place(state object) string {
 	where := str(state, "url")
-	if u, err := url.Parse(where); err == nil {
+	if where == "" {
+		where = "no page yet"
+	} else if u, err := url.Parse(where); err == nil {
 		if where = u.Scheme + "://" + u.Host + u.Path; u.Scheme != "http" && u.Scheme != "https" {
 			where = u.Scheme + ":"
 		}
@@ -324,6 +369,11 @@ func (a *agent) look(tab string) (*outline, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.outline(tab, tree), nil
+}
+
+func (a *agent) outline(tab string, tree object) *outline {
+	a.held[tab] = true
 	o := makeOutline(tab, tree, func(c control) string {
 		key := tab + "/" + c.node
 		ref := a.nodes[key]
@@ -361,7 +411,7 @@ func (a *agent) look(tab string) (*outline, error) {
 			}
 		}
 	}
-	return o, nil
+	return o
 }
 
 // Remembers what the agent got to see. A control that changed out of sight
@@ -542,10 +592,11 @@ func (a *agent) part(o *outline, after int) (string, error) {
 	for i, l := range lines {
 		if at := strings.LastIndex(l.text, "]("); l.summary {
 			names, ref := l.text[:at], l.text[at:]
-			if title, _, _ := strings.Cut(names, ": "); a.menus[names] {
+			menu := sha256.Sum256([]byte(names))
+			if title, _, _ := strings.Cut(names, ": "); a.menus[menu] {
 				lines[i] = &line{text: title + ", as before" + ref}
 			}
-			a.menus[names] = true
+			a.menus[menu] = true
 		}
 	}
 	return cut(lines, after)
@@ -815,38 +866,59 @@ func (a *agent) after(tab string, action func() (object, error)) (string, error)
 	if str(result, "file") != "" {
 		out = append(out, fmt.Sprintf("Saved %s, %d bytes, %s", str(result, "file"), int(number(result["bytes"])), str(result, "path")))
 	}
-	for _, o := range []object{before, result, after} {
+	asked := func(o object) {
 		dialogs, _ := o["dialogs"].([]string)
 		for _, d := range dialogs {
 			out = append(out, fmt.Sprintf("The page asked %q. Answered OK.", d))
 		}
 	}
-	known := map[string]bool{}
-	for _, t := range list(before["tabs"]) {
-		known[str(t, "tab")] = true
-	}
-	for _, t := range list(after["tabs"]) {
-		if id := str(t, "tab"); !known[id] {
-			out = append(out, fmt.Sprintf("[Opened tab %s: %s. To see it, read with tab.]", id, place(t)))
+	asked(before)
+	asked(result)
+	asked(after)
+	opened := func(tabs object) {
+		for _, t := range list(tabs["tabs"]) {
+			if id := str(t, "tab"); pick(before, id) == nil {
+				out = append(out, fmt.Sprintf("[Opened tab %s: %s. To see it, read with tab.]", id, place(t)))
+			}
 		}
 	}
 	now := pick(after, tab)
 	if now == nil {
-		if a.tab == tab {
-			a.tab = ""
+		if failed != nil {
+			return "", failed
 		}
+		opened(after)
 		return strings.Join(append(out, "["+tab+" closed]"), "\n"), nil
+	}
+	if now["loading"] == true {
+		out = append(out, stillLoading)
 	}
 	v := a.views[tab]
 	if v == nil {
 		v = &view{}
 	}
+	if now["loading"] == true {
+		// No page can be read while the next one is on its way.
+		a.job.end = time.Now().Add(2 * time.Second)
+	}
 	o, err := a.settle(tab, v.page)
+	a.job.end = time.Time{}
+	if err == errTimeout && now["loading"] == true && failed == nil {
+		return strings.Join(out, "\n"), nil
+	}
 	if err != nil {
 		if failed != nil {
 			err = failed
 		}
 		return strings.Join(out, "\n"), err
+	}
+	if slices.ContainsFunc(list(after["tabs"]), func(t object) bool { return pick(before, str(t, "tab")) == nil }) {
+		// The address of a new tab can come a moment later.
+		if later, err := a.do("tabs", object{}); err == nil {
+			after = later
+			asked(after)
+		}
+		opened(after)
 	}
 	if v.page == nil || v.page.doc != o.doc {
 		text := a.arrive(o, "now "+place(now))
@@ -991,19 +1063,14 @@ func (a *agent) wait(tab string, args object) (string, error) {
 	if (text == "") == (gone == "") {
 		return "", fault{code: "invalid_arguments", detail: "Give text or gone."}
 	}
-	err := a.until(tab, text, gone, 30*time.Second)
-	if err != nil && err != (fault{code: "wait_timeout"}) {
+	tree, err := a.until(tab, text, gone, 30*time.Second, true)
+	if tree == nil {
 		return "", err
 	}
-	o, failed := a.look(tab)
-	if failed != nil {
-		return "", failed
-	}
+	o := a.outline(tab, tree)
 	var seen string
 	if a.views[tab] == nil || a.views[tab].page.doc != o.doc {
-		if seen, failed = a.part(o, 0); failed != nil {
-			return "", failed
-		}
+		seen, _ = a.part(o, 0)
 	} else {
 		seen = a.changes(o)
 	}
@@ -1014,20 +1081,29 @@ func (a *agent) wait(tab string, args object) (string, error) {
 	return seen, nil
 }
 
-func (a *agent) until(tab, text, gone string, limit time.Duration) error {
-	for started := time.Now(); ; time.Sleep(75 * time.Millisecond) {
-		o, err := a.plain(tab, false)
-		if err != nil && err != errPage {
-			return err
+// Reads the page until it has the text, or has it no more. Returns the page as
+// it was last. The limit covers everything but the time of a question to the
+// person.
+func (a *agent) until(tab, text, gone string, limit time.Duration, mark bool) (last object, err error) {
+	defer func() { a.job.end = time.Time{} }()
+	for a.job.end = time.Now().Add(limit); ; time.Sleep(75 * time.Millisecond) {
+		started := time.Now()
+		tree, err := a.do("tree", object{"tab": tab, "mark": mark})
+		if a.asked() {
+			a.job.end = a.job.end.Add(time.Since(started))
 		}
+		over := time.Now().After(a.job.end)
 		if err == nil {
-			page := strings.Join(strings.Fields(o.text()), " ")
+			last = tree
+			page := strings.Join(strings.Fields(makeOutline(tab, tree, nil).text()), " ")
 			if text != "" && strings.Contains(page, text) || gone != "" && !strings.Contains(page, gone) {
-				return nil
+				return last, nil
 			}
+		} else if err != errPage && !(over && err == errTimeout) {
+			return nil, err
 		}
-		if time.Since(started) > limit {
-			return fault{code: "wait_timeout"}
+		if over {
+			return last, fault{code: "wait_timeout"}
 		}
 	}
 }
@@ -1035,8 +1111,8 @@ func (a *agent) until(tab, text, gone string, limit time.Duration) error {
 // --- For the command line ---
 
 // The page's text without references.
-func (a *agent) plain(tab string, mark bool) (*outline, error) {
-	tree, err := a.do("tree", object{"tab": tab, "mark": mark})
+func (a *agent) plain(tab string) (*outline, error) {
+	tree, err := a.do("tree", object{"tab": tab, "mark": false})
 	if err != nil {
 		return nil, err
 	}

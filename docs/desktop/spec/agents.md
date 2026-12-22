@@ -31,7 +31,7 @@ The key is the identity. The name is only text.
 2. Without a valid key, a native prompt names the client and its program. Read is selected and Don't Allow is the default button. One prompt shows at a time.
 3. If the name, or a look-alike of it, belongs to an agent already, the title is "Another program calls itself “…”. Let it use Open?". The program becomes a separate agent, "Name (2)". No answer changes the first agent.
 4. After Don't Allow, the program (its path and the path of its parent) is blocked until the person presses Unblock in Settings. After two refusals in ten minutes from any programs, new programs get no prompt until the person presses Ask Again in Settings.
-5. The browser sends the new key once. `open-agent` keeps it in `~/.open-agent/keys.json` (0600).
+5. The browser sends the new key once. `open-agent` adds it as one line to `~/.open-agent/keys.jsonl` (0600). Each profile gives its own key, so a name can have several, and `hello` sends the newest 16. `open-agent` sends no key if another user owns the folder or can open it.
 6. Settings > Agents lists each agent with level, last use and Remove. A new level works at once. Off and Remove end control at once. After Stop, the same agent needs a new Allow.
 
 The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user-data-dir`. Windows uses a named pipe for this user only.
@@ -85,6 +85,8 @@ The browser asks the person before the action happens. The rules hold at every l
 **After No**, the agent gets `refused` with the order not to try another way. Later requests to the same address in that tab wait for the person too, at any time. When the page itself goes away, the agent gets `no_answer`, and nothing counts as refused.
 
 **While the person decides**, the agent's call waits. Clients give up on a call after about a minute, so it ends after 45 seconds with `waiting_for_person`. This tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
+
+**When the client cancels the call**, `open-agent` sends `{"id": N, "cmd": "cancel"}` for the running command. The browser ends the command, closes its question and refuses the requests that waited. It allows nothing and does not undo what already reached the page. The same happens after the time limit of a command. Then the next call first takes the answer to that command, so a repeated step does not run twice.
 
 **What Open cannot see.** Settings > Agents says this in one sentence.
 

@@ -79,6 +79,8 @@ class Session {
   void OnLine(std::string line);
   void Next();
   void Respond(int id, State result);
+  void Cancel(int id, bool pressed);
+  bool Runs(int id) const { return busy_ && command_ == id; }
   void Hello(const Dict& args, Reply reply);
   void Welcome(std::string key, Reply reply);
   void Enter(std::string key, Reply reply);
@@ -113,7 +115,8 @@ class Session {
   bool ended_ = false;
   bool busy_ = false;
   int command_ = 0;  // The id of the running command.
-  std::deque<std::string> waiting_;
+  std::string target_;  // The tab of the last command.
+  std::deque<Dict> waiting_;
   std::string space_;
   std::string current_;  // The tab that the agent used last.
   std::map<std::string, std::unique_ptr<Page>> pages_;
