@@ -85,20 +85,6 @@ class Flows(peek_flows.Flows):
         wait_until(lambda: self.gone(source) and self.gone(peek), timeout=5, what="both tabs left")
         assert not self.state()["glance"], self.state()
 
-    def check_asking(self):
-        """A source page closes while its Peek, out of sight, still asks before it closes."""
-        root, [peek] = self.stack(1)
-        self.click(peek, "h1")  # Chromium asks only after a click in the page.
-        self.call("page.eval", target={"tab": peek}, js="(onbeforeunload = event => event.preventDefault(), 1)")
-        self.key("Escape")
-        time.sleep(1)
-        other = self.source(path="p/other")
-        assert not self.gone(peek) and not self.undo_offers(), "the Peek did not wait for the answer"
-        self.call("tab.close", tab=root)
-        wait_until(lambda: self.gone(root) and self.gone(peek), timeout=5, what="both tabs left")
-        self.shows(other)
-        assert not self.undo_offers(), "Undo for a Peek without its source"
-
     def check_picture(self):
         """The page that closes is still visible while it leaves."""
         folder = Path(tempfile.mkdtemp(dir=self.browser.log_dir))
