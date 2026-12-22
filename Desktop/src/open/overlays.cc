@@ -61,6 +61,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
+#include "open/menu_bar.h"
 #include "open/panels.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
@@ -2411,6 +2412,54 @@ bool RunAction(Window* window, std::string_view id) {
     return Urlbar::Run(view, id);
   return true;
 }
+#if BUILDFLAG(IS_MAC)
+Window* MenuTargetWindow(Profile* profile) {
+  if (profile->IsGuestSession())
+    profile = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  Window* found = nullptr;
+  bool last_active = true;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](Window* window) {
+    if (window->GetProfile() != profile)
+      return true;
+    const bool first = std::exchange(last_active, false);
+    if (window->GetType() != Window::TYPE_NORMAL)
+      return true;
+    const auto& spaces = WindowSpaces::From(window);
+    if (spaces.closing() || (spaces.little() && !first))
+      return true;
+    found = window;
+    return false;
+  });
+  return found;
+}
+bool CanOpenNewTab(Window* window) {
+  auto* host = Get(BrowserView::GetBrowserViewForBrowser(window));
+  return host && host->active() && !host->panels.Find("welcome") &&
+         Urlbar::CanOpen(window, /*newtab=*/true);
+}
+bool CanRunNewTabItem(gfx::NativeWindow window) {
+  auto* view = BrowserView::GetBrowserViewForNativeWindow(window);
+  if (!view)
+    return false;
+  if (view->GetIsNormalType())
+    return chrome::IsCommandEnabled(view->browser(), IDC_NEW_TAB) &&
+           CanOpenNewTab(view->browser());
+  auto* target = MenuTargetWindow(view->browser()->GetProfile());
+  return !target || CanOpenNewTab(target);
+}
+void RunNewTabItem(gfx::NativeWindow window) {
+  auto* source = BrowserView::GetBrowserViewForNativeWindow(window)->browser();
+  auto* target = source->GetType() == Window::TYPE_NORMAL
+                     ? source
+                     : MenuTargetWindow(source->GetProfile());
+  if (!target) {
+    chrome::NewEmptyWindow(source->GetProfile());
+    return;
+  }
+  target->GetWindow()->Activate();
+  RunAction(target, "new-tab");
+}
+#endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key) {
   auto* host = Get(view);
   if (!host || !host->active())

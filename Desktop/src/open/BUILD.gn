@@ -39,6 +39,13 @@ source_set("ui") {
   ]
 }
 
+# Declarations only. //chrome/browser:core defines them and depends on the
+# Cocoa code that calls them.
+source_set("menu_bar_header") {
+  public = [ "menu_bar.h" ]
+  public_deps = [ "//ui/gfx" ]
+}
+
 source_set("surfaces") {
   sources = [
     "surfaces.cc",

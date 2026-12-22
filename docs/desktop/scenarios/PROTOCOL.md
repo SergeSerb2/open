@@ -218,7 +218,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `input.type` | `window, text, [composition]` | Text input to the focused element. With `composition: true` the text stays uncommitted, as an input method shows it (address bar only) |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
 | `ui.context_menu` | `window, [tab], [id], [action="open"]` | Works on the window's native context menu. `open` (requires `tab`) opens the tab's menu. `read` returns the open menu, which can also be a folder or Space menu from a right-click. `choose` (requires `id`) runs an enabled item and closes the menu. `close` closes it without a choice. Items are `{id, label, enabled, checked, submenu, items?}`. On macOS the automation build does not draw the menu, because the system's menu loop would stop the socket; `read` and `choose` use the same model. Result: `{open, tab?, x?, y?, items?}` |
-| `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action |
+| `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action. A disabled item gives `not_visible` |
 | `command.run` | `window, action` | Runs the command bound to `action` (§9.1) through the command table. Use it only for commands that have no default key or button in P0 |
 
 **Chords.** `Mod+…+Key`. Modifiers: `Accel` (Cmd on macOS, Ctrl elsewhere), `Ctrl`, `Alt` (Option on macOS), `Shift`, `Meta`. Keys use DOM `KeyboardEvent.key` names: `W`, `1`, `Tab`, `Enter`, `Escape`, `ArrowLeft`, `` ` ``.
