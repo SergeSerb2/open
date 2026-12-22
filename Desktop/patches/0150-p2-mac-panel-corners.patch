@@ -1,0 +1,35 @@
+--- a/chrome/browser/ui/views/side_panel/BUILD.gn
++++ b/chrome/browser/ui/views/side_panel/BUILD.gn
+@@ -91,6 +91,7 @@
+     "//url",
+   ]
+   deps = [
++    "//open:content_card",
+     "//base:i18n",
+     "//chrome/app:generated_resources",
+     "//chrome/app:generated_resources_grit",
+--- a/chrome/browser/ui/views/side_panel/side_panel.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel.cc
+@@ -38,6 +38,7 @@
+ #include "components/lens/lens_features.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
++#include "open/content_card.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/base/class_property.h"
+@@ -221,10 +222,14 @@
+   }
+ 
+   gfx::RoundedCornersF GetRoundedCorners() {
++#if BUILDFLAG(IS_MAC)
++    return gfx::RoundedCornersF(open_desktop::kContentCardRadius);
++#else
+     return GetLayoutProvider() ? gfx::RoundedCornersF(
+                                      GetLayoutProvider()->GetCornerRadiusMetric(
+                                          kSidePanelContentRadius))
+                                : gfx::RoundedCornersF();
++#endif
+   }
+ 
+   const raw_ptr<BrowserView> browser_view_;

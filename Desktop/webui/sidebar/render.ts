@@ -9,6 +9,7 @@
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
 
+import { setIcon } from "./favicon.js";
 import { TabDrag } from "./drag.js";
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
@@ -101,13 +102,6 @@ function setAttr(element: Element, name: string, value: string): void {
   }
 }
 
-// Favicons are backgrounds, so a tab without one draws the blank tile and
-// no broken-image frame.
-function setIcon(icon: HTMLElement, url: string | null): void {
-  toggle(icon, "blank", url === null);
-  icon.style.backgroundImage = url === null ? "" : `url(${JSON.stringify(url)})`;
-}
-
 // One structure for every tab kind; sidebar.css shows the parts each kind
 // uses (Essentials: icon only; pinned: reset button; normal: close button).
 function createTab(id: string): HTMLElement {
@@ -169,12 +163,6 @@ function updateTab(tab: HTMLElement, data: Tab, kind: TabKind, duplicate: boolea
   setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
   find(tab, "tab-label").textContent = data.title;
   find(tab, "tab-sublabel").textContent = sublabel;
-  // The selected Essential glows with its own favicon (sidebar.css).
-  if (kind === "essential" && data.favicon !== null) {
-    tab.style.setProperty("--open-essential-icon", `url(${JSON.stringify(data.favicon)})`);
-  } else {
-    tab.style.removeProperty("--open-essential-icon");
-  }
 }
 
 function createFolder(id: string): HTMLElement {

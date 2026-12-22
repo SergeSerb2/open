@@ -9,5 +9,5 @@
     "noEmitOnError": true,
     "outDir": "."
   },
-  "files": ["model.ts", "folder-icon.ts", "media.ts", "space-pager.ts", "drag-layout.ts", "drag.ts", "render.ts", "demo.ts"]
+  "files": ["model.ts", "favicon.ts", "folder-icon.ts", "media.ts", "space-pager.ts", "drag-layout.ts", "drag.ts", "render.ts", "demo.ts"]
 }

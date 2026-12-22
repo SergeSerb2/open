@@ -273,7 +273,7 @@ for (const link of DEEP_LINKS) {
   const aboutBtn = el('button', 'cat-btn');
   aboutBtn.id = 'sidebar-about-btn';
   aboutBtn.type = 'button';
-  aboutBtn.appendChild(svgIcon('general', 15));
+  aboutBtn.appendChild(svgIcon('about', 15));
   aboutBtn.appendChild(el('span', '', 'About Open Desktop'));
   aboutBtn.addEventListener('click', () => {
     void runCommand(handler, 'settings.open_about');
@@ -282,7 +282,7 @@ for (const link of DEEP_LINKS) {
 
   const creditsBtn = el('button', 'cat-btn');
   creditsBtn.type = 'button';
-  creditsBtn.appendChild(svgIcon('external', 14));
+  creditsBtn.appendChild(svgIcon('external', 15));
   creditsBtn.appendChild(el('span', '', 'Credits'));
   creditsBtn.addEventListener('click', () => {
     void runCommand(handler, 'settings.open_url', {url: 'chrome://credits/'});

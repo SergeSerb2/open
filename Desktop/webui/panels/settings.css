@@ -68,6 +68,11 @@ body {
   color: var(--open-text-quiet);
 }
 
+#settings-filter-icon {
+  display: flex;
+  align-items: center;
+}
+
 #settings-filter-box:focus-within {
   outline: 2px solid var(--open-sky);
   color: var(--open-text);

@@ -3980,7 +3980,7 @@ void Panels::MaybeWelcome() {
   prefs->SetBoolean(kSeen, true);
   if (command->HasSwitch("headless") && !command->HasSwitch("automation-socket"))
     return;
-  owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1200, 720)));
+  owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1440, 900)));
   Show("welcome");
 }
 

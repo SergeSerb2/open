@@ -7,12 +7,12 @@
 
 import {ResultKind} from '../../overlays.mojom-webui.js';
 import type {UrlbarHandlerRemote, UrlbarModel, UrlbarResult} from '../../overlays.mojom-webui.js';
+import {setIcon} from '../../sidebar/favicon.js';
 import {glyphFor, kKindNames, modeText, statusText} from './model.js';
 
 // Own 16x16 stroke glyphs.
 const kGlyphs = {
   search: 'M7 11.75a4.75 4.75 0 1 0 0-9.5 4.75 4.75 0 0 0 0 9.5ZM10.5 10.5l3.25 3.25',
-  globe: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM2.25 8h11.5M8 2c1.7 1.6 2.5 3.6 2.5 6S9.7 12.4 8 14C6.3 12.4 5.5 10.4 5.5 8S6.3 3.6 8 2Z',
   command: 'M3 5l3.25 3L3 11M8.25 11.5H13',
   sidebar: 'M3.75 3h8.5c.7 0 1.25.55 1.25 1.25v7.5c0 .7-.55 1.25-1.25 1.25h-8.5c-.7 0-1.25-.55-1.25-1.25v-7.5C2.5 3.55 3.05 3 3.75 3ZM6.5 3v10',
   split: 'M3.75 3h8.5c.7 0 1.25.55 1.25 1.25v7.5c0 .7-.55 1.25-1.25 1.25h-8.5c-.7 0-1.25-.55-1.25-1.25v-7.5C2.5 3.55 3.05 3 3.75 3ZM8 3v10',
@@ -72,11 +72,10 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function image(src: string): HTMLImageElement {
-  const img = document.createElement('img');
-  img.src = src;
-  img.alt = '';
-  return img;
+function image(src: string|null): HTMLElement {
+  const icon = el('span', 'site-icon');
+  setIcon(icon, src);
+  return icon;
 }
 
 function rowIcon(item: UrlbarResult): Node[] {
@@ -85,7 +84,11 @@ function rowIcon(item: UrlbarResult): Node[] {
     dot.style.background = item.accent;
     return [dot];
   }
-  return item.favicons.length ? item.favicons.map(image) : [glyphFor(item)].map(glyph);
+  if (item.favicons.length) {
+    return item.favicons.map(image);
+  }
+  const name = glyphFor(item);
+  return [name === 'page' ? image(null) : glyph(name)];
 }
 
 class Row {

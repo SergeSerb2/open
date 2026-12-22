@@ -1,6 +1,6 @@
-/* The setup inside the balloon. The questions stand in the room, the choices
-   lie on a sail, and everything else is on dark tags, so that each text can be
-   read on each stripe. */
+/* The setup inside the balloon. The questions stand in the shade of the room,
+   the choices lie on a sail, and everything else is on dark tags, so that each
+   text can be read on each stripe. face.ts has the font of the questions. */
 
 [data-open=welcome] {
   position: fixed;
@@ -11,12 +11,18 @@
   /* The scene has its own light, so its texts do not follow the system. */
   color-scheme: dark;
   --shade: var(--open-on-sun);
+  /* Setup retains the heavier threads of the balloon. */
+  --open-weave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cdefs%3E%3Cpattern id='p' width='3' height='3' patternUnits='userSpaceOnUse'%3E%3Cpath fill='%23000' fill-opacity='.05' d='M0 0h1.5v.5H0zM1.5 1.5H3V2H1.5z'/%3E%3Cpath fill='%23fff' fill-opacity='.05' d='M0 1.5h.5V3H0zM1.5 0H2v1.500h-.5z'/%3E%3C/pattern%3E%3C/defs%3E%3Cpath fill='url(%23p)' d='M0 0h24v24H0z'/%3E%3Cpath fill='%23000' fill-opacity='.03' d='M0 0h24v.5H0zM0 .5h.5V24H0z'/%3E%3Cpath fill='%23fff' fill-opacity='.03' d='M.5.5H24V1H.5zM.5 1H1v23H.5z'/%3E%3C/svg%3E");
   background: var(--shade) url(dark.jpg) center / cover;
   color: var(--open-ink);
-  font: 500 14px system-ui;
+  /* All sizes follow the window, and the margins are those of the landing page. */
+  font: 500 clamp(15px, min(1.25vw, 2.1vh), 27px)/1.4 system-ui;
+  --side: clamp(28px, 4.6vw, 96px);
+  --foot: clamp(28px, 6vh, 76px);
 
   .scene,
-  .scene > * {
+  .scene > *,
+  .scene::after {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -27,12 +33,12 @@
   > section {
     position: absolute;
     isolation: isolate;
-    inset: auto auto 72px 28px;
-    width: min(620px, calc(100% - 56px));
-    max-height: calc(100% - 100px);
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    gap: 14px;
+    inset: auto auto var(--foot) var(--side);
+    width: min(33em, 100% - 2 * var(--side));
+    max-height: calc(100% - 2 * var(--foot));
+    display: flex;
+    flex-direction: column;
+    gap: 1.6em;
     padding: 0;
     margin: 0;
     overflow: visible;
@@ -40,23 +46,12 @@
 
   .words {
     width: fit-content;
-    padding-inline-start: 6px;
-    position: relative;
-  }
-
-  /* The shade that lets the words be read on a white stripe. */
-  &.still .words::before {
-    content: '';
-    position: absolute;
-    inset: -28px -44px -26px -60px;
-    z-index: -1;
-    background: color-mix(in srgb, var(--shade) 64%, transparent);
-    border-radius: 60px;
-    filter: blur(22px);
+    /* Letters of this face start a little inside their box. */
+    margin-inline-start: -.1em;
   }
 
   /* The scene shows the same words in the light of the room. */
-  .sewn .words { color: transparent; }
+  .sewn { color: transparent; }
 
   .words h1:focus {
     outline: none;
@@ -64,56 +59,70 @@
   }
 
   h1 {
-    margin: 0 0 4px;
-    font-size: 42px;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -1.3px;
-    white-space: nowrap;
+    margin: 0 0 .38em;
+    width: 9.2em;
+    font: 400 clamp(40px, min(5.1vw, 8.8vh), 128px)/1.12 'Dela Gothic One', system-ui;
+    font-synthesis: none;
+    letter-spacing: -.028em;
+    text-wrap: balance;
+  }
+  .splash h1 {
+    width: 6em;
+    font-size: clamp(48px, min(6.9vw, 12vh), 148px);
+    line-height: .96;
   }
 
   .words p {
     margin: 0;
+    padding-inline-start: .1em;
+    max-width: 27em;
     color: inherit;
-    font-size: 17px;
-    line-height: 1.35;
-    white-space: nowrap;
+    font-size: 1.16em;
+    text-wrap: balance;
   }
 
   .card {
     color-scheme: light;
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    width: 440px;
+    gap: .3em;
     box-sizing: border-box;
-    padding: 12px;
+    padding: .9em;
     overflow: auto;
-    border-radius: 14px;
+    border-radius: 1.1em;
     background: var(--open-weave), var(--open-sail);
-    box-shadow: var(--open-lifted-shadow), inset 0 0 0 5px var(--open-sail);
+    box-shadow: var(--open-lifted-shadow), inset 0 0 0 .4em var(--open-sail);
     outline: 1.5px dashed var(--open-separator);
-    outline-offset: -6px;
+    outline-offset: -.45em;
     color: var(--open-text);
     scrollbar-width: thin;
   }
 
   .card[data-page=colors] {
     display: block;
-    padding: 16px 14px 6px;
+    padding: 1.3em 1em .8em;
+  }
+  .open-cloths { gap: 1em .2em; }
+  .open-cloths label {
+    gap: .5em;
+    font-size: .9em;
+  }
+  .open-cloths input {
+    width: 3em;
+    height: 3em;
   }
   .card[data-page=essentials] { grid-template-columns: repeat(3, 1fr); }
 
   .choice,
   .profile,
   .part {
-    min-height: 38px;
-    padding: 6px 12px;
+    min-height: 3em;
+    padding: .5em 1em;
     border: none;
-    border-radius: 9px;
+    border-radius: .7em;
     background: none;
     color: inherit;
-    font: 500 14px system-ui;
+    font: inherit;
     text-align: start;
   }
 
@@ -132,25 +141,24 @@
   }
 
   .source { display: contents; }
-  .profile { padding-inline-start: 28px; }
+  .profile { padding-inline-start: 2em; }
 
   .part {
     grid-column: 1 / -1;
     display: grid;
   }
   .part span {
-    font-size: 13px;
+    font-size: .9em;
     color: var(--open-text-quiet);
   }
 
   .card :is(.note, progress, h2, ul) {
     grid-column: 1 / -1;
-    margin: 4px 12px;
-    font-size: 13px;
-    line-height: 1.4;
+    margin: .3em 1em;
+    font-size: .92em;
   }
   .card h2 { font-weight: 650; }
-  .card ul { padding-inline-start: 16px; }
+  .card ul { padding-inline-start: 1.2em; }
   .card progress {
     width: auto;
     accent-color: var(--open-sky);
@@ -160,26 +168,29 @@
   .tags {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: .7em;
+    height: 3.4em;
   }
 
   .tags {
     position: absolute;
-    inset: auto 28px 20px;
+    inset: auto var(--side) var(--foot) auto;
   }
-  .steps { margin: 0 auto 0 0; }
+  .steps { margin: 0; }
 
   .tag {
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 34px;
-    padding: 0 13px;
+    gap: .55em;
+    box-sizing: border-box;
+    height: 2.6em;
+    padding: 0 1em;
     border: none;
-    border-radius: 10px;
+    border-radius: .75em;
     background: color-mix(in srgb, var(--shade) 80%, transparent);
     color: inherit;
-    font: 600 14px system-ui;
+    font: inherit;
+    font-weight: 600;
   }
   .tag span {
     font-weight: 500;
@@ -190,50 +201,59 @@
 
   .sound::before {
     content: '';
-    width: 16px;
-    height: 16px;
+    width: 1.15em;
+    height: 1.15em;
     background: currentcolor;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM10.500 6a3 3 0 0 1 0 4M12.500 4a6 6 0 0 1 0 8'/%3E%3C/svg%3E");
+    mask: center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM10.500 6a3 3 0 0 1 0 4M12.500 4a6 6 0 0 1 0 8'/%3E%3C/svg%3E");
   }
   .sound[aria-pressed=false]::before {
     mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM11 6.500l3 3M14 6.500l-3 3'/%3E%3C/svg%3E");
   }
 
   kbd {
-    padding: 1px 6px;
+    padding: .1em .5em;
     margin: 0;
     border: 1.5px solid;
-    border-radius: 5px;
+    border-radius: .4em;
     background: none;
-    font: 600 11px system-ui;
+    font: inherit;
+    font-size: .8em;
   }
 
   .primary,
   .main {
     color-scheme: light;
-    height: 40px;
-    padding: 0 20px;
+    box-sizing: border-box;
+    height: 100%;
+    padding: 0 1.6em;
     border: none;
-    border-radius: 11px;
+    border-radius: .85em;
     background: var(--open-sky);
     color: var(--open-on-sky);
     box-shadow: 0 0 0 2px var(--open-sail), 0 4px 16px color-mix(in srgb, var(--shade) 40%, transparent);
-    font: 650 15px system-ui;
+    font: inherit;
+    font-size: 1.08em;
+    font-weight: 650;
   }
   :is(.primary, .main):enabled:hover { background: color-mix(in srgb, var(--open-sky), white 14%); }
 
   /* Here "Not now" goes on, and the other answer is the one to see. */
   .default-browser .primary {
-    background: color-mix(in srgb, var(--shade) 80%, transparent);
-    color: var(--open-sail);
+    color-scheme: dark;
+    background: color-mix(in srgb, var(--open-ink) 17%, transparent);
+    color: inherit;
     box-shadow: none;
   }
-  .default-browser .primary:enabled:hover { background: var(--shade); }
+  .default-browser .primary:enabled:hover { background: color-mix(in srgb, var(--open-ink) 28%, transparent); }
 
+  .ways { flex: none; }
+  /* These lie in the shade, so they are lighter than it. */
   .ways > .tag {
-    height: 40px;
-    border-radius: 11px;
+    height: 100%;
+    border-radius: .85em;
+    background: color-mix(in srgb, var(--open-ink) 17%, transparent);
   }
+  .ways > .tag:enabled:hover { background: color-mix(in srgb, var(--open-ink) 28%, transparent); }
   /* Blue on a cream edge: one of the two stands out on each stripe. */
   :focus-visible {
     color-scheme: light;
@@ -247,6 +267,15 @@
   }
 
   &.still .sound { display: none; }
+  &.still .sewn { color: inherit; }
+  /* The shade of the live room (SHADE in lift/interior.ts), for a still one. */
+  &.still:not(.flight) .scene::after {
+    content: '';
+    --fall: #000 50%, rgb(0 0 0 / 84%) 64%, rgb(0 0 0 / 30%) 84%, transparent;
+    background: color-mix(in srgb, var(--shade) 74%, transparent);
+    mask: linear-gradient(to right, var(--fall)) 0 100% / var(--across) var(--up) no-repeat, linear-gradient(to top, var(--fall)) 0 100% / var(--across) var(--up) no-repeat;
+    mask-composite: intersect;
+  }
   /* The balloon flies with the window. Only the way out stays. */
   &.flight > section {
     opacity: 0;
@@ -259,7 +288,4 @@
     opacity: 0;
     transition: opacity .6s 10s, visibility 0s 10.6s;
   }
-
-  /* Stripes behind the first question must not hide it. */
-  .splash .words { margin-bottom: 6px; }
 }

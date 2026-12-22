@@ -8,6 +8,7 @@
 // scroll offsets survive title and order changes.
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
+import { setIcon } from "./favicon.js";
 import { TabDrag } from "./drag.js";
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
@@ -88,12 +89,6 @@ function setAttr(element, name, value) {
         element.setAttribute(name, value);
     }
 }
-// Favicons are backgrounds, so a tab without one draws the blank tile and
-// no broken-image frame.
-function setIcon(icon, url) {
-    toggle(icon, "blank", url === null);
-    icon.style.backgroundImage = url === null ? "" : `url(${JSON.stringify(url)})`;
-}
 // One structure for every tab kind; sidebar.css shows the parts each kind
 // uses (Essentials: icon only; pinned: reset button; normal: close button).
 function createTab(id) {
@@ -143,13 +138,6 @@ function updateTab(tab, data, kind, duplicate, selected, resumes) {
     setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
     find(tab, "tab-label").textContent = data.title;
     find(tab, "tab-sublabel").textContent = sublabel;
-    // The selected Essential glows with its own favicon (sidebar.css).
-    if (kind === "essential" && data.favicon !== null) {
-        tab.style.setProperty("--open-essential-icon", `url(${JSON.stringify(data.favicon)})`);
-    }
-    else {
-        tab.style.removeProperty("--open-essential-icon");
-    }
 }
 function createFolder(id) {
     const folder = el("div", "folder", { "data-id": id, role: "group" });

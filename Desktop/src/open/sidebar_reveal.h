@@ -1,6 +1,7 @@
 #ifndef OPEN_SIDEBAR_REVEAL_H_
 #define OPEN_SIDEBAR_REVEAL_H_
 
+#include <array>
 #include <deque>
 #include <optional>
 #include <string_view>
@@ -99,6 +100,10 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   void Resolve();
   void Relayout(bool reflow);
   void Apply();
+#if BUILDFLAG(IS_MAC)
+  void PositionWindowButtons();
+  std::optional<std::array<double, 3>> button_origins_;
+#endif
   void SyncInput();
   void Track();
   void Poll();

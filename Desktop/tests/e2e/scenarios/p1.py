@@ -2587,8 +2587,13 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         ctx.assert_eq(st1["stage"], "splash", "first launch starts with the introduction")
     if st1["stage"] == "splash":
         if ctx.is_open():
-            ctx.assert_true(panel_read(b, w1, "welcome", "!!document.querySelector('.scene canvas, .scene img')"),
+            # The question is on the display first.
+            ctx.assert_true(wait_until(lambda: panel_read(b, w1, "welcome", "!!document.querySelector('.scene canvas, .scene img')"),
+                                       timeout=5.0, interval=0.1, what="the balloon"),
                             "the balloon or its still picture is behind the first question")
+            ctx.assert_true(panel_read(b, w1, "welcome",
+                                       "Array.from(document.fonts).some(f => f.family.includes('Dela Gothic One') && f.status === 'loaded')"),
+                            "the headings have their own font")
             panel_click(b, w1, "welcome", ".primary")
         else:
             b.call("welcome.advance", window=w1)

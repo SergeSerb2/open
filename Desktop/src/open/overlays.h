@@ -45,6 +45,10 @@ struct FrameMode {
   int library_width = 0;
 };
 FrameMode GetFrameMode(views::View* view);
+#if BUILDFLAG(IS_MAC)
+int CaptionWidth(BrowserView* view);
+base::ListValue WindowButtonFrames(BrowserView* view);
+#endif
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
 enum class PopoverOwner { kAppMenu, kSiteControl, kProtectedMedia };

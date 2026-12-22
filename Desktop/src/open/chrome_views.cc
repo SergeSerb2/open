@@ -1337,6 +1337,10 @@ class TopRowControls : public views::View {
             },
             browser),
         IconKind::kReload, u"Reload", 28, 16));
+    sidebar_->SetID(kToggleButtonId);
+    back_->SetID(kBackButtonId);
+    forward_->SetID(kForwardButtonId);
+    reload_->SetID(kReloadButtonId);
   }
 
   void Update(bool in_split) {
@@ -1358,6 +1362,17 @@ class TopRowControls : public views::View {
   void Layout(PassKey) override {
     constexpr int btn = 28;
     const int y = std::max(0, (height() - btn) / 2);
+#if BUILDFLAG(IS_MAC)
+    // Keep all four targets disjoint as the sidebar approaches its minimum.
+    if (!in_split_ && width() < btn + 88) {
+      const int cell = width() / 4;
+      sidebar_->SetBounds(0, y, cell, btn);
+      back_->SetBounds(cell, y, cell, btn);
+      forward_->SetBounds(2 * cell, y, cell, btn);
+      reload_->SetBounds(3 * cell, y, cell, btn);
+      return;
+    }
+#endif
     sidebar_->SetBounds(0, y, btn, btn);
     back_->SetBounds(std::max(btn, width() - 88), y, btn, btn);
     forward_->SetBounds(std::max(btn, width() - 58), y, btn, btn);

@@ -193,15 +193,24 @@ out vec4 outColor;
 void main() {
   vec2 at = vec2(vWord.x, 1. - vWord.y);
   float ink = textureLod(uWords, at, 0.).a;
-  // The words keep the light off the cloth behind them, so that they can be
-  // read on a white stripe too.
-  float near = textureLod(uWords, at, 3.2).a * .9 + textureLod(uWords, at, 5.).a * 1.3 + textureLod(uWords, at, 6.2).a * 1.2;
-  float shade = .86 * (1. - exp(-3.8 * near));
   vec3 s = toSun(vPlace);
   vec4 m = textureLod(uSunMap, s.xy / uHalf * .5 + .5, 2.2);
   vec3 beam = m.rgb * smoothstep(0., .02, s.z - m.a) * uSunLight;
-  // Never darker than a reader needs.
-  vec3 light = max(vec3(.90), .34 + beam * .62 + uRoom[0] * .55);
+  // A hint of the color, and never darker than a reader needs.
+  vec3 light = .34 + beam * .62 + uRoom[0] * .55;
+  light = max(vec3(.95), mix(vec3(dot(light, vec3(.3, .5, .2))), light, .25));
   float a = ink * uShown;
-  outColor = vec4(film(uInk * light) * a, a + (1. - a) * shade * uShown);
+  outColor = vec4(film(uInk * light) * a, a);
+}`;
+
+// Less light in the lower left corner of the room, so that words can be read
+// there on a white stripe too. The box is as far as the shade goes.
+export const SHADE = `
+in vec2 vWord;
+uniform float uDeep;
+out vec4 outColor;
+void main() {
+  float far = pow(dot(pow(vWord, vec2(6.)), vec2(1.)), 1. / 6.);
+  float shade = uDeep * (1. - smoothstep(.5, 1., far));
+  outColor = vec4(vec3(.09, .035, .055) * shade, shade);
 }`;

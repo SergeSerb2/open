@@ -122,6 +122,11 @@ export function svgIcon(
       add('circle', {cx: '10', cy: '10', r: '1.2', fill: 'currentColor', stroke: 'none'});
       add('circle', {cx: '15', cy: '10', r: '1.2', fill: 'currentColor', stroke: 'none'});
       break;
+    case 'about':
+      add('circle', {cx: '10', cy: '10', r: '7.5'});
+      add('circle', {cx: '10', cy: '6.5', r: '1', fill: 'currentColor', stroke: 'none'});
+      add('path', {d: 'M9 9.5h1V14'});
+      break;
     case 'general':
       add('circle', {cx: '10', cy: '10', r: '2.6'});
       add('path', {d: 'M10 3.2v1.8M10 15v1.8M3.2 10H5M15 10h1.8M5.2 5.2l1.3 1.3M13.5 13.5l1.3 1.3M14.8 5.2l-1.3 1.3M6.5 13.5l-1.3 1.3'});
