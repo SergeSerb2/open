@@ -1,0 +1,695 @@
+"""Verify sidebar Library download progress flows in the real Open Desktop app.
+
+Run downloads_flows.py --open-binary /path/to/chrome [flow ...].
+"""
+
+from __future__ import annotations
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
+import threading
+import time
+import traceback
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from backend_open import OpenBackend
+from fixtures_server import FixtureServer
+from protocol import wait_until
+from scenarios.p0 import bootstrap_start
+
+
+READ_LIBRARY_JS = """(() => {
+  const btn = document.querySelector("[data-open='library']");
+  const ring = btn && btn.querySelector("[data-open='library-ring']");
+  const dot = btn && btn.querySelector("[data-open='library-dot']");
+  const live = document.querySelector("[data-open='download-status']");
+  if (!btn || !ring || !dot) return null;
+  const ringStyle = getComputedStyle(ring);
+  const dotStyle = getComputedStyle(dot);
+  const rootStyle = getComputedStyle(document.documentElement);
+  const anims = btn.getAnimations({subtree: true}).map(a => ({
+    name: a.animationName || '',
+    playState: a.playState,
+    duration: a.effect && a.effect.getTiming().duration,
+  }));
+  return {
+    ring: btn.getAttribute('data-dl-ring'),
+    indeterminate: btn.hasAttribute('data-dl-indeterminate'),
+    badge: btn.getAttribute('data-dl-badge'),
+    check: btn.hasAttribute('data-dl-check'),
+    progress: btn.style.getPropertyValue('--dl-progress'),
+    title: btn.getAttribute('title'),
+    ariaLabel: btn.getAttribute('aria-label'),
+    liveText: live ? live.textContent : null,
+    ringOpacity: Number.parseFloat(ringStyle.opacity),
+    dotBg: dotStyle.backgroundColor,
+    flame: rootStyle.getPropertyValue('--open-flame').trim(),
+    accent: rootStyle.getPropertyValue('--open-accent').trim(),
+    anims,
+  };
+})()"""
+
+
+class DownloadGate:
+    """Per-request gate so tests control chunk pacing deterministically."""
+
+    def __init__(self) -> None:
+        self.mid = threading.Event()
+        self.finish = threading.Event()
+        self.started = threading.Event()
+
+    def release_all(self) -> None:
+        self.mid.set()
+        self.finish.set()
+
+
+class DownloadFixtureServer:
+    """Loopback HTTP server serving slow, unknown-size, and failing downloads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._gates: dict[str, DownloadGate] = {}
+        self._fail_hits: dict[str, int] = {}
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                parsed = urlparse(self.path)
+                path = parsed.path
+                if path == "/trigger":
+                    qs = parse_qs(parsed.query)
+                    file_path = qs.get("file", ["/slow/default"])[0]
+                    name = qs.get("name", ["report.bin"])[0]
+                    body = (
+                        "<!doctype html><meta charset=utf-8>"
+                        "<style>a{display:block;width:240px;height:60px;"
+                        "font:20px sans-serif;}</style>"
+                        f"<a id='dl' href='{file_path}' download='{name}'>"
+                        f"Download {name}</a>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if path.startswith("/slow/"):
+                    key = path.removeprefix("/slow/")
+                    gate = outer.gate(key)
+                    total = 256 * 1024
+                    chunk = b"A" * (64 * 1024)
+                    rng = self.headers.get("Range")
+                    start = 0
+                    if rng and rng.startswith("bytes="):
+                        spec = rng.removeprefix("bytes=").split(",", 1)[0]
+                        first = spec.split("-", 1)[0]
+                        if first.isdigit():
+                            start = min(int(first), total)
+                    remaining = total - start
+                    if start > 0:
+                        self.send_response(206)
+                        self.send_header(
+                            "Content-Range", f"bytes {start}-{total - 1}/{total}"
+                        )
+                    else:
+                        self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{key}.bin"',
+                    )
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(remaining))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    gate.started.set()
+                    try:
+                        sent = 0
+                        # Send first 64 KiB immediately so progress becomes visible.
+                        first_part = min(len(chunk), remaining)
+                        if first_part > 0:
+                            self.wfile.write(chunk[:first_part])
+                            self.wfile.flush()
+                            sent += first_part
+                        if sent < remaining:
+                            gate.mid.wait(timeout=20)
+                            second_part = min(len(chunk), remaining - sent)
+                            if second_part > 0:
+                                self.wfile.write(chunk[:second_part])
+                                self.wfile.flush()
+                                sent += second_part
+                        if sent < remaining:
+                            gate.finish.wait(timeout=20)
+                            while sent < remaining:
+                                part = min(len(chunk), remaining - sent)
+                                self.wfile.write(chunk[:part])
+                                self.wfile.flush()
+                                sent += part
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        self.close_connection = True
+                    return
+
+                if path.startswith("/unknown/"):
+                    key = path.removeprefix("/unknown/")
+                    gate = outer.gate(key)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{key}.bin"',
+                    )
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    gate.started.set()
+                    piece = b"U" * (16 * 1024)
+                    try:
+                        self._write_chunk(piece)
+                        gate.finish.wait(timeout=20)
+                        self._write_chunk(piece)
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        self.close_connection = True
+                    return
+
+                if path.startswith("/fail/"):
+                    key = path.removeprefix("/fail/")
+                    with outer._lock:
+                        hits = outer._fail_hits.get(key, 0) + 1
+                        outer._fail_hits[key] = hits
+                    # Fail immediately on any automatic retry so the item stays interrupted.
+                    if hits > 1:
+                        self.close_connection = True
+                        try:
+                            self.connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{key}.bin"',
+                    )
+                    self.send_header("Content-Length", str(256 * 1024))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b"F" * (16 * 1024))
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                        self.close_connection = True
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        self.close_connection = True
+                    return
+
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _write_chunk(self, data: bytes) -> None:
+                self.wfile.write(f"{len(data):x}\r\n".encode("ascii"))
+                self.wfile.write(data)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, daemon=True
+        )
+        self._thread.start()
+
+    @property
+    def origin(self) -> str:
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    def gate(self, key: str) -> DownloadGate:
+        with self._lock:
+            gate = self._gates.get(key)
+            if gate is None:
+                gate = DownloadGate()
+                self._gates[key] = gate
+            return gate
+
+    def trigger_url(self, file_path: str, name: str) -> str:
+        return f"{self.origin}/trigger?file={file_path}&name={name}"
+
+    def close(self) -> None:
+        with self._lock:
+            for gate in self._gates.values():
+                gate.release_all()
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class Flows:
+    def __init__(self, browser, fixtures, dl_server: DownloadFixtureServer):
+        self.browser = browser
+        self.call = browser.call
+        self.fixtures = fixtures
+        self.dl = dl_server
+        self.window, _, _ = bootstrap_start(browser, fixtures)
+
+    def read_library(self, window=None):
+        win = self.window if window is None else window
+        return self.call(
+            "page.eval",
+            target={"surface": "sidebar", "window": win},
+            js=READ_LIBRARY_JS,
+        )
+
+    def start_download(self, file_path: str, name: str, window=None):
+        win = self.window if window is None else window
+        url = self.dl.trigger_url(file_path, name)
+        tab = self.call("tab.open", window=win, url=url)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
+        self.call(
+            "input.click",
+            window=win,
+            target={"surface": "page", "tab": tab, "selector": "#dl"},
+        )
+        return tab
+
+    def click_library(self, window=None):
+        win = self.window if window is None else window
+        self.call(
+            "input.click",
+            window=win,
+            button="left",
+            target={"surface": "sidebar", "selector": "[data-open='library']"},
+        )
+
+    def close_library(self, window=None):
+        win = self.window if window is None else window
+        if self.call("library.state", window=win)["open"]:
+            self.call("library.toggle", window=win)
+            wait_until(
+                lambda: not self.call("library.state", window=win)["open"],
+                timeout=5,
+                what="Library closed",
+            )
+
+    def open_private(self):
+        before = {row["id"] for row in self.call("window.list")}
+        self.call("command.run", window=self.window, action="key_privatebrowsing")
+
+        def new_window():
+            for row in self.call("window.list"):
+                if row["id"] not in before and row.get("active_tab"):
+                    return row["id"]
+            return None
+
+        private = wait_until(new_window, timeout=10, what="Private window open")
+        wait_until(
+            lambda: self.call("ui.state", window=private)["sidebar"]["visible"],
+            timeout=10,
+            what="Private sidebar visible",
+        )
+        wait_until(
+            lambda: self.read_library(private) is not None,
+            timeout=10,
+            what="Private Library button ready",
+        )
+        return private
+
+    def check_slow_local_file_and_shared_profile(self):
+        """Running ring, shared state across windows, click opens Downloads, check then dot."""
+        peer = self.call("window.new", synced=False)["window"]
+        wait_until(
+            lambda: self.read_library(peer) is not None,
+            timeout=10,
+            what="second window sidebar ready",
+        )
+
+        gate = self.dl.gate("report")
+        try:
+            self.start_download("/slow/report", "report.bin")
+            wait_until(lambda: gate.started.is_set(), timeout=10, what="slow download started")
+
+            s1 = wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] == "running"
+                and not s["indeterminate"]
+                and s["progress"]
+                and float(s["progress"]) >= 0.15
+                and s,
+                timeout=10,
+                what="running determinate ring on primary window",
+            )
+            assert "Library" in (s1["ariaLabel"] or ""), s1
+            assert "download" in (s1["ariaLabel"] or "").lower(), s1
+            assert s1["title"] == s1["ariaLabel"], s1
+            assert "started" in (s1["liveText"] or "").lower(), s1
+
+            # Second window of the same profile shows the same running state.
+            s1_peer = wait_until(
+                lambda: (s := self.read_library(peer))
+                and s["ring"] == "running"
+                and not s["indeterminate"]
+                and s,
+                timeout=10,
+                what="second window mirrors running ring",
+            )
+            assert abs(float(s1_peer["progress"]) - float(s1["progress"])) <= 0.1, (
+                s1,
+                s1_peer,
+            )
+
+            # Advance bytes and confirm ring progress advances.
+            gate.mid.set()
+            wait_until(
+                lambda: (s := self.read_library())
+                and s["progress"]
+                and float(s["progress"]) >= 0.45,
+                timeout=10,
+                what="ring progress advanced",
+            )
+
+            # Clicking Library while running opens the Downloads section.
+            self.click_library()
+            wait_until(
+                lambda: (st := self.call("library.state", window=self.window))["open"]
+                and st["active_tab"] == "downloads",
+                timeout=5,
+                what="Library opens at Downloads while running",
+            )
+            self.close_library()
+
+            # Finish download: check mark plays briefly, then accent dot stays.
+            gate.finish.set()
+            done = wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] is None
+                and not s["check"]
+                and s["badge"] == "done"
+                and s,
+                timeout=10,
+                what="done accent dot after check mark",
+            )
+            assert "download finished" in (done["ariaLabel"] or "").lower(), done
+            assert "report.bin" in (done["ariaLabel"] or ""), done
+            assert "finished" in (done["liveText"] or "").lower(), done
+
+            wait_until(
+                lambda: (s := self.read_library(peer)) and s["badge"] == "done",
+                timeout=5,
+                what="second window shows done dot",
+            )
+
+            # Clicking Library while dot shows opens Downloads and clears both windows.
+            self.click_library()
+            wait_until(
+                lambda: (st := self.call("library.state", window=self.window))["open"]
+                and st["active_tab"] == "downloads",
+                timeout=5,
+                what="Library opens at Downloads for done dot",
+            )
+            wait_until(
+                lambda: (s := self.read_library()) and s["badge"] is None,
+                timeout=5,
+                what="primary window dot cleared",
+            )
+            wait_until(
+                lambda: (s := self.read_library(peer)) and s["badge"] is None,
+                timeout=5,
+                what="second window dot cleared",
+            )
+            self.close_library()
+
+            # Idle click restores the normal last-tab behavior.
+            self.call("library.toggle", window=self.window, tab="history")
+            wait_until(
+                lambda: (st := self.call("library.state", window=self.window))["open"]
+                and st["active_tab"] == "history",
+                timeout=5,
+                what="Library switched to history",
+            )
+            self.close_library()
+            self.click_library()
+            wait_until(
+                lambda: (st := self.call("library.state", window=self.window))["open"]
+                and st["active_tab"] == "history",
+                timeout=5,
+                what="idle click reopens last Library tab",
+            )
+            self.close_library()
+        finally:
+            gate.release_all()
+            self.call("window.close", window=peer)
+
+    def check_unknown_size(self):
+        """A download with no Content-Length shows the 1.2s turning quarter arc."""
+        gate = self.dl.gate("stream")
+        try:
+            self.start_download("/unknown/stream", "stream.bin")
+            wait_until(lambda: gate.started.is_set(), timeout=10, what="unknown-size download started")
+
+            state = wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] == "running"
+                and s["indeterminate"]
+                and s,
+                timeout=10,
+                what="indeterminate quarter arc active",
+            )
+            spin = [a for a in state["anims"] if a["duration"] == 1200]
+            assert spin and spin[0]["playState"] == "running", state
+
+            gate.finish.set()
+            wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] is None
+                and not s["check"]
+                and s["badge"] == "done",
+                timeout=10,
+                what="unknown-size download completed",
+            )
+            self.click_library()
+            wait_until(
+                lambda: (s := self.read_library()) and s["badge"] is None,
+                timeout=5,
+                what="done badge cleared",
+            )
+            self.close_library()
+        finally:
+            gate.release_all()
+
+    def check_pause_and_cancel(self):
+        """Pause dims the ring to 45% opacity at its place; cancel clears to idle."""
+        gate = self.dl.gate("pauseme")
+        try:
+            self.start_download("/slow/pauseme", "pauseme.bin")
+            wait_until(lambda: gate.started.is_set(), timeout=10, what="pause download started")
+
+            running = wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] == "running"
+                and s["progress"]
+                and float(s["progress"]) >= 0.15
+                and s,
+                timeout=10,
+                what="running ring before pause",
+            )
+
+            self.click_library()
+            wait_until(
+                lambda: self.call(
+                    "page.eval",
+                    target={"surface": "library", "window": self.window},
+                    js="Boolean(document.querySelector('.dl-pause'))",
+                ),
+                timeout=10,
+                what="pause button visible in Library Downloads",
+            )
+            self.call(
+                "input.click",
+                window=self.window,
+                target={"surface": "library", "selector": ".dl-pause"},
+            )
+
+            paused = wait_until(
+                lambda: (s := self.read_library()) and s["ring"] == "paused" and s,
+                timeout=10,
+                what="paused ring state",
+            )
+            assert abs(paused["ringOpacity"] - 0.45) <= 0.05, paused
+            assert paused["progress"] == running["progress"], (running, paused)
+            assert not [a for a in paused["anims"] if a["duration"] == 1200], paused
+
+            # Cancel the paused download and confirm full idle return.
+            wait_until(
+                lambda: self.call(
+                    "page.eval",
+                    target={"surface": "library", "window": self.window},
+                    js="Boolean(document.querySelector('.dl-cancel'))",
+                ),
+                timeout=5,
+                what="cancel button visible",
+            )
+            self.call(
+                "input.click",
+                window=self.window,
+                target={"surface": "library", "selector": ".dl-cancel"},
+            )
+            idle = wait_until(
+                lambda: (s := self.read_library())
+                and s["ring"] is None
+                and s["badge"] is None
+                and not s["check"]
+                and s,
+                timeout=10,
+                what="idle after cancel",
+            )
+            assert idle["ariaLabel"] == "Library", idle
+            self.close_library()
+        finally:
+            gate.release_all()
+
+    def check_failure(self):
+        """An interrupted download shows the warning dot until seen."""
+        self.start_download("/fail/broken", "broken.bin")
+        failed = wait_until(
+            lambda: (s := self.read_library())
+            and s["ring"] is None
+            and s["badge"] == "warning"
+            and s,
+            timeout=15,
+            what="warning dot after download failure",
+        )
+        assert "failed" in (failed["ariaLabel"] or "").lower(), failed
+        assert "failed" in (failed["liveText"] or "").lower(), failed
+
+        # Click opens Downloads and clears the warning dot.
+        self.click_library()
+        wait_until(
+            lambda: (st := self.call("library.state", window=self.window))["open"]
+            and st["active_tab"] == "downloads",
+            timeout=5,
+            what="Library opens at Downloads for warning dot",
+        )
+        wait_until(
+            lambda: (s := self.read_library()) and s["badge"] is None,
+            timeout=5,
+            what="warning dot cleared after seeing Downloads",
+        )
+        self.close_library()
+
+    def check_private_window_isolation(self):
+        """Private windows show only their own downloads; normal windows stay separate."""
+        private = self.open_private()
+        priv_gate = self.dl.gate("privfile")
+        norm_gate = self.dl.gate("normfile")
+        try:
+            self.start_download("/slow/privfile", "privfile.bin", window=private)
+            wait_until(lambda: priv_gate.started.is_set(), timeout=10, what="Private download started")
+
+            wait_until(
+                lambda: (s := self.read_library(private)) and s["ring"] == "running",
+                timeout=10,
+                what="Private window shows running ring",
+            )
+            normal_state = self.read_library(self.window)
+            assert normal_state["ring"] is None and normal_state["badge"] is None, normal_state
+
+            priv_gate.release_all()
+            wait_until(
+                lambda: (s := self.read_library(private))
+                and s["ring"] is None
+                and not s["check"]
+                and s["badge"] == "done",
+                timeout=10,
+                what="Private window shows done dot",
+            )
+            normal_after = self.read_library(self.window)
+            assert normal_after["ring"] is None and normal_after["badge"] is None, normal_after
+
+            self.click_library(private)
+            wait_until(
+                lambda: (s := self.read_library(private)) and s["badge"] is None,
+                timeout=5,
+                what="Private done dot cleared",
+            )
+            self.close_library(private)
+
+            # Reverse check: normal download must not appear in the Private window.
+            self.start_download("/slow/normfile", "normfile.bin", window=self.window)
+            wait_until(lambda: norm_gate.started.is_set(), timeout=10, what="normal download started")
+            wait_until(
+                lambda: (s := self.read_library(self.window)) and s["ring"] == "running",
+                timeout=10,
+                what="normal window shows running ring",
+            )
+            private_idle = self.read_library(private)
+            assert private_idle["ring"] is None and private_idle["badge"] is None, private_idle
+
+            norm_gate.release_all()
+            wait_until(
+                lambda: (s := self.read_library(self.window)) and s["badge"] == "done",
+                timeout=10,
+                what="normal download done",
+            )
+            self.click_library(self.window)
+            wait_until(
+                lambda: (s := self.read_library(self.window)) and s["badge"] is None,
+                timeout=5,
+                what="normal done dot cleared",
+            )
+            self.close_library(self.window)
+        finally:
+            priv_gate.release_all()
+            norm_gate.release_all()
+            self.call("window.close", window=private)
+
+
+def main() -> int:
+    flows = {
+        k.removeprefix("check_"): fn
+        for k, fn in vars(Flows).items()
+        if k.startswith("check_")
+    }
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--open-binary", required=True, type=Path)
+    parser.add_argument("--out-dir", type=Path, default=Path(".re/downloads-e2e"))
+    parser.add_argument("flows", nargs="*", help=", ".join(flows))
+    args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for name in args.flows or flows:
+        flow = flows[name]
+        fixtures = FixtureServer()
+        dl_server = DownloadFixtureServer()
+        browser = OpenBackend(
+            args.open_binary,
+            extra_args=["--headless", "--screen-info={1600x1000}"],
+            fixture_origin=fixtures.origin,
+            log_dir=args.out_dir / name,
+        )
+        try:
+            browser.launch()
+            flow(Flows(browser, fixtures, dl_server))
+            print(name, "PASS", flush=True)
+        except Exception:
+            failed = True
+            print(name, "FAIL", flush=True)
+            traceback.print_exc()
+        finally:
+            browser.close()
+            dl_server.close()
+            fixtures.close()
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

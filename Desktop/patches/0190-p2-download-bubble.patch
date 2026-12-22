@@ -1,0 +1,195 @@
+--- a/chrome/browser/download/bubble/download_bubble_ui_controller.cc
++++ b/chrome/browser/download/bubble/download_bubble_ui_controller.cc
+@@ -176,10 +176,11 @@
+ 
+ void DownloadBubbleUIController::OnOfflineItemUpdated(const OfflineItem& item) {
+   OfflineItemModel model(offline_manager_, item);
++  const bool needs_answer = model.IsDangerous() || model.IsInsecure();
+   bool may_show_details =
+-      model.ShouldShowInBubble() &&
++      needs_answer && model.ShouldShowInBubble() &&
+       browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
+   // Consider dangerous in-progress downloads to be completed.
+   bool is_done = model.IsDone() ||
+                  (model.GetState() == download::DownloadItem::IN_PROGRESS &&
+                   !IsModelInProgress(&model));
+@@ -192,10 +193,11 @@
+ 
+ void DownloadBubbleUIController::OnDownloadItemUpdated(
+     download::DownloadItem* item) {
+   DownloadItemModel model(item);
++  const bool needs_answer = model.IsDangerous() || model.IsInsecure();
+   bool may_show_details =
+-      model.ShouldShowInBubble() &&
++      needs_answer && model.ShouldShowInBubble() &&
+       browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
+   // Consider dangerous in-progress downloads to be completed.
+   bool is_done = item->IsDone() ||
+                  (item->GetState() == download::DownloadItem::IN_PROGRESS &&
+                   !IsItemInProgress(item));
+--- a/chrome/browser/download/bubble/download_display_controller.cc
++++ b/chrome/browser/download/bubble/download_display_controller.cc
+@@ -61,12 +61,6 @@
+ // after user comes out of the full screen.
+ constexpr base::TimeDelta kToolbarIconActiveTimeInterval = base::Minutes(1);
+ 
+-// Whether there are no more in-progress downloads that are not paused, i.e.,
+-// whether all actively downloading items are done.
+-bool IsAllDone(const DownloadBubbleDisplayInfo& info) {
+-  return info.in_progress_count == info.paused_count;
+-}
+-
+ // Whether the last download complete time is more recent than `interval` ago.
+ bool HasRecentCompleteDownload(base::TimeDelta interval,
+                                base::Time last_complete_time) {
+@@ -154,8 +148,10 @@
+     return;
+   }
+   HandleAccessibleAlerts();
+-  const DownloadBubbleDisplayInfo& info = UpdateButtonStateFromUpdateService();
+-  bool will_show_details = may_show_details && is_done && IsAllDone(info);
++  UpdateButtonStateFromUpdateService();
++  // Open Desktop only requests details when a download needs an answer
++  // (dangerous or insecure), so prompt even while other downloads run.
++  bool will_show_details = may_show_details && is_done;
+   if (is_done) {
+     ScheduleToolbarDisappearance(kToolbarIconVisibilityTimeInterval);
+   }
+--- a/chrome/browser/ui/views/download/BUILD.gn
++++ b/chrome/browser/ui/views/download/BUILD.gn
+@@ -104,6 +104,7 @@
+       "//components/safe_browsing/core/common:features",
+       "//components/safe_browsing/core/common:safe_browsing_policy_handler",
+       "//components/safe_browsing/core/common:safe_browsing_prefs",
++      "//open:download_bubble_header",
+       "//ui/strings:ui_strings_grit",
+     ]
+     if (is_mac) {
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+@@ -8,6 +8,7 @@
+ 
+ DEFINE_USER_DATA(DownloadToolbarUIController);
+ 
++#include <algorithm>
+ #include <optional>
+ #include <string>
+ 
+@@ -52,6 +53,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_accessibility_state.h"
+ #include "content/public/browser/browser_thread.h"
++#include "open/download_bubble.h"
+ #include "ui/accessibility/ax_mode.h"
+ #include "ui/base/interaction/element_tracker.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -250,7 +252,7 @@
+ 
+ void DownloadToolbarUIController::AnnounceAccessibleAlertNow(
+     const std::u16string& alert_text) {
+-  if (auto* button = GetDownloadsButton(browser_view_)) {
++  if (auto* button = GetDownloadsButton(browser_view_); button && button->IsDrawn()) {
+     button->AnnounceAccessibleAlert(alert_text);
+   }
+ }
+@@ -310,12 +312,15 @@
+   if (bubble_delegate_ || pending_bubble_) {
+     return;
+   }
+-  base::TimeDelta delay = GetAutoCloseDelay();
+-  if (use_auto_close_bubble_timer_ && !delay.is_max()) {
+-    auto_close_bubble_timer_.Start(
+-        FROM_HERE, delay,
+-        base::BindRepeating(&DownloadToolbarUIController::AutoClosePartialView,
+-                            base::Unretained(this)));
++  if (!open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
++    base::TimeDelta delay = GetAutoCloseDelay();
++    if (use_auto_close_bubble_timer_ && !delay.is_max()) {
++      auto_close_bubble_timer_.Start(
++          FROM_HERE, delay,
++          base::BindRepeating(
++              &DownloadToolbarUIController::AutoClosePartialView,
++              base::Unretained(this)));
++    }
+   }
+   ShowBubble(DownloadBubbleMode::kPartial);
+ }
+@@ -535,7 +540,7 @@
+     return;
+   }
+   // Animation cleans itself up after it's done.
+-  if (auto* button = GetDownloadsButton(browser_view_)) {
++  if (auto* button = GetDownloadsButton(browser_view_); button && button->IsDrawn()) {
+     new DownloadBubbleStartedAnimationViews(
+         web_contents, button->GetBoundsInScreen(),
+         button->GetColor(kColorDownloadToolbarButtonAnimationForeground),
+@@ -630,6 +635,12 @@
+     return;
+   }
+ 
++  if (browser_view_ &&
++      open_desktop::GetDownloadBubbleAnchor(browser_view_).valid) {
++    pending_bubble_ = true;
++    OnBubbleAnchorAssembled(views::BubbleAnchor(browser_view_));
++    return;
++  }
+   auto* container = GetPinnedToolbarActions(browser_view_);
+   if (!container) {
+     return;
+@@ -655,6 +666,14 @@
+   if (primary_view_models.empty()) {
+     return;
+   }
++  const open_desktop::DownloadBubbleAnchor open_anchor =
++      open_desktop::GetDownloadBubbleAnchor(browser_view_);
++  if (open_anchor.valid && !pending_security_content_.has_value() &&
++      !std::ranges::any_of(primary_view_models, [](const auto& model) {
++        return model->IsDangerous() || model->IsInsecure();
++      })) {
++    return;
++  }
+ 
+   // If we are in immersive fullscreen, reveal the toolbar to show the bubble.
+   if (browser_view_) {
+@@ -669,16 +688,31 @@
+   // --app windows). Anchoring to it would place the bubble at the window's
+   // origin, extending past the window's leading edge, so anchor to the top
+   // trailing corner of the contents area instead.
+-  views::View* const anchor_view = anchor.value().GetIfView();
+-  const bool use_no_toolbar_anchor = anchor_view && !anchor_view->IsDrawn();
+-  auto bubble_delegate = std::make_unique<views::BubbleDialogDelegate>(
+-      use_no_toolbar_anchor ? views::BubbleAnchor() : anchor.value(),
+-      views::BubbleBorder::TOP_RIGHT, views::BubbleBorder::DIALOG_SHADOW,
+-      /*autosize=*/true);
+-  if (use_no_toolbar_anchor) {
+-    bubble_delegate->set_parent_window(
+-        browser_view_->GetWidget()->GetNativeView());
+-    bubble_delegate->SetAnchorRect(GetNoToolbarAnchorRect(browser_view_));
++  std::unique_ptr<views::BubbleDialogDelegate> bubble_delegate;
++  if (open_anchor.valid) {
++    bubble_delegate = std::make_unique<views::BubbleDialogDelegate>(
++        open_anchor.anchor_view
++            ? views::BubbleAnchor(open_anchor.anchor_view.get())
++            : views::BubbleAnchor(),
++        open_anchor.arrow, views::BubbleBorder::DIALOG_SHADOW,
++        /*autosize=*/true);
++    if (!open_anchor.anchor_view) {
++      bubble_delegate->set_parent_window(
++          browser_view_->GetWidget()->GetNativeView());
++      bubble_delegate->SetAnchorRect(open_anchor.anchor_rect);
++    }
++  } else {
++    views::View* const anchor_view = anchor.value().GetIfView();
++    const bool use_no_toolbar_anchor = anchor_view && !anchor_view->IsDrawn();
++    bubble_delegate = std::make_unique<views::BubbleDialogDelegate>(
++        use_no_toolbar_anchor ? views::BubbleAnchor() : anchor.value(),
++        views::BubbleBorder::TOP_RIGHT, views::BubbleBorder::DIALOG_SHADOW,
++        /*autosize=*/true);
++    if (use_no_toolbar_anchor) {
++      bubble_delegate->set_parent_window(
++          browser_view_->GetWidget()->GetNativeView());
++      bubble_delegate->SetAnchorRect(GetNoToolbarAnchorRect(browser_view_));
++    }
+   }
+   bubble_delegate->SetOwnedByWidget(
+       views::WidgetDelegate::OwnedByWidgetPassKey());

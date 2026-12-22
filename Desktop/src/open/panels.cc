@@ -808,6 +808,11 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     changes_.Add(kContainersMetaPref,
                  base::BindRepeating(&Panel::Update, base::Unretained(this)));
     AttachDownloads();
+    if (section_ == "downloads") {
+      if (auto* tracker = DownloadTracker::For(profile_)) {
+        tracker->MarkSeen();
+      }
+    }
     if (owner()) {
       auto* browser = window();
       // SpaceLock::Refresh saves every window, including when only a
@@ -977,6 +982,10 @@ void Panel::SelectSection(const std::string& section) {
       QueryHistory();
     } else if (section_ == "media") {
       ScanMedia();
+    } else if (section_ == "downloads") {
+      if (auto* tracker = DownloadTracker::For(profile_)) {
+        tracker->MarkSeen();
+      }
     }
   }
   Update();

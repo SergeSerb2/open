@@ -151,6 +151,30 @@ body {
   box-shadow: rgba(0, 0, 0, 0.24) 0 3px 8px;
 }
 
+:root[rail='1'] {
+  & [data-demo='toolbar'],
+  & [data-demo='sidebar-view'] {
+    width: 56px;
+  }
+
+  & [data-demo='top-buttons'] > :not([action='toggle-sidebar']),
+  & [data-demo='urlbar-row'] {
+    display: none;
+  }
+
+  & [data-demo='top-buttons'] > [action='toggle-sidebar'] {
+    --center-x: 28px;
+  }
+
+  & [data-demo='sidebar-view'] {
+    inset: 42px auto 0 0;
+  }
+
+  & [data-demo='content'] {
+    inset: 8px 8px 8px 56px;
+  }
+}
+
 /* ?side=right: the column at the other side of the window. */
 :root[side='right'] {
   & [data-demo='toolbar'] {

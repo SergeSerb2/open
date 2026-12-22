@@ -1,4 +1,5 @@
 #include "open/overlays.h"
+#include "open/download_bubble.h"
 #include "open/page_surface.h"
 #include "open/share.h"
 #include "open/sidebar_reveal.h"
@@ -25,6 +26,7 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/rtl.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -1143,10 +1145,10 @@ class Host : public views::View,
   }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }
-  void ToggleLibrary() override {
+  void ToggleLibrary(const std::string& section) override {
     CloseMenu();
     DismissUrlbar();
-    panels.ToggleLibrary("");
+    panels.ToggleLibrary(section);
   }
   void DismissUrlbar() override {
     if (bar())
@@ -2135,6 +2137,70 @@ void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
   host->SyncZOrder();
 }
 
+void UpdateLibraryAnchor(BrowserView* view) {
+  auto* strip = view ? view->vertical_tab_strip_region_view_for_testing()
+                     : nullptr;
+  auto* sidebar = view ? VisibleSidebar(view) : nullptr;
+  if (!strip || !sidebar) {
+    return;
+  }
+  auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+  if (!anchor) {
+    return;
+  }
+  const int w = sidebar->width();
+  const int h = sidebar->height();
+  constexpr int kButton = 28;
+  const int x =
+      w < 72 ? (w - kButton) / 2 : (base::i18n::IsRTL() ? w - 7 - kButton : 7);
+  const int y = std::max(0, h - 5 - kButton);
+  const gfx::Rect local(x, y, kButton, kButton);
+  anchor->SetBoundsRect(views::View::ConvertRectToTarget(sidebar, strip, local));
+}
+
+DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  if (!host) {
+    return {};
+  }
+  const bool sidebar_shown =
+      UsesSidebarLayout(view) && (!IsCompact(view) || host->reveal.revealed());
+  if (sidebar_shown) {
+    auto* strip = view->vertical_tab_strip_region_view_for_testing();
+    auto* sidebar = VisibleSidebar(view);
+    if (strip && sidebar && strip->IsDrawn() && sidebar->width() > 0 &&
+        sidebar->height() > 0) {
+      auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+      if (!anchor) {
+        auto created = std::make_unique<views::View>();
+        created->SetID(kLibraryAnchorId);
+        created->SetProperty(views::kViewIgnoredByLayoutKey, true);
+        created->SetCanProcessEventsWithinSubtree(false);
+        created->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+        anchor = strip->AddChildView(std::move(created));
+      }
+      UpdateLibraryAnchor(view);
+      return {
+          .anchor_view = anchor,
+          .anchor_rect = anchor->GetAnchorBoundsInScreen(),
+          .arrow = GetFrameMode(view).right ? views::BubbleBorder::BOTTOM_RIGHT
+                                            : views::BubbleBorder::BOTTOM_LEFT,
+          .valid = true,
+      };
+    }
+  }
+  // Compact Mode with hidden sidebar (or a window without a sidebar): anchor
+  // to the page's bottom left with no sidebar anchor view so SidebarReveal
+  // does not move the sidebar.
+  const gfx::Rect contents = view->contents_container()->GetBoundsInScreen();
+  return {
+      .anchor_view = nullptr,
+      .anchor_rect = gfx::Rect(contents.x() + 12, contents.bottom() - 12, 0, 0),
+      .arrow = views::BubbleBorder::BOTTOM_LEFT,
+      .valid = true,
+  };
+}
+
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
@@ -2148,6 +2214,7 @@ void LayoutOverlays(BrowserView* view) {
       surface->Position();
     }
     host->reveal.Layout();
+    UpdateLibraryAnchor(view);
     host->SyncZOrder();
   }
 }
@@ -2353,7 +2420,7 @@ bool RunAction(Window* window, std::string_view id) {
                             OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
-    host->ToggleLibrary();
+    host->ToggleLibrary("");
     return true;
   }
   if (id == "glance-expand" || id == "glance-split")
