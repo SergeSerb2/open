@@ -923,9 +923,9 @@ void CaptureLayout(base::WeakPtr<Window> owner,
           },
           window->GetWeakPtr(), path, scale, std::move(*layout.Find("result")),
           std::move(reply)));
-#if defined(USE_AURA)
-  // Aura's render pass also includes layers outside the window, such as the
-  // offscreen address toolbar in Compact Mode.
+#if defined(USE_AURA) || BUILDFLAG(IS_MAC)
+  // The render pass can include layers outside the window, such as the
+  // offscreen sidebar in Compact Mode.
   request->set_area(
       gfx::Rect(gfx::ScaleToRoundedSize(layer->bounds().size(), scale)));
 #endif
