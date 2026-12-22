@@ -407,12 +407,10 @@ void Control::DidGetUserInteraction(const blink::WebInputEvent& event) {
   // What the page does from here is the person's doing.
   action_ = base::MakeRefCounted<Action>();
   refused_.clear();
-  if (!InReach(web_contents())) {
-    holder_ = Holder::kNobody;
-    return;
-  }
   holder_ = Holder::kPerson;
-  TakenOver(web_contents());
+  if (!TakenOver(web_contents())) {
+    holder_ = Holder::kNobody;  // No agent can come here any more.
+  }
 }
 
 void Control::DidStartNavigation(content::NavigationHandle* handle) {

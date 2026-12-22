@@ -309,6 +309,9 @@ void Page::PrimaryPageChanged(content::Page&) {
 }
 
 void Page::Handle(Dict message) {
+  if (!host_) {
+    return;  // The last words of a page that is gone.
+  }
   if (auto id = message.FindInt("id")) {
     auto found = calls_.extract(*id);
     if (found.empty()) {

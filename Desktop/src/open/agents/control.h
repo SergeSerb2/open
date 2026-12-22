@@ -205,8 +205,9 @@ class Control : public content::WebContentsObserver,
 
 // In agents.cc. True if a connected agent can use this tab.
 bool InReach(content::WebContents* contents);
-// Ends the running commands in this tab, and shows the change.
-void TakenOver(content::WebContents* contents);
+// Ends the running commands in this tab, and shows the change. False if no
+// agent can use the tab.
+bool TakenOver(content::WebContents* contents);
 // The person answers one question at a time. `turn` ends it.
 void Enqueue(base::OnceCallback<void(base::ScopedClosureRunner turn)> ask);
 

@@ -77,7 +77,7 @@ The browser asks the person before the action happens. The rules hold at every l
    Filling a form does not ask: a text field, and a check box, radio button or list in a form with a submit button that works. The submit asks, and it judges the options that the agent chose. So one `fill` with `submit` gives one question.
 2. **Request** (`guard.cc`, `control.cc`). For 5 seconds after agent input, each POST, PUT, PATCH and DELETE waits in the browser process: requests of all frames and workers of the tab, form posts, and the same from tabs that it opened. A method in an override header counts. The waiting request is only the two ends of its pipes. If its frame, tab or worker goes away, it cannot start.
    - An unsafe request that is redirected to another site is judged again.
-   - `sendBeacon`, pings, reports and new WebSocket and WebTransport connections cannot wait. Open blocks them without a question in the cases where a request would ask. It blocks each changing `fetchLater()` in an agent's tab, and those of tabs that are gone while an agent has more than Read.
+   - `sendBeacon`, `fetchLater()`, pings, reports and new WebSocket and WebTransport connections cannot wait. Open blocks them without a question in the cases where a request would ask.
    - A request of a shared or service worker counts for the tabs of its site with agent input in the last 5 seconds. The strictest tab decides. Service workers that ran before an agent got more than Read restart, so that they get the guard too.
 3. **Browser actions.** Payment sheets, passkeys, permission prompts, file dialogs, `confirm()` and external apps always belong to the person.
 4. **Page tools.** Each call asks, unless the person allowed that tool on that site for the session. A tool that says it is `consequential`, that changed its description, or that is in a frame without a site always asks.
@@ -103,7 +103,7 @@ The browser asks the person before the action happens. The rules hold at every l
 - Change something with a GET, also as it opens. Read the data that the agent puts in an address.
 - Send on a WebSocket, WebTransport or WebRTC connection that is already open, on each new WebRTC connection, and on connections of its shared and service workers. WebTransport of other workers is open too.
 - Send while the agent types, on a site with permission for ordinary requests or on an open connection.
-- Wait. An action that starts later than 5 seconds after the agent's step, or as the page opens, is not the agent's step.
+- Wait. An action that starts later than 5 seconds after the agent's step, or as the page opens, is not the agent's step. The same is true for a `fetchLater()` that leaves later, for example with the next address.
 - Lie in a visible label, and send to its own site under that label, on a site with permission for ordinary requests. Put `_method=delete` in the body of a POST: the question says "send or change".
 - React to a click with a handler on a part of the page around the control. Open reads the control, not the handlers.
 - Tell another tab of the same site (`BroadcastChannel`), which then sends.
