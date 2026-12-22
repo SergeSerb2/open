@@ -790,38 +790,50 @@ async function run() {
           assert.equal(await main('chat.firstChild.data'), 'Discussion');
         });
 
-    await living('normalize_empty_translation_gap',
-        '<p id="p">Bonjour <b>monde</b> entier</p><p id="q">Encore <b>un</b> mot</p>' +
-        '<p id="r">Une</p><script>r.append(" autre", " petite", " phrase")</script>',
+    // An emptied text that normalize() drops looks the same as one that the
+    // page removed. The page wins, so nothing comes back without a merge.
+    await living('page_removes_an_emptied_text',
+        ['a', 'b', 'c', 'd', 'e', 'f'].map(id =>
+            `<p id="${id}">Bonjour <b>monde</b> entier</p>`).join(''),
         async ({main, next, apply, revert}) => {
-          await main('window.tail = p.lastChild; void 0');
           const batch = await next();
-          assert.equal(batch.pieces.length, 3);
-          await apply(batch, batch.pieces.map(piece => {
-            if (piece.text.includes('Bonjour')) return 'Hello <b i="0">world</b>';
-            if (piece.text.includes('Encore')) return 'Another <b i="0">one</b> word';
-            return 'OK';
-          }));
-          assert.equal(await main("tail.data === '' && q.lastChild.data === ' word'"), true);
-          await main('p.normalize(); q.lastChild.remove(); r.normalize()');
+          assert.equal(batch.pieces.length, 6);
+          await apply(batch, batch.pieces.map(() => 'Hello <b i="0">world</b>'));
+          assert.equal(await main('[a, b, c, d, e, f].every(x => x.lastChild.data === "")'), true);
+          await main(`a.lastChild.remove(); b.lastChild.remove(); b.append(' entier');
+              c.lastChild.replaceWith(' final'); d.append(' nouveau'); d.normalize();
+              e.replaceChildren('Nouveau'); f.innerHTML = ''`);
           await revert();
-          assert.equal(await main('p.innerHTML'), 'Bonjour <b>monde</b> entier');
-          assert.equal(await main('p.lastChild === tail'), true);
-          assert.equal(await main('q.innerHTML'), 'Encore <b>un</b>');
-          assert.equal(await main('r.textContent'), 'Une autre petite phrase');
+          assert.deepEqual(await main('[a, b, c, d, e, f].map(x => x.innerHTML)'), [
+            'Bonjour <b>monde</b>', 'Bonjour <b>monde</b> entier',
+            'Bonjour <b>monde</b> final', 'Bonjour <b>monde</b> nouveau',
+            'Nouveau', '',
+          ]);
         });
 
-    await living('page_replaces_text_with_an_empty_gap',
-        '<p id="p">Bonjour <b>monde</b> entier</p><p id="q">Encore <b>un</b> mot</p>',
+    await living('normalize_merged_run_with_emptied_texts',
+        '<p id="p">A</p><script>p.append(" la", " grande maison blanche", " du vieux village")</script>',
         async ({main, next, apply, revert}) => {
           const batch = await next();
-          await apply(batch, batch.pieces.map(piece =>
-              piece.text.includes('Bonjour') ? 'Hello <b i="0">world</b>' : 'One <b i="0">more</b>'));
-          assert.equal(await main("p.lastChild.data + q.lastChild.data"), '');
-          await main("p.replaceChildren('Nouveau'); q.innerHTML = ''");
-          await sleep(100);
+          await apply(batch, batch.pieces.map(() => 'OK'));
+          assert.equal(await main("p.firstChild.data === '' && p.textContent === 'OK'"), true);
+          await main('p.normalize()');
           await revert();
-          assert.equal(await main('p.innerHTML + "|" + q.innerHTML'), 'Nouveau|');
+          assert.equal(await main('p.textContent'), 'A la grande maison blanche du vieux village');
+        });
+
+    await living('move_into_skipped_shadow_roots',
+        '<p id="a">Bonjour</p><p id="b">Bonjour</p><p id="c">Bonjour</p>' +
+        '<div contenteditable><div id="x"></div></div><div id="y" translate="no"></div>' +
+        '<div id="z" contenteditable></div><script>window.moved = [a, b, c];' +
+        'x.attachShadow({mode: "open"}); y.attachShadow({mode: "open"});' +
+        'window.closedRoot = z.attachShadow({mode: "closed"})</script>',
+        async ({main, drain}) => {
+          await drain();
+          assert.equal(await main('moved.every(p => /EN:/.test(p.textContent))'), true);
+          await main('x.shadowRoot.append(moved[0]); y.shadowRoot.append(moved[1]); closedRoot.append(moved[2])');
+          await sleep(100);
+          assert.deepEqual(await main('moved.map(p => p.textContent)'), ['Bonjour', 'Bonjour', 'Bonjour']);
         });
 
     await living('live04_hover_keeps_translation', '<p id="p">Bonjour</p>',
