@@ -14,15 +14,19 @@ How to look at them: open `sheet.png` first. Then play the five videos. Then rea
 
 ## Rules that all five worlds share
 
+These rules are the plan. None of this is in the browser yet.
+
 **The seven steps.** 1 bring your tabs, 2 colors, 3 search, 4 block ads, 5 essentials, 6 default browser, 7 finish. The order is the same in each world.
 
 **Skip.** The step name and "Skip setup esc" stay on the screen from the first second. Esc goes to the finished window in less than one second. A skipped step keeps its safe default.
 
 **Keyboard and screen reader.** Each 3D action has a real control behind it, not a picture of one. Tab moves between controls. Arrow keys change a value. Enter confirms. The screen reader reads the plain question first ("Choose the colors of your first Space"), then the options. The 3D scene is marked as decoration. Drag actions always have a key: hold Space or press Enter.
 
-**No cut.** The last frame of the setup and the first frame of the browser are the same frame. The scene uses the true layout of the window (sidebar 285 pt, page inset 9 pt). At the end, the camera is square to the window, the 3D material fades from the interface in 300 ms, and the live window is already in its place below.
+**No cut.** The last frame of the setup and the first frame of the browser are the same frame. The final scene must use the true layout of the app window. My pictures use a layout that I drew for them (sidebar 285 pt, page inset 9 pt). I did not measure it in the app. At the end, the camera is square to the window, the 3D material fades from the interface in 300 ms, and the live window is already in its place below.
 
 **Your data stays on the computer.** Tab titles and icons go into the scene as local textures. Nothing is sent out.
+
+**True numbers only.** The scene shows a number only if the browser can count it, for example the imported tabs. The tracker numbers in the stories below need a check of the tab addresses against the block list. If we do not build that check, the scene shows no number.
 
 **Wow first, then calm.** Setup, site and film use the full world. In daily use, only color, material, icons and quiet motion stay. No daily motion is longer than 400 ms, and none repeats without an action from you.
 
@@ -59,7 +63,7 @@ Files: `1-elsewhere-signature.png`, `1-elsewhere-arrival.png`, `1-elsewhere.mp4`
 
 ### Landing page
 
-You see one closed door on the salt. The page has no menu at first. Scroll opens the door, and the light runs down the page and shows the headline. Each part of the page is one door with its own weather: Spaces, Split View (two doors side by side), Peek (a door that is open by a hand's width), agents (a door with a lamp on and somebody at work behind it). At the end, your local time sets the sky.
+You see one closed door on the salt. The page has no menu at first. Scroll opens the door, and the light runs down the page and shows the headline. Each part of the page is one door with its own weather. Split View is two doors side by side. Peek is a door that is open by a hand's width. Agents are a door with a lamp on, and somebody is at work behind it. At the end, your local time sets the sky.
 
 ### Film
 
@@ -142,9 +146,9 @@ Music: one steel comb, and the full tune arrives only at 0:50 with strings below
 
 ### Mark
 
-You look at the end of the cylinder. The red cylinder is the O, the comb comes in from the left, and the amber jewel is the sun.
+You look at the end of the cylinder. The round end is the O, the comb comes in from the left, and the cut amber jewel is the sun.
 **512:** ring with seven comb cuts and six pins. **64:** four cuts, no pins. **16:** a closed ring, two short cuts, the jewel.
-**In the scene:** it is the end cap of the cylinder. **Weak point:** the cuts can look like speed lines.
+**In the scene:** it is the end of the cylinder, with a brass ring and the jewel. The first version had a white ring and a round jewel, and it looked like the egg of world 4. **Weak point:** the cuts can look like speed lines.
 
 ### Cost
 
@@ -158,7 +162,7 @@ You look at the end of the cylinder. The red cylinder is the O, the comb comes i
 
 **Strongest point:** it is truly personal, because two people never hear the same tune. **Weakest point:** many people start a new browser with the sound off. The teeth and pins must be enough without sound.
 
-**Versions: signature 6, arrival 3.** The steel was green, the end cap was not visible, and the type on the plate was cut. The scroll had a white back.
+**Versions: signature 8, arrival 3.** The steel was green, the end cap was not visible, and the type on the plate was cut. The end cap then looked like an egg, so it is now brass with a cut jewel. The scroll had a white back.
 
 ---
 
@@ -176,7 +180,7 @@ Files: `3-lift-signature.png`, `3-lift-arrival.png`, `3-lift.mp4`
 | 6-16 s | 1 Tabs | Your tabs come in as patches. A sewing line runs along each one. | Each patch has a site icon. |
 | 16-26 s | 2 Colors | You run your hand along the stripes. The sun behind the cloth shows the true color. You pick yours. | The stripes are your Spaces. The color of the light in the full room changes. |
 | 26-31 s | 3 Search | You light the pilot flame. The valve has one position for each search engine. | Your choice. |
-| 31-37 s | 4 Block ads | You cut the sandbags. Each one has the name of a tracker company type. The floor moves. | The number of bags is from your imported tabs. |
+| 31-37 s | 4 Block ads | You cut the sandbags. Each one is one kind of tracker. The floor moves. | The number of bags is from your imported tabs. |
 | 37-44 s | 5 Essentials | You put up to eight things in the basket. | Your eight sites. |
 | 44-48 s | 6 Default | You untie the last rope. | |
 | 48-55 s | 7 Finish | You pull the burner. Two seconds of flame, and the ground goes away. | |
@@ -220,7 +224,7 @@ You stand below the balloon and look up. The round body is the O, the mouth is t
 
 **Strongest point:** the feeling. Your colors become the light in the room. **Weakest point:** balloons are a common picture for "freedom", and this is the least surprising world of the five.
 
-**Versions: signature 7, arrival 8.** The cloth was milky, then too shiny. The letters were too narrow. The clouds looked like mountains with snow until I built them from round domes.
+**Versions: signature 7, arrival 9.** The cloth was milky, then too shiny. The letters were too narrow. The clouds looked like mountains with snow until I built them from round domes. The far balloons had no ropes.
 
 ---
 
@@ -282,7 +286,7 @@ The white is the O. The yolk is the opening and the sun. The white is a soft squ
 
 **Strongest point:** nobody has seen a browser do this, and people will tell a friend. **Weakest point:** it is a joke first and a product second. Some people do not eat eggs, and some will find it silly.
 
-**Versions: signature 6, arrival 4.** The yolk was black, then salmon. The toast looked like wood. In the first video nothing happened in the second half.
+**Versions: signature 6, arrival 7.** The yolk was black, then salmon. The toast looked like wood. The handle did not touch the pan. In the first video nothing happened in the second half.
 
 ---
 
@@ -309,7 +313,7 @@ Files: `5-the-mess-signature.png`, `5-the-mess-arrival.png`, `5-the-mess.mp4`
 
 ### Landing page
 
-The page is a wall in the dark, and your pointer is the lamp. In front of it hangs a heap that you cannot read. When you scroll, the heap turns, and at each feature the shadow snaps into a clear picture: a split window, a small Peek, a folder, two hands at work for agents. The headline is also a shadow. It becomes sharp only when you are at the right place.
+The page is a wall in the dark, and your pointer is the lamp. In front of it hangs a heap that you cannot read. When you scroll, the heap turns. At each feature, the shadow becomes a clear picture: a split window, a small Peek, a folder. For agents, it is two hands at work. The headline is also a shadow. It becomes sharp only when you are at the right place.
 
 ### Film
 
@@ -362,10 +366,10 @@ If you want the safest choice that is still a "wow", take Elsewhere. If you want
 
 | Fact | Value | Status |
 |---|---|---|
-| Final still, 2560x1440 | {{STILLS}} | Measured on the M1 |
-| Video test, 1280x720 | {{MOTION}} | Measured on cloud computers with 8 CPU cores |
-| Video files | {{SIZES}} | Measured |
-| 4K film of 75 seconds, 24 frames per second | About 300 hours on one M1 at still quality, about 80 hours with fewer samples and denoise | Calculated from the still times |
+| Final still, 2560x1440 | 1.5 to 4.6 minutes for each frame. The signature of Lift is the exception: 11.6 minutes. The average is 3.7 minutes. | Measured on the M1 GPU, at low priority beside other work |
+| Video test, 1280x720 | 17 to 25 seconds for each frame in worlds 1, 2 and 4, about 45 in world 5, about 60 in world 3 | Measured on cloud computers with 8 CPU cores |
+| Video files, 6 seconds, 30 frames per second | 1.8 to 6.0 MB for each world | Measured |
+| 4K film of 75 seconds, 24 frames per second | About 250 hours on one M1 at still quality. Lift needs up to three times more. With a quarter of the samples: about 70 hours. | Calculated from the still times. The 70 hours are a **guess**. |
 | GPU load and download of the live version | The numbers in each world | **Guess.** No live version exists. The first task after the choice is a live test of the signature scene on the M1. |
 | Marks readable at 16 px | All five are closed rings at 16 px and after a blur | I checked the pixels myself. No other person was asked. |
 

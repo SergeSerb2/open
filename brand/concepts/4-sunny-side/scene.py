@@ -250,7 +250,8 @@ else:
         g.link(g.bump(g.math('ADD', g.math('MULTIPLY', g.noise(p, 1.6, 3), 0.4), g.math('MULTIPLY', flat, 0.25)), 0.12, 0.03), b.inputs['Normal'])
     pn = pan(14.4, 9.0, mat('enamel', enamel, rough=0.13, coat=0.7), (0, 0, -0.05), wall=0.62, r=0.22)
     tube('rim', [(x, y, 0.59) for x, y in rounded(14.4 + 0.36, 9.0 + 0.36, 0.4, 14)], 0.035, mat('steel rim', color=(0.8, 0.8, 0.8, 1), metal=1, rough=0.2), True)
-    hd = tube('handle', [(7.3, 0.4, 0.45), (8.6, 0.4, 0.8), (14, 0.4, 1.1)], 0.42, mat('handle', color=srgb('#ffc531'), rough=0.3, coat=0.5), kind='NURBS')
+    tube('tang', [(7.40, 0.4, 0.46), (8.2, 0.4, 0.66)], 0.17, mat('tang', color=(0.8, 0.8, 0.8, 1), metal=1, rough=0.25))
+    hd = tube('handle', [(7.60, 0.4, 0.50), (8.7, 0.4, 0.80), (14, 0.4, 1.1)], 0.42, mat('handle', color=srgb('#ffc531'), rough=0.3, coat=0.5), kind='NURBS')
     hd.scale = (1, 1, 0.7)
 
     # cooked white: a height field with a soft lip. The far corner has not set yet.

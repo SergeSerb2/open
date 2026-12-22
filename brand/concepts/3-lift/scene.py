@@ -271,7 +271,11 @@ if ARR:
         tube('fly', [top + Vector((math.cos(an) * 1.45, math.sin(an), 0)), Vector((math.cos(an) * 1.8, 1.2 + math.sin(an) * 1.8, 6.0))], 0.025, ROPE)
     for x, y, z, k, c in ((-62, 130, 6, 1.0, ['#e23b2e', '#fff3dc']), (70, 190, -22, 1.05, ['#1488c9', '#fff3dc', '#24408f']), (-150, 330, -40, 1.1, ['#1fa67a', '#ffb52b']), (124, 420, 52, 1.0, ['#ff7a1a', '#fff3dc', '#e23b2e']), (-34, 520, -78, 1.0, ['#24408f', '#ffb52b']), (28, 760, 26, 1.0, ['#e23b2e', '#ffb52b']), (23, 44, -17, 1.0, ['#e23b2e', '#ffb52b', '#fff3dc']), (-30, 72, 10, 1.0, ['#1488c9', '#fff3dc']), (52, 260, 24, 1.0, ['#1fa67a', '#fff3dc']), (-88, 240, 40, 1.0, ['#ff7a1a', '#24408f'])):
         balloon((x, y, z), k, c, x)
-        box('basket', (1.3, 1.3, 1.1), (x, y, z - 3.4), mat('wicker', color=srgb('#8a5a2c')))
+        box('basket', (1.7, 1.7, 1.3), (x, y, z - 3.4), mat('wicker', color=srgb('#8a5a2c')), bev=0.12)
+        for q in range(8):
+            an = q * math.pi / 4
+            c8, s8 = math.cos(an), math.sin(an)
+            tube('fly', [(x + 1.7 * k * c8, y + 1.7 * k * s8, z + 0.05), (x + max(-0.8, min(0.8, 1.2 * c8)), y + max(-0.8, min(0.8, 1.2 * s8)), z - 2.75)], 0.055, ROPE)
     camera((-3.2, -13.0, -0.6), (0.05, 0, 0.95), 22.5)
 else:
     if a.shot == 'signature':

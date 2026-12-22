@@ -71,11 +71,18 @@ if not ARR:
     H = PITCH * N + 0.5
     drum = lathe('drum', [(0.001, -H / 2), (RAD - 0.05, -H / 2), (RAD, -H / 2 + 0.05), (RAD, H / 2 - 0.05), (RAD - 0.05, H / 2), (1.62, H / 2), (1.58, H / 2 - 0.12), (0.75, H / 2 - 0.12)], M_lac, 256)
     drum.parent = cyl
-    # the end cap: a ring with an amber jewel in its opening. This is the mark of this world.
-    cap = lathe('cap', [(1.50, H / 2 - 0.12), (1.50, H / 2 + 0.05), (1.44, H / 2 + 0.10), (0.70, H / 2 + 0.10), (0.64, H / 2 + 0.05), (0.64, H / 2 - 0.12), (0.30, H / 2 - 0.12)], M_enam, 96)
+    # the end cap: a turned brass ring with a cut amber jewel in its opening. This is the mark of this world.
+    def turned(g, b):
+        o = g.n('ShaderNodeSeparateXYZ', Vector=g.coord('Object')).outputs
+        rad = g.math('SQRT', g.math('ADD', g.math('MULTIPLY', o[0], o[0]), g.math('MULTIPLY', o[1], o[1])))
+        g.link(g.bump(g.math('SINE', g.math('MULTIPLY', rad, 210.0)), 0.16, 0.004), b.inputs['Normal'])
+    M_turned = mat('turned brass', turned, color=srgb('#f0b850'), metal=1, rough=0.30)
+    cap = lathe('cap', [(1.50, H / 2 - 0.12), (1.50, H / 2 + 0.05), (1.44, H / 2 + 0.10), (0.70, H / 2 + 0.10), (0.64, H / 2 + 0.05), (0.64, H / 2 - 0.12), (0.30, H / 2 - 0.12)], M_turned, 128)
     cap.parent = cyl
-    M_amber = mat('amber', color=srgb('#ff9500'), rough=0.05, coat=1.0, emit=srgb('#ff8a00'), emit_k=0.35)
-    axle = lathe('axle', [(0.001, H / 2 + 0.36), (0.16, H / 2 + 0.33), (0.29, H / 2 + 0.24), (0.355, H / 2 + 0.08), (0.355, H / 2 - 0.1)], M_amber, 64)
+    M_amber = mat('amber', color=srgb('#c95a00'), rough=0.04, coat=1.0, emit=srgb('#ff9000'), emit_k=0.45)
+    axle_p = [(0.001, H / 2 + 0.40), (0.24, H / 2 + 0.40), (0.41, H / 2 + 0.26), (0.47, H / 2 + 0.12), (0.47, H / 2 - 0.1)]
+    axle = lathe('axle', axle_p, M_amber, 10)
+    axle.data.polygons.foreach_set('use_smooth', [False] * len(axle.data.polygons))
     axle.parent = cyl
     pm = pin_mesh()
     def add_pin(t, k, off):

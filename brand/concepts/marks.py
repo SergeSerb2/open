@@ -48,6 +48,13 @@ def m1(n):
     return svg(n, tile(n, blue) + rr(2, 1, 12, 14, 5.8, cream) + rr(4, 3, 8, 10, 3.8, '#12307f') + circ(8.5, 6.5, 2, '#ff8a1f'))
 
 
+def gem(cx, cy, R, r, k, tones):
+    """A cut stone seen from above: a flat table and k facets. It must not look like a yolk."""
+    P = lambda q, i: (cx + q * math.cos((i + 0.5) / k * math.tau), cy + q * math.sin((i + 0.5) / k * math.tau))
+    out = ''.join(poly([P(R, i), P(R, i + 1), P(r, i + 1), P(r, i)], tones[i % len(tones)]) for i in range(k))
+    return out + poly([P(r, i) for i in range(k)], tones[-1])
+
+
 # --- 2 Your Tune: comb on the left, cylinder on the right, the jewel between ---
 def m2(n):
     coral, cream, amber = '#e8452a', '#fff3e2', '#ffb21e'
@@ -55,10 +62,9 @@ def m2(n):
         R = 186
         slits = ''.join(rr(40, 116 + i * 48, 210, 15, 0, coral) for i in range(7))
         pins = ''.join(circ(256 + R * math.cos(a), 256 + R * math.sin(a), 11, '#ffc64a') for a in (-1.18, -0.62, -0.30, 0.22, 0.78, 1.06))
-        return svg(n, tile(n, coral) + pins + circ(256, 256, R, cream) + slits + circ(256, 256, 88, coral) + circ(256, 256, 56, amber)
-                   + '<path d="M222 246a36 36 0 0 1 22-24" stroke="#fff3cf" stroke-width="10" stroke-linecap="round" fill="none"/>')
+        return svg(n, tile(n, coral) + pins + circ(256, 256, R, cream) + slits + circ(256, 256, 88, coral) + gem(256, 256, 64, 36, 8, ('#ff9d0a', '#ffc23a', '#ffd766', '#ffb21e')))
     if n == 64:
-        return svg(n, tile(n, coral) + circ(32, 32, 24, cream) + ''.join(rr(7, y, 25, 3, 0, coral) for y in (17, 26, 35, 44)) + circ(32, 32, 12, coral) + circ(32, 32, 7.5, amber))
+        return svg(n, tile(n, coral) + circ(32, 32, 24, cream) + ''.join(rr(7, y, 25, 3, 0, coral) for y in (17, 26, 35, 44)) + circ(32, 32, 12, coral) + gem(32, 32, 8.4, 5, 8, ('#ffa816', '#ffc84a', '#ffb21e')))
     return svg(n, tile(n, coral) + circ(8, 8, 6.5, cream) + rr(1, 5, 4, 1, 0, '#f0927a') + rr(1, 10, 4, 1, 0, '#f0927a') + circ(8, 8, 3.8, coral) + circ(8, 8, 2.2, amber))
 
 

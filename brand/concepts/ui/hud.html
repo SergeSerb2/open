@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><!-- The two controls that are always on screen: the step and Skip. ?l=text&c=color -->
+<!doctype html><meta charset="utf-8"><!-- The two controls that are always on screen: the step and Skip. ?l=text&c=color&r=color of Skip -->
 <style>@font-face{font-family:UI;src:url(fonts/InstrumentSans.ttf);font-weight:400 700}*{margin:0}body{width:1280px;height:720px;position:relative;font:600 15.5px/1 UI;background:transparent;overflow:hidden}
 span{position:absolute;bottom:30px}#l{left:36px}#r{right:36px}i{font-style:normal;opacity:.62;font-weight:500;margin-right:10px}kbd{font:600 12px/1 UI;border:1.5px solid;border-radius:6px;padding:3px 6px 4px;margin-left:9px;opacity:.85}</style>
-<span id="l"></span><span id="r">Skip setup<kbd>esc</kbd></span><script>const q=new URLSearchParams(location.search);document.body.style.color='#'+q.get('c');const [n,...t]=q.get('l').split('|');l.innerHTML='<i>'+n+'</i>'+t.join('')</script>
+<span id="l"></span><span id="r">Skip setup<kbd>esc</kbd></span><script>const q=new URLSearchParams(location.search);document.body.style.color='#'+q.get('c');r.style.color='#'+(q.get('r')||q.get('c'));if(q.get('r'))l.style.textShadow='0 1px 10px #0009,0 0 2px #0006';const [n,...t]=q.get('l').split('|');l.innerHTML='<i>'+n+'</i>'+t.join('')</script>

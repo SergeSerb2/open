@@ -48,15 +48,20 @@ if W == 1:
 elif W == 2:
     floor('#f6cdbb', 0.5, z=-3.3)
     coral = mat('lacquer', color=srgb('#ea3d22'), rough=0.2, coat=1.0, coat_rough=0.05)
-    cream = mat('enamel', color=srgb('#fff1dc'), rough=0.25, coat=0.6)
+
+    def rings(g, b):
+        o = g.n('ShaderNodeSeparateXYZ', Vector=g.coord('Object')).outputs
+        rad = g.math('SQRT', g.math('ADD', g.math('MULTIPLY', o[0], o[0]), g.math('MULTIPLY', o[1], o[1])))
+        g.link(g.bump(g.math('SINE', g.math('MULTIPLY', rad, 210.0)), 0.16, 0.004), b.inputs['Normal'])
+    turned = mat('turned brass', rings, color=srgb('#f0b850'), metal=1, rough=0.30)
     gold = mat('brass', color=srgb('#ffc04a'), metal=1, rough=0.2)
     steel = mat('steel', color=(0.86, 0.87, 0.88, 1), metal=1, rough=0.34)
-    amber = mat('jewel', color=srgb('#ff8a00'), rough=0.08, coat=1, emit=srgb('#ff7a00'), emit_k=0.25)
+    amber = mat('jewel', color=srgb('#c95a00'), rough=0.05, coat=1, emit=srgb('#ff9000'), emit_k=0.45)
     top = Vector((0, 0, 0))
     lathe('cyl', [(1.62, -3.2), (1.62, -0.06), (1.56, 0.0), (1.30, 0.0)], coral, 160)
-    lathe('cap', [(1.30, 0.0), (1.30, 0.035), (1.26, 0.06), (0.62, 0.06), (0.58, 0.03), (0.56, -0.16), (0.001, -0.16)], cream, 160)
-    j = lathe('jewel', [(0.50 * math.cos(t), 0.50 * math.sin(t) * 0.85) for t in np.linspace(0, math.pi / 2 - 0.001, 14)], amber, 72)
-    j.location = (0, 0, -0.15)
+    lathe('cap', [(1.30, 0.0), (1.30, 0.035), (1.26, 0.06), (0.62, 0.06), (0.58, 0.03), (0.56, -0.16), (0.001, -0.16)], turned, 160)
+    j = lathe('jewel', [(0.001, 0.34), (0.26, 0.34), (0.44, 0.18), (0.50, 0.04), (0.50, -0.2)], amber, 10)
+    j.data.polygons.foreach_set('use_smooth', [False] * len(j.data.polygons))
     R = random.Random(8)
     for i in range(150):
         z, t = -0.17 - 0.2 * R.randint(0, 13), R.uniform(0, math.tau)
