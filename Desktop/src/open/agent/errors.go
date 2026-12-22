@@ -40,6 +40,7 @@ var nextStep = map[string]string{
 	"page_unavailable":    "The page changed or cannot be read. Try again.",
 	"paused":              "The person took over this tab. Wait until they press Continue in the sidebar.",
 	"protected_field":     "Agents cannot read or fill password, one-time code and card fields. Ask the person to fill it in the tab.",
+	"sidebar_locked":      "Open cannot add a Space for you now. The sidebar tells the person why. Ask them to look there.",
 	"space_locked":        "Your Space is locked. Ask the person to unlock it.",
 	"stale_ref":           "That control changed or is gone. Take a snapshot and use the new reference.",
 	"stopped":             "The person stopped this agent, or Open closed. Do not continue until they ask you to.",

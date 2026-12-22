@@ -6,7 +6,7 @@
 //          -> the five reference captures (.re/zen-capture/<state>.png):
 //             same rows, same order, same titles. Titles that contain the
 //             reference product's name use "Ben" (same advance width).
-//   ?state=essentials-selected | folders | spaces
+//   ?state=essentials-selected | peek | folders | spaces
 //          -> source-ported states with no capture.
 //   ?state=pager
 //          -> 12 Spaces with themes, 200 tabs in "Research", a locked Space
@@ -20,7 +20,7 @@ import type { Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, 
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "folders", "spaces", "pager"],
+  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -48,6 +48,7 @@ interface TabOptions {
   favicon?: string;
   unloaded?: boolean;
   changedUrl?: Tab["changedUrl"];
+  peek?: Tab["peek"];
   multiselected?: boolean;
   audible?: boolean;
 }
@@ -61,6 +62,7 @@ function tab(title: string, options: TabOptions = {}): Tab {
     favicon: options.favicon ?? null,
     unloaded: options.unloaded ?? false,
     changedUrl: options.changedUrl ?? null,
+    peek: options.peek ?? null,
     multiselected: options.multiselected ?? false,
     audible: options.audible ?? false,
   };
@@ -145,6 +147,15 @@ const kFixtures: Record<State, () => Fixture> = {
     oneSpace(
       [tab(kSplitRight, { changedUrl: { favicon: null, title: kWork } }), tab(kHome, { active: true }), tab(kGlance)],
       [tab(kSplitLeft), tab(kNotes)],
+    ),
+  peek: () =>
+    oneSpace(
+      [
+        tab(kWork, { favicon: kIconGreen, active: true, peek: { favicon: kIconOrange, title: kNotes } }),
+        tab(kHome, { peek: { favicon: null, title: kNotes } }),
+      ],
+      [tab(kNotes)],
+      [tab("Mail", { favicon: kIconBlue, peek: { favicon: kIconGreen, title: kNotes } }), tab("Calendar", { favicon: kIconGreen })],
     ),
   hover: () => ({ ...oneSpace([], [tab(kNotes), tab(kHome, { active: true })]), hover: kNotes }),
   "essentials-selected": () =>

@@ -34,6 +34,8 @@ export interface Tab {
   readonly sublabel?: string | null;
   // An outside agent uses this tab.
   readonly agent?: boolean;
+  // The top Peek of this tab: a badge with the favicon of its page.
+  readonly peek?: { readonly favicon: string | null; readonly title: string } | null;
 }
 
 export interface LiveFolderState {
@@ -151,6 +153,10 @@ export interface SidebarModel {
   readonly urlbarNewtab?: boolean;
   readonly showNewTab?: boolean;
   readonly newTabTop?: boolean;
+  // The lists are not complete yet.
+  readonly loading?: boolean;
+  // Why the sidebar is not saved or cannot change, or empty.
+  readonly notice?: string;
   readonly update?: "ready" | "overdue";
 }
 
@@ -179,6 +185,7 @@ export interface SidebarActions {
   continueAgent?(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
+  acceptSidebar?(): void; // mojom Sidebar.AcceptSidebar
   restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;

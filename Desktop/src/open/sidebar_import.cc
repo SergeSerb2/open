@@ -411,7 +411,7 @@ bool FitsImportBudget(const Dict& document) {
 std::optional<Dict> ImportBookmarks(Window* window, const List& tree) {
   auto* model =
       BookmarkModelFactory::GetForBrowserContext(window->GetProfile());
-  if (!model || !model->loaded() || !Budget().Visit(tree))
+  if (!SidebarRefusal(window).empty() || !model || !model->loaded() || !Budget().Visit(tree))
     return std::nullopt;
   auto* prefs = window->GetProfile()->GetPrefs();
   int limit = prefs->GetInteger("open.migration.bookmarks_max_tabs");
@@ -434,7 +434,7 @@ std::optional<Dict> ImportArcSidebar(Window* window,
   auto& spaces = WindowSpaces::From(window);
   int imported = 0, essentials = 0;
   Budget budget;
-  if (!budget.Visit(document))
+  if (!SidebarRefusal(window).empty() || !budget.Visit(document))
     return std::nullopt;
   // Reserve at most one additional overflow Space per profile with
   // favorites but no corresponding Space in its container.

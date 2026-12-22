@@ -19,6 +19,13 @@ struct Row {
   string? sublabel;
   // An outside agent uses this tab.
   bool agent;
+  Peek? peek;
+};
+
+// The top Peek of a tab, shown as a badge on its row.
+struct Peek {
+  string title;
+  string? favicon_url;
 };
 
 struct Folder {
@@ -110,6 +117,11 @@ struct SidebarModel {
   array<MediaCard> media_cards;
   bool show_new_tab;
   bool new_tab_top;
+  // The lists are not complete yet. Actions wait in the pipe until they are.
+  bool loading;
+  // Why the sidebar is not saved or cannot change (SidebarStore::Notice), or
+  // empty.
+  string notice;
   // An update installs at the next exit.
   bool update_ready;
   // It is a security update that has waited for 7 days.
@@ -239,6 +251,8 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   UpdateLiveFolder(string id, string? url, double interval_ms, int32 max_items, double time_range_ms);
   RetryLiveFolder(string id);
   DeleteFolder(string id);
+  // The user gives up a session that cannot be read.
+  AcceptSidebar();
 
   // Space pager. A swipe came to rest on this Space. The reply follows the
   // model that shows the result.
@@ -250,12 +264,8 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   RestartToUpdate();
 };
 
-// Bound only to the on-demand Glance controls in the owning window.
+// Bound only to the on-demand Peek controls in the owning window.
 enum GlanceAction { kClose, kExpand, kSplit };
-interface GlancePage {
-  ConfirmClose(bool pending);
-};
 interface Glance {
-  Observe(pending_remote<GlancePage> page);
   Run(GlanceAction action);
 };

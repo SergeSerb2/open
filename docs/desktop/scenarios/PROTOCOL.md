@@ -39,6 +39,7 @@ UTF-8 JSON, one object per line (`\n`), at most 16 MiB per line.
 - `id` is an integer chosen by the client. The response carries the same `id`. Events carry no `id`.
 - One connection runs its commands one at a time, in order.
 - A mutating command responds when its effect is committed to the model. Example: `tab.open` responds when the tab exists in the strip, not when its page has loaded. Wait for load with `tab.get` (`loading: false`) or the `tab.load_finished` event.
+- Open only: a command that reads or changes the sidebar waits while the store loads or migrates. `sidebar.store`, `sidebar.fault`, `window.list`, `window.new`, `window.focus`, `ui.state`, `ui.layout`, `events.subscribe` and `app.quit` answer at once.
 - Every client wait has an explicit timeout. On timeout, the runner reports the last state it read.
 
 ## 4. Errors
@@ -99,7 +100,7 @@ Clients treat every ID as opaque. A synced window shows the same `OpenTabId` as 
 - `active`: the tab is the active tab of `window`. In a split, the focused pane is active.
 - `live_in_window`: the window that holds the live page. In unsynced use it equals `window`.
 - `split`: `null` when the tab is not in a split.
-- `glance_parent` is set on a Glance tab. `glance` is set on a parent that has an open Glance.
+- `glance` is the protocol's name for a Peek. `glance_parent` is set on a Peek. `glance` is set on a parent that has an open Peek and names the top one; `ui.state.glance.depth` (Open only) is the number of Peeks in its stack.
 - `history` is present only when the read asks for it (`tab.get` with `history: true`). It comes from the `NavigationController`, loaded or not.
 
 ### Window
@@ -144,7 +145,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
                           "tab": "OpenTabId|null", "action": "…|null", "space": "SpaceId|null"}]},
   "content": {"tab": "OpenTabId", "live": true},
   "split": {"id": "SplitId", "layout": "vsep", "panes": [{"tab": "OpenTabId", "active": true}]},
-  "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false},
+  "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false, "depth": 1},
   "focus": {"area": "page|urlbar|sidebar|glance|popup|none", "tab": "OpenTabId|null"},
   "toasts": [{"kind": "shortcut-blocked|split-limit|…"}]
 }
@@ -212,6 +213,9 @@ None of these change page or browser state.
 | `tab.set_kind` | `tab, kind` | Pin, unpin, add to or remove from Essentials. Zen refusals → `rejected` |
 | `tab.move` | `tab, space` | Moves the tab to that Space, through the Space-run writer |
 | `sidebar.move` | `window, ids, section, [space], [folder], [neighbor], [before]` | Open only. The same `MoveItems` call as the sidebar page: tabs, or one folder, to `essential`, `pinned` or `normal`. A refusal → `rejected` with `data.reason`, and nothing moves |
+| `sidebar.store` | `[window]` | Open only. `{state, settled, id, durable, dirty, committed, notice}` of the sidebar store. `docs/desktop/spec/state-store.md` has the states. It answers at once, also while the store loads |
+| `sidebar.accept` | `window` | Open only. The "Use this sidebar" button of the state `failed` |
+| `sidebar.fault` | `step, count` | Open only. The next `count` steps of this kind fail, in every profile: `backup`, `write`, `crash-after-backup`, `slow-read` (3 s, for the next profile that opens), `slow-add` (1 s before more tabs of an import), or `none` |
 | `space.create` | `window, name, [icon], [container]` | `{space}`. Does not switch Space |
 | `space.activate` | `window, space` | Switches the window's Space |
 | `folder.create` | `tabs, name, [parent]` | `{folder}`. Pins the tabs, as Zen does (folders B2) |
@@ -243,6 +247,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `{surface: "sidebar", tab}` | The tab's sidebar row or Essentials tile in `window` |
 | `{surface: "pane", tab}` | The tab's content pane (split or single) |
 | `{surface: "page", tab, selector}` | The first element matching the CSS selector in the tab's page |
+| `{surface: "toast", tab, selector}` | Open only. An element of the toasts; `tab` is the active tab |
 
 ### 7.6 Extensions and dialogs
 
@@ -305,7 +310,8 @@ Every other row of the kbs tables gets an ID by one rule: the Zen key ID with a 
 | `tabs.select_recently_used_on_close` | `true`, `false` | `zen.tabs.select-recently-used-on-close` |
 | `spaces.wrap_around` | `true`, `false` | `zen.workspaces.wrap-around-navigation` |
 | `urlbar.replace_newtab` | `true`, `false` | `zen.urlbar.replace-newtab` |
-| `glance.activation_modifiers` | `shift`, `ctrl`, `alt`, `meta` | `zen.glance.activation-modifiers` |
+| `glance.activation_modifiers` | `ctrl`, `alt`, `meta`, `none`; Zen also `shift` | `zen.glance.activation-modifiers` |
+| `peek.shift_click`, `peek.other_sites` | boolean | none (Open only) |
 | `shortcuts.conflict.<action>` | `ask`, `browser`, `website` (default per kbs table) | `zen-website-conflict` on the `<key>` (`zen` there is `browser` here) |
 
 Only prefs that P0 scenarios or their negative controls set are listed. Negative controls may also set raw Zen prefs through the Zen backend; those are not protocol prefs.
@@ -348,7 +354,7 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `little_window.open` | `[url], [container]` | `{window}`. Opens a Little Open window (URL-bar-only when `url` is omitted) |
+| `little_window.open` | `[url], [container]` | `{window, is_little}`. Opens a Little Open window (URL-bar-only when `url` is omitted). Open shows a page that is already open instead: `window` is then the window that has it, and `is_little` is false for a normal window |
 | `little_window.state` | `window` | `{is_little, urlbar_only, sidebar_visible, width, height, open_in_space_visible, rendered}` |
 | `little_window.open_in_space` | `window, [space]` | `{window, space, tabs: [OpenTabId]}`. Moves Little Open tabs into the target Space of the regular synced window and closes Little Open |
 
@@ -463,8 +469,8 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `device_sync.project` | — | `{records: [{id, kind, digest, data}]}`. Projects current sidebar and container state into canonical sync records |
-| `device_sync.apply` | `records: [...]` | `{failed: [string]}`. Applies an incoming batch of sync records |
+| `device_sync.project` | `[uploaded], [profile]` | `{profile, records: [{id, kind, digest, data}]}`. Projects the sidebar and containers of a profile into sync records. `uploaded` is the map of the last records that the server has. Without `profile`, the last used profile answers |
+| `device_sync.apply` | `records, profile, [uploaded]` | `{profile, failed: [string], uploaded}`. Applies a batch to the profile it was made for. Refusals → `rejected`: `profile-unavailable`, `no-synced-window`, or a reason of the sidebar store |
 
 ### 12.16 Container-specific Essentials
 

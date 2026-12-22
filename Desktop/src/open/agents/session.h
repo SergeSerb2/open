@@ -66,6 +66,7 @@ class Session {
   void Respond(int id, State result);
   void Hello(const Dict& args, Reply reply);
   void Welcome(std::string key, Reply reply);
+  void Enter(std::string key, Reply reply);
   void SaveUse();
   void OnAnswer(std::optional<Level> level);
   void OnPromptGone();

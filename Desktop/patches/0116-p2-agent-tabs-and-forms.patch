@@ -26,11 +26,12 @@
  #include "open/tab_actions.h"
  #include "open/space_routing.h"
  #include "open/little_window.h"
-@@ -704,6 +705,7 @@
+@@ -705,6 +706,8 @@
    TRACE_EVENT1("navigation", "chrome::Navigate", "disposition",
                 params->disposition);
    CHECK(params);
++  // Before RouteLink, so that a link in an agent's tab opens no Peek.
 +  const auto agent_space = open_desktop::agents::KeepNewTab(*params);
    BrowserWindowInterface* source_browser = params->browser;
-   base::WeakPtr<tabs::TabInterface> glance_parent;
-   base::WeakPtr<tabs::TabInterface> split_parent;
+   const open_desktop::LinkRoute link_route = open_desktop::RouteLink(*params);
+   if (link_route.handled) {

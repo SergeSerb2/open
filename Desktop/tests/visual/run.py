@@ -57,6 +57,18 @@ def intruders(out: Path, pid: int, restart: bool) -> str:
     return ""
 
 
+def expected(expect: dict) -> dict:
+    """The journey's window rectangles, as points of the recorded region."""
+    dx, dy = WINDOW[0] - REGION[0], WINDOW[1] - REGION[1]
+    place = lambda r: [r["x"] + dx, r["y"] + dy, r["width"], r["height"]]
+    out = dict(expect)
+    for name in {"grows", "shrinks"} & set(out):
+        out[name] = place(out[name])
+    if "fills" in out:
+        out["fills"] = [{"rect": place(r), "sides": sides} for r, sides in out["fills"]]
+    return out
+
+
 def record(name: str, make, out: Path, helper: Path, url: str, scale: int) -> dict:
     journey = (ALL | CONTROL)[name]()
     out.mkdir(parents=True)
@@ -85,12 +97,16 @@ def record(name: str, make, out: Path, helper: Path, url: str, scale: int) -> di
             recorder = Recorder(out, helper, journey.limit, [browser._proc.pid], scale)
             steps = journey.steps(browser, url)
             while True:
+                journey.expect = {}
                 # The generator runs a step's input after its yield, so the
                 # stamp taken here is just before the input is sent.
                 try:
                     step = next(steps)
                 except StopIteration:
                     break
+                finally:
+                    if journey.expect:
+                        result["steps"][-1]["expect"] = expected(journey.expect)
                 result["steps"].append({"name": step, "sent": ticks()})
     except NotDriven as error:
         result["not_driven"] = str(error)

@@ -244,6 +244,25 @@
     stroke-linejoin: round;
     opacity: 0.6;
   }
+
+  /* Undo has five seconds to be found, so it says what it does. */
+  &[data-button-id='undo'] {
+    gap: 5px;
+    width: auto;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--open-toast-shortcut-bg);
+    color: inherit;
+    font-size: 13px;
+
+    &::before {
+      border-radius: 8px;
+    }
+    & > svg {
+      opacity: 1;
+    }
+  }
 }
 
 /* ==========================================================================

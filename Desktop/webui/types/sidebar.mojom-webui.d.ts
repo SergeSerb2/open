@@ -6,6 +6,11 @@ export interface ChangedUrl {
   title: string;
 }
 
+export interface Peek {
+  title: string;
+  faviconUrl: string | null;
+}
+
 export interface Row {
   id: string;
   name: string;
@@ -19,6 +24,7 @@ export interface Row {
   splitId: string | null;
   sublabel: string | null;
   agent: boolean;
+  peek: Peek | null;
 }
 
 export interface Folder {
@@ -109,6 +115,8 @@ export interface SidebarModel {
   mediaCards: MediaCard[];
   showNewTab: boolean;
   newTabTop: boolean;
+  loading: boolean;
+  notice: string;
   updateReady: boolean;
   updateOverdue: boolean;
 }
@@ -222,6 +230,7 @@ export interface SidebarRemote {
   openSpaceMenu(id: string): void;
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
+  acceptSidebar(): void;
   createNew(): void;
   createSpace(name: string, icon: string | null): void;
   renameSpace(id: string, name: string): void;
@@ -264,15 +273,7 @@ export enum GlanceAction {
   kSplit = 2,
 }
 
-export interface GlancePageRemote {}
-
-export class GlancePageCallbackRouter {
-  $: { bindNewPipeAndPassRemote(): GlancePageRemote };
-  confirmClose: { addListener(cb: (pending: boolean) => void): number };
-}
-
 export interface GlanceRemote {
-  observe(page: GlancePageRemote): void;
   run(action: GlanceAction): void;
 }
 

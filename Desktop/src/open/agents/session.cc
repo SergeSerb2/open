@@ -22,6 +22,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -300,13 +301,22 @@ void Session::ClosePrompt() {
 }
 
 void Session::Welcome(std::string key, Reply reply) {
+  // Before the sidebar is loaded, the agent's Space looks deleted.
+  SidebarStore::For(profile_.get())
+      ->WhenSettled(base::BindOnce(&Session::Enter, weak_.GetWeakPtr(),
+                                   std::move(key), std::move(reply)));
+}
+
+void Session::Enter(std::string key, Reply reply) {
   auto* window = Window();
   if (!window) {
     return std::move(reply).Run(base::unexpected("no_window"));
   }
+  if (EnsureSpace(window).empty()) {
+    return std::move(reply).Run(base::unexpected("sidebar_locked"));
+  }
   allowed_ = true;
   SaveUse();
-  EnsureSpace(window);
   Dict result;
   if (!key.empty()) {
     result.Set("key", key);
@@ -339,6 +349,9 @@ std::string Session::EnsureSpace(BrowserWindowInterface* window) {
   auto& spaces = WindowSpaces::From(window);
   auto entry = Load(profile_.get(), name_).value_or(Entry());
   if (entry.space.empty() || !spaces.Find(entry.space)) {
+    if (!SidebarStore::For(profile_.get())->Refusal().empty()) {
+      return "";
+    }
     entry.space = spaces.Create(window, name_, std::nullopt);
     Save(profile_.get(), name_, entry);
     spaces.NotifyChanged();
@@ -553,6 +566,9 @@ void Session::Open(const Dict& args, Reply reply) {
     params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   } else {
     const std::string space = EnsureSpace(window);
+    if (space.empty()) {
+      return std::move(reply).Run(base::unexpected("sidebar_locked"));
+    }
     if (spaces.Locked(space)) {
       return std::move(reply).Run(base::unexpected("space_locked"));
     }
