@@ -6,6 +6,7 @@ delegate in process, without sending any system input.
 """
 
 import argparse
+import json
 import subprocess
 import tempfile
 import traceback
@@ -131,7 +132,13 @@ def exercise(browser, fixtures, name, helper):
         little = None
     else:
         (browser.profile_dir / "reopen").touch()
-        wait_until((browser.profile_dir / "reopened").exists, what="Dock delegate returned")
+        log = browser.profile_dir / "reopened"
+        wait_until(log.exists, what="Dock delegate returned")
+        calls = json.loads(log.read_text())
+        print(name, "visible normal window numbers before each reopen", calls, flush=True)
+        assert len(calls) == (2 if action == "dock_twice" else 1) and not calls[0], calls
+        if action == "dock_twice":
+            assert calls[1], "no normal window visible at second Dock reopen"
 
     restored = check_session(call, tabs, little=little, promoted=promoted, blank=blank)
     if returned is not None:
@@ -167,10 +174,12 @@ def main():
                             "-Wall", source, "-framework", "AppKit", "-o", helper], check=True)
         for name in flows:
             fixtures = FixtureServer()
+            # Dock reopen depends on AppKit visibility. Run those cases with
+            # real windows under the screen lock.
+            flags = [] if "dock" in name else ["--headless", "--screen-info={3200x2000}"]
             browser = OpenBackend(args.open_binary, fixture_origin=fixtures.origin,
                                   log_dir=args.out_dir / name,
-                                  extra_args=["--headless", "--screen-info={3200x2000}",
-                                              "--open-crash-window-ms=30000"])
+                                  extra_args=[*flags, "--open-crash-window-ms=30000"])
             try:
                 exercise(browser, fixtures, name, helper)
                 print(name, "PASS", flush=True)

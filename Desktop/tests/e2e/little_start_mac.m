@@ -15,13 +15,33 @@ static void WaitForReopen(NSString* directory) {
     if (![delegate respondsToSelector:
                       @selector(applicationShouldHandleReopen:hasVisibleWindows:)])
       return;
+    // The socket verified that Little is the only browser window. It has
+    // the same native class as a normal window, so exclude that instance.
+    Class browser = NSClassFromString(@"BrowserNativeWidgetWindow");
+    NSWindow* little = nil;
+    for (NSWindow* window in NSApp.windows) {
+      if ([window isKindOfClass:browser] && !window.parentWindow &&
+          window.visible && !window.miniaturized) {
+        little = window;
+        break;
+      }
+    }
+    NSMutableArray* calls = [NSMutableArray array];
     int count = getenv("OPEN_TEST_REOPEN_TWICE") ? 2 : 1;
-    for (int i = 0; i < count; ++i)
-      [delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
-    [@"done" writeToFile:[directory stringByAppendingPathComponent:@"reopened"]
-               atomically:YES
-                 encoding:NSUTF8StringEncoding
-                    error:NULL];
+    for (int i = 0; little && i < count; ++i) {
+      NSMutableArray* visible = [NSMutableArray array];
+      for (NSWindow* window in NSApp.windows) {
+        if (window != little && [window isKindOfClass:browser] &&
+            !window.parentWindow && window.visible && !window.miniaturized)
+          [visible addObject:@(window.windowNumber)];
+      }
+      [calls addObject:visible];
+      [delegate applicationShouldHandleReopen:NSApp
+                           hasVisibleWindows:visible.count > 0];
+    }
+    NSData* log = [NSJSONSerialization dataWithJSONObject:calls options:0 error:NULL];
+    [log writeToFile:[directory stringByAppendingPathComponent:@"reopened"]
+           atomically:YES];
   });
 }
 
