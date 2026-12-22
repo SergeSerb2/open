@@ -818,6 +818,10 @@ void Layout(Window* window, Reply reply) {
   reply_layout.Set("screen", MacScreenGeometry(view));
   if (auto* access = BrowserViewExclusiveAccessContext::From(window))
     reply_layout.Set("exit_notice", access->IsExclusiveAccessBubbleDisplayed());
+  auto* focused_view = view->GetFocusManager()->GetFocusedView();
+  const bool side_panel_focused = view->side_panel() && focused_view &&
+                                  view->side_panel()->Contains(focused_view);
+  reply_layout.Set("side_panel_focused", side_panel_focused);
   reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
   reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif
