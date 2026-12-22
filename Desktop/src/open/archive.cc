@@ -209,6 +209,12 @@ void Archive::Opened(tabs::TabInterface* tab) {
 void Archive::DropReopened() {
   if (reopened_.empty())
     return;
+  // No session is written while the store holds the last one.
+  if (SidebarStore::For(profile_)->NeedsLastSession()) {
+    drop_reopened_.Start(FROM_HERE, kSessionDelay, this,
+                         &Archive::DropReopened);
+    return;
+  }
   database_.AsyncCall(base::IgnoreResult(&ArchiveDatabase::Remove))
       .WithArgs(std::vector<std::string>(reopened_.begin(), reopened_.end()));
   reopened_.clear();

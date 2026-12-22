@@ -1204,6 +1204,39 @@ class Flows:
         wait_until(lambda: self.state()["settled"], what="migration decided")
         assert self.shape() == shape, self.shape()
 
+    def check_archive_unread(self):
+        """The Archive keeps its copy of a tab that no session file has yet."""
+        self.fill()
+        gone = self.page("kept")
+        order = self.normal()
+        self.call("tab.close", tab=gone)
+
+        def archived():
+            rows = self.call("archive.list", window=self.window, limit=1000)["rows"]
+            return gone in [row["id"] for row in rows]
+
+        wait_until(archived, timeout=8, what="closed tab in the Archive")
+        wait_durable(self.browser, [self.root])
+        self.browser.quit()
+        self.downgrade({tab: i for i, tab in enumerate(order)})
+        newest = self.sessions()[-1]
+        if not self.negative:
+            newest.chmod(0)
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        wait_until(lambda: self.state()["settled"], what="migration decided")
+        space = self.call("sidebar.tree", window=self.window)["spaces"][0]["id"]
+        done = self.call("archive.restore", window=self.window, ids=[gone], space=space)
+        assert done["restored"] == 1, done
+        # The Archive deletes its copy after ten seconds.
+        time.sleep(12)
+        self.browser.quit()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.target(archived(), True, "a tab from the Archive after a quit without a session")
+        if newest.exists():
+            newest.chmod(0o600)
+
     def check_damaged_record(self):
         """Findings 5 and 10: one damaged record does not pass for an empty one."""
         shape = self.fill()

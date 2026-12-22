@@ -6,7 +6,7 @@ One store per profile owns the sidebar. A window, a setting, a crash or a restar
 
 | Promise | Kept by |
 |---|---|
-| The last session is given up only after a good store file is on disk, or after a complete read that found no sidebar | `SidebarStore::ReleaseLastSession()`. `HoldLastSession` keeps the files until then, also when the history is deleted |
+| The last session is given up only after a good store file is on disk, or after a complete read that found no sidebar | `SidebarStore::ReleaseLastSession()`. `HoldLastSession` keeps the files until then, also when the history is deleted. The Archive keeps its copy of a reopened tab until then |
 | Input that cannot be read is never taken for empty, and never deleted or replaced before the store is safe | `ReadWindowRecord()`, `ReadTabRecord()`, the read status of `CommandStorageBackend`, the read-only states of `SidebarFile` |
 | A document that lacks a stored pin or split is not written, unless something in a window removed it | `SidebarFile::Write()`. Only `SidebarStore::Release()` and the removal of a container name what may go |
 | A split is one row | `Valid()` in `sidebar_file.cc` |
