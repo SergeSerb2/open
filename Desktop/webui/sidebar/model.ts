@@ -126,13 +126,17 @@ export interface DownloadProgress {
   readonly eventFilename: string;
 }
 
-// The colors of one Space as CSS colors, one per color scheme. The browser
-// resolves them, so the window frame paints the same values.
+export type Stops = readonly [string, string, string];
+
+// Three vertical window-fill stops (top, middle, bottom) per color scheme, as
+// CSS colors, plus primary accent and weave opacity (0..1). The browser
+// resolves them, so the sidebar and the window frame paint the same values.
 export interface SpaceTheme {
-  readonly light: string;
-  readonly dark: string;
+  readonly light: Stops;
+  readonly dark: Stops;
   readonly accentLight: string;
   readonly accentDark: string;
+  readonly texture: number;
 }
 
 // The list of one Space for the pager.

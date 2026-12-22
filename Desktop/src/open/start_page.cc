@@ -582,7 +582,7 @@ sk_sp<cc::PaintShader> Weave(gfx::Point origin) {
 
 void StartPage::OnPaint(gfx::Canvas* canvas) {
   const bool dark = IsDarkTheme(this);
-  canvas->DrawColor(FrameColor(window(), dark));
+  PaintFrameBackground(canvas, this, browser_view_);
 
   const float w = width(), h = height();
   const float scale = std::max(1.f, w / kFullSize);
@@ -634,11 +634,15 @@ void StartPage::OnPaint(gfx::Canvas* canvas) {
     canvas->Restore();
   }
 
-  gfx::Point origin;
-  views::View::ConvertPointToWidget(this, &origin);
-  cc::PaintFlags weave;
-  weave.setShader(Weave(origin));
-  canvas->DrawRect(gfx::RectF(GetLocalBounds()), weave);
+  const double texture = GetFrameFill(window(), dark).texture;
+  if (texture > 0) {
+    gfx::Point origin;
+    views::View::ConvertPointToWidget(this, &origin);
+    cc::PaintFlags weave;
+    weave.setShader(Weave(origin));
+    weave.setAlphaf(static_cast<float>(std::clamp(texture, 0., 1.)));
+    canvas->DrawRect(gfx::RectF(GetLocalBounds()), weave);
+  }
 }
 
 StartPage* Active(BrowserView* browser_view) {

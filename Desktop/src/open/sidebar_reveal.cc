@@ -208,6 +208,7 @@ void SidebarReveal::Finish() {
   offset_ = phase_ == Phase::kHidden ? HiddenOffset() : 0;
   Apply();
   SyncInput();
+  SyncFrameGeometry();
 }
 
 void SidebarReveal::Relayout(bool reflow) {
@@ -232,6 +233,7 @@ void SidebarReveal::Layout() {
     offset_ = phase_ == Phase::kHidden ? HiddenOffset() : 0;
   Apply();
   SyncInput();
+  SyncFrameGeometry();
 }
 
 void SidebarReveal::Apply() {
@@ -415,9 +417,28 @@ void SidebarReveal::SyncPresentation() {
     SetHovered(false);
 }
 
+void SidebarReveal::SyncFrameGeometry() {
+  auto* region = strip();
+  auto* sidebar = region ? region->GetViewByID(kSidebarViewId) : nullptr;
+  if (!sidebar)
+    return;
+  gfx::Point origin;
+  views::View::ConvertPointToTarget(sidebar, view_, &origin);
+  const int top = origin.y();
+  const int height = view_->height();
+  if (frame_top_ == top && frame_height_ == height)
+    return;
+  frame_top_ = top;
+  frame_height_ = height;
+  SetSidebarFrameGeometry(region, top, height);
+}
+
 void SidebarReveal::PageAttached() {
   SetSidebarHovered(strip(), hovered_);
   SetSidebarPresentation(strip(), page_card_, concealed_);
+  frame_top_ = -1;
+  frame_height_ = -1;
+  SyncFrameGeometry();
 }
 
 bool SidebarReveal::PointerOrFocusInside() const {

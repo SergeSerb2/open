@@ -406,6 +406,13 @@ void SetSidebarPresentation(views::View* region, bool card, bool concealed) {
   }
 }
 
+void SetSidebarFrameGeometry(views::View* region, int top, int height) {
+  auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetFrameGeometry(top, height);
+  }
+}
+
 bool GlanceParentInteractive(views::View* contents) {
   auto* overlay = static_cast<Overlay*>(contents->GetViewByID(kGlanceViewId));
   return !overlay || overlay->interactive();

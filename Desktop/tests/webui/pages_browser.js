@@ -8,7 +8,7 @@
 import {RELEASES} from './pages_releases.js';
 
 const query = new URLSearchParams(location.search);
-const color = (light, dark, accent) => ({light, dark, accentLight: accent, accentDark: accent});
+const color = (light, dark, accent) => ({light: [light, light, light], dark: [dark, dark, dark], accentLight: accent, accentDark: accent, texture: 1});
 const SPACES = {sky: color(0xd4e7f7, 0x233341, 0x5ca4e0), flame: color(0xffd5be, 0x502611, 0xff5e0a), meadow: color(0xcee1d4, 0x192f20, 0x2b7d44), none: null};
 const KEYS = {
   own: [['Ctrl', 'T'], ['Ctrl', '2'], ['Shift', 'Click'], ['Ctrl', 'Alt', 'V'], ['Ctrl', 'Alt', 'C']],

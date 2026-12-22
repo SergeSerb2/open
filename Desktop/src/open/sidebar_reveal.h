@@ -110,6 +110,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   void Leave();
   void SetHovered(bool hovered);
   void SyncPresentation();
+  void SyncFrameGeometry();
   bool PointerOrFocusInside() const;
   void UpdateBubbles();
   void UpdateMenus();
@@ -136,6 +137,8 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   // The page's last presentation.
   bool page_card_ = false;
   bool concealed_ = false;
+  int frame_top_ = -1;
+  int frame_height_ = -1;
   std::optional<std::vector<gfx::RectF>> input_;
   base::RepeatingTimer poll_;
   base::OneShotTimer leave_;

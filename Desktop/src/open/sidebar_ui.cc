@@ -243,6 +243,12 @@ class SidebarUI::Handler
     }
   }
 
+  void SetFrameGeometry(int top, int height) {
+    if (page_.is_bound()) {
+      page_->SetFrameGeometry(top, height);
+    }
+  }
+
   void NewSpace() {
     if (page_.is_bound()) {
       page_->EditSpace(nullptr);
@@ -557,9 +563,10 @@ class SidebarUI::Handler
       page->id = space.id;
       page->essentials = EssentialsKey(space);
       if (const auto colors = SpaceColors(space)) {
-        page->theme =
-            mojom::SpaceTheme::New(colors->light, colors->dark,
-                                   colors->accent_light, colors->accent_dark);
+        page->theme = mojom::SpaceTheme::New(
+            std::vector<uint32_t>(colors->light.begin(), colors->light.end()),
+            std::vector<uint32_t>(colors->dark.begin(), colors->dark.end()),
+            colors->accent_light, colors->accent_dark, colors->texture);
       }
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
@@ -1434,6 +1441,12 @@ void SidebarUI::SetImplicitHover(bool hovered) {
 void SidebarUI::SetPresentation(bool card, bool concealed) {
   if (handler_) {
     handler_->SetPresentation(card, concealed);
+  }
+}
+
+void SidebarUI::SetFrameGeometry(int top, int height) {
+  if (handler_) {
+    handler_->SetFrameGeometry(top, height);
   }
 }
 
