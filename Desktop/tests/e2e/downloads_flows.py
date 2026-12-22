@@ -1253,15 +1253,16 @@ class Flows:
                 what="resume1 paused",
             )
 
-            # Restart browser on the same profile so the paused download is
-            # restored from history (TYPE_HISTORY_IMPORT).
-            self.browser.quit()
+            # Confirming a normal quit on Mac cancels the download. Simulate
+            # an interruption with the paused file still on disk instead.
+            partial = self.browser.profile_dir / "TestDownloads" / "resume1.bin.crdownload"
+            wait_until(lambda: partial.is_file() and partial.stat().st_size > 0,
+                       timeout=10, what="paused partial file")
+            self.browser.kill()
             self.browser.relaunch()
             self.window = wait_until(
-                lambda: next(
-                    (w["id"] for w in self.call("window.list") if w.get("active_tab")),
-                    None,
-                ),
+                # The start page can have a working sidebar but no active tab.
+                lambda: next((w["id"] for w in self.call("window.list")), None),
                 timeout=15,
                 what="restarted window ready",
             )
