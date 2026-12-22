@@ -128,10 +128,15 @@ option for a new local comparison.
   separate ticket replays the four Ninja commands serially on the M5 and
   checks each pair with `cmp`. The coordinator rejects a
   proof without a local action sample. Keep the proof log and object hashes.
-- The scheduler and worker use large machines, each billed at twice the
-  default rate. Proof uses one worker. The full wave defaults to ten workers
-  with eight slots each and a four-hour lifetime. Use `--workers 1` for a
-  small incremental build. Before each wave, the coordinator checks the
+- Use `--workers 1` for small incremental builds. This also works when
+  the worker cannot reach a separate scheduler over SSH. The scheduler
+  and a four-slot worker share one large Linux sandbox. Each has its own
+  cache. The worker connects over loopback. The proof and timed rebuilds
+  use this setup automatically.
+- The full wave defaults to ten workers with eight slots each and a
+  separate scheduler. All machines are large and each costs twice the
+  default rate. The build wave has a four-hour lifetime.
+  Before each wave, the coordinator checks the
   cost for its full lifetime against the remaining task and account limits.
   The kit uses `--no-env --no-monitoring --no-snapshots`.
   Check `boat billing` before and after each wave. Keep the cumulative
