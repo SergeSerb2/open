@@ -10,6 +10,7 @@ bool ValidateShare(const base::DictValue& document);
 base::DictValue SerializeSpace(BrowserWindowInterface* window,
                                const std::string& id);
 bool ImportShare(BrowserWindowInterface* window,
-                 const base::DictValue& document);
+                 const base::DictValue& document,
+                 std::string* created_space = nullptr);
 }  // namespace open_desktop
 #endif

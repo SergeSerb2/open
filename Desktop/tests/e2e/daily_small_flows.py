@@ -244,6 +244,47 @@ class Flows:
             timeout=5, what="clicking preview item activated tab",
         )
 
+    def little_window_details(self):
+        # 1. Developer toolbar never shows in a Little window even on localhost/127.0.0.1.
+        local_url = f"{self.fixtures.loopback_origin}/p/local-dev"
+        little = self.call("little.open", url=local_url)
+        little_win = little["window"]
+        little_tab = little["tab"]
+        self.browser.wait_for_load(little_tab, expected_url=local_url)
+        ui = self.call("ui.state", window=little_win)
+        dev = ui.get("developer_toolbar") or {}
+        assert not dev.get("visible", False), f"dev toolbar shown in Little window: {ui}"
+
+        # 2. Importing a shared Space from a Little window closes it and shows the Space in main.
+        share_id = "AAAA-BBBB-CCCC-DDDD"
+        self.fixtures.shares[share_id] = {
+            "version": "1",
+            "shared": {
+                "type": "space",
+                "name": "From Little",
+                "items": [{"url": self.fixtures.url("p/shared-page"), "label": "Shared Page"}],
+            },
+        }
+        self.call("pref.set", name="share.base_url", value=self.fixtures.origin)
+        share_url = self.fixtures.url(f"space/{share_id}")
+        self.call("tab.navigate", tab=little_tab, url=share_url)
+        wait_until(
+            lambda: self.call("share.overlay_state", tab=little_tab)["visible"],
+            timeout=8, what="share overlay visible in Little window",
+        )
+        self.call("share.overlay_accept", tab=little_tab)
+        wait_until(
+            lambda: all(w["id"] != little_win for w in self.call("window.list")),
+            timeout=8, what="Little window closed after shared Space import",
+        )
+        wait_until(
+            lambda: any(
+                sp["name"] == "From Little" and sp["active"]
+                for sp in self.call("sidebar.tree", window=self.window)["spaces"]
+            ),
+            timeout=8, what="imported Space active in main window",
+        )
+
 
 FLOWS = [name for name in vars(Flows) if not name.startswith("_")]
 
