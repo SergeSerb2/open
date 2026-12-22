@@ -728,9 +728,16 @@ class Flows(BrowserFlows):
         self.query("explained")
         assert self.note() == ""
         self.key("Escape")
-        self.call("settings.open", pane="search")
+
+    def check_explained_settings(self):
+        self.query("settings")
+        assert "About these results" in self.note(), self.note()
+        self.click_popup("[data-open=urlbar-notification-buttons] button:first-child")
+        wait_until(lambda: (s := self.call("settings.state"))["open"] and s["pane"] == "search",
+                   timeout=5, what="Search in Settings")
         wait_until(lambda: self.call("settings.rendered", selector="#search-results-info"),
                    timeout=5, what="results text in Settings")
+        assert not self.bar()["open"], self.bar()
         self.call("settings.close")
 
     def check_notification(self):
