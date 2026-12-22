@@ -388,7 +388,7 @@ class Control(Journey):
 
     detect.py must fail every `bad-` step and must not fail a `good-` step."""
 
-    SETUP = """(() => { window.play = (ms, f) => { const s = performance.now(); requestAnimationFrame(function g(t) {
+    SETUP = """(() => { window.play = (ms, f) => { let s; requestAnimationFrame(function g(t) { s ??= t;
       const p = Math.min(1, Math.max(0, t - s) / ms); f(p, 1 - (1 - p) ** 3); if (p < 1) requestAnimationFrame(g); }); };
       window.frames_ = (n, on, off) => requestAnimationFrame(function g() {
         if (n-- > 0) { on(); requestAnimationFrame(g); } else off(); });

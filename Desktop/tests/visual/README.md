@@ -64,6 +64,9 @@ screen during fullscreen entry, which affects the general edge detector.
 ## Pane and drag checks
 
 - `glance` checks the growing card for white even when it moves (`white`), a card that appears at full size (`plate`), and missing page edges at rest (`band`). Both Escape and a page calling `window.close()` must shrink the card (`snap`) and restore contrast outside it gradually (`backdrop`).
+- `leap` marks a Peek that closes, or a split pane, that goes more than a fifth of its way in one 120 Hz refresh. It means that the clock of the animation started before its first picture. A picture that comes twice in the middle of the movement is a missed refresh and does not count.
+- `blink` marks a Peek whose page shows, disappears behind its cover and shows again.
+- A `flash` in a Peek counts when the card has its full size and its page does not show yet. The dimmed page behind it does not count.
 - `split-view` checks that the page borders move through at least three distinct positions on create and close. In Open, the sidebar rows must change by the time the panes reach their destination (`late-row`). During each divider drag the rightmost magenta border must stay within one point of its original position (`edge-slip`).
 - Use `peek_flows.py` in the e2e directory for `fills`, `split_sizes`, `interrupt`, `split_interrupted` and `idle`. These check page layout and what remains after a second action.
 
@@ -84,12 +87,15 @@ The input path is in `Drag.steps` in `journeys.py`. Keep inspecting future flags
 
 ## Read a verdict
 
-FAIL means that the picture shows a fault, not that Open is worse: compare with Zen in the same row and look at `events.jpg`. A new page that is blank before its first paint fails in both. PASS means that nothing was found and no gap between frames was over 2 refreshes; a fault shorter than `blind_ms` can still be missed. INCONCLUSIVE means that the capture has a longer gap, that nothing changed, or that another application disturbed all three takes. A kind with a question mark, such as `flicker?`, was seen while two pages pass over each other: look at `events.jpg`, because it can be the passing content or a real fault.
+FAIL means that the picture shows a fault, not that Open is worse: compare with Zen in the same row and look at `events.jpg`. A new page that is blank before its first paint fails in both. PASS means that nothing was found and no gap between frames was over 2 refreshes; a fault shorter than `blind_ms` can still be missed. INCONCLUSIVE means that the capture has a longer gap, that nothing changed, or that another application disturbed all three takes. A kind with a question mark, such as `flicker?`, was seen while a Peek and the page behind it pass over each other: look at `events.jpg`, because it can be the passing content or a real fault.
 
 "First" and "last" are the times from just before the input is sent to the first and last frame that changed. They include the socket or Marionette call.
 
 ## Limits
 
+- The checks use one pixel for each point, also when the display has two. Distances and areas in `verdict.json` are in points.
+- In a split step, content that moves together with a page edge is not a `flicker` or a `jump`. Pages a and b draw the same blue box, so a box of one page can still arrive where the other page had its box. Look at the page letter in the box.
+- During fullscreen entry and exit macOS fades between two pictures of the window. Every content is double for that time. This is not a second pane.
 - `window-resize` sets the window frame at each refresh. It is not the system's live resize with a held mouse button.
 - `drag` stays in the sidebar. Past its edge the app starts a system drag, which follows the real mouse. The manual steps are in `Desktop/tests/e2e/drag_flows.py`.
 - Zen shows its drag feedback for `tab-drag`, but a Marionette drag does not finish the drop.
