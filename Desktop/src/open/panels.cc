@@ -4935,7 +4935,9 @@ void Panels::LayoutChanged() {
   const bool collapsed = !prefs->GetBoolean(kSidebarExpanded);
   if (auto* strip = owner_->vertical_tab_strip_region_view_for_testing())
     strip->InvalidateLayout();
-  if (vertical && vertical->IsCollapsed() != collapsed)
+  // A strip that still collapses is not collapsed yet. Compare where it goes.
+  if (vertical && (vertical->GetCollapseState() !=
+                   tabs::VerticalTabStripCollapseState::kExpanded) != collapsed)
     vertical->RequestCollapse(collapsed);
   if (overlay_)
     overlay_->Update();
