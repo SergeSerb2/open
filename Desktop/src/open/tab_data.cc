@@ -1,11 +1,10 @@
 #include "open/tab_data.h"
 
 #include "open/live_folders.h"
+#include "open/sidebar_store.h"
 
 #include <algorithm>
-#include <array>
 #include <map>
-#include <tuple>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -24,6 +23,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -37,16 +37,18 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "ui/gfx/geometry/point_conversions.h"
 
 namespace open_desktop {
 namespace {
 
 constexpr char kLockTab[] = "open.lock-tab";
-constexpr char kFoldersPref[] = "open.folders";
 
 using OpenTabIndex = std::map<OpenTabId, tabs::TabHandle>;
 OpenTabIndex& Index() {
@@ -211,6 +213,9 @@ bool DeleteContainer(Profile* profile, const std::string& id) {
       spaces->ClearContainer(window, id);
     }
   }
+  // The configuration needs the container's record.
+  auto* partition = profile->GetStoragePartition(
+      ContainerStoragePartitionConfig(profile, id));
   auto* prefs = profile->GetPrefs();
   if (prefs->FindPreference("open.space_routing")) {
     ScopedDictPrefUpdate routing(prefs, "open.space_routing");
@@ -238,6 +243,11 @@ bool DeleteContainer(Profile* profile, const std::string& id) {
     }
   }
   prefs->CommitPendingWrite();
+  partition->ClearData(content::StoragePartition::REMOVE_DATA_MASK_ALL,
+                       blink::StorageKey(), base::Time(), base::Time::Max(),
+                       base::DoNothing());
+  partition->GetNetworkContext()->ClearHttpCache(
+      base::Time(), base::Time::Max(), nullptr, base::DoNothing());
   return true;
 }
 
@@ -401,10 +411,61 @@ void WindowSpaces::Initialize(
   if (!peers.empty()) {
     auto& original = From(peers.front());
     spaces_ = original.spaces_;
-    synced_positions_ = original.synced_positions_;
     active_ = original.active_;
-    RestoreFolders(window);
+    folders_ = original.folders_;
+    for (auto& folder : folders_)
+      folder.revealed.clear();
   }
+  if (window->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+    if (auto* store = SidebarStore::For(window->GetProfile()))
+      store->Open(window);
+  }
+}
+
+bool WindowSpaces::Shares(BrowserWindowInterface* window) const {
+  return synced_ && window->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+         SidebarStore::For(window->GetProfile());
+}
+
+std::vector<std::string>& WindowSpaces::Order(BrowserWindowInterface* window) {
+  return Shares(window) ? SidebarStore::For(window->GetProfile())->order
+                        : order_;
+}
+
+void WindowSpaces::Adopt(BrowserWindowInterface* window,
+                         const base::DictValue& document) {
+  spaces_ = ReadSpaces(window->GetProfile(), *document.FindList("spaces"));
+  folders_ = ReadFolders(*document.FindList("folders"));
+  active_ = *document.FindString("active");
+  auto* strip = window->GetTabStripModel();
+  if (strip->empty())
+    return;
+  for (auto* tab : *strip)
+    OpenTabData::From(tab).PrepareForInsertion(*this);
+  Save(window);
+}
+
+void WindowSpaces::AdoptNew(BrowserWindowInterface* window,
+                            const base::DictValue& document) {
+  const auto spaces =
+      ReadSpaces(window->GetProfile(), *document.FindList("spaces"));
+  const auto folders = ReadFolders(*document.FindList("folders"));
+  auto owners = Peers(window);
+  owners.push_back(window);
+  for (auto* owner : owners) {
+    auto& state = From(owner);
+    for (const auto& space : spaces) {
+      if (!state.Find(space.id))
+        state.spaces_.push_back(space);
+    }
+    for (const auto& folder : folders) {
+      if (!state.FindFolder(folder.id))
+        state.folders_.push_back(folder);
+    }
+  }
+  // Save notifies peer observers, so update every window first.
+  for (auto* owner : owners)
+    From(owner).Save(owner);
 }
 
 bool WindowSpaces::HasLockedSpace() const {
@@ -461,58 +522,12 @@ void WindowSpaces::ClearPlaceholder(BrowserWindowInterface* window) {
     return;
   }
   placeholder_tab_.clear();
+  // The blank under the preview is now what the window shows.
+  auto* active = window->GetTabStripModel()->GetActiveTab();
+  if (active && OpenTabData::From(active).lock_tab() && !Locked(active_))
+    empty_selection_ = true;
   changed_.Notify();
   NotifyPeers(window);
-}
-
-void WindowSpaces::RestoreFolders(BrowserWindowInterface* window) {
-  const auto& records = window->GetProfile()->GetPrefs()->GetDict(kFoldersPref);
-  folders_.clear();
-  for (const auto& space : spaces_) {
-    const auto* items = records.FindList(space.id);
-    if (!items) {
-      continue;
-    }
-    // Validate ancestry before publishing any links. Limit traversal even
-    // when the saved graph is cyclic. Preserve the stored sibling order.
-    std::vector<Folder> pending;
-    std::map<std::string, size_t> records_by_id;
-    for (const auto& value : *items) {
-      const auto* item = value.GetIfDict();
-      const auto* id = item ? item->FindString("id") : nullptr;
-      const auto* name = item ? item->FindString("name") : nullptr;
-      const auto* parent = item ? item->FindString("parent") : nullptr;
-      if (!id || !base::Uuid::ParseLowercase(*id).is_valid() || !name ||
-          !item->FindBool("collapsed").has_value() ||
-          (item->contains("parent") && !parent) || FindFolder(*id) ||
-          !records_by_id.emplace(*id, pending.size()).second) {
-        LOG(ERROR) << "Ignoring invalid or duplicate folder record";
-        continue;
-      }
-      pending.push_back({*id,
-                         space.id,
-                         *name,
-                         parent ? std::make_optional(*parent) : std::nullopt,
-                         *item->FindBool("collapsed"),
-                         item->FindBool("live").value_or(false),
-                         {}});
-    }
-    for (const auto& folder : pending) {
-      auto parent = folder.parent;
-      for (size_t depth = 1; parent && depth < kMaxFolderDepth; ++depth) {
-        auto it = records_by_id.find(*parent);
-        if (it == records_by_id.end()) {
-          break;
-        }
-        parent = pending[it->second].parent;
-      }
-      if (parent) {
-        LOG(ERROR) << "Ignoring folder with invalid ancestry";
-        continue;
-      }
-      folders_.push_back(folder);
-    }
-  }
 }
 
 const Folder* WindowSpaces::FindFolder(const std::string& id) const {
@@ -546,22 +561,18 @@ size_t WindowSpaces::FolderLevel(const Folder& folder) const {
   return level;
 }
 
-void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
-                               const std::string& space) {
-  base::ListValue items;
-  for (const auto& folder : folders_) {
-    if (folder.space != space) {
-      continue;
-    }
-    // Synced strips can transfer a split before the next session restore.
-    // Publish its entire ancestry before notifying either sidebar. Revealed
-    // rows belong to the window and are not part of the shared record.
-    for (auto* target : Peers(window)) {
-      auto& peer = From(target);
-      if (!peer.Find(space))
+void WindowSpaces::SaveFolders(BrowserWindowInterface* window) {
+  // A split can move to another strip at any time. Publish its entire ancestry
+  // before notifying either sidebar. Revealed rows belong to the window and
+  // are not part of the shared record.
+  for (auto* target : Peers(window)) {
+    auto& peer = From(target);
+    for (const auto& folder : folders_) {
+      if (!peer.Find(folder.space))
         continue;
       if (auto* copy = peer.FindMutableFolder(folder.id)) {
         copy->name = folder.name;
+        copy->space = folder.space;
         copy->parent = folder.parent;
         if (copy->collapsed != folder.collapsed) {
           copy->collapsed = folder.collapsed;
@@ -572,25 +583,26 @@ void WindowSpaces::SaveFolders(BrowserWindowInterface* window,
         peer.folders_.back().revealed.clear();
       }
     }
-    auto item = base::DictValue()
-                    .Set("id", folder.id)
-                    .Set("name", folder.name)
-                    .Set("collapsed", folder.collapsed);
-    if (folder.is_live_folder) {
-      item.Set("live", true);
-    }
-    if (folder.parent) {
-      item.Set("parent", *folder.parent);
-    }
-    items.Append(std::move(item));
   }
-  auto* prefs = window->GetProfile()->GetPrefs();
-  {
-    ScopedDictPrefUpdate update(prefs, kFoldersPref);
-    update->Set(space, std::move(items));
-  }
-  prefs->CommitPendingWrite();
   Save(window);
+}
+
+void WindowSpaces::MoveFolder(BrowserWindowInterface* window,
+                              const std::string& id,
+                              const std::string& space,
+                              const Folder* parent) {
+  auto* root = FindMutableFolder(id);
+  root->parent = parent ? std::make_optional(parent->id) : std::nullopt;
+  for (auto& folder : folders_) {
+    for (const Folder* ancestor = &folder; ancestor;
+         ancestor = ancestor->parent ? FindFolder(*ancestor->parent) : nullptr) {
+      if (ancestor == root) {
+        folder.space = space;
+        break;
+      }
+    }
+  }
+  SaveFolders(window);
 }
 
 std::string WindowSpaces::CreateFolder(BrowserWindowInterface* window,
@@ -616,7 +628,7 @@ std::string WindowSpaces::CreateFolder(BrowserWindowInterface* window,
     id = ancestor->parent;
   }
   folders_.push_back(std::move(folder));
-  SaveFolders(window, folders_.back().space);
+  SaveFolders(window);
   return folders_.back().id;
 }
 
@@ -634,12 +646,11 @@ bool WindowSpaces::DeleteEmptyFolder(BrowserWindowInterface* window,
         return false;
     }
   }
-  const std::string space = folder->space;
   const bool live = folder->is_live_folder;
   for (auto* owner : peers)
     std::erase_if(From(owner).folders_,
                   [&](const Folder& f) { return f.id == id; });
-  SaveFolders(window, space);
+  SaveFolders(window);
   if (live)
     live_folders::OnFolderDeleted(window->GetProfile(), id);
   return true;
@@ -656,7 +667,7 @@ std::string WindowSpaces::CreateLiveFolder(BrowserWindowInterface* window,
                 true,
                 {}};
   folders_.push_back(std::move(folder));
-  SaveFolders(window, folders_.back().space);
+  SaveFolders(window);
   return folders_.back().id;
 }
 
@@ -666,7 +677,7 @@ void WindowSpaces::RenameFolder(BrowserWindowInterface* window,
   auto* folder = FindMutableFolder(id);
   base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
   folder->name = name.empty() ? "Folder" : std::move(name);
-  SaveFolders(window, folder->space);
+  SaveFolders(window);
 }
 
 bool WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
@@ -687,7 +698,7 @@ bool WindowSpaces::SetFolderCollapsed(BrowserWindowInterface* window,
       }
     }
   }
-  SaveFolders(window, folder->space);
+  SaveFolders(window);
   return true;
 }
 
@@ -703,7 +714,7 @@ void WindowSpaces::CollapseUnloadedFolder(BrowserWindowInterface* window,
       folder.revealed.clear();
     }
   }
-  SaveFolders(window, root.space);
+  SaveFolders(window);
 }
 
 void WindowSpaces::ForgetRevealedTab(const tabs::TabInterface* tab) {
@@ -815,8 +826,6 @@ void WindowSpaces::RemoveSpace(BrowserWindowInterface* window,
   }
   if (lock_)
     lock_->Forget(id);
-  ScopedDictPrefUpdate(window->GetProfile()->GetPrefs(), kFoldersPref)
-      ->Remove(id);
 }
 
 void WindowSpaces::ClearContainer(BrowserWindowInterface* window,
@@ -831,35 +840,6 @@ void WindowSpaces::ClearContainer(BrowserWindowInterface* window,
   if (changed) {
     Save(window);
   }
-}
-
-size_t WindowSpaces::SyncedPosition(const std::string& id) const {
-  auto it = synced_positions_.find(id);
-  return it == synced_positions_.end() ? SIZE_MAX : it->second;
-}
-
-void WindowSpaces::ApplyOrder(BrowserWindowInterface* window,
-                              const std::map<std::string, size_t>& order) {
-  // Logical order spans multiple native strips. A transfer between windows
-  // must not regroup an incoming split or move a live WebContents.
-  auto owners = Peers(window);
-  owners.push_back(window);
-  for (auto* owner : owners) {
-    auto& state = From(owner);
-    for (const auto& [id, position] : order)
-      state.synced_positions_[id] = position;
-    // A sibling reorder need not include the Space list.
-    if (std::ranges::any_of(state.spaces_, [&](const Space& space) {
-          return order.contains(space.id);
-        })) {
-      std::ranges::stable_sort(state.spaces_, {}, [&](const Space& space) {
-        return state.SyncedPosition(space.id);
-      });
-    }
-  }
-  // Save notifies peer observers, so update every window before publishing.
-  for (auto* owner : owners)
-    From(owner).Save(owner);
 }
 
 void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
@@ -878,14 +858,12 @@ void WindowSpaces::ReorderSpaces(BrowserWindowInterface* window,
       if (it != state.spaces_.end())
         reordered.push_back(*it);
     }
+    // Omitted Spaces keep their relative order at the end.
     for (const auto& space : state.spaces_) {
       if (seen.insert(space.id).second)
         reordered.push_back(space);
     }
     state.spaces_ = std::move(reordered);
-    // Include omitted Spaces, which retain their relative order at the end.
-    for (size_t i = 0; i < state.spaces_.size(); ++i)
-      state.synced_positions_[state.spaces_[i].id] = i;
   }
   for (auto* owner : owners)
     From(owner).Save(owner);
@@ -917,45 +895,72 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
                                  int moving,
                                  std::optional<bool> pinned,
                                  int moving_count) const {
+  if (arranging_)
+    return index;
   if (!pinned.value_or(false) && spaces_.size() == 1 && moving == -1 &&
       OpenTabData::From(tab).kind() == TabKind::kNormal) {
     return index;
   }
-  auto rank = [this, tab, pinned](tabs::TabInterface* item) {
-    const auto& data = OpenTabData::From(item);
-    // OnPinned runs inside the native move. Rank the final kind now, while
-    // the tab still belongs to its old collection.
-    bool pin = data.kind() != TabKind::kNormal;
-    if (item == tab && pinned) {
-      pin = *pinned;
-    }
-    const bool essential = pin && data.kind() == TabKind::kEssential;
-    const auto& space =
-        !pin && data.kind() == TabKind::kEssential ? active_ : data.space();
-    // PinnedItems emits direct children first, then folders in creation
-    // order, recursively. Keep native indices in the same depth-first order.
-    std::array<size_t, kMaxFolderDepth> path{};
-    size_t depth = 0;
-    for (auto id = data.folder(); pin && id;) {
-      const Folder* folder = FindFolder(*id);
-      path.at(depth++) = 1 + (folder - folders_.data());
-      id = folder->parent;
-    }
-    std::reverse(path.begin(), path.begin() + depth);
-    const int position =
+  // OnPinned runs inside the native move. Use the final kind now, while the
+  // tab still belongs to its old collection.
+  const auto& moved = OpenTabData::From(tab);
+  const bool pin = pinned.value_or(moved.kind() != TabKind::kNormal);
+  auto rank = [this](TabKind kind, const std::string& space) {
+    const auto position =
         std::ranges::find(spaces_, space, &Space::id) - spaces_.begin();
-    return std::tuple(!pin, essential ? -1 : position, path);
+    return std::pair(kind == TabKind::kNormal,
+                     kind == TabKind::kEssential ? -1 : position);
   };
-  auto target = rank(tab);
-  int start = 0, end = 0;
+  const auto target =
+      pin == (moved.kind() != TabKind::kNormal)
+          ? rank(moved.kind(), moved.space())
+          : rank(pin ? TabKind::kPinned : TabKind::kNormal,
+                 moved.kind() == TabKind::kEssential ? active_ : moved.space());
+  // The folders around a tab, from the outermost to its own.
+  using Path = std::vector<std::string>;
+  auto path = [this](const OpenTabData& data) {
+    Path ids;
+    for (auto id = data.folder(); id; id = FindFolder(*id)->parent)
+      ids.insert(ids.begin(), *id);
+    return ids;
+  };
+  int start = 0;
+  std::vector<Path> section;
   for (int i = 0; i < strip.count(); ++i) {
-    if (i < moving || i >= moving + moving_count) {
-      auto other = rank(strip.GetTabAtIndex(i));
-      start += other < target;
-      end += other <= target;
+    if (i >= moving && i < moving + moving_count)
+      continue;
+    const auto& data = OpenTabData::From(strip.GetTabAtIndex(i));
+    const auto other = rank(data.kind(), data.space());
+    start += other < target;
+    if (other == target)
+      section.push_back(path(data));
+  }
+  const int end = start + static_cast<int>(section.size());
+  index = std::clamp(index, start, end);
+  if (!pin || moved.kind() == TabKind::kEssential)
+    return index;
+
+  // The tabs of a folder stay together. Take the nearest place that keeps the
+  // tab with its own folders and outside all others.
+  const Path own = path(moved);
+  auto fits = [&](size_t gap) {
+    const Path above = gap ? section[gap - 1] : Path();
+    const Path below = gap < section.size() ? section[gap] : Path();
+    const auto shared = std::ranges::mismatch(above, below).in1 - above.begin();
+    if (std::ranges::mismatch(own, above).in2 - above.begin() < shared)
+      return false;
+    return std::ranges::all_of(own, [&](const std::string& id) {
+      auto has = [&](const Path& ids) { return std::ranges::contains(ids, id); };
+      return has(above) || has(below) || std::ranges::none_of(section, has);
+    });
+  };
+  for (int distance = 0; distance <= end - start; ++distance) {
+    for (int place : {index - distance, index + distance}) {
+      if (place >= start && place <= end && fits(place - start))
+        return place;
     }
   }
-  return std::clamp(index, start, end);
+  return index;
 }
 
 void WindowSpaces::ShowSplitLimit() {
@@ -966,6 +971,42 @@ void WindowSpaces::ShowSplitLimit() {
 base::CallbackListSubscription WindowSpaces::ObserveSplitLimit(
     base::RepeatingClosure callback) {
   return split_limit_callbacks_.Add(std::move(callback));
+}
+
+void WindowSpaces::KeepSpace(BrowserWindowInterface* window,
+                             const std::vector<tabs::TabInterface*>& leaving) {
+  if (closing_ || transferring_ || restoring_ || little_ || Locked(active_) ||
+      window->GetType() != BrowserWindowInterface::TYPE_NORMAL)
+    return;
+  bool shows_leaving = false, others = false;
+  for (auto* tab : *window->GetTabStripModel()) {
+    const auto& data = OpenTabData::From(tab);
+    const bool goes =
+        std::ranges::contains(leaving, tab) ||
+        (data.parent() && std::ranges::contains(leaving, data.parent()));
+    if (goes) {
+      shows_leaving |= tab->IsActivated();
+    } else if (!data.parent() && !data.lock_tab()) {
+      if (data.Visible(*this))
+        return;
+      others = true;
+    }
+  }
+  if (!shows_leaving || !others)
+    return;
+  EnsureBlank(window, /*select=*/false);
+  // The page can refuse to close.
+  PostDiscardUnusedBlank(window);
+}
+
+void WindowSpaces::PostDiscardUnusedBlank(BrowserWindowInterface* window) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<BrowserWindowInterface> win) {
+                       if (auto* spaces = WindowSpaces::MaybeFrom(win.get()))
+                         spaces->DiscardUnusedBlank(win.get());
+                     },
+                     window->GetWeakPtr()));
 }
 
 void WindowSpaces::Selected(tabs::TabInterface* tab) {
@@ -985,17 +1026,12 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     }
     return;
   }
+  const bool replaced_preview = !placeholder_tab_.empty();
   placeholder_tab_.clear();
-  if (std::exchange(empty_selection_, false)) {
+  if (std::exchange(empty_selection_, false) || replaced_preview) {
     // DidActivate runs inside the strip's mutation guard. Retire the blank
     // afterwards so it cannot keep a window alive after its last real tab.
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(
-                       [](base::WeakPtr<BrowserWindowInterface> win) {
-                         if (auto* spaces = WindowSpaces::MaybeFrom(win.get()))
-                           spaces->DiscardUnusedBlank(win.get());
-                       },
-                       tab->GetBrowserWindowInterface()->GetWeakPtr()));
+    PostDiscardUnusedBlank(tab->GetBrowserWindowInterface());
   }
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
@@ -1006,86 +1042,87 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
       if (match != spaces_.end())
         active_ = match->id;
     }
-    Save(tab->GetBrowserWindowInterface());
-    return;
+  } else {
+    lock_state.settle.Stop();
+    lock_state.waiting_for.clear();
+    active_ = data.space();
   }
-  lock_state.settle.Stop();
-  lock_state.waiting_for.clear();
-  active_ = data.space();
   Find(active_)->last_tab = OpenTabData::Id(tab);
   RevealSelectedTab(tab, true);
   Save(tab->GetBrowserWindowInterface());
 }
 
 std::string WindowSpaces::Serialize(BrowserWindowInterface* window) const {
-  base::ListValue list;
+  base::DictValue last;
   for (const auto& space : spaces_) {
-    auto item = base::DictValue()
-                    .Set("id", space.id)
-                    .Set("name", space.name)
-                    .Set("last", space.last_tab);
-    if (!space.theme_json.empty())
-      item.Set("theme", space.theme_json);
-    if (space.icon) {
-      item.Set("icon", *space.icon);
-    }
-    if (!space.container.empty()) {
-      item.Set("container", space.container);
-    }
-    list.Append(std::move(item));
+    if (!space.last_tab.empty())
+      last.Set(space.id, space.last_tab);
   }
-  base::DictValue positions;
-  for (const auto& [id, position] : synced_positions_)
-    positions.Set(id, static_cast<int>(position));
   // Chromium maps an omitted blank to index zero, which can also be an
   // intentionally selected Essential. Keep the protected Space's last tab.
   auto* active = window->GetTabStripModel()->GetActiveTab();
   const bool locked_blank =
       Locked(active_) && active && OpenTabData::From(active).lock_tab();
-  return base::WriteJson(base::DictValue()
-                             .Set("positions", std::move(positions))
-                             .Set("synced", synced_)
-                             .Set("active", active_)
-                             .Set("empty_selection", empty_selection_)
-                             .Set("locked_blank", locked_blank)
-                             .Set("spaces", std::move(list)))
-      .value();
+  auto state = base::DictValue()
+                   .Set("synced", synced_)
+                   .Set("active", active_)
+                   .Set("empty_selection", empty_selection_)
+                   .Set("locked_blank", locked_blank)
+                   .Set("last", std::move(last));
+  // The sidebar store has these for a window that shares its sidebar.
+  if (!Shares(window)) {
+    base::ListValue order;
+    for (const auto& id : order_)
+      order.Append(id);
+    state.Set("spaces", WriteSpaces(spaces_));
+    state.Set("folders", WriteFolders(folders_));
+    state.Set("order", std::move(order));
+  }
+  return base::WriteJson(state).value();
 }
 
-void WindowSpaces::Restore(Profile* profile, const std::string& data) {
+void WindowSpaces::Restore(BrowserWindowInterface* window,
+                           const std::string& data) {
   auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC).value();
   // Sessions predating window sync contain only normal synced windows.
   synced_ = state.FindBool("synced").value_or(true);
-  active_ = *state.FindString("active");
+  const auto* spaces = state.FindList("spaces");
+  if (spaces && !Shares(window)) {
+    spaces_ = ReadSpaces(window->GetProfile(), *spaces);
+    const auto* folders = state.FindList("folders");
+    folders_ = folders ? ReadFolders(*folders) : std::vector<Folder>();
+    if (const auto* order = state.FindList("order")) {
+      for (const auto& id : *order)
+        order_.push_back(id.GetString());
+    }
+  }
+  if (const auto* active = state.FindString("active"); Find(*active))
+    active_ = *active;
+  else if (!Find(active_))
+    active_ = spaces_.front().id;
+  // Sessions predating the sidebar store keep the last tab with its Space.
+  const auto* last = state.FindDict("last");
+  for (auto& space : spaces_) {
+    if (const auto* id = last ? last->FindString(space.id) : nullptr)
+      space.last_tab = *id;
+  }
+  if (!last && spaces) {
+    for (const auto& value : *spaces) {
+      const auto& row = value.GetDict();
+      if (auto* space = Find(*row.FindString("id")))
+        space->last_tab = *row.FindString("last");
+    }
+  }
   empty_selection_ = state.FindBool("empty_selection").value_or(false);
   restoring_blank_ =
       empty_selection_ ||
       (Locked(active_) && state.FindBool("locked_blank").value_or(false));
-  synced_positions_.clear();
-  if (auto* positions = state.FindDict("positions"))
-    for (auto [key, value] : *positions)
-      synced_positions_[key] = value.GetInt();
-  spaces_.clear();
-  for (const auto& value : *state.FindList("spaces")) {
-    const auto& item = value.GetDict();
-    const auto* icon = item.FindString("icon");
-    const auto* container = item.FindString("container");
-    const auto* theme = item.FindString("theme");
-    spaces_.push_back({*item.FindString("id"), *item.FindString("name"),
-                       icon ? std::make_optional(*icon) : std::nullopt,
-                       *item.FindString("last"),
-                       container && HasContainer(profile, *container)
-                           ? *container
-                           : "",
-                       theme ? *theme : ""});
-  }
 }
 
 void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
                                 const std::string& data) {
   restoring_ = true;
-  Restore(window->GetProfile(), data);
-  RestoreFolders(window);
+  Restore(window, data);
   if (empty_selection_ || HasLockedSpace())
     EnsureBlank(window, empty_selection_ || Locked(active_));
 }
@@ -1102,6 +1139,9 @@ void WindowSpaces::FinishRestore(BrowserWindowInterface* window) {
     }
   }
   if (auto* active = window->GetTabStripModel()->GetActiveTab()) {
+    // The window can have had only the blank, under a preview of another tab.
+    if (OpenTabData::From(active).lock_tab() && !Locked(active_))
+      empty_selection_ = true;
     // A restored selection should be visible without changing the saved
     // collapse state.
     RevealSelectedTab(active, false);
@@ -1120,6 +1160,8 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
     service->AddWindowExtraData(window->GetSessionID(), kWindowKey,
                                 Serialize(window));
   }
+  if (Shares(window))
+    SidebarStore::For(window->GetProfile())->Changed();
   changed_.Notify();
   NotifyPeers(window);
 }
@@ -1298,6 +1340,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       space_(WindowSpaces::From(tab.GetBrowserWindowInterface())
                  .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
+  const std::string insertion_space = space_;
   lock_tab_ = tab.GetContents()->GetUserData(kLockTab) != nullptr;
   if (lock_tab_)
     space_.clear();
@@ -1348,7 +1391,18 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       id_ = base::Uuid::ParseLowercase(value);
     }
   }
-  CHECK(Index().emplace(id_, tab.GetHandle()).second);
+  if (Index().contains(id_)) {
+    // A record can outlive its tab, for example in the list of recently closed
+    // tabs. The open tab keeps the identity. This one is a new normal tab.
+    id_ = base::Uuid::GenerateRandomV4();
+    kind_ = TabKind::kNormal;
+    pinned_entry_.reset();
+    folder_.reset();
+    live_folder_item_id_.reset();
+    if (space_.empty())
+      space_ = insertion_space;
+  }
+  Index().emplace(id_, tab.GetHandle());
   activated_ = tab.RegisterDidActivate(
       base::BindRepeating([](tabs::TabInterface* active) {
         WindowSpaces::From(active->GetBrowserWindowInterface())
@@ -1402,6 +1456,24 @@ tabs::TabInterface* OpenTabData::Find(const std::string& id) {
   return it == Index().end() ? nullptr : it->second.Get();
 }
 
+bool OpenTabData::UnusedNewTab(tabs::TabInterface* tab) {
+  const auto& data = From(tab);
+  const GURL url = tab->GetContents()->GetVisibleURL();
+  return data.kind_ == TabKind::kNormal && !tab->IsSplit() && !data.glance() &&
+         tab->GetContents()->GetController().GetEntryCount() <= 1 &&
+         (url == chrome::kChromeUINewTabURL ||
+          url == chrome::kChromeUINewTabPageURL);
+}
+
+bool OpenTabData::LeavesNoHistory(content::WebContents* contents) {
+  auto* tab = tabs::TabInterface::GetFromContents(contents);
+  auto* window = tab->GetBrowserWindowInterface();
+  const auto& spaces = WindowSpaces::From(window);
+  return spaces.closing() && spaces.Shares(window) &&
+         (From(tab).kind_ != TabKind::kNormal ||
+          (UnusedNewTab(tab) && !spaces.Peers(window).empty()));
+}
+
 void OpenTabData::StageRestore(content::WebContents* contents,
                                const std::string& data) {
   contents->SetUserData(kTabKey, std::make_unique<RestoredTab>(data));
@@ -1429,40 +1501,66 @@ std::string OpenTabData::Id(content::WebContents* contents) {
   return Id(tabs::TabInterface::GetFromContents(contents));
 }
 
-std::string OpenTabData::Serialize(content::WebContents* contents) {
-  const auto& data = From(tabs::TabInterface::GetFromContents(contents));
+bool OpenTabData::IsOpen(
+    const std::map<std::string, std::string>& extra_data) {
+  auto it = extra_data.find(kTabKey);
+  auto row = it == extra_data.end()
+                 ? std::nullopt
+                 : base::JSONReader::ReadDict(it->second, base::JSON_PARSE_RFC);
+  const auto* id = row ? row->FindString("id") : nullptr;
+  return id && Find(*id);
+}
+
+std::string OpenTabData::Serialize(content::WebContents* contents,
+                                   bool closed) {
+  auto* tab = tabs::TabInterface::GetFromContents(contents);
+  const auto& data = From(tab);
   // Shutdown can snapshot the window before its tabs close. A preview
   // has no independent session identity until it is promoted.
   if (data.parent_ || data.lock_tab_) {
     return kPreview;
   }
-  auto row = base::DictValue()
-                 .Set("id", data.id_.AsLowercaseString())
-                 .Set("space", data.space_);
-  if (!data.container_.empty()) {
-    row.Set("container", data.container_);
+  auto* window = tab->GetBrowserWindowInterface();
+  if (!closed && data.kind_ != TabKind::kNormal &&
+      WindowSpaces::From(window).Shares(window)) {
+    auto row = base::DictValue()
+                   .Set("id", data.id_.AsLowercaseString())
+                   .Set("space", data.space_);
+    if (!data.container_.empty())
+      row.Set("container", data.container_);
+    return base::WriteJson(row).value();
   }
-  if (!data.icon_.empty())
-    row.Set("icon", data.icon_);
-  if (!data.custom_title_.empty())
-    row.Set("custom_title", data.custom_title_);
-  if (data.grid_) {
+  return base::WriteJson(data.Record()).value();
+}
+
+base::DictValue OpenTabData::Record() const {
+  auto row = base::DictValue()
+                 .Set("id", id_.AsLowercaseString())
+                 .Set("space", space_);
+  if (!container_.empty()) {
+    row.Set("container", container_);
+  }
+  if (!icon_.empty())
+    row.Set("icon", icon_);
+  if (!custom_title_.empty())
+    row.Set("custom_title", custom_title_);
+  if (grid_) {
     row.Set("grid", true);
-    if (data.single_left_) {
+    if (single_left_) {
       row.Set("single_left", true);
     }
   }
-  if (data.pinned_entry_) {
-    row.Set("pin", data.pinned_entry_->virtual_url().spec());
-    row.Set("title", data.pinned_entry_->title());
+  if (pinned_entry_) {
+    row.Set("pin", pinned_entry_->virtual_url().spec());
+    row.Set("title", pinned_entry_->title());
   }
-  if (data.folder_) {
-    row.Set("folder", *data.folder_);
+  if (folder_) {
+    row.Set("folder", *folder_);
   }
-  if (data.live_folder_item_id_) {
-    row.Set("live_item", *data.live_folder_item_id_);
+  if (live_folder_item_id_) {
+    row.Set("live_item", *live_folder_item_id_);
   }
-  return base::WriteJson(row).value();
+  return row;
 }
 
 void OpenTabData::PrepareForInsertion(WindowSpaces& spaces) {
@@ -1507,14 +1605,19 @@ bool OpenTabData::BlocksSelection(const WindowSpaces& spaces) const {
 }
 
 bool OpenTabData::Visible(const WindowSpaces& spaces) const {
+  return VisibleIn(spaces, spaces.active());
+}
+
+bool OpenTabData::VisibleIn(const WindowSpaces& spaces,
+                            const std::string& space) const {
   if (lock_tab_ || Locked(spaces))
     return false;
   if (kind_ != TabKind::kEssential)
-    return space_ == spaces.active();
+    return space_ == space;
   if (!spaces.separate_essentials()) {
     return true;
   }
-  auto active = std::ranges::find(spaces.all(), spaces.active(), &Space::id);
+  auto active = std::ranges::find(spaces.all(), space, &Space::id);
   CHECK(active != spaces.all().end());
   return container_ == active->container ||
          (active->container.empty() &&
@@ -1649,7 +1752,8 @@ void OpenTabData::OnPinned(tabs::TabInterface* tab, bool pinned) {
 
 void OpenTabData::Move(tabs::TabInterface* tab, const std::string& space) {
   auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
-  if (lock_tab_ || Locked(spaces) || spaces.Locked(space))
+  if (lock_tab_ || kind_ == TabKind::kEssential || Locked(spaces) ||
+      spaces.Locked(space))
     return;
   if (folder_) {
     WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
@@ -1674,6 +1778,14 @@ void OpenTabData::SetFolder(tabs::TabInterface* tab, const Folder* folder) {
   WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
   folder_ = folder ? std::make_optional(folder->id) : std::nullopt;
   Save(tab);
+}
+
+void OpenTabData::MoveWithFolder(tabs::TabInterface* tab,
+                                 const std::string& space) {
+  if (space_ != space) {
+    space_ = space;
+    Save(tab);
+  }
 }
 
 void OpenTabData::SetLiveFolderItemId(tabs::TabInterface* tab,

@@ -1,0 +1,395 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1072,6 +1072,8 @@ source_set("core") {
+       "//open/welcome_import.h",
+       "//open/little_downloads.cc",
+       "//open/little_downloads.h",
++      "//open/sidebar_reveal.cc",
++      "//open/sidebar_reveal.h",
+       "//open/site_control.cc",
+       "//open/site_control.h",
+       "//open/site_features.cc",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -605,7 +605,6 @@ void PopulateChromeWebUIFrameInterfaceBrokersTrustedPartsDesktop(
+       .Add<open_desktop::mojom::Sidebar>()
+       .Add<open_desktop::mojom::SiteHandler>()
+       .Add<open_desktop::mojom::UrlbarHandler>()
+-      .Add<open_desktop::mojom::CompactOverlayHandler>()
+       .Add<open_desktop::mojom::ContextMenuHandler>()
+       .Add<open_desktop::mojom::PanelHandler>()
+       .Add<open_desktop::mojom::PageSurfaceHandler>()
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -18,7 +18,6 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+-#include "open/overlays.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -648,8 +647,6 @@ void ExtensionsToolbarDesktop::SetPopupOwner(
+   CHECK((popup_owner_ != nullptr) ^ (popup_owner != nullptr),
+         base::NotFatalUntil::M162);
+   popup_owner_ = popup_owner;
+-  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionPopup,
+-                            popup_owner != nullptr);
+ 
+   // Container should become visible if |popup_owner_| and may lose visibility
+   // if not |popup_owner_|. Visibility must be maintained during layout
+@@ -1219,8 +1216,6 @@ void ExtensionsToolbarDesktop::UpdateContainerVisibilityAfterAnimation() {
+ }
+ 
+ void ExtensionsToolbarDesktop::OnMenuOpening() {
+-  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionsMenu,
+-                            true);
+   content::WebContents* web_contents = GetCurrentWebContents();
+   if (!web_contents) {
+     return;
+@@ -1244,8 +1239,6 @@ void ExtensionsToolbarDesktop::OnMenuOpening() {
+ }
+ 
+ void ExtensionsToolbarDesktop::OnMenuClosed() {
+-  open_desktop::HoldToolbar(browser_, open_desktop::ToolbarHold::kExtensionsMenu,
+-                            false);
+   UpdateContainerVisibility();
+ }
+ 
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4680,8 +4680,11 @@ int BrowserView::NonClientHitTest(const gfx::Point& point) {
+     }
+   }
+ 
++  // A hidden Compact Mode sidebar keeps its bounds over the page, but page
++  // clicks there must not become window drags.
+   if (vertical_tab_strip_region_view_ &&
+-      vertical_tab_strip_region_view_->GetVisible()) {
++      vertical_tab_strip_region_view_->GetVisible() &&
++      vertical_tab_strip_region_view_->GetCanProcessEventsWithinSubtree()) {
+     // See if the mouse pointer is within the bounds of the
+     // VerticalTabStripRegionView.
+     gfx::Point test_point(point);
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1353,8 +1353,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+ 
+   if (is_open_layout) {
+     const auto mode = open_desktop::GetFrameMode(views().browser_view);
+-    const bool compact = open_desktop::IsCompact(views().browser_view);
+-    const bool horizontal = mode.horizontal && !compact;
++    // SidebarReveal moves the strip and the header with one layer transform.
++    // This layout gives both their final place, also while they are hidden.
++    const auto placement =
++        open_desktop::GetSidebarPlacement(views().browser_view);
++    const bool horizontal = mode.horizontal && !placement.over_page;
+     constexpr int kGap = 8;
+     constexpr int kPadding = 5;
+     const int width = vertical_tab_strip_bounds.width();
+@@ -1368,39 +1371,26 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       it->second.visibility = false;
+     }
+     auto& strip = layout.children.at(views().vertical_tab_strip_region_view);
+-    strip.bounds = gfx::Rect(0, 0, width, client.height());
+-    strip.visibility = !compact && !mode.little && !mode.welcome;
+-    if (mode.right)
+-      strip.bounds.set_x(client.width() - width);
+-    if (compact) {
+-      // The floating card has an 8 DIP rim and a 5 DIP activation edge.
+-      strip.bounds.Inset(gfx::Insets::VH(kGap / 2, -kGap));
+-      strip.bounds.set_x(mode.right ? client.width() - kPadding
+-                                    : kPadding - strip.bounds.width());
+-    }
++    // The floating card keeps half a gap to the window edges.
++    const int rim = placement.card ? kGap / 2 : 0;
++    strip.bounds = gfx::Rect(mode.right ? client.width() - width - rim : rim,
++                             rim, width, client.height() - 2 * rim);
++    strip.visibility = !mode.little && !mode.welcome;
+ 
+     auto& top = layout.children.at(views().top_container);
+-    const bool drawer_shown =
+-        compact && open_desktop::IsCompactDrawerShown(views().browser_view);
+-    if (drawer_shown) {
+-      const int x = mode.right ? client.width() - width - kGap / 2 : kGap / 2;
+-      top.bounds = gfx::Rect(x + kPadding, kGap / 2 + 3,
+-                             width - 2 * kPadding,
+-                             open_desktop::kSidebarHeaderHeight);
+-    } else {
+-      const int inset = kPadding + (compact ? kGap : 0);
+-      top.bounds = gfx::Rect(strip.bounds.x() + inset,
+-                             strip.bounds.y() + (compact ? 2 : 0),
+-                             width - 2 * kPadding,
+-                             open_desktop::kSidebarHeaderHeight);
+-    }
++    top.bounds = gfx::Rect(strip.bounds.x() + kPadding,
++                           strip.bounds.y() + (placement.card ? 3 : 0),
++                           width - 2 * kPadding,
++                           open_desktop::kSidebarHeaderHeight);
+     if (horizontal || mode.little) {
+       const int space = mode.little ? 0 : width;
+       const int height = mode.little ? 52 : open_desktop::kSidebarHeaderHeight;
+       top.bounds =
+           gfx::Rect(mode.right ? 0 : space, 0, client.width() - space, height);
+     }
+-    top.visibility = !mode.welcome;
++    // A toolbar above the page has no place in a docked strip that slides.
++    top.visibility = !mode.welcome && !(mode.horizontal &&
++                                        placement.over_page && !placement.card);
+     top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
+ 
+     auto& background = layout.children.at(views().main_background_region);
+@@ -1409,10 +1399,15 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     contents_layout.bounds = client;
+     // Mirror the insets as a pair. The split host supplies its own gutter.
+     const bool split = horizontal_layout.is_split_view;
+-    const int border = compact ? 0 : views::Separator::kThickness;
++    const int border =
++        placement.over_page ? 0 : views::Separator::kThickness;
++    // A strip that expands on hover covers the page and does not push it.
+     // On Mac the native sidebar width excludes its content separator.
+-    const int sidebar = compact ? kGap
+-        : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
++    const int sidebar =
++        placement.over_page
++            ? kGap
++            : horizontal_layout.vertical_tab_strip_width +
++                  (BUILDFLAG(IS_MAC) && !split ? border : 0);
+     const int outer = split ? 0 : kGap + border;
+     const int y = split ? -views::Separator::kThickness : kGap;
+     contents_layout.bounds.Inset(gfx::Insets::TLBR(
+@@ -1435,7 +1430,8 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       // The panel draws an 8 DIP margin and its outline inside its own bounds.
+       // Let the margin cover the window margin of the page, but not a sidebar.
+       const bool next_to_sidebar =
+-          side_panel_leading != mode.right && !compact && !mode.little;
++          side_panel_leading != mode.right && !placement.over_page &&
++          !mode.little;
+       const int window_margin =
+           side_panel_leading ? page.x() : client.right() - page.right();
+       const int outset =
+@@ -1789,12 +1785,15 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       // Open's sidebar can be on either side. In compact mode it floats above
+       // the page and hides nothing.
+       const auto* strip = views().vertical_tab_strip_region_view.get();
++      const bool docked =
++          strip->GetVisible() &&
++          !open_desktop::GetSidebarPlacement(views().browser_view).over_page;
+       const gfx::Rect client = views().browser_view->GetLocalBounds();
+       const bool right = open_desktop::GetFrameMode(views().browser_view).right;
+       side_panel_start =
+-          strip->GetVisible() && !right ? strip->bounds().right() : client.x();
++          docked && !right ? strip->bounds().right() : client.x();
+       side_panel_end =
+-          strip->GetVisible() && right ? strip->x() : client.right();
++          docked && right ? strip->x() : client.right();
+     }
+ 
+     // Vertical tabstrip goes all the way to the top of the window if it is not
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -233,6 +233,8 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+   content_area_view->SetProperty(
+       views::kFlexBehaviorKey,
+       views::FlexSpecification(content_area_view->GetDefaultFlexRule()));
++  // The floating card of Compact Mode sits below everything else.
++  card_ = AddChildViewAt(open_desktop::CreateSidebarCard(), 0);
+   content_area_view_ = AddChildView(std::move(content_area_view));
+   content_area_view_->SetPaintToLayer();
+   content_area_view_->layer()->SetFillsBoundsOpaquely(false);
+@@ -548,9 +550,12 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+ 
+   layout.child_layouts.push_back({.child_view = top_button_container_.get(),
+                                   .visible = false});
+-  if (!open_desktop::GetFrameMode(browser_view()).horizontal) {
+-    available.Inset(
+-        gfx::Insets::TLBR(open_desktop::kSidebarHeaderHeight, 0, 0, 0));
++  const auto placement = open_desktop::GetSidebarPlacement(browser_view());
++  if (placement.card ||
++      !open_desktop::GetFrameMode(browser_view()).horizontal) {
++    available.Inset(gfx::Insets::TLBR(
++        open_desktop::kSidebarHeaderHeight + (placement.card ? 2 : 0), 0, 0,
++        0));
+   }
+ 
+   // Just so that there's never a zero-size tabstrip.
+@@ -590,6 +595,9 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+                                         bounds().height()));
+   resize_area_->SetVisible(ShouldShowResizeArea());
+   shadow_frame_->SetBoundsRect(GetLocalBounds());
++  gfx::Rect card = GetLocalBounds();
++  card.Outset(open_desktop::kSidebarCardOutset);
++  card_->SetBoundsRect(card);
+ 
+   // Ensure that we update the drop arrow position so that it does not render in
+   // the collapsed state when expand on hover is active.
+@@ -659,25 +667,8 @@ bool VerticalTabStripRegionView::OnKeyPressed(const ui::KeyEvent& event) {
+   return BaseTabStripRegionView::OnKeyPressed(event);
+ }
+ 
+-void VerticalTabStripRegionView::OnMouseEntered(const ui::MouseEvent& event) {
+-  open_desktop::SetSidebarHovered(this, true);
+-  if (mouse_exit_timer_.IsRunning()) {
+-    mouse_exit_timer_.Stop();
+-    return;
+-  }
+-  UpdateExpandOnHoverState(true);
+-}
+-
+-void VerticalTabStripRegionView::OnMouseMoved(const ui::MouseEvent& event) {
+-  if (mouse_exit_timer_.IsRunning()) {
+-    mouse_exit_timer_.Stop();
+-  }
+-  UpdateExpandOnHoverState(true);
+-}
+-
+-void VerticalTabStripRegionView::OnMouseExited(const ui::MouseEvent& event) {
+-  open_desktop::SetSidebarHovered(this, false);
+-  HandleMouseExited();
++gfx::Rect VerticalTabStripRegionView::GetResizeBounds() const {
++  return resize_area_->GetVisible() ? resize_area_->bounds() : gfx::Rect();
+ }
+ 
+ views::FocusTraversable* VerticalTabStripRegionView::GetPaneFocusTraversable() {
+@@ -741,23 +732,6 @@ bool VerticalTabStripRegionView::ShouldTrapFocusForOrganizerPanel() const {
+   return controller && controller->IsOrganizerPanelEmbeddedInVerticalTabStrip();
+ }
+ 
+-void VerticalTabStripRegionView::HandleMouseExited() {
+-  // On Windows, we get mouse exit events when moving between the caption area
+-  // and client as well as when we transition between web contents area
+-  // underneath the expanded on hover overlay to outside it.
+-#if BUILDFLAG(IS_WIN)
+-  constexpr base::TimeDelta kMouseExitDebounceTimer = base::Milliseconds(100);
+-  if (IsMouseHovered()) {
+-    mouse_exit_timer_.Start(
+-        FROM_HERE, kMouseExitDebounceTimer,
+-        base::BindOnce(&VerticalTabStripRegionView::HandleMouseExited,
+-                       base::Unretained(this)));
+-    return;
+-  }
+-#endif
+-  UpdateExpandOnHoverState(false);
+-}
+-
+ std::unique_ptr<ExpandOnHoverLock>
+ VerticalTabStripRegionView::GetExpandOnHoverLock(
+     ExpandOnHoverLockType lock_type) {
+@@ -1095,7 +1069,8 @@ gfx::Rect VerticalTabStripRegionView::GetTabStripDraggableBounds() const {
+ bool VerticalTabStripRegionView::ShouldShowResizeArea() const {
+   CHECK(state_controller_);
+   CHECK(resize_area_);
+-  if (organizer_panel_show_percent_ > 0.0) {
++  if (organizer_panel_show_percent_ > 0.0 ||
++      open_desktop::GetSidebarPlacement(browser_view()).over_page) {
+     return false;
+   }
+   const bool collapsed = state_controller_->GetCollapseState() !=
+@@ -1175,7 +1150,7 @@ void VerticalTabStripRegionView::UpdateExpandOnHoverState(
+   }
+ 
+   const bool should_expand =
+-      !suppress_expand_on_hover_ &&
++      !suppress_expand_on_hover_ && GetCanProcessEventsWithinSubtree() &&
+       state_controller_->IsExpandOnHoverEnabled() &&
+       (hovered.value_or(IsMouseHovered()) ||
+        (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView())));
+@@ -1204,6 +1179,7 @@ void VerticalTabStripRegionView::UpdateExpandOnHoverState(
+ 
+ void VerticalTabStripRegionView::OnMouseVelocityHeuristicInterval() {
+   const bool should_expand =
++      GetCanProcessEventsWithinSubtree() &&
+       state_controller_->IsExpandOnHoverEnabled() &&
+       (IsMouseHovered() ||
+        (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView())));
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -106,9 +106,6 @@ class VerticalTabStripRegionView final
+   gfx::Size CalculatePreferredSize(
+       const views::SizeBounds& available_size) const override;
+   bool OnKeyPressed(const ui::KeyEvent& event) override;
+-  void OnMouseEntered(const ui::MouseEvent& event) override;
+-  void OnMouseMoved(const ui::MouseEvent& event) override;
+-  void OnMouseExited(const ui::MouseEvent& event) override;
+   views::FocusTraversable* GetPaneFocusTraversable() override;
+   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+ 
+@@ -142,6 +139,13 @@ class VerticalTabStripRegionView final
+     return tab_strip_view() ? tab_strip_view()->GetTabsSeparator() : nullptr;
+   }
+ 
++  // The sidebar page is a native child, so Views enter and exit events do not
++  // describe the whole region. The owner reports the pointer instead.
++  void SetHovered(bool hovered) { UpdateExpandOnHoverState(hovered); }
++
++  // The part of the region that belongs to the resize handle.
++  gfx::Rect GetResizeBounds() const;
++
+   bool is_expanded_on_hover() const { return is_expanded_on_hover_; }
+   ShadowFrameView* shadow_frame() { return shadow_frame_; }
+   int uncollapsed_width() const {
+@@ -188,8 +192,6 @@ class VerticalTabStripRegionView final
+   bool HasOrganizerPanelView() const override;
+   bool ShouldTrapFocusForOrganizerPanel() const;
+ 
+-  void HandleMouseExited();
+-
+   void AddTabStripView(std::unique_ptr<views::View> view) override;
+   std::unique_ptr<views::View> RemoveTabStripView(views::View* view) override;
+ 
+@@ -241,6 +243,7 @@ class VerticalTabStripRegionView final
+   raw_ptr<VerticalTabStripBottomContainer> bottom_button_container_ = nullptr;
+   raw_ptr<views::View> gemini_button_ = nullptr;
+   raw_ptr<views::ResizeArea> resize_area_ = nullptr;
++  raw_ptr<views::View> card_ = nullptr;
+   raw_ptr<ShadowFrameView> shadow_frame_ = nullptr;
+   int resize_area_width_;
+ 
+@@ -298,9 +301,6 @@ class VerticalTabStripRegionView final
+   // focused tab groups on the TabStripModel.
+   friend class VerticalTabStripFocusSwipeController;
+ 
+-  // The mouse exit event debounce timer.
+-  base::OneShotTimer mouse_exit_timer_;
+-
+   // Debounces transient active -> inactive -> active blips (e.g. during child
+   // popup/bubble focus handoffs) before collapsing expand-on-hover.
+   base::OneShotTimer paint_as_active_timer_;
+--- a/ui/views/view.cc
++++ b/ui/views/view.cc
+@@ -784,7 +784,10 @@ gfx::Transform View::GetTransform() const {
+     return gfx::Transform();
+   }
+ 
+-  gfx::Transform transform = layer()->transform();
++  gfx::Transform transform;
++  if (!GetProperty(kLayerTransformIsVisualOnlyKey)) {
++    transform = layer()->transform();
++  }
+   gfx::PointF scroll_offset = layer()->CurrentScrollOffset();
+   // Offsets for layer-based scrolling are never negative, but the horizontal
+   // scroll direction is reversed in RTL via canvas flipping.
+--- a/ui/views/view_class_properties.cc
++++ b/ui/views/view_class_properties.cc
+@@ -62,5 +62,6 @@ DEFINE_UI_CLASS_PROPERTY_KEY(FocusManager*,
+                              nullptr)
+ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kIsBlockedByModalKey, false)
+ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kRetainsFocusWhenReparented, false)
++DEFINE_UI_CLASS_PROPERTY_KEY(bool, kLayerTransformIsVisualOnlyKey, false)
+ 
+ }  // namespace views
+--- a/ui/views/view_class_properties.h
++++ b/ui/views/view_class_properties.h
+@@ -126,6 +126,12 @@ VIEWS_EXPORT extern const ui::ClassProperty<bool>* const kIsBlockedByModalKey;
+ VIEWS_EXPORT extern const ui::ClassProperty<bool>* const
+     kRetainsFocusWhenReparented;
+ 
++// Whether the transform of the view's layer moves only its pixels. Layout,
++// native view placement, hit tests and anchors then use the untransformed
++// bounds, so an animation can move the layer without a new layout.
++VIEWS_EXPORT extern const ui::ClassProperty<bool>* const
++    kLayerTransformIsVisualOnlyKey;
++
+ }  // namespace views
+ 
+ // Declare template specializations introduced by Views here to make sure that

@@ -12,6 +12,7 @@ source_set("ui") {
   ]
   public_deps = [
     ":mojom",
+    ":updates",
     "//content/public/browser",
     "//ui/base/unowned_user_data",
     "//ui/webui",
@@ -20,6 +21,7 @@ source_set("ui") {
     ":tab_actions",
     "//base",
     "//chrome/app:command_ids",
+    "//chrome/browser/lifetime",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs/tab_strip_api",
@@ -37,6 +39,45 @@ source_set("ui") {
     "//services/network/public/cpp",
     "//third_party/re2",
   ]
+}
+
+config("sparkle_headers") {
+  include_dirs = [ "third_party" ]
+}
+
+# Patch 0125 also compiles version_updater_mac.mm against this target.
+source_set("updates") {
+  public = [ "updates.h" ]
+  public_deps = [ "//base" ]
+  if (is_mac) {
+    public += [ "updater_sparkle.h" ]
+    sources = [
+      "updater_sparkle.mm",
+      "updates_mac.mm",
+    ]
+    configs += [ ":sparkle_headers" ]
+    deps = [
+      "//chrome/browser:browser_process",
+      "//chrome/browser/lifetime",
+      "//chrome/browser/lifetime:termination_notification",
+      "//chrome/browser/mac",
+      "//chrome/common",
+      "//components/prefs",
+      "//content/public/common",
+    ]
+    frameworks = [
+      "AppKit.framework",
+      "Foundation.framework",
+      "Security.framework",
+    ]
+  }
+}
+
+# Declarations only. //chrome/browser:core defines them and depends on the
+# Cocoa code that calls them.
+source_set("menu_bar_header") {
+  public = [ "menu_bar.h" ]
+  public_deps = [ "//ui/gfx:native_ui_types" ]
 }
 
 source_set("surfaces") {
@@ -70,13 +111,24 @@ source_set("surfaces") {
   ]
 }
 
+# The profile target reads this file, so it must not depend on Chromium code.
+source_set("sidebar_file") {
+  sources = [
+    "sidebar_file.cc",
+    "sidebar_file.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
 source_set("tab_data") {
   sources = [
+    "sidebar_store.h",
     "space_lock.h",
     "tab_data.cc",
     "tab_data.h",
   ]
   public_deps = [
+    ":sidebar_file",
     "//base",
     "//components/sessions",
     "//content/public/browser",
@@ -85,7 +137,9 @@ source_set("tab_data") {
   ]
   deps = [
     "//chrome/browser/profiles:profile",
+    "//chrome/common",
     "//net",
+    "//services/network/public/mojom",
     "//third_party/blink/public/common",
     "//chrome/browser/sessions",
     "//chrome/browser/ui/browser_window",
@@ -99,6 +153,7 @@ source_set("tab_actions") {
   sources = [
     "sidebar_import.cc",
     "sidebar_import.h",
+    "sidebar_store.cc",
     "device_sync.cc",
     "device_sync.h",
     "peek.cc",
@@ -112,16 +167,34 @@ source_set("tab_actions") {
     "space_routing.h",
     "tab_actions.cc",
     "tab_actions.h",
+    "moz_lz4.cc",
+    "moz_lz4.h",
+    "zen_import.cc",
+    "zen_import.h",
+    "zen_profile.cc",
+    "zen_profile.h",
   ]
   public_deps = [ ":tab_data" ]
   deps = [
+    "//chrome/browser/lifetime",
+    "//chrome/common",
+    "//components/sessions",
+    "//components/split_tabs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
     "//chrome/browser/profiles:profile",
     "//crypto",
     "//chrome/browser/ui:simple_message_box_headers",
     "//chrome/browser/bookmarks",
+    "//chrome/browser/favicon",
+    "//chrome/browser/history",
     "//components/bookmarks/browser",
+    "//components/favicon/content",
+    "//components/favicon/core",
+    "//components/favicon_base",
+    "//components/history/core/browser",
+    "//sql",
+    "//url",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui:browser_commands",

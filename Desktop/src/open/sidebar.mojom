@@ -108,6 +108,38 @@ struct SidebarModel {
   array<MediaCard> media_cards;
   bool show_new_tab;
   bool new_tab_top;
+  // An update installs at the next exit.
+  bool update_ready;
+  // It is a security update that has waited for 7 days.
+  bool update_overdue;
+};
+
+// One opaque window fill per color scheme, as 0xRRGGBB. The browser resolves
+// them, so the sidebar and the window frame paint the same color.
+struct SpaceTheme {
+  uint32 light;
+  uint32 dark;
+  uint32 accent_light;
+  uint32 accent_dark;
+};
+
+// The list of one Space for the pager. SidebarModel carries the rows of the
+// active Space, so `pinned` and `tabs` are null for it.
+struct SpacePage {
+  string id;
+  SpaceTheme? theme;
+  // Spaces with the same key show the same Essentials.
+  string essentials;
+  // The tab a switch to this Space selects.
+  string? resume_tab;
+  array<Item>? pinned;
+  array<Row>? tabs;
+};
+
+// Essentials of a container that the active Space does not show.
+struct EssentialsGroup {
+  string id;
+  array<Row> rows;
 };
 
 struct SidebarRegion {
@@ -121,25 +153,49 @@ struct SidebarRegion {
 
 enum Kind { kNormal, kPinned, kEssential };
 
+// A place in the sidebar. An Essential has no Space, and only pins have a
+// folder. Without a neighbor, the browser selects the default position.
+struct MoveTarget {
+  Kind section;
+  string? space;
+  string? folder;
+  string? neighbor;
+  bool before;
+};
+
 interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
+  // As the Compact Mode card the browser paints the surface. A concealed
+  // sidebar is hidden while its page stays ready.
+  SetPresentation(bool card, bool concealed);
   EditSpace(Space? space);
   BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
+
+  // Space pager. `pages` holds only the pages that changed; `essentials` is
+  // null when no group changed. A ShowSidebar call always follows.
+  ShowSpaces(array<SpacePage> pages, array<EssentialsGroup>? essentials);
 };
+
+// Page states that keep the Compact Mode sidebar open.
+enum SidebarHold { kPopup, kRenaming, kDragging };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
   Rendered(uint32 revision);
+  SetHold(SidebarHold hold, bool enabled);
+  Dismiss();
   Activate(string id);
   ToggleSplit(string id);
   Close(string id);
   DropLink(string id, string url) => (bool accepted);
   SetKind(string id, Kind kind) => (bool accepted);
   Move(string id, string space_id);
+  // Moves any set of tabs, or one folder. Returns why they cannot move.
+  MoveItems(array<string> ids, MoveTarget target) => (string? error);
   NewTab();
   DismissUrlbar();
   CloseUnpinned();
@@ -177,6 +233,15 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   UpdateLiveFolder(string id, string? url, double interval_ms, int32 max_items, double time_range_ms);
   RetryLiveFolder(string id);
   DeleteFolder(string id);
+
+  // Space pager. A swipe came to rest on this Space. The reply follows the
+  // model that shows the result.
+  SettleSpace(string id) => ();
+  // The window frame paints the color `progress` (0 to 1) of the way between
+  // the themes of two Spaces.
+  BlendSpaces(string from, string to, double progress);
+
+  RestartToUpdate();
 };
 
 // Bound only to the on-demand Peek controls in the owning window.

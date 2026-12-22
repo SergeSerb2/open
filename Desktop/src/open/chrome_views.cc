@@ -10,11 +10,15 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <string>
 
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/values.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
@@ -40,6 +44,7 @@
 #include "open/site_control.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/tab_data.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -389,21 +394,89 @@ void PaintSoftCardShadow(gfx::Canvas* canvas,
   canvas->Restore();
 }
 
-class SidebarHeaderBackground : public views::Background {
+// Fills the view with the frame color and repaints it when that changes.
+class FrameBackground : public views::Background {
  public:
-  void Paint(gfx::Canvas* canvas, views::View* view) const override {
-    canvas->DrawColor(WindowBgColor(IsDarkTheme(view->GetNativeTheme())));
-  }
-};
-
-class WindowFrameBackground : public views::Background {
- public:
-  explicit WindowFrameBackground(BrowserView* browser_view)
+  explicit FrameBackground(BrowserView* browser_view)
       : browser_view_(browser_view) {}
 
   void Paint(gfx::Canvas* canvas, views::View* view) const override {
+    auto* window = browser_view_->browser();
+    // The view owns this background, so it outlives the subscription.
+    if (!subscription_) {
+      subscription_ = ObserveFrameColor(
+          window, base::BindRepeating(&views::View::SchedulePaint,
+                                      base::Unretained(view)));
+    }
+    canvas->DrawColor(FrameColor(window, IsDarkTheme(view->GetNativeTheme())));
+  }
+
+ protected:
+  raw_ptr<BrowserView> browser_view_;
+
+ private:
+  mutable base::CallbackListSubscription subscription_;
+};
+
+// The docked sidebar's fill. The Compact Mode card paints its own.
+class SidebarHeaderBackground : public FrameBackground {
+ public:
+  using FrameBackground::FrameBackground;
+
+  void Paint(gfx::Canvas* canvas, views::View* view) const override {
+    if (!GetSidebarPlacement(view->parent()).card)
+      FrameBackground::Paint(canvas, view);
+  }
+};
+
+constexpr int kSidebarCardId = 819522;
+
+// Fill, border and shadow adapted from Zen a9b6d24f,
+// src/zen/compact-mode/zen-compact-mode.css:8-40, zen-tokens.css:249-253 and
+// ZenGradientGenerator.mjs:1478-1486.
+class SidebarCard : public views::View {
+  METADATA_HEADER(SidebarCard, views::View)
+ public:
+  SidebarCard() {
+    SetID(kSidebarCardId);
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetVisible(false);
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(false);
+  }
+  void OnPaint(gfx::Canvas* canvas) override {
+    gfx::Rect card = GetLocalBounds();
+    card.Inset(kSidebarCardOutset);
+    PaintSoftCardShadow(canvas, card, kContentCardRadius,
+                        SkColorSetARGB(0x3d, 0x00, 0x00, 0x00), 3.f, 8.f);
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setColor(IsDarkTheme(GetNativeTheme()) ? SkColorSetRGB(23, 23, 26)
+                                                 : SkColorSetRGB(240, 240, 244));
+    canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, flags);
+    gfx::RectF border(card);
+    border.Inset(.5f);
+    flags.setStyle(cc::PaintFlags::kStroke_Style);
+    flags.setStrokeWidth(1);
+    flags.setColor(SkColorSetARGB(0x26, 0xff, 0xff, 0xff));
+    canvas->DrawRoundRect(border, kContentCardRadius - .5f, flags);
+  }
+  void OnThemeChanged() override {
+    views::View::OnThemeChanged();
+    SchedulePaint();
+  }
+};
+BEGIN_METADATA(SidebarCard)
+END_METADATA
+
+class WindowFrameBackground : public FrameBackground {
+ public:
+  using FrameBackground::FrameBackground;
+
+  void Paint(gfx::Canvas* canvas, views::View* view) const override {
+    FrameBackground::Paint(canvas, view);
     const bool dark = IsDarkTheme(view->GetNativeTheme());
-    canvas->DrawColor(WindowBgColor(dark));
 
     auto* multi = browser_view_->multi_contents_view();
     if (!multi || !multi->GetVisible() || browser_view_->IsFullscreen())
@@ -434,9 +507,6 @@ class WindowFrameBackground : public views::Background {
     PaintSoftCardShadow(canvas, multi->bounds(), kContentCardRadius, shadow,
                         3.f, 8.f);
   }
-
- private:
-  raw_ptr<BrowserView> browser_view_;
 };
 
 class UrlbarTrailingControls : public views::View {
@@ -1107,6 +1177,67 @@ SkColor WindowBgColor(bool dark) {
               : SkColorSetRGB(0xe9, 0xe9, 0xe9);
 }
 
+std::optional<space_theme::Colors> SpaceColors(const Space& space) {
+  if (space.theme_json.empty())
+    return std::nullopt;
+  const auto theme =
+      base::JSONReader::ReadDict(space.theme_json, base::JSON_PARSE_RFC);
+  const auto* colors = theme ? theme->FindList("gradientColors") : nullptr;
+  if (!colors)
+    return std::nullopt;
+  for (const auto& color : *colors) {
+    if (!color.is_dict() ||
+        !color.GetDict().FindBool("isPrimary").value_or(false))
+      continue;
+    const auto* rgb = color.GetDict().FindList("c");
+    if (!rgb || rgb->size() != 3 ||
+        !std::ranges::all_of(*rgb, [](const auto& channel) {
+          return channel.is_int() || channel.is_double();
+        }))
+      continue;
+#if BUILDFLAG(IS_MAC)
+    constexpr double kMinOpacity = 0.3;
+#else
+    constexpr double kMinOpacity = 0.25;
+#endif
+    space_theme::Rgb channels;
+    std::ranges::transform(*rgb, channels.begin(), [](const auto& channel) {
+      return std::clamp(channel.GetDouble(), 0., 255.);
+    });
+    return space_theme::Resolve(
+        channels, theme->FindDouble("opacity").value_or(0.5), kMinOpacity);
+  }
+  return std::nullopt;
+}
+
+SkColor FrameColor(BrowserWindowInterface* window, bool dark) {
+  auto* spaces = WindowSpaces::MaybeFrom(window);
+  const auto* active = spaces ? spaces->Find(spaces->active()) : nullptr;
+  if (!active)
+    return WindowBgColor(dark);
+  const auto color = [dark](const Space& space) {
+    const auto colors = SpaceColors(space);
+    if (!colors)
+      return dark ? space_theme::kDefaultDark : space_theme::kDefaultLight;
+    return dark ? colors->dark : colors->light;
+  };
+  const auto& blend = spaces->frame_blend;
+  const auto* from = spaces->Find(blend.from);
+  const auto* to = spaces->Find(blend.to);
+  if (!from || !to)
+    from = to = active;
+  return SkColorSetA(
+      space_theme::Blend(color(*from), color(*to), blend.progress), 0xff);
+}
+
+base::CallbackListSubscription ObserveFrameColor(
+    BrowserWindowInterface* window,
+    base::RepeatingClosure changed) {
+  auto* spaces = WindowSpaces::MaybeFrom(window);
+  return spaces ? spaces->frame_blend.changed.Add(std::move(changed))
+                : base::CallbackListSubscription();
+}
+
 SkColor UrlbarPillColor(bool dark, bool hovered) {
   if (dark) {
     return hovered ? SkColorSetRGB(0x36, 0x37, 0x37)
@@ -1126,8 +1257,17 @@ std::unique_ptr<views::Background> CreateWindowFrameBackground(
   return std::make_unique<WindowFrameBackground>(browser_view);
 }
 
-std::unique_ptr<views::Background> CreateSidebarHeaderBackground() {
-  return std::make_unique<SidebarHeaderBackground>();
+std::unique_ptr<views::Background> CreateSidebarHeaderBackground(
+    BrowserView* browser_view) {
+  return std::make_unique<SidebarHeaderBackground>(browser_view);
+}
+
+std::unique_ptr<views::View> CreateSidebarCard() {
+  return std::make_unique<SidebarCard>();
+}
+
+void SetSidebarCardVisible(views::View* region, bool visible) {
+  region->GetViewByID(kSidebarCardId)->SetVisible(visible);
 }
 
 ui::ImageModel CreateDotsMenuIcon(SkColor color, int size) {

@@ -21,8 +21,9 @@ column can be compared with the reference captures.
 | `folder-icon.ts` | MPL-2.0 | The folder icon (back sheet, front sheet, dots). |
 | `model.ts` | Open | The snapshot the browser sends (`SidebarModel`) and the actions the sidebar sends back (`SidebarActions`). |
 | `render.ts` | Open | `mountSidebar(element, actions)` builds the fixed parts and returns `render(model)`. Rows are reused by id, so focus and hover survive updates. |
+| `space-pager.ts` | Open | `SpacePager`: the pages of all Spaces side by side, theme colors, separate Essentials. See [Space pager](#space-pager). |
 | `demo.html`, `demo.ts`, `demo.css` | Open | A static demo driven by fixtures; it runs in a plain browser. `demo.css` holds the Views stand-ins. |
-| `tsconfig.json` | | Builds the standalone demo and its three dependencies. |
+| `tsconfig.json` | | Builds the standalone demo and the modules it uses. |
 | `sidebar.html`, `sidebar.ts` | Open | Browser entry point, Mojo bindings, tab actions and Space editor. |
 | `BUILD.gn` | Open | Packages the production WebUI with generated Mojo types and the overlay resources. |
 
@@ -75,18 +76,52 @@ our own (hard rule 1).
 ## Selectors (Open Mods)
 
 Every element has a `data-open` name and plain state attributes
-(`design-system.md` §6): `sidebar[implicit-hover]`, `essentials`, `space`,
-`space-header`, `space-icon`, `space-name`, `space-actions`,
+(`design-system.md` §6): `sidebar[implicit-hover]`, `space-themes`,
+`space-theme`, `space-pager[moving][swiping][single]`, `space-strip`,
+`essentials-layer`, `essentials[inert]`, `space-page[inert]`,
+`space[active][locked]`, `space-scroll[overflowing]`, `space-header`, `space-icon`, `space-name`, `space-actions`,
 `pinned-tabs[hide-separator][empty]`, `pinned-list`, `separator`,
 `clear-tabs[can-close]`, `tabs`, `new-tab`, `tab-list`,
-`tab[essential][pinned][selected][multiselected][unloaded][audible][changed-url]`,
+`tab[essential][pinned][selected][resumes][multiselected][unloaded][audible][changed-url]`,
 `tab-background`, `tab-content`, `tab-icon[blank]`, `tab-reset-pin`,
 `tab-original-icon`, `tab-label-container[overflowing]`, `tab-label`,
 `tab-sublabel`, `tab-close`, `tab-reset`, `folder[collapsed][has-active]`,
 `folder-label`, `folder-icon`, `folder-name`, `folder-items`,
-`sidebar-footer`, `library`, `space-switcher[space-count]`,
-`space-button[active][no-icon]`, `create-new`. `tab[hover]` is the static
+`sidebar-footer`, `library`, `space-switcher[space-count][icons-overflow]`,
+`space-button[active][no-icon]`, `space-button-icon`, `create-new`. `tab[hover]` is the static
 stand-in for `:hover` that the demo uses for the `hover` capture.
+
+Every Space has its page in the document. Use `[data-open=space][active]` to
+reach the one on screen. `tab[resumes]` is the tab that its Space selects when
+it becomes active.
+
+## Space pager
+
+The pages sit in one horizontal scroll container with mandatory scroll snap,
+so the compositor tracks the fingers and does the momentum and the snap. There
+is one empty page at each end.
+
+- **Settle.** The active Space changes once, on `scrollend`, when the pager
+  rests on another page (`SettleSpace`). A locked Space asks for
+  authentication then. Other changes of the active Space move the pager with a
+  smooth scroll, which starts from the current position.
+- **End resistance.** A scroll-driven animation holds the first and the last
+  page back while the empty page scrolls in. Chromium 160 showed no rubber
+  band of its own for this container on Linux or on headless macOS.
+- **Direction.** Chromium gives a scroll to the innermost box that can use
+  either axis of the first event, so a swipe of 20 degrees scrolled the list.
+  `lockDirection` takes the lists out of hit testing for the first two frames
+  of a mostly horizontal swipe.
+- **Colors.** One opaque layer per Space fades in over the one before. The
+  same position goes to the window frame (`BlendSpaces`, `FrameColor` in
+  `chrome_views.cc`). `space_theme.h` limits each color so that text keeps
+  4.5:1 in every step; `Desktop/tests/webui/space_theme_check.cc` checks it.
+- **Reduced motion.** The pages stay in place and cross-fade.
+
+```sh
+CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/pager_flows.mjs
+CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/pager_frames.mjs
+```
 
 ## Build, run, compare
 
@@ -221,6 +256,9 @@ The browser checks each ID against the owning window and active Space.
 | `Row.audible` | `Tab.audible` | "Clear" rule |
 | `Folder { id, name, collapsed, revealed, items }`, items a union of row and folder | `Folder`, `Item` | Pinned folders and the tabs that stay visible after collapse |
 | `Space { id, name, icon }` | `Space` | Header, switcher |
+| `SidebarPage.ShowSpaces(pages, essentials)`: only what changed; `ShowSidebar` follows | `SidebarModel.pages`, `otherEssentials` | The lists of the Spaces that are not active, themes, separate Essentials |
+| `SettleSpace(id) => ()` | `SidebarActions.settleSpace` | A swipe came to rest |
+| `BlendSpaces(from, to, progress)` | `SidebarActions.blendSpaces` | The window frame follows the colors |
 | `NewTab()`, `CloseUnpinned()`, `ResetPinnedTab(id, duplicate)`, `UnloadTab(id)`, `ToggleFolder(id)`, `SwitchSpace(id)`, `OpenSpaceMenu(id)`, `OpenLibrary()`, `CreateNew()` | `SidebarActions` | Buttons |
 | `SidebarPage.SetImplicitHover(bool)` | (sets `implicit-hover`) | Zen shows "Clear" and the URL field buttons while the pointer is anywhere in the column, including the Views toolbar above the WebUI; the page sees only its own pointer |
 | `CreateFolder`, `RenameFolder`, `MoveToFolder`, `UnloadFolder` | Folder actions | Context menus and the Folder reset button |

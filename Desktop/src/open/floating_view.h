@@ -2,6 +2,7 @@
 #define OPEN_FLOATING_VIEW_H_
 
 #include "open/sidebar_ui.h"
+#include "open/surfaces.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_targeter_delegate.h"
 
@@ -23,7 +24,9 @@ class FloatingView : public views::WebView, public views::ViewTargeterDelegate {
                          const gfx::Rect& rect) const override;
 
  protected:
+  // The page's report of its solid areas. The first one also reveals it.
   void UpdateRects(const std::vector<mojom::SolidRectPtr>& rects);
+  void Conceal();
   void Remove();
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
@@ -39,9 +42,9 @@ class FloatingPage : public FloatingView, public Handler {
  public:
   void Load(const GURL& url) {
     auto* web = GetWebContents(url);
-    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SetTransparentBackground(web);
     OverlayPipe<Handler>::Attach(web, this);
-    UpdateRects({});
+    Conceal();
     LoadInitialURL(url);
   }
 

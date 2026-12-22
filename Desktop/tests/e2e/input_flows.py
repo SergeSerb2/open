@@ -137,6 +137,12 @@ class Flows(UrlbarFlows):
         self.key("ArrowDown")
         # The input method owns this key. The result list must not move.
         assert self.bar()["open"] and selected() == row, self.bar()
+        # The input method cannot use this chord, so the shortcut runs.
+        compact = self.state()["compact"]["enabled"]
+        self.key("Accel+S")
+        wait_until(lambda: self.state()["compact"]["enabled"] != compact, timeout=4,
+                   what="shortcut during composition")
+        self.call("command.run", window=self.window, action="compact-mode-toggle")
         # Negative control: committed text gives the same key to the list.
         self.query("fixture")
         wait_until(lambda: len(self.bar()["results"]) > 1, timeout=4, what="several results")
@@ -188,6 +194,37 @@ class Flows(UrlbarFlows):
         assert self.state()["compact"]["enabled"] != compact, "the waiting shortcut was dropped"
         assert "copy-url" in [t["kind"] for t in toasts], toasts
 
+    def check_background_window(self):
+        """A shortcut that waits for a page is dropped with its window's focus.
+
+        check_hung_page is the control: the same shortcut runs if the window
+        stays active.
+        """
+        tab = self.page("hung")
+        self.eval(tab, """document.body.innerHTML = '<p id="p">text</p>'; true""")
+        self.click(tab, "#p")
+        compact = self.state()["compact"]["enabled"]
+        self.eval(tab, "setTimeout(() => { const end = Date.now() + 9000; while (Date.now() < end); }, 50); true")
+        time.sleep(0.3)
+        results = []
+
+        def press():
+            try:
+                results.append(self.browser._event_client.call("input.key", window=self.window, chord="Accel+S"))
+            except Exception as error:
+                results.append(error)
+
+        waiting = threading.Thread(target=press)
+        waiting.start()
+        time.sleep(0.3)
+        assert not results, f"the page was not hung: {results}"
+        self.call("window.new", synced=True)
+        waiting.join(3)
+        assert results and getattr(results[0], "code", None) == "timeout", results
+        # Outlast the page's five seconds.
+        time.sleep(6)
+        assert self.state()["compact"]["enabled"] == compact, "the shortcut ran in the background"
+
     def check_option_f(self):
         tab, _ = self.form()
 
@@ -212,14 +249,14 @@ class Flows(UrlbarFlows):
     def check_enter(self):
         tab = self.page("current")
         target = self.fixtures.url("p/target")
-        for modifiers in ["Alt+"] + (["Accel+"] if MAC else []):
-            self.query(target)
-            self.key(modifiers + "Enter")
-            new = wait_until(lambda: t if (t := self.state()["content"]["tab"]) != tab else None,
-                             timeout=4, what=f"new tab from {modifiers}Enter")
-            self.browser.wait_for_load(new, expected_url=target)
-            assert self.url(tab) == self.fixtures.url("p/current")
-            self.activate(tab)
+        # urlbar_flows.py covers Accel+Enter, which opens behind the bar.
+        self.query(target)
+        self.key("Alt+Enter")
+        new = wait_until(lambda: t if (t := self.state()["content"]["tab"]) != tab else None,
+                         timeout=4, what="new tab from Alt+Enter")
+        self.browser.wait_for_load(new, expected_url=target)
+        assert self.url(tab) == self.fixtures.url("p/current")
+        self.activate(tab)
         # Negative control: plain Enter uses the current tab.
         self.query(target)
         self.key("Enter")
@@ -320,6 +357,51 @@ class Flows(UrlbarFlows):
         self.call("ui.menu_bar", window=self.window, item="settings")
         wait_until(self.settings_open, timeout=8, what="Open's Settings")
         assert len(flatten_tree_tabs(self.tree())) == tabs, "Chromium's settings page opened"
+
+    def check_menu_bar_popup(self):
+        if not MAC:
+            print("menu_bar_popup: macOS only, nothing checked")
+            return
+        tab = self.page("opener")
+        before = {w["id"] for w in self.call("window.list")}
+        self.eval(tab, f"""document.body.innerHTML = '<button id="b">open</button>';
+            document.querySelector('#b').onclick = () =>
+                window.open('{self.fixtures.url("p/popup")}', '', 'popup,width=400,height=300'); true""")
+        self.click(tab, "#b")
+
+        def opened():
+            return [w for w in self.call("window.list") if w["id"] not in before]
+
+        window = wait_until(opened, timeout=8, what="popup window")[0]
+        assert window["kind"] == "popup", window
+        popup = window["id"]
+        tabs = len(flatten_tree_tabs(self.tree()))
+        self.call("window.focus", window=popup)
+        self.call("ui.menu_bar", window=popup, item="new-tab")
+        wait_until(lambda: self.bar()["open"] and self.bar()["newtab"], timeout=4,
+                   what="New Tab address bar in the normal window")
+        self.key("Escape")
+        self.call("window.focus", window=popup)
+        self.call("ui.menu_bar", window=popup, item="settings")
+        wait_until(self.settings_open, timeout=8, what="Open's Settings in the normal window")
+        assert len(flatten_tree_tabs(self.tree())) == tabs, "a Chromium surface opened"
+
+    def check_menu_bar_locked(self):
+        if not MAC or not self.state()["space_lock"]["supported"]:
+            print("menu_bar_locked: needs macOS and Space Lock, nothing checked")
+            return
+        self.page("home")
+        # Negative control: the item runs while the Space is unlocked.
+        self.call("ui.menu_bar", window=self.window, item="new-tab")
+        wait_until(lambda: self.bar()["open"], timeout=4, what="New Tab address bar")
+        self.key("Escape")
+        for item, done in (("toggle", "enabled"), ("now", "locked")):
+            self.call("input.click", window=self.window, button="right",
+                      target={"surface": "sidebar", "selector": "[data-open=space-header]"})
+            choose_menu(self.call, self.window, f"space-lock-{item}")
+            wait_until(lambda: self.state()["space_lock"][done], timeout=8, what=f"Space {done}")
+        self.expect_error("not_visible", "ui.menu_bar", window=self.window, item="new-tab")
+        assert not self.bar()["open"]
 
     def settings_open(self):
         try:

@@ -36,6 +36,7 @@ const names: Record<string, string> = {
   'sensors': 'Sensors', 'sound': 'Sound', 'usb': 'USB devices',
   'serial': 'Serial ports', 'hid': 'HID devices',
   'site-protection': 'Third-party cookies', 'developer-mode': 'Developer Mode',
+  'protected-media': 'Protected media',
 };
 
 function render(model: SiteModel) {
@@ -176,7 +177,7 @@ function render(model: SiteModel) {
   document.body.replaceChildren(panel);
 }
 
-watchSurface('.solid', handler);
 const page = new SitePageCallbackRouter();
+watchSurface('.solid', handler, page.update);
 page.update.addListener(render);
 handler.observe(page.$.bindNewPipeAndPassRemote());
