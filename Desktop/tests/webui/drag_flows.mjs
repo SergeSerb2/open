@@ -32,6 +32,10 @@ async function only(page) {
   assert.equal(all[0].error, null);
   return all[0];
 }
+// One event of a system drag, at a point.
+const kTabs = {items: [{mimeType: 'application/x-open-tabs', data: ''}], dragOperationsMask: 16};
+const system = (page, type, [x, y], data = kTabs) => page.send('Input.dispatchDragEvent', {type, x, y, data});
+const iconOf = (page, id) => page.evaluate(`(() => { const r = document.querySelector('[data-open=space-button][data-id=${id}]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
 const select = (page, ...names) => page.evaluate(`(() => {
   for (const name of ${JSON.stringify(names)}) demo.updateTab(row(name).dataset.id, tab => ({...tab, multiselected: true}));
   demo.update();
@@ -473,6 +477,166 @@ const flows = {
     await page.release();
     assert.deepEqual(await state(page), before);
     assert.deepEqual(await page.evaluate('clean()'), kClean);
+  },
+  // The pointer moves on while the browser says what the drag has.
+  async offer_takes_time(page) {
+    await page.evaluate(`demo.native.delay = 60; window.asked = 0; demo.actions.dragOffer = async () => { asked++; return {ids: ['tab-9'], folder: false, split: false}; }`);
+    const [x, y] = await page.point('Tab 4');
+    await system(page, 'dragEnter', [x, y]);
+    for (let i = 0; i < 25; i++) { await system(page, 'dragOver', [x + i % 5, y + i % 3]); await sleep(8); }
+    assert(await page.evaluate(`$('drag-slot').hasAttribute('shown')`), 'no gap while the pointer moves');
+    assert.equal(await page.evaluate('asked'), 1, 'one question for each entry');
+    await system(page, 'drop', [x, y]);
+    await page.rest();
+    assert.deepEqual((await only(page)).ids, ['tab-9']);
+    assert.deepEqual(await page.evaluate('clean()'), kClean);
+  },
+  // A drop before the answer is a drop.
+  async offer_after_drop(page) {
+    await page.evaluate(`demo.native.delay = 200; demo.actions.dragOffer = async () => ({ids: ['tab-9'], folder: false, split: false})`);
+    const at = await page.point('Tab 4');
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await system(page, type, at);
+    await sleep(500);
+    await page.rest();
+    assert.deepEqual((await only(page)).ids, ['tab-9']);
+    assert.deepEqual(await page.evaluate('clean()'), kClean);
+  },
+  // An answer counts only for the entry that asked.
+  async offer_of_old_entry(page) {
+    await page.evaluate(`window.offers = []; demo.actions.dragOffer = () => new Promise(resolve => offers.push(id => resolve({ids: [id], folder: false, split: false})))`);
+    const at = await page.point('Tab 4');
+    await system(page, 'dragEnter', at);
+    for (const point of [at, [500, 500], at]) { await system(page, 'dragOver', point); await sleep(60); }
+    assert.equal(await page.evaluate('offers.length'), 2);
+    await page.evaluate(`offers[0]('tab-9')`);
+    await sleep(100);
+    assert.equal(await page.evaluate('clean().state'), false, 'the old answer started a drag');
+    await page.evaluate(`offers[1]('tab-8')`);
+    await sleep(100);
+    await system(page, 'dragOver', at);
+    await system(page, 'drop', at);
+    await page.rest();
+    assert.deepEqual((await only(page)).ids, ['tab-8']);
+  },
+  // The browser delivers a drop, but Blink fires no drop event on a place that
+  // takes nothing. The reply comes before or after the event that it fires.
+  async drop_on_nothing(page) {
+    const before = await state(page);
+    const icon = await iconOf(page, 'vault');
+    for (const early of [false, true]) {
+      await page.evaluate(`demo.actions.dragOut = () => new Promise(resolve => window.endDrag = resolve)`);
+      await lift(page, 'Tab 3', [240, 600]);
+      for (const type of ['dragEnter', 'dragOver', 'dragOver']) await system(page, type, icon);
+      if (early) await page.evaluate('endDrag("dropped")');
+      if (early) await sleep(60);
+      await system(page, 'drop', icon);
+      if (!early) await page.evaluate('endDrag("dropped")');
+      await page.rest();
+      await page.release();
+      assert.deepEqual(await page.evaluate('clean()'), kClean, early ? 'reply first' : 'event first');
+      assert.deepEqual(await moves(page), []);
+      assert.deepEqual(await state(page), before);
+    }
+  },
+  // The browser puts a tab without a neighbor at the top. The top tab is
+  // there already, so no row changes.
+  async drop_without_change(page) {
+    const [home, last] = [await iconOf(page, 'home'), await iconOf(page, 'last')];
+    const before = (await state(page)).tabs;
+    await lift(page, 'Tab 1', last, {hold: 900});
+    assert.equal((await state(page)).space, 'last');
+    await page.move(...home);
+    await sleep(100);
+    await drop(page);
+    const {target} = await only(page);
+    assert.deepEqual([target.space, target.neighbor], ['home', null]);
+    await page.evaluate(`demo.actions.switchSpace('home')`);
+    await sleep(600);
+    assert.deepEqual((await state(page)).tabs, before);
+    // The sidebar still works.
+    await lift(page, 'Tab 3', await page.point('Tab 6'));
+    await drop(page);
+    assert.equal((await moves(page)).length, 2);
+  },
+  // Another pointer does not end or replace the drag.
+  async second_pointer(page) {
+    const other = (type, name) => page.evaluate(`void row('${name}').dispatchEvent(new PointerEvent('${type}', {pointerId: 77, pointerType: 'pen', buttons: 1, bubbles: true, cancelable: true, clientX: 60, clientY: 500}))`);
+    await lift(page, 'Tab 3', await page.point('Tab 6'));
+    await other('pointerup', 'Tab 5');
+    assert.equal(await page.evaluate('clean().cards'), 1, 'pointerup');
+    await other('pointercancel', 'Tab 5');
+    assert.equal(await page.evaluate('clean().cards'), 1, 'pointercancel');
+    await other('pointerdown', 'Tab 5');
+    await page.move(...await page.point('Tab 7'));
+    await sleep(250);
+    await drop(page);
+    assert.deepEqual((await only(page)).ids, ['tab-3']);
+  },
+  // A native menu takes the mouse, and the page does not get the release.
+  async menu_during_drag(page) {
+    await page.evaluate(`window.menus = 0; document.addEventListener('contextmenu', () => menus++)`);
+    const [x, y] = await page.point('Tab 6');
+    const right = async (type, buttons) => page.send('Input.dispatchMouseEvent', {type, x, y, button: 'right', buttons, clickCount: 1});
+    await right('mousePressed', 2);
+    await right('mouseReleased', 0);
+    assert.equal(await page.evaluate('menus'), 1, 'control');
+    await lift(page, 'Tab 3', [x, y]);
+    await right('mousePressed', 3);
+    await right('mouseReleased', 1);
+    assert.equal(await page.evaluate('menus'), 1);
+    await drop(page);
+    await only(page);
+  },
+  // The drag opened a folder, then it went to another Space.
+  async folder_closes_from_other_space(page) {
+    const last = await iconOf(page, 'last');
+    await lift(page, 'Tab 3', await page.point('Reading'), {hold: 700});
+    assert(!await page.evaluate(`row('Reading').hasAttribute('collapsed')`));
+    await page.move(...last);
+    await sleep(900);
+    assert.equal((await state(page)).space, 'last');
+    await page.key('Escape');
+    await page.release();
+    await sleep(700);
+    assert.equal((await state(page)).space, 'home');
+    assert(await page.evaluate(`row('Reading').hasAttribute('collapsed')`));
+  },
+  // An Essential goes to a Space that shows other Essentials.
+  async essential_to_other_container(page) {
+    await lift(page, 'Essential 2', await iconOf(page, 'last'), {hold: 900});
+    assert.equal((await state(page)).space, 'last');
+    assert.equal(await page.evaluate('clean().cards'), 1, 'the drag ended');
+    await page.move(...await page.point('Last tab 2'));
+    await sleep(250);
+    await drop(page);
+    assert((await state(page)).tabs.includes('Essential 2'));
+  },
+  // The Space icons move while a slide runs.
+  async icons_during_slide(page) {
+    const before = await iconOf(page, 'long');
+    await lift(page, 'Tab 3', await page.point('Tab 4'));
+    const moving = () => page.evaluate(`document.querySelector('[data-open=space-pager]').hasAttribute('moving')`);
+    await page.evaluate(`demo.actions.switchSpace('last'); void demo.fixture.spaces.splice(3, 1); demo.update()`);
+    const now = await iconOf(page, 'long');
+    assert(Math.abs(now[0] - before[0]) > 12, 'control: the icon moved');
+    await page.move(...now, {steps: 1, step: 0});
+    assert(await moving(), 'control: the slide runs');
+    assert.equal(await page.evaluate(`document.querySelector('[data-open=space-button][drop-target]')?.dataset.id`), 'long');
+    await page.key('Escape');
+    await page.release();
+  },
+  // The keyboard moves a tab that is not the selected one.
+  async keyboard_keeps_focus(page) {
+    await page.evaluate(`row('Tab 4').focus()`);
+    await page.key('ArrowDown', 2);
+    await page.rest();
+    assert.equal(await page.evaluate(`document.activeElement.getAttribute('aria-label')`), 'Tab 4');
+    await page.key('ArrowDown', 2);
+    await page.rest();
+    assert.deepEqual((await state(page)).tabs.slice(0, 6), ['Tab 1', 'Tab 2', 'Tab 3', 'Tab 5', 'Tab 6', 'Tab 4']);
+    // A change of the selected tab takes the focus with it.
+    await page.evaluate(`demo.actions.activate(row('Tab 8').dataset.id)`);
+    assert.equal(await page.evaluate(`document.activeElement.getAttribute('aria-label')`), 'Tab 8');
   },
   // The column at the right side: the page is at its left.
   async right_side(page) {

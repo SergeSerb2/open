@@ -906,8 +906,11 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
   // Dragging the header over another pane swaps the two at the release.
   bool OnMouseDragged(const ui::MouseEvent& event) override {
-    if (!is_in_split_ || (event.location() - pressed_).Length() < 8)
+    if (!is_in_split_ || !event.IsOnlyLeftMouseButton() ||
+        (event.location() - pressed_).Length() < 8) {
+      OnMouseCaptureLost();
       return true;
+    }
     gfx::Point point = event.location();
     ConvertPointToScreen(this, &point);
     ContentsContainerView* over = nullptr;

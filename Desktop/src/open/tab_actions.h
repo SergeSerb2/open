@@ -31,6 +31,9 @@ void SettleOrder(BrowserWindowInterface* window);
 // Moves the tabs of every strip into this order.
 void ApplyOrder(BrowserWindowInterface* window, std::vector<std::string> order);
 
+// For each container, or for all when the Spaces share them.
+inline constexpr size_t kEssentialsLimit = 12;
+
 struct MoveTarget {
   TabKind section = TabKind::kNormal;
   // Ignored for Essentials, which belong to no Space.

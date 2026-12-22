@@ -7,11 +7,13 @@
 #include <unordered_map>
 #include <utility>
 
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -27,19 +29,24 @@
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/buildflags.h"
+#include "content/public/common/drop_data.h"
 #include "net/base/filename_util.h"
+#include "net/base/mime_util.h"
 #include "open/chrome_views.h"
 #include "open/overlays.h"
 #include "open/sidebar_drop.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/clipboard/custom_data_helper.h"
 #include "ui/base/clipboard/file_info.h"
@@ -65,7 +72,13 @@
 #include "ui/views/view_tracker.h"
 #include "ui/views/widget/native_widget_private.h"
 #include "ui/views/widget/widget.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
+
+#if BUILDFLAG(ENABLE_PLUGINS)
+#include "content/public/browser/plugin_service.h"
+#endif
 
 namespace open_desktop {
 namespace {
@@ -139,7 +152,7 @@ class DropArea : public views::View {
   DropArea(BrowserView* view,
            Accepts accepts,
            std::optional<SplitPlace>* dropped)
-      : view_(view), accepts_(std::move(accepts)), dropped_(dropped) {
+      : browser_view_(view), accepts_(std::move(accepts)), dropped_(dropped) {
     // The window server sends no events to a window that is fully clear.
     SetBackground(views::CreateSolidBackground(SkColorSetA(SK_ColorBLACK, 8)));
     preview_ = AddChildView(std::make_unique<Preview>());
@@ -181,8 +194,11 @@ class DropArea : public views::View {
 
  private:
   void Aim(const gfx::Point& point) {
+    auto* view = static_cast<BrowserView*>(browser_view_.view());
+    if (!view)
+      return Show(std::nullopt, {});
     for (ContentsContainerView* pane :
-         view_->multi_contents_view()->contents_container_views()) {
+         view->multi_contents_view()->contents_container_views()) {
       if (!pane->GetVisible())
         continue;
       gfx::Rect bounds = pane->GetBoundsInScreen();
@@ -231,7 +247,8 @@ class DropArea : public views::View {
       animator_.AnimateViewTo(preview_, bounds);
   }
 
-  const raw_ptr<BrowserView> view_;
+  // The window can close during the drag.
+  views::ViewTracker browser_view_;
   const Accepts accepts_;
   raw_ptr<views::View> preview_ = nullptr;
   std::optional<SplitPlace> place_;
@@ -246,16 +263,18 @@ struct Drag {
   // The first pane stands for a split.
   std::vector<std::string> ids;
   bool folder = false;
+  // The drag has nothing to move without its window.
   base::WeakPtr<Window> source;
-  raw_ptr<Profile> profile;
 };
 Drag* current = nullptr;
 
 // The tabs of the drag that can still move, or nothing.
 Panes TabsOf(const Drag& drag) {
+  if (!drag.source)
+    return {};
   Panes tabs;
   for (const auto& id : drag.ids) {
-    auto* tab = OpenTabData::Find(drag.profile, id);
+    auto* tab = OpenTabData::Find(drag.source->GetProfile(), id);
     if (!tab || OpenTabData::From(tab).Locked(
                     WindowSpaces::From(tab->GetBrowserWindowInterface())))
       return {};
@@ -338,7 +357,7 @@ bool MoveToNewWindow(const Drag& drag, const gfx::Point& point) {
   gfx::Rect bounds = BrowserView::GetBrowserViewForBrowser(drag.source.get())
                          ->GetWidget()
                          ->GetRestoredBounds();
-  auto* created = OpenUnsyncedWindow(drag.profile);
+  auto* created = OpenUnsyncedWindow(drag.source->GetProfile());
   if (!created)
     return false;
   bounds.set_origin(point - gfx::Vector2d(100, 60));
@@ -394,7 +413,7 @@ gfx::ImageSkia Picture(BrowserView* view,
   } else if (drag.ids.size() > 1) {
     title = base::NumberToString16(drag.ids.size()) + u" tabs";
   } else {
-    auto* tab = OpenTabData::Find(drag.profile, drag.ids.front());
+    auto* tab = OpenTabData::Find(view->GetProfile(), drag.ids.front());
     auto* contents = tab->GetContents();
     const auto& renamed = OpenTabData::From(tab).custom_title();
     title = renamed.empty() ? contents->GetTitle() : base::UTF8ToUTF16(renamed);
@@ -455,7 +474,7 @@ std::vector<std::unique_ptr<views::Widget>> CoverPages(
   std::vector<std::unique_ptr<views::Widget>> areas;
   for (Window* window : GetAllBrowserWindowInterfaces()) {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
-    if (window->GetProfile() != drag.profile || !view ||
+    if (window->GetProfile() != drag.source->GetProfile() || !view ||
         window->GetType() != Window::TYPE_NORMAL ||
         WindowSpaces::From(window).little() ||
         !view->GetWidget()->IsVisible() || view->GetWidget()->IsMinimized())
@@ -511,8 +530,8 @@ std::optional<mojom::DragEnd> TakePageDrop(BrowserView* view) {
 }
 
 mojom::DragEnd RunDrag(BrowserView* view,
-             const Drag& drag,
-             const mojom::DragPicture& picture) {
+                       const Drag& drag,
+                       const mojom::DragPicture& picture) {
   views::ViewTracker tracker(view);
   TakePageDrop(view);
   auto* widget = view->GetWidget();
@@ -521,11 +540,10 @@ mojom::DragEnd RunDrag(BrowserView* view,
   std::optional<SplitPlace> place;
   {
     const auto areas = CoverPages(drag, &place);
-    const gfx::Size size(std::clamp(static_cast<int>(picture.width), 32, 400),
-                         std::clamp(static_cast<int>(picture.height), 32, 400));
-    const gfx::Vector2d pointer(
-        std::clamp(static_cast<int>(picture.grab_x), 0, size.width()),
-        std::clamp(static_cast<int>(picture.grab_y), 0, size.height()));
+    const gfx::Size size(std::clamp(picture.width, 32, 400),
+                         std::clamp(picture.height, 32, 400));
+    const gfx::Vector2d pointer(std::clamp(picture.grab_x, 0, size.width()),
+                                std::clamp(picture.grab_y, 0, size.height()));
     widget->RunDragDropLoop(
         nullptr, DragData(Picture(view, drag, size), pointer),
         display::Screen::Get()->GetCursorScreenPoint() -
@@ -545,6 +563,127 @@ mojom::DragEnd RunDrag(BrowserView* view,
   return moved ? mojom::DragEnd::kMoved : mojom::DragEnd::kBack;
 }
 
+void StartDrag(base::WeakPtr<Window> source,
+               std::vector<std::string> ids,
+               mojom::DragPicturePtr picture,
+               base::OnceCallback<void(mojom::DragEnd)> done) {
+  auto* view =
+      source ? BrowserView::GetBrowserViewForBrowser(source.get()) : nullptr;
+  if (current || !view || !VisibleSidebar(view))
+    return std::move(done).Run(mojom::DragEnd::kBack);
+  const auto& spaces = WindowSpaces::From(source.get());
+  const auto* folder =
+      ids.size() == 1 ? spaces.FindFolder(ids.front()) : nullptr;
+  Drag drag{.ids = std::move(ids), .folder = !!folder, .source = source};
+  if (folder ? spaces.Locked(folder->space) : TabsOf(drag).empty())
+    return std::move(done).Run(mojom::DragEnd::kBack);
+  current = &drag;
+  const auto end = RunDrag(view, drag, *picture);
+  current = nullptr;
+  std::move(done).Run(end);
+}
+
+// The files that Chromium's tab strip takes too (FilterURLsForDropability in
+// browser_root_view.cc). `types` has the MIME type of each file, or an empty
+// string.
+std::vector<GURL> FilterFiles(Profile* profile,
+                              std::vector<GURL> files,
+                              const std::vector<std::string>& types) {
+  std::vector<GURL> urls;
+  for (size_t i = 0; i < files.size(); ++i) {
+    bool opens = types[i].empty() || blink::IsSupportedMimeType(types[i]);
+#if BUILDFLAG(ENABLE_PLUGINS)
+    opens = opens || content::PluginService::GetInstance()->HasPlugin(
+                         profile, files[i], types[i]);
+#endif
+    if (opens)
+      urls.push_back(std::move(files[i]));
+  }
+  return urls;
+}
+
+std::vector<std::string> FileTypes(const std::vector<base::FilePath>& paths) {
+  std::vector<std::string> types(paths.size());
+  for (size_t i = 0; i < paths.size(); ++i) {
+    if (!net::GetMimeTypeFromFile(paths[i], &types[i]))
+      types[i].clear();
+  }
+  return types;
+}
+
+// The links of the drop, or its text as the URL field reads it.
+std::vector<GURL> LinksOf(Profile* profile, const content::DropData& drop) {
+  std::vector<GURL> urls;
+  for (const auto& link : drop.url_infos)
+    urls.push_back(link.url);
+  if (urls.empty() && drop.text) {
+    AutocompleteMatch match;
+    AutocompleteClassifierFactory::GetForProfile(profile)->Classify(
+        AutocompleteMatch::SanitizeString(*drop.text), false, false,
+        metrics::OmniboxEventProto::INVALID_SPEC, &match, nullptr);
+    urls.push_back(match.destination_url);
+  }
+  // A page or another application gets no more than a link in a page: a scheme
+  // that every page can open, and no inline document in a tab of its own.
+  std::erase_if(urls, [](const GURL& url) {
+    return !url.is_valid() || url.SchemeIs(url::kDataScheme) ||
+           !content::ChildProcessSecurityPolicy::GetInstance()->IsWebSafeScheme(
+               std::string(url.scheme()));
+  });
+  return urls;
+}
+
+// Opens `urls` as new tabs at a target. `initiator` is empty for files of the
+// person.
+std::string OpenAt(Window* window,
+                   const MoveTarget& target,
+                   const std::vector<GURL>& urls,
+                   const std::optional<url::Origin>& initiator) {
+  if (auto error = CheckTarget(window, target); !error.empty())
+    return error;
+  if (urls.empty())
+    return "nothing-to-open";
+  auto& spaces = WindowSpaces::From(window);
+  const bool essential = target.section == TabKind::kEssential;
+  const auto& space =
+      *spaces.Find(essential ? spaces.active() : target.space);
+  // Before a page loads, not after it.
+  if (essential &&
+      urls.size() + std::ranges::count_if(SidebarTabs(window), [&](auto* tab) {
+        const auto& data = OpenTabData::From(tab);
+        return data.kind() == TabKind::kEssential &&
+               (!spaces.separate_essentials() ||
+                data.container() == space.container);
+      }) > kEssentialsLimit)
+    return "essentials-limit";
+
+  std::vector<std::string> ids;
+  for (const auto& url : urls) {
+    NavigateParams params(window, url, ui::PAGE_TRANSITION_LINK);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+    params.initiator_origin = initiator;
+    params.open_container = space.container;
+    params.open_skip_space_routing = true;
+    auto insertion = spaces.SetInsertionSpace(space.id);
+    Navigate(&params);
+    if (params.navigated_or_inserted_contents) {
+      ids.push_back(
+          OpenTabData::Id(params.navigated_or_inserted_contents.get()));
+    }
+  }
+  auto error = MoveItems(window, ids, target);
+  if (!error.empty()) {
+    // One of them can be closed already.
+    for (const auto& id : ids) {
+      if (auto* tab = OpenTabData::Find(window->GetProfile(), id)) {
+        tab->GetBrowserWindowInterface()->GetTabStripModel()->CloseTab(
+            tab->GetHandle(), CLOSE_NONE);
+      }
+    }
+  }
+  return error;
+}
+
 }  // namespace
 
 std::unique_ptr<views::Widget> ShowPlace(views::View* pane) {
@@ -561,37 +700,17 @@ void DragOut(BrowserView* view,
              std::vector<std::string> ids,
              mojom::DragPicturePtr picture,
              base::OnceCallback<void(mojom::DragEnd)> done) {
-  auto* window = view->browser();
-  const bool folder =
-      ids.size() == 1 && WindowSpaces::From(window).FindFolder(ids.front());
-  Drag drag{.ids = std::move(ids),
-            .folder = folder,
-            .source = window->GetWeakPtr(),
-            .profile = window->GetProfile()};
-  if (current || !VisibleSidebar(view) || (!folder && TabsOf(drag).empty()))
-    return std::move(done).Run(mojom::DragEnd::kBack);
   // The loop runs until the end of the drag, so not inside the page's message.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
-      base::BindOnce(
-          [](Drag drag, mojom::DragPicturePtr picture,
-             base::OnceCallback<void(mojom::DragEnd)> done) {
-            auto* view = drag.source ? BrowserView::GetBrowserViewForBrowser(
-                                           drag.source.get())
-                                     : nullptr;
-            if (current || !view || !VisibleSidebar(view))
-              return std::move(done).Run(mojom::DragEnd::kBack);
-            current = &drag;
-            const auto end = RunDrag(view, drag, *picture);
-            current = nullptr;
-            std::move(done).Run(end);
-          },
-          std::move(drag), std::move(picture), std::move(done)));
+      base::BindOnce(&StartDrag, view->browser()->GetWeakPtr(), std::move(ids),
+                     std::move(picture), std::move(done)));
 }
 
 mojom::DragOfferPtr CurrentDrag(BrowserView* view) {
   auto* window = view->browser();
-  if (!current || current->profile != window->GetProfile())
+  if (!current || !current->source ||
+      current->source->GetProfile() != window->GetProfile())
     return nullptr;
   if (current->folder) {
     const auto* folder =
@@ -607,61 +726,42 @@ mojom::DragOfferPtr CurrentDrag(BrowserView* view) {
                                tabs.size() == 1 && tabs.front()->IsSplit());
 }
 
-std::string OpenDropped(BrowserView* view, const MoveTarget& target) {
+void OpenDropped(BrowserView* view,
+                 const MoveTarget& target,
+                 base::OnceCallback<void(std::string)> done) {
   auto* window = view->browser();
   auto* sidebar = VisibleSidebar(view);
   auto drop =
       sidebar ? SidebarDrop::Take(sidebar->GetWebContents()) : std::nullopt;
   if (!drop)
-    return "no-drop";
-  if (auto error = CheckTarget(window, target); !error.empty())
-    return error;
-
-  std::vector<GURL> urls;
-  if (!drop->filenames.empty()) {
-    for (const auto& file : drop->filenames)
-      urls.push_back(net::FilePathToFileURL(file.path));
-  } else if (!drop->url_infos.empty()) {
-    for (const auto& link : drop->url_infos)
-      urls.push_back(link.url);
-  } else if (drop->text) {
-    AutocompleteMatch match;
-    AutocompleteClassifierFactory::GetForProfile(window->GetProfile())
-        ->Classify(*drop->text, false, false,
-                   metrics::OmniboxEventProto::INVALID_SPEC, &match, nullptr);
-    urls.push_back(match.destination_url);
+    return std::move(done).Run("no-drop");
+  if (drop->filenames.empty()) {
+    return std::move(done).Run(OpenAt(window, target,
+                                      LinksOf(window->GetProfile(), *drop),
+                                      url::Origin()));
   }
-  // Code and inline documents must not run because of a drop.
-  std::erase_if(urls, [](const GURL& url) {
-    return !url.is_valid() || url.SchemeIs(url::kJavaScriptScheme) ||
-           url.SchemeIs(url::kDataScheme);
-  });
-  if (urls.empty())
-    return "nothing-to-open";
-
-  auto& spaces = WindowSpaces::From(window);
-  const auto& space =
-      *spaces.Find(target.section == TabKind::kEssential ? spaces.active()
-                                                         : target.space);
-  std::vector<std::string> ids;
-  for (const auto& url : urls) {
-    NavigateParams params(window, url, ui::PAGE_TRANSITION_LINK);
-    params.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
-    params.open_container = space.container;
-    params.open_skip_space_routing = true;
-    auto insertion = spaces.SetInsertionSpace(space.id);
-    Navigate(&params);
-    if (params.navigated_or_inserted_contents) {
-      ids.push_back(
-          OpenTabData::Id(params.navigated_or_inserted_contents.get()));
-    }
+  std::vector<base::FilePath> paths;
+  std::vector<GURL> files;
+  for (const auto& file : drop->filenames) {
+    paths.push_back(file.path);
+    files.push_back(net::FilePathToFileURL(file.path));
   }
-  auto error = MoveItems(window, ids, target);
-  if (!error.empty()) {
-    for (const auto& id : ids)
-      CloseTab(OpenTabData::Find(window->GetProfile(), id));
-  }
-  return error;
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&FileTypes, std::move(paths)),
+      base::BindOnce(
+          [](base::WeakPtr<Window> weak_window, const MoveTarget& place,
+             std::vector<GURL> urls, base::OnceCallback<void(std::string)> reply,
+             const std::vector<std::string>& types) {
+            std::move(reply).Run(
+                weak_window
+                    ? OpenAt(weak_window.get(), place,
+                             FilterFiles(weak_window->GetProfile(),
+                                         std::move(urls), types),
+                             /*initiator=*/std::nullopt)
+                    : "no-window");
+          },
+          window->GetWeakPtr(), target, std::move(files), std::move(done)));
 }
 
 }  // namespace open_desktop
