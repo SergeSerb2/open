@@ -3,6 +3,7 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/power_monitor/power_observer.h"
 #include "build/build_config.h"
 
@@ -26,6 +27,8 @@ class LowPower : public base::PowerStateObserver {
   base::RepeatingClosure changed_;
 #if BUILDFLAG(IS_MAC)
   base::ScopedClosureRunner mac_changes_;
+  // The system can still tell about a change after this has gone.
+  base::WeakPtrFactory<LowPower> weak_{this};
 #endif
 };
 

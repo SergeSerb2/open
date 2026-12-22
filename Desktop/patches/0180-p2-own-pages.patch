@@ -144,26 +144,15 @@
                        .command_id(IDC_HELP_PAGE_VIA_MENU));
 --- a/chrome/browser/ui/toolbar/app_menu_model.cc
 +++ b/chrome/browser/ui/toolbar/app_menu_model.cc
-@@ -990,14 +990,11 @@
-                                    features::IsRoundedIconsEnabled()
-                                        ? vector_icons::kInfoIcon
-                                        : vector_icons::kInfoRefreshOldIcon);
--#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
--  if (whats_new::IsEnabled()) {
--    AddItemWithStringIdAndVectorIcon(
--        this, IDC_CHROME_WHATS_NEW, IDS_CHROME_WHATS_NEW,
--        features::IsRoundedIconsEnabled() ? kReleaseAlertIcon
--                                          : kReleaseAlertOldIcon);
--  }
--#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+@@ -2530,6 +2530,8 @@
+   SetElementIdentifierAt(GetIndexOfCommandId(kHelpMenuPlaceholder).value(),
+                          kHelpMenuItem);
+ #else
 +  AddItemWithStringId(IDC_CHROME_TIPS, IDS_OPEN_BASICS);
-+  AddItemWithStringIdAndVectorIcon(
-+      this, IDC_CHROME_WHATS_NEW, IDS_CHROME_WHATS_NEW,
-+      features::IsRoundedIconsEnabled() ? kReleaseAlertIcon
-+                                        : kReleaseAlertOldIcon);
-   AddItemWithStringId(IDC_HELP_PAGE_VIA_MENU, help_string_id);
-   if (browser_defaults::kShowHelpMenuItemIcon) {
-     ui::ResourceBundle& rb = ui::ResourceBundle::GetSharedInstance();
++  AddItemWithStringId(IDC_CHROME_WHATS_NEW, IDS_CHROME_WHATS_NEW);
+ #if BUILDFLAG(IS_CHROMEOS)
+   AddItem(IDC_ABOUT, l10n_util::GetStringUTF16(IDS_ABOUT));
+ #else
 --- a/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
 +++ b/chrome/browser/ui/views/app_menu/action_app_menu_manager.cc
 @@ -1277,6 +1277,8 @@

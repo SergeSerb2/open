@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/power_monitor/power_monitor.h"
 
 namespace open_desktop {
@@ -10,7 +11,8 @@ LowPower::LowPower(base::RepeatingClosure changed)
     : changed_(std::move(changed)) {
   base::PowerMonitor::GetInstance()->AddPowerStateObserver(this);
 #if BUILDFLAG(IS_MAC)
-  mac_changes_ = ObserveMacLowPower(changed_);
+  mac_changes_ = ObserveMacLowPower(base::BindRepeating(
+      &LowPower::OnPowerSaverModeChange, weak_.GetWeakPtr(), true));
 #endif
 }
 

@@ -1,14 +1,17 @@
 #include "open/pages_ui.h"
 
 #include <array>
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/weak_ptr.h"
 #include "base/strings/string_split.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -77,7 +80,7 @@ class PagesUI::Handler : public mojom::BasicsHandler,
   explicit Handler(tabs::TabInterface* tab)
       : tab_(tab),
         low_power_(base::BindRepeating(&Handler::Update,
-                                       weak_.GetWeakPtr())) {
+                                       base::Unretained(this))) {
     // The features of a deleted tab are gone before its page is.
     leaving_ = tab->RegisterWillDetach(base::BindRepeating(
         [](Handler* handler, tabs::TabInterface*,
@@ -192,7 +195,6 @@ class PagesUI::Handler : public mojom::BasicsHandler,
   mojo::Remote<mojom::BasicsPage> basics_page_;
   mojo::Remote<mojom::NewsPage> news_page_;
   mojom::BasicsPtr sent_;
-  base::WeakPtrFactory<Handler> weak_{this};
   LowPower low_power_;
 };
 
