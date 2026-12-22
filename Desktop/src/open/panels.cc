@@ -3800,11 +3800,13 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
-    auto* history = HistoryServiceFactory::GetForProfile(
-        profile_, ServiceAccessType::EXPLICIT_ACCESS);
-    history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
-                     ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
-                     history::VisitResponseCodeCategory::kNot404, false);
+    // Null if the history database cannot open. The Essential still counts.
+    if (auto* history = HistoryServiceFactory::GetForProfile(
+            profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+      history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
+                       ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
+                       history::VisitResponseCodeCategory::kNot404, false);
+    }
     content::WebContents::CreateParams params(browser->GetProfile());
     params.initially_hidden = true;
     params.desired_renderer_state =
