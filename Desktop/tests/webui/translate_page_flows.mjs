@@ -197,6 +197,7 @@ async function launchChrome() {
     async function evalWorld(contextId, expression) {
       const {result, exceptionDetails} = await tabSend('Runtime.evaluate', {
         contextId,
+        timeout: 2500,
         expression,
         awaitPromise: true,
         returnByValue: true,
@@ -635,13 +636,15 @@ async function run() {
 
   // Each review case starts in a fresh document. Keep the same next() pending
   // across idle periods so a mutation cannot race a second consumer.
-  async function living(name, html, exercise, mime = 'text/html') {
+  async function living(name, html, exercise, mime = 'text/html', instrument = '') {
     await runFlow(name, async () => {
       const tab = await browser.newTab();
       try {
         await tab.navigate(`data:${mime};charset=utf-8,${encodeURIComponent(html)}`);
         const world = await tab.createIsolatedWorld();
-        const call = expr => tab.evalWorld(world, 'globalThis.__openTranslate.' + expr);
+        const worldEval = expr => tab.evalWorld(world, expr);
+        if (instrument) await worldEval(instrument);
+        const call = expr => worldEval('globalThis.__openTranslate.' + expr);
         await tab.evalWorld(world, pageScriptCode);
         let session = 0;
         let pending;
@@ -682,7 +685,8 @@ async function run() {
         }
         await start();
         await exercise({
-          main: tab.evalMain, start, next, apply, drain, pull,
+          main: tab.evalMain, start, next, apply, drain, pull, worldEval,
+          gc: () => tab.send('HeapProfiler.collectGarbage'),
           stop: () => call(`stop(${session})`),
           revert: () => call(`revert(${session})`),
         });
@@ -694,6 +698,138 @@ async function run() {
   }
 
   try {
+    await living('live04_hover_keeps_translation', '<p id="p">Bonjour</p>',
+        async ({main, drain, pull}) => {
+          await drain();
+          await main("p.classList.add('hover')");
+          assert.equal(await pull(300), null, 'Hover caused a new batch');
+          assert.match(await main('p.textContent'), /EN:/);
+        });
+
+    await living('live05_quiet_route_resets_budget', '<title>Accueil</title>',
+        async ({main, drain}) => {
+          await drain();
+          for (let route = 1; route <= 5; ++route) {
+            if (route === 4) await sleep(3200);
+            await main(`document.title = 'Route ${route}'`);
+            assert.equal(await drain(), 'Route ' + route);
+            assert.match(await main('document.title'), /EN:/);
+          }
+        });
+
+    await living('live05_child_blocks_do_not_exhaust_parent',
+        '<div id="chat">Discussion</div>', async ({main, drain}) => {
+          await drain();
+          for (let i = 0; i < 6; i++) {
+            await main(`chat.append(Object.assign(document.createElement("p"),
+                        {textContent:"Message ${i}"}))`);
+            assert.equal(await drain(), 'Message ' + i);
+          }
+          assert.equal(await main(`[chat.firstChild, ...chat.children].filter(
+              n => n.textContent.includes("EN:")).length`), 7);
+        });
+
+    for (const [key, disable] of [
+      ['editor', 'box.contentEditable = "true"'],
+      ['hidden', 'box.hidden = true'],
+      ['translate', 'box.translate = false'],
+      ['design_mode', 'document.designMode = "on"'],
+    ]) {
+      await living('live06_ancestor_' + key,
+          '<section id="box"><div><p>Bonjour</p><p>Paris</p></div></section>',
+          async ({main, drain}) => {
+            await drain();
+            assert.match(await main('box.textContent'), /EN:/);
+            await main(disable);
+            await main('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+            assert.equal(await main('box.textContent'), 'BonjourParis');
+          });
+    }
+
+    await living('live11_detached_budget_and_gc',
+        '<p>Bonjour</p><p>Paris</p>', async ({main, drain, next, gc, revert}) => {
+          await drain();
+          await main(`window.held = document.querySelector('p'); held.remove();
+            window.gone = new WeakRef(document.querySelector('p')); gone.deref().remove();
+            document.body.append(Object.assign(document.createElement('p'),
+                {textContent: 'Nouveau'}))`);
+          const batch = await next();
+          await gc();
+          await gc();
+          assert.deepEqual([batch.totalPieces, await main('!gone.deref()')], [1, true]);
+          await revert();
+          assert.equal(await main('held.textContent'), 'Bonjour');
+        });
+
+    await living('live13_custom_element_callback',
+        `<x-label title="Bonjour"></x-label><p id="p">Accueil</p>
+         <script>customElements.define('x-label', class extends HTMLElement {
+           static observedAttributes = ['title'];
+           attributeChangedCallback(name, old, value) {
+             if (value.includes('EN:')) p.firstChild.data = 'Mise à jour';
+           }
+         })</script>`,
+        async ({main, next, apply, drain, revert}) => {
+          const batch = await next();
+          batch.pieces.sort((a, b) => a.text === 'Accueil' ? -1 : 1);
+          await apply(batch);
+          assert.match(await drain(), /Mise à jour/);
+          assert.match(await main('p.textContent'), /EN:/);
+          await revert();
+          assert.equal(await main('p.textContent'), 'Mise à jour');
+        });
+
+    await living('live16_form_named_parent',
+        '<form><button name="parentNode">Envoyer</button><input placeholder="Nom"></form>',
+        async ({drain}) => assert.match(await drain(), /Envoyer/));
+
+    await living('live16_named_dom_properties',
+        `<img name="body"><form><p>Bonjour</p><input name="firstChild"><input name="localName">
+          <input name="childNodes"><input name="ownerDocument"></form>`,
+        async ({drain}) => assert.equal(await drain(), 'Bonjour'));
+
+    await living('live17_nested_serialization',
+        '<p>' + '<span>'.repeat(300) + 'Bonjour' + '</span>'.repeat(300) + '</p>',
+        async ({main, drain, revert}) => {
+          const sent = await drain();
+          assert.ok(Buffer.byteLength(sent) <= 4096);
+          assert.match(await main('document.querySelector("p").textContent'), /EN:/);
+          await revert();
+          assert.equal(await main('document.querySelector("p").textContent'), 'Bonjour');
+        });
+
+    await living('live18_normalized_run',
+        `<p id="p">Bonjour </p><script>p.append('Marie', ' et Paul')</script>`,
+        async ({main, drain, revert}) => {
+          await drain();
+          await main('p.normalize()');
+          await revert();
+          assert.deepEqual(await main('[p.childNodes.length,p.textContent]'),
+                           [1, 'Bonjour Marie et Paul']);
+        });
+
+    // Count actual sibling visits in the isolated world. A timing threshold
+    // would depend on CPU load and could miss a redundant fast traversal.
+    await living('live19_incremental_scan',
+        `<div id="list">Liste<p>Bonjour</p></div><script>
+          for (let i = 0; i < 1000; ++i) list.append(document.createElement('hr'));
+        </script>`,
+        async ({main, drain, worldEval}) => {
+          await drain();
+          assert.ok(await worldEval('globalThis.visits') >= 1000);
+          await worldEval('globalThis.visits = 0');
+          await main(`list.prepend(Object.assign(document.createElement("p"),
+                      {textContent:"Nouveau"}))`);
+          const sent = await drain();
+          assert.equal(await worldEval('globalThis.visits'), 0);
+          assert.equal(sent, 'Nouveau');
+        }, 'text/html', `globalThis.visits = 0;
+          const sibling = Object.getOwnPropertyDescriptor(Node.prototype, 'nextSibling').get;
+          Object.defineProperty(Node.prototype, 'nextSibling', {get() {
+            if (this instanceof HTMLHRElement) globalThis.visits++;
+            return sibling.call(this);
+          }}); void 0`);
+
     await living('04_stale_price', '<p id="p">Vieux prix</p>',
         async ({main, next, apply, drain, revert}) => {
           const stale = await next();

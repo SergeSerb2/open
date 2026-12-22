@@ -76,7 +76,6 @@
 
   interface SegmentPiece {
     kind: 'segment';
-    id: number;
     parent: Element;
     originalNodes: Node[];
     elements: InlineSnapshot[];
@@ -93,7 +92,6 @@
 
   interface TextChunkPiece {
     kind: 'text-chunk';
-    id: number;
     group: SplitTextGroup;
     chunkIndex: number;
     leadingSpace: string;
@@ -103,7 +101,6 @@
 
   interface AttrPiece {
     kind: 'attr';
-    id: number;
     el: Element;
     attr: TranslatableAttr;
     serialized: string;
@@ -121,6 +118,8 @@
   interface Block {
     root: Element;
     parent: Node | null;
+    ref: WeakRef<Element>;
+    count: number;
     pending: Set<number>;
     children: Map<Element, Node[]>;
     originalOrder: Map<Element, Node[]>;
@@ -275,10 +274,12 @@
   const HAS_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
   const SLICE_BUDGET_MS = 4;
   const MAX_OBSERVES_PER_SLICE = 250;
-  // A live clock gets at most three fresh snapshots in one session.
+  // A quiet period starts a new burst. A running clock never goes quiet.
+  const QUIET_MS = 3000;
   const MAX_RETRIES = 3;
   const MAX_PIECE_BYTES = 4096;
   const MAX_TOTAL_PIECES = 100000;
+  const MAX_PIECE_ID = 1000000;  // PageSide's wire limit.
   const encoder = new TextEncoder();
 
   // ---------------------------------------------------------------------------
@@ -296,23 +297,28 @@
   let nextPieceId = 0;
   let nextBatchId = 0;
   let totalEnqueuedPieces = 0;
-  const piecesById = new Map<number, {block: Block; piece: PieceRecord}>();
-  // Keep detached blocks reachable through stop() until Show original.
-  const blocks = new Map<Element, Block>();
-  let retries = new WeakMap<Element, number>();
+  const piecesById = new Map<number, {
+    block: Block;
+    piece: PieceRecord;
+    batchId: number;
+  }>();
+  // The key keeps its snapshot alive while the page still owns the node.
+  // The iterable index for Show original must not keep the key alive.
+  const blocks = new WeakMap<Element, Block>();
+  const roots = new Set<WeakRef<Element>>();
+  let retries = new WeakMap<Element, {count: number; last: number}>();
   let observedElements = new WeakSet<Element>();
-  let extractedElements = new WeakSet<Element>();
   let visibleElements = new WeakSet<Element>();
   let observedShadowRoots = new WeakSet<ShadowRoot>();
 
   // Saved document/element lang & dir attributes for exact revert.
-  const langDirSnapshots = new Map<Element, Map<string, {
+  const langDirSnapshots = new WeakMap<Element, Map<string, {
     original: string | null;
     written: string;
   }>>();
 
   // Ready pieces queue waiting to be pulled by next().
-  const readyQueue: BatchPiece[] = [];
+  const readyQueue = new Map<number, BatchPiece>();
   let pendingNextResolve: ((value: NextResult) => void) | null = null;
   let pendingNextSession = 0;
 
@@ -328,8 +334,11 @@
   // Elements reported visible by IntersectionObserver, processed in slices.
   let visibleWorkQueue: Element[] = [];
   let intersectionObserver: IntersectionObserver | null = null;
-  const mutationObservers: MutationObserver[] = [];
-  const dirtyNodes = new Set<Node>();
+  const mutations = new MutationObserver(flushMutations);
+  const cooling = new Set<WeakRef<Element>>();
+  let nextQuietCheck = Infinity;
+  let frameRequest = 0;
+  let designing = false;
   let pageHideListenerAttached = false;
 
   // ---------------------------------------------------------------------------
@@ -384,7 +393,37 @@
     );
   }
 
-  // Named form controls can shadow the methods on their form.
+  // Named form controls and named document items can hide even the links
+  // used for traversal. Bind the native getters once in the isolated world.
+  function getter<T, K extends keyof T>(prototype: T, key: K): (target: T) => T[K] {
+    const read = Object.getOwnPropertyDescriptor(prototype, key)!.get!;
+    return target => read.call(target);
+  }
+
+  const parentNode = getter(Node.prototype, 'parentNode');
+  const parentElement = getter(Node.prototype, 'parentElement');
+  const firstChild = getter(Node.prototype, 'firstChild');
+  const nextSibling = getter(Node.prototype, 'nextSibling');
+  const childNodes = getter(Node.prototype, 'childNodes');
+  const nodeType = getter(Node.prototype, 'nodeType');
+  const readValue = getter(Node.prototype, 'nodeValue');
+  const isConnected = getter(Node.prototype, 'isConnected');
+  const ownerDocument = getter(Node.prototype, 'ownerDocument');
+  const textContent = getter(Node.prototype, 'textContent');
+  const localName = getter(Element.prototype, 'localName');
+  const firstElementChild = getter(Element.prototype, 'firstElementChild');
+  const lastElementChild = getter(Element.prototype, 'lastElementChild');
+  const previousElementSibling = getter(Element.prototype, 'previousElementSibling');
+  const openShadow = getter(Element.prototype, 'shadowRoot');
+  const shadowHost = getter(ShadowRoot.prototype, 'host');
+  const docHead = getter(Document.prototype, 'head');
+  const docBody = getter(Document.prototype, 'body');
+  const documentElement = getter(Document.prototype, 'documentElement');
+  const designMode = getter(Document.prototype, 'designMode');
+  const editable = getter(HTMLElement.prototype, 'isContentEditable');
+  const data = getter(CharacterData.prototype, 'data');
+  const setData = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data')!.set!;
+
   function getAttr(el: Element, name: string): string | null {
     return Element.prototype.getAttribute.call(el, name);
   }
@@ -409,11 +448,11 @@
         return false;
       }
     }
-    return (el as HTMLElement).isContentEditable === true;
+    return el instanceof HTMLElement && editable(el);
   }
 
   function isSensitiveInput(el: Element): boolean {
-    if (el.localName !== 'input') {
+    if (localName(el) !== 'input') {
       return false;
     }
     const type = (getAttr(el, 'type') ?? 'text').trim().toLowerCase();
@@ -426,12 +465,12 @@
   }
 
   function isSkippedSubtreeElement(el: Element): boolean {
-    return SKIP_SUBTREE_TAGS.has(el.localName) || excluded(el);
+    return SKIP_SUBTREE_TAGS.has(localName(el)) || excluded(el);
   }
 
   function isAncestorSkipped(node: Node | null): boolean {
     for (let cur = node; cur; cur = cur instanceof ShadowRoot ?
-        cur.host : cur.parentNode) {
+        shadowHost(cur) : parentNode(cur)) {
       if (cur instanceof Element && isSkippedSubtreeElement(cur)) {
         return true;
       }
@@ -440,9 +479,9 @@
   }
 
   function canTranslateAttrsOn(el: Element): boolean {
-    return (!SKIP_SUBTREE_TAGS.has(el.localName) ||
-        el.localName === 'input' || el.localName === 'textarea') &&
-      !isSensitiveInput(el) && !excluded(el) && !isAncestorSkipped(el.parentNode);
+    return (!SKIP_SUBTREE_TAGS.has(localName(el)) ||
+        localName(el) === 'input' || localName(el) === 'textarea') &&
+      !isSensitiveInput(el) && !excluded(el) && !isAncestorSkipped(parentNode(el));
   }
 
   function hasAnyTranslatableAttr(el: Element): boolean {
@@ -463,14 +502,14 @@
   }
 
   function hasDirectTranslatableInlineContent(el: Element): boolean {
-    for (let child = el.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        if (hasTranslatableText(child.nodeValue ?? '')) {
+    for (let child = firstChild(el); child; child = nextSibling(child)) {
+      if (nodeType(child) === Node.TEXT_NODE) {
+        if (hasTranslatableText(readValue(child) ?? '')) {
           return true;
         }
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
+      } else if (nodeType(child) === Node.ELEMENT_NODE) {
         const cel = child as Element;
-        if (!isBlockOrBreakTag(cel.localName) &&
+        if (!isBlockOrBreakTag(localName(cel)) &&
             (hasAnyTranslatableAttr(cel) ||
              (!isSkippedSubtreeElement(cel) && hasDirectTranslatableInlineContent(cel)))) {
           return true;
@@ -481,10 +520,10 @@
   }
 
   function containsBlockDescendant(el: Element): boolean {
-    for (let child = el.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === Node.ELEMENT_NODE) {
+    for (let child = firstChild(el); child; child = nextSibling(child)) {
+      if (nodeType(child) === Node.ELEMENT_NODE) {
         const cel = child as Element;
-        if (isBlockOrBreakTag(cel.localName) && cel.localName !== 'br') {
+        if (isBlockOrBreakTag(localName(cel)) && localName(cel) !== 'br') {
           return true;
         }
         if (
@@ -511,7 +550,7 @@
   }
 
   function applyDocumentLangDir(): void {
-    const root = document.documentElement;
+    const root = documentElement(document);
     if (!root || !targetLang) {
       return;
     }
@@ -581,7 +620,6 @@
 
   const scheduleScanSlice = task(runScanSlice);
   const scheduleVisibleWork = task(runVisibleWorkSlice);
-  const scheduleMutationFlush = task(flushMutations);
   const scheduleBatch = task(flushBatchNow);
 
   function enqueuePiece(record: PieceRecord, block: Block): void {
@@ -589,10 +627,18 @@
         encoder.encode(record.serialized).length > MAX_PIECE_BYTES) {
       return;
     }
-    block.pending.add(record.id);
-    piecesById.set(record.id, {block, piece: record});
+    // A session may outlive many documents' worth of chat messages. Only
+    // reuse an ID after its earlier request has left the pending map.
+    while (piecesById.has(nextPieceId)) {
+      nextPieceId = (nextPieceId + 1) % (MAX_PIECE_ID + 1);
+    }
+    const id = nextPieceId;
+    nextPieceId = (nextPieceId + 1) % (MAX_PIECE_ID + 1);
+    block.count++;
+    block.pending.add(id);
+    piecesById.set(id, {block, piece: record, batchId: 0});
     totalEnqueuedPieces++;
-    readyQueue.push({id: record.id, text: record.serialized});
+    readyQueue.set(id, {id, text: record.serialized});
   }
 
   function flushBatchNow(): void {
@@ -601,23 +647,21 @@
     }
     const batch: BatchPiece[] = [];
     let chars = 0;
-    let consumed = 0;
-    for (const item of readyQueue) {
-      const record = piecesById.get(item.id);
-      if (record && !current(record.block)) {
-        retry(record.block);
-        discardOwnRecords();
-      } else if (record) {
-        if (batch.length === maxBatch ||
-            (batch.length && chars + item.text.length > maxBatchChars)) {
-          break;
-        }
-        batch.push(item);
-        chars += item.text.length;
+    for (const item of readyQueue.values()) {
+      if (batch.length === maxBatch ||
+          (batch.length && chars + item.text.length > maxBatchChars)) {
+        break;
       }
-      consumed++;
+      const record = piecesById.get(item.id)!;
+      if (!current(record.block)) {
+        retry(record.block);
+        continue;
+      }
+      readyQueue.delete(item.id);
+      record.batchId = nextBatchId + 1;
+      batch.push(item);
+      chars += item.text.length;
     }
-    readyQueue.splice(0, consumed);
     if (!batch.length) {
       return;
     }
@@ -640,19 +684,19 @@
     if (!pendingNextResolve || activeSession === 0) {
       return;
     }
-    if (readyQueue.length >= maxBatch) {
+    if (readyQueue.size >= maxBatch) {
       flushBatchNow();
       return;
     }
     let queuedChars = 0;
-    for (const piece of readyQueue) {
+    for (const piece of readyQueue.values()) {
       queuedChars += piece.text.length;
       if (queuedChars >= maxBatchChars) {
         flushBatchNow();
         return;
       }
     }
-    if (readyQueue.length > 0) {
+    if (readyQueue.size > 0) {
       scheduleBatch();
     }
   }
@@ -717,11 +761,11 @@
   }
 
   function isOpaqueInlineChild(node: Node): boolean {
-    if (node.nodeType !== Node.ELEMENT_NODE) {
+    if (nodeType(node) !== Node.ELEMENT_NODE) {
       return false;
     }
     const el = node as Element;
-    if (isBlockOrBreakTag(el.localName)) {
+    if (isBlockOrBreakTag(localName(el))) {
       return true;
     }
     if (isSkippedSubtreeElement(el)) {
@@ -731,7 +775,7 @@
     // All other inline elements (e.g. <img>, <mark>, <abbr>, custom elements)
     // stay untouched in place while their translatable text children (if any)
     // are translated independently inside them.
-    if (!htmlMode || !INLINE_TAG_MAP.get(el.localName)) {
+    if (!htmlMode || !INLINE_TAG_MAP.get(localName(el))) {
       return true;
     }
     // If an inline element contains any skipped, block, or non-indexed
@@ -741,13 +785,13 @@
   }
 
   function containsSkippedOrBlockDescendant(el: Element): boolean {
-    for (let child = el.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === Node.ELEMENT_NODE) {
+    for (let child = firstChild(el); child; child = nextSibling(child)) {
+      if (nodeType(child) === Node.ELEMENT_NODE) {
         const cel = child as Element;
         if (
-          isBlockOrBreakTag(cel.localName) ||
+          isBlockOrBreakTag(localName(cel)) ||
           isSkippedSubtreeElement(cel) ||
-          !INLINE_TAG_MAP.get(cel.localName)
+          !INLINE_TAG_MAP.get(localName(cel))
         ) {
           return true;
         }
@@ -761,16 +805,16 @@
 
   function serializeInlineNode(node: Node, elements: InlineSnapshot[]): string {
     if (node instanceof Text) {
-      return htmlMode ? escapeHtmlText(node.data) : node.data;
+      return htmlMode ? escapeHtmlText(data(node)) : data(node);
     }
     if (!(node instanceof Element)) {
       return '';
     }
-    const tag = INLINE_TAG_MAP.get(node.localName)!;
+    const tag = INLINE_TAG_MAP.get(localName(node))!;
     const index = elements.length;
     elements.push({el: node, tag});
     let inner = '';
-    for (const child of node.childNodes) {
+    for (const child of childNodes(node)) {
       inner += serializeInlineNode(child, elements);
     }
     return `<${tag} i="${index}">${inner}</${tag}>`;
@@ -786,9 +830,9 @@
     }
 
     // Fast path: single plain Text node that exceeds maxPieceChars.
-    if (nodes.length === 1 && nodes[0]!.nodeType === Node.TEXT_NODE) {
-      const textNode = nodes[0] as Text;
-      const raw = textNode.nodeValue ?? '';
+    if (nodes.length === 1 && nodes[0] instanceof Text) {
+      const textNode = nodes[0];
+      const raw = readValue(textNode) ?? '';
       if (!hasTranslatableText(raw)) {
         return;
       }
@@ -812,7 +856,6 @@
           const serialized = htmlMode ? escapeHtmlText(trimmed) : trimmed;
           const record: TextChunkPiece = {
             kind: 'text-chunk',
-            id: nextPieceId++,
             group,
             chunkIndex: ci,
             leadingSpace: leadingMatch ? leadingMatch[0] : '',
@@ -831,7 +874,7 @@
     let currentEstLen = 0;
 
     for (const node of nodes) {
-      const nodeTextLen = (node.textContent ?? '').length + 16;
+      const nodeTextLen = (textContent(node) ?? '').length + 16;
       if (
         currentGroup.length > 0 &&
         currentEstLen + nodeTextLen > maxPieceChars
@@ -851,11 +894,11 @@
     for (const groupNodes of subGroups) {
       if (groupNodes.length === 1) {
         const only = groupNodes[0]!;
-        if (only instanceof Element && (only.textContent ?? '').length > maxPieceChars) {
+        if (only instanceof Element && (textContent(only) ?? '').length > maxPieceChars) {
           extractInlineSubSegments(only, block);
           continue;
         }
-        if (only instanceof Text && only.length > maxPieceChars) {
+        if (only instanceof Text && data(only).length > maxPieceChars) {
           extractSegmentPiece(parent, groupNodes, block);
           continue;
         }
@@ -866,7 +909,7 @@
       for (const n of groupNodes) {
         rawSerialized += serializeInlineNode(n, elements);
       }
-      const plain = groupNodes.map(n => n.textContent ?? '').join('');
+      const plain = groupNodes.map(n => textContent(n) ?? '').join('');
       if (!hasTranslatableText(plain)) {
         continue;
       }
@@ -876,9 +919,20 @@
       if (!trimmed) {
         continue;
       }
+      // Indexed markup and escaped text can outweigh the visible text.
+      // Split sibling runs first, then descend past oversized wrappers.
+      if (encoder.encode(trimmed).length > MAX_PIECE_BYTES) {
+        if (groupNodes.length > 1) {
+          const half = Math.floor(groupNodes.length / 2);
+          extractSegmentPiece(parent, groupNodes.slice(0, half), block);
+          extractSegmentPiece(parent, groupNodes.slice(half), block);
+        } else if (groupNodes[0] instanceof Element) {
+          extractInlineSubSegments(groupNodes[0], block);
+        }
+        continue;
+      }
       const record: SegmentPiece = {
         kind: 'segment',
-        id: nextPieceId++,
         parent,
         originalNodes: groupNodes.slice(),
         elements,
@@ -908,7 +962,6 @@
       }
       const record: AttrPiece = {
         kind: 'attr',
-        id: nextPieceId++,
         el,
         attr,
         serialized: htmlMode ? escapeHtmlText(trimmed) : trimmed,
@@ -921,12 +974,12 @@
   }
 
   function snapshotChildren(block: Block, parent: Element): void {
-    const children = Array.from<Node>(parent.childNodes);
+    const children = Array.from<Node>(childNodes(parent));
     block.children.set(parent, children);
     for (const node of children) {
       if (node instanceof Text) {
-        block.text.set(node, {original: node.data, expected: node.data});
-      } else if (node instanceof Element && !isBlockOrBreakTag(node.localName)) {
+        block.text.set(node, {original: data(node), expected: data(node)});
+      } else if (node instanceof Element && !isBlockOrBreakTag(localName(node))) {
         extractTranslatableAttrs(node, block);
         if (!isSkippedSubtreeElement(node)) {
           snapshotChildren(block, node);
@@ -936,25 +989,30 @@
   }
 
   function isTitle(el: Element): boolean {
-    return el instanceof HTMLTitleElement && el.parentElement === document.head;
+    return el instanceof HTMLTitleElement && parentElement(el) === docHead(document);
   }
 
   function allowed(root: Element): boolean {
+    if (designMode(document) === 'on') {
+      return false;
+    }
     if (isTitle(root)) {
-      return !excluded(root) && !excluded(document.documentElement);
+      return !excluded(root) && !excluded(documentElement(document));
     }
     return !isAncestorSkipped(root) || canTranslateAttrsOn(root);
   }
 
   function extractBlockElement(el: Element): void {
-    if (!el.isConnected || el.ownerDocument !== document ||
-        extractedElements.has(el) || !allowed(el) ||
-        (retries.get(el) ?? 0) > MAX_RETRIES) {
+    if (!isConnected(el) || ownerDocument(el) !== document ||
+        blocks.has(el) || !allowed(el) ||
+        suppressed(el)) {
       return;
     }
     const block: Block = {
       root: el,
-      parent: el.parentNode,
+      ref: new WeakRef(el),
+      count: 0,
+      parent: parentNode(el),
       pending: new Set(),
       children: new Map(),
       originalOrder: new Map(),
@@ -962,8 +1020,8 @@
       added: new Set(),
       attrs: new Map(),
     };
-    extractedElements.add(el);
     blocks.set(el, block);
+    roots.add(block.ref);
     if (!isTitle(el)) {
       extractTranslatableAttrs(el, block);
     }
@@ -982,15 +1040,15 @@
         run = [];
       }
     };
-    for (let child = container.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === Node.TEXT_NODE) {
+    for (let child = firstChild(container); child; child = nextSibling(child)) {
+      if (nodeType(child) === Node.TEXT_NODE) {
         run.push(child);
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
+      } else if (nodeType(child) === Node.ELEMENT_NODE) {
         const cel = child as Element;
         if (isOpaqueInlineChild(cel)) {
           flushRun();
           if (
-            !isBlockOrBreakTag(cel.localName) &&
+            !isBlockOrBreakTag(localName(cel)) &&
             !isSkippedSubtreeElement(cel)
           ) {
             extractInlineSubSegments(cel, block);
@@ -1233,7 +1291,7 @@
         const text = collectPlainText(fixedChildren).trim();
         if (text.length === 0) {
           if (snap.tag === 'a') {
-            const fallbackText = (snap.el.textContent ?? '').trim();
+            const fallbackText = (textContent(snap.el) ?? '').trim();
             out.push({
               kind: 'el',
               tag: n.tag,
@@ -1275,7 +1333,7 @@
       if (snap.tag !== 'a' || presentIndices.has(idx)) {
         continue;
       }
-      const fallbackText = (snap.el.textContent ?? '').trim();
+      const fallbackText = (textContent(snap.el) ?? '').trim();
       const linkNode: Extract<ParsedNode, {kind: 'el'}> = {
         kind: 'el',
         tag: snap.tag,
@@ -1314,14 +1372,15 @@
   // ---------------------------------------------------------------------------
 
   function sameChildren(parent: Element, expected: Node[]): boolean {
-    return parent.childNodes.length === expected.length &&
-      expected.every((node, i) => node === parent.childNodes[i]);
+    const children = childNodes(parent);
+    return children.length === expected.length &&
+      expected.every((node, i) => node === children[i]);
   }
 
   function current(block: Block): boolean {
     const {root} = block;
-    if (!root.isConnected || root.ownerDocument !== document ||
-        root.parentNode !== block.parent || !allowed(root)) {
+    if (!isConnected(root) || ownerDocument(root) !== document ||
+        parentNode(root) !== block.parent || !allowed(root)) {
       return false;
     }
     for (const [parent, nodes] of block.children) {
@@ -1331,7 +1390,7 @@
       }
     }
     for (const [node, value] of block.text) {
-      if (node.data !== value.expected) {
+      if (data(node) !== value.expected) {
         return false;
       }
     }
@@ -1350,9 +1409,9 @@
 
   function writeText(block: Block, node: Text, text: string): void {
     const value = block.text.get(node)!;
-    if (node.data === value.expected && text !== value.expected) {
+    if (data(node) === value.expected && text !== value.expected) {
       value.expected = text;
-      node.data = text;
+      setData.call(node, text);
     }
   }
 
@@ -1362,10 +1421,10 @@
     let before: Node | null = null;
     for (let i = order.length - 1; i >= 0; --i) {
       const node = order[i]!;
-      if (node.parentNode !== parent || (before && before.parentNode !== parent)) {
+      if (parentNode(node) !== parent || (before && parentNode(before) !== parent)) {
         return;
       }
-      if (node instanceof Element && moving.has(node) && node.nextSibling !== before) {
+      if (node instanceof Element && moving.has(node) && nextSibling(node) !== before) {
         Element.prototype.moveBefore.call(parent, node, before);
       }
       before = node;
@@ -1389,7 +1448,7 @@
         continue;
       }
       const snap = piece.elements[item.index]!;
-      if (snap.el.parentNode !== parent) {
+      if (parentNode(snap.el) !== parent) {
         gaps[gaps.length - 1] += collectPlainText(item.children);
         continue;
       }
@@ -1405,7 +1464,7 @@
       if (!ordered.includes(el)) {
         ordered.push(el);
         gaps.push('');
-        if (el.localName !== 'a' && !el.querySelector('a')) {
+        if (localName(el) !== 'a' && !Element.prototype.querySelector.call(el, 'a')) {
           writeRun(block, piece, el, block.children.get(el)!, []);
         }
       }
@@ -1423,8 +1482,8 @@
       block.children.set(parent, order);
     }
 
-    // Use one existing Text per gap and blank the spares. Only create a
-    // new Text if translation introduced a gap with no page-owned text.
+    // Reuse the first contiguous text run of each gap. Keep comments and
+    // spare nodes in place. Only add text for gaps with no existing run.
     const end = nodes[nodes.length - 1];
     const after = end ? children[children.indexOf(end) + 1] ?? null : null;
     let gap = 0;
@@ -1433,19 +1492,38 @@
       const node = nodes[i];
       const text = gaps[gap]!;
       if (node instanceof Text) {
-        writeText(block, node, filled ? '' : text);
+        // Keep adjacent page strings distinct so a later normalize() can
+        // be distinguished from removal of a sibling. Split by code point.
+        let runEnd = i + 1;
+        while (nodes[runEnd] instanceof Text &&
+               nextSibling(nodes[runEnd - 1]!) === nodes[runEnd]) {
+          runEnd++;
+        }
+        if (runEnd === i + 1) {
+          writeText(block, node, filled ? '' : text);
+          filled = true;
+          continue;
+        }
+        const chars = Array.from(filled ? '' : text);
+        const start = i;
+        for (; i < runEnd; ++i) {
+          const lo = Math.floor(chars.length * (i - start) / (runEnd - start));
+          const hi = Math.floor(chars.length * (i + 1 - start) / (runEnd - start));
+          writeText(block, nodes[i] as Text, chars.slice(lo, hi).join(''));
+        }
+        --i;
         filled = true;
       } else if (!node || node instanceof Element) {
         if (!filled && text) {
           const before = ordered[gap] ?? after;
-          if (before && before.parentNode !== parent) {
+          if (before && parentNode(before) !== parent) {
             return;
           }
-          const added = document.createTextNode(text);
+          const added = Document.prototype.createTextNode.call(document, text);
           Node.prototype.insertBefore.call(parent, added, before);
           block.added.add(added);
           block.text.set(added, {original: '', expected: text});
-          block.children.set(parent, Array.from<Node>(parent.childNodes));
+          block.children.set(parent, Array.from<Node>(childNodes(parent)));
         }
         gap++;
         filled = false;
@@ -1479,19 +1557,52 @@
     writeRun(block, piece, piece.parent, piece.originalNodes, parsed);
   }
 
+  // normalize() transfers adjacent text into one survivor. Match the entire
+  // written run before restoring it, without resurrecting removed nodes.
+  function restoreMergedRuns(block: Block): void {
+    for (const [parent, children] of block.children) {
+      for (let i = 0; i < children.length;) {
+        const first = children[i++]!;
+        if (!(first instanceof Text) || parentNode(first) !== parent) {
+          continue;
+        }
+        const value = block.text.get(first)!;
+        let original = value.original;
+        let expected = value.expected;
+        while (i < children.length) {
+          const next = children[i]!;
+          if (!(next instanceof Text) || parentNode(next) !== null) {
+            break;
+          }
+          const part = block.text.get(next)!;
+          original += part.original;
+          expected += part.expected;
+          i++;
+        }
+        if (expected !== value.expected && data(first) === expected) {
+          setData.call(first, original);
+        }
+      }
+    }
+  }
+
   function restoreBlock(block: Block): void {
     blocks.delete(block.root);
+    roots.delete(block.ref);
+    totalEnqueuedPieces -= block.count;
+    restoreMergedRuns(block);
     for (const id of block.pending) {
+      readyQueue.delete(id);
       piecesById.delete(id);
     }
     for (const [node, value] of block.text) {
-      if (node.data !== value.expected) {
+      if (data(node) !== value.expected) {
         continue;
       }
       if (block.added.has(node)) {
-        node.remove();
+        CharacterData.prototype.remove.call(node);
       } else if (value.original !== value.expected) {
-        node.data = value.original;
+        setData.call(node, value.original);
       }
     }
     for (const [el, attrs] of block.attrs) {
@@ -1505,15 +1616,15 @@
       // Compare only surviving page nodes. New siblings, including adopted
       // text, stay in their slots. A page reorder supersedes our permutation.
       const owned = new Set(original.filter(n => !block.added.has(n)));
-      const live = Array.from<Node>(parent.childNodes);
+      const live = Array.from<Node>(childNodes(parent));
       const surviving = live.filter(n => owned.has(n));
       const expected = block.children.get(parent)!.filter(n =>
-        owned.has(n) && n.parentNode === parent);
+        owned.has(n) && parentNode(n) === parent);
       if (surviving.some((node, i) => node !== expected[i])) {
         continue;
       }
       const elements = original.filter((n): n is Element =>
-        n instanceof Element && n.parentNode === parent);
+        n instanceof Element && parentNode(n) === parent);
       const moving = new Set<Element>();
       let index = 0;
       const order = live.map(node => {
@@ -1532,16 +1643,14 @@
   }
 
   function revertAll(): void {
-    for (const block of blocks.values()) {
+    for (const block of liveBlocks()) {
       restoreBlock(block);
     }
-    for (const el of langDirSnapshots.keys()) {
-      restoreLanguage(el);
-    }
+    roots.clear();
+    restoreLanguage(documentElement(document));
     piecesById.clear();
     retries = new WeakMap();
     observedElements = new WeakSet();
-    extractedElements = new WeakSet();
     visibleElements = new WeakSet();
     totalEnqueuedPieces = 0;
     nextPieceId = 0;
@@ -1554,7 +1663,7 @@
   function observeElement(target: Element): void {
     // Inline attributes and text share a single owner, including when the
     // scanner reaches a changed descendant directly on a later pass.
-    const el = isBlockOrBreakTag(target.localName) ?
+    const el = isBlockOrBreakTag(localName(target)) ?
       target : findDirectInlineHost(target) ?? target;
     if (observedElements.has(el) || !intersectionObserver) {
       return;
@@ -1564,117 +1673,281 @@
   }
 
   function attachMutationObserver(root: Node): void {
-    if (root.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+    if (nodeType(root) === Node.DOCUMENT_FRAGMENT_NODE) {
       const sr = root as ShadowRoot;
       if (observedShadowRoots.has(sr)) {
         return;
       }
       observedShadowRoots.add(sr);
     }
-    const mo = new MutationObserver(records => {
-      collectMutations(records);
-      scheduleMutationFlush();
-    });
-    mo.observe(root, {
+    mutations.observe(root, {
       childList: true,
       characterData: true,
       subtree: true,
       attributes: true,
+      attributeOldValue: true,
       attributeFilter: [...TRANSLATABLE_ATTRS, 'href', 'type', 'hidden',
                         'translate', 'class', 'contenteditable'],
     });
-    mutationObservers.push(mo);
   }
 
-  function collectMutations(records: MutationRecord[]): void {
-    for (const record of records) {
-      dirtyNodes.add(record.target);
-      for (const added of record.addedNodes) {
-        dirtyNodes.add(added);
+  function* liveBlocks(): Generator<Block> {
+    for (const ref of roots) {
+      const root = ref.deref();
+      const block = root && blocks.get(root);
+      if (block) {
+        yield block;
+      } else {
+        roots.delete(ref);
       }
     }
   }
 
-  function discardOwnRecords(): void {
-    for (const mo of mutationObservers) {
-      mo.takeRecords();
+  function suppressed(el: Element): boolean {
+    const state = retries.get(el);
+    if (!state) {
+      return false;
     }
+    if (performance.now() - state.last >= QUIET_MS) {
+      retries.delete(el);
+      return false;
+    }
+    return state.count > MAX_RETRIES;
   }
 
-  function retry(block: Block): void {
-    const el = block.root;
-    restoreBlock(block);
-    const count = (retries.get(el) ?? 0) + 1;
-    retries.set(el, count);
-    if (count > MAX_RETRIES) {
-      return;
-    }
-    extractedElements.delete(el);
+  function queueVisible(el: Element): void {
     if (isTitle(el) || visibleElements.has(el)) {
       visibleWorkQueue.push(el);
       scheduleVisibleWork();
     }
   }
 
-  function flushMutations(): void {
-    for (const mo of mutationObservers) {
-      collectMutations(mo.takeRecords());
-    }
-    if (!dirtyNodes.size) {
+  function retry(block: Block, charge = true): void {
+    const el = block.root;
+    restoreBlock(block);
+    if (!isConnected(el) || !allowed(el)) {
       return;
     }
-    const changed = new Set<Block>();
-    for (const node of dirtyNodes) {
-      if (!node.isConnected) {
-        continue;
+    if (charge) {
+      const now = performance.now();
+      const state = retries.get(el);
+      const count = state && now - state.last < QUIET_MS ? state.count + 1 : 1;
+      retries.set(el, {count, last: now});
+      if (count > MAX_RETRIES) {
+        cooling.add(block.ref);
+        nextQuietCheck = Math.min(nextQuietCheck, now + QUIET_MS);
+        return;
       }
-      const el = node instanceof Element ? node : node.parentElement;
-      if (!el) {
-        continue;
-      }
-      if (isTitle(el)) {
-        const block = blocks.get(el);
-        if (block) {
-          changed.add(block);
+    }
+    queueVisible(el);
+  }
+
+  // designMode emits no mutation or change event. Check the document flag
+  // before paint and walk blocks only on a transition.
+  function beforePaint(): void {
+    if (!activeSession) {
+      return;
+    }
+    // Resume a finite burst (a chat or route transition) once it settles,
+    // even without another mutation. A clock keeps extending the deadline.
+    if (performance.now() >= nextQuietCheck) {
+      nextQuietCheck = Infinity;
+      for (const ref of cooling) {
+        const el = ref.deref();
+        if (!el || !isConnected(el)) {
+          cooling.delete(ref);
+        } else if (suppressed(el)) {
+          nextQuietCheck = Math.min(nextQuietCheck, retries.get(el)!.last + QUIET_MS);
         } else {
-          extractBlockElement(el);
+          cooling.delete(ref);
+          queueVisible(el);
         }
+      }
+    }
+    const enabled = designMode(document) === 'on';
+    if (enabled !== designing) {
+      designing = enabled;
+      if (enabled) {
+        for (const block of liveBlocks()) {
+          restoreBlock(block);
+        }
+        restoreLanguage(documentElement(document));
+      } else {
+        scanStack.push({node: documentElement(document), walkSiblings: false});
+        scheduleScanSlice();
+        const head = docHead(document);
+        const title = head && Element.prototype.querySelector.call(head, 'title');
+        if (title) {
+          queueVisible(title);
+        }
+      }
+    }
+    frameRequest = requestAnimationFrame(beforePaint);
+  }
+
+  function releaseSubtree(node: Node): void {
+    const stack = [node];
+    while (stack.length) {
+      const item = stack.pop()!;
+      if (!(item instanceof Element || item instanceof ShadowRoot)) {
         continue;
       }
-      for (let ancestor: Element | null = el; ancestor; ancestor = ancestor.parentElement) {
-        const block = blocks.get(ancestor);
+      if (item instanceof Element) {
+        const block = blocks.get(item);
         if (block) {
-          changed.add(block);
-          break;
+          restoreBlock(block);
         }
-        if (isBlockOrBreakTag(ancestor.localName)) {
-          break;
+        if (observedElements.delete(item)) {
+          intersectionObserver?.unobserve(item);
+          visibleElements.delete(item);
+        }
+        const shadow = openShadow(item);
+        if (shadow) {
+          stack.push(shadow);
         }
       }
-      scanStack.push({node, walkSiblings: false});
+      for (let child = firstChild(item); child; child = nextSibling(child)) {
+        if (child instanceof Element) {
+          stack.push(child);
+        }
+      }
     }
-    dirtyNodes.clear();
-    for (const block of changed) {
-      retry(block);
+  }
+
+  function enclosingRoot(el: Element): Element {
+    let root = el;
+    while (!isBlockOrBreakTag(localName(root)) && !isTitle(root)) {
+      const parent = parentElement(root);
+      if (!parent) {
+        break;
+      }
+      root = parent;
     }
-    discardOwnRecords();
+    return root;
+  }
+
+  // A chat can append many independent blocks to an already translated
+  // container. Keep its sibling anchors up to date without walking the DOM
+  // or retranslating its heading. Pending answers still require a fresh check.
+  function updateBlockChildren(el: Element, record: MutationRecord): boolean {
+    const block = blocks.get(el);
+    const nodes = block?.children.get(el);
+    if (!block || block.pending.size || !nodes) {
+      return false;
+    }
+    const {previousSibling, nextSibling, removedNodes, addedNodes} = record;
+    const index = nextSibling === null ? nodes.length - removedNodes.length :
+      previousSibling ? nodes.indexOf(previousSibling) + 1 : 0;
+    if (index < 0 || (nodes[index - 1] ?? null) !== previousSibling ||
+        (nodes[index + removedNodes.length] ?? null) !== nextSibling) {
+      return false;
+    }
+    for (let i = 0; i < removedNodes.length; i++) {
+      if (removedNodes[i] !== nodes[index + i]) {
+        return false;
+      }
+    }
+    nodes.splice(index, removedNodes.length);
+    // Avoid spreading a large DocumentFragment into a function call.
+    if (index === nodes.length) {
+      for (const added of addedNodes) {
+        nodes.push(added);
+      }
+    } else if (addedNodes.length) {
+      block.children.set(el, nodes.slice(0, index).concat(
+        Array.from<Node>(addedNodes), nodes.slice(index)));
+    }
+    return true;
+  }
+
+  function flushMutations(records = mutations.takeRecords()): void {
+    if (!records.length || !activeSession) {
+      return;
+    }
+    // Keep synchronous custom-element callbacks. Our own records are
+    // harmless because the completed writes match the expected snapshot.
+    const changed = new Map<Element, boolean>();
+    for (const record of records) {
+      const node = record.target;
+      const el = node instanceof Element ? node : parentElement(node);
+      let charge = true;
+      if (record.type === 'childList') {
+        charge = false;
+        for (const removed of record.removedNodes) {
+          if (!isConnected(removed)) {
+            releaseSubtree(removed);
+          }
+          if (!(removed instanceof Element && isBlockOrBreakTag(localName(removed)))) {
+            charge = true;
+          }
+        }
+        for (const added of record.addedNodes) {
+          if (isConnected(added)) {
+            scanStack.push({node: added, walkSiblings: false});
+          }
+          if (!(added instanceof Element && isBlockOrBreakTag(localName(added)))) {
+            charge = true;
+          }
+        }
+      }
+      if (!el || !isConnected(el)) {
+        continue;
+      }
+      if (!charge && updateBlockChildren(el, record)) {
+        continue;
+      }
+      const attr = record.attributeName;
+      if (attr === 'class' && !isElementNoTranslate(el) &&
+          !/(?:^|\s)notranslate(?:$|\s)/.test(record.oldValue ?? '')) {
+        continue;
+      }
+      if (attr === 'class' || attr === 'hidden' ||
+          attr === 'translate' || attr === 'contenteditable') {
+        if (excluded(el)) {
+          releaseSubtree(el);
+        } else {
+          scanStack.push({node: el, walkSiblings: false});
+        }
+      }
+      const root = enclosingRoot(el);
+      changed.set(root, charge || !!changed.get(root));
+      if (!blocks.has(root) && record.type !== 'childList') {
+        if (record.type === 'characterData') {
+          scanStack.push({node, walkSiblings: false});
+        } else if (hasAnyTranslatableAttr(el)) {
+          observeElement(el);
+        }
+      }
+    }
+    for (const [root, charge] of changed) {
+      const block = blocks.get(root);
+      if (block) {
+        if (!current(block)) {
+          retry(block, charge);
+        }
+      } else if (suppressed(root)) {
+        retries.get(root)!.last = performance.now();
+      } else if (!designing) {
+        queueVisible(root);
+      }
+    }
     if (scanStack.length) {
       scheduleScanSlice();
     }
   }
 
   function findDirectInlineHost(node: Node): Element | null {
-    let cur: Node | null = node.parentNode;
-    while (cur && cur.nodeType === Node.ELEMENT_NODE) {
+    let cur: Node | null = parentNode(node);
+    while (cur && nodeType(cur) === Node.ELEMENT_NODE) {
       const el = cur as Element;
       if (isSkippedSubtreeElement(el)) {
         return null;
       }
-      if (isBlockOrBreakTag(el.localName)) {
+      if (isBlockOrBreakTag(localName(el))) {
         return el;
       }
-      const parent = el.parentNode;
-      if (!parent || parent.nodeType !== Node.ELEMENT_NODE) {
+      const parent = parentNode(el);
+      if (!parent || nodeType(parent) !== Node.ELEMENT_NODE) {
         return el;
       }
       cur = parent;
@@ -1706,24 +1979,26 @@
       const node = item.node;
 
       // Push next sibling FIRST so DFS stays strictly top-to-bottom in O(1).
-      if (item.walkSiblings && node.nextSibling) {
-        scanStack.push({node: node.nextSibling, walkSiblings: true});
+      const sibling = item.walkSiblings && nextSibling(node);
+      if (sibling) {
+        scanStack.push({node: sibling, walkSiblings: true});
       }
 
-      if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+      if (nodeType(node) === Node.DOCUMENT_FRAGMENT_NODE) {
         const sr = node as ShadowRoot;
         attachMutationObserver(sr);
-        if (sr.firstChild) {
-          scanStack.push({node: sr.firstChild, walkSiblings: true});
+        const first = firstChild(sr);
+        if (first) {
+          scanStack.push({node: first, walkSiblings: true});
         }
         continue;
       }
 
-      if (node.nodeType === Node.TEXT_NODE) {
-        const val = node.nodeValue ?? '';
+      if (nodeType(node) === Node.TEXT_NODE) {
+        const val = readValue(node) ?? '';
         if (val && hasTranslatableText(val)) {
           const host = findDirectInlineHost(node);
-          if (host && host.isConnected && !observedElements.has(host)) {
+          if (host && isConnected(host) && !observedElements.has(host)) {
             observeElement(host);
             observedThisSlice++;
           }
@@ -1731,31 +2006,32 @@
         continue;
       }
 
-      if (node.nodeType !== Node.ELEMENT_NODE) {
+      if (nodeType(node) !== Node.ELEMENT_NODE) {
         continue;
       }
       const el = node as Element;
-      if (!el.isConnected) {
+      if (!isConnected(el)) {
         continue;
       }
 
       // A previously ineligible block may still intersect the viewport.
       // No new intersection event is guaranteed when translate=no is lifted.
-      if (visibleElements.has(el) && !extractedElements.has(el)) {
+      if (visibleElements.has(el) && !blocks.has(el)) {
         visibleWorkQueue.push(el);
         scheduleVisibleWork();
       }
 
       // Open shadow roots: walk and observe their internals.
-      if (el.shadowRoot && !isElementNoTranslate(el)) {
-        scanStack.push({node: el.shadowRoot, walkSiblings: false});
+      const shadow = openShadow(el);
+      if (shadow && !isElementNoTranslate(el)) {
+        scanStack.push({node: shadow, walkSiblings: false});
       }
 
       if (isSkippedSubtreeElement(el)) {
         // Non-password, non-hidden <input> and <textarea> may still have
         // translatable placeholder / aria-label / title attributes.
         if (
-          (el.localName === 'input' || el.localName === 'textarea') &&
+          (localName(el) === 'input' || localName(el) === 'textarea') &&
           hasAnyTranslatableAttr(el) &&
           !observedElements.has(el)
         ) {
@@ -1765,7 +2041,7 @@
         continue;
       }
 
-      if (el.localName === 'img') {
+      if (localName(el) === 'img') {
         if (hasAnyTranslatableAttr(el) && !observedElements.has(el)) {
           observeElement(el);
           observedThisSlice++;
@@ -1776,8 +2052,8 @@
       // Fast path for leaf block roots (no nested block children): O(1) when
       // there are no element children, avoiding walking into simple <p> nodes.
       if (
-        BLOCK_TAGS.has(el.localName) &&
-        (!el.firstElementChild || !containsBlockDescendant(el))
+        BLOCK_TAGS.has(localName(el)) &&
+        (!firstElementChild(el) || !containsBlockDescendant(el))
       ) {
         if (
           !observedElements.has(el) &&
@@ -1787,9 +2063,9 @@
           observedThisSlice++;
         }
         // Only descend if an inline child could host an open shadow root.
-        if (el.firstElementChild) {
-          for (let c = el.lastElementChild; c; c = c.previousElementSibling) {
-            if (c.shadowRoot) {
+        if (firstElementChild(el)) {
+          for (let c = lastElementChild(el); c; c = previousElementSibling(c)) {
+            if (openShadow(c)) {
               scanStack.push({node: c, walkSiblings: false});
             }
           }
@@ -1803,8 +2079,9 @@
         observeElement(el);
         observedThisSlice++;
       }
-      if (el.firstChild) {
-        scanStack.push({node: el.firstChild, walkSiblings: true});
+      const first = firstChild(el);
+      if (first) {
+        scanStack.push({node: first, walkSiblings: true});
       }
     }
   }
@@ -1824,7 +2101,7 @@
         (count & 7) === 0 &&
         count > 0 &&
         (performance.now() - start >= SLICE_BUDGET_MS ||
-          readyQueue.length >= maxBatch * 2)
+          readyQueue.size >= maxBatch * 2)
       ) {
         scheduleVisibleWork();
         maybeFlushNext();
@@ -1832,7 +2109,7 @@
       }
       count++;
       const el = visibleWorkQueue.shift()!;
-      if (!el.isConnected || extractedElements.has(el)) {
+      if (!isConnected(el) || blocks.has(el)) {
         continue;
       }
       extractBlockElement(el);
@@ -1848,18 +2125,18 @@
   function disconnectObservers(): void {
     scanStack = [];
     visibleWorkQueue = [];
-    dirtyNodes.clear();
+    mutations.disconnect();
+    cancelAnimationFrame(frameRequest);
+    cooling.clear();
+    nextQuietCheck = Infinity;
     if (intersectionObserver) {
       intersectionObserver.disconnect();
       intersectionObserver = null;
     }
-    for (const mo of mutationObservers) {
-      mo.disconnect();
-    }
-    mutationObservers.length = 0;
     observedShadowRoots = new WeakSet<ShadowRoot>();
 
-    readyQueue.length = 0;
+    readyQueue.clear();
+    piecesById.clear();
   }
 
   function stopInternal(session?: number): SimpleResult {
@@ -1927,7 +2204,7 @@
           const target = entry.target;
           if (entry.isIntersecting) {
             visibleElements.add(target);
-            if (!extractedElements.has(target)) {
+            if (!blocks.has(target)) {
               visibleWorkQueue.push(target);
             }
           } else {
@@ -1941,20 +2218,22 @@
       {rootMargin: '250px 0px', threshold: 0},
     );
 
-    if (document.documentElement) {
-      attachMutationObserver(document.documentElement);
-    }
+    attachMutationObserver(document);
+    designing = designMode(document) === 'on';
+    frameRequest = requestAnimationFrame(beforePaint);
 
     // Write the actual title Text nodes. Assigning document.title would
     // replace page-owned children, even on a simple title.
-    const title = document.head?.querySelector('title');
+    const head = docHead(document);
+    const title = head && Element.prototype.querySelector.call(head, 'title');
     if (title) {
       extractBlockElement(title);
     }
 
     // Kick off the first time-sliced DOM scan (O(1) per step, <= 6 ms).
-    if (document.body) {
-      scanStack = [{node: document.body, walkSiblings: false}];
+    const body = docBody(document);
+    if (body) {
+      scanStack = [{node: body, walkSiblings: false}];
       runScanSlice();
     }
 
@@ -2006,7 +2285,7 @@
         continue;
       }
       const record = piecesById.get(item.id);
-      if (!record) {
+      if (!record || record.batchId !== batch.batchId) {
         continue;
       }
       const {block, piece} = record;
@@ -2023,7 +2302,6 @@
       }
       appliedCount++;
     }
-    discardOwnRecords();
 
     // If more visible work is waiting in the queue, pump it now.
     if (visibleWorkQueue.length > 0) {
