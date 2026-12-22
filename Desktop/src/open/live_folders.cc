@@ -20,7 +20,6 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
@@ -51,6 +50,7 @@
 #include "net/base/net_errors.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
@@ -979,8 +979,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       if (!container.empty()) {
         staged.Set("container", container);
       }
-      OpenTabData::StageRestore(
-          contents.get(), {{kTabKey, base::WriteJson(staged).value()}});
+      OpenTabData::StageRestore(contents.get(), WriteRecord(kTabKey, staged));
 
       auto tab_model =
           std::make_unique<tabs::TabModel>(std::move(contents), strip);

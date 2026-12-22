@@ -30,6 +30,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
+#include "open/sidebar_store.h"
 
 namespace open_desktop {
 using Window = BrowserWindowInterface;
@@ -78,8 +79,7 @@ tabs::TabInterface* InsertRecord(Window* window,
                                  std::unique_ptr<content::WebContents> contents,
                                  const Dict& record) {
   const bool pin = record.contains("pin");
-  OpenTabData::StageRestore(
-      contents.get(), {{kTabKey, base::WriteJson(record).value()}});
+  OpenTabData::StageRestore(contents.get(), WriteRecord(kTabKey, record));
   auto* strip = window->GetTabStripModel();
   int index = strip->InsertWebContentsAt(strip->count(), std::move(contents),
                                          pin ? ADD_PINNED : ADD_NONE);

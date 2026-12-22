@@ -15,6 +15,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/token.h"
@@ -109,7 +110,10 @@ ExtraData WriteRecord(const char* key, const Dict& record) {
   // Recently Closed also indexes tabs by ID without reading the full record.
   if (const auto* id = record.FindString("id"))
     manifest.Set("id", *id);
-  pieces[key] = base::WriteJson(manifest).value();
+  auto header = base::WriteJson(manifest);
+  if (!header)
+    return {};
+  pieces.emplace(key, std::move(*header));
   return pieces;
 }
 
@@ -306,8 +310,8 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
 
   struct Entry {
     Place place;
-    const std::string* id;
-    const Folder* folder;
+    raw_ptr<const std::string> id;
+    raw_ptr<const Folder> folder;
   };
   using Parent = std::tuple<TabKind, std::string, const Folder*>;
   std::map<Parent, std::vector<Entry>> siblings;
@@ -330,7 +334,7 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
     for (const auto& entry : siblings[parent]) {
       ids.push_back(*entry.id);
       if (entry.folder)
-        self(self, {TabKind::kPinned, entry.folder->space, entry.folder});
+        self(self, {TabKind::kPinned, entry.folder->space, entry.folder.get()});
     }
   };
   emit(emit, {TabKind::kEssential, "", nullptr});
@@ -1013,11 +1017,16 @@ void SidebarStore::Reconcile(SessionWindows* windows) {
           return false;
         }
         const auto id = Text(*row, "id");
+        auto replace_record = [&](const Dict& record) {
+          // Keep unrelated Chromium metadata and replace only Open's keys.
+          for (auto& [key, piece] : WriteRecord(kTabKey, record))
+            tab->extra_data.insert_or_assign(key, std::move(piece));
+        };
         auto pin = pins.find(id);
         if (!synced && pin != pins.end()) {
           // Only the shared sidebar can have the pin. This is a copy.
           row->Set("id", base::Uuid::GenerateRandomV4().AsLowercaseString());
-          tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+          replace_record(*row);
           return false;
         }
         // Update() can have put the pin into a new window before the user
@@ -1033,7 +1042,7 @@ void SidebarStore::Reconcile(SessionWindows* windows) {
           return false;
         if (pin != pins.end()) {
           tab->pinned = true;
-          tab->extra_data[kTabKey] = base::WriteJson(*pin->second).value();
+          replace_record(*pin->second);
           settle_split(tab, id);
           return false;
         }
@@ -1044,7 +1053,7 @@ void SidebarStore::Reconcile(SessionWindows* windows) {
           row->Remove(key);
         if (Text(*row, "space").empty())
           row->Set("space", active);
-        tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+        replace_record(*row);
         return false;
       });
       auto place = [&](const auto& tab) {
