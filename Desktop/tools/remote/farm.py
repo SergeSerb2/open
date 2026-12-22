@@ -1,6 +1,6 @@
 """Own one ephemeral NativeLink wave on the Linux coordinator."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -186,14 +187,21 @@ bash /opt/e3/worker-up.sh {shlex.join([ip, hostkey, name, "8"])}"""), flush=True
 
             with ThreadPoolExecutor(max_workers=4) as executor:
                 list(executor.map(worker, range(workers)))
-            ports = [str(p) for p in range(50101, 50107)]
-            for port in ports:
-                tunnels.append(subprocess.Popen(["boat", "--no-update", "forward", scheduler,
-                                                 "--local", port, "--remote", "50051"],
-                                                start_new_session=True))
-            tunnels.append(subprocess.Popen([sys.executable, KIT / "rr-proxy.py", "50051", *ports]))
+            # Reserve distinct free loopback ports until each listener starts.
+            with ExitStack() as stack:
+                sockets = [stack.enter_context(socket.socket()) for _ in range(7)]
+                for listener in sockets:
+                    listener.bind(("127.0.0.1", 0))
+                proxy, *ports = [str(s.getsockname()[1]) for s in sockets]
+                for listener, port in zip(sockets[1:], ports):
+                    listener.close()
+                    tunnels.append(subprocess.Popen(["boat", "--no-update", "forward", scheduler,
+                                                     "--local", port, "--remote", "50051"],
+                                                    start_new_session=True))
+                sockets[0].close()
+                tunnels.append(subprocess.Popen([sys.executable, KIT / "rr-proxy.py", proxy, *ports]))
             tunnels.append(subprocess.Popen(["ssh", "-S", "none", "-NT", "-o", "ExitOnForwardFailure=yes",
-                                             "-R", "127.0.0.1:51051:127.0.0.1:50051", "m5"]))
+                                             "-R", f"127.0.0.1:51051:127.0.0.1:{proxy}", "m5"]))
             time.sleep(4)
             if any(p.poll() is not None for p in tunnels):
                 raise RuntimeError("tunnel startup failed")
