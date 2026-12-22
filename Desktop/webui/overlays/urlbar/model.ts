@@ -130,9 +130,11 @@ export function statusText(model: UrlbarModel, online: boolean): {glyph: Glyph, 
   }
   const mode = modeText(model);
   if (mode) {
-    // An empty site search needs no line. Its placeholder says it all.
-    return model.mode === SearchMode.kSite ? null :
-        {glyph: mode.glyph, text: model.value ? mode.none : 'Nothing here yet'};
+    // Without text, only the tab list can be empty. Elsewhere the placeholder
+    // already says what to type.
+    const text = model.value ? mode.none :
+        model.mode === SearchMode.kTabs ? 'No other tabs are open' : '';
+    return text ? {glyph: mode.glyph, text} : null;
   }
   return model.value ? null : {
     glyph: 'command',

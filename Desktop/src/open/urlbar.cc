@@ -588,8 +588,11 @@ std::vector<Row> ActionRows(Window* window,
       id = "new-little-window";
     if (auto binding = std::ranges::find(bindings, id, &Binding::action);
         binding != bindings.end())
-      row->shortcut = binding->Chord(true);
-    else if (action.command && GetAcceleratorForCommandId(action.command, &key))
+      key = ui::Accelerator(static_cast<ui::KeyboardCode>(binding->code),
+                            binding->modifiers);
+    else if (action.command)
+      GetAcceleratorForCommandId(action.command, &key);
+    if (key.key_code() != ui::VKEY_UNKNOWN)
       row->shortcut = base::UTF16ToUTF8(key.GetShortcutText());
     add(score, std::move(row));
   }

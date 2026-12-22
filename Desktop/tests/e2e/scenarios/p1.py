@@ -3043,9 +3043,9 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("input.key", window=w1, chord="Accel+T")
         b.call("input.key", window=w1, chord="Tab")
         b.call("input.type", window=w1, text="open library")
-        expected = "Cmd+Shift+Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
+        expected = "⇧⌘Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
         wait_until(lambda: b.call("page.eval", target={"surface": "urlbar", "window": w1},
-                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-shortcut]')?.textContent""")
+                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-action]')?.textContent""")
                    == expected, what="command palette shows the rebound Library shortcut")
         b.call("input.key", window=w1, chord="Escape")
         for chord in address_keys:
