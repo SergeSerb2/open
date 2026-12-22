@@ -343,11 +343,19 @@ class SidebarUI::Handler
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
   void ScheduleUpdate() {
-    if (page_.is_bound() && !scheduled_) {
-      scheduled_ = true;
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
-    }
+    if (!window_ || !page_.is_bound() || scheduled_)
+      return;
+    // The setup covers this sidebar until its import ends. FinishAdd() then
+    // calls this again.
+    auto* store = SidebarStore::For(window_->GetProfile());
+    auto* overlays =
+        SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost());
+    if (store && store->state() == SidebarStore::State::kAdding && overlays &&
+        overlays->IsSetupOpen())
+      return;
+    scheduled_ = true;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
   }
 
   void SendModel() {

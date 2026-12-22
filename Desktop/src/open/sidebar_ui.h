@@ -58,6 +58,7 @@ class SidebarOverlayDelegate {
   virtual void Toast(std::string id, std::string text, std::string keys) = 0;
   virtual void NewTab() = 0;
   virtual bool IsNewTabOpen() = 0;
+  virtual bool IsSetupOpen() = 0;
   virtual void ToggleLibrary() = 0;
   virtual void DismissUrlbar() = 0;
   virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;

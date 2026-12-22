@@ -1137,6 +1137,7 @@ class Host : public views::View,
   }
   void NewTab() override { RunAction(window(), "new-tab"); }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
+  bool IsSetupOpen() override { return panels.Find("welcome"); }
   void ToggleLibrary() override {
     CloseMenu();
     DismissUrlbar();
