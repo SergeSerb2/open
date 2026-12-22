@@ -9,7 +9,7 @@ if [[ "$version" != "$CHROMIUM_TAG" ]]; then
   echo "Expected Chromium $CHROMIUM_TAG, found $version" >&2
   exit 1
 fi
-for diff in "$desktop"/patches/00*-p2-*.patch; do
+for diff in "$desktop"/patches/0*-p2-*.patch; do
   patch -p1 -F0 -t -N < "$diff"
 done
 mkdir -p open/webui
