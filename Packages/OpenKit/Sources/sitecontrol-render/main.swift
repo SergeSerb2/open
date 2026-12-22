@@ -135,7 +135,7 @@ enum CLI {
     }
     static func receipts() throws -> [Flows.Check] {
         var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("AGENTS.md").path) && root.path != "/" { root.deleteLastPathComponent() }
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("project.yml").path) && root.path != "/" { root.deleteLastPathComponent() }
         let scc = Set(sccNames.flatMap { name in ["light","dark"].flatMap { mode in [1,2].map { "\(name)-\(mode)@\($0)x.png" } } })
         let editor = Set(editorNames.filter { !$0.hasPrefix("editor-code-") }.flatMap { name in [1,2].map { "\(name)-light@\($0)x.png" } })
         return try receiptChecks(root.appendingPathComponent("docs/sitecontrol/step-2"),required: scc)+receiptChecks(root.appendingPathComponent("docs/sitecontrol/step-4"),required: editor)+receiptChecks(root.appendingPathComponent("docs/sitecontrol/step-4/detail"),required: Set(["editor-first-run","editor-no-color","editor-color","editor-dragging","editor-advanced","editor-font-selected"].map { $0+"@1x.png" }))
