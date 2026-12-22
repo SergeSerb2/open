@@ -47,6 +47,9 @@ void Later(base::OnceClosure task) {
 
 }  // namespace
 
+Action::Action() = default;
+Action::~Action() = default;
+
 WEB_CONTENTS_USER_DATA_KEY_IMPL(Control);
 
 Control::Control(content::WebContents* contents)
@@ -250,6 +253,16 @@ void Control::OnAnswer(Answer answer) {
 }
 
 void Control::Refuse(std::string code) {
+  if (!waiting_.empty()) {
+    action_->refused = true;
+    for (const auto& item : waiting_) {
+      refused_.insert(Address(item.change));
+    }
+  }
+  Drop(std::move(code));
+}
+
+void Control::Drop(std::string code) {
   if (prompt_) {
     content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
                                                    std::move(prompt_));
@@ -258,12 +271,10 @@ void Control::Refuse(std::string code) {
   if (waiting_.empty()) {
     return;
   }
-  action_->refused = true;
   if (session_) {
     session_->SetRefusal(std::move(code));
   }
   for (auto& item : std::exchange(waiting_, {})) {
-    refused_.insert(Address(item.change));
     std::move(item.done).Run(false);
   }
   for (auto& next : std::exchange(next_, {})) {
@@ -320,8 +331,9 @@ void Control::DidFinishNavigation(content::NavigationHandle* handle) {
   }
   AddSite(handle->GetRenderFrameHost());
   if (handle->IsInPrimaryMainFrame()) {
-    // The page that asked is gone, and its requests with it.
-    Refuse("no_answer");
+    // The page that asked is gone, and its requests with it. Nobody said no to
+    // the next page.
+    Drop("no_answer");
     action_->typed.clear();
   }
 }

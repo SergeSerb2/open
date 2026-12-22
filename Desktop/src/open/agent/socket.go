@@ -116,7 +116,6 @@ func (c *connected) send(command string, args object) error {
 }
 
 func (c *connected) receive(limit time.Duration, late string) (object, error) {
-	c.pending = false
 	deadline := time.After(limit)
 	for {
 		select {
@@ -127,8 +126,10 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 			case r.ID != c.id:
 				continue // The answer to a command that timed out.
 			case r.Waiting:
-				c.pending, late = true, "waiting_for_person"
-				deadline = time.After(patience)
+				if !c.pending {
+					c.pending, late = true, "waiting_for_person"
+					deadline = time.After(patience)
+				}
 				continue
 			}
 			c.pending = false
@@ -176,7 +177,6 @@ func (c *connected) do(command string, args object) (object, error) {
 	}
 	if c.pending {
 		if _, err := c.receive(patience, "waiting_for_person"); err != nil {
-			c.pending = err == error(fault{code: "waiting_for_person"})
 			return nil, err
 		}
 		// The earlier step is done now. Doing this one too could do it twice.

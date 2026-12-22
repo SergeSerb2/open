@@ -36,6 +36,8 @@ struct Change {
 // The last thing that the agent did. A tab shares it with the tabs that it
 // opens, so a page cannot leave the check through a new tab.
 struct Action : base::RefCounted<Action> {
+  Action();
+
   std::string what;       // For example: clicked “Like”.
   bool clear = false;     // The name of the control says what it does.
   bool approved = false;  // The person allowed this action.
@@ -47,7 +49,7 @@ struct Action : base::RefCounted<Action> {
 
  private:
   friend class base::RefCounted<Action>;
-  ~Action() = default;
+  ~Action();
 };
 
 // Who controls a tab that an agent used, or that such a tab opened, and which
@@ -95,8 +97,10 @@ class Control : public content::WebContentsObserver,
   void Ask(Change change, base::OnceCallback<void(bool)> done);
   bool asking() const { return !waiting_.empty(); }
   void WhenAnswered(base::OnceClosure next);
-  // Refuses everything that waits.
+  // Refuses everything that waits, and what the page tries after it.
   void Refuse(std::string code);
+  // Ends the requests that wait, without a person's No.
+  void Drop(std::string code);
 
   base::WeakPtr<Control> GetWeakPtr() { return weak_.GetWeakPtr(); }
 
