@@ -63,6 +63,9 @@ class Flows:
         assert len(found) == 1, (name, found)
         return found[0]
 
+    def notes(self):
+        return [t for t in self.call("ui.state", window=self.window)["toasts"] if t["kind"] == "archived"]
+
     def advance(self, hours):
         self.call("archive.advance", seconds=hours * HOUR)
 
@@ -450,23 +453,33 @@ class Flows:
         tab = self.open("noted")
         self.advance(13)
         self.gone(tab)
-        self.call("ui.toast_action", window=self.window, kind="archived")
+        wait_until(lambda: self.notes(), timeout=5, what="the note")
+        assert self.notes()[0]["undo"], self.notes()
+        # The toast draws after the browser has added it.
+        def pressed():
+            try:
+                self.call("input.click", window=self.window, target={
+                    "surface": "toast", "tab": active_tab_id(self.browser, self.window),
+                    "selector": '[data-id="archived"] [data-open="toast-button"]'})
+            except ProtocolError as error:
+                if error.code not in ("no_such_element", "not_visible"):
+                    raise
+                return False
+            return True
+
+        wait_until(pressed, timeout=5, what="Undo button")
         wait_until(lambda: self.fixtures.url("p/noted") in [
             self.call("tab.get", tab=t)["url"] for t in self.tabs()], timeout=10, what="Undo")
         again = self.open("again")
         self.advance(13)
         self.gone(again)
         time.sleep(1)
-        try:
-            self.call("ui.toast_action", window=self.window, kind="archived")
-        except ProtocolError:
-            return
-        raise AssertionError("a second note appeared")
+        assert not self.notes(), "a second note appeared"
 
 
 FLOWS = [name for name in vars(Flows)
          if not name.startswith("_") and name not in {
-             "open", "tabs", "order", "rows", "row", "advance", "gone", "eval", "click", "button",
+             "open", "tabs", "notes", "order", "rows", "row", "advance", "gone", "eval", "click", "button",
              "keeps", "capture"}]
 
 

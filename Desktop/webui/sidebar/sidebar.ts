@@ -83,10 +83,12 @@ function row(data: Row): Tab {
     audible: data.audible,
     muted: data.muted,
     sublabel: data.sublabel,
+    agent: data.agent,
     changedUrl: data.changedUrl && {
       favicon: data.changedUrl.faviconUrl,
       title: data.changedUrl.title,
     },
+    peek: data.peek && { favicon: data.peek.faviconUrl, title: data.peek.title },
   };
 }
 
@@ -212,7 +214,11 @@ const actions: SidebarActions = {
     showMenu(button, left, bottom);
   },
   requestSpaceUnlock: () => sidebar.requestSpaceUnlock(),
+  stopAgent: id => sidebar.stopAgent(id),
+  continueAgent: id => sidebar.continueAgent(id),
   openLibrary: () => sidebar.openLibrary(),
+  acceptSidebar: () => sidebar.acceptSidebar(),
+  restartToUpdate: () => sidebar.restartToUpdate(),
   createNew: () => sidebar.createNew(),
   toggleMute: id => sidebar.toggleMute(id),
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
@@ -452,6 +458,9 @@ page.showSidebar.addListener(model => {
     urlbarNewtab: model.urlbarNewtab,
     showNewTab: model.showNewTab,
     newTabTop: model.newTabTop,
+    loading: model.loading,
+    notice: model.notice,
+    update: model.updateOverdue ? "overdue" : model.updateReady ? "ready" : undefined,
   });
   if (model.revealFolder) {
     const label = root.querySelector(

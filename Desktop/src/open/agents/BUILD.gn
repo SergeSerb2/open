@@ -1,0 +1,10 @@
+# page.js runs for agents in both modes. open-agent embeds the same file.
+action("page_script") {
+  script = "page_script.py"
+  inputs = [ "//open/agent/page.js" ]
+  outputs = [ "$target_gen_dir/page_script.h" ]
+  args = [
+    rebase_path(inputs[0], root_build_dir),
+    rebase_path(outputs[0], root_build_dir),
+  ]
+}

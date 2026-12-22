@@ -249,7 +249,8 @@ Dict SerializeSpace(Window* window, const std::string& id) {
 }
 
 bool ImportShare(Window* window, const Dict& document) {
-  if (!ValidateShare(document) || !FitsImportBudget(document))
+  if (!SidebarRefusal(window).empty() || !ValidateShare(document) ||
+      !FitsImportBudget(document))
     return false;
   const auto& d = *document.FindDict("shared");
   auto& spaces = WindowSpaces::From(window);

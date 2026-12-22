@@ -25,6 +25,7 @@
 #include "open/library_media.h"
 #include "open/shortcuts.h"
 #include "open/welcome_import.h"
+#include "open/zen_import.h"
 
 class PrefService;
 class Profile;
@@ -67,6 +68,8 @@ class Panel : public PanelBase,
   int library_width() const { return library_width_; }
   ~Panel() override;
   void Start();
+  // Turns the welcome surface into the import step alone.
+  void ImportOnly();
   void Update() override;
   void SetSolidRects(std::vector<mojom::SolidRectPtr> rects) override;
   mojom::PanelModelPtr Model();
@@ -133,6 +136,14 @@ class Panel : public PanelBase,
                     int64_t,
                     const std::u16string&);
   void FinishImport(std::optional<base::DictValue> data);
+  bool ZenSource() const;
+  bool ZenSidebarAdded() const;
+  void ReviewZen(std::optional<ZenProfile> profile);
+  void ZenProgress(int done, int total);
+  void FinishZen(ZenImportResult result);
+  std::string ImportPayload() const;
+  // Closes the welcome surface and shows the imported Space. Deletes this.
+  void Leave();
 
   // sessions::TabRestoreServiceObserver
   void TabRestoreServiceChanged(sessions::TabRestoreService* service) override;
@@ -175,6 +186,13 @@ class Panel : public PanelBase,
   bool importing_ = false;
   bool imported_ = false;
   std::string import_error_;
+  bool import_only_ = false;
+  // Set while the person reviews what was found.
+  std::optional<ZenProfile> zen_;
+  ZenParts zen_parts_;
+  std::unique_ptr<ZenImporter> zen_importer_;
+  int zen_percent_ = 0;
+  std::optional<ZenImportResult> zen_result_;
   bool block_ads_ = true;
   std::string accent_;
 
@@ -223,6 +241,7 @@ class Panel : public PanelBase,
   std::set<std::string> scanned_media_paths_;
   bool is_default_browser_ = false;
   base::CallbackListSubscription spaces_sub_;
+  base::CallbackListSubscription update_changes_;
   base::CallbackListSubscription protected_media_sub_;
   base::OneShotTimer copied_;
   PrefChangeRegistrar changes_;
@@ -235,6 +254,7 @@ class Panels {
   Panels(BrowserView* owner, views::View* host);
   ~Panels();
   Panel* Show(const std::string& kind);
+  void ShowImport();
   Panel* Find(const std::string& kind) const;
   Panel* overlay() const { return overlay_; }
   int LibraryWidth() const;

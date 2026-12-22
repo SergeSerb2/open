@@ -18,15 +18,12 @@
  #include "pdf/buildflags.h"
  #include "printing/buildflags/buildflags.h"
  #include "services/data_decoder/public/cpp/data_decoder.h"
-@@ -482,6 +483,12 @@
+@@ -482,6 +483,9 @@
    DCHECK(!path.empty()) << "Using an empty path will attempt to write "
                          << "profile files to the root directory!";
  
-+  {
-+    // The first window needs its Spaces and pins when it opens.
-+    ScopedAllowBlockingForProfile allow_blocking;
-+    open_desktop::SidebarFile::Attach(this, path);
-+  }
++  // Starts reading now, so that the first window waits as little as possible.
++  open_desktop::SidebarFile::Attach(this, path);
 +
  #if BUILDFLAG(IS_CHROMEOS)
    // In ChromeOS Guest Mode, there can be only three profiles, main guest
@@ -51,25 +48,73 @@
        },
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/sessions/session_restore.h"
++#include "open/sidebar_file.h"
 +#include "open/sidebar_store.h"
  #include "open/tab_data.h"
  #include "base/json/json_reader.h"
  
-@@ -813,6 +814,9 @@
+@@ -378,6 +380,12 @@
+ 
+   BrowserWindowInterface* Restore() {
+     CHECK(!is_foreign_session_restore_, base::NotFatalUntil::M163);
++    // The store reads its own file first, so it is settled or migrating here.
++    if (open_desktop::SidebarStore::For(profile_)) {
++      sidebar_loaded_ = false;
++      open_desktop::SidebarFile::Get(profile_)->WhenLoaded(base::BindOnce(
++          &SessionRestoreImpl::SidebarLoaded, weak_factory_.GetWeakPtr()));
++    }
+     if (restore_browser_) {
+       SessionServiceBase* service =
+           SessionServiceFactory::GetForProfileForSessionRestore(profile_);
+@@ -691,6 +699,9 @@
+       got_app_windows_ = true;
+     } else {
+       got_browser_windows_ = true;
++      session_complete_ =
++          !sessions::IsCommandStorageReadError(status) &&
++          replay_result != sessions::SessionReplayResult::kCorruptedCommand;
+     }
+ 
+     // Don't let app restores set the active_window_id, or else it will
+@@ -702,6 +713,11 @@
+     ProcessSessionWindowsIfReady();
+   }
+ 
++  void SidebarLoaded() {
++    sidebar_loaded_ = true;
++    ProcessSessionWindowsIfReady();
++  }
++
+   void WebAppRegistryReady() {
+     CHECK_EQ(web_app_registry_ready_, false, base::NotFatalUntil::M163);
+     CHECK(restore_apps_, base::NotFatalUntil::M163);
+@@ -741,6 +757,10 @@
+   // 2. we are restoring apps, we have both browser and app windows and
+   //   WebAppRegistryReady() has been called.
+   bool IsReadyToProcessSessionWindows() const {
++    if (!sidebar_loaded_) {
++      return false;
++    }
++
+     if (!restore_apps_) {
+       return got_browser_windows_;
+     }
+@@ -813,6 +833,10 @@
        SessionRestore::StateCounts* counts) {
      DVLOG(1) << "ProcessSessionWindows " << windows->size();
  
-+    if (auto* store = open_desktop::SidebarStore::For(profile_)) {
-+      store->Reconcile(windows);
++    auto* store = open_desktop::SidebarStore::For(profile_);
++    if (store && restore_browser_) {
++      store->Reconcile(windows, session_complete_);
 +    }
      PruneWindows(windows);
  
      if (windows->empty()) {
-@@ -1111,6 +1115,13 @@
+@@ -1111,6 +1135,13 @@
        restorable.push_back(tab.get());
      }
      if (restorable.empty()) {
@@ -83,6 +128,19 @@
        return;
      }
      if (selection < 0) {
+@@ -1668,6 +1699,12 @@
+   // are being restored.
+   bool web_app_registry_ready_ = false;
+ 
++  // Whether the sidebar file of the profile was read.
++  bool sidebar_loaded_ = true;
++
++  // Whether every command of the last browser session was read.
++  bool session_complete_ = false;
++
+   // During app restores, we make two GetLastSession calls to
+   // [App]SessionService, we need to wait till they both return before
+   // processing the windows together in one pass.
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
 @@ -203,7 +203,11 @@
@@ -98,17 +156,30 @@
    glic::PopulateGlicExtraData(tab, &extra_data);
    if (auto* contextual_tasks_controller =
            contextual_tasks::ContextualTasksPanelController::From(
-@@ -389,6 +393,9 @@
+@@ -236,6 +240,11 @@
+     }
+   }
+ 
++  const auto* spaces = open_desktop::WindowSpaces::MaybeFrom(&*browser_);
++  if (spaces && !spaces->synced() && !spaces->little()) {
++    data[open_desktop::kWindowKey] = spaces->Serialize(&*browser_);
++  }
++
+   return data;
+ }
+ 
+@@ -389,6 +398,10 @@
    content::WebContents* web_contents = nullptr;
  
    BrowserWindowInterface* const browser = &*browser_;
 +  // A pin that is still in the sidebar comes back as a normal copy.
 +  const bool pinned =
-+      tab.pinned && !open_desktop::OpenTabData::IsOpen(tab.extra_data);
++      tab.pinned && !open_desktop::OpenTabData::IsOpen(browser->GetProfile(),
++                                                         tab.extra_data);
    const bool is_normal_tab = !group_id.has_value();
    const bool is_grouped_tab_unsaved =
        group_id.has_value() && !saved_group_id.has_value();
-@@ -399,7 +406,7 @@
+@@ -399,7 +412,7 @@
      // Add the tab to the browser.
      web_contents = chrome::AddRestoredTab(
          browser, tab.navigations, tab_index, tab.normalized_navigation_index(),
@@ -117,7 +188,7 @@
          base::Time(), storage_namespace, tab.user_agent_override,
          tab.extra_data,
          /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
-@@ -459,7 +466,7 @@
+@@ -459,7 +472,7 @@
      web_contents = chrome::AddRestoredTab(
          browser, tab.navigations, insertion_index,
          tab.normalized_navigation_index(), tab.extension_app_id, group_id,
@@ -126,6 +197,20 @@
          tab.user_agent_override, tab.extra_data,
          /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
    }
+@@ -593,6 +606,13 @@
+           std::move(*create_params),
+           waap::NewWindowCreationSource::kSessionRestore);
+ 
++  // Before the first tab, so that no pin of the shared sidebar comes in.
++  if (auto it = extra_data.find(open_desktop::kWindowKey);
++      it != extra_data.end() &&
++      !open_desktop::WindowSpaces::Synced(it->second)) {
++    open_desktop::WindowSpaces::From(browser).Reopen(browser, it->second);
++  }
++
+   return BrowserLiveTabContext::From(browser);
+ }
+ 
 --- a/chrome/browser/ui/startup/startup_tab_provider.cc
 +++ b/chrome/browser/ui/startup/startup_tab_provider.cc
 @@ -35,7 +35,6 @@

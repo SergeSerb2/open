@@ -1,14 +1,14 @@
 // Open Desktop toast notification overlay demo.
 //
 //   ?theme=light (default) | dark
-//   ?state=copy (default) | shortcut | button | zoom | description | left | archive
+//   ?state=copy (default) | shortcut | button | zoom | description | left | undo
 //
 // Fixtures match Zen 1.26b toast captures (copy URL, P0-25 shortcut-blocked,
 // Compact Mode background-tab opened with Switch button).
 import { mountToasts } from "./render.js";
 const kOptions = {
     theme: ["light", "dark"],
-    state: ["copy", "shortcut", "button", "zoom", "description", "left", "archive"],
+    state: ["copy", "shortcut", "button", "zoom", "description", "left", "undo"],
 };
 const kFixtures = {
     copy: () => ({
@@ -56,6 +56,20 @@ const kFixtures = {
             },
         ],
     }),
+    undo: () => ({
+        side: "right",
+        toasts: [
+            {
+                id: "peek-closed:1",
+                segments: [{ kind: "text", text: "Peek closed" }],
+                description: null,
+                button: { id: "undo", label: "Undo", icon: "undo" },
+                timeoutMs: 5000,
+                revision: 1,
+                phase: "visible",
+            },
+        ],
+    }),
     zoom: () => ({
         side: "right",
         toasts: [
@@ -79,20 +93,6 @@ const kFixtures = {
                 description: "Matched Space Routing rule",
                 button: null,
                 timeoutMs: 2500,
-                revision: 1,
-                phase: "visible",
-            },
-        ],
-    }),
-    archive: () => ({
-        side: "right",
-        toasts: [
-            {
-                id: "archived",
-                segments: [{ kind: "text", text: "3 unused tabs moved to the Archive in the Library." }],
-                description: null,
-                button: { id: "action", label: "Undo", icon: "undo" },
-                timeoutMs: 12000,
                 revision: 1,
                 phase: "visible",
             },

@@ -65,6 +65,7 @@
 #include "open/little_window.h"
 #include "open/menu_bar.h"
 #include "open/panels.h"
+#include "open/peek.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/surfaces.h"
@@ -97,6 +98,7 @@
 #include "ui/aura/window_observer.h"
 #include "ui/aura/window_targeter.h"
 #include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
@@ -213,16 +215,14 @@ class Toasts : public ToastBase {
   void Show(std::string id,
             std::string message,
             std::string keys,
-            std::string action = {},
-            base::OnceClosure run = {}) {
+            base::OnceClosure undo = {},
+            int undo_ms = 5000) {
     auto& entry = entries_[id];
+    entry.undo = std::move(undo);
     auto item = mojom::ToastItem::New();
     item->id = id;
-    // A person needs time to read the note and to decide.
-    item->timeout_ms = run ? 12000 : 3000;
-    if (run)
-      item->action = std::move(action);
-    entry.run = std::move(run);
+    item->can_undo = !entry.undo.is_null();
+    item->timeout_ms = item->can_undo ? undo_ms : 3000;
     item->revision = ++revision_;
     item->phase = entry.item ? Phase::kReusing : Phase::kEntering;
     if (!keys.empty())
@@ -251,28 +251,18 @@ class Toasts : public ToastBase {
     for (const auto& [id, entry] : entries_) {
       if (entry.item->phase == Phase::kExiting)
         continue;
-      auto toast = base::DictValue().Set("kind", id);
+      auto toast =
+          base::DictValue().Set("kind", id).Set("undo", entry.item->can_undo);
       for (const auto& segment : entry.item->segments) {
         if (segment->is_shortcut())
           toast.Set("shortcut", segment->get_shortcut());
         else
           toast.Set("text", segment->get_text());
       }
-      if (entry.item->action)
-        toast.Set("action", *entry.item->action);
       list.Append(std::move(toast));
     }
   }
   void RunAction(const std::string& id) override { Press(id); }
-  bool Press(const std::string& id) {
-    auto it = entries_.find(id);
-    if (it == entries_.end() || !it->second.run)
-      return false;
-    auto run = std::move(it->second.run);
-    Hide(id);
-    std::move(run).Run();
-    return true;
-  }
 
  private:
   void Update() override {
@@ -321,9 +311,18 @@ class Toasts : public ToastBase {
     else
       Update();
   }
+  void Undo(const std::string& id) override {
+    auto it = entries_.find(id);
+    if (it == entries_.end() || it->second.item->phase == Phase::kExiting ||
+        !it->second.undo)
+      return;
+    auto undo = std::move(it->second.undo);
+    Hide(id);
+    std::move(undo).Run();
+  }
   struct Entry {
     mojom::ToastItemPtr item;
-    base::OnceClosure run;
+    base::OnceClosure undo;
     base::OneShotTimer timer;
     bool hovered = false;
   };
@@ -473,7 +472,7 @@ void RunTabMenuItem(BrowserView* browser_view,
                     const std::string& tab_id,
                     const std::string& id) {
   auto* browser = browser_view->browser();
-  auto* tab = OpenTabData::Find(tab_id);
+  auto* tab = OpenTabData::Find(browser->GetProfile(), tab_id);
   if (!tab)
     return;
   auto* strip = browser->GetTabStripModel();
@@ -904,15 +903,20 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
       return;
     }
     profile_.Observe(profile);
-    // While shortcut handling is suspended this fails, and the next window
-    // activation tries again.
-    if (!registered_) {
-#if BUILDFLAG(IS_MAC)
-      ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
-#else
-      ui::Accelerator key(ui::VKEY_L, ui::EF_ALT_DOWN);
-#endif
+    // The same chord as in the browser, also after the user changes it. While
+    // shortcut handling is suspended this fails, and the next window activation
+    // tries again.
+    const auto binding = FindEffectiveShortcut(profile, "new-little-window");
+    const ui::Accelerator key(
+        binding ? static_cast<ui::KeyboardCode>(binding->code) : ui::VKEY_UNKNOWN,
+        ui::WebEventModifiersToEventFlags(binding ? binding->modifiers : 0));
+    if (registered_ && key != key_) {
+      listener->UnregisterAccelerators(this);
+      registered_ = false;
+    }
+    if (!registered_ && key.key_code() != ui::VKEY_UNKNOWN) {
       registered_ = listener->RegisterAccelerator(key, this);
+      key_ = key;
     }
   }
   void OnKeyPressed(const ui::Accelerator&) override;
@@ -927,6 +931,8 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
  private:
   base::ScopedObservation<Profile, ProfileObserver> profile_{this};
   bool registered_ = false;
+  ui::Accelerator key_;
+  base::TimeTicks pressed_;
 };
 #endif
 
@@ -938,6 +944,7 @@ class Host : public views::View,
              public views::FocusChangeListener,
              public views::WidgetObserver,
              public SidebarOverlayDelegate,
+             public PeekUndoHost,
              public mojom::ContextMenuHandler,
              public content::RenderWidgetHost::InputEventObserver,
              public content::RenderWidgetHostObserver,
@@ -947,6 +954,7 @@ class Host : public views::View,
   explicit Host(BrowserView* view)
       : view_(view),
         sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
+        peek_undo_(window()->GetUnownedUserDataHost(), *this),
         panels(view, this),
         reveal(view,
                prefs()->GetBoolean("open.compact") &&
@@ -1089,7 +1097,7 @@ class Host : public views::View,
     auto* text = row->AddChildView(std::make_unique<views::Label>(
         u"A global shortcut opened Little Open."));
     text->SetSubpixelRenderingEnabled(false);
-    text->SetBounds(16, 0, 340, 36);
+    text->SetBounds(16, 0, 290, 36);
     auto action = [](Host* host, bool disable) {
       if (disable) {
         host->prefs()->SetBoolean("open.keyboard.global_shortcuts", false);
@@ -1103,16 +1111,17 @@ class Host : public views::View,
     };
     auto* disable = row->AddChildView(std::make_unique<views::LabelButton>(
         base::BindRepeating(action, base::Unretained(this), true),
-        u"Disable global shortcuts"));
+        u"Turn Off"));
+    disable->SetTooltipText(u"Turn off global shortcuts");
     disable->SetRequestFocusOnPress(false);
     disable->SetTextSubpixelRenderingEnabled(false);
-    disable->SetBounds(365, 0, 202, 36);
+    disable->SetBounds(310, 0, 84, 36);
     auto* dismiss = row->AddChildView(std::make_unique<views::LabelButton>(
         base::BindRepeating(action, base::Unretained(this), false),
         u"Dismiss"));
     dismiss->SetRequestFocusOnPress(false);
     dismiss->SetTextSubpixelRenderingEnabled(false);
-    dismiss->SetBounds(575, 0, 96, 36);
+    dismiss->SetBounds(398, 0, 84, 36);
     ScheduleFieldResize();
   }
 #endif
@@ -1170,7 +1179,7 @@ class Host : public views::View,
       CloseUrlbar(view_, UrlbarClose::kDismiss);
   }
   void OpenTabMenu(const std::string& id, int x, int y) override {
-    auto* tab = OpenTabData::Find(id);
+    auto* tab = OpenTabData::Find(window()->GetProfile(), id);
     if (!tab)
       return;
     OpenMenu(TabMenuItems(window(), tab), SidebarPoint(x, y),
@@ -1390,14 +1399,28 @@ class Host : public views::View,
     surface->SetBoundsRect(GetLocalBounds());
     return surface;
   }
-  void LoadToasts() {
+  void Toast(std::string id, std::string text, std::string keys) override {
+    EnsureToasts().Show(id, text, keys);
+  }
+  Toasts& EnsureToasts() {
     if (!toasts())
       Add<Toasts>(kHost + 3, children().size())
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
+    return *toasts();
   }
-  void Toast(std::string id, std::string text, std::string keys) override {
-    LoadToasts();
-    toasts()->Show(id, text, keys);
+  void ShowPeekUndo(const std::string& tab) override {
+    EnsureToasts().Show(
+        "peek-closed:" + tab, "Peek closed", {},
+        base::BindOnce(
+            [](base::WeakPtr<BrowserWindowInterface> window, std::string tab) {
+              if (window)
+                UndoPeek(window.get(), tab);
+            },
+            window()->GetWeakPtr(), tab));
+  }
+  void HidePeekUndo(const std::string& tab) override {
+    if (toasts())
+      toasts()->Hide("peek-closed:" + tab);
   }
   // The only message about archived tabs. It waits for a window in use, so
   // nobody misses it.
@@ -1412,18 +1435,19 @@ class Host : public views::View,
             ? "An unused tab moved to the Archive in the Library."
             : base::NumberToString(ids.size()) +
                   " unused tabs moved to the Archive in the Library.";
-    LoadToasts();
-    toasts()->Show("archived", text, {}, "Undo",
-                   base::BindOnce(
-                       [](base::WeakPtr<Window> window,
-                          std::vector<std::string> ids) {
-                         if (window) {
-                           Archive::For(window->GetProfile())
-                               ->Restore(window.get(), std::move(ids), {},
-                                         /*select=*/false, base::DoNothing());
-                         }
-                       },
-                       window()->GetWeakPtr(), std::move(ids)));
+    // Nobody saw this note before. Give time to read it and to decide.
+    EnsureToasts().Show(
+        "archived", text, {},
+        base::BindOnce(
+            [](base::WeakPtr<Window> window, std::vector<std::string> ids) {
+              if (window) {
+                Archive::For(window->GetProfile())
+                    ->Restore(window.get(), std::move(ids), {},
+                              /*select=*/false, base::DoNothing());
+              }
+            },
+            window()->GetWeakPtr(), std::move(ids)),
+        /*undo_ms=*/12000);
   }
   void CloseSiteControl() {
     if (auto* site = site_control::SiteControlController::From(window()))
@@ -1851,6 +1875,7 @@ class Host : public views::View,
   raw_ptr<BrowserView> view_;
   WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
+  ui::ScopedUnownedUserData<PeekUndoHost> peek_undo_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
   base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};
@@ -1907,6 +1932,10 @@ Host* Get(views::View* view) {
 }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
+  // One press can arrive twice.
+  const auto now = base::TimeTicks::Now();
+  if (now - std::exchange(pressed_, now) < base::Milliseconds(50))
+    return;
   for (auto* window : GetAllBrowserWindowInterfaces()) {
     if (!window->GetWindow()->IsActive())
       continue;
@@ -2010,7 +2039,7 @@ Window* OpenExternalLittleWindow(Profile* profile, const GURL& url) {
   }
 #endif
   auto* child = OpenLittleWindow(profile, url, container);
-  if (child) {
+  if (child && WindowSpaces::From(child).little()) {
     auto* host = Get(BrowserView::GetBrowserViewForBrowser(child));
     host->caller_activation_ = browser_activation;
     host->return_focus_ = std::move(restore);
@@ -2061,6 +2090,10 @@ Urlbar* FloatingUrlbar(BrowserView* view) {
   auto* host = view ? Get(view) : nullptr;
   return host ? host->bar() : nullptr;
 }
+views::WebView* FloatingToasts(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  return host ? host->toasts() : nullptr;
+}
 bool IsFloatingUrlbarOpen(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* host = view ? Get(view) : nullptr;
@@ -2071,7 +2104,7 @@ bool OpenTabContextMenu(BrowserView* view,
                         int x,
                         int y) {
   auto* host = Get(view);
-  auto* tab = OpenTabData::Find(tab_id);
+  auto* tab = OpenTabData::Find(view->browser()->GetProfile(), tab_id);
   if (!host || !tab)
     return false;
   gfx::Point screen(x, y);
@@ -2087,11 +2120,6 @@ std::optional<base::ListValue> ReadMenu(BrowserView* view) {
     return std::nullopt;
   return host->menu_->Describe();
 }
-bool RunToastAction(BrowserView* view, const std::string& id) {
-  auto* host = Get(view);
-  return host && host->toasts() && host->toasts()->Press(id);
-}
-
 bool ChooseMenuItem(BrowserView* view, const std::string& id) {
   auto* host = Get(view);
   return host && host->ChooseMenuItem(id);

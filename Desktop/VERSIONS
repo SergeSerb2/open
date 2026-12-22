@@ -10,3 +10,12 @@ DEPOT_TOOLS_COMMIT=6cd960f098bf518beda9848c4fc0b75ca5124f82
 
 # Open Desktop product version, independent of Chromium's release cadence.
 OPEN_DESKTOP_VERSION=0.1.0
+
+# macOS updates. Sparkle is the version that native Open pins in project.yml.
+# https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1
+SPARKLE_VERSION=2.10.1
+SPARKLE_SHA256=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+OPEN_DESKTOP_FEED_URL=https://sergeserb2.github.io/open-releases/desktop/appcast.xml
+# The public key of the Keychain account "open-desktop" on the release Mac.
+# Empty until it exists; see docs/desktop/updates-mac.md. Without it, a package has no updater.
+OPEN_DESKTOP_UPDATE_KEY=

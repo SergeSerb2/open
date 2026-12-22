@@ -1,8 +1,13 @@
 #include "open/little_window.h"
 
 #include <algorithm>
+#include <optional>
 
+#include "base/scoped_observation.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
@@ -23,7 +28,11 @@
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/animation/linear_animation.h"
+#include "ui/gfx/animation/tween.h"
+#include "ui/views/animation/animation_delegate_views.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_observer.h"
 
 namespace open_desktop {
 using Window = BrowserWindowInterface;
@@ -40,35 +49,129 @@ Window* RegularWindow(Profile* profile) {
 }
 
 namespace {
-void SizeWindow(Window* window,
-                bool compact,
-                std::optional<gfx::Point> anchor = {}) {
-  auto* screen = display::Screen::Get();
-  auto center = anchor.value_or(screen->GetCursorScreenPoint());
-  auto area = screen->GetDisplayNearestPoint(center).work_area();
-  if (compact && !anchor)
-    center = area.CenterPoint();
-  auto* prefs = window->GetProfile()->GetPrefs();
-  gfx::Size size = compact ? gfx::Size(680, 66)
-                           : gfx::Size(prefs->GetInteger("open.little.width"),
-                                       prefs->GetInteger("open.little.height"));
-  if (!compact)
-    size.SetToMax(gfx::Size(400, 300));
-  gfx::Rect bounds(center.x() - size.width() / 2,
-                   center.y() - (compact ? 160 : size.height() / 2),
-                   size.width(), size.height());
-  bounds.AdjustToFit(area);
+constexpr gfx::Size kFieldSize(490, 66);
+constexpr gfx::Size kSmallestPage(360, 240);
+constexpr int kScreenInset = 20;
+constexpr auto kFade = base::Milliseconds(120);
+
+// The window has its final size and page before the first frame. Only its
+// opacity moves, so this also suits reduced motion.
+class WindowFade : public views::AnimationDelegateViews,
+                   public views::WidgetObserver {
+ public:
+  explicit WindowFade(views::View* view)
+      : views::AnimationDelegateViews(view),
+        widget_(view->GetWidget()),
+        animation_(kFade, gfx::LinearAnimation::kDefaultFrameRate, this) {
+    observation_.Observe(widget_);
+    widget_->SetOpacity(0.f);
+    animation_.Start();
+  }
+
+ private:
+  void AnimationProgressed(const gfx::Animation* animation) override {
+    widget_->SetOpacity(gfx::Tween::CalculateValue(
+        gfx::Tween::EASE_OUT, animation->GetCurrentValue()));
+  }
+  void AnimationEnded(const gfx::Animation*) override {
+    if (!widget_)
+      return;
+    widget_->SetOpacity(1.f);
+    Finish();
+  }
+  void OnWidgetDestroying(views::Widget*) override { Finish(); }
+  void Finish() {
+    observation_.Reset();
+    widget_ = nullptr;
+    animation_.Stop();
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
+  }
+
+  raw_ptr<views::Widget> widget_;
+  gfx::LinearAnimation animation_;
+  base::ScopedObservation<views::Widget, views::WidgetObserver> observation_{
+      this};
+};
+
+void Place(Window* window, const gfx::Rect& bounds) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   view->GetWidget()->OnSizeConstraintsChanged();
   view->InvalidateLayout();
   view->GetWidget()->SetBounds(bounds);
   view->GetWidget()->LayoutRootViewIfNecessary();
 }
+
+// The top right corner of the screen with the pointer.
+void PlaceField(Window* window) {
+  auto* screen = display::Screen::Get();
+  auto area = screen->GetDisplayNearestPoint(screen->GetCursorScreenPoint())
+                  .work_area();
+  area.Inset(kScreenInset);
+  Place(window, gfx::Rect(area.right() - kFieldSize.width(), area.y(),
+                          kFieldSize.width(), kFieldSize.height()));
+}
+
+// Around the pointer, or from the top right corner of the field it replaces.
+void PlacePage(Window* window, std::optional<gfx::Rect> field = {}) {
+  auto* screen = display::Screen::Get();
+  const auto pointer = screen->GetCursorScreenPoint();
+  auto* prefs = window->GetProfile()->GetPrefs();
+  gfx::Size size(prefs->GetInteger("open.little.width"),
+                 prefs->GetInteger("open.little.height"));
+  size.SetToMax(kSmallestPage);
+  gfx::Rect bounds =
+      field ? gfx::Rect(gfx::Point(field->right() - size.width(), field->y()),
+                        size)
+            : gfx::Rect(gfx::Point(pointer.x() - size.width() / 2,
+                                   pointer.y() - size.height() / 2),
+                        size);
+  auto area = screen
+                  ->GetDisplayNearestPoint(field ? field->CenterPoint()
+                                                 : pointer)
+                  .work_area();
+  area.Inset(kScreenInset);
+  bounds.AdjustToFit(area);
+  Place(window, bounds);
+}
+
+// The tab that shows `url` with the same data, in a Little window if there is
+// one. Locked Spaces do not tell what they hold.
+tabs::TabInterface* FindOpenPage(Profile* profile,
+                                 const GURL& url,
+                                 const std::string& container) {
+  for (const bool little : {true, false}) {
+    for (auto* window : GetAllBrowserWindowInterfaces()) {
+      if (window->GetProfile() != profile ||
+          window->GetType() != Window::TYPE_NORMAL)
+        continue;
+      auto& spaces = WindowSpaces::From(window);
+      if (spaces.little() != little || spaces.closing())
+        continue;
+      for (auto* tab : *window->GetTabStripModel()) {
+        const auto& data = OpenTabData::From(tab);
+        if (!data.dismissed() && !data.Locked(spaces) &&
+            data.container() == container &&
+            tab->GetContents()->GetVisibleURL() == url)
+          return tab;
+      }
+    }
+  }
+  return nullptr;
+}
 }  // namespace
 
 Window* OpenLittleWindow(Profile* profile,
                          const GURL& url,
                          const std::string& container) {
+  if (auto* open = url.is_empty() ? nullptr
+                                  : FindOpenPage(profile, url, container)) {
+    auto* window = open->GetBrowserWindowInterface();
+    ActivateInWindow(window, open);
+    if (window->GetWindow()->IsMinimized())
+      window->GetWindow()->Restore();
+    window->GetWindow()->Activate();
+    return window;
+  }
   auto* window = OpenUnsyncedWindow(profile, /*little=*/true);
   if (!window)
     return nullptr;
@@ -91,7 +194,10 @@ Window* OpenLittleWindow(Profile* profile,
     strip->CloseTab(empty->GetHandle(), CLOSE_NONE);
   }
   spaces.set_urlbar_only(url.is_empty());
-  SizeWindow(window, url.is_empty());
+  if (url.is_empty())
+    PlaceField(window);
+  else
+    PlacePage(window);
   window->GetWindow()->Show();
   if (url.is_empty()) {
     auto* field = BrowserView::GetBrowserViewForBrowser(window)
@@ -144,9 +250,36 @@ void SwitchLittleContainer(Window* window, const std::string& container) {
   }
 }
 
+void SwitchLittleProfile(Window* source, const base::FilePath& path) {
+  auto* tab = source->GetTabStripModel()->GetActiveTab();
+  if (!WindowSpaces::From(source).little() || !tab ||
+      source->GetProfile()->GetPath() == path)
+    return;
+  const GURL url = tab->GetContents()->GetVisibleURL();
+  if (!url.SchemeIsHTTPOrHTTPS())
+    return;
+  g_browser_process->profile_manager()->LoadProfileByPath(
+      path, /*incognito=*/false,
+      base::BindOnce(
+          [](base::WeakPtr<Window> source, const GURL& url, Profile* profile) {
+            auto* window =
+                profile ? OpenLittleWindow(profile, url, {}) : nullptr;
+            if (!window || !source)
+              return;
+            if (WindowSpaces::From(window).little()) {
+              Place(window, BrowserView::GetBrowserViewForBrowser(source.get())
+                                ->GetWidget()
+                                ->GetWindowBoundsInScreen());
+            }
+            CancelLittleCaller(source.get());
+            source->GetWindow()->Close();
+          },
+          source->GetWeakPtr(), url));
+}
+
 void ExpandLittleWindow(Window* source) {
   auto* view = BrowserView::GetBrowserViewForBrowser(source);
-  auto anchor = view->GetWidget()->GetWindowBoundsInScreen().CenterPoint();
+  const auto field = view->GetWidget()->GetWindowBoundsInScreen();
   auto* target = source;
 #if BUILDFLAG(IS_LINUX)
   target = OpenUnsyncedWindow(source->GetProfile(), true);
@@ -171,12 +304,14 @@ void ExpandLittleWindow(Window* source) {
   }
 #endif
   WindowSpaces::From(target).set_urlbar_only(false);
-  SizeWindow(target, false, anchor);
+  PlacePage(target, field);
   GetPanels(target)->Show("little");
 #if BUILDFLAG(IS_LINUX)
   target->GetWindow()->Show();
   source->GetWindow()->Close();
 #endif
+  // Deletes itself.
+  new WindowFade(BrowserView::GetBrowserViewForBrowser(target));
 }
 
 Adoption AdoptLittleTabs(Window* source, const std::string& space) {

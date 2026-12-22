@@ -98,10 +98,10 @@ export enum ToastPhase {
 export interface ToastItem {
   id: string;
   segments: ToastSegment[];
-  action: string | null;
   timeoutMs: number;
   revision: number;
   phase: ToastPhase;
+  canUndo: boolean;
 }
 
 export interface ToastPageRemote {}
@@ -115,7 +115,7 @@ export interface ToastHandlerRemote {
   observe(page: ToastPageRemote): void;
   setHovered(id: string, hovered: boolean): void;
   dismissComplete(id: string, revision: number): void;
-  runAction(id: string): void;
+  undo(id: string): void;
   setSolidRects(rects: SolidRect[]): void;
 }
 

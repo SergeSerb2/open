@@ -42,7 +42,9 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "open/agents/agents.h"
 #include "open/sidebar_file.h"
+#include "open/sidebar_store.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
@@ -364,7 +366,8 @@ std::string_view Archive::Keeps(tabs::TabInterface* tab) {
     return "form";
   if (HasLeavePrompt(contents))
     return "leave-prompt";
-  if (content::DevToolsAgentHost::IsDebuggerAttached(contents))
+  if (agents::WorksOn(tab) ||
+      content::DevToolsAgentHost::IsDebuggerAttached(contents))
     return "agent";
   return {};
 }
@@ -417,6 +420,9 @@ void Archive::Sweep() {
     return;
   if (now < quiet_until_)
     return WaitFor(base::TimeDelta());
+  // The sidebar is still loading, takes an import or was not restored.
+  if (!SidebarStore::For(profile_)->Refusal().empty())
+    return WaitFor(kRetry);
 
   // A tab that opens later is not due before this either.
   base::Time next = now + base::Hours(hours);

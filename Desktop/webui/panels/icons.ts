@@ -153,6 +153,10 @@ export function svgIcon(
       add('rect', {x: '2.5', y: '5', width: '15', height: '10', rx: '2'});
       add('path', {d: 'M5.5 8.5h1.5M9.2 8.5h1.6M13 8.5h1.5M6.5 12h7'});
       break;
+    case 'agents':
+      add('rect', {x: '4', y: '6.5', width: '12', height: '9', rx: '2.5'});
+      add('path', {d: 'M10 6.5V3.5M7.8 10v1.6M12.2 10v1.6'});
+      break;
     case 'advanced':
       add('path', {d: 'M6 4v12M14 4v12M3.5 8h5M11.5 12h5'});
       break;
