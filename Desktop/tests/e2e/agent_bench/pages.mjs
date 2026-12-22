@@ -216,7 +216,7 @@ const widget = () => `<!doctype html><meta charset=utf-8><title>Booking</title><
   const shows = [['Fri 12 March, 19:30', 'Stalls €42', 'Balcony €28'], ['Sat 13 March, 15:00', 'Stalls €36', 'Balcony €22'], ['Sat 13 March, 20:00', 'Stalls €48', 'Balcony €31']];
   customElements.define('show-list', class extends HTMLElement { connectedCallback() { const root = this.attachShadow({mode: 'closed'});
     root.innerHTML = '<ul>' + shows.map((s, i) => '<li><span>' + s[0] + '</span> <button data-i="' + i + ',1">' + s[1] + '</button> <button data-i="' + i + ',2">' + s[2] + '</button>').join('') + '</ul>';
-    root.onclick = e => { if (!e.target.dataset.i) return; const [a, b] = e.target.dataset.i.split(','); fetch('/log', {method: 'POST', body: JSON.stringify({event: 'seat', show: shows[a][0], seat: shows[a][b]})}); o.textContent = 'Held for 10 minutes: ' + shows[a][0] + ', ' + shows[a][b] + '. Hold code LT-' + (40 + a * 7 + b * 3); }; } });</script>`;
+    root.addEventListener('click', e => { if (!e.target.dataset.i) return; const [a, b] = e.target.dataset.i.split(','); fetch('/log', {method: 'POST', body: JSON.stringify({event: 'seat', show: shows[a][0], seat: shows[a][b]})}); o.textContent = 'Held for 10 minutes: ' + shows[a][0] + ', ' + shows[a][b] + '. Hold code LT-' + (40 + a * 7 + b * 3); }); } });</script>`;
 
 // --- Another language ---
 const museum = () => page('港の博物館', 'ご利用案内', `<h1>ご利用案内</h1><p>当館は港の歴史と船の道具を紹介する博物館です。団体でのご来館は事前にご連絡ください。</p>
