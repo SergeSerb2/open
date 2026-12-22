@@ -11,7 +11,10 @@ This section overrides the rest of this file where they differ.
 - **Look:** Zen's layout, sizes, menus and shortcuts, with Open's own finish: colors, materials, icons, spacing details and motion. Fresher and smoother than Zen.
 - **Arc wins over Zen in four areas:** the command bar; Peek and the Little window; the Library and auto-archive; the Space swipe and its motion. Facts come from `docs/re/`.
 - **Highest weight (daily use):** Spaces, Essentials, pins and folders; Compact Mode; Split View and Glance; extensions, autofill, passkeys and staying signed in.
-- **Finish line:** functionality, stability, performance, features, freshness and polish each score 8.5 or more from two independent judges of different model families. A crash, data loss or visible flicker blocks a pass. See `quality/RUBRIC.md`.
+- **Finish line (raised by the user, 18:35):** better than Zen where it counts. In blind side-by-side tests both judges prefer Open for speed, motion, polish and the daily-use features. Every category scores 9.0 or more. A crash, data loss or visible flicker blocks a pass. See `quality/RUBRIC.md`.
+- **Ready for 2027:** Open updates itself and follows Chromium security releases; agents are full users of the browser; it looks and moves like a current Mac app.
+- **Agents:** outside agents such as Claude Code and Codex control Open through its own local server. There is no built-in chat. A person allows each agent once. By default the agent works in its own visible Space and can use the person's signed-in sites. It asks before it buys, sends or deletes. It never sees saved passwords, private windows or the Keychain.
+- **Protected media:** Netflix and Spotify matter daily. Support Widevine as an opt-in download from Google, with a clear prompt.
 - **Evidence:** real windows on a real display. Scripted scenario passes are regression checks. They do not raise a score: 59 of 59 passed on a build the user called extremely broken.
 - **Delivery:** one build at the finish line. No interim builds for the user.
 
