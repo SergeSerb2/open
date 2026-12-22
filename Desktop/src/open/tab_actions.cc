@@ -925,11 +925,16 @@ void TakeTab(BrowserWindowInterface* window,
   auto* source = tab->GetBrowserWindowInterface();
   auto& spaces = WindowSpaces::From(source);
   const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
-  spaces.KeepSpace(source, panes);
+  if (spaces.KeepSpace(source, panes)) {
+    spaces.SelectEmpty(*spaces.Find(spaces.active()));
+    spaces.EnsureBlank(source, /*select=*/true);
+  }
   for (auto* pane : panes) {
     auto& data = OpenTabData::From(pane);
+    if (data.folder())
+      data.SetFolder(pane, nullptr);
     data.SetDetachedSpace(space);
-    if (auto* preview = data.glance())
+    for (auto* preview : data.peeks())
       OpenTabData::From(preview).SetDetachedSpace(space);
   }
   ActivateInWindow(window, tab, /*exchange_active=*/false);
@@ -1012,7 +1017,7 @@ std::string MoveItems(BrowserWindowInterface* window,
       for (auto* pane : tab->IsSplit() ? SplitPanes(tab) : Panes{tab}) {
         if (here)
           wanted.insert(OpenTabData::Id(pane));
-        else
+        else if (!std::ranges::contains(taken, pane))
           taken.push_back(pane);
       }
     }
@@ -1028,6 +1033,9 @@ std::string MoveItems(BrowserWindowInterface* window,
   candidates.insert(candidates.end(), taken.begin(), taken.end());
   for (auto* tab : tabs) {
     const auto& data = OpenTabData::From(tab);
+    // An Essential that is in the grid now does not make it larger.
+    const bool added = data.kind() != TabKind::kEssential ||
+                       std::ranges::contains(taken, tab);
     if (data.Locked(spaces) || (data.kind() == TabKind::kEssential &&
                                 spaces.Locked(spaces.active())))
       return "space-locked";
@@ -1041,7 +1049,7 @@ std::string MoveItems(BrowserWindowInterface* window,
       continue;
     if (tab->IsSplit())
       return "split";
-    if (data.kind() != TabKind::kEssential && spaces.separate_essentials() &&
+    if (added && spaces.separate_essentials() &&
         data.container() != spaces.Find(spaces.active())->container)
       return "container-mismatch";
     size_t count = 0;
@@ -1052,7 +1060,7 @@ std::string MoveItems(BrowserWindowInterface* window,
                (!spaces.separate_essentials() ||
                 candidate.container() == data.container());
     }
-    if (count > 12 && data.kind() != TabKind::kEssential)
+    if (count > kEssentialsLimit && added)
       return "essentials-limit";
   }
 
