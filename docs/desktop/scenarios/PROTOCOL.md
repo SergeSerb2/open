@@ -130,7 +130,10 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 ```json
 {
   "window": 1,
-  "sidebar": {"visible": true, "side": "left", "width": 240, "expanded": true},
+  "sidebar": {"visible": true, "side": "left", "width": 240, "expanded": true,
+              "reveal": {"state": "docked|hidden|revealing|shown|hiding", "holds": ["hover"], "card": false,
+                         "over_page": false, "takes_input": true, "hovered": false,
+                         "hidden_offset": -240, "header_offset": 0, "card_offset": 0}},
   "compact": {"enabled": false, "sidebar_held": false},
   "urlbar": {"open": false, "floating": false, "newtab": false,
              "search_mode": "null|commands|spaces", "query": "",
@@ -148,6 +151,10 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 ### Layout
 
 `ui.layout` returns `{"scale": 2.0, "client": {"width": 1440, "height": 900}, "regions": {NAME: {"x","y","width","height","visible"}}}`. Units are device-independent pixels from the top-left of the window's client area. Region names: `sidebar`, `essentials`, `space_switcher`, `urlbar`, `toolbar`, `content`, `glance`, `tab:<OpenTabId>` (row or tile), `pane:<OpenTabId>`. A region that does not exist is absent.
+
+In Compact Mode the `sidebar` region has the final bounds of the sidebar, also while it is hidden or moves; `visible` is false while it is hidden. `sidebar.reveal` in `ui.state` gives the state of the motion. `holds` names each reason to stay open: `hover`, `user-show`, `popup`, `flash`, `renaming`, `dragging`, `empty-tab`, `editing`, `bubble`, `menu`. Offsets are the horizontal layer translations in DIP.
+
+`ui.reveal_frames` returns the offsets that the browser applied on each compositor frame of a motion since the last call, at most 600: `{"frames": [{"time_ms": 1234.5, "header": -120.5, "card": -120.5, "moving": true}]}`. The last frame of a motion has `moving: false`. These are applied offsets, not a proof that the display showed the frame.
 
 ## 7. Commands
 
@@ -184,6 +191,7 @@ None of these change page or browser state.
 | `tab.get` | `tab, [window], [history=false]` | `Tab` |
 | `ui.state` | `window` | UI state (§6) |
 | `ui.layout` | `window` | Layout (§6) |
+| `ui.reveal_frames` | `window` | Sidebar motion (§6). Clears the list |
 | `shortcuts.list` | — | `[{action, chords: ["Accel+S"], conflict: "browser|website|ask", locked}]` for every registered default and custom shortcut |
 | `extensions.list` | — | `[{id, name, version, enabled, source: "store|unpacked", has_action}]` |
 | `dialog.list` | `[window]` | `[{id, kind: "extension-install|save-file|confirm|other", title}]` |

@@ -53,12 +53,21 @@ struct OpenTabData {                      // the ONLY Open-owned per-tab state
 
 | Layer | Technology | Status |
 | --- | --- | --- |
-| Sidebar: Spaces, Essentials, pinned, folders, tabs, Space switcher | Privileged WebUI (TypeScript, CSS) on `TabStripService` + Open data | Decided |
-| Overlays above pages: Compact Mode sidebar, command bar, Glance chrome, popovers, drop indicators | Transparent WebUI layer, created on demand and torn down when hidden; input outside its solid regions passes to the page | Technology decided; pass-through and frame timing still need a real-display run (P2 left them NOT VERIFIED) |
+| Sidebar: Spaces, Essentials, pinned, folders, tabs, Space switcher | Privileged WebUI (TypeScript, CSS) on `TabStripService` + Open data. One page per window, docked and in Compact Mode | Decided |
+| Sidebar motion, the Compact Mode card, hover and holds | `SidebarReveal` in the browser process, painted by Views | Decided 2026-12-21; NOT VERIFIED on a real display |
+| Overlays above pages: command bar, Glance chrome, popovers, drop indicators | Transparent WebUI layer, created on demand and torn down when hidden; input outside its solid regions passes to the page | Technology decided; pass-through and frame timing still need a real-display run (P2 left them NOT VERIFIED) |
 | Toolbar and address field | Chromium Views (`LocationBarView` / omnibox) | Decided 2026-12-14 from P1 + P2 |
 | Window frame, caption buttons, page hosts (`MultiContentsView`), extension side panel, reserved accelerators | Chromium Views | Decided |
 
 **Decision 7 result (2026-12-14).** Toolbar and address field stay in Views: P1's Views field passed focus, drop and accessibility checks 20/20 where Webium passed 0/20, and P2 showed a Views field works next to a WebUI sidebar (`research/prototype-p2.md`). The overlay stays WebUI but on demand: a permanent overlay cost one extra renderer per window (P2: six overlay processes, about 1 GiB summed RSS at 3 windows). The P2 sidebar row pitch (40 px) matches the spec; its 240 px width must become 230 px.
+
+**Compact Mode sidebar (2026-12-21).** Until this date a second, on-demand WebUI page (the drawer) showed the sidebar in Compact Mode, and the docked page and the drawer moved separately. `SidebarReveal` (`Desktop/src/open/sidebar_reveal.{h,cc}`) replaces it and is the only owner:
+
+- The strip region and the header (`top_container`) have their final bounds at all times. One translation, computed once per compositor frame, goes to both layers. `kLayerTransformIsVisualOnlyKey` (patch 0095) keeps that translation out of `View` geometry, so a layout during the motion does not clip the page or move an anchor.
+- The renderer does not know the motion. It gets no `visibilitychange`, no resize and no CSS transition. `SidebarPage.SetConcealed` pauses its animations while the sidebar is hidden.
+- Input is switched explicitly: at the start of a hide the page below gets the clicks, at the start of a reveal the sidebar gets them. Hover uses the fixed final rectangle, never the moving layer.
+- A hold is a named reason to stay open: hover, user-show, popup, flash, renaming, dragging, empty tab, editing, bubble, menu. The sidebar hides when the set is empty.
+- The page changes its size once for a Compact Mode toggle, before a hide or after a reveal. A collapse or an expansion also reflows the page once, on every platform (patch 0096): the page keeps its wide size and the sidebar's edge moves only the clip.
 
 Rules for every variant: browser shortcuts stay in C++; one typed Mojo interface per WebUI, bound to one window, validated in C++; WebUI renderer crash must not lose tabs or shortcuts; Open Mods target versioned `data-open` selectors and never style site identity or permission UI.
 

@@ -310,6 +310,8 @@ void SidebarReveal::Pointer(gfx::Point point) {
 }
 
 void SidebarReveal::Poll() {
+  if (!hovered_ && !Holds(Hold::kHover))
+    return poll_.Stop();
   // No window event arrives once the pointer has left the window. A cursor
   // that did not move has nothing to add to the last event.
   const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
@@ -348,9 +350,7 @@ void SidebarReveal::Track() {
     }
   }
   SetHovered(inside());
-  if (!hovered_ && !Holds(Hold::kHover))
-    poll_.Stop();
-  else if (!poll_.IsRunning())
+  if (!poll_.IsRunning() && (hovered_ || Holds(Hold::kHover)))
     poll_.Start(FROM_HERE, kPollInterval, this, &SidebarReveal::Poll);
 }
 

@@ -83,3 +83,30 @@ B12. Background tab toast while sidebar is hidden → opening a background tab w
 - COMPACT_MODE-S4: Set `zen.view.compact.show-sidebar-and-toolbar-on-hover = false` in Compact Mode → hover sidebar edge → assert sidebar does not gain `zen-has-hover`; hover window buttons → assert window buttons do gain `zen-has-hover`.
 - COMPACT_MODE-S5: Toggle `cmd_zenCompactModeShowSidebar` (`Cmd+Option+S` / `Ctrl+Alt+S`) in Compact Mode → assert sidebar shows with `zen-user-show` and stays open without pointer hover until toggled again.
 - COMPACT_MODE-S6: Open a background tab while in Compact Mode with sidebar hidden → assert `zen-background-tab-opened-toast` appears with working "Switch" action.
+
+## Open implementation
+
+`SidebarReveal` (`Desktop/src/open/sidebar_reveal.cc`) owns B1, B5-B9 and the motion. See ARCHITECTURE.md section 3 for the design.
+
+| Motion | Value | Zen source |
+| --- | --- | --- |
+| Reveal | 250 ms, the 101-stop spring, overshoot to 1.0109 | `sidebar.inc.css:167-278` |
+| Hide | 150 ms, `ease` | `sidebar.inc.css:77-80` |
+| Toggle Compact Mode | 100 ms, critically damped spring, no overshoot | `ZenCompactMode.mjs:471-535` |
+| Reduced motion | no motion, one frame | Open decision |
+
+| State | Header and card | Input at the sidebar | Page size |
+| --- | --- | --- | --- |
+| `docked` | offset 0, no card | sidebar | beside the sidebar |
+| `hidden` | off-screen | page | full |
+| `revealing` | move in | sidebar | full |
+| `shown` | offset 0, card | sidebar | full |
+| `hiding` | move out | page | full |
+
+- A reversal starts at the current offset. The header and the card always have the same offset.
+- The pointer opens the sidebar in the outer 6 px of the window. It holds the sidebar inside its fixed bounds, 12 px past its inner edge, 7 px above and below, and 200 px outside the window. Then 150 ms pass before the hide.
+- A bubble (site information, extension popup, permission prompt) whose anchor is in the sidebar or the header holds the sidebar open until it closes. A context menu opened there does the same.
+- In Compact Mode with multiple toolbars the header is part of the card.
+- Known gaps: the separate reveal of Zen's top toolbar (B3 `hide-toolbar`, B5) and a reveal in fullscreen are not built. The hidden sidebar stays in the accessibility tree.
+
+Tests: `Desktop/tests/e2e/sidebar_reveal_flows.py`. It reads `sidebar.reveal` and `ui.reveal_frames` (scenarios/PROTOCOL.md section 6).
