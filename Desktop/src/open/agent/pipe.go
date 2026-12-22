@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -115,16 +116,16 @@ const mostBytes = 256 << 20
 
 // Reads up to the end mark, which is a part of the result.
 func readTo(in *bufio.Reader, end byte, limit int) ([]byte, error) {
-	var all []byte
-	for {
+	var parts [][]byte
+	for size := 0; ; {
 		part, err := in.ReadSlice(end)
-		if len(all)+len(part) > limit {
+		if size += len(part); size > limit {
 			return nil, errors.New("message too long")
 		}
-		all = append(all, part...)
 		if err != bufio.ErrBufferFull {
-			return all, err
+			return slices.Concat(append(parts, part)...), err
 		}
+		parts = append(parts, bytes.Clone(part))
 	}
 }
 
