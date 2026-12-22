@@ -61,6 +61,10 @@ found white for 362.5 ms on entry and 266.7 ms on zoom. Check the other events
 separately. The page can still lag, and macOS moves the blue backdrop off
 screen during fullscreen entry, which affects the general edge detector.
 
+On `zoom`, the page and the sidebar keep their old size until macOS has moved
+the window, about 290 ms, and then change once (`lag`). Stock Chrome for Testing
+160.0.8195.19 does the same with its page and its toolbar (2026-12-22, load 7.9).
+
 ## Pane and drag checks
 
 - `glance` checks the growing card for white even when it moves (`white`), a card that appears at full size (`plate`), and missing page edges at rest (`band`). Both Escape and a page calling `window.close()` must shrink the card (`snap`) and restore contrast outside it gradually (`backdrop`).
