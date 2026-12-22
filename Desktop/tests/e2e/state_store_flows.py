@@ -802,6 +802,25 @@ class Flows:
     def check_loading(self):
         """Findings 11 and 22: a slow disk shows a window, and an edit waits for it."""
         self.wait_saved(self.fill())
+        # Session restore waits for the sidebar before it reconciles pins.
+        # Exercise opening a new window instead. Use Settings because Chromium
+        # protects the startup preference against edits to Preferences on Mac.
+        second = self.second_profile()
+        self.call("window.focus", window=second)
+        self.call("settings.open", pane="general")
+        if self.call("settings.state")["restore_session"]:
+            set_click(self.browser, second, "#pref-restore-session")
+        wait_until(lambda: self.call("settings.state")["restore_on_startup"] == 5,
+                   what="open a new tab on startup")
+        self.call("settings.close")
+        self.browser.quit()
+        self.browser.extra_args.append("--profile-directory=Default")
+        try:
+            self.browser.relaunch()
+        finally:
+            self.browser.extra_args.pop()
+        self.window = self.synced()[0]
+        assert len(self.call("window.list")) == 1
         if not self.negative:
             self.fault("slow-read")
         window = self.second_profile()
