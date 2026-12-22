@@ -54,8 +54,8 @@ class TranslateBarHost {
 
   struct Entry {
     Entry();
-    Entry(Entry&&);
-    Entry& operator=(Entry&&);
+    Entry(const Entry&) = delete;
+    Entry& operator=(const Entry&) = delete;
     ~Entry();
 
     base::WeakPtr<content::WebContents> page;
@@ -72,7 +72,7 @@ class TranslateBarHost {
 
   raw_ptr<BrowserView> owner_;
   base::WeakPtr<content::WebContents> pending_focus_page_;
-  std::vector<Entry> entries_;
+  std::vector<std::unique_ptr<Entry>> entries_;
   std::vector<std::unique_ptr<PageWatcher>> watchers_;
   PrefChangeRegistrar pref_registrar_;
   ui::ScopedUnownedUserData<TranslateBarHost> registration_;

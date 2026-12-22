@@ -160,6 +160,27 @@ body {
   height: 56px;
 }
 
+.row.two.has-original {
+  width: min(400px, calc(100vw - 20px));
+}
+
+.row.two.has-original .say {
+  padding-inline: 4px 4px;
+}
+
+.row.two.has-original .say b {
+  line-height: 17px;
+  white-space: normal;
+}
+
+.row.two.has-original .do {
+  padding: 0 11px;
+}
+
+.row.two.has-original .do + .do {
+  margin-inline-start: 4px;
+}
+
 .do {
   display: inline-flex;
   flex: none;

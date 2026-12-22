@@ -52,12 +52,19 @@ function makeIconButton(
   return button;
 }
 
-function makeSelect(
-    ariaLabel: string, languages: readonly TranslateLanguage[],
-    selectedCode: string, placeholder: string): HTMLSelectElement {
-  const select = document.createElement('select');
-  select.className = placeholder && !selectedCode ? 'lang empty' : 'lang';
-  select.setAttribute('aria-label', ariaLabel);
+function selectSignature(
+    languages: readonly TranslateLanguage[], selectedCode: string,
+    placeholder: string): string {
+  const sorted = sortLanguages(languages);
+  const parts = sorted.map(lang => `${lang.code}\u0000${lang.name}`);
+  const hasSelected = !selectedCode || sorted.some(l => l.code === selectedCode);
+  return `${placeholder && !selectedCode ? '1' : '0'}|${hasSelected ? '' : selectedCode}|${parts.join('\u0001')}`;
+}
+
+function populateSelect(
+    select: HTMLSelectElement, languages: readonly TranslateLanguage[],
+    selectedCode: string, placeholder: string): void {
+  select.replaceChildren();
   if (placeholder && !selectedCode) {
     const empty = document.createElement('option');
     empty.value = '';
@@ -85,6 +92,15 @@ function makeSelect(
     option.selected = true;
     select.prepend(option);
   }
+}
+
+function makeSelect(
+    ariaLabel: string, languages: readonly TranslateLanguage[],
+    selectedCode: string, placeholder: string): HTMLSelectElement {
+  const select = document.createElement('select');
+  select.className = placeholder && !selectedCode ? 'lang empty' : 'lang';
+  select.setAttribute('aria-label', ariaLabel);
+  populateSelect(select, languages, selectedCode, placeholder);
   return select;
 }
 
@@ -118,6 +134,13 @@ export function mountTranslateBar(
   let currentModel: TranslateBarModel | null = null;
   let currentKind: TranslateBarKind | null = null;
   let renderedMenuOpen = false;
+  let renderedPrivate = false;
+  let renderedFailedOriginal = false;
+  let renderedFailedDetail = false;
+  let renderedMenuHost = false;
+  let renderedMenuPivot = false;
+  let sourceSelectSig = '';
+  let targetSelectSig = '';
   let menuOpen = false;
   let showingOriginal = false;
   let userChoseSource = false;
@@ -129,9 +152,37 @@ export function mountTranslateBar(
   let lastProgressBucket = -1;
   let lastAnnouncement = '';
 
-  // Live references for in-place download progress updates without DOM rebuild.
+  // Live references for in-place updates so progress ticks and state refreshes
+  // keep buttons, focus, and pointer clicks intact.
   let fillEl: HTMLDivElement | null = null;
-  let downloadDetailEl: HTMLElement | null = null;
+  let titleEl: HTMLElement | null = null;
+  let detailEl: HTMLElement | null = null;
+  let sourceSelectEl: HTMLSelectElement | null = null;
+  let targetSelectEl: HTMLSelectElement | null = null;
+  let translateBtnEl: HTMLButtonElement | null = null;
+  let switchSourceBtnEl: HTMLButtonElement | null = null;
+  let switchTargetBtnEl: HTMLButtonElement | null = null;
+  let menuAlwaysEl: HTMLButtonElement | null = null;
+  let menuNeverEl: HTMLButtonElement | null = null;
+  let menuSiteEl: HTMLButtonElement | null = null;
+  let menuPivotEl: HTMLParagraphElement | null = null;
+
+  function clearLiveRefs(): void {
+    fillEl = null;
+    titleEl = null;
+    detailEl = null;
+    sourceSelectEl = null;
+    targetSelectEl = null;
+    translateBtnEl = null;
+    switchSourceBtnEl = null;
+    switchTargetBtnEl = null;
+    menuAlwaysEl = null;
+    menuNeverEl = null;
+    menuSiteEl = null;
+    menuPivotEl = null;
+    sourceSelectSig = '';
+    targetSelectSig = '';
+  }
 
   function announce(text: string): void {
     if (!text || text === lastAnnouncement) {
@@ -181,7 +232,9 @@ export function mountTranslateBar(
   }
 
   function triggerMainAction(): void {
-    const primary = bar.querySelector<HTMLButtonElement>('.row .do');
+    const primary =
+        bar.querySelector<HTMLButtonElement>('.row .do[data-primary="1"]') ??
+        bar.querySelector<HTMLButtonElement>('.row .do');
     if (primary && !primary.disabled) {
       primary.click();
     }
@@ -269,8 +322,11 @@ export function mountTranslateBar(
     alwaysBtn.setAttribute('aria-checked', String(model.alwaysTranslateLang));
     alwaysBtn.textContent = `Always translate ${sourceName}`;
     alwaysBtn.addEventListener('click', () => {
-      actions.setAlwaysTranslateLanguage(!model.alwaysTranslateLang);
+      if (currentModel) {
+        actions.setAlwaysTranslateLanguage(!currentModel.alwaysTranslateLang);
+      }
     });
+    menuAlwaysEl = alwaysBtn;
     menu.append(alwaysBtn);
 
     const neverBtn = document.createElement('button');
@@ -280,10 +336,14 @@ export function mountTranslateBar(
     neverBtn.setAttribute('aria-checked', String(model.neverTranslateLang));
     neverBtn.textContent = `Never translate ${sourceName}`;
     neverBtn.addEventListener('click', () => {
-      actions.setNeverTranslateLanguage(!model.neverTranslateLang);
+      if (currentModel) {
+        actions.setNeverTranslateLanguage(!currentModel.neverTranslateLang);
+      }
     });
+    menuNeverEl = neverBtn;
     menu.append(neverBtn);
 
+    menuSiteEl = null;
     if (model.pageHost) {
       const siteBtn = document.createElement('button');
       siteBtn.type = 'button';
@@ -292,15 +352,20 @@ export function mountTranslateBar(
       siteBtn.setAttribute('aria-checked', String(model.neverTranslateSite));
       siteBtn.textContent = `Never on ${model.pageHost}`;
       siteBtn.addEventListener('click', () => {
-        actions.setNeverTranslateSite(!model.neverTranslateSite);
+        if (currentModel) {
+          actions.setNeverTranslateSite(!currentModel.neverTranslateSite);
+        }
       });
+      menuSiteEl = siteBtn;
       menu.append(siteBtn);
     }
 
+    menuPivotEl = null;
     if (model.usingPivot && sourceName && targetName) {
       const note = document.createElement('p');
       note.textContent =
           `${sourceName} to ${targetName} goes through English. The result can be less exact.`;
+      menuPivotEl = note;
       menu.append(note);
     }
 
@@ -321,7 +386,7 @@ export function mountTranslateBar(
     sourceBtn.setAttribute('aria-pressed', String(!translated));
     sourceBtn.textContent = sourceName;
     sourceBtn.addEventListener('click', () => {
-      if (translated) {
+      if (currentKind !== 'original') {
         showingOriginal = true;
         actions.showOriginal();
       }
@@ -333,12 +398,14 @@ export function mountTranslateBar(
     targetBtn.setAttribute('aria-pressed', String(translated));
     targetBtn.textContent = targetName;
     targetBtn.addEventListener('click', () => {
-      if (!translated) {
+      if (currentKind === 'original') {
         showingOriginal = false;
         actions.translate();
       }
     });
 
+    switchSourceBtnEl = sourceBtn;
+    switchTargetBtnEl = targetBtn;
     group.append(sourceBtn, targetBtn);
     return group;
   }
@@ -352,16 +419,18 @@ export function mountTranslateBar(
   } {
     const row = document.createElement('div');
     row.className = 'row';
-    fillEl = null;
-    downloadDetailEl = null;
     const dlLabel = downloadLanguageLabel(model, sourceName, targetName);
 
     if (kind === 'offered' || kind === 'choose') {
       row.append(makeGlyph());
+      const selectedSource = kind === 'choose' ? '' : model.sourceLang;
       const sourceSelect = makeSelect(
-          'Source language', model.sourceLanguages,
-          kind === 'choose' ? '' : model.sourceLang, 'Choose language');
+          'Source language', model.sourceLanguages, selectedSource,
+          'Choose language');
       sourceSelect.dataset['field'] = 'source';
+      sourceSelectEl = sourceSelect;
+      sourceSelectSig = selectSignature(
+          model.sourceLanguages, selectedSource, 'Choose language');
 
       const arrow = document.createElement('span');
       arrow.className = 'arrow';
@@ -371,6 +440,9 @@ export function mountTranslateBar(
       const targetSelect = makeSelect(
           'Target language', model.targetLanguages, model.targetLang, '');
       targetSelect.dataset['field'] = 'target';
+      targetSelectEl = targetSelect;
+      targetSelectSig =
+          selectSignature(model.targetLanguages, model.targetLang, '');
 
       sourceSelect.addEventListener('change', () => {
         if (!sourceSelect.value) {
@@ -386,7 +458,8 @@ export function mountTranslateBar(
         }
         showingOriginal = false;
         actions.selectLanguages(
-            kind === 'choose' ? '' : sourceSelect.value, targetSelect.value);
+            currentKind === 'choose' ? '' : sourceSelect.value,
+            targetSelect.value);
       });
 
       row.append(sourceSelect, arrow, targetSelect);
@@ -398,12 +471,14 @@ export function mountTranslateBar(
         btn.type = 'button';
         btn.className = 'do';
         btn.dataset['action'] = 'translate';
+        btn.dataset['primary'] = '1';
         btn.textContent = 'Translate';
         btn.disabled = !model.canTranslate;
         btn.addEventListener('click', () => {
           showingOriginal = false;
           actions.translate();
         });
+        translateBtnEl = btn;
         row.append(gap, btn);
         if (!model.isPrivateWindow) {
           row.append(buildMoreButton());
@@ -432,6 +507,7 @@ export function mountTranslateBar(
       bold.textContent = sourceName ?
           `Open cannot translate ${sourceName} yet` :
           'Open cannot translate this language yet';
+      titleEl = bold;
       say.append(bold);
       row.append(say, buildCloseButton());
       return {row, fill: null, announcement: bold.textContent};
@@ -445,14 +521,17 @@ export function mountTranslateBar(
       say.className = 'say';
       const bold = document.createElement('b');
       bold.textContent = `Get ${dlLabel}, ${mb} MB`;
+      titleEl = bold;
       const small = document.createElement('small');
       small.textContent = 'Once, for offline use.';
+      detailEl = small;
       say.append(bold, small);
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'do';
       btn.dataset['action'] = 'download';
+      btn.dataset['primary'] = '1';
       btn.textContent = 'Download';
       btn.addEventListener('click', () => actions.confirmDownload());
 
@@ -479,15 +558,17 @@ export function mountTranslateBar(
       say.className = 'say';
       const bold = document.createElement('b');
       bold.textContent = `Getting ${dlLabel}`;
+      titleEl = bold;
       const small = document.createElement('small');
       small.textContent = `${doneMb} of ${totalMb} MB`;
-      downloadDetailEl = small;
+      detailEl = small;
       say.append(bold, small);
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'do quiet';
       btn.dataset['action'] = 'cancel';
+      btn.dataset['primary'] = '1';
       btn.textContent = 'Cancel';
       btn.addEventListener('click', () => actions.cancelDownload());
 
@@ -528,33 +609,186 @@ export function mountTranslateBar(
     }
 
     // kind === 'failed'
+    const hasApplied = model.translatedPieces > 0;
     row.classList.add('two');
+    if (hasApplied) {
+      row.classList.add('has-original');
+    }
     row.append(makeGlyph());
     const copy = failureCopy(model, dlLabel);
     const say = document.createElement('span');
     say.className = 'say';
     const bold = document.createElement('b');
     bold.textContent = copy.title;
+    titleEl = bold;
     say.append(bold);
     if (copy.detail) {
       const small = document.createElement('small');
       small.textContent = copy.detail;
+      detailEl = small;
       say.append(small);
+    }
+
+    if (hasApplied) {
+      const origBtn = document.createElement('button');
+      origBtn.type = 'button';
+      origBtn.className = 'do quiet';
+      origBtn.dataset['action'] = 'original';
+      origBtn.textContent = 'Show original';
+      origBtn.addEventListener('click', () => {
+        showingOriginal = false;
+        actions.showOriginal();
+      });
+      row.append(say, origBtn);
+    } else {
+      row.append(say);
     }
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'do quiet';
     btn.dataset['action'] = 'retry';
+    btn.dataset['primary'] = '1';
     btn.textContent = 'Try again';
     btn.addEventListener('click', () => actions.retry());
 
-    row.append(say, btn, buildCloseButton());
+    row.append(btn, buildCloseButton());
     return {
       row,
       fill: null,
       announcement: copy.detail ? `${copy.title} ${copy.detail}` : copy.title,
     };
+  }
+
+  function patchInPlace(
+      model: TranslateBarModel, kind: TranslateBarKind, showMenu: boolean,
+      sourceName: string, targetName: string): void {
+    const dlLabel = downloadLanguageLabel(model, sourceName, targetName);
+
+    if (kind === 'downloading') {
+      const progress = Math.max(0, Math.min(1, model.downloadProgress));
+      fillEl?.style.setProperty('--done', String(progress));
+      if (titleEl) {
+        const nextTitle = `Getting ${dlLabel}`;
+        if (titleEl.textContent !== nextTitle) {
+          titleEl.textContent = nextTitle;
+        }
+      }
+      if (detailEl) {
+        const doneMb = formatMegabytes(model.downloadedBytes);
+        const totalMb = formatMegabytes(model.downloadBytes);
+        const nextDetail = `${doneMb} of ${totalMb} MB`;
+        if (detailEl.textContent !== nextDetail) {
+          detailEl.textContent = nextDetail;
+        }
+      }
+      const bucket = Math.floor(progress * 4);
+      if (bucket > lastProgressBucket && bucket > 0) {
+        lastProgressBucket = bucket;
+        const pct = Math.min(100, bucket * 25);
+        announce(`Getting ${dlLabel}, ${pct}%`);
+      }
+    } else if (kind === 'offered' || kind === 'choose') {
+      const selectedSource = kind === 'choose' ? '' : model.sourceLang;
+      if (sourceSelectEl) {
+        const nextSig = selectSignature(
+            model.sourceLanguages, selectedSource, 'Choose language');
+        if (nextSig !== sourceSelectSig) {
+          populateSelect(
+              sourceSelectEl, model.sourceLanguages, selectedSource,
+              'Choose language');
+          sourceSelectSig = nextSig;
+        }
+        sourceSelectEl.className =
+            !selectedSource ? 'lang empty' : 'lang';
+        if (sourceSelectEl.value !== selectedSource) {
+          sourceSelectEl.value = selectedSource;
+        }
+      }
+      if (targetSelectEl) {
+        const nextSig =
+            selectSignature(model.targetLanguages, model.targetLang, '');
+        if (nextSig !== targetSelectSig) {
+          populateSelect(
+              targetSelectEl, model.targetLanguages, model.targetLang, '');
+          targetSelectSig = nextSig;
+        }
+        if (targetSelectEl.value !== model.targetLang) {
+          targetSelectEl.value = model.targetLang;
+        }
+      }
+      if (translateBtnEl) {
+        translateBtnEl.disabled = !model.canTranslate;
+      }
+    } else if (
+        kind === 'translating' || kind === 'translated' ||
+        kind === 'original') {
+      if (switchSourceBtnEl && switchSourceBtnEl.textContent !== sourceName) {
+        switchSourceBtnEl.textContent = sourceName;
+      }
+      if (switchTargetBtnEl && switchTargetBtnEl.textContent !== targetName) {
+        switchTargetBtnEl.textContent = targetName;
+      }
+    } else if (kind === 'needs-download') {
+      if (titleEl) {
+        const mb = formatMegabytes(model.downloadBytes);
+        const nextTitle = `Get ${dlLabel}, ${mb} MB`;
+        if (titleEl.textContent !== nextTitle) {
+          titleEl.textContent = nextTitle;
+        }
+      }
+    } else if (kind === 'unsupported') {
+      if (titleEl) {
+        const nextTitle = sourceName ?
+            `Open cannot translate ${sourceName} yet` :
+            'Open cannot translate this language yet';
+        if (titleEl.textContent !== nextTitle) {
+          titleEl.textContent = nextTitle;
+        }
+      }
+    } else if (kind === 'failed') {
+      const copy = failureCopy(model, dlLabel);
+      if (titleEl && titleEl.textContent !== copy.title) {
+        titleEl.textContent = copy.title;
+      }
+      if (detailEl && detailEl.textContent !== copy.detail) {
+        detailEl.textContent = copy.detail;
+      }
+    }
+
+    if (showMenu) {
+      if (menuAlwaysEl) {
+        menuAlwaysEl.setAttribute(
+            'aria-checked', String(model.alwaysTranslateLang));
+        const nextText = `Always translate ${sourceName}`;
+        if (menuAlwaysEl.textContent !== nextText) {
+          menuAlwaysEl.textContent = nextText;
+        }
+      }
+      if (menuNeverEl) {
+        menuNeverEl.setAttribute(
+            'aria-checked', String(model.neverTranslateLang));
+        const nextText = `Never translate ${sourceName}`;
+        if (menuNeverEl.textContent !== nextText) {
+          menuNeverEl.textContent = nextText;
+        }
+      }
+      if (menuSiteEl && model.pageHost) {
+        menuSiteEl.setAttribute(
+            'aria-checked', String(model.neverTranslateSite));
+        const nextText = `Never on ${model.pageHost}`;
+        if (menuSiteEl.textContent !== nextText) {
+          menuSiteEl.textContent = nextText;
+        }
+      }
+      if (menuPivotEl && model.usingPivot && sourceName && targetName) {
+        const nextText =
+            `${sourceName} to ${targetName} goes through English. The result can be less exact.`;
+        if (menuPivotEl.textContent !== nextText) {
+          menuPivotEl.textContent = nextText;
+        }
+      }
+    }
   }
 
   function render(model: TranslateBarModel): void {
@@ -578,28 +812,31 @@ export function mountTranslateBar(
       menuOpen = false;
     }
 
-    // Fast path for download progress ticks: update fill and text in place so
-    // focus and CSS transitions stay smooth.
-    if (hasMounted && kind === 'downloading' && currentKind === 'downloading' &&
-        fillEl && downloadDetailEl) {
-      const progress = Math.max(0, Math.min(1, model.downloadProgress));
-      fillEl.style.setProperty('--done', String(progress));
-      const doneMb = formatMegabytes(model.downloadedBytes);
-      const totalMb = formatMegabytes(model.downloadBytes);
-      downloadDetailEl.textContent = `${doneMb} of ${totalMb} MB`;
-      const bucket = Math.floor(progress * 4);
-      if (bucket > lastProgressBucket && bucket > 0) {
-        lastProgressBucket = bucket;
-        const pct = Math.min(100, bucket * 25);
-        const sourceName =
-            languageName(model.sourceLang, model.sourceLanguages,
-                         model.targetLanguages);
-        const targetName =
-            languageName(model.targetLang, model.targetLanguages,
-                         model.sourceLanguages);
-        const dlLabel = downloadLanguageLabel(model, sourceName, targetName);
-        announce(`Getting ${dlLabel}, ${pct}%`);
-      }
+    const sourceName =
+        languageName(model.sourceLang, model.sourceLanguages,
+                     model.targetLanguages);
+    const targetName =
+        languageName(model.targetLang, model.targetLanguages,
+                     model.sourceLanguages);
+    const dlLabel = downloadLanguageLabel(model, sourceName, targetName);
+    const hasApplied = model.translatedPieces > 0;
+    const failedDetail = kind === 'failed' ?
+        Boolean(failureCopy(model, dlLabel).detail) :
+        false;
+    const menuHasHost = Boolean(model.pageHost);
+    const menuHasPivot = Boolean(model.usingPivot && sourceName && targetName);
+    const menuShapeMatches = !showMenu ||
+        (renderedMenuHost === menuHasHost &&
+         renderedMenuPivot === menuHasPivot);
+
+    if (hasMounted && currentKind === kind && renderedMenuOpen === showMenu &&
+        renderedPrivate === model.isPrivateWindow &&
+        (kind !== 'failed' ||
+         (renderedFailedOriginal === hasApplied &&
+          renderedFailedDetail === failedDetail)) &&
+        menuShapeMatches) {
+      patchInPlace(model, kind, showMenu, sourceName, targetName);
+      syncLeaveTimer();
       return;
     }
 
@@ -607,21 +844,20 @@ export function mountTranslateBar(
     const prevMenuOpen = renderedMenuOpen;
     const prevRect = hasMounted ? bar.getBoundingClientRect() : null;
 
+    clearLiveRefs();
     currentKind = kind;
     renderedMenuOpen = showMenu;
+    renderedPrivate = model.isPrivateWindow;
+    renderedFailedOriginal = kind === 'failed' && hasApplied;
+    renderedFailedDetail = failedDetail;
+    renderedMenuHost = showMenu && menuHasHost;
+    renderedMenuPivot = showMenu && menuHasPivot;
     if (kind !== 'downloading') {
       lastProgressBucket = -1;
     } else {
       lastProgressBucket = Math.floor(
           Math.max(0, Math.min(1, model.downloadProgress)) * 4);
     }
-
-    const sourceName =
-        languageName(model.sourceLang, model.sourceLanguages,
-                     model.targetLanguages);
-    const targetName =
-        languageName(model.targetLang, model.targetLanguages,
-                     model.sourceLanguages);
 
     bar.dataset['state'] = kind;
     bar.classList.toggle('failed', kind === 'failed');
