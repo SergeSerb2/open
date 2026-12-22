@@ -41,7 +41,7 @@ The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user
 | Level | Adds |
 | --- | --- |
 | Off | Nothing. Default |
-| Read | Open and close tabs in its Space. Read, snapshot, scroll, wait, screenshot |
+| Read | Open and close tabs in its Space. Read, scroll, wait, screenshot |
 | Interact | Click, type, select, download, upload, page tools |
 | Full | All unlocked Spaces of this profile. Cookies of the open page |
 
@@ -72,15 +72,19 @@ The browser asks the person before the action happens. The rules hold at every l
    - it is Enter in an editor that is not a search field and not in such a GET form. This covers chats on a WebSocket;
    - it is Delete or Backspace outside an editor;
    - the path of its link says delete, unsubscribe or similar.
+
+   Filling a form does not ask: a text field, and a check box, radio button or list in a form that has a submit button. The submit asks, and it judges the options that the agent chose. So one `fill` with `submit` gives one question. What the page itself sends before the submit waits under rule 2, and one Yes covers the fields that follow at once.
 2. **Effect** (`guard.cc`). For 5 seconds after agent input, each POST, PUT, PATCH and DELETE waits in the browser process: requests of all frames and workers of the tab, form posts, and the same from tabs that it opened. Requests of shared and service workers count when the worker's site is open in the tab. The waiting request is only the two ends of its pipes. If its frame, tab or worker goes away, it cannot start. `sendBeacon` and `<a ping>` pass.
 3. **Browser actions.** Payment sheets, passkeys, permission prompts, file dialogs, `confirm()` and external apps always belong to the person.
 4. **Page tools.** Each call asks, unless the person allowed that tool on that site for the session. A tool that says it is `consequential` always asks.
 
 "Allow ordinary requests on this site for this session" covers rule 2 only, for one origin, one agent and one connection. It never covers rule 1, DELETE, or a control that Open cannot judge (no name, only an icon, a language without a list).
 
-**The question** is a native window dialog. It names the agent, the control, the site and the reason. It shows the text that the agent typed, the amount near the control and the names of the form's fields, if there are any. Don't Allow is the default. It ignores input for the first moment and while something covers it, and it closes floating video windows. The page and the agent have no way to read it or press it. It closes as "no" after two minutes, on Stop, on take-over and when the page goes away.
+**The question** is a native window dialog. It names the agent, the control, the site and the reason. It shows the text that the agent typed, the amount near the control, where the form goes and the names of its fields, if there are any. Don't Allow is the default. It ignores input for the first moment and while something covers it, and it closes floating video windows. The page and the agent have no way to read it or press it. It closes as "no" after two minutes, on Stop, on take-over and when the page goes away.
 
-**After No**, the agent gets `refused` with the order not to try another way. Later requests to the same address in that tab wait for the person too, at any time. `open-agent` waits 45 seconds for an answer. After that, the next call returns the result of the waiting step first, so nothing happens twice.
+**After No**, the agent gets `refused` with the order not to try another way. Later requests to the same address in that tab wait for the person too, at any time. When the page itself goes away, the agent gets `no_answer`, and nothing counts as refused.
+
+**While the person decides**, the agent's call waits. A client that accepts MCP progress messages waits in one call until the end. For other clients the call ends after 45 seconds with `waiting_for_person`, which tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
 
 **What Open cannot see.** Settings > Agents says this in one sentence.
 

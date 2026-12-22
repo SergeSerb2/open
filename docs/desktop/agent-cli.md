@@ -31,10 +31,10 @@ something, and holds the page's request until the person answers:
 
 | Code | Meaning for the agent |
 | --- | --- |
-| `waiting_for_person` | The question is open for more than 45 seconds. Tell the person, then call again |
-| `refused` | The person said no. Do not try it again or in another way in this task |
+| `waiting_for_person` | The question is still open. Ask the person to answer in Open, and stop until they say so |
+| `refused` | The person said no. Do not try it another way |
 | `no_answer` | Nobody answered in two minutes, or the page went away. It did not happen |
-| `allowed_now` | The person allowed the earlier step, and Open did it. Do not repeat it |
+| `allowed_now` | The person allowed the earlier step, and it is done. The text shows what it changed |
 
 | Tool | Use |
 | --- | --- |
