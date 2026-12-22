@@ -141,6 +141,7 @@
 #include "open/content_card.h"
 #include "open/basics.h"
 #include "open/little_window.h"
+#include "open/menu_bar.h"
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/pages.h"
@@ -832,6 +833,9 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     auto shortcuts_changed = base::BindRepeating(
         [](Panel* panel) {
           panel->pending_shortcut_.reset();
+#if BUILDFLAG(IS_MAC)
+          SyncMenuBarShortcuts(panel->profile_);
+#endif
           panel->Update();
         },
         base::Unretained(this));

@@ -1148,7 +1148,10 @@ class Host : public views::View,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     changes.Add(
         kShortcutOverridesPref,
-        base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
+        base::BindRepeating(&Host::ShortcutsChanged, base::Unretained(this)));
+#if BUILDFLAG(IS_MAC)
+    SyncMenuBarShortcuts(window()->GetProfile());
+#endif
     compact = prefs()->GetBoolean("open.compact") &&
               !WindowSpaces::From(window()).little();
     split_limit_sub_ = WindowSpaces::From(window()).ObserveSplitLimit(
@@ -1263,6 +1266,9 @@ class Host : public views::View,
       caller_activation_ = ++browser_activation;
       if (auto* little = panels.Find("little"))
         little->Update();
+#if BUILDFLAG(IS_MAC)
+      SyncMenuBarShortcuts(window()->GetProfile());
+#endif
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
       if (WindowSpaces::From(window()).synced() &&
           !window()->GetProfile()->IsOffTheRecord())
@@ -1925,6 +1931,17 @@ class Host : public views::View,
     blocked.reset();
     if (toasts())
       toasts()->Hide("shortcut-blocked");
+  }
+  void ShortcutsChanged() {
+    CancelOverride();
+#if BUILDFLAG(IS_MAC)
+    SyncMenuBarShortcuts(window()->GetProfile());
+#endif
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+    if (WindowSpaces::From(window()).synced() &&
+        !window()->GetProfile()->IsOffTheRecord())
+      LittleShortcut::Get().SetProfile(window()->GetProfile());
+#endif
   }
 
   std::string_view Policy(const Binding& binding) const {

@@ -26,6 +26,14 @@ void RunNewTabItem(gfx::NativeWindow window);
 // True when Open Desktop's on-device translation feature is configured.
 bool IsTranslateFeatureAvailable();
 
+// Syncs NSApp.mainMenu item key equivalents with `profile`'s effective
+// shortcuts and records overridden commands for hidden macOS shortcut tables.
+void SyncMenuBarShortcuts(Profile* profile);
+
+// True when a hidden macOS shortcut for `command_id` has been overridden in
+// Open's shortcut settings and must not fire under its stock key.
+bool IsMenuCommandShortcutOverridden(int command_id);
+
 }  // namespace open_desktop
 
 #endif  // OPEN_MENU_BAR_H_
