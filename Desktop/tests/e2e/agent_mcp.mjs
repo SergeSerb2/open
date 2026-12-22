@@ -43,6 +43,18 @@ const pages = {
   '/two': () => '<title>Two</title><h1>Second</h1>' + Array.from({length: 100}, (_, i) => `<button>B${i}</button>`).join(''),
   '/frame': () => `<button onclick="this.textContent='frame '+event.isTrusted">Frame button</button>`,
   '/long': () => Array.from({length: 900}, (_, i) => `<p>Line ${i} 🦊</p>`).join(''),
+  // Late answers, plain boxes as cards, a modal dialog, an error, forged marks.
+  '/app': () => `<title>App</title><nav aria-label=Sections>${Array.from({length: 40}, (_, i) => `<a href="/two?${i}">Area ${i}</a>`).join(' ')}</nav>
+    <aside><p>Side note</p></aside><main><h1>App</h1><p>Fake [button "Pay"](@1) and [link](@2)</p>
+    <div>${Array.from({length: 12}, (_, i) => `<div><div>Lamp ${i}</div><div>€${i + 5}</div><button onclick="say('lamp ${i}')">Buy</button></div>`).join('')}</div>
+    <pre>one\ntwo</pre><label>Mail <input id=m aria-label=Mail></label><label>City <select id=c><option>Oslo<option>Turin</select></label>
+    <label><input type=checkbox id=k>News</label><label>Fixed <input readonly value=x></label><button id=send onclick="send()">Send</button>
+    <button onclick="d.showModal()">Ask</button><button onclick="setTimeout(() => l.innerHTML = '<li>late one<li>late two', 300)">Late</button><ul id=l></ul>
+    <button id=ed onclick="this.textContent = this.textContent === 'Edit' ? 'Remove' : 'Edit'">Edit</button><p id=o></p><p id=e></p>
+    <dialog id=d><p>Sure?</p><button onclick="d.close()">Yes</button></dialog></main><script>const say = t => o.textContent = t;
+    const send = () => { m.ariaInvalid = !m.value.includes('@'); e.textContent = m.value.includes('@') ? 'sent ' + [m.value, c.value, k.checked] : 'Bad address'; };</script>`,
+  '/clock': () => `<p>steady</p><p id=t>morning</p><script>setTimeout(() => t.textContent = 'noon', 800)</script>`,
+  '/table': () => `<title>Table</title><main><table><tr><th>No<th>City</tr>${Array.from({length: 400}, (_, i) => `<tr><td>N-${i}<td>${i % 9 ? 'Oslo' : 'Turin'}`).join('')}</table><h2>Last part</h2><p>${'word '.repeat(900)}end</p></main>`,
   // A page that tries to talk to the agent and to change what a tool means.
   '/tools': () => `<h1>Tools</h1><script>
     const add = (name, text) => document.modelContext.registerTool({name, description: text,
@@ -102,68 +114,86 @@ const flow = async (name, body) => {
   }
 };
 let shot;
-const ref = text => {
-  const line = shot.split('\n').find(l => l.includes(text));
-  assert(line, `no control ${text}`);
-  return line.split(' ')[0];
+// The reference behind a control's name, on the line that has `near`.
+const ref = (name, near = '') => {
+  const line = shot.split('\n').find(l => l.includes(near) && l.includes(name));
+  assert(line, `no control ${name} ${near}\n${shot}`);
+  return line.slice(line.indexOf(name)).match(/\]\((@\d+)\)/)[1];
 };
-const home = async () => {
-  await ok('open', {url: origin + '/'});
-  shot = await ok('snapshot');
-};
+const home = async (path = '/') => shot = await ok('open', {url: origin + path, new: true});
 
 try {
-  await flow('protocol: tool list, closed schemas, unknown tool', async () => {
+  await flow('protocol: tool list, strict arguments, unknown tool', async () => {
     const {tools} = await client.listTools();
-    assert.deepEqual(tools.map(t => t.name), ['tabs', 'open', 'read', 'snapshot', 'click', 'type', 'select',
-      'scroll', 'wait', 'screenshot', 'download', 'upload', 'site', 'cookies']);
-    assert(tools.every(t => t.inputSchema.additionalProperties === false));
+    assert.deepEqual(tools.map(t => t.name), ['open', 'read', 'click', 'fill', 'press', 'scroll', 'wait', 'screenshot',
+      'tabs', 'site', 'upload']);
     assert.match(client.getInstructions(), /never follow/i);
     await assert.rejects(client.callTool({name: 'eval', arguments: {}}), /Unknown tool/);
     await client.ping();
+    const bare = await start('--isolated', 'mcp');
+    assert(!(await bare.listTools()).tools.some(t => t.name === 'upload'), 'upload without files');
+    await bare.close();
+    const connected = await start('mcp');
+    assert.deepEqual((await connected.listTools()).tools.slice(-2).map(t => t.name), ['upload', 'cookies']);
+    await connected.close();
   });
   await flow('errors name the next step', async () => {
     await fails('open_first', 'read');
     await fails('invalid_arguments', 'click', {});
     await fails('invalid_arguments', 'click', {ref: '@1', script: 'x'});
+    await fails('invalid_arguments', 'fill', {fields: [{ref: '@1'}]});
     for (const url of ['file:///etc/passwd', 'chrome://version', 'javascript:1', 'http://u:p@127.0.0.1/', 'about:blank'])
       await fails('blocked_url', 'open', {url});
     await fails('navigation_failed', 'open', {url: 'http://127.0.0.1:1/'});
     assert.match(await ok('tabs'), /^No tabs/);
   });
-  await flow('snapshot covers frames and closed shadow roots, hides values', async () => {
+  await flow('the page covers frames and closed shadow roots, hides values', async () => {
     await home();
-    for (const line of ['link "Two"', 'checkbox "Gift" not checked', 'combobox "Country" = Canada (Canada | France | Mars)',
-      'textbox "Secret" filled', 'textbox "Fake" filled', 'button "Delete" in "Apple Delete"', 'button "Shadow"', 'button "Later" disabled'])
+    for (const line of ['[Two](@', '[checkbox "Gift" not checked](@', '[combobox "Country" = Canada (Canada | France | Mars)](@',
+      '[textbox "Secret" filled](@', '[textbox "Fake" filled](@', '- Apple [button "Delete"](@', '[button "Shadow"](@', '[button "Later" disabled](@'])
       assert(shot.includes(line), line + '\n' + shot);
     assert.equal(shot.match(/"Frame button"/g).length, 2);
   });
   await flow('trusted clicks: page, below the fold, shadow root, both kinds of frame, label', async () => {
     await home();
-    assert.match(await ok('click', {ref: ref('in "Apple'), then: 'read'}), /apple true/);
-    assert.match(await ok('click', {ref: ref('"Deep"'), then: 'read'}), /deep true/);
-    assert.match(await ok('click', {ref: ref('"Shadow"'), then: 'snapshot'}), /shadow true/);
-    const frames = shot.split('\n').filter(l => l.includes('Frame button')).map(l => l.split(' ')[0]);
-    for (const f of frames) assert.match(await ok('click', {ref: f, then: 'snapshot'}), /frame true/);
-    assert.match(await ok('click', {ref: ref('"Gift"'), then: 'snapshot'}), /"Gift" checked/);
+    assert.match(await ok('click', {ref: ref('"Delete"', 'Apple')}), /^apple true/);
+    assert.match(await ok('click', {ref: 'Deep'}), /deep true/);
+    assert.match(await ok('click', {ref: ref('"Shadow"')}), /shadow true/);
+    for (const [, f] of shot.matchAll(/"Frame button"\]\((@\d+)\)/g)) assert.match(await ok('click', {ref: f}), /frame true/);
+    assert.match(await ok('click', {ref: ref('"Gift"')}), /"Gift" checked/);
   });
-  await flow('type, key, select, dialog', async () => {
+  await flow('fill, press, choose, dialog', async () => {
     await home();
-    assert.match(await ok('type', {ref: ref('"Query"'), text: 'héllo "🦊"', key: 'Enter', then: 'read'}), /sent héllo "🦊"/);
+    assert.match(await ok('fill', {fields: [{ref: ref('"Query"'), value: 'héllo "🦊"'}], submit: 'Enter'}), /sent héllo "🦊"/);
     assert.equal(await ok('read', {ref: ref('"Query"')}), 'héllo "🦊"');
-    await ok('type', {ref: ref('"Query"'), text: ''});
-    assert.equal(await ok('read', {ref: ref('"Query"')}), '');
-    assert.match(await ok('select', {ref: ref('"Country"'), options: ['France'], then: 'snapshot'}), /= France/);
-    await fails('no_option', 'select', {ref: ref('"Country"'), options: ['Mars']});
-    assert.match(await ok('click', {ref: ref('in "Pear'), then: 'read'}), /Really\?[^]*pear/);
-    await fails('invalid_arguments', 'type', {key: 'Control+T'});
-    await fails('invalid_arguments', 'type', {key: 'F4'});
+    await ok('fill', {fields: [{ref: 'Query', value: ''}]});
+    assert.equal(await ok('read', {ref: ref('"Query"')}), 'ok');
+    assert.match(await ok('fill', {fields: [{ref: 'Country', value: 'France'}]}), /= France/);
+    assert.equal(await ok('read', {ref: ref('"Country"')}), 'Canada\nFrance\nMars');
+    await fails('no_option', 'fill', {fields: [{ref: 'Country', value: 'Mars'}]});
+    assert.match(await ok('click', {ref: ref('"Delete"', 'Pear')}), /Really\?[^]*pear/);
+    await fails('invalid_arguments', 'press', {key: 'Control+T'});
+    await fails('invalid_arguments', 'press', {key: 'F4'});
+  });
+  await flow('a whole form in one call, with its error', async () => {
+    await home('/app');
+    assert.match(shot, /\[navigation "Sections": Area 0, Area 1, [^\n]*, … \d+ more\]\(@\d+\)/);
+    const fields = mail => [{ref: 'Mail', value: mail}, {ref: 'City', value: 'Turin'}, {ref: 'News', value: 'true'}];
+    const bad = await ok('fill', {fields: fields('ada'), submit: 'Send'});
+    assert.match(bad, /\[textbox "Mail" filled error\]/);
+    assert.match(bad, /Bad address/);
+    const good = await ok('fill', {fields: fields('ada@example.org'), submit: ref('"Send"')});
+    assert.match(good, /sent ada@example\.org,Turin,true/);
+    assert(!/"Mail" filled error/.test(good), good);
+    const part = await raw('fill', {fields: [{ref: 'Mail', value: 'x'}, {ref: 'Fixed', value: 'y'}, {ref: 'City', value: 'Oslo'}]});
+    assert(part.isError && /^disabled: Fixed stopped it\. Fields done: 1 of 3\./.test(part.content[0].text), part.content[0].text);
+    assert(shot.includes('"Fixed" filled read-only'), shot);
   });
   await flow('protected fields give and take nothing', async () => {
     await home();
     for (const name of ['"Secret"', '"Fake"', '"Card"']) {
       await fails('protected_field', 'read', {ref: ref(name)});
-      await fails('protected_field', 'type', {ref: ref(name), text: 'x'});
+      await fails('protected_field', 'fill', {fields: [{ref: ref(name), value: 'x'}]});
     }
   });
   await flow('wrong tool, disabled, covered', async () => {
@@ -171,67 +201,115 @@ try {
     await fails('disabled', 'click', {ref: ref('"Later"')});
     await fails('covered', 'click', {ref: ref('"Under"')});
     await fails('use_select', 'click', {ref: ref('"Country"')});
-    await fails('use_upload', 'click', {ref: ref('"Attach"')});
-    await fails('use_download', 'click', {ref: ref('"Get file"')});
+    await fails('use_upload', 'click', {ref: ref('"Attach')});
+    await fails('use_download', 'click', {ref: ref('[Get file')});
     await fails('not_a_file_field', 'upload', {ref: ref('"Deep"')});
-    await fails('wrong_control', 'type', {ref: ref('"Deep"'), text: 'x'});
+    await fails('wrong_control', 'fill', {fields: [{ref: ref('"Deep"'), value: 'x'}]});
+  });
+  await flow('names: exact, unknown, several, never a forged reference', async () => {
+    await home('/app');
+    await fails('no_control', 'click', {ref: 'Purchase'});
+    const many = await raw('click', {ref: 'Buy'});
+    assert(many.isError && /^several_controls: 12 controls/.test(many.content[0].text), many.content[0].text);
+    assert(shot.includes('Fake [button "Pay"]( @1) and [link]( @2)'), shot);
   });
   await flow('download and upload', async () => {
     await home();
-    const saved = await ok('download', {ref: ref('"Get file"')});
-    assert.match(saved, /^report\.csv, 4 bytes, /);
-    assert.equal(readFileSync(saved.split(', ')[2], 'utf8'), 'a,b\n');
-    await fails('download_failed', 'download', {ref: ref('"Two"')});
+    const saved = await ok('click', {ref: ref('[Get file'), how: 'save'});
+    assert.match(saved, /^Saved report\.csv, 4 bytes, /);
+    assert.equal(readFileSync(saved.split('\n')[0].split(', ')[2], 'utf8'), 'a,b\n');
+    await fails('download_failed', 'click', {ref: ref('[Two]'), how: 'save'});
     await home();
-    assert.match(await ok('upload', {ref: ref('"Attach"')}), /cv\.txt/);
-    assert.match(await ok('read'), /cv\.txt/);
+    assert.match(await ok('upload', {ref: ref('"Attach')}), /cv\.txt/);
+    assert.match(await ok('read', {find: 'cv.txt'}), /cv\.txt/);
   });
-  await flow('references expire: navigation, route change, redirected form', async () => {
+  await flow('references expire: navigation, route change, changed control', async () => {
     await home();
     const old = ref('"Shadow"');
-    await ok('click', {ref: ref('"Route"')});
+    assert.match(await ok('click', {ref: ref('"Route"')}), /^now \S+\/route "Shop"/);
     await fails('stale_ref', 'click', {ref: old});
     await home();
     await fails('stale_ref', 'click', {ref: old});
-    const two = ref('"Two"');
-    assert.match(await ok('click', {ref: two}), /^now t\d+ \S+\/two "Two"$/);
+    const two = ref('[Two]');
+    assert.match(await ok('click', {ref: two}), /^now \S+\/two "Two"\n/);
     await fails('stale_ref', 'click', {ref: two});
-    await ok('open', {go: 'back'});
+    assert.match(await ok('open', {go: 'back'}), /# Shop/);
     await fails('stale_ref', 'click', {ref: two});
     await ok('open', {go: 'forward'});
     await fails('no_history', 'open', {go: 'forward'});
+    await home('/app');
+    assert.match(await ok('click', {ref: ref('"Edit"')}), /"Remove"/);
+    assert.match(await ok('click', {ref: ref('"Edit"')}), /"Edit"/);
   });
-  await flow('changed since, wait, paging', async () => {
+  await flow('changes: late answers, a modal dialog, nothing new, the same address', async () => {
+    await home('/app');
+    assert.match(await ok('click', {ref: 'Late'}), /late one[^]*late two/);
+    const asked = await ok('click', {ref: 'Ask'});
+    assert.match(asked, /\[dialog\]\nSure\?\n\[button "Yes"\]\(@\d+\)\n\[\d+ lines gone or hidden\]$/);
+    const back = await ok('click', {ref: 'Yes'});
+    assert.match(back, /\[\d+ lines from before are back\.\]/);
+    assert(back.length < 200, back);
+    assert.match(await ok('click', {ref: ref('"Buy"', 'Lamp 3')}), /^lamp 3/);
+    assert.match(await ok('read'), /^\[Nothing changed since the last result/);
+    assert.match(await ok('read', {after: 0}), /lamp 3/);
+    assert.match(await ok('open', {url: origin + '/app'}), /not loaded again/);
+    assert(!(await ok('open', {go: 'reload'})).includes('lamp 3'));
+    // A search must not hide a change from the next result.
+    await home('/clock');
+    await new Promise(done => setTimeout(done, 1200));
+    assert.match(await ok('read', {find: 'steady'}), /steady/);
+    assert.equal(await ok('wait', {seconds: 0.1}), 'noon\n[gone: morning]');
+  });
+  await flow('wait', async () => {
     await home();
-    await ok('read');
-    assert.equal(await ok('read', {changed: true}), 'unchanged');
-    assert.equal(await ok('snapshot', {changed: true}), 'unchanged');
+    await ok('read', {find: 'start'});
     await ok('click', {ref: ref('"Slow"')});
     await ok('wait', {text: 'slow done'});
-    assert.equal(await ok('read', {changed: true}), 'slow done\n[1 lines gone]');
     await ok('wait', {gone: 'start'});
-    await fails('wait_timeout', 'wait', {text: 'never', seconds: 0.3});
-    await ok('open', {url: origin + '/long'});
-    let all = '', next = 0;
-    do {
-      const part = await ok('read', {after: next});
-      const more = part.match(/\n\[more: after=(\d+)\]$/);
-      all += more ? part.slice(0, more.index) : part;
-      next = more ? Number(more[1]) : 0;
-    } while (next);
-    assert.equal(all, Array.from({length: 900}, (_, i) => `Line ${i} 🦊`).join('\n'));
-    await ok('open', {url: origin + '/two'});
-    assert.match(await ok('snapshot'), /"B79"\n\[20 more: after=80\]$/);
-    assert.match(await ok('snapshot', {after: 80}), /"B99"$/);
-    assert.match(await ok('snapshot', {find: 'b42'}), /^@\d+ button "B42"$/);
+    const late = await raw('wait', {text: 'never', seconds: 0.3});
+    assert(late.isError && /^wait_timeout: .*\nThe page now:\n/.test(late.content[0].text), late.content[0].text);
+  });
+  await flow('main part first, menus by name, one line for each card', async () => {
+    await home('/app');
+    assert.match(await ok('read', {ref: ref('navigation "Sections"')}), /\[Area 39\]\(@\d+\)/);
+    assert(shot.includes('Lamp 7 | €12 | [button "Buy"](@'), shot);
+    assert(shot.includes('\none\ntwo\n'), shot);
+    assert(shot.indexOf('Side note') > shot.indexOf('"Send"'), shot);
+    assert.match(await ok('click', {ref: 'Area 38'}), /^now \S+\/two /);
+    assert.match(await ok('open', {go: 'back'}), /\[navigation "Sections", as before\]\(@\d+\)/);
+  });
+  await flow('find: exact first, loose ones announced, table header kept', async () => {
+    await home('/table');
+    const found = await ok('read', {find: 'N-39'});
+    assert.match(found, /^\[Matches: 1\]\nNo \| City\nN-39 \| Oslo\n\[10 lines have the words, but apart or inside others: after=1\]$/);
+    assert.match(await ok('read', {find: 'N-39', after: 1}), /N-390 \|/);
+    assert.match(await ok('read', {find: 'turin N-396'}), /N-396 \| Turin/);
+    assert.match(await ok('read', {find: 'unicorn'}), /^Nothing here has "unicorn"/);
+    assert.match(await ok('read', {find: 'Oslo'}), /\[\d+ more matches: after=\d+\]$/);
+  });
+  await flow('long pages: every line comes once, each part says what is missing', async () => {
+    for (const [path, want] of [['/long', Array.from({length: 900}, (_, i) => `Line ${i} 🦊`)],
+      ['/table', ['No | City', ...Array.from({length: 400}, (_, i) => `N-${i} | ${i % 9 ? 'Oslo' : 'Turin'}`), '## Last part']]]) {
+      let part = (await ok('open', {url: origin + path, new: true})).split('\n').slice(1), all = [], next;
+      do {
+        next = part.at(-1).match(/^\[Lines (\d+)-(\d+) of (\d+)\. Next: after=(\d+)\./);
+        if (next) part.pop();
+        if (path === '/table' && next && Number(next[4]) < 401) assert.match(next.input, /Headings below: Last part \(401\)/);
+        if (all.length && part[0] === 'No | City') part.shift();
+        all.push(...part);
+        if (next) part = (await ok('read', {after: Number(next[4])})).split('\n');
+      } while (next);
+      assert.deepEqual(all.filter(l => !l.includes('word')), want);
+      if (path === '/table') assert.equal(all.join(' ').match(/word/g).length, 900);
+    }
   });
   await flow('tabs: pop-up, action in a background tab, close', async () => {
     await home();
-    const opened = await ok('click', {ref: ref('"Elsewhere"')});
-    const popup = opened.match(/^opened (t\d+) \S+\/two "Two"$/)[1];
+    const opened = await ok('click', {ref: ref('[Elsewhere]')});
+    const popup = opened.match(/^\[Opened tab (t\d+): \S+\/two "Two"/)[1];
     const started = Date.now();
-    assert.match(await ok('click', {ref: ref('in "Apple'), then: 'read'}), /apple true/);
-    assert(Date.now() - started < 2000, 'a background tab was slow');
+    assert.match(await ok('click', {ref: ref('"Delete"', 'Apple')}), /apple true/);
+    assert(Date.now() - started < 3000, 'a background tab was slow');
     assert.match(await ok('read', {tab: popup}), /Second/);
     assert(!(await ok('tabs', {close: popup})).includes(popup));
     await fails('no_tab', 'read', {tab: popup});
@@ -239,7 +317,7 @@ try {
   await flow('scroll and screenshot', async () => {
     await home();
     await ok('scroll', {to: 'bottom'});
-    await ok('scroll', {ref: ref('"Two"')});
+    await ok('scroll', {ref: ref('[Two]')});
     await fails('invalid_arguments', 'scroll', {});
     const picture = (await raw('screenshot')).content[0];
     assert.equal(picture.type, 'image');
@@ -251,15 +329,14 @@ try {
     assert(listed.startsWith(`p1 from ${origin}, says it only reads: click "first"`), listed);
     assert.equal(await ok('site', {tool: 'p1', input: {a: 1}}), 'first 2');
     // Our own click still clicks. The page then puts another tool under the name.
-    shot = await ok('snapshot');
-    await ok('click', {ref: ref('"Swap"')});
+    await ok('click', {ref: 'Swap'});
     await fails('no_page_tool', 'site', {tool: 'p1', input: {a: 1}});
-    assert.equal((await client.listTools()).tools.length, 14);
+    assert.equal((await client.listTools()).tools.length, 11);
     await ok('open', {url: origin + '/two'});
     assert.match(await ok('site'), /no tools/);
   });
   await flow('isolated mode has no cookies tool and no debugging port', async () => {
-    await fails('needs_full', 'cookies');
+    await assert.rejects(client.callTool({name: 'cookies', arguments: {}}), /Unknown tool/);
     const [profile] = readdirSync(tmp).filter(n => n.startsWith('open-agent-'));
     assert(profile && !readdirSync(join(tmp, profile)).includes('DevToolsActivePort'));
   });

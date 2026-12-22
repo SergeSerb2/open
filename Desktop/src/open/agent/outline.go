@@ -138,7 +138,7 @@ func (o *outline) add(s string) {
 			return // The label of the control before it.
 		}
 		// Only a real control can look like one.
-		s = strings.NewReplacer("[@", "[ @", "(@", "( @").Replace(s)
+		s = strings.ReplaceAll(s, "(@", "( @")
 	}
 	o.parts, o.last = append(o.parts, s), ""
 }
@@ -469,7 +469,7 @@ func (o *outline) fold(n object, role string, start, first int) {
 	if c.name != "" {
 		text += fmt.Sprintf(" %q", clip(c.name, nameLimit))
 	}
-	text = "[" + c.ref + " " + text + ": " + strings.TrimPrefix(names, ", ")
+	text = "[" + text + ": " + strings.TrimPrefix(names, ", ")
 	if left > 0 {
 		text += fmt.Sprintf(", … %d more", left)
 	}
@@ -477,7 +477,7 @@ func (o *outline) fold(n object, role string, start, first int) {
 		o.lines[start+i].fold = c.ref
 	}
 	o.controls = append(o.controls, c)
-	o.lines = append(o.lines, &line{text: text + "]", summary: true})
+	o.lines = append(o.lines, &line{text: text + "](" + c.ref + ")", summary: true})
 }
 
 // Moves sidebars that stand before the main part behind it.
@@ -548,9 +548,9 @@ func (o *outline) control(role string, n object) {
 		if states := state(role, n); role == "link" && c.name != "" {
 			o.parts = append(o.parts, "["+clip(name, nameLimit)+"]("+ref+")"+states)
 		} else if c.name != "" {
-			o.parts = append(o.parts, fmt.Sprintf("[%s %s %q%s]", ref, role, clip(name, nameLimit), states))
+			o.parts = append(o.parts, fmt.Sprintf("[%s %q%s](%s)", role, clip(name, nameLimit), states, ref))
 		} else {
-			o.parts = append(o.parts, "["+ref+" "+role+states+"]")
+			o.parts = append(o.parts, "["+role+states+"]("+ref+")")
 		}
 		o.last = c.name
 	}

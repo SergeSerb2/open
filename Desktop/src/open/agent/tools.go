@@ -18,6 +18,8 @@ const (
 	chunk    = 4000 // UTF-16 units of page text in one reply of the command line.
 	perReply = 80   // Controls in one reply of the command line.
 	partSize = 5000 // Characters of a page in one reply to a model.
+	pageSize = 6000 // A page up to this size comes whole. A longer one starts with
+	headSize = 3000 // less, because the agent will look for something in it.
 	findSize = 3000 // Characters of found lines in one reply.
 	longLine = 1000 // A longer line is cut into several.
 )
@@ -38,7 +40,9 @@ type agent struct {
 
 // What the agent saw last in one tab.
 type view struct {
-	page  *outline
+	page  *outline        // The page that the next changes are compared with.
+	now   *outline        // The last look, for controls by name.
+	read  string          // The page, if the agent read its start and saw all changes since.
 	known map[string]bool // Every line of this document so far.
 }
 
@@ -231,6 +235,19 @@ func (a *agent) visit(tab string, args object) (object, error) {
 }
 
 func (a *agent) open(tab string, args object) (string, error) {
+	if url := str(args, "url"); url != "" && args["new"] != true && a.views[tab] != nil {
+		tabs, err := a.do("tabs", object{})
+		if err != nil {
+			return "", err
+		}
+		if here := str(pick(tabs, tab), "url") == url; here && args["go"] == nil {
+			// Loading it again would lose what the agent did on it.
+			text, err := a.read(tab, object{})
+			return "[This page is open already. It was not loaded again. For that use go: reload.]\n" + text, err
+		} else if !here {
+			args["go"] = nil
+		}
+	}
 	state, err := a.visit(tab, args)
 	if err != nil {
 		return "", err
@@ -246,19 +263,15 @@ func (a *agent) open(tab string, args object) (string, error) {
 	if tabs, _ := a.do("tabs", object{}); len(list(tabs["tabs"])) > 1 {
 		head = a.tab + " " + head
 	}
-	return a.arrive(o, head, str(args, "find"))
+	return a.arrive(o, head), nil
 }
 
 // The first look at a document.
-func (a *agent) arrive(o *outline, head, find string) (string, error) {
-	text := ""
-	if find != "" {
-		text = o.search(find, 0)
-	} else {
-		text, _ = a.part(o, 0)
-	}
-	a.saw(o, text)
-	return head + "\n" + text, nil
+func (a *agent) arrive(o *outline, head string) string {
+	text, _ := a.part(o, 0)
+	a.saw(o, text, true)
+	a.views[o.tab].read = o.text()
+	return head + "\n" + text
 }
 
 func pick(tabs object, id string) object {
@@ -297,7 +310,6 @@ func (a *agent) look(tab string) (*outline, error) {
 	if err != nil {
 		return nil, err
 	}
-	live := map[string]bool{}
 	o := makeOutline(tab, tree, func(c control) string {
 		key := tab + "/" + c.node
 		ref := a.nodes[key]
@@ -306,11 +318,16 @@ func (a *agent) look(tab string) (*outline, error) {
 			ref = fmt.Sprintf("@%d", a.next)
 			a.nodes[key] = ref
 		}
-		live[ref] = true
 		return ref
 	})
+	// A dialog can hide the page for a while, so a reference lives as long as
+	// its document.
+	live := map[string]bool{}
+	for _, f := range list(tree["frames"]) {
+		live[tab+"/"+fmt.Sprint(f["doc"])] = true
+	}
 	for key, ref := range a.nodes {
-		if strings.HasPrefix(key, tab+"/") && !live[ref] {
+		if doc, _, _ := strings.Cut(key, "."); strings.HasPrefix(doc, tab+"/") && !live[doc] {
 			delete(a.nodes, key)
 			delete(a.refs, ref)
 		}
@@ -319,16 +336,19 @@ func (a *agent) look(tab string) (*outline, error) {
 }
 
 // Remembers what the agent got to see. A control that changed out of sight
-// keeps its old identity, so that an action on it fails.
-func (a *agent) saw(o *outline, text string) {
+// keeps its old identity, so that an action on it fails. `all` says that the
+// text tells everything that changed, and not only what the agent looked for.
+func (a *agent) saw(o *outline, text string, all bool) {
 	v := a.views[o.tab]
-	if v == nil || v.page.doc != o.doc {
+	if v == nil || v.page == nil || v.page.doc != o.doc {
 		v = &view{known: map[string]bool{}}
 		a.views[o.tab] = v
 	}
-	v.page = o
-	for _, l := range o.lines {
-		v.known[l.text] = true
+	if v.now = o; v.page == nil || all {
+		v.page = o
+		for _, l := range o.lines {
+			v.known[l.text] = true
+		}
 	}
 	for _, c := range o.controls {
 		old, ok := a.refs[c.ref]
@@ -452,10 +472,16 @@ func (a *agent) read(tab string, args object) (string, error) {
 		}
 	} else if find := str(args, "find"); find != "" {
 		text = o.search(find, after)
+	} else if v := a.views[tab]; args["after"] == nil && v != nil && v.read == o.text() {
+		return "[Nothing changed since the last result. To get the whole text again use after: 0.]", nil
 	} else if text, err = a.part(o, after); err != nil {
 		return "", err
+	} else if after == 0 {
+		a.saw(o, text, true)
+		a.views[tab].read = o.text()
+		return text, nil
 	}
-	a.saw(o, text)
+	a.saw(o, text, false)
 	return text, nil
 }
 
@@ -463,9 +489,10 @@ func (a *agent) read(tab string, args object) (string, error) {
 func (a *agent) part(o *outline, after int) (string, error) {
 	lines := o.visible()
 	for i, l := range lines {
-		if ref, names, _ := strings.Cut(l.text, " "); l.summary {
-			if title, _, named := strings.Cut(names, ": "); named && a.menus[names] {
-				lines[i] = &line{text: ref + " " + title + ", as before]"}
+		if at := strings.LastIndex(l.text, "]("); l.summary {
+			names, ref := l.text[:at], l.text[at:]
+			if title, _, _ := strings.Cut(names, ": "); a.menus[names] {
+				lines[i] = &line{text: title + ", as before" + ref}
 			}
 			a.menus[names] = true
 		}
@@ -484,8 +511,18 @@ func cut(lines []*line, after int) (string, error) {
 	if end > 0 && end < len(lines) && lines[end].header != nil {
 		out = append(out, lines[end].header.text)
 	}
+	limit := partSize
+	if after == 0 {
+		limit = pageSize
+		if total := 0; slices.ContainsFunc(lines, func(l *line) bool {
+			total += len([]rune(l.text)) + 1
+			return total > pageSize
+		}) {
+			limit = headSize
+		}
+	}
 	for ; end < len(lines); end++ {
-		if size += len([]rune(lines[end].text)) + 1; size > partSize && end > after {
+		if size += len([]rune(lines[end].text)) + 1; size > limit && end > after {
 			break
 		}
 		out = append(out, lines[end].text)
@@ -593,7 +630,7 @@ func (o *outline) search(query string, after int) string {
 	size, last := 0, -1
 	show := func(l *line, text string) {
 		i := slices.Index(o.lines, l)
-		if last >= 0 && i != last && i != last+1 && l.header == nil && len(l.items) == 0 {
+		if last >= 0 && i != last && i != last+1 && l.header == nil && len(l.items) == 0 && !strings.Contains(l.text, " | ") {
 			out = append(out, "…")
 		}
 		shown[l] = true
@@ -655,6 +692,9 @@ func whole(text, phrase string) bool {
 // Tells what is new since the last look.
 func (a *agent) changes(o *outline) string {
 	v := a.views[o.tab]
+	if v.read == v.page.text() {
+		v.read = o.text()
+	}
 	left, gone := map[string]int{}, 0
 	for _, l := range v.page.visible() {
 		left[l.text]++
@@ -684,6 +724,7 @@ func (a *agent) changes(o *outline) string {
 	for n, i := range fresh {
 		if size += len([]rune(lines[i].text)) + 1; size > partSize {
 			out = append(out, fmt.Sprintf("[%d more new lines: read after=%d]", len(fresh)-n, i))
+			v.read = ""
 			break
 		}
 		out = append(out, lines[i].text)
@@ -703,7 +744,7 @@ func (a *agent) changes(o *outline) string {
 		}
 	}
 	if len(lost) > 3 {
-		out = append(out, fmt.Sprintf("[%d lines gone]", len(lost)))
+		out = append(out, fmt.Sprintf("[%d lines gone or hidden]", len(lost)))
 	} else if len(lost) > 0 {
 		out = append(out, "[gone: "+strings.Join(lost, " / ")+"]")
 	}
@@ -719,16 +760,17 @@ func (a *agent) find(tab, ref string) (control, error) {
 	if !ok && !strings.HasPrefix(ref, "@") && a.views[tab] != nil {
 		var same []control
 		name := strings.Join(strings.Fields(ref), " ")
-		for _, c := range a.views[tab].page.controls {
+		for _, c := range a.views[tab].now.controls {
 			if c.name == name && !c.fold {
 				same = append(same, c)
 			}
 		}
-		if len(same) > 1 {
-			return c, fault{code: "several_controls", detail: fmt.Sprintf("%d controls have this name.", len(same))}
-		}
-		if len(same) == 0 {
-			return c, fault{code: "no_control"}
+		if len(same) != 1 {
+			f := fault{code: "no_control", page: a.views[tab].now.search(name, 0)}
+			if len(same) > 1 {
+				f.code, f.detail = "several_controls", fmt.Sprintf("%d controls have this name.", len(same))
+			}
+			return c, f
 		}
 		c, ok = a.refs[same[0].ref]
 	}
@@ -802,14 +844,14 @@ func (a *agent) after(tab string, action func() (object, error)) (string, error)
 		return strings.Join(out, "\n"), err
 	}
 	if v.page == nil || v.page.doc != o.doc {
-		text, err := a.arrive(o, "now "+place(now), "")
+		text := a.arrive(o, "now "+place(now))
 		if failed != nil {
 			return "", fault{code: failed.(fault).code, detail: failed.(fault).detail, page: text}
 		}
-		return strings.Join(append(out, text), "\n"), err
+		return strings.Join(append(out, text), "\n"), nil
 	}
 	text := a.changes(o)
-	a.saw(o, text)
+	a.saw(o, text, true)
 	if failed != nil {
 		f := failed.(fault)
 		f.page = text
@@ -969,7 +1011,7 @@ func (a *agent) wait(tab string, args object) (string, error) {
 	} else {
 		seen = a.changes(o)
 	}
-	a.saw(o, seen)
+	a.saw(o, seen, true)
 	if err != nil {
 		return "", fault{code: "wait_timeout", page: seen}
 	}
