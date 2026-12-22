@@ -302,8 +302,8 @@ export class Welcome {
     this.over = this.root.animate(
         [{opacity: 1}, {opacity: 0}], {delay: landed ? 0 : 160, duration: calm.matches ? 0 : FADE, fill: 'forwards'});
     this.over.onfinish = () => {
-      this.scene!.close();
       handler.advance([]);
+      this.scene!.close();
     };
   }
 
