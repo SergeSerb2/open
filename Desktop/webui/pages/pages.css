@@ -1,0 +1,95 @@
+/* What "Open basics" and "What is new" share: the cloth of the Space, sails on
+   a rope, keys and small balloons. Colors come from sidebar/tokens.css, and
+   the dyes of the pictures from lift/tokens.ts (draw.ts). */
+
+:root {
+  --cloth: var(--open-window-bg);
+  --page: light-dark(color-mix(in oklab, var(--cloth) 40%, var(--open-sail)), color-mix(in oklab, var(--cloth) 45%, var(--open-window-bg)));
+  --cord: light-dark(color-mix(in oklab, var(--dye-orange) 48%, var(--open-ink)), color-mix(in oklab, var(--dye-orange) 25%, var(--dye-cream)));
+  --side: clamp(24px, 4.6vw, 110px);
+
+  background: var(--open-weave), var(--page);
+  color: var(--open-text);
+  font: 500 clamp(13px, min(1.25vw, 1.75vh), 25px)/1.42 var(--open-font-ui);
+}
+
+body { margin: 0; }
+
+h1,
+h2,
+p,
+ol,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+ol,
+ul { list-style: none; }
+
+h1 {
+  font: 400 4.5em/1.02 'Dela Gothic One', var(--open-font-ui);
+  font-synthesis: none;
+  letter-spacing: -.025em;
+}
+
+.keys {
+  display: inline-flex;
+  gap: .28em;
+  white-space: nowrap;
+}
+
+kbd {
+  box-sizing: border-box;
+  min-width: 1.75em;
+  padding: .12em .45em .16em;
+  border-radius: .42em;
+  background: var(--open-sail);
+  box-shadow: var(--open-selected-shadow), inset 0 -.12em 0 var(--open-line);
+  color: var(--open-ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+}
+
+.rope {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+
+  path { fill: none; }
+
+  .strand {
+    stroke: var(--cord);
+    stroke-width: .3em;
+  }
+
+  .twist {
+    stroke: light-dark(color-mix(in oklab, var(--cord) 45%, var(--dye-cream)), color-mix(in oklab, var(--cord) 60%, var(--open-on-sun)));
+    stroke-dasharray: .3em .22em;
+    stroke-width: .11em;
+  }
+
+  .tie {
+    stroke: var(--cord);
+    stroke-width: .1em;
+  }
+}
+
+.balloon {
+  .main { fill: var(--open-accent); }
+
+  .pale { fill: var(--dye-cream); }
+
+  .rim {
+    fill: none;
+    stroke: color-mix(in oklab, var(--open-accent) 60%, var(--open-on-sun));
+    stroke-linecap: round;
+  }
+
+  .basket { fill: color-mix(in oklab, var(--dye-orange) 45%, var(--open-on-sun)); }
+}

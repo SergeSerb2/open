@@ -1,0 +1,482 @@
+/* "Open basics". The page fits a window of 1440x900 with its sidebar. */
+
+main {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3.7em 2.5em;
+  align-content: center;
+  max-width: 2200px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 3.6em var(--side) 2.4em;
+}
+
+header {
+  align-self: center;
+
+  h1 { width: 4.6em; }
+
+  p {
+    max-width: 22em;
+    margin-top: 1em;
+    color: var(--open-text-quiet);
+    font-size: 1.08em;
+  }
+}
+
+ol { display: contents; }
+
+li {
+  position: relative;
+  min-width: 0;
+}
+
+/* A sail: the window, printed on cloth. The lower edge hangs a little free. */
+.sail {
+  position: relative;
+  transform-origin: 50% -1em;
+  cursor: default;
+  filter: drop-shadow(0 .1em .1em rgb(0 0 0 / .16)) drop-shadow(0 .7em .9em rgb(0 0 0 / .17));
+  transition: rotate .5s cubic-bezier(.3, 1.6, .5, 1), translate .3s;
+
+  .view,
+  .seam {
+    display: block;
+    width: 100%;
+    clip-path: shape(from 0 0, curve to 100% 0 with 50% .7%, line to 99.4% 98.4%, curve to 52% 98.7% with 76% 101%, curve to .5% 99.5% with 25% 96.6%, close);
+  }
+
+  .seam {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* Folds: the cloth is not flat, and the light comes from the upper left. */
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 .4% 2.5% 0;
+    background:
+      radial-gradient(60% 34% at 74% 104%, rgb(0 0 0 / .13), transparent),
+      linear-gradient(97deg, transparent 58%, rgb(255 255 255 / .11) 66%, rgb(0 0 0 / .06) 76%, transparent 88%),
+      linear-gradient(82deg, rgb(255 255 255 / .1), transparent 22%);
+    pointer-events: none;
+  }
+}
+
+li:nth-child(odd) .sail { rotate: -.5deg; }
+
+li:nth-child(even) .sail { rotate: .45deg; }
+
+li:hover .sail { rotate: 0deg; }
+
+.text {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .25em .8em;
+  align-items: baseline;
+  margin-top: .75em;
+  padding-inline: .3em;
+
+  h2 { font: 680 1.2em/1.25 var(--open-font-ui); }
+
+  p {
+    grid-column: 1 / -1;
+    color: var(--open-text-quiet);
+  }
+
+  button {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: default;
+
+    &:hover {
+      text-decoration: underline;
+      text-decoration-thickness: .1em;
+      text-underline-offset: .2em;
+    }
+
+    &:focus-visible {
+      border-radius: .2em;
+      outline: 2px solid var(--open-sky);
+      outline-offset: .3em;
+    }
+  }
+}
+
+/* --- The little window --------------------------------------------------- */
+
+.view {
+  .cloth { fill: color-mix(in oklab, var(--cloth) 90%, var(--open-accent)); }
+
+  .other .cloth { fill: var(--cloth); }
+
+  .paper { fill: light-dark(var(--open-sail), color-mix(in oklab, var(--open-window-bg) 55%, var(--open-sail))); }
+
+  .sheet {
+    fill: var(--open-sail);
+    filter: drop-shadow(0 5px 7px rgb(0 0 0 / .28));
+  }
+
+  .chosen { fill: var(--open-selected-bg); }
+
+  .field { fill: var(--open-element-bg-hover); }
+
+  .here { fill: var(--open-active-bg); }
+
+  .head { fill: color-mix(in oklab, var(--open-ink) 84%, var(--open-sail)); }
+
+  .line { fill: color-mix(in oklab, var(--open-ink) 30%, transparent); }
+
+  .first { fill: color-mix(in oklab, var(--open-accent) 24%, transparent); }
+
+  .dim { fill: color-mix(in oklab, var(--cloth) 58%, transparent); }
+
+  .eye {
+    fill: var(--page);
+    stroke: color-mix(in oklab, var(--open-sun) 82%, var(--open-on-sun));
+    stroke-width: 2;
+  }
+
+  .ink { fill: var(--open-ink); }
+
+  .navy { fill: var(--dye-navy); }
+
+  .teal { fill: var(--dye-teal); }
+
+  .sun { fill: var(--dye-sun); }
+
+  .cream { fill: var(--dye-cream); }
+
+  .green { fill: var(--dye-green); }
+
+  .violet { fill: var(--dye-violet); }
+
+  .red { fill: var(--dye-red); }
+
+  .orange { fill: var(--dye-orange); }
+
+  .sky { fill: var(--dye-sky); }
+
+  .air { fill: color-mix(in oklab, var(--dye-sky) 42%, var(--dye-cream)); }
+
+  .night .air { fill: color-mix(in oklab, var(--dye-navy) 62%, var(--open-on-sun)); }
+
+  .field .air { fill: color-mix(in oklab, var(--dye-sky) 72%, var(--dye-cream)); }
+
+  .market .air { fill: color-mix(in oklab, var(--dye-sun) 62%, var(--dye-cream)); }
+
+  .glass,
+  .sign,
+  .ink-line {
+    fill: none;
+    stroke: var(--open-ink);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+  }
+
+  .sign { stroke-width: 1.4; }
+
+  .ink-line { stroke-width: 3; }
+
+  .ghost {
+    fill: color-mix(in oklab, var(--cloth) 55%, transparent);
+    stroke: var(--open-ink);
+    stroke-dasharray: 5 4;
+    stroke-opacity: .6;
+    stroke-width: 1.4;
+  }
+
+  .knob {
+    fill: var(--open-sail);
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / .3));
+  }
+
+  .arrow {
+    fill: var(--open-on-sun);
+    stroke: #fff;
+    stroke-linejoin: round;
+    stroke-width: 1.4;
+  }
+
+  .ring {
+    fill: none;
+    stroke: var(--open-accent);
+    stroke-width: 1.6;
+  }
+
+  .caret {
+    fill: var(--open-sky);
+    font-weight: 400;
+  }
+
+  text {
+    fill: var(--open-ink);
+    font: 600 10.5px var(--open-font-ui);
+  }
+
+  .ask { font-size: 13.5px; }
+
+  .hint {
+    fill: var(--open-text-quiet);
+    font-size: 8.5px;
+    text-anchor: end;
+  }
+
+  .over { filter: drop-shadow(0 5px 8px rgb(0 0 0 / .3)); }
+
+  .other {
+    --cloth: light-dark(color-mix(in oklab, var(--other) 36%, var(--open-sail)), color-mix(in oklab, var(--other) 52%, var(--open-window-bg)));
+  }
+}
+
+/* --- Done ------------------------------------------------------------------ */
+
+.seam rect {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.basting {
+  stroke: var(--open-separator);
+  stroke-dasharray: 5 3.5;
+  stroke-width: 1.2;
+}
+
+.sewn {
+  stroke: light-dark(color-mix(in oklab, var(--open-accent) 78%, var(--open-ink)), var(--open-accent));
+  stroke-dasharray: 7 3;
+  stroke-width: 2.4;
+}
+
+.needle {
+  stroke: #fff;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  stroke-width: 6;
+}
+
+[data-done=true] .needle { stroke-dashoffset: 0; }
+
+li > .balloon {
+  position: absolute;
+  top: -2.5em;
+  right: .3em;
+  width: 2.9em;
+  visibility: hidden;
+  filter: drop-shadow(0 .2em .3em rgb(0 0 0 / .22));
+}
+
+[data-done=true] > .balloon { visibility: visible; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .fresh .needle { animation: sew 1.5s .15s cubic-bezier(.5, 0, .3, 1) backwards; }
+
+  .fresh > .balloon { animation: rise 2.4s cubic-bezier(.3, .7, .3, 1); }
+
+  .fresh .sail { animation: tug 1.9s .5s ease-out; }
+
+  .play {
+    .panel { animation: open 3.4s; }
+
+    .typed { animation: type 3.4s; }
+
+    .caret { animation: caret 3.4s; }
+
+    .found { animation: found 3.4s; }
+
+    .other { animation: change 3.4s; }
+
+    .slide { animation: slide 3.4s cubic-bezier(.2, .8, .2, 1); }
+
+    .peek .dim,
+    .bar .dim { animation: dim 3.4s; }
+
+    .over { animation: over 3.4s cubic-bezier(.2, .9, .3, 1); }
+
+    .pointer { animation: point 3.4s; }
+
+    .second { animation: second 3.4s cubic-bezier(.2, .9, .3, 1); }
+
+    .away { animation: away 3.4s cubic-bezier(.3, .8, .3, 1); }
+
+    .grown { animation: grown 3.4s cubic-bezier(.3, .8, .3, 1); }
+
+    .gap { animation: gap 3.4s; }
+  }
+}
+
+/* The resting state of the bar is what the drawing shows. */
+.typed { clip-path: inset(0 0 0 0); }
+
+.view .panel,
+.view .over,
+.view .grown { transform-box: fill-box; }
+
+.panel,
+.over { transform-origin: 50% 50%; }
+
+.over { transform-origin: 20% 85%; }
+
+.away { transform: translateX(-84px); }
+
+@keyframes sew { from { stroke-dashoffset: 100; } }
+
+@keyframes rise {
+  0% {
+    opacity: 0;
+    transform: translate(-3.4em, 11em) scale(.25, .1);
+  }
+
+  14% {
+    opacity: 1;
+    transform: translate(-3.4em, 9.6em) scale(.6, .55);
+  }
+
+  34% { transform: translate(-3.2em, 8em) scale(1.35) rotate(-5deg); }
+
+  72% { transform: translate(.5em, -.9em) scale(1.12) rotate(5deg); }
+
+  88% { transform: translate(-.1em, .15em) rotate(-2deg); }
+}
+
+@keyframes tug {
+  30% { rotate: 1.4deg; }
+
+  55% { rotate: -1deg; }
+
+  78% { rotate: .5deg; }
+}
+
+@keyframes open {
+  0%,
+  9% {
+    opacity: 0;
+    transform: translateY(5px) scale(.95);
+  }
+
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1.012);
+  }
+
+  19% { transform: none; }
+}
+
+@keyframes dim {
+  0%,
+  9% { opacity: 0; }
+
+  17% { opacity: 1; }
+}
+
+@keyframes type {
+  0%,
+  24% { clip-path: inset(0 100% 0 0); }
+
+  44% { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes caret {
+  0%,
+  60% { fill-opacity: 1; }
+
+  61%,
+  72% { fill-opacity: 0; }
+
+  73% { fill-opacity: 1; }
+}
+
+@keyframes found {
+  0%,
+  45% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  54% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes change {
+  0%,
+  16% { opacity: 0; }
+
+  32% { opacity: 1; }
+}
+
+@keyframes slide {
+  0%,
+  16% { transform: translateX(78px); }
+
+  38% { transform: none; }
+}
+
+@keyframes point {
+  0% { transform: translate(40px, 28px); }
+
+  18% { transform: none; }
+
+  22% { transform: translate(1px, 1.5px); }
+
+  27% { transform: none; }
+}
+
+@keyframes over {
+  0%,
+  22% {
+    opacity: 0;
+    transform: scale(.12);
+  }
+
+  27% { opacity: 1; }
+
+  42% { transform: none; }
+}
+
+@keyframes second {
+  0%,
+  14% { transform: translateX(128px); }
+
+  36% { transform: none; }
+}
+
+@keyframes away {
+  0%,
+  16% { transform: none; }
+
+  38% { transform: translateX(-84px); }
+}
+
+@keyframes grown {
+  0%,
+  16% { transform: translateX(75px); }
+
+  38% { transform: none; }
+}
+
+@keyframes gap {
+  0%,
+  44% { opacity: 0; }
+
+  58% { opacity: 1; }
+}
+
+@media (width <= 760px) {
+  main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (width <= 460px) {
+  main { grid-template-columns: 1fr; }
+}
