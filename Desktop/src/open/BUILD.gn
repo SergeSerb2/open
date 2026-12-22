@@ -18,6 +18,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":space_theme",
     ":tab_actions",
     "//base",
     "//chrome/app:command_ids",
@@ -147,6 +148,16 @@ source_set("tab_data") {
     "//components/prefs",
     "//components/tabs:public",
   ]
+}
+
+source_set("space_theme") {
+  sources = [
+    "space_colors.cc",
+    "space_colors.h",
+    "space_theme.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ ":tab_data" ]
 }
 
 source_set("tab_actions") {
