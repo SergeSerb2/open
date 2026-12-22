@@ -79,7 +79,7 @@ The browser asks the person before the action happens. The rules hold at every l
    - Each redirect of an unsafe request to another site is judged again, as a request of the site that redirects. A redirect on the same site belongs to the first request, but it does not reach an address that the person refused.
    - `sendBeacon`, `fetchLater()`, pings, reports and new WebSocket and WebTransport connections cannot wait. Open blocks them without a question in the cases where a request would ask.
    - A request of a shared or service worker counts for the tabs of its site with agent input in the last 5 seconds. The strictest tab decides, and only its approval is used up. Service workers that ran before an agent got more than Read restart, so that they get the guard too.
-3. **Browser actions.** Payment sheets, passkeys, permission prompts, file dialogs, `confirm()` and external apps always belong to the person. Downloads from a controlled tab never auto-open on completion, even when "always open files of this type" is set.
+3. **Browser actions.** Payment sheets, passkeys, permission prompts, file dialogs, `confirm()` and external apps always belong to the person. Downloads from a controlled tab never auto-open on completion, even when "always open files of this type" is set. Automatic page translation does not start in a controlled tab so the agent and approval prompts use the page's own words; manual translation by the person still works.
 4. **Page tools.** Each call asks, unless the person allowed that tool on that site for the session. A tool that says it is `consequential`, that changed its description, or that is in a frame without a site always asks.
 
 **What one Yes covers.** Only what the question showed:

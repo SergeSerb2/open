@@ -166,6 +166,12 @@ PAGES = {
       <button onclick="const w = window.open(''); w.fetch('/sent', {method: 'POST', body: 'a'}).catch(() => 0)">Open and send</button>
       <button onclick="window.open('/late', '', 'noopener')">Open noopener</button>
       <a href="/late" target="_blank" rel="noopener">Link noopener</a></html>""",
+    "/fr": """<!doctype html><html lang=fr><head><meta charset=utf-8><title>Bonjour</title></head><body>
+      <h1>Bienvenue sur cette page de démonstration en français</h1>
+      <p>Cette page contient plusieurs phrases complètes en langue française afin que la détection automatique
+      de la langue reconnaisse le français sans hésitation. Les agents doivent toujours lire les mots d'origine
+      de la page sans traduction automatique.</p>
+      <button onclick="fetch('/sent', {method: 'POST', body: 'a'})">Supprimer</button></body></html>""",
 }
 
 # Each address, where it sends a request on, and if that is another host.
@@ -1763,6 +1769,80 @@ class AgentFlows(Flows):
                 self.told(agent)
                 time.sleep(.5)
                 assert self.site.sent() == 0, (name, self.site.seen)
+
+    def check_no_auto_translate(self):
+        """Automatic translation does not start in a tab that agents::Controls(), while manual
+        translation still works. Without the repair, TranslateController::OnLanguageDetermined
+        auto-opens the bar and starts RequestPlan when 'Always translate' is enabled for the language."""
+        hits = []
+
+        class StubModelServer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StubModelServer)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            key = base64.b64encode(b"\x01" * 32).decode()
+            switches = (
+                f"--open-translate-model-url=http://127.0.0.1:{server.server_address[1]}/models",
+                f"--open-translate-public-key={key}",
+            )
+            with self.start("agent-no-auto-translate", *switches) as browser:
+                browser.call("pref.set", name="translate.target_language", value="en")
+                # Enable "Always translate French" from a person's tab.
+                first = self.person_opens("/fr", space=self.space)
+                wait_until(
+                    lambda: browser.call("translate.state", tab=first)["detected_lang"] == "fr",
+                    what="French detected in person's tab",
+                )
+                browser.call("translate.action", tab=first, action="set_always_lang", enabled=True)
+                # Positive control: a second person tab auto-starts translation and requests a plan.
+                hits.clear()
+                person = self.person_opens("/fr", space=self.space)
+                wait_until(
+                    lambda: browser.call("translate.state", tab=person)["bar_open"] and bool(hits),
+                    what="auto-translate starts in person's tab",
+                )
+
+                # Agent tab: language is detected, but auto-translate must NOT start.
+                hits.clear()
+                agent = self.agent(level="interact")
+                agent.call("open", url=self.site.url("/fr"))
+                agent_tab = next(
+                    t["id"] for t in flatten_tree_tabs(self.tree())
+                    if t["title"] == "Bonjour"
+                    and browser.call("tab.get", tab=t["id"])["space"] == self.space_named("Agent One")["id"]
+                )
+                wait_until(
+                    lambda: browser.call("translate.state", tab=agent_tab)["detected_lang"] == "fr",
+                    what="French detected in agent's tab",
+                )
+                time.sleep(1.0)
+                st = browser.call("translate.state", tab=agent_tab)
+                assert st["always_translate_lang"] is True, st
+                assert st["bar_open"] is False and st["state"] == "offered", st
+                assert not hits, f"Auto-translate contacted model server for agent tab: {hits}"
+                assert "Supprimer" in agent.call("read", tab=agent_tab, after=0)
+
+                # Manual translation started by the person still works in that tab.
+                browser.call("translate.action", tab=agent_tab, action="show_bar")
+                wait_until(
+                    lambda: browser.call("translate.state", tab=agent_tab)["bar_open"],
+                    what="manual translate bar opens in agent tab",
+                )
+                browser.call("translate.action", tab=agent_tab, action="translate")
+                wait_until(lambda: bool(hits), what="manual translate requests plan")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 def main():
