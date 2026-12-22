@@ -6,9 +6,11 @@ fixture hosts, through a local proxy that records every contacted host.
 
 import argparse
 import contextlib
+import json
 import select
 import socket
 import socketserver
+import sys
 import threading
 import time
 import traceback
@@ -18,6 +20,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import PINNED_EXTENSION, wait_until
 from scenarios.p0 import bootstrap_start
+from scenarios.p1 import set_click, set_element
 
 HEADLESS = ["--headless", "--screen-info={3200x2000}"]
 # Components and extensions share these hosts. The gvt1.com hosts serve files.
@@ -157,6 +160,50 @@ class Flows:
         # The old global switch is the negative control: it stops the request.
         blocked = self.update_check("extension-updates-control", "--disable-background-networking")
         assert not blocked, blocked
+
+    def check_container_session_cookies(self):
+        """Containers follow the default container's rule in both startup modes."""
+        with self.open("container-session-cookies") as (browser, fixtures):
+            call = browser.call
+            url = fixtures.url("p/session")
+
+            def cookie(window, container, value=None):
+                tab = call("tab.open", window=window, url=url, container=container)["tab"]
+                assert browser.wait_for_load(tab, expected_url=url)["container"] == container
+                if value:
+                    # Without Max-Age or Expires this is a session cookie.
+                    call("page.eval", target={"tab": tab}, js=f"document.cookie = 'who={value}; path=/'; true")
+                return call("page.eval", target={"tab": tab}, js="document.cookie")
+
+            def restart():
+                time.sleep(35)  # The cookie store writes its queue every 30 seconds.
+                browser.quit()
+                browser.relaunch()
+                return call("window.list")[0]["id"]
+
+            window, _, _ = bootstrap_start(browser, fixtures)
+            jar = call("container.create", name="Session")["container"]
+            other = call("container.create", name="Other")["container"]
+            assert cookie(window, "", "default") == "who=default"
+            assert cookie(window, jar, "jar") == "who=jar"
+
+            call("settings.open", pane="general")
+            restore = "#pref-restore-session"
+            assert set_element(browser, restore)["checked"], "This flow starts with session restore on"
+            call("settings.close")
+            window = restart()
+            assert cookie(window, "") == "who=default"
+            assert cookie(window, jar) == "who=jar"
+            assert cookie(window, other) == ""
+
+            # Negative control: without session restore, both lose the cookie.
+            call("settings.open", pane="general")
+            set_click(browser, window, restore)
+            wait_until(lambda: not set_element(browser, restore)["checked"], what="session restore off")
+            call("settings.close")
+            window = restart()
+            assert cookie(window, "") == ""
+            assert cookie(window, jar) == ""
 
 
 def main():
