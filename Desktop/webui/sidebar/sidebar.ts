@@ -255,8 +255,10 @@ const actions: SidebarActions = {
   switchSpace: id => sidebar.switchSpace(id),
   settleSpace: id => sidebar.settleSpace(id),
   openSpaceMenu: id => {
-    if (!lockSupported) {
-      sidebar.openSpaceMenu(id);
+    if (!foldersAvailable) {
+      if (!lockSupported) {
+        sidebar.openSpaceMenu(id);
+      }
       return;
     }
     const button = root.querySelector<HTMLElement>('[data-open=space][active] [data-open=space-actions]')!;
@@ -714,10 +716,16 @@ async function showMenu(target: Element, x: number, y: number) {
     const id = lockSupported ? button?.dataset['id'] ?? activeSpace : activeSpace;
     const space = spaces.find(entry => entry.id === id);
     if (!space) return;
+    if (id === activeSpace) {
+      items.push(
+          action('space-rename', 'Rename Space', () => sidebar.openSpaceMenu(id)),
+          action('space-color', 'Change Color…', () => {
+            const header = root.querySelector<HTMLElement>('[data-open=space][active] [data-open=space-header]');
+            const rect = header?.getBoundingClientRect();
+            sidebar.openSpaceColorPicker(id, Math.round(rect?.right ?? 0), Math.round(rect?.top ?? 8));
+          }, {enabled: !space.locked}));
+    }
     if (lockSupported) {
-      if (id === activeSpace) {
-        items.push(action('space-rename', 'Rename Space', () => sidebar.openSpaceMenu(id)));
-      }
       runs.set('space-lock-toggle', () => sidebar.toggleSpaceLock(id));
       const lock = [
         item(MenuItemKind.kAction, 'space-lock-note',
@@ -729,6 +737,8 @@ async function showMenu(target: Element, x: number, y: number) {
         lock.push(action('space-lock-now', 'Lock Now', () => sidebar.lockSpacesNow()));
       }
       items.push(submenu('space-lock-menu', 'Lock Space', lock), separator());
+    } else if (id === activeSpace) {
+      items.push(separator());
     }
     if (id === activeSpace && !space.locked) {
       items.push(

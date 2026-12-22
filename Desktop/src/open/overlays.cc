@@ -85,6 +85,7 @@
 #include "open/peek.h"
 #include "open/peek_stack.h"
 #include "open/shortcuts.h"
+#include "open/space_color_picker.h"
 #include "open/space_routing.h"
 #include "open/start_page.h"
 #include "open/surfaces.h"
@@ -1244,6 +1245,20 @@ class Host : public views::View,
     OpenMenu(TabMenuItems(window(), tab), SidebarPoint(x, y),
              base::BindOnce(&RunTabMenuItem, base::Unretained(view_), id));
   }
+  bool OpenSpaceColorPicker(const std::string& space_id,
+                            std::optional<gfx::Point> sidebar_point) override {
+    std::optional<gfx::Point> anchor;
+    if (sidebar_point) {
+      if (auto* sidebar = VisibleSidebar(view_)) {
+        const gfx::Rect bounds = views::View::ConvertRectToTarget(
+            sidebar, view_, sidebar->GetLocalBounds());
+        const bool right = GetFrameMode(view_).right;
+        anchor = gfx::Point(right ? bounds.x() : bounds.right(),
+                            bounds.y() + sidebar_point->y());
+      }
+    }
+    return space_color_picker.Open(space_id, anchor);
+  }
   void BindMenu(mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
                 content::WebContents* page) override {
     menu_pages_.Add(this, std::move(receiver), page->GetWeakPtr());
@@ -1279,6 +1294,7 @@ class Host : public views::View,
   // page that could get the focus back.
   void TabStripEmpty() override {
     translate_bars.DismissAll();
+    space_color_picker.CommitAndClose();
     if (auto* open = bar())
       open->Retire();
   }
@@ -1430,6 +1446,7 @@ class Host : public views::View,
                 const gfx::Point& screen,
                 NativeMenu::Done on_menu_done) {
     CloseSiteControl();
+    space_color_picker.CommitAndClose();
     DismissUrlbar();
     CloseMenu();
     menu_ = std::make_unique<NativeMenu>(items, std::move(on_menu_done));
@@ -1553,6 +1570,7 @@ class Host : public views::View,
   }
   void Open(bool newtab) {
     CloseSiteControl();
+    space_color_picker.CommitAndClose();
     CloseMenu();
     if (panels.Find("library"))
       panels.Dismiss();
@@ -1817,6 +1835,14 @@ class Host : public views::View,
     if (Composing() && ComposingFieldUses(code, mods))
       return false;
     if (code == ui::VKEY_ESCAPE && !mods) {
+      if (space_color_picker.IsOpen()) {
+        if (space_color_picker.overlay()->Contains(
+                GetFocusManager()->GetFocusedView())) {
+          return false;
+        }
+        space_color_picker.Cancel();
+        return true;
+      }
       auto* ctrl = site_control::SiteControlController::From(window());
       if (ctrl && ctrl->IsOpen()) {
         // The focused WebUI gets first refusal for popovers and editing.
@@ -2044,6 +2070,7 @@ class Host : public views::View,
   raw_ptr<views::LabelButton> close_field_ = nullptr;
   base::OneShotTimer blur_;
   Panels panels;
+  SpaceColorPickerHost space_color_picker{view_};
   translate::TranslateBarHost translate_bars{view_};
   PrefChangeRegistrar changes;
   SidebarReveal reveal;
@@ -2407,6 +2434,7 @@ void LayoutOverlays(BrowserView* view) {
       surface->Position();
     }
     host->translate_bars.SyncPanes();
+    host->space_color_picker.Relayout();
     host->reveal.Layout();
     UpdateLibraryAnchor(view);
     host->SyncZOrder();
@@ -2448,6 +2476,16 @@ Urlbar* FloatingUrlbar(BrowserView* view) {
 views::WebView* FloatingToasts(BrowserView* view) {
   auto* host = view ? Get(view) : nullptr;
   return host ? host->toasts() : nullptr;
+}
+views::WebView* FloatingSpaceColorPicker(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  return host ? host->space_color_picker.overlay() : nullptr;
+}
+bool OpenSpaceColorPicker(BrowserView* view,
+                          std::string space_id,
+                          std::optional<gfx::Point> anchor) {
+  auto* host = view ? Get(view) : nullptr;
+  return host && host->space_color_picker.Open(space_id, anchor);
 }
 bool IsFloatingUrlbarOpen(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
@@ -2747,6 +2785,7 @@ void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed) {
   if (pressed) {
     if (auto* ctrl = site_control::SiteControlController::From(view->browser()))
       ctrl->OutsidePress(point);
+    host->space_color_picker.OutsidePress(point);
   }
   if (pressed && host->panels.overlay() &&
       !host->panels.overlay()->HitTestPoint(point) &&
@@ -2803,6 +2842,8 @@ void ReadOverlays(BrowserView* view, base::DictValue& state) {
     state.Set("urlbar", host->bar()->State());
   if (host->toasts())
     host->toasts()->Append(*state.FindList("toasts"));
+  state.Set("space_color",
+            base::DictValue().Set("open", host->space_color_picker.IsOpen()));
   auto* page = host->surface();
   state.Set("crash_hold",
             base::DictValue()

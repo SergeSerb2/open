@@ -1165,6 +1165,20 @@ class SidebarUI::Handler
     }
   }
 
+  void OpenSpaceColorPicker(const std::string& id,
+                            int32_t anchor_x,
+                            int32_t anchor_y) override {
+    if (!window_ || Refuses() || window_->GetProfile()->IsOffTheRecord())
+      return;
+    const auto* space = spaces().Find(id);
+    if (!space || spaces().Locked(id))
+      return;
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->OpenSpaceColorPicker(id, gfx::Point(anchor_x, anchor_y));
+    }
+  }
+
   void OpenLibrary(OpenLibraryCallback done) override {
     auto* delegate =
         window_ ? SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
@@ -1510,6 +1524,12 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::TranslateBarHandler> receiver) {
   OverlayPipe<mojom::TranslateBarHandler>::Bind(web_ui()->GetWebContents(),
                                                 std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::SpaceColorHandler> receiver) {
+  OverlayPipe<mojom::SpaceColorHandler>::Bind(web_ui()->GetWebContents(),
+                                              std::move(receiver));
 }
 
 void SidebarUI::BindInterface(

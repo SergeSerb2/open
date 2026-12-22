@@ -293,6 +293,7 @@ export interface SidebarRemote {
   stopAgent(spaceId: string): void;
   continueAgent(spaceId: string): void;
   openSpaceMenu(id: string): void;
+  openSpaceColorPicker(id: string, anchorX: number, anchorY: number): void;
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;

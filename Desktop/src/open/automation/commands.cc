@@ -831,6 +831,7 @@ Dict Tree(Window* window) {
                       .Set("locked", model.Locked(space.id))
                       .Set("icon", space.icon ? Value(*space.icon) : Value())
                       .Set("container", space.container)
+                      .Set("theme", space.theme_json)
                       .Set("pinned", std::move(pinned))
                       .Set("tabs", std::move(normal)));
   }
@@ -1481,6 +1482,8 @@ void ClickAt(base::WeakPtr<Window> window,
       target = site->overlay();
   } else if (surface == "urlbar") {
     target = FloatingUrlbar(view);
+  } else if (surface == "space-color") {
+    target = FloatingSpaceColorPicker(view);
   } else if (surface == "toast") {
     target = FloatingToasts(view);
   } else if (sidebar) {
@@ -1506,7 +1509,8 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // A picker can be laid out before its next animation frame publishes the
   // native input region. Do not click through it to the page underneath.
-  if ((panel || surface == "urlbar" || surface == "toast") &&
+  if ((panel || surface == "urlbar" || surface == "toast" ||
+       surface == "space-color") &&
       !target->HitTestPoint(point - bounds.OffsetFromOrigin()))
     return std::move(reply).Run(
         Error("not_visible", "Outside panel input region"));
@@ -1646,6 +1650,12 @@ void Click(Window* window,
     if (!popup || !popup->web_contents())
       return std::move(reply).Run(Error("not_visible", "No address popup"));
     contents = popup->web_contents();
+    selector = *target.FindString("selector");
+  } else if (surface == "space-color" && target.FindString("selector")) {
+    auto* picker = FloatingSpaceColorPicker(view);
+    if (!picker || !picker->web_contents())
+      return std::move(reply).Run(Error("not_visible", "No space color picker"));
+    contents = picker->web_contents();
     selector = *target.FindString("selector");
   } else if (surface == "urlbar") {
     auto* bar = view->GetLocationBarView();
@@ -3803,6 +3813,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         web = VisibleSidebar(view);
       else if (surface == "urlbar")
         web = FloatingUrlbar(view);
+      else if (surface == "space-color")
+        web = FloatingSpaceColorPicker(view);
       else if (surface == "library" || surface == "settings" ||
                surface == "page-surface")
         web = FindPanelBySurface(win, surface);
