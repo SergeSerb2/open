@@ -755,8 +755,13 @@ Dict AccessibleTree(gfx::NativeViewAccessible native) {
       tree.Set(key, data.GetStringAttribute(attribute));
   }
   List children;
-  for (size_t i = 0; i < delegate->GetChildCount(); ++i)
-    children.Append(AccessibleTree(delegate->ChildAtIndex(i)));
+  for (size_t i = 0; i < delegate->GetChildCount(); ++i) {
+    auto child = delegate->ChildAtIndex(i);
+    auto* child_node = ui::AXPlatformNode::FromNativeViewAccessible(child);
+    // A hidden view stays in the tree, and a screen reader skips it.
+    if (child_node && !child_node->GetDelegate()->IsInvisibleOrIgnored())
+      children.Append(AccessibleTree(child));
+  }
   tree.Set("children", std::move(children));
   return tree;
 }

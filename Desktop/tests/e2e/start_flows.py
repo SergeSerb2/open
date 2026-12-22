@@ -327,8 +327,8 @@ def crash_bubble(s):
     assert s.shown(w, "start after a crash")["blank"]
     wait_until(lambda: len(s.state()["bubbles"]) == 1, timeout=8, what="the bubble")
     s.call("input.click", window=w, target={"surface": "bubble"})
-    tab = wait_until(lambda: s.selected(w), timeout=8, what="a restored tab")
-    assert s.call("tab.get", tab=tab)["url"] == s.fixtures.url("p/two")
+    wait_until(lambda: (tab := s.selected(w)) and s.call("tab.get", tab=tab)["url"] == s.fixtures.url("p/two"),
+               timeout=8, what="the last page")
     wait_until(lambda: not s.start(w)["shown"], timeout=5, what="the page in place of the start page")
     wait_until(lambda: not s.start(w)["blank"], timeout=5, what="the end of the blank")
     assert {t["url"] for t in s.tabs()} >= {s.fixtures.url("p/one"), s.fixtures.url("p/two")}, s.tabs()
@@ -354,23 +354,25 @@ def commands(s):
     """What needs a page is off on the start page, in every place."""
     w = s.launch()
     s.shown(w, "start")
-    menu = {"duplicate-tab", "bookmark", "find", "print", "reload", "zoom-in", "view-source", "dev-tools"}
+    menu = {"duplicate-tab", "bookmark", "print", "reload", "zoom-in"}
 
     def enabled():
-        entries = s.call("ui.menu_bar", window=w, item="list")["items"]
+        entries = s.call("ui.menu_bar", window=w, item="list")
         found = {row["item"]: row["enabled"] for row in entries if row["item"] in menu}
         assert found.keys() == menu, found
         return {item for item, on in found.items() if on}
 
     def offered(text):
-        s.key(w, "Accel+L")
+        s.key(w, "Accel+T")
+        s.key(w, "Tab")  # Only commands.
         s.call("input.type", window=w, text=text)
         bar = wait_until(lambda: (b := s.bar(w))["query"] == text and b["complete"] and b, timeout=6, what="results")
         s.key(w, "Escape")
         wait_until(lambda: not s.bar(w)["open"], timeout=4, what="closed address bar")
         return {row.get("action") for row in bar["results"]}
 
-    for action in ("key_reload", "key_find", "key_savePage", "duplicate-tab", "copy-url", "copy-url-markdown"):
+    for action in ("key_reload", "key_find", "key_savePage", "duplicate-tab", "dev-tools", "view-source",
+                   "copy-url", "copy-url-markdown"):
         try:
             s.call("command.run", window=w, action=action)
         except ProtocolError as error:

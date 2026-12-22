@@ -545,6 +545,7 @@ class UrlbarTrailingControls : public views::View {
   }
 
   void SetShown(bool show, bool invalidate) {
+    copy_button_->SetEnabled(!LacksPageFor(browser_, IDC_COPY_URL));
     if (GetVisible() != show) {
       SetVisible(show);
       if (invalidate && parent())
