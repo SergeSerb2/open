@@ -67,7 +67,9 @@ the calling kit separately. The sync checks both pins in
 Mac Git to two pack threads, a 16 MiB window and delta cache, and a 64 MiB
 mapped pack limit. Preparation reconstructs patch inputs from Git, runs
 [apply-p2.sh](../../Desktop/tools/apply-p2.sh) with zero fuzz, and copies
-changed files by checksum. It also installs the pinned Darwin arm64 tsrs
+changed files by checksum. It records patch paths in `climb/patch-paths`.
+When switching commits it restores paths dropped from the patch series
+and removes files that only the previous series created. It also installs the pinned Darwin arm64 tsrs
 inside the build directory. The local agent action uses a private copy of
 Go 1.27.5 with one build job.
 

@@ -34,14 +34,38 @@ climb/go/bin/go version | grep 'go1.27.5 darwin/arm64'
 # build inputs (including their mtimes) across Open revisions.
 stage=$(mktemp -d "$PWD/climb/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
+export LC_ALL=C
+patch_paths() {
+  sed -n -e 's|^--- a/||p' -e 's|^+++ b/||p' "$@" | sort -u
+}
+# A removed patch can leave edits behind outside src/open. Include the
+# previous patch set in the restore, even after an interrupted copy.
+if [[ ! -f climb/patch-paths ]]; then
+  patch_paths climb/*/Desktop/patches/[0-9]*-p2-*.patch > climb/patch-paths.tmp
+  mv climb/patch-paths.tmp climb/patch-paths
+fi
+patch_paths "$desktop"/patches/[0-9]*-p2-*.patch > "$desktop/../patch-paths"
+sort -u climb/patch-paths "$desktop/../patch-paths" > climb/patch-paths.tmp
+if grep -Ev "^[A-Za-z0-9_][A-Za-z0-9_./+-]*$" climb/patch-paths.tmp || grep -F ".." climb/patch-paths.tmp; then
+  echo "invalid Chromium patch path" >&2
+  exit 1
+fi
 paths=(chrome/VERSION)
-while IFS= read -r path; do paths+=("$path"); done < <(
-  sed -n 's|^--- a/||p' "$desktop"/patches/[0-9]*-p2-*.patch | sort -u
-)
+while IFS= read -r path; do paths+=("$path"); done < climb/patch-paths.tmp
+git -C src ls-files -- "${paths[@]}" > "$desktop/../base-paths"
+grep -Fxq chrome/VERSION "$desktop/../base-paths"
+paths=()
+while IFS= read -r path; do paths+=("$path"); done < "$desktop/../base-paths"
 git -C src archive HEAD -- "${paths[@]}" | tar -xf - -C "$stage"
 GIT_DIR="$PWD/src/.git" bash "$desktop/tools/apply-p2.sh" "$stage"
 find "$stage" -name '*.orig' -delete
+mv climb/patch-paths.tmp climb/patch-paths
+while IFS= read -r path; do
+  if [[ ! -f "$stage/$path" ]]; then rm -f "src/$path"; fi
+done < climb/patch-paths
 rsync -rc --exclude=/open/ "$stage/" src/
+cp "$desktop/../patch-paths" climb/patch-paths.tmp
+mv climb/patch-paths.tmp climb/patch-paths
 mkdir -p src/open
 rsync -rc --delete "$stage/open/" src/open/
 cd src
