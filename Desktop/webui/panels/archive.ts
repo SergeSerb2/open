@@ -659,6 +659,12 @@ export class ArchiveView {
   private async restore(ids: string[], select: boolean, x: number, y: number, space = ''): Promise<void> {
     const reply = await runCommand(this.handler, 'archive.restore', {ids, select, space});
     this.select([]);
+    const damaged = (reply['damaged'] ?? 0) as number;
+    if (damaged > 0) {
+      const text = damaged === 1 ? 'This tab is damaged and cannot be opened.' :
+                                   `${damaged} tabs are damaged and cannot be opened.`;
+      await menus.showMenu([menuItem('', text, false)], Math.round(x), Math.round(y));
+    }
     const homeless = (reply['homeless'] ?? []) as string[];
     if (homeless.length === 0)
       return;
