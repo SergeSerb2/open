@@ -327,7 +327,9 @@ class Panels {
   Panel* overlay() const { return overlay_; }
   int LibraryWidth() const;
   void Dismiss();
-  bool ToggleLibrary(const std::string& section, bool allow_hidden = false);
+  bool ToggleLibrary(const std::string& section,
+                     bool allow_hidden = false,
+                     bool keep_open = false);
   void MaybeWelcome();
   bool Escape();
   void LayoutChanged();

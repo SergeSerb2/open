@@ -1164,11 +1164,16 @@ class SidebarUI::Handler
       if (snap.needs_answer && !snap.attention_guid.empty() &&
           delegate->OpenDownloadWarningBubble(snap.attention_guid)) {
         // Opened (or closed) Chromium's warning bubble for this item.
+      } else if (snap.needs_answer) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/true);
       } else if (snap.ring != mojom::DownloadRing::kNone ||
                  snap.badge != mojom::DownloadBadge::kNone) {
-        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true);
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/false);
       } else {
-        delegate->ToggleLibrary("", /*allow_hidden=*/false);
+        delegate->ToggleLibrary("", /*allow_hidden=*/false,
+                                /*keep_open=*/false);
       }
     }
     std::move(done).Run(delegate != nullptr);

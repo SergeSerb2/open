@@ -137,8 +137,6 @@ class DownloadFixtureServer:
                     self.end_headers()
                     self.wfile.write(payload)
                     self.wfile.flush()
-                    with outer._lock:
-                        outer._fast_completed.add(key)
                     return
 
                 if path.startswith("/slow/"):
@@ -382,6 +380,15 @@ class Flows:
                 timeout=5,
                 what="Library closed",
             )
+
+    def active_tab_id(self, window=None):
+        win = self.window if window is None else window
+        row = next((w for w in self.call("window.list") if w["id"] == win), None)
+        return row.get("active_tab") if row else None
+
+    def active_tab_url(self, window=None):
+        tab_id = self.active_tab_id(window)
+        return (self.call("tab.get", tab=tab_id).get("url") or "") if tab_id else ""
 
     def open_private(self):
         before = {row["id"] for row in self.call("window.list")}
@@ -1024,6 +1031,15 @@ class Flows:
         )
         assert not has_keep, "Library must not offer a Keep button"
 
+        # Clicking the sidebar button while Library is already open on Downloads
+        # must leave it open (never toggle it closed).
+        self.click_library()
+        time.sleep(0.25)
+        still_open = self.call("library.state", window=self.window)
+        assert still_open["open"] and still_open["active_tab"] == "downloads", (
+            still_open
+        )
+
         # Review opens chrome://downloads in a tab of this window, and the
         # warned file remains unresolved.
         self.call(
@@ -1037,20 +1053,45 @@ class Flows:
             }})()""",
         )
         wait_until(
-            lambda: any(
-                (self.call("tab.get", tab=t.get("id")).get("url") or "").startswith(
-                    "chrome://downloads"
-                )
-                for t in self.call("sidebar.tree", window=self.window).get("tabs", [])
-            ),
+            lambda: self.active_tab_url().startswith("chrome://downloads"),
             timeout=10,
             what="Review opened chrome://downloads tab",
         )
+        review_tab = self.active_tab_id()
         time.sleep(0.3)
         still_unresolved = self.read_library()
         assert still_unresolved["badge"] == "warning" and name in (
             still_unresolved["ariaLabel"] or ""
         ), still_unresolved
+
+        # With Library turned off in settings, clicking the sidebar button
+        # opens chrome://downloads directly so the click always shows the item.
+        if review_tab:
+            self.call("tab.close", tab=review_tab)
+        wait_until(
+            lambda: not self.active_tab_url().startswith("chrome://downloads"),
+            timeout=10,
+            what="closed Review chrome://downloads tab",
+        )
+        try:
+            self.call("pref.set", name="library.enabled", value=False)
+            wait_until(
+                lambda: not self.call("library.state", window=self.window)["open"],
+                timeout=10,
+                what="Library closed when disabled",
+            )
+            self.click_library()
+            wait_until(
+                lambda: self.active_tab_url().startswith("chrome://downloads"),
+                timeout=10,
+                what="fallback opened chrome://downloads with Library disabled",
+            )
+            assert not self.call("library.state", window=self.window)["open"]
+            disabled_tab = self.active_tab_id()
+            if disabled_tab:
+                self.call("tab.close", tab=disabled_tab)
+        finally:
+            self.call("pref.set", name="library.enabled", value=True)
 
         # Click Library button again -> opens Library Downloads fallback -> Delete clears warning.
         self.click_library()

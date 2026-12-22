@@ -60,7 +60,9 @@ class SidebarOverlayDelegate {
   virtual void NewTab() = 0;
   virtual bool IsNewTabOpen() = 0;
   virtual bool IsSetupOpen() = 0;
-  virtual void ToggleLibrary(const std::string& section, bool allow_hidden) = 0;
+  virtual void ToggleLibrary(const std::string& section,
+                             bool allow_hidden,
+                             bool keep_open) = 0;
   virtual bool OpenDownloadWarningBubble(const std::string& guid) = 0;
   virtual void DismissUrlbar() = 0;
   virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;

@@ -4990,15 +4990,27 @@ void Panels::ShowImport() {
     Show("welcome")->ImportOnly();
 }
 
-bool Panels::ToggleLibrary(const std::string& section, bool allow_hidden) {
+bool Panels::ToggleLibrary(const std::string& section,
+                           bool allow_hidden,
+                           bool keep_open) {
   CloseTabContextMenu(owner_);
   auto* browser = owner_->browser();
   auto* prefs = browser->GetProfile()->GetPrefs();
-  if (!prefs->GetBoolean("open.library.enabled") ||
-      WindowSpaces::From(browser).little() || Find("welcome"))
+  if (WindowSpaces::From(browser).little() || Find("welcome"))
     return false;
+  if (!prefs->GetBoolean("open.library.enabled")) {
+    if (keep_open) {
+      chrome::ExecuteCommand(browser, IDC_SHOW_DOWNLOADS);
+      return true;
+    }
+    return false;
+  }
   auto* panel = Find("library");
   if (panel && (section.empty() || panel->section() == section)) {
+    if (keep_open) {
+      panel->Update();
+      return true;
+    }
     Dismiss();
     return true;
   }

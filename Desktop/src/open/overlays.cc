@@ -1188,10 +1188,12 @@ class Host : public views::View,
   }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }
-  void ToggleLibrary(const std::string& section, bool allow_hidden) override {
+  void ToggleLibrary(const std::string& section,
+                     bool allow_hidden,
+                     bool keep_open) override {
     CloseMenu();
     DismissUrlbar();
-    panels.ToggleLibrary(section, allow_hidden);
+    panels.ToggleLibrary(section, allow_hidden, keep_open);
   }
   bool OpenDownloadWarningBubble(const std::string& guid) override {
     CloseMenu();
@@ -2316,7 +2318,12 @@ DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view) {
 }
 
 namespace {
-struct AutoShownWarningData : public base::SupportsUserData::Data {};
+struct AutoShownWarningData : public base::SupportsUserData::Data {
+  download::DownloadDangerType danger_type =
+      download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+  download::DownloadItem::InsecureDownloadStatus insecure_status =
+      download::DownloadItem::InsecureDownloadStatus::UNKNOWN;
+};
 int kAutoShownWarningKey = 0;
 }  // namespace
 
@@ -2357,14 +2364,21 @@ bool CanAutoShowDownloadBubble(BrowserView* view, download::DownloadItem* item) 
 }
 
 bool WasDownloadWarningAutoShown(const download::DownloadItem* item) {
-  return item && item->GetUserData(&kAutoShownWarningKey) != nullptr;
+  if (!item)
+    return false;
+  auto* data = static_cast<const AutoShownWarningData*>(
+      item->GetUserData(&kAutoShownWarningKey));
+  return data && data->danger_type == item->GetDangerType() &&
+         data->insecure_status == item->GetInsecureDownloadStatus();
 }
 
 void MarkDownloadWarningAutoShown(download::DownloadItem* item) {
-  if (item) {
-    item->SetUserData(&kAutoShownWarningKey,
-                      std::make_unique<AutoShownWarningData>());
-  }
+  if (!item)
+    return;
+  auto data = std::make_unique<AutoShownWarningData>();
+  data->danger_type = item->GetDangerType();
+  data->insecure_status = item->GetInsecureDownloadStatus();
+  item->SetUserData(&kAutoShownWarningKey, std::move(data));
 }
 
 void ClearDownloadWarningAutoShown(download::DownloadItem* item) {
@@ -2600,7 +2614,7 @@ bool RunAction(Window* window, std::string_view id) {
                             OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
-    host->ToggleLibrary("", /*allow_hidden=*/false);
+    host->ToggleLibrary("", /*allow_hidden=*/false, /*keep_open=*/false);
     return true;
   }
   if (id == "glance-expand" || id == "glance-split")
