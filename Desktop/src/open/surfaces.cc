@@ -327,15 +327,13 @@ class Overlay : public views::View, public views::ViewObserver {
     const int count = backdrop_->children().size();
     int i = 0;
     for (views::View* page : backdrop_->children()) {
-      auto* web = static_cast<views::WebView*>(page)->web_contents();
       const gfx::Rect pane =
           count > 1 && owner_ && owner_->IsSplit()
               ? PaneBounds(owner_.get(), i, count, width(), height())
               : GetLocalBounds();
       ++i;
-      page->SetBoundsRect(
-          motion && web ? motion->PageBounds(OpenTabData::Id(web)).value_or(pane)
-                        : pane);
+      page->SetBoundsRect(motion ? motion->PageBounds(page).value_or(pane)
+                                 : pane);
     }
     // Cover the full dimmed area with the transparent WebUI controls layer so
     // clicks in the left, top, bottom or right margins close the Peek instead
