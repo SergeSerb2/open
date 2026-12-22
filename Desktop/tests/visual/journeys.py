@@ -1,7 +1,13 @@
 """The journeys. Each one runs the same steps in both browsers.
 
 `setup` prepares state and is not recorded. Every `yield` in `steps` names the
-step that follows and stamps the clock just before its input is sent."""
+step that follows and stamps the clock just before its input is sent. After the
+input, a step can set `self.expect` to what the picture must show:
+
+  fills    [(region, sides)]: the settled page reaches these sides of the region
+  grows    region: a Peek grows to it from the link
+  shrinks  region: a Peek shrinks from it
+  moves    True: the page frames pass through positions between start and end"""
 
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ def rest(seconds: float = 0.9) -> None:
 class Journey:
     limit = 20.0
     restart = False
+    expect: dict[str, Any] = {}
 
     def setup(self, b: Any, url: str) -> None:
         b.t = [b.tab(f"{url}/{name}") for name in "ab"]
@@ -198,11 +205,19 @@ class AddressBar(Journey):
             rest()
 
 
+EDGES = ("left", "right", "top", "bottom")
+
+
 class SplitView(Journey):
+    def panes(self, b):
+        # The top of a pane can hold its own address row.
+        return [(b.layout()[f"pane:{t}"], EDGES[:2] + EDGES[3:]) for t in b.t]
+
     def steps(self, b, url):
         yield "create"
         b.call("split.create", tabs=b.t, layout="vsep")
         rest(1.2)
+        self.expect = {"moves": True, "fills": self.panes(b)}
         x, y = b.split_edge()
         yield "resize-right"
         b.drag([(x, y), (x + 150, y)], 400)
@@ -211,12 +226,16 @@ class SplitView(Journey):
         yield "resize-left"
         b.drag([(x, y), (x - 200, y)], 400)
         rest()
+        self.expect = {"fills": self.panes(b)}
         yield "close"
         b.unsplit()
         rest()
+        self.expect = {"moves": True}
 
 
 class Glance(Journey):
+    """The link preview: Peek in Open, Glance in Zen."""
+
     def open(self, b):
         b.call("input.click", window=b.window, target={"surface": "page", "tab": b.t[0], "selector": "a#g"},
                modifiers=[b.glance_key])
@@ -228,24 +247,32 @@ class Glance(Journey):
         b.call("tab.activate", window=b.window, tab=b.t[0])
         rest(0.6)
 
+    def shown(self, b):
+        self.frame = b.layout()["glance"]
+        self.expect = {"grows": self.frame, "fills": [(self.frame, EDGES)]}
+
     def steps(self, b, url):
         yield "open"
         self.open(b)
         rest(1.2)
         if not b.ui().get("glance"):
-            raise NotDriven("the link did not open in Glance")
+            raise NotDriven("the link did not open in a preview")
+        self.shown(b)
         yield "close"
         b.key("Escape")
         rest(1.0)
         if b.ui().get("glance"):
             b.key("Escape")  # Zen asks for a second Escape when the page has focus.
             rest(1.0)
+        self.expect = {"shrinks": self.frame}
         yield "open-again"
         self.open(b)
         rest(1.2)
+        self.shown(b)
         yield "expand"
         b.run("glance-expand")
         rest(1.2)
+        self.expect = {"moves": True}
 
 
 class WindowResize(Journey):
@@ -288,7 +315,12 @@ class Control(Journey):
       p.style = 'position:fixed;top:120px;left:0;width:300px;height:400px;transform:translateX(-400px);' +
         'background:#f0e0c0;font-size:22px'; p.innerText = 'Row of text\\n'.repeat(12);
       const v = window.veil = document.createElement('div');
-      v.style = 'position:fixed;inset:0;background:#e8e8e8;visibility:hidden'; document.body.append(p, v); return 1; })()"""
+      v.style = 'position:fixed;inset:0;background:#e8e8e8;visibility:hidden'; document.body.append(p, v);
+      const c = window.card = document.createElement('div'), k = window.fill = document.createElement('div');
+      c.style = 'position:fixed;left:200px;top:20px;width:500px;height:500px;background:#fff;visibility:hidden;transform-origin:0 0';
+      k.style = 'position:absolute;inset:0;background:#c3b1de;border:6px solid #f0f'; c.append(k); document.body.append(c);
+      window.grow = (ms, from, to) => { card.style.visibility = 'visible';
+        play(ms, (p, e) => card.style.transform = `scale(${from + (to - from) * e})`); }; return 1; })()"""
     STEPS = {
         "bad-flash-1-frame": "frames_(1, () => box.style.background = '#fff', () => box.style.background = '')",
         "bad-flash-3-frames": "frames_(3, () => box.style.background = '#fff', () => box.style.background = '')",
@@ -300,6 +332,16 @@ class Control(Journey):
         "good-slide-in": "play(250, (p, e) => panel.style.transform = `translateX(${-400 + 400 * e}px)`)",
         "good-slide-out": "play(250, (p, e) => panel.style.transform = `translateX(${-400 * e}px)`)",
     }
+    # A stand-in for a Peek, at CARD in the page. The last value is what the step must show.
+    CARD = (200, 20, 500, 500)
+    PEEK_STEPS = {
+        "good-peek-open": ("grow(200, .1, 1)", "open"),
+        "good-peek-close": ("grow(150, 1, .1); setTimeout(() => card.style.visibility = 'hidden', 170)", "close"),
+        "bad-peek-plate": ("fill.style.opacity = 0; card.style.background = '#999'; card.style.transform = '';"
+                           "card.style.visibility = 'visible'; play(200, p => fill.style.opacity = p)", "open"),
+        "bad-peek-snap": ("card.style.visibility = 'hidden'", "close"),
+        "bad-peek-band": ("card.style.background = '#fff'; fill.style.inset = '0 80px 80px 0'; grow(200, .1, 1)", "open"),
+    }
 
     def steps(self, b, url):
         b.call("page.eval", target={"tab": b.t[1]}, js=self.SETUP)
@@ -308,6 +350,16 @@ class Control(Journey):
             yield name
             b.call("page.eval", target={"tab": b.t[1]}, js=f"(() => {{ {script}; return 1; }})()")
             rest(0.7)
+        page = b.layout()[f"pane:{b.t[1]}"]
+        x, y, w, h = self.CARD
+        frame = {"x": page["x"] + x, "y": page["y"] + y, "width": w, "height": h}
+        for name, (script, shows) in self.PEEK_STEPS.items():
+            yield name
+            b.call("page.eval", target={"tab": b.t[1]}, js=f"(() => {{ {script}; return 1; }})()")
+            rest(0.7)
+            self.expect = {"shrinks": frame} if shows == "close" else {"grows": frame, "fills": [(frame, EDGES)]}
+        b.call("page.eval", target={"tab": b.t[1]}, js="(() => { card.style.visibility = 'hidden'; return 1; })()")
+        rest(0.4)
         # The page's right edge stays behind while the window grows and shrinks.
         b.call("page.eval", target={"tab": b.t[1]},
                js="(() => { addEventListener('resize', () => { edge.style.right = '70px'; clearTimeout(window.late);"

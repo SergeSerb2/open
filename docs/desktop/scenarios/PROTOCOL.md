@@ -99,7 +99,7 @@ Clients treat every ID as opaque. A synced window shows the same `OpenTabId` as 
 - `active`: the tab is the active tab of `window`. In a split, the focused pane is active.
 - `live_in_window`: the window that holds the live page. In unsynced use it equals `window`.
 - `split`: `null` when the tab is not in a split.
-- `glance_parent` is set on a Glance tab. `glance` is set on a parent that has an open Glance.
+- `glance` is the protocol's name for a Peek. `glance_parent` is set on a Peek. `glance` is set on a parent that has an open Peek and names the top one; `ui.state.glance.depth` (Open only) is the number of Peeks in its stack.
 - `history` is present only when the read asks for it (`tab.get` with `history: true`). It comes from the `NavigationController`, loaded or not.
 
 ### Window
@@ -144,7 +144,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
                           "tab": "OpenTabId|null", "action": "…|null", "space": "SpaceId|null"}]},
   "content": {"tab": "OpenTabId", "live": true},
   "split": {"id": "SplitId", "layout": "vsep", "panes": [{"tab": "OpenTabId", "active": true}]},
-  "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false},
+  "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false, "depth": 1},
   "focus": {"area": "page|urlbar|sidebar|glance|popup|none", "tab": "OpenTabId|null"},
   "toasts": [{"kind": "shortcut-blocked|split-limit|…"}]
 }
@@ -243,6 +243,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `{surface: "sidebar", tab}` | The tab's sidebar row or Essentials tile in `window` |
 | `{surface: "pane", tab}` | The tab's content pane (split or single) |
 | `{surface: "page", tab, selector}` | The first element matching the CSS selector in the tab's page |
+| `{surface: "toast", tab, selector}` | Open only. An element of the toasts; `tab` is the active tab |
 
 ### 7.6 Extensions and dialogs
 
@@ -305,7 +306,8 @@ Every other row of the kbs tables gets an ID by one rule: the Zen key ID with a 
 | `tabs.select_recently_used_on_close` | `true`, `false` | `zen.tabs.select-recently-used-on-close` |
 | `spaces.wrap_around` | `true`, `false` | `zen.workspaces.wrap-around-navigation` |
 | `urlbar.replace_newtab` | `true`, `false` | `zen.urlbar.replace-newtab` |
-| `glance.activation_modifiers` | `shift`, `ctrl`, `alt`, `meta` | `zen.glance.activation-modifiers` |
+| `glance.activation_modifiers` | `ctrl`, `alt`, `meta`, `none`; Zen also `shift` | `zen.glance.activation-modifiers` |
+| `peek.shift_click`, `peek.other_sites` | boolean | none (Open only) |
 | `shortcuts.conflict.<action>` | `ask`, `browser`, `website` (default per kbs table) | `zen-website-conflict` on the `<key>` (`zen` there is `browser` here) |
 
 Only prefs that P0 scenarios or their negative controls set are listed. Negative controls may also set raw Zen prefs through the Zen backend; those are not protocol prefs.
@@ -348,7 +350,7 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `little_window.open` | `[url], [container]` | `{window}`. Opens a Little Open window (URL-bar-only when `url` is omitted) |
+| `little_window.open` | `[url], [container]` | `{window, is_little}`. Opens a Little Open window (URL-bar-only when `url` is omitted). Open shows a page that is already open instead: `window` is then the window that has it, and `is_little` is false for a normal window |
 | `little_window.state` | `window` | `{is_little, urlbar_only, sidebar_visible, width, height, open_in_space_visible, rendered}` |
 | `little_window.open_in_space` | `window, [space]` | `{window, space, tabs: [OpenTabId]}`. Moves Little Open tabs into the target Space of the regular synced window and closes Little Open |
 

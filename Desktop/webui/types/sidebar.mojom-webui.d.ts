@@ -6,6 +6,11 @@ export interface ChangedUrl {
   title: string;
 }
 
+export interface Peek {
+  title: string;
+  faviconUrl: string | null;
+}
+
 export interface Row {
   id: string;
   name: string;
@@ -18,6 +23,7 @@ export interface Row {
   muted: boolean;
   splitId: string | null;
   sublabel: string | null;
+  peek: Peek | null;
 }
 
 export interface Folder {
@@ -255,15 +261,7 @@ export enum GlanceAction {
   kSplit = 2,
 }
 
-export interface GlancePageRemote {}
-
-export class GlancePageCallbackRouter {
-  $: { bindNewPipeAndPassRemote(): GlancePageRemote };
-  confirmClose: { addListener(cb: (pending: boolean) => void): number };
-}
-
 export interface GlanceRemote {
-  observe(page: GlancePageRemote): void;
   run(action: GlanceAction): void;
 }
 

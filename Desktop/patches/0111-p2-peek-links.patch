@@ -1,0 +1,159 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1066,6 +1066,8 @@ source_set("core") {
+       "//open/library_media.cc",
+       "//open/library_media.h",
+       "//open/chromium_revision.h",
++      "//open/link_route.cc",
++      "//open/link_route.h",
+       "//open/little_window.cc",
+       "//open/little_window.h",
+       "//open/welcome_import.cc",
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -129,6 +129,7 @@
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
++#include "open/link_route.h"
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(ENABLE_DEVTOOLS_FRONTEND)
+@@ -314,6 +315,10 @@ void CreateAndAddChromeThrottlesForNavigation(
+       registry.AddThrottle(std::move(throttle));
+     }
+ 
++#if !BUILDFLAG(IS_ANDROID)
++    open_desktop::AddPeekThrottle(registry);
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+     CrossDeviceSigninFlowNavigationThrottle::MaybeCreateAndAdd(registry);
+ #endif  // BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2388,7 +2388,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   registry->RegisterBooleanPref("open.warn_on_quit_shortcut", true);
+   registry->RegisterBooleanPref("open.tabs.show_newtab_vertical", true);
+   registry->RegisterBooleanPref("open.view.show_newtab_button_top", true);
+-  registry->RegisterBooleanPref("open.glance.open_essential_external_links", false);
++  registry->RegisterBooleanPref("open.peek.other_sites", true);
++  registry->RegisterBooleanPref("open.peek.shift_click", true);
+   registry->RegisterDictionaryPref("open.search.cleared_aliases");
+   registry->RegisterIntegerPref("open.settings.window_x", -1);
+   registry->RegisterIntegerPref("open.settings.window_y", -1);
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -6,6 +6,7 @@
+ #include "open/tab_actions.h"
+ #include "open/space_routing.h"
+ #include "open/little_window.h"
++#include "open/link_route.h"
+ #include "content/public/browser/security_principal.h"
+ #include "content/public/browser/site_instance.h"
+ 
+@@ -705,54 +706,27 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+                params->disposition);
+   CHECK(params);
+   BrowserWindowInterface* source_browser = params->browser;
+-  base::WeakPtr<tabs::TabInterface> glance_parent;
+-  base::WeakPtr<tabs::TabInterface> split_parent;
+-  using Disposition = ui::mojom::WindowOpenDisposition;
+-  if (source_browser && source_browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+-      params->source_contents && params->url.SchemeIsHTTPOrHTTPS() &&
+-      params->user_gesture && params->original_user_gesture &&
+-      (params->disposition == Disposition::kNewWindow ||
+-       params->disposition == Disposition::kNewBackgroundTab ||
+-       params->disposition == Disposition::kNewSplitView)) {
+-    auto* parent = source_browser->GetTabStripModel()->GetActiveTab();
+-    if (parent && parent->GetContents() == params->source_contents) {
+-      auto& data = open_desktop::OpenTabData::From(parent);
+-      if (data.ConsumeGlanceClick() && !data.parent() && !data.glance()) {
+-        if (open_desktop::WindowSpaces::From(source_browser).little()) {
+-          open_desktop::OpenLittleLinkInBrowser(source_browser, params->url);
+-          return {};
+-        }
+-        glance_parent = parent->GetWeakPtr();
+-        params->disposition = Disposition::kNewBackgroundTab;
+-      } else if (params->disposition == Disposition::kNewSplitView &&
+-                 !params->window_features.is_split) {
+-        auto* owner = data.parent() ? data.parent() : parent;
+-        if (owner->IsSplit() && open_desktop::SplitPanes(owner).size() == 4) {
+-          open_desktop::WindowSpaces::From(source_browser).ShowSplitLimit();
+-          return {};
+-        }
+-        split_parent = owner->GetWeakPtr();
+-        params->disposition = Disposition::kNewBackgroundTab;
+-      }
+-    }
++  const open_desktop::LinkRoute link_route = open_desktop::RouteLink(*params);
++  if (link_route.handled) {
++    return {};
+   }
+-  if (!glance_parent && source_browser &&
++  base::WeakPtr<tabs::TabInterface> split_parent;
++  if (source_browser &&
+       source_browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+-      !open_desktop::WindowSpaces::From(source_browser).little() &&
+       params->source_contents && params->url.SchemeIsHTTPOrHTTPS() &&
+-      params->user_gesture &&
+-      source_browser->GetProfile()->GetPrefs()->GetBoolean(
+-          "open.glance.open_essential_external_links")) {
++      params->user_gesture && params->original_user_gesture &&
++      params->disposition == ui::mojom::WindowOpenDisposition::kNewSplitView &&
++      !params->window_features.is_split) {
+     auto* parent = source_browser->GetTabStripModel()->GetActiveTab();
+     if (parent && parent->GetContents() == params->source_contents) {
+       auto& data = open_desktop::OpenTabData::From(parent);
+-      if (data.kind() == open_desktop::TabKind::kEssential && !data.parent() &&
+-          !data.glance() &&
+-          !url::IsSameOriginWith(params->source_contents->GetLastCommittedURL(),
+-                                 params->url)) {
+-        glance_parent = parent->GetWeakPtr();
+-        params->disposition = Disposition::kNewBackgroundTab;
++      auto* owner = data.parent() ? data.parent() : parent;
++      if (owner->IsSplit() && open_desktop::SplitPanes(owner).size() == 4) {
++        open_desktop::WindowSpaces::From(source_browser).ShowSplitLimit();
++        return {};
+       }
++      split_parent = owner->GetWeakPtr();
++      params->disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+     }
+   }
+   if (source_browser) {
+@@ -1320,11 +1294,8 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+           std::move(tab_to_insert), params->tabstrip_index, params->transition,
+           params->tabstrip_add_types, group);
+ 
+-      if (glance_parent && params->browser == source_browser) {
+-        auto* preview = tabs::TabInterface::GetFromContents(
+-            contents_to_navigate_or_insert);
+-        open_desktop::OpenTabData::From(preview).Attach(glance_parent.get(), preview);
+-        open_desktop::ActivateTab(preview);
++      if (link_route.peek_from && params->browser == source_browser) {
++        open_desktop::AttachPeek(link_route, contents_to_navigate_or_insert);
+       }
+ 
+       if (split_parent && params->browser == source_browser) {
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -422,6 +422,8 @@ struct NavigateParams {
+   bool open_skip_space_routing = false;
+   // True when opening a URL delivered from another application.
+   bool open_from_external = false;
++  // True when a plain link click opens a Peek instead of its own tab.
++  bool open_peek = false;
+ 
+  private:
+   NavigateParams();
+--- a/chrome/browser/ui/tabs/tab_strip_prefs.cc
++++ b/chrome/browser/ui/tabs/tab_strip_prefs.cc
+@@ -21,7 +21,7 @@
+ namespace tabs {
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterStringPref("open.glance.activation_modifiers", "shift");
++  registry->RegisterStringPref("open.glance.activation_modifiers", "alt");
+   registry->RegisterBooleanPref(prefs::kTabSearchPinnedToTabstrip, true);
+   registry->RegisterBooleanPref(prefs::kOrganizerPanelPinnedToTabstrip, true);
+   registry->RegisterBooleanPref(prefs::kEverythingMenuPinnedToTabstrip, true);

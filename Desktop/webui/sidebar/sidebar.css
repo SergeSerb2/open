@@ -485,6 +485,7 @@ svg[filled] {
 }
 
 [data-open='tab-icon'] {
+  position: relative;
   margin-inline: calc(var(--open-tab-padding-inner) / 3) var(--open-tab-padding-inner);
 
   [unloaded] > [data-open='tab-content'] > & {
@@ -493,7 +494,7 @@ svg[filled] {
 
   /* Live Folder RSS items without a cached site favicon show our own RSS icon
      (matching RssLiveFolder.sys.mjs:94-96 fallback). */
-  [data-open='folder'][live-folder] [data-open='folder-items'] &[blank] {
+  [data-open='folder'][live-folder] [data-open='folder-items'] &[blank]:empty {
     background-color: currentColor;
     opacity: 0.7;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3.5' cy='12.5' r='1.75' fill='black'/%3E%3Cpath d='M2.75 7.75A5.5 5.5 0 0 1 8.25 13.25M2.75 3.25A10 10 0 0 1 12.75 13.25' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
@@ -501,6 +502,24 @@ svg[filled] {
 
   [data-open='folder'][live-folder] [data-open='folder-items'] [unloaded] > [data-open='tab-content'] > &[blank] {
     opacity: 0.5;
+  }
+}
+
+/* The tab has an open Peek: the favicon of its page, on the corner of the
+   tab's own favicon. */
+[data-open='tab-peek'] {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: light-dark(white, #2b2b2b) center / contain no-repeat;
+  outline: 1.5px solid light-dark(white, #2b2b2b);
+  pointer-events: none;
+
+  &[blank] {
+    background-color: light-dark(#8a8a8a, #a0a0a0);
   }
 }
 

@@ -17,6 +17,13 @@ struct Row {
   bool muted;
   string? split_id;
   string? sublabel;
+  Peek? peek;
+};
+
+// The top Peek of a tab, shown as a badge on its row.
+struct Peek {
+  string title;
+  string? favicon_url;
 };
 
 struct Folder {
@@ -237,12 +244,8 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   RestartToUpdate();
 };
 
-// Bound only to the on-demand Glance controls in the owning window.
+// Bound only to the on-demand Peek controls in the owning window.
 enum GlanceAction { kClose, kExpand, kSplit };
-interface GlancePage {
-  ConfirmClose(bool pending);
-};
 interface Glance {
-  Observe(pending_remote<GlancePage> page);
   Run(GlanceAction action);
 };

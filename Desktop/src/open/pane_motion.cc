@@ -1,0 +1,920 @@
+#include "open/pane_motion.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include "base/strings/utf_string_conversions.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "open/peek.h"
+#include "open/surfaces.h"
+#include "open/tab_data.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/color/color_provider.h"
+#include "ui/compositor/layer.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/color_utils.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/gfx/geometry/rrect_f.h"
+#include "ui/gfx/geometry/transform.h"
+#include "ui/gfx/shadow_value.h"
+#include "ui/gfx/skia_paint_util.h"
+#include "ui/views/animation/animation_builder.h"
+#include "ui/views/background.h"
+#include "ui/views/controls/label.h"
+#include "ui/views/controls/webview/webview.h"
+#include "ui/views/layout/fill_layout.h"
+#include "ui/views/layout/proposed_layout.h"
+#include "ui/views/view_class_properties.h"
+#include "ui/views/widget/widget.h"
+
+namespace open_desktop {
+namespace {
+
+constexpr auto kOpening = base::Milliseconds(200);
+constexpr auto kClosing = base::Milliseconds(150);
+constexpr auto kReducedFade = base::Milliseconds(100);
+// A layout that comes later than this belongs to a different change.
+constexpr auto kCaptureLife = base::Milliseconds(100);
+constexpr auto kLoadingDelay = base::Milliseconds(150);
+constexpr float kCardRadius = 5.f;
+constexpr int kShadowReach = 24;
+// The source page behind a Peek.
+constexpr float kBackdropScale = .97f;
+constexpr float kBackdropOpacity = .3f;
+// The smallest width a Peek starts from, as a part of its final width.
+constexpr float kSmallestStart = .1f;
+
+bool ReducedMotion() {
+  return gfx::Animation::PrefersReducedMotion() ||
+         !gfx::Animation::ShouldRenderRichAnimation();
+}
+
+// Copies of the page surfaces under `layer`. A copy shows the last frame for as
+// long as it exists, also when its page goes to another view or closes.
+void CopySurfaces(const ui::Layer* layer,
+                  const ui::Layer* top,
+                  std::vector<std::unique_ptr<ui::Layer>>& copies) {
+  if (!layer->visible())
+    return;
+  if (layer->type() == ui::LAYER_SURFACE) {
+    auto copy = layer->Clone();
+    gfx::Transform transform;
+    layer->GetTargetTransformRelativeTo(top, &transform);
+    copy->SetTransform(transform);
+    copy->SetBounds(gfx::Rect(layer->size()));
+    copies.push_back(std::move(copy));
+  }
+  for (const ui::Layer* child : layer->children())
+    CopySurfaces(child, top, copies);
+}
+
+void EnsureLayer(views::View* view) {
+  if (view->layer())
+    return;
+  view->SetPaintToLayer();
+  view->layer()->SetFillsBoundsOpaquely(false);
+}
+
+gfx::RectF Scaled(const gfx::RectF& rect,
+                  const gfx::Rect& around,
+                  float scale) {
+  const gfx::PointF center = gfx::RectF(around).CenterPoint();
+  return gfx::RectF(center.x() + (rect.x() - center.x()) * scale,
+                    center.y() + (rect.y() - center.y()) * scale,
+                    rect.width() * scale, rect.height() * scale);
+}
+
+float Between(float a, float b, double progress) {
+  return static_cast<float>(a + (b - a) * progress);
+}
+
+}  // namespace
+
+// The last frame of a page that has left its view.
+class PaneMotion::Ghost : public views::View {
+  METADATA_HEADER(Ghost, views::View)
+ public:
+  explicit Ghost(std::vector<std::unique_ptr<ui::Layer>> picture)
+      : picture_(std::move(picture)) {
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+    layer()->SetFillsBoundsOpaquely(false);
+    for (auto& part : picture_)
+      layer()->Add(part.get());
+  }
+
+ private:
+  std::vector<std::unique_ptr<ui::Layer>> picture_;
+};
+BEGIN_METADATA(PaneMotion, Ghost)
+END_METADATA
+
+// The shadow around the Peek card. It leaves the card itself empty: there is
+// no page yet when the card appears, and a shadow drawn there is a gray plate.
+class PaneMotion::Shadow : public views::View {
+  METADATA_HEADER(Shadow, views::View)
+ public:
+  Shadow() {
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetPaintToLayer();
+    layer()->SetFillsBoundsOpaquely(false);
+  }
+
+ private:
+  void OnPaint(gfx::Canvas* canvas) override {
+    gfx::RectF card(GetLocalBounds());
+    card.Inset(kShadowReach);
+    if (card.IsEmpty())
+      return;
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setColor(SK_ColorTRANSPARENT);
+    flags.setLooper(gfx::CreateShadowDrawLooper(
+        {gfx::ShadowValue(gfx::Vector2d(0, 3), 8.0,
+                          SkColorSetARGB(0x3d, 0x00, 0x00, 0x00))}));
+    canvas->Save();
+    canvas->sk_canvas()->clipRRect(
+        static_cast<SkRRect>(gfx::RRectF(card, kCardRadius)),
+        SkClipOp::kDifference, true);
+    canvas->DrawRoundRect(card, kCardRadius, flags);
+    canvas->Restore();
+  }
+};
+BEGIN_METADATA(PaneMotion, Shadow)
+END_METADATA
+
+// Covers a Peek until its page has painted: the page's own background color
+// when it is known, the theme's before that, and the host after a short wait.
+class PaneMotion::Plate : public views::View,
+                          public content::WebContentsObserver {
+  METADATA_HEADER(Plate, views::View)
+ public:
+  explicit Plate(content::WebContents* page)
+      : content::WebContentsObserver(page) {
+    SetProperty(views::kViewIgnoredByLayoutKey, true);
+    SetCanProcessEventsWithinSubtree(false);
+    SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+    layer()->SetFillsBoundsOpaquely(false);
+    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kCardRadius));
+    SetLayoutManager(std::make_unique<views::FillLayout>());
+    cover_ = AddChildView(std::make_unique<views::View>());
+    cover_->SetPaintToLayer();
+    cover_->SetLayoutManager(std::make_unique<views::FillLayout>());
+    host_ = cover_->AddChildView(std::make_unique<views::Label>());
+    host_->SetAutoColorReadabilityEnabled(false);
+    host_->SetSubpixelRenderingEnabled(false);
+    host_->SetPaintToLayer();
+    host_->layer()->SetFillsBoundsOpaquely(false);
+    host_->layer()->SetOpacity(0.f);
+    wait_.Start(FROM_HERE, kLoadingDelay, this, &Plate::ShowHost);
+  }
+
+ private:
+  void OnThemeChanged() override {
+    views::View::OnThemeChanged();
+    UpdateColors();
+  }
+  void OnBackgroundColorChanged() override { UpdateColors(); }
+  void UpdateColors() {
+    if (!GetColorProvider())
+      return;
+    std::optional<SkColor> color;
+    if (web_contents())
+      color = web_contents()->GetBackgroundColor();
+    const SkColor plate = SkColorSetA(
+        color.value_or(GetColorProvider()->GetColor(kColorWebContentsBackground)),
+        SK_AlphaOPAQUE);
+    cover_->SetBackground(views::CreateSolidBackground(plate));
+    host_->SetEnabledColor(color_utils::GetColorWithMaxContrast(plate));
+    cover_->SchedulePaint();
+  }
+  void ShowHost() {
+    if (!web_contents())
+      return;
+    std::string host = web_contents()->GetVisibleURL().GetHost();
+    if (host.starts_with("www."))
+      host.erase(0, 4);
+    host_->SetText(base::UTF8ToUTF16(host));
+    if (ReducedMotion()) {
+      host_->layer()->SetOpacity(.5f);
+      return;
+    }
+    views::AnimationBuilder()
+        .Repeatedly()
+        .SetDuration(base::Milliseconds(700))
+        .SetOpacity(host_->layer(), .55f, gfx::Tween::EASE_IN_OUT)
+        .Then()
+        .SetDuration(base::Milliseconds(700))
+        .SetOpacity(host_->layer(), .25f, gfx::Tween::EASE_IN_OUT);
+  }
+  void Uncover() {
+    wait_.Stop();
+    content::WebContentsObserver::Observe(nullptr);
+    if (ReducedMotion()) {
+      SetVisible(false);
+      return;
+    }
+    views::AnimationBuilder()
+        .OnEnded(base::BindOnce(
+            [](base::WeakPtr<Plate> plate) {
+              if (plate)
+                plate->SetVisible(false);
+            },
+            weak_.GetWeakPtr()))
+        .Once()
+        .SetDuration(base::Milliseconds(80))
+        .SetOpacity(cover_->layer(), 0.f, gfx::Tween::LINEAR);
+  }
+  void DidFirstVisuallyNonEmptyPaint() override { Uncover(); }
+  void DidStopLoading() override { Uncover(); }
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    Uncover();
+  }
+
+  raw_ptr<views::View> cover_;
+  raw_ptr<views::Label> host_;
+  base::OneShotTimer wait_;
+  base::WeakPtrFactory<Plate> weak_{this};
+};
+BEGIN_METADATA(PaneMotion, Plate)
+END_METADATA
+
+PaneMotion::Seen::Seen() = default;
+PaneMotion::Seen::Seen(Seen&&) = default;
+PaneMotion::Seen& PaneMotion::Seen::operator=(Seen&&) = default;
+PaneMotion::Seen::~Seen() = default;
+PaneMotion::Item::Item() = default;
+PaneMotion::Item::Item(Item&&) = default;
+PaneMotion::Item& PaneMotion::Item::operator=(Item&&) = default;
+PaneMotion::Item::~Item() = default;
+
+PaneMotion::PaneMotion(BrowserWindowInterface* window, views::View* contents)
+    : views::AnimationDelegateViews(this),
+      window_(window->GetWeakPtr()),
+      contents_(contents),
+      animation_(kOpening, gfx::LinearAnimation::kDefaultFrameRate, this) {
+  SetID(kPaneMotionId);
+  SetProperty(views::kViewIgnoredByLayoutKey, true);
+  SetCanProcessEventsWithinSubtree(false);
+}
+
+PaneMotion::~PaneMotion() = default;
+
+PaneMotion* PaneMotion::From(const views::View* contents) {
+  return static_cast<PaneMotion*>(
+      const_cast<views::View*>(contents)->GetViewByID(kPaneMotionId));
+}
+
+std::string PaneMotion::TabIn(const Pane& pane) const {
+  auto* page = pane.page->web_contents();
+  auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+  return tab ? OpenTabData::Id(tab) : std::string();
+}
+
+bool PaneMotion::Fresh() const {
+  return captured_ && captured_size_ == contents_->size() &&
+         base::TimeTicks::Now() - captured_at_ < kCaptureLife;
+}
+
+PaneMotion::Look PaneMotion::At(const Item& item, double progress) const {
+  if (progress >= 1.)
+    return item.to;
+  const double moved = gfx::Tween::CalculateValue(curve_, progress);
+  const double faded =
+      std::clamp((progress - item.fade_start) /
+                     std::max(item.fade_end - item.fade_start, .001),
+                 0., 1.);
+  Look look;
+  look.rect =
+      gfx::RectF(Between(item.from.rect.x(), item.to.rect.x(), moved),
+                 Between(item.from.rect.y(), item.to.rect.y(), moved),
+                 Between(item.from.rect.width(), item.to.rect.width(), moved),
+                 Between(item.from.rect.height(), item.to.rect.height(), moved));
+  look.scale = Between(item.from.scale, item.to.scale, moved);
+  look.opacity = Between(item.from.opacity, item.to.opacity, faded);
+  return look;
+}
+
+PaneMotion::Look PaneMotion::LookOf(const views::View* view) const {
+  for (const auto& item : items_) {
+    if (item.view->view() == view)
+      return At(item, animation_.GetCurrentValue());
+  }
+  return {gfx::RectF(view->bounds()), 1.f, 1.f};
+}
+
+void PaneMotion::Show(views::View* view, const Look& look) {
+  auto* layer = view->layer();
+  gfx::Transform transform;
+  transform.Translate(look.rect.x() - view->x(), look.rect.y() - view->y());
+  transform.Scale(look.scale, look.scale);
+  layer->SetTransform(transform);
+  layer->SetOpacity(look.opacity);
+  const gfx::Size part(
+      std::max(1, base::ClampRound(look.rect.width() / look.scale)),
+      std::max(1, base::ClampRound(look.rect.height() / look.scale)));
+  // An empty rectangle means no clip.
+  layer->SetClipRect(part == view->size() ? gfx::Rect() : gfx::Rect(part));
+}
+
+void PaneMotion::Reset(views::View* view) {
+  if (auto* layer = view->layer()) {
+    layer->SetTransform(gfx::Transform());
+    layer->SetOpacity(1.f);
+    layer->SetClipRect(gfx::Rect());
+  }
+}
+
+gfx::Rect PaneMotion::PageRect(const views::View* container,
+                               const views::View* page) {
+  return page->bounds() + container->bounds().OffsetFromOrigin();
+}
+
+template <typename T>
+void PaneMotion::Remove(raw_ptr<T>& view) {
+  T* gone = view;
+  view = nullptr;
+  if (gone)
+    contents_->RemoveChildViewT(gone);
+}
+
+void PaneMotion::Capture() {
+  if (Fresh() || !window_ || window_->GetTabStripModel()->closing_all())
+    return;
+  captured_ = true;
+  captured_at_ = base::TimeTicks::Now();
+  captured_size_ = contents_->size();
+  seen_.clear();
+
+  auto remember = [&](views::View* view, content::WebContents* page,
+                      bool dimmed) {
+    auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+    if (!tab)
+      return;
+    EnsureLayer(view);
+    Seen seen;
+    seen.tab = OpenTabData::Id(tab);
+    seen.bounds = view->bounds();
+    seen.look = LookOf(view);
+    seen.dimmed = dimmed;
+    seen.peek = !dimmed && OpenTabData::From(tab).parent();
+    if (const auto* origin = PeekOrigin::Of(page)) {
+      seen.source = origin->source;
+      seen.link = origin->link;
+    }
+    CopySurfaces(view->layer(), view->layer(), seen.picture);
+    seen_.push_back(std::move(seen));
+  };
+  for (const auto& [container, page] : panes_) {
+    auto* view = container->view();
+    if (view && view->GetVisible() && page->view()) {
+      remember(view, static_cast<views::WebView*>(page->view())->web_contents(),
+               false);
+    }
+  }
+  if (auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
+    const Look now = LookOf(backdrop);
+    // Outside a movement the backdrop rests at its reduced size.
+    for (views::View* child : backdrop->children()) {
+      const size_t count = seen_.size();
+      remember(child, static_cast<views::WebView*>(child)->web_contents(),
+               true);
+      if (seen_.size() == count)
+        continue;
+      auto& seen = seen_.back();
+      const bool moving = std::ranges::any_of(items_, [&](const Item& item) {
+        return item.view->view() == backdrop;
+      });
+      seen.look.scale = moving ? now.scale : kBackdropScale;
+      seen.look.opacity = moving ? now.opacity : kBackdropOpacity;
+      seen.look.rect = Scaled(gfx::RectF(child->bounds()),
+                              contents_->GetLocalBounds(), seen.look.scale);
+    }
+  }
+  // A Peek that is on its way out can come back with Undo.
+  for (auto& item : items_) {
+    if (!item.peek || !item.view->view() ||
+        std::ranges::contains(seen_, item.tab, &Seen::tab))
+      continue;
+    Seen seen;
+    seen.tab = item.tab;
+    seen.bounds = item.view->view()->bounds();
+    seen.look = LookOf(item.view->view());
+    seen.peek = true;
+    seen.source = item.source;
+    seen.link = item.link;
+    CopySurfaces(item.view->view()->layer(), item.view->view()->layer(),
+                 seen.picture);
+    seen_.push_back(std::move(seen));
+  }
+}
+
+void PaneMotion::Propose(views::ProposedLayout& layout) const {
+  final_.clear();
+  if (layout.host_size != contents_->size())
+    return;
+  // A held page belongs to the size at which its movement began.
+  const bool hold = contents_->size() == captured_size_;
+  const bool fresh = Fresh() && !ReducedMotion() && GetWidget() &&
+                     GetWidget()->IsVisible();
+  if (fresh)
+    held_.clear();
+  for (auto& child : layout.child_layouts) {
+    const auto pane = std::ranges::find_if(panes_, [&](const auto& entry) {
+      return entry.first->view() == child.child_view;
+    });
+    if (pane == panes_.end() || !child.visible)
+      continue;
+    final_[child.child_view] = child.bounds;
+    if (fresh) {
+      const std::string tab =
+          TabIn({pane->first->view(),
+                 static_cast<views::WebView*>(pane->second->view())});
+      const auto seen = std::ranges::find(seen_, tab, &Seen::tab);
+      if (seen != seen_.end() &&
+          (seen->bounds.width() > child.bounds.width() + 1 ||
+           seen->bounds.height() > child.bounds.height() + 1)) {
+        held_[child.child_view] = seen->bounds;
+      }
+    }
+    if (const auto held = held_.find(child.child_view);
+        hold && held != held_.end())
+      child.bounds = held->second;
+  }
+}
+
+std::optional<gfx::Rect> PaneMotion::PageBounds(const std::string& tab) const {
+  const auto it = pages_.find(tab);
+  if (it == pages_.end() || it->second.second != contents_->size())
+    return std::nullopt;
+  return it->second.first;
+}
+
+void PaneMotion::LaidOut(std::vector<Pane> panes) {
+  panes_.clear();
+  if (contents_->size() != captured_size_)
+    held_.clear();
+  std::erase_if(pages_, [](const auto& entry) {
+    return !OpenTabData::Find(entry.first);
+  });
+  for (const auto& pane : panes) {
+    panes_.emplace_back(std::make_unique<views::ViewTracker>(pane.container),
+                        std::make_unique<views::ViewTracker>(pane.page));
+    const std::string tab = TabIn(pane);
+    if (!tab.empty() && pane.container->GetVisible() &&
+        !held_.contains(pane.container)) {
+      pages_[tab] = {PageRect(pane.container, pane.page), contents_->size()};
+    }
+  }
+  UpdatePeekViews();
+  if (captured_) {
+    const bool start =
+        (Fresh() || !held_.empty()) && GetWidget() && GetWidget()->IsVisible();
+    captured_ = false;
+    if (start)
+      Start();
+    else
+      Finish(/*in_layout=*/true);
+    seen_.clear();
+  } else if (animation_.is_animating() &&
+             std::ranges::any_of(items_, [&](const Item& item) {
+               const auto it = final_.find(item.view->view());
+               return it != final_.end() &&
+                      gfx::RectF(it->second) != item.to.rect;
+             })) {
+    Finish(/*in_layout=*/true);
+  }
+  if (!animation_.is_animating()) {
+    if (auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
+      const gfx::Rect area = contents_->GetLocalBounds();
+      Show(backdrop, {Scaled(gfx::RectF(area), area, kBackdropScale),
+                      kBackdropScale, kBackdropOpacity});
+    }
+    if (Foreground()) {
+      auto* page = window_->GetTabStripModel()->GetActiveTab()->GetContents();
+      if (auto* origin = PeekOrigin::Of(page))
+        origin->fresh = false;
+    }
+  }
+}
+
+views::View* PaneMotion::Foreground() const {
+  auto* active = window_ ? window_->GetTabStripModel()->GetActiveTab() : nullptr;
+  if (!active || !contents_->GetViewByID(kGlanceViewId))
+    return nullptr;
+  for (const auto& [container, page] : panes_) {
+    if (page->view() &&
+        static_cast<views::WebView*>(page->view())->web_contents() ==
+            active->GetContents())
+      return container->view();
+  }
+  return nullptr;
+}
+
+void PaneMotion::UpdatePeekViews() {
+  auto* foreground = Foreground();
+  if (!foreground) {
+    Remove(plate_);
+    plate_tab_.clear();
+    return;
+  }
+  auto place = [&](views::View* view, bool above) {
+    const size_t from = contents_->GetIndexOf(view).value();
+    const size_t at = contents_->GetIndexOf(foreground).value();
+    const size_t to = from < at ? at - (above ? 0 : 1) : at + (above ? 1 : 0);
+    if (from != to)
+      contents_->ReorderChildView(view, to);
+  };
+  if (!shadow_)
+    shadow_ = contents_->AddChildView(std::make_unique<Shadow>());
+  place(shadow_, false);
+  gfx::Rect around = foreground->bounds();
+  around.Outset(kShadowReach);
+  shadow_->SetBoundsRect(around);
+
+  auto* tab = window_->GetTabStripModel()->GetActiveTab();
+  auto* page = tab->GetContents();
+  if (const std::string id = OpenTabData::Id(tab); plate_tab_ != id) {
+    Remove(plate_);
+    plate_tab_ = id;
+    // The load of a new Peek can start after its tab is added.
+    const auto* origin = PeekOrigin::Of(page);
+    if (!page->CompletedFirstVisuallyNonEmptyPaint() &&
+        (page->IsLoading() || (origin && origin->fresh)))
+      plate_ = contents_->AddChildView(std::make_unique<Plate>(page));
+  }
+  if (plate_) {
+    place(plate_, true);
+    plate_->SetBoundsRect(foreground->bounds());
+  }
+}
+
+PaneMotion::Look PaneMotion::FromLink(const gfx::Rect& link,
+                                      const std::string& source,
+                                      const gfx::Rect& bounds) const {
+  // The link in the page area: its source page is behind the Peek, back in its
+  // pane, or the page below in the stack.
+  std::optional<gfx::RectF> at;
+  auto inside = [&](const gfx::Rect& page, float scale) {
+    gfx::RectF spot(link);
+    spot.Offset(page.x(), page.y());
+    if (gfx::RectF(page).Contains(spot.CenterPoint()))
+      at = Scaled(spot, contents_->GetLocalBounds(), scale);
+  };
+  if (!link.IsEmpty()) {
+    for (const auto& [container, page] : panes_) {
+      if (!page->view() || !container->view()->GetVisible())
+        continue;
+      if (TabIn({container->view(),
+                 static_cast<views::WebView*>(page->view())}) == source) {
+        inside(PageRect(container->view(), page->view()), 1.f);
+      }
+    }
+    if (!at) {
+      const auto seen = std::ranges::find(seen_, source, &Seen::tab);
+      if (const auto page = PageBounds(source))
+        inside(*page, seen != seen_.end() && seen->dimmed ? kBackdropScale : 1.f);
+    }
+  }
+  if (!at)
+    at = Scaled(gfx::RectF(bounds), bounds, .3f);
+  Look look;
+  look.scale = std::clamp(at->width() / bounds.width(), kSmallestStart, 1.f);
+  const float width = bounds.width() * look.scale;
+  const float height = std::min(std::max(at->height(), 8.f),
+                                bounds.height() * look.scale);
+  look.rect = gfx::RectF(at->CenterPoint().x() - width / 2,
+                         at->CenterPoint().y() - height / 2, width, height);
+  look.opacity = 0.f;
+  return look;
+}
+
+PaneMotion::Look PaneMotion::BesideEdge(const gfx::Rect& bounds) const {
+  constexpr int kNear = 16;
+  const gfx::Size area = contents_->size();
+  // A sliver at the edge, not a page beyond it: the sidebar is next to the
+  // page area.
+  Look look{gfx::RectF(bounds), 1.f, 1.f};
+  if (bounds.x() > kNear && bounds.right() >= area.width() - kNear) {
+    look.rect.set_x(bounds.right() - 1);
+    look.rect.set_width(1);
+  } else if (bounds.right() < area.width() - kNear && bounds.x() <= kNear) {
+    look.rect.set_width(1);
+  } else if (bounds.y() > kNear) {
+    look.rect.set_y(bounds.bottom() - 1);
+    look.rect.set_height(1);
+  } else if (bounds.bottom() < area.height() - kNear) {
+    look.rect.set_height(1);
+  } else {
+    look.opacity = 0.f;
+  }
+  return look;
+}
+
+PaneMotion::Item& PaneMotion::Add(views::View* view, Look from, Look to) {
+  EnsureLayer(view);
+  Item item;
+  item.view = std::make_unique<views::ViewTracker>(view);
+  item.from = from;
+  item.to = to;
+  return items_.emplace_back(std::move(item));
+}
+
+views::View* PaneMotion::AddGhost(Seen& seen, bool above) {
+  auto ghost = std::make_unique<Ghost>(std::move(seen.picture));
+  ghost->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kCardRadius));
+  size_t index = contents_->children().size();
+  if (!above) {
+    for (const auto& [container, page] : panes_) {
+      if (container->view() && container->view()->GetVisible())
+        index = std::min(index,
+                         contents_->GetIndexOf(container->view()).value());
+    }
+    // The shadow of the Peek above stays on top of the page below it.
+    if (shadow_)
+      index = std::min(index, contents_->GetIndexOf(shadow_).value());
+  }
+  auto* view = contents_->AddChildViewAt(std::move(ghost), index);
+  view->SetBoundsRect(seen.bounds);
+  return view;
+}
+
+void PaneMotion::Start() {
+  // The pictures of the movement before this one are in `seen_`.
+  for (auto& item : items_) {
+    auto* view = item.view->view();
+    if (!view)
+      continue;
+    if (item.ghost)
+      contents_->RemoveChildViewT(view);
+    else
+      Reset(view);
+  }
+  items_.clear();
+  animation_.Stop();
+
+  const bool reduced = ReducedMotion();
+  auto* active = window_->GetTabStripModel()->GetActiveTab();
+  auto* root = active ? OpenTabData::From(active).parent() : nullptr;
+  const std::string shown = active ? OpenTabData::Id(active) : std::string();
+  auto* origin = active ? PeekOrigin::Of(active->GetContents()) : nullptr;
+  const bool opens = root && origin && std::exchange(origin->fresh, false);
+  bool survives = false;
+  bool arrives = false;
+  std::vector<std::string> present;
+
+  for (const auto& [container, page] : panes_) {
+    auto* view = container->view();
+    if (!view || !view->GetVisible() || !page->view())
+      continue;
+    const std::string tab =
+        TabIn({view, static_cast<views::WebView*>(page->view())});
+    if (tab.empty())
+      continue;
+    present.push_back(tab);
+    const auto target = final_.find(view);
+    const gfx::Rect bounds =
+        target == final_.end() ? view->bounds() : target->second;
+    const Look rest{gfx::RectF(bounds), 1.f, 1.f};
+    const auto seen = std::ranges::find(seen_, tab, &Seen::tab);
+    if (seen != seen_.end()) {
+      survives = true;
+      Look before = seen->look;
+      // The source page goes from behind the Peek back to its own pane, which
+      // can have a header above the page.
+      if (seen->dimmed && !held_.contains(view)) {
+        before.rect = Scaled(gfx::RectF(bounds), contents_->GetLocalBounds(),
+                             before.scale);
+      }
+      if (before != rest)
+        Add(view, before, rest);
+    } else if (root) {
+      if (opens && tab == shown) {
+        arrives = true;
+        Add(view, FromLink(origin->link, origin->source, bounds), rest)
+            .fade_end = .2;
+      }
+    } else {
+      arrives = true;
+      Add(view, BesideEdge(bounds), rest);
+    }
+  }
+
+  if (auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
+    const gfx::Rect area = contents_->GetLocalBounds();
+    const Look rest{Scaled(gfx::RectF(area), area, kBackdropScale),
+                    kBackdropScale, kBackdropOpacity};
+    std::optional<Look> before;
+    for (views::View* child : backdrop->children()) {
+      auto* page = static_cast<views::WebView*>(child)->web_contents();
+      auto* tab =
+          page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+      if (!tab)
+        continue;
+      present.push_back(OpenTabData::Id(tab));
+      const auto seen =
+          std::ranges::find(seen_, present.back(), &Seen::tab);
+      if (seen != seen_.end() && !before) {
+        survives = true;
+        before = Look{Scaled(gfx::RectF(area), area, seen->look.scale),
+                      seen->look.scale, seen->look.opacity};
+      }
+    }
+    Show(backdrop, rest);
+    if (before && *before != rest)
+      Add(backdrop, *before, rest);
+    // The buttons belong to the card and come with it.
+    if (auto* controls = contents_->GetViewByID(kPeekControlsId);
+        controls && opens && before && before->opacity != rest.opacity) {
+      Look hidden{gfx::RectF(controls->bounds()), 1.f, 0.f};
+      Look visible = hidden;
+      visible.opacity = 1.f;
+      Add(controls, hidden, visible).fade_start = .4;
+    }
+  }
+
+  // Pages that left.
+  bool leaves = false;
+  std::optional<std::pair<Look, Look>> closing;
+  gfx::Rect closing_bounds;
+  for (auto& seen : seen_) {
+    if (!survives || std::ranges::contains(present, seen.tab))
+      continue;
+    Look to = seen.look;
+    bool above = false;
+    double fade_start = 0;
+    if (seen.dimmed) {
+      to.opacity = 0.f;
+    } else if (seen.peek) {
+      auto* tab = OpenTabData::Find(seen.tab);
+      const bool below =
+          tab && root && std::ranges::contains(OpenTabData::From(root).peeks(),
+                                               tab);
+      if (!below) {
+        leaves = true;
+        above = true;
+        to = FromLink(seen.link, seen.source, seen.bounds);
+        fade_start = .6;
+        closing = {seen.look, to};
+        closing_bounds = seen.bounds;
+      }
+    } else {
+      leaves = true;
+      to = BesideEdge(seen.bounds);
+    }
+    if (reduced) {
+      to = seen.look;
+      to.opacity = above ? 0.f : to.opacity;
+      fade_start = 0;
+    }
+    auto* ghost = AddGhost(seen, above);
+    auto& item = Add(ghost, seen.look, to);
+    item.fade_start = fade_start;
+    item.ghost = true;
+    item.peek = seen.peek;
+    item.tab = seen.tab;
+    item.source = seen.source;
+    item.link = seen.link;
+  }
+
+  if (!survives || items_.empty()) {
+    Finish(/*in_layout=*/true);
+    return;
+  }
+
+  // The shadow and the cover follow their card. The shadow shows only while the
+  // card has nearly its final shape.
+  auto around = [](const Look& card) {
+    Look look = card;
+    const float reach = kShadowReach * card.scale;
+    look.rect.Outset(reach);
+    return look;
+  };
+  if (auto* foreground = Foreground()) {
+    const auto card = std::ranges::find_if(items_, [&](const Item& item) {
+      return item.view->view() == foreground;
+    });
+    if (card != items_.end()) {
+      const Look from = card->from, to = card->to;
+      const double fade_end = card->fade_end;
+      Look shadow = around(from);
+      shadow.rect.set_height((foreground->height() + 2 * kShadowReach) *
+                             from.scale);
+      shadow.opacity = 0.f;
+      auto& item = Add(shadow_, shadow, around(to));
+      item.fade_start = .5;
+      if (plate_)
+        Add(plate_, from, to).fade_end = fade_end;
+    }
+  } else if (shadow_) {
+    Look here{gfx::RectF(shadow_->bounds()), 1.f, 1.f};
+    Look gone = here;
+    if (closing && !reduced) {
+      gone = around(closing->second);
+      gone.rect.set_height((closing_bounds.height() + 2 * kShadowReach) *
+                           closing->second.scale);
+    }
+    gone.opacity = 0.f;
+    Add(shadow_, here, gone).fade_end = .4;
+  }
+
+  if (reduced) {
+    // Nothing moves. What is new or gone fades; a split is applied at once.
+    held_.clear();
+    std::erase_if(items_, [](const Item& item) {
+      return !item.ghost && item.from.opacity == item.to.opacity;
+    });
+    for (auto& item : items_) {
+      item.from.rect = item.to.rect;
+      item.from.scale = item.to.scale;
+      item.fade_start = 0;
+      item.fade_end = 1;
+    }
+  }
+  for (const auto& [container, page] : panes_) {
+    if (!reduced && container->view() && container->view()->layer()) {
+      container->view()->layer()->SetRoundedCornerRadius(
+          gfx::RoundedCornersF(kCardRadius));
+    }
+  }
+  const bool peek = opens || closing;
+  curve_ = !peek   ? gfx::Tween::FAST_OUT_SLOW_IN
+           : opens ? gfx::Tween::LINEAR_OUT_SLOW_IN
+                   : gfx::Tween::EASE_OUT;
+  animation_.SetDuration(reduced                ? kReducedFade
+                         : leaves && !arrives ? kClosing
+                                              : kOpening);
+  animation_.Start();
+  AnimationProgressed(&animation_);
+}
+
+void PaneMotion::AnimationProgressed(const gfx::Animation* animation) {
+  for (const auto& item : items_) {
+    if (auto* view = item.view->view())
+      Show(view, At(item, animation->GetCurrentValue()));
+  }
+}
+
+void PaneMotion::AnimationEnded(const gfx::Animation* animation) {
+  Finish();
+}
+
+void PaneMotion::Finish(bool in_layout) {
+  // Give a page that shrank its final layout in the same frame in which its
+  // clip goes away.
+  if (!held_.empty()) {
+    held_.clear();
+    contents_->InvalidateLayout();
+    if (!in_layout)
+      contents_->DeprecatedLayoutImmediately();
+  }
+  auto items = std::exchange(items_, {});
+  animation_.Stop();
+  for (auto& item : items) {
+    auto* view = item.view->view();
+    if (!view)
+      continue;
+    if (item.ghost)
+      contents_->RemoveChildViewT(view);
+    else if (view->GetID() == kPeekBackdropId)
+      Show(view, item.to);
+    else
+      Reset(view);
+  }
+  for (const auto& [container, page] : panes_) {
+    if (container->view() && container->view()->layer())
+      container->view()->layer()->SetRoundedCornerRadius({});
+  }
+  if (!Foreground())
+    Remove(shadow_);
+}
+
+BEGIN_METADATA(PaneMotion)
+END_METADATA
+
+void CapturePanes(views::View* contents) {
+  if (auto* motion = PaneMotion::From(contents))
+    motion->Capture();
+}
+
+void HoldPanes(const views::View* contents, views::ProposedLayout& layout) {
+  if (const auto* motion = PaneMotion::From(contents))
+    motion->Propose(layout);
+}
+
+void PanesLaidOut(views::View* contents, std::vector<Pane> panes) {
+  if (auto* motion = PaneMotion::From(contents))
+    motion->LaidOut(std::move(panes));
+}
+
+}  // namespace open_desktop

@@ -99,6 +99,7 @@ struct ToastItem {
   uint32 timeout_ms;
   uint32 revision;
   ToastPhase phase;
+  bool can_undo;
 };
 interface ToastPage {
   Update(array<ToastItem> toasts);
@@ -107,6 +108,7 @@ interface ToastHandler {
   Observe(pending_remote<ToastPage> page);
   SetHovered(string id, bool hovered);
   DismissComplete(string id, uint32 revision);
+  Undo(string id);
   SetSolidRects(array<SolidRect> rects);
 };
 

@@ -279,8 +279,11 @@ void PanelCommand(std::string_view cmd,
     auto* child = OpenLittleWindow(profile, url, container);
     if (!child)
       return std::move(reply).Run(Rejected("window"));
-    auto result = Dict().Set("window", child->GetSessionID().id());
-    if (!url.is_empty())
+    const bool little = WindowSpaces::From(child).little();
+    auto result = Dict()
+                      .Set("window", child->GetSessionID().id())
+                      .Set("is_little", little);
+    if (!url.is_empty() && little)
       return ReplyAfterRender(GetPanels(child)->Find("little"),
                               std::move(result), std::move(reply));
     return std::move(reply).Run(Success(Value(std::move(result))));

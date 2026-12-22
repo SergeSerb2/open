@@ -22,6 +22,7 @@
 #include "open/sidebar_file.h"
 #include "open/space_lock.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
@@ -40,6 +41,8 @@ class TabInterface;
 namespace open_desktop {
 
 using OpenTabId = base::Uuid;
+// The click modifier for Peek besides Shift. The key keeps its first name, so
+// that a stored choice stays valid.
 inline constexpr char kGlanceModifier[] = "open.glance.activation_modifiers";
 inline constexpr char kPreview[] = "glance";
 inline constexpr char kTabKey[] = "open.tab";
@@ -300,6 +303,15 @@ class WindowSpaces {
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
 
+// The last link that the user pressed in a page.
+struct LinkPress {
+  // A left click that has not opened anything yet.
+  bool pending = false;
+  int modifiers = 0;
+  // From the top left corner of the page. Empty when it is not known.
+  gfx::Rect link;
+};
+
 // Owned by TabModel's TabFeatures, independent of the current WebContents.
 class OpenTabData {
  public:
@@ -346,13 +358,17 @@ class OpenTabData {
     return live_folder_item_id_;
   }
   const auto& pinned_entry() const { return pinned_entry_; }
+  // The source tab of a Peek, on every level of its stack.
   tabs::TabInterface* parent() const { return parent_.get(); }
-  tabs::TabInterface* glance() const { return glance_.get(); }
+  // The open Peeks of a source tab, from the bottom to the top.
+  std::vector<tabs::TabInterface*> peeks() const;
+  tabs::TabInterface* glance() const;
   void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
   void Detach();
-  bool ConsumeGlanceClick();
-  bool ConfirmEscape(tabs::TabInterface* preview);
-  bool confirming() const { return confirmation_.IsRunning(); }
+  // Leave the stack and keep the page for Undo until `expired` runs.
+  void Dismiss(base::OnceClosure expired);
+  bool dismissed() const { return dismissal_.IsRunning(); }
+  LinkPress TakeLinkPress();
   bool grid() const { return grid_; }
   bool single_left() const { return single_left_; }
   static bool RemoveGridLeaf(const std::vector<tabs::TabInterface*>& panes,
@@ -390,8 +406,8 @@ class OpenTabData {
   class Interaction;
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
-  base::WeakPtr<tabs::TabInterface> glance_;
-  base::OneShotTimer confirmation_;
+  std::vector<base::WeakPtr<tabs::TabInterface>> peeks_;
+  base::OneShotTimer dismissal_;
   bool single_left_ = false;
   bool grid_ = false;
 
