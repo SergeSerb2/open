@@ -11,7 +11,7 @@
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
-#include "base/scoped_observation.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
@@ -1198,18 +1198,13 @@ class OpenTabData::Interaction
 
   LinkPress Take() {
     LinkPress press;
-    press.pending = mouse_.IsObserving();
+    press.pending = std::exchange(pending_, false);
     press.modifiers = modifiers_;
-    mouse_.Reset();
     // A press focuses its link. A link that wraps can have a focus rectangle
     // that says little about the place of the press.
-    const bool pressed = press.pending || base::TimeTicks::Now() - pressed_at_ <
-                                              base::Seconds(1);
     press.link = focus_;
-    if (pressed && (!focus_.Contains(point_) || focus_.height() > 120))
-      press.link = gfx::Rect(point_.x() - 60, point_.y() - 10, 120, 20);
-    if (!pressed)
-      press.modifiers = 0;
+    if (point_ && (!focus_.Contains(*point_) || focus_.height() > 120))
+      press.link = gfx::Rect(point_->x() - 60, point_->y() - 10, 120, 20);
     if (!press.link.IsEmpty()) {
       press.link.Offset(-web_contents()
                              ->GetContainerBounds()
@@ -1223,7 +1218,8 @@ class OpenTabData::Interaction
   void Reattach(tabs::TabInterface*,
                 content::WebContents*,
                 content::WebContents* replacement) {
-    mouse_.Reset();
+    EndClick(/*presented=*/false);
+    point_.reset();
     focus_ = gfx::Rect();
     Observe(replacement);
   }
@@ -1252,33 +1248,62 @@ class OpenTabData::Interaction
   }
 
   void RenderFrameDeleted(content::RenderFrameHost* frame) override {
-    if (mouse_.IsObservingSource(frame->GetRenderWidgetHost())) {
-      mouse_.Reset();
+    // A frame of the same process shares the widget of its parent.
+    auto* widget = frame->GetRenderWidgetHost();
+    if ((!frame->GetParent() ||
+         frame->GetParent()->GetRenderWidgetHost() != widget) &&
+        widgets_.IsObservingSource(widget)) {
+      widgets_.RemoveObservation(widget);
     }
+  }
+
+  // A click has the modifiers of its release.
+  void OnInputEvent(const content::RenderWidgetHost&,
+                    const blink::WebInputEvent& event,
+                    InputEventSource) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseUp)
+      modifiers_ = Modifiers(event);
   }
 
   // Mouse acknowledgements and OpenURL travel on separate pipes. Let the
   // renderer finish the click before expiring a gesture that didn't navigate.
   // A later input invalidates this callback, so it cannot clear a new click.
-  void OnInputEventAck(const content::RenderWidgetHost&,
+  void OnInputEventAck(const content::RenderWidgetHost& widget,
                        blink::mojom::InputEventResultSource,
                        blink::mojom::InputEventResultState,
                        const blink::WebInputEvent& event) override {
-    if (event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
-      web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
-          base::BindOnce(&Interaction::EndClick, weak_.GetWeakPtr()));
-    }
+    if (event.GetType() != blink::WebInputEvent::Type::kMouseUp)
+      return;
+    // The frame with the click can have a renderer of its own.
+    web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHostWithAction(
+        [&](content::RenderFrameHost* frame) {
+          if (frame->GetRenderWidgetHost() != &widget)
+            return content::RenderFrameHost::FrameIterationAction::kContinue;
+          frame->InsertVisualStateCallback(
+              base::BindOnce(&Interaction::EndClick, weak_.GetWeakPtr()));
+          return content::RenderFrameHost::FrameIterationAction::kStop;
+        });
   }
 
-  void EndClick(bool presented) { mouse_.Reset(); }
+  void EndClick(bool presented) {
+    pending_ = false;
+    widgets_.RemoveAllObservations();
+  }
+
+  static int Modifiers(const blink::WebInputEvent& event) {
+    using Input = blink::WebInputEvent;
+    return event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
+                                   Input::kMetaKey | Input::kShiftKey);
+  }
 
   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
     weak_.InvalidateWeakPtrs();
-    using Input = blink::WebInputEvent;
-    mouse_.Reset();
     auto* tab = tabs::TabInterface::GetFromContents(web_contents());
     From(tab).Use(tab);
-    if (event.GetType() != Input::Type::kMouseDown ||
+    EndClick(/*presented=*/false);
+    modifiers_ = Modifiers(event);
+    point_.reset();
+    if (event.GetType() != blink::WebInputEvent::Type::kMouseDown ||
         static_cast<const blink::WebMouseEvent&>(event).button !=
             blink::WebMouseEvent::Button::kLeft) {
       return;
@@ -1287,23 +1312,29 @@ class OpenTabData::Interaction
     if (tab->IsSplit() && !tab->IsActivated()) {
       window->GetTabStripModel()->ActivateTab(tab->GetHandle());
     }
-    modifiers_ = event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
-                                         Input::kMetaKey | Input::kShiftKey);
     point_ = gfx::ToRoundedPoint(
         static_cast<const blink::WebMouseEvent&>(event).PositionInScreen());
-    pressed_at_ = base::TimeTicks::Now();
-    mouse_.Observe(
-        web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
+    pending_ = true;
+    web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+        [this](content::RenderFrameHost* frame) {
+          auto* widget = frame->GetRenderWidgetHost();
+          if (frame->IsRenderFrameLive() && !widgets_.IsObservingSource(widget))
+            widgets_.AddObservation(widget);
+        });
   }
 
+  bool pending_ = false;
+  // Of the last input.
   int modifiers_ = 0;
-  gfx::Point point_;
-  base::TimeTicks pressed_at_;
+  // On the screen, if the last input was a left click.
+  std::optional<gfx::Point> point_;
   gfx::Rect focus_;
   bool pending_restore_;
-  base::ScopedObservation<content::RenderWidgetHost,
-                          content::RenderWidgetHost::InputEventObserver>
-      mouse_{this};
+  // Every widget of the page during a left click.
+  base::ScopedMultiSourceObservation<
+      content::RenderWidgetHost,
+      content::RenderWidgetHost::InputEventObserver>
+      widgets_{this};
   base::CallbackListSubscription discarded_;
   base::WeakPtrFactory<Interaction> weak_{this};
 };
@@ -1315,7 +1346,7 @@ LinkPress OpenTabData::TakeLinkPress() {
 std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
   std::vector<tabs::TabInterface*> open;
   for (const auto& peek : peeks_) {
-    if (peek)
+    if (peek && !From(peek.get()).dismissed())
       open.push_back(peek.get());
   }
   return open;
@@ -1324,31 +1355,6 @@ std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
 tabs::TabInterface* OpenTabData::glance() const {
   const auto open = peeks();
   return open.empty() ? nullptr : open.back();
-}
-
-void OpenTabData::Attach(tabs::TabInterface* parent,
-                         tabs::TabInterface* preview) {
-  Detach();
-  parent_ = parent->GetWeakPtr();
-  From(parent).peeks_.push_back(preview->GetWeakPtr());
-  Save(preview);
-}
-
-void OpenTabData::Detach() {
-  dismissal_.Stop();
-  if (parent_) {
-    std::erase_if(From(parent_.get()).peeks_, [this](const auto& peek) {
-      return !peek || &From(peek.get()) == this;
-    });
-  }
-  parent_.reset();
-}
-
-void OpenTabData::Dismiss(base::OnceClosure expired) {
-  auto parent = parent_;
-  Detach();
-  parent_ = parent;
-  dismissal_.Start(FROM_HERE, base::Seconds(5), std::move(expired));
 }
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)

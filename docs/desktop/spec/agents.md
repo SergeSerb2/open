@@ -48,9 +48,10 @@ Read is not harmless: the agent opens addresses with the person's sign-ins, and 
 
 ## Tools
 
-`tabs` · `open` · `read` · `snapshot` · `click` · `type` · `select` · `scroll` · `wait` · `screenshot` · `download` · `upload` · `site` (the page's own tools) · `cookies`
+`open` · `read` · `click` · `fill` · `press` · `scroll` · `wait` · `screenshot` · `tabs` · `site` (the page's own tools) · `upload` · `cookies`
 
-- `read` and `snapshot` use the accessibility tree, with frames and shadow roots. They take `after` (next part) and `changed` (only new lines). Actions take `then`, which saves a call.
+- A page is one text with its controls in it. It comes from the accessibility tree, with frames and shadow roots. Actions return what changed. Each cut says what is missing. Details: [agent-cli.md](../agent-cli.md).
+- `fill` sends one browser command for each field and one for the submit, so every rule of the browser sees every step.
 - `upload` opens the system dialog, which names the agent and the site. The person picks. The agent learns only file names.
 - Every error names the next step.
 

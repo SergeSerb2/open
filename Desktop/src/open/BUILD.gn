@@ -43,6 +43,16 @@ source_set("ui") {
   ]
 }
 
+# The page's drop hook uses this file, so it must not depend on that code.
+source_set("sidebar_drop") {
+  public = [ "sidebar_drop.h" ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+  ]
+}
+
 config("sparkle_headers") {
   include_dirs = [ "third_party" ]
 }
@@ -140,6 +150,7 @@ source_set("sidebar_file") {
 
 source_set("tab_data") {
   sources = [
+    "peek_stack.h",
     "sidebar_store.h",
     "space_lock.h",
     "tab_data.cc",
@@ -190,6 +201,7 @@ source_set("tab_actions") {
     "device_sync.h",
     "peek.cc",
     "peek.h",
+    "peek_stack.cc",
     "share.cc",
     "share.h",
     "shortcuts.cc",

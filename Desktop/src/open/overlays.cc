@@ -67,10 +67,12 @@
 #include "open/menu_bar.h"
 #include "open/panels.h"
 #include "open/peek.h"
+#include "open/peek_stack.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/tab_drag.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
@@ -98,7 +100,6 @@
 #if defined(USE_AURA)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
-#include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
@@ -863,9 +864,7 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
     // shortcut handling is suspended this fails, and the next window activation
     // tries again.
     const auto binding = FindEffectiveShortcut(profile, "new-little-window");
-    const ui::Accelerator key(
-        binding ? static_cast<ui::KeyboardCode>(binding->code) : ui::VKEY_UNKNOWN,
-        ui::WebEventModifiersToEventFlags(binding ? binding->modifiers : 0));
+    const ui::Accelerator key = binding ? binding->Key() : ui::Accelerator();
     if (registered_ && key != key_) {
       listener->UnregisterAccelerators(this);
       registered_ = false;
@@ -1283,6 +1282,18 @@ class Host : public views::View,
     reveal.SetHold(Hold::kUserShow, false);
     reveal.SetHold(Hold::kHover, false);
   }
+  void DragOut(std::vector<std::string> ids,
+               mojom::DragPicturePtr picture,
+               base::OnceCallback<void(mojom::DragEnd)> done) override {
+    open_desktop::DragOut(view_, std::move(ids), std::move(picture),
+                          std::move(done));
+  }
+  mojom::DragOfferPtr CurrentDrag() override {
+    return open_desktop::CurrentDrag(view_);
+  }
+  std::string OpenDropped(const MoveTarget& target) override {
+    return open_desktop::OpenDropped(view_, target);
+  }
   void SyncZOrder() {
     if (!view_)
       return;
@@ -1379,7 +1390,7 @@ class Host : public views::View,
         base::BindOnce(
             [](base::WeakPtr<BrowserWindowInterface> window, std::string tab) {
               if (window)
-                UndoPeek(window.get(), tab);
+                PeekStack::Undo(window.get(), tab);
             },
             window()->GetWeakPtr(), tab));
   }

@@ -449,6 +449,32 @@ const flows = {
     return `${once} of ${all.length} icons fit at once`;
   },
 
+  // A switch between the end of a slide and its late `scrollend` wins. A fast
+  // second shortcut, or Escape in a drag, can hit that moment.
+  async switch_at_slide_end(page) {
+    await page.enter('travel');
+    await page.evaluate(`window.late = 0;
+      const scrollTo = pager.scrollTo.bind(pager);
+      window.addEventListener('scrollend', event => {
+        if (!late++) {
+          // Hold the event back until the next slide has started.
+          event.stopImmediatePropagation();
+          pager.scrollTo = options => {
+            delete pager.scrollTo;
+            scrollTo(options);
+            queueMicrotask(() => pager.dispatchEvent(new Event('scrollend')));
+          };
+          demo.actions.switchSpace('travel');
+        }
+      }, {capture: true});
+      demo.actions.switchSpace('reading'); 0`);
+    await sleep(1200);
+    assert(await page.evaluate('late') > 2, 'the late end and the end of the slide back');
+    assert.deepEqual(await page.settled(), [], 'no fingers moved the pager');
+    assert.equal(await page.active(), 'travel');
+    assert.equal(await page.index(), 2);
+    assert.equal(await page.evaluate("pager.hasAttribute('moving')"), false);
+  },
   // Only the active page takes focus and the pointer.
   async inactive_pages(page) {
     await page.enter('travel');
