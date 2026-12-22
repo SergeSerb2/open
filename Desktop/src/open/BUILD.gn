@@ -115,6 +115,7 @@ source_set("surfaces") {
   ]
   public_deps = [ ":content_card" ]
   deps = [
+    ":space_theme",
     ":ui",
     ":tab_actions",
     "//chrome/browser/ui/tabs:tab_strip",
@@ -133,6 +134,7 @@ source_set("surfaces") {
     "//ui/base/metadata",
     "//ui/color",
     "//ui/gfx/geometry",
+    "//ui/native_theme",
     "//ui/views",
     "//ui/views/controls/webview",
   ]

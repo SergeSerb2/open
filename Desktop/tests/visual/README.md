@@ -31,7 +31,28 @@ An SSH session has no Screen Recording permission. The recorder runs under `~/Ap
 - `pointer.m` gives Open a virtual pointer for hover and drag. It is preloaded into the test process and sends events inside it. The system pointer does not move and the app is not changed. `--no-pointer` starts Open without it, to rule it out as a cause.
 - `pages.py` serves pages with a magenta frame at the viewport edges, so a frame shows where the painted page ends.
 - `detect.py` explains each kind of fault at the top of the file.
-- A step can say what its picture must show (`Journey.expect` in `journeys.py`). `glance` and `split-view` use this for three defects of the first Mac builds: a preview page that ends inside its card (`band`), a gray plate at full size before the page (`plate`), and closing a preview or making and closing a split without movement (`snap`). `positions` in the output is the number of pictures between start and end.
+- A step can say what its picture must show with `Journey.expect` in `journeys.py`. The pane checks below use the colored fixtures. `positions` counts pictures between start and end.
+
+## Pane and drag checks
+
+- `glance` checks the growing card for white even when it moves (`white`), a card that appears at full size (`plate`), and missing page edges at rest (`band`). Both Escape and a page calling `window.close()` must shrink the card (`snap`) and restore contrast outside it gradually (`backdrop`).
+- `split-view` checks that the page borders move through at least three distinct positions on create and close. In Open, the sidebar rows must change by the time the panes reach their destination (`late-row`). During each divider drag the rightmost magenta border must stay within one point of its original position (`edge-slip`).
+- Use `peek_flows.py` in the e2e directory for `fills`, `split_sizes`, `interrupt`, `split_interrupted` and `idle`. These check page layout and what remains after a second action.
+
+### Reading the drag flags
+
+Compare the dragged label and the neighboring labels across each marked range. In the M1 recording of 983da30ef, the following flags are expected. Frame numbers refer to the original capture, not the resampled movie.
+
+| Frames | What crosses the detector box |
+| --- | --- |
+| 253–266 | Page e travels up over Page a. Page a slides down to fill the gap. |
+| 460–468 | Page d returns up the list past Page a as the pointer reverses. |
+| 493–502 | Page d reaches the top and turns back toward the second row. Page e moves aside. |
+| 679–691 | Page c crosses the rows above it on the way to Folder. |
+| 697–705 | The card crosses the separator and Folder gains its target outline. |
+| 1046–1050 | The new Space lights up behind the stationary card. The timed glow is `open-light` in `sidebar.css`. |
+
+The input path is in `Drag.steps` in `journeys.py`. Keep inspecting future flags against their own frames.
 
 ## Read a verdict
 
@@ -44,7 +65,7 @@ FAIL means that the picture shows a fault, not that Open is worse: compare with 
 - `window-resize` sets the window frame at each refresh. It is not the system's live resize with a held mouse button.
 - `drag` stays in the sidebar. Past its edge the app starts a system drag, which follows the real mouse. The manual steps are in `Desktop/tests/e2e/drag_flows.py`.
 - Zen shows its drag feedback for `tab-drag`, but a Marionette drag does not finish the drop.
-- In `split-view` the page edges belong to two pages. When one border is clipped for a refresh in a resize step, the detector reads the other page's edge and reports a `reverse` of hundreds of points. Look at the frame; the real effect is a few points. Steps with `grows`, `shrinks` or `moves` do not judge `reverse` on page edges; for a preview they judge how much of its card is covered.
+- A clipped outer border can make the divider look like the right edge. During a split resize, read `edge-slip` for this case. A step with `grows`, `shrinks` or `moves` can show several pages at once, so it does not judge `reverse` on page edges. For a preview it measures how much of the card is covered.
 - `band` does not check the top of a split pane, because a pane can have its own address row there.
 - The control step `bad-flash-1-frame` is not visible in Open's recording although no refresh was missed there; Zen shows it. One-refresh faults are found in Open in other journeys, but a PASS does not exclude one.
 - `flicker`, `jump` and `reverse` can also mark normal fast motion, such as a list row that closes up or a panel that scales in and settles. Look at `events.jpg` before you call it a defect.
