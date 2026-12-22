@@ -56,6 +56,38 @@ constexpr std::string_view kSignInPathEnds[] = {
 constexpr std::string_view kSignInPathStarts[] = {"/adfs/ls", "/o/oauth2/",
                                                   "/saml2/"};
 
+// Hosts of payment providers that take the payment on their own pages.
+constexpr std::string_view kPaymentHosts[] = {
+    "billing.stripe.com",
+    "buy.paddle.com",
+    "buy.stripe.com",
+    "checkout.paddle.com",
+    "checkout.razorpay.com",
+    "checkout.shopify.com",
+    "checkout.stripe.com",
+    "commerce.coinbase.com",
+    "invoice.stripe.com",
+    "pay.gocardless.com",
+    "pay.google.com",
+    "pay.klarna.com",
+    "payments.amazon.com",
+    "paypal.com",
+    "secure.worldpay.com",
+    "shop.app",
+    "www.paypal.com",
+};
+// The first part of a path.
+constexpr std::string_view kPaymentPaths[] = {"checkout", "checkouts", "pay",
+                                              "payment", "payments"};
+
+bool IsPayment(const GURL& url) {
+  const std::string path = base::ToLowerASCII(url.path().substr(0, 64));
+  const std::string_view first =
+      std::string_view(path).substr(std::min<size_t>(path.size(), 1));
+  return std::ranges::contains(kPaymentHosts, url.host()) ||
+         std::ranges::contains(kPaymentPaths, first.substr(0, first.find('/')));
+}
+
 bool IsSignInHost(const GURL& url) {
   const std::string_view host = url.host();
   return std::ranges::contains(kSignInHosts, host) ||
@@ -66,7 +98,8 @@ bool IsSignInHost(const GURL& url) {
          });
 }
 
-bool HasSignInRequest(const GURL& url) {
+// The request to a provider, or its answer.
+bool HasSignInExchange(const GURL& url) {
   std::string path = base::ToLowerASCII(url.path().substr(0, 512));
   if (std::ranges::any_of(kSignInPathStarts, [&](std::string_view start) {
         return path.starts_with(start);
@@ -83,6 +116,8 @@ bool HasSignInRequest(const GURL& url) {
   // OAuth and SAML have fixed parameter names on any path.
   bool client = false;
   bool answer = false;
+  bool code = false;
+  bool state = false;
   std::string_view query = url.query();
   for (int count = 0; !query.empty() && count < 128; ++count) {
     const size_t end = query.find('&');
@@ -93,7 +128,9 @@ bool HasSignInRequest(const GURL& url) {
       return true;
     client |= name == "client_id";
     answer |= name == "redirect_uri" || name == "response_type";
-    if (client && answer)
+    code |= name == "code";
+    state |= name == "state";
+    if ((client && answer) || (code && state))
       return true;
     query = end == std::string_view::npos ? std::string_view()
                                           : query.substr(end + 1);
@@ -123,8 +160,9 @@ void PeekOrigin::Set(content::WebContents* page,
                     std::make_unique<PeekOrigin>(std::move(source), link));
 }
 
-bool IsSignInFlow(const GURL& from, const GURL& to) {
-  return IsSignInHost(from) || IsSignInHost(to) || HasSignInRequest(to);
+bool NeedsTab(const GURL& url) {
+  return url.SchemeIsHTTPOrHTTPS() &&
+         (IsSignInHost(url) || HasSignInExchange(url) || IsPayment(url));
 }
 
 bool PeeksOtherSite(Profile* profile,
@@ -136,8 +174,7 @@ bool PeeksOtherSite(Profile* profile,
          from.SchemeIsHTTPOrHTTPS() && to.SchemeIsHTTPOrHTTPS() &&
          !net::registry_controlled_domains::SameDomainOrHost(
              from, to,
-             net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES) &&
-         !IsSignInFlow(from, to);
+             net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
 }
 
 bool PeeksWithModifiers(Profile* profile, int modifiers) {
