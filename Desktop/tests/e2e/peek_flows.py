@@ -16,7 +16,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import ProtocolError, wait_until
 from scenarios.p0 import bootstrap_start, flatten_tree_tabs
-from scenarios.p1 import set_click, set_element
+from scenarios.p1 import lib_element, set_click, set_element
 
 LIMIT = 5
 UNDO_SECONDS = 5
@@ -66,6 +66,24 @@ class Flows:
         time.sleep(0.5)
         state = self.state()
         assert not state["glance"] and state["content"]["tab"] == tab, (why, state["glance"])
+
+    def opened(self, source, url, why):
+        """The link opened in one normal tab beside its source, and no Peek came."""
+        tab = wait_until(lambda: (t := self.state()["content"]["tab"]) != source and t, timeout=5, what=why)
+        self.stays(tab, url, why)
+        assert self.url(source) == self.fixtures.url("peek-src"), (why, "the source page left its place")
+        return tab
+
+    def add(self, tab, html):
+        self.call("page.eval", target={"tab": tab},
+                  js=f"document.body.insertAdjacentHTML('afterbegin', {json.dumps(html)}); true")
+
+    def rows(self):
+        return [t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]
+
+    def shown(self, tab, depth):
+        return wait_until(lambda: (g := self.state()["glance"]) and (g["tab"], g["depth"]) == (tab, depth),
+                          timeout=5, what=f"Peek {depth} on top")
 
     def gone(self, tab):
         try:
@@ -142,6 +160,102 @@ class Flows:
         wait_until(lambda: len(self.call("window.list")) == 2, timeout=5, what="Shift+click opens a window again")
         assert not self.state()["glance"]
 
+    def check_forms(self):
+        """A form never opens a Peek, and its data arrives."""
+        for method, path, answer in (("get", "/p/form", "/p/form?q=1"), ("post", "/route-post", "/route-post")):
+            for target in ("_self", "_blank"):
+                tab = self.source("pinned")
+                self.add(tab, f'<form method="{method}" action="{self.other}{path}" target="{target}">'
+                              '<input name="q" value="1"><button id="send">Send</button></form>')
+                self.click(tab, "#send")
+                why = f"a {method} form with target {target}"
+                if target == "_self":
+                    self.stays(tab, self.other + answer, why)
+                    page = tab
+                else:
+                    page = self.opened(tab, self.other + answer, why)
+                if method == "post":
+                    assert self.call("page.eval", target={"tab": page},
+                                     js="document.querySelector('#received').textContent") == "q=1", why
+
+    def check_form_modifier(self):
+        """Shift asks for a Peek only on a link. On a form it keeps Chromium's meaning."""
+        tab = self.source()
+        self.add(tab, f'<form action="{self.other}/p/form"><input name="q" value="1"><button id="send">Send</button></form>')
+        self.click(tab, "#send", "Shift")
+        page = wait_until(lambda: next((w["active_tab"] for w in self.call("window.list") if w["id"] != self.window), None),
+                          timeout=5, what="a window for the form")
+        self.browser.wait_for_load(page, expected_url=self.other + "/p/form?q=1")
+        assert not self.state()["glance"] and self.url(tab) == self.fixtures.url("peek-src")
+
+    def check_sign_in_and_payment(self):
+        """The pages that need a tab, in both directions and behind a redirect."""
+        signin = self.other + "/p/oauth/authorize"
+        for path, end in (("/p/oauth/authorize", signin), ("/checkout/cart", self.other + "/checkout/cart"),
+                          ("/to-signin", signin)):
+            for target in ("_self", "_blank"):
+                tab = self.source("pinned")
+                before = len(self.rows())
+                self.add(tab, f'<a id="to" target="{target}" href="{self.other}{path}">Go</a>')
+                self.click(tab, "#to")
+                if target == "_self":
+                    self.stays(tab, end, path)
+                    assert len(self.rows()) == before, (path, "a second page stayed open")
+                else:
+                    self.opened(tab, end, path)
+                    assert len(self.rows()) == before + 1, path
+                assert not self.undo_offers(), path
+        tab = self.source("pinned", path="p/oauth/authorize")
+        self.add(tab, f'<a id="back" href="{self.other}/p/alt">Signed in</a>')
+        self.click(tab, "#back")
+        self.stays(tab, self.other + "/p/alt", "the way back from a sign-in page")
+
+    def check_old_modifier(self):
+        """The Shift of an earlier click does not count for a later Enter, which alone opens a Peek here."""
+        tab = self.source("pinned")
+        self.click(tab, "h1", "Shift")
+        self.call("page.eval", target={"tab": tab}, js="document.querySelector('#blank').focus(); true")
+        self.key("Enter")
+        self.peek(tab, self.other + "/p/blank")
+
+    def check_frame(self):
+        """A click in a frame of another site, which has its own process."""
+        tab = self.source()
+        self.add(tab, f'<iframe id="frame" width="300" height="200" src="{self.other}/peek-frame" '
+                      'onload="document.documentElement.dataset.framed = 1"></iframe>')
+        wait_until(lambda: self.call("page.eval", target={"tab": tab}, js="document.documentElement.dataset.framed"),
+                   timeout=5, what="the frame")
+        time.sleep(0.5)  # The first frame on screen.
+        self.click(tab, "#frame", "Shift")
+        self.peek(tab, self.other + "/p/glance-target")
+
+    def check_opens_once(self):
+        """The user leaves the tab while its link opens. The link is not lost."""
+        for delay in (0, 0.02, 0.05, 0.1, 0.2):
+            tab = self.source("pinned")
+            self.click(tab, "#cross")
+            time.sleep(delay)
+            self.call("tab.activate", window=self.window, tab=self.root)
+            time.sleep(1)
+            self.call("tab.activate", window=self.window, tab=tab)
+            time.sleep(0.5)
+            glance, here = self.state()["glance"], self.url(tab) == self.other + "/p/alt"
+            assert bool(glance) != here, (delay, glance, self.url(tab))
+            if glance:
+                assert self.url(glance["tab"]) == self.other + "/p/alt", glance
+
+    def check_alt_download(self):
+        """Without a Peek on Alt, Alt+click saves the target as in Chromium."""
+        self.call("pref.set", name="glance.activation_modifiers", value="none")
+        tab = self.source()
+        self.click(tab, "#same", "Alt")
+        time.sleep(0.5)
+        state = self.state()
+        assert not state["glance"] and not state["split"] and state["content"]["tab"] == tab, state
+        assert self.url(tab) == self.fixtures.url("peek-src")
+        self.call("library.toggle", window=self.window, tab="downloads")
+        lib_element(self.browser, self.window, ".download-row")
+
     def check_settings(self):
         self.call("settings.open", pane="links")
         for pref, link, modifiers in (("peek-other-sites", "#cross", ()), ("peek-shift", "#same", ("Shift",))):
@@ -184,8 +298,68 @@ class Flows:
         self.key("Escape")
         wait_until(lambda: not self.state()["glance"], timeout=3, what="stack closed")
         assert self.state()["content"]["tab"] == root
-        rows = [t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]
-        assert not set(peeks) & set(rows), rows
+        assert not set(peeks) & set(self.rows()), self.rows()
+
+    def check_full_stack_new_tab(self):
+        """A link with its own target follows the same rule in a full stack."""
+        root, peeks = self.stack(LIMIT)
+        before = len(self.rows())
+        self.add(peeks[-1], f'<a id="out" target="_blank" href="{self.other}/p/alt">Other site</a>')
+        self.click(peeks[-1], "#out")
+        self.browser.wait_for_load(peeks[-1], expected_url=self.other + "/p/alt")
+        time.sleep(0.5)
+        self.shown(peeks[-1], LIMIT)
+        assert len(self.rows()) == before, self.rows()
+
+    def check_page_closes_itself(self):
+        """A page that closes itself uncovers the page under it. There is nothing to undo."""
+        root, (low, top) = self.stack(2)
+        for page, under in ((top, low), (low, root)):
+            self.call("page.eval", target={"tab": page}, js="setTimeout(() => window.close()); true")
+            wait_until(lambda: self.gone(page), timeout=5, what="the page closed itself")
+            wait_until(lambda: self.state()["content"]["tab"] == under, timeout=3, what="the page under it")
+            assert not self.undo_offers(), self.state()["toasts"]
+        assert not self.state()["glance"]
+
+    def check_page_asks(self):
+        """A page that asks before it closes stays until the answer. Undo comes after it."""
+        root, (low, top) = self.stack(2)
+        self.click(top, "h1")  # Chromium asks only after a click in the page.
+        self.call("page.eval", target={"tab": top}, js="(onbeforeunload = event => event.preventDefault(), 1)")
+        self.key("Escape")
+        time.sleep(UNDO_SECONDS + 1)
+        assert not self.gone(top) and not self.undo_offers(), "Undo was on offer before the answer"
+        self.key("Escape")  # Cancel.
+        time.sleep(0.5)
+        self.shown(top, 2)
+        assert not self.undo_offers(), "Undo for a page that stayed"
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("Enter")  # Leave.
+        wait_until(lambda: self.gone(top), timeout=5, what="the page closed")
+        [back] = wait_until(self.undo_offers, timeout=3, what="Undo offered")
+        self.shown(low, 1)
+        self.press_undo(back)
+        self.shown(back, 2)
+        self.browser.wait_for_load(back, expected_url=self.fixtures.url("p/glance-target"))
+
+    def check_other_window(self):
+        """The source moves to another window: its open Peek goes with it, the closed one ends."""
+        root, (low, top) = self.stack(2)
+        self.key("Escape")
+        wait_until(lambda: self.undo_offers() == [top], timeout=3, what="Undo offered")
+        first, second = self.window, self.call("window.new")["window"]
+        self.call("tab.activate", window=second, tab=root)
+        wait_until(lambda: self.gone(top), timeout=2, what="no hidden page stays behind")
+        assert not self.undo_offers(), "Undo without a page"
+        self.window = second
+        self.shown(low, 1)
+        self.key("Escape")
+        wait_until(lambda: self.undo_offers() == [low], timeout=3, what="Undo in the new window")
+        self.call("window.close", window=second)
+        wait_until(lambda: self.gone(low), timeout=3, what="the page closes with its window")
+        self.window = first
+        assert not self.undo_offers()
 
     def check_undo(self):
         root, (low, top) = self.stack(2)
@@ -232,6 +406,18 @@ class Flows:
         time.sleep(0.6)
         assert self.size(tab)[0] == self.region(f"pane:{tab}")[0]
 
+    def check_idle(self):
+        """No animation stays alive after a Peek that was closed before its page came."""
+        tab = self.source(path="peek-size")
+        for _ in range(3):
+            self.click(tab, "#g", "Shift")
+            wait_until(lambda: self.state()["glance"], timeout=5, interval=0.01, what="Peek")
+            self.key("Escape")
+        wait_until(lambda: not self.undo_offers(), timeout=8, what="Undo ended")
+        time.sleep(1)
+        idle = self.call("perf.idle_state", window=self.window)
+        assert not idle["vsync_enabled"], idle
+
     # Page sizes with motion on.
 
     def check_fills(self):
@@ -266,6 +452,26 @@ class Flows:
         shown = self.state()["content"]["tab"]
         assert self.sizes(shown)[-1] == before[shown][-1], (self.sizes(shown), before[shown])
 
+    def check_split_interrupted(self):
+        """A split changes again while its panes still move."""
+        tabs = [self.source(path="peek-size") for _ in range(3)]
+        for delay in (0, 0.03, 0.08):
+            self.call("split.create", tabs=tabs[:2], layout="vsep")
+            time.sleep(delay)
+            self.call("tab.activate", window=self.window, tab=tabs[2])
+            time.sleep(delay)
+            self.call("tab.activate", window=self.window, tab=tabs[0])
+            time.sleep(delay)
+            self.key("Accel+Alt+U")
+            wait_until(lambda: not self.state()["split"], timeout=3, interval=0.01, what="split closed")
+            self.call("split.create", tabs=tabs[:2], layout="hsep")
+            time.sleep(0.8)
+            for tab in tabs[:2]:
+                page, pane = self.size(tab), self.region(f"pane:{tab}")
+                assert abs(page[0] - pane[0]) <= 1, (delay, page, pane)
+            self.key("Accel+Alt+U")
+            wait_until(lambda: not self.state()["split"], timeout=3, what="split closed")
+
     # Split View and the sidebar.
 
     def check_split_from_essential(self):
@@ -281,6 +487,18 @@ class Flows:
         self.browser.wait_for_load(left, expected_url=self.fixtures.url("peek-src"))
         essential = self.call("tab.get", tab=tab)
         assert essential["kind"] == "essential" and essential["split"] is None, essential
+
+    def check_split_closes_stack(self):
+        """The source page is on screen again, so nothing of its stack stays behind it."""
+        tab = self.source("essential")
+        self.click(tab, "#cross")
+        low = self.peek(tab, self.other + "/p/alt")
+        self.click(low, "#g", "Shift")
+        top = self.peek(tab, self.other + "/p/glance-target", 2)
+        self.call("command.run", window=self.window, action="glance-split")
+        state = wait_until(lambda: (s := self.state())["split"] and not s["glance"] and s, timeout=5, what="split")
+        assert state["split"]["panes"][1]["tab"] == top, state["split"]
+        wait_until(lambda: self.gone(low), timeout=3, what="the lower Peek closed")
 
     def badges(self):
         return self.call("page.eval", target={"surface": "sidebar", "window": self.window}, js=

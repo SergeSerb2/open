@@ -111,11 +111,8 @@ const tasks = {
   'Find a fact in a long article': {
     expect: '1874',
     async open(t) {
-      let text = await t.call('open', {url: at('/article'), then: 'read'});
-      for (let after = 4000; !text.includes('1874'); after += 4000) {
-        text = await t.call('read', {after: Number(text.match(/after[^\d]*(\d+)/)?.[1] ?? after)});
-      }
-      return text;
+      await t.call('open', {url: at('/article')});
+      return t.call('read', {find: 'bridge opened'});
     },
     async old(t) {
       await t.call('open', at('/article'));
@@ -130,8 +127,8 @@ const tasks = {
   'Search and read the results': {
     expect: 'mojo guide 14',
     async open(t) {
-      const text = await t.call('open', {url: at('/search'), then: 'snapshot'});
-      return t.call('type', {ref: ref(text, 'Search'), text: 'mojo', key: 'Enter', then: 'read'});
+      await t.call('open', {url: at('/search')});
+      return t.call('fill', {fields: [{ref: 'Search', value: 'mojo'}], submit: 'Enter'});
     },
     async old(t) {
       await t.call('open', at('/search'));
@@ -150,8 +147,8 @@ const tasks = {
     expect: 'Cart: 1 item, Copper kettle',
     async open(t) {
       await t.call('open', {url: at('/shop')});
-      const text = await t.call('snapshot', {find: 'kettle'});
-      return t.call('click', {ref: ref(text, 'Add to cart'), then: 'read'});
+      const text = await t.call('read', {find: 'copper kettle'});
+      return t.call('click', {ref: text.match(/"Add to cart"\]\((@\d+)/)[1]});
     },
     // The older tool gives no name to tell 40 equal buttons apart, so the
     // agent has to count them.
@@ -171,13 +168,9 @@ const tasks = {
   'Fill a form with five fields': {
     expect: 'Ada/ada@example.org/Japan/true/Hello',
     async open(t) {
-      const text = await t.call('open', {url: at('/form'), then: 'snapshot'});
-      await t.call('type', {ref: ref(text, 'Name'), text: 'Ada'});
-      await t.call('type', {ref: ref(text, 'Email'), text: 'ada@example.org'});
-      await t.call('select', {ref: ref(text, 'Country'), options: ['Japan']});
-      await t.call('click', {ref: ref(text, 'Keep me')});
-      await t.call('type', {ref: ref(text, 'Note'), text: 'Hello'});
-      return t.call('click', {ref: ref(text, 'Check'), then: 'read'});
+      await t.call('open', {url: at('/form')});
+      return t.call('fill', {fields: [{ref: 'Name', value: 'Ada'}, {ref: 'Email', value: 'ada@example.org'},
+        {ref: 'Country', value: 'Japan'}, {ref: 'Keep me posted', value: 'true'}, {ref: 'Note', value: 'Hello'}], submit: 'Check'});
     },
     old: null,  // It cannot choose from a list.
     async playwright(t) {
@@ -193,8 +186,8 @@ const tasks = {
   'Wait for a build and read the result': {
     expect: 'Build passed in 42 s',
     async open(t) {
-      await t.call('open', {url: at('/build'), then: 'read'});
-      return t.call('wait', {text: 'passed', then: 'read'});
+      await t.call('open', {url: at('/build')});
+      return t.call('wait', {text: 'passed'});
     },
     async old(t) {
       await t.call('open', at('/build'));
