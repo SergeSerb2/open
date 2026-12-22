@@ -11,7 +11,7 @@
   /* The scene has its own light, so its texts do not follow the system. */
   color-scheme: dark;
   --shade: var(--open-on-sun);
-  background: var(--shade) url(dark.webp) center / cover;
+  background: var(--shade) url(dark.jpg) center / cover;
   color: var(--open-ink);
   font: 500 14px system-ui;
 
