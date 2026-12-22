@@ -58,6 +58,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/app_menu/action_app_menu.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -118,6 +119,7 @@
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/accessibility/platform/ax_platform_node_delegate.h"
+#include "ui/actions/actions.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -3399,14 +3401,26 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                      ->toolbar_button_provider()
                      ->GetAppMenuControl();
     menu->ShowMenu();
-    auto* row = menu->GetRootMenuItemViewForTesting()->GetMenuItemByID(
-        item == "basics" ? kActionChromeTips : kActionChromeWhatsNew);
-    const bool offered = row && row->GetEnabled();
-    // What a click on the row does, with its count in the metrics.
-    if (offered) {
-      menu->ExecuteCommandForTesting(
-          item == "basics" ? IDC_CHROME_TIPS : IDC_CHROME_WHATS_NEW, 0);
+    const int command = item == "basics" ? IDC_CHROME_TIPS : IDC_CHROME_WHATS_NEW;
+    bool offered = false;
+    if (auto* action_menu = menu->GetActionAppMenuForTesting()) {
+      // The action menu registers footer buttons in its command map. They
+      // share a single MenuItemView and have no individual menu rows.
+      const auto& entries = action_menu->command_to_action_map_for_testing();
+      auto entry = entries.find(item == "basics" ? kActionChromeTips
+                                                 : kActionChromeWhatsNew);
+      if (entry != entries.end()) {
+        auto* action = entry->second->GetActionItem();
+        offered = action->GetVisible() && action->GetEnabled();
+      }
+    } else {
+      auto* row =
+          menu->GetRootMenuItemViewForTesting()->GetMenuItemByID(command);
+      offered = row && row->GetVisible() && row->GetEnabled();
     }
+    // What a click on the row does, with its count in the metrics.
+    if (offered)
+      menu->ExecuteCommandForTesting(command, 0);
     menu->CloseMenu();
     return std::move(reply).Run(
         offered ? Success() : Error("not_visible", "The menu has no such item"));
