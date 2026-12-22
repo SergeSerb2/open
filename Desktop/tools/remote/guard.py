@@ -86,7 +86,7 @@ def run(result):
     status = None
     free = 0
     # The proof replays four compiler commands on the host.
-    limit = 8 if "proof" in sys.argv[1:] else 12
+    limit = 8 if any(arg.endswith("/compare.sh") for arg in sys.argv[1:]) else 12
     try:
         while not result.exists():
             pressure, load, free = sample()

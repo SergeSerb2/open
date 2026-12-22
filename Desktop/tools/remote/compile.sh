@@ -13,23 +13,25 @@ mkdir -p "$log"
 cd src
 cmp "$kit/args.gn" out/Open/args.gn
 # Siso creates a separate semaphore per Ninja pool, capped by local_jobs.
-# Allow at most two declared pools plus console, default, rewrap and scanner.
-# Preprocessing encloses dependency scanning. All six limits are one.
-find out/Open -name '*.ninja' -type f -print0 | xargs -0 awk '/^pool / {print $2}' > "$log/pools"
+# Mac GN declares action, apple_bundle and link. The other three slots
+# are default, console and scanner. Reject rules which would route local
+# work through a separate rewrapper semaphore. Siso's native REAPI uses
+# remote_wrapper on the worker, independent of use_remote_exec_wrapper.
+find out/Open -name '*.ninja' -type f -print0 | xargs -0 awk '/^pool / {print $2}' | LC_ALL=C sort > "$log/pools"
 cat "$log/pools"
-test "$(wc -l < "$log/pools")" -le 2
+printf '%s\n' build_toolchain_action_pool build_toolchain_apple_bundle_pool build_toolchain_link_pool |
+  cmp - "$log/pools"
+find build/config/siso -name '*.star' -type f -print0 |
+  xargs -0 awk '/use_remote_exec_wrapper/ {print FILENAME; exit 1}'
 export SISO_LIMITS=step=192,remote=160,local=1,scandeps=1,preproc=1,rewrap=1,fastlocal=0
 case "$mode" in
   proof)
-    third_party/ninja/ninja -C out/Open -t targets all > "$log/targets"
-    targets=()
-    for lang in cxx objcxx; do
-      while read -r obj; do targets+=("$obj"); done < <(
-        awk -v lang="$lang" '$1 ~ /^obj\/base\/base\/.*\.o:$/ && $2 == lang {
-          sub(/:$/, "", $1); print $1; if (++n == 2) exit
-        }' "$log/targets")
-    done
-    test "${#targets[@]}" = 4
+    # These four objects share a graph of generated files and host tools
+    # with no Rust compiles. All compiler actions in this wave use Clang.
+    targets=(obj/third_party/angle/angle_common/{Float16ToFloat32,MemoryBuffer,apple_platform_utils}.o
+             obj/third_party/angle/angle_gpu_info_util/SystemInfo_macos.o)
+    third_party/ninja/ninja -C out/Open -t commands "${targets[@]}" > "$log/commands"
+    if grep -Eq 'rustc_wrapper|\.[sS] ' "$log/commands"; then exit 1; fi
     printf '%s\n' "${targets[@]}" > "$log/objects"
     for obj in "${targets[@]}"; do rm -f "out/Open/$obj"; done
     ;;
@@ -39,20 +41,9 @@ esac
 third_party/siso/cipd/siso ninja -C out/Open -project=open-remote \
   -reapi_address=127.0.0.1:51051 -reapi_insecure -reapi_instance=default_instance \
   -reapi_grpc_conn_pool=8 -reapi_grpc_data_conn_pool=8 -strict_remote \
-  -fs_state_compression_threads=2 -local_jobs=1 -log_dir="$log" "${targets[@]}"
+  -fs_state_compression_threads=2 -fast_local=false -local_jobs=1 -log_dir="$log" "${targets[@]}"
 if [[ "$mode" == proof ]]; then
   /opt/homebrew/bin/python3 "$kit/verify-remote.py" "$log"
-  cd out/Open
-  for obj in "${targets[@]}"; do
-    cmd=$(../../third_party/ninja/ninja -t commands "$obj" | tail -1)
-    [[ "$cmd" == ../../third_party/llvm-build/Release+Asserts/bin/clang++\ * ]]
-    [[ "$cmd" == *" -o $obj"* ]]
-    # Keep the original output name, working directory and response flags.
-    cp "$obj" "$log/$(basename "$obj").remote"
-    /bin/sh -ec "$cmd"
-    cmp "$obj" "$log/$(basename "$obj").remote"
-    shasum -a 256 "$obj" "$log/$(basename "$obj").remote"
-  done
 else
   test -x out/Open/Chromium.app/Contents/MacOS/Chromium
   echo "$PWD/out/Open/Chromium.app"

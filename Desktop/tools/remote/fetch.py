@@ -2,12 +2,13 @@
 import hashlib
 from pathlib import Path
 import re
+import sys
 import time
 import urllib.request
 
 
 def get(name):
-    return urllib.request.urlopen("http://127.0.0.1:51029/" + name, timeout=120)
+    return urllib.request.urlopen(f"http://127.0.0.1:{int(sys.argv[1])}/{name}", timeout=120)
 
 
 def fetch(filename, digest):

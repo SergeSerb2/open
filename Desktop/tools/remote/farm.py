@@ -187,7 +187,7 @@ bash /opt/e3/worker-up.sh {shlex.join([ip, hostkey, name, "8"])}"""), flush=True
                                                  "--local", port, "--remote", "50051"],
                                                 start_new_session=True))
             tunnels.append(subprocess.Popen([sys.executable, KIT / "rr-proxy.py", "50051", *ports]))
-            tunnels.append(subprocess.Popen(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
+            tunnels.append(subprocess.Popen(["ssh", "-S", "none", "-NT", "-o", "ExitOnForwardFailure=yes",
                                              "-R", "127.0.0.1:51051:127.0.0.1:50051", "m5"]))
             time.sleep(4)
             if any(p.poll() is not None for p in tunnels):

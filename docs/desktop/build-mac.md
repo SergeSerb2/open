@@ -76,16 +76,18 @@ for output and temporary files.
 - Chromium pins Siso `253ebfc3d644e5234cd410d225fc164a93f9d733`.
   Its [local executor](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/exec_local.go)
   gives named pools separate limits. The [builder](https://chromium.googlesource.com/build/+/253ebfc3d644e5234cd410d225fc164a93f9d733/siso/build/builder.go)
-  caps each pool at `-local_jobs=1`. The script checks for at most two
-  declared pools. The default pool, console, two declared pools, wrapper
-  and dependency scan each have one slot. Fast local execution is off.
+  caps each pool at `-local_jobs=1`. The script checks for exactly
+  three declared pools (action, Apple bundle and link) and rejects local
+  rewrapper rules. Each of those pools, the default pool, console and
+  dependency scan have one slot. Fast local execution is off.
   The global step limit is 192 and the remote limit is 160.
   The watchdog samples Siso children
   and nested Python counts every half second. Inspect the peak counts in
   the log. Sampling alone can miss short processes.
 - The proof requires four new remote object records in Siso metrics, two
-  C++ and two Objective-C++. It replays their Ninja commands serially
-  on the M5 and checks each pair with `cmp`. The coordinator rejects a
+  C++ and two Objective-C++ from ANGLE. The worker wave ends before a
+  separate ticket replays the four Ninja commands serially on the M5 and
+  checks each pair with `cmp`. The coordinator rejects a
   proof without a local action sample. Keep the proof log and object hashes.
 - The scheduler and worker use large machines, each billed at twice the
   default rate. Proof uses one worker. The full wave defaults to ten workers

@@ -15,7 +15,8 @@ export GIT_CONFIG_KEY_3=core.deltaBaseCacheLimit GIT_CONFIG_VALUE_3=16m
 export GIT_CONFIG_KEY_4=core.packedGitLimit GIT_CONFIG_VALUE_4=64m
 if [[ ! -d src ]]; then
   test -f "$1/../boat-pack"
-  (cd climb && /opt/homebrew/bin/python3 -u "$kit/fetch.py")
+  port=$(cat "$1/../boat-pack")
+  (cd climb && /opt/homebrew/bin/python3 -u "$kit/fetch.py" "$port")
   stage=$(mktemp -d "$PWD/climb/checkout.XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
   (cd climb && awk '{print $2}' mac.sha256 | xargs cat) |

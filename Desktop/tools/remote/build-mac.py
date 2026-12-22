@@ -32,16 +32,17 @@ def checkout_source(directory, cache):
     if not cache:
         raise SystemExit("Fresh Mac checkout requires --cache and an export from --bootstrap")
     pack = cache / "cache"
-    subprocess.run(["sha256sum", "-c", "--quiet", "manifest", "mac.sha256"], cwd=pack, check=True)
     server = subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1",
-                               "--directory", pack, "51029"])
-    tunnel = subprocess.Popen(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
-                               "-R", "127.0.0.1:51029:127.0.0.1:51029", "m5"])
+                               "--directory", pack, "51039"])
+    tunnel = subprocess.Popen(["ssh", "-S", "none", "-NT", "-o", "ExitOnForwardFailure=yes",
+                               "-R", "127.0.0.1:0:127.0.0.1:51039", "m5"],
+                              stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(2)
-        if server.poll() is not None or tunnel.poll() is not None:
+        port = re.match(r"Allocated port (\d+) ", tunnel.stderr.readline())
+        time.sleep(1)
+        if not port or server.poll() is not None or tunnel.poll() is not None:
             raise RuntimeError("checkout tunnel failed")
-        mac(f"touch {directory}/boat-pack")
+        mac(f"echo {port[1]} > {directory}/boat-pack")
         yield
     finally:
         for p in (server, tunnel):
@@ -128,16 +129,17 @@ def main():
     if args.stage == "prepare":
         return
     proof_hash = hashlib.sha256()
-    for path in [KIT / f for f in ("args.gn", "compile.sh", "guard.py", "clang_remote_wrapper",
+    for path in [KIT / f for f in ("args.gn", "compile.sh", "compare.sh", "guard.py", "clang_remote_wrapper",
                                    "rewrapper_mac.cfg", "setup-node.sh", "nativelink-worker.json5")]:
         proof_hash.update(path.read_bytes())
     proof_hash.update(subprocess.check_output(["git", "show", sha + ":Desktop/VERSIONS"]))
     proof = "climb/proven-" + proof_hash.hexdigest()
     if args.stage == "proof" or mac(f"test -f {proof} && echo yes || echo no") != "yes":
-        wait_before_wave(8)
+        wait_before_wave(12)
         with wave(1, 3600, args.cache, baseline):
             ticket("compile", directory, "proof", f"{directory}/proof")
-            mac(f"echo {directory} > {proof}")
+        ticket("compare", directory, f"{directory}/proof")
+        mac(f"echo {directory} > {proof}")
     if args.stage == "build":
         wait_before_wave(12)
         with wave(args.workers, 4 * 3600, args.cache, baseline):
