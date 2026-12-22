@@ -13,6 +13,7 @@ class BrowserView;
 class BrowserWindowInterface;
 namespace views {
 class WebView;
+class Widget;
 }
 
 namespace open_desktop::automation {
@@ -49,6 +50,8 @@ base::DictValue SendClickNative(gfx::NativeWindow native,
                                 const base::DictValue& args);
 #if BUILDFLAG(IS_MAC)
 base::DictValue MacScreenGeometry(BrowserView* view);
+base::DictValue MacDialogGeometry(views::Widget* widget);
+void ClickMacCloseButton(views::Widget* widget);
 // Send a window-local move through the sidebar's native event handler.
 base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point);
 // Chooses "new-tab" or "settings" in the application's menu bar.

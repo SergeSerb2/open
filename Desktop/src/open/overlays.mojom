@@ -165,6 +165,7 @@ struct PanelModel {
   bool busy;
   bool intro;
   int32 max_height;
+  int32 titlebar_height;
   array<PanelItem> downloads;
   array<PanelItem> navigation;
   array<PanelItem> items;

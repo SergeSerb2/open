@@ -198,6 +198,16 @@ void PeekStack::CloseDismissed(BrowserWindowInterface* window) {
   DropAll(handles);
 }
 
+void PeekStack::HideOffers(BrowserWindowInterface* window) {
+  auto* host = PeekUndoHost::Get(window);
+  if (!host)
+    return;
+  for (auto* tab : *window->GetTabStripModel()) {
+    if (OpenTabData::From(tab).dismissed())
+      host->HidePeekUndo(OpenTabData::Id(tab));
+  }
+}
+
 void PeekStack::CloseAll(BrowserWindowInterface* window) {
   Handles handles;
   for (auto* tab : *window->GetTabStripModel()) {

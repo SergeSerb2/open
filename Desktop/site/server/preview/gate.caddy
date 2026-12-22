@@ -1,0 +1,10 @@
+# The lock of the private preview: a name and a password for everything except the
+# health check. Without PREVIEW_HASH the server does not start.
+respond /healthz 200
+@locked not path /healthz
+basic_auth @locked {
+	preview {$PREVIEW_HASH}
+}
+handle_errors 401 {
+	respond "This is a private preview." 401
+}
