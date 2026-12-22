@@ -1,9 +1,7 @@
 #ifndef OPEN_CRASH_LOOP_H_
 #define OPEN_CRASH_LOOP_H_
 
-#include "base/callback_list.h"
 #include "base/files/file_path.h"
-#include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/supports_user_data.h"
 #include "base/timer/timer.h"
@@ -28,7 +26,6 @@ class CrashLoop : public base::SupportsUserData::Data {
   static bool HoldLoads(base::SupportsUserData* profile);
   static void ConsumeHold(base::SupportsUserData* profile);
   static void MarkClean(base::SupportsUserData* profile);
-  static void OnTabActivated(base::SupportsUserData* profile);
 
   CrashLoop(const CrashLoop&) = delete;
   CrashLoop& operator=(const CrashLoop&) = delete;
@@ -36,8 +33,6 @@ class CrashLoop : public base::SupportsUserData::Data {
 
   int quick_crashes() const { return quick_crashes_; }
   bool hold_loads() const { return hold_loads_; }
-  base::CallbackListSubscription ObserveTabActivated(
-      base::RepeatingClosure callback);
 
  private:
   CrashLoop(base::FilePath path, int quick_crashes);
@@ -49,7 +44,6 @@ class CrashLoop : public base::SupportsUserData::Data {
   bool cleared_ = false;
   scoped_refptr<base::SequencedTaskRunner> runner_;
   base::OneShotTimer healthy_timer_;
-  base::RepeatingClosureList tab_activated_;
 };
 
 }  // namespace open_desktop

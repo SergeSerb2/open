@@ -69,28 +69,7 @@
  
      if (!synchronous_) {
        // If we're not synchronous we need to delete ourself.
-@@ -1063,6 +1068,20 @@
-       browser_to_activate->GetWindow()->Activate();
-     }
- 
-+    if (open_desktop::CrashLoop::HoldLoads(profile_) && last_normal_browser &&
-+        !restored_tabs.empty()) {
-+      auto* front_active =
-+          last_normal_browser->GetTabStripModel()->GetActiveTab();
-+      auto& front_spaces =
-+          open_desktop::WindowSpaces::From(last_normal_browser);
-+      if (front_active &&
-+          open_desktop::OpenTabData::From(front_active).lock_tab() &&
-+          front_spaces.crash_hold() &&
-+          !front_spaces.Locked(front_spaces.active())) {
-+        front_spaces.ShowCrashNotice();
-+      }
-+    }
-+
-     // If last_normal_browser is NULL and startup_tabs_ is non-empty,
-     // FinishedTabCreation will create a new TabbedBrowser and add the urls to
-     // it.
-@@ -1182,6 +1201,7 @@
+@@ -1182,6 +1187,7 @@
      // so the fallback index can name a tab the strip refuses to activate.
      // Create that tab hidden from the outset and show the blank instead.
      auto& spaces = open_desktop::WindowSpaces::From(browser);
@@ -98,7 +77,7 @@
      if (auto* active = browser->GetTabStripModel()->GetActiveTab();
          spaces.restoring() && active &&
          open_desktop::OpenTabData::From(active).lock_tab()) {
-@@ -1197,6 +1217,10 @@
+@@ -1197,6 +1203,10 @@
        if (keep_blank) {
          selected_contents = active->GetContents();
          selection = -1;
@@ -109,7 +88,7 @@
        }
      }
      for (int step = 0; step < static_cast<int>(restorable.size()); ++step) {
-@@ -1232,6 +1256,8 @@
+@@ -1232,6 +1242,8 @@
            tab.last_active_time);
        if (is_selected_tab) {
          selected_contents = contents;
