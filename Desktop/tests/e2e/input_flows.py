@@ -276,7 +276,7 @@ class Flows(UrlbarFlows):
 
         menu = open_menu()
         for item in ("new-tab-below", "folder-new", "split-add", "reload", "mute", "add-essential",
-                     "pin", "unload", "duplicate", "bookmark", "move-start", "move-end",
+                     "pin", "unload", "duplicate", "bookmark", "move-tab",
                      "move-new-window", "share-copy-url", "share-copy-md", "container:",
                      "select-all", "close", "close-duplicates", "close-above", "close-below",
                      "close-others", "reopen-closed"):

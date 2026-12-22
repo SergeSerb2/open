@@ -75,6 +75,7 @@ constexpr Binding kBindings[] = {
     {"pinned-tab-reset-shortcut", ui::VKEY_UNKNOWN, 0, "Reset Pinned Tab",
      "ask", false, 0},
     {"duplicate-tab", ui::VKEY_UNKNOWN, 0, "Duplicate Tab", "ask", false, 0},
+    {"rename-tab", ui::VKEY_UNKNOWN, 0, "Rename Tab", "ask", false, 0},
     {"new-unsynced-window", ui::VKEY_N, kAccel | kShift, "New Unsynced Window",
      "ask", false, 0},
 #if BUILDFLAG(IS_MAC)

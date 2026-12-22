@@ -392,10 +392,13 @@ class NativeMenu : public ui::SimpleMenuModel::Delegate {
   }
   base::ListValue Describe(const ui::MenuModel& model) const {
     base::ListValue out;
+    bool separator_before = false;
     for (size_t i = 0; i < model.GetItemCount(); ++i) {
       const auto type = model.GetTypeAt(i);
-      if (type == ui::MenuModel::TYPE_SEPARATOR)
+      if (type == ui::MenuModel::TYPE_SEPARATOR) {
+        separator_before = true;
         continue;
+      }
       const auto& entry = entries_[model.GetCommandIdAt(i)];
       const bool submenu = type == ui::MenuModel::TYPE_SUBMENU;
       auto item = base::DictValue()
@@ -403,7 +406,9 @@ class NativeMenu : public ui::SimpleMenuModel::Delegate {
                       .Set("label", entry.label)
                       .Set("enabled", model.IsEnabledAt(i))
                       .Set("checked", model.IsItemCheckedAt(i))
-                      .Set("submenu", submenu);
+                      .Set("submenu", submenu)
+                      .Set("separator_before",
+                           std::exchange(separator_before, false));
       if (submenu)
         item.Set("items", Describe(*model.GetSubmenuModelAt(i)));
       out.Append(std::move(item));
@@ -454,8 +459,115 @@ void ReplyWithGesture(base::WeakPtr<content::WebContents> page,
       ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
 
+std::vector<std::string> MenuTargetIds(Window* browser,
+                                       tabs::TabInterface* tab) {
+  const auto& tab_data = OpenTabData::From(tab);
+  if (tab_data.kind() == TabKind::kEssential || tab_data.lock_tab() ||
+      tab_data.parent()) {
+    return {};
+  }
+  auto* strip = browser->GetTabStripModel();
+  auto& spaces = WindowSpaces::From(browser);
+  std::vector<std::string> ids;
+  if (tab->GetBrowserWindowInterface() == browser && tab->IsSelected() &&
+      strip->selection_model().size() > 1) {
+    for (auto* t : SidebarTabs(browser)) {
+      const auto& d = OpenTabData::From(t);
+      if (t->GetBrowserWindowInterface() == browser && t->IsSelected() &&
+          !d.parent() && !d.lock_tab() && d.kind() != TabKind::kEssential &&
+          d.Visible(spaces)) {
+        ids.push_back(OpenTabData::Id(t));
+      }
+    }
+  }
+  if (ids.empty()) {
+    ids.push_back(OpenTabData::Id(tab));
+  }
+  return ids;
+}
+
+std::vector<Window*> OtherMoveWindows(Window* browser) {
+  std::vector<Window*> windows;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](Window* other) {
+    if (other == browser || other->GetProfile() != browser->GetProfile() ||
+        other->GetType() != Window::TYPE_NORMAL) {
+      return true;
+    }
+    const auto& other_spaces = WindowSpaces::From(other);
+    if (other_spaces.closing() || other_spaces.little() ||
+        other_spaces.Locked(other_spaces.active())) {
+      return true;
+    }
+    windows.push_back(other);
+    return true;
+  });
+  return windows;
+}
+
+std::string WindowMenuLabel(Window* target) {
+  if (auto* view = BrowserView::GetBrowserViewForBrowser(target)) {
+    std::string title = base::UTF16ToUTF8(view->GetWindowTitle());
+    if (!title.empty())
+      return title;
+  }
+  auto& target_spaces = WindowSpaces::From(target);
+  if (const auto* space = target_spaces.Find(target_spaces.active()))
+    return space->name;
+  return "Window";
+}
+
+std::string SpaceMenuLabel(const Space& space) {
+  if (space.icon && !space.icon->empty())
+    return *space.icon + " " + space.name;
+  return space.name;
+}
+
+std::string FolderMenuLabel(const WindowSpaces& spaces, const Folder& folder) {
+  std::vector<std::string> path;
+  for (const Folder* cur = &folder; cur;
+       cur = cur->parent ? spaces.FindFolder(*cur->parent) : nullptr) {
+    path.push_back(cur->name);
+  }
+  std::ranges::reverse(path);
+  return base::JoinString(path, " / ");
+}
+
+void MoveTargetsToSpace(Window* owner_win,
+                        const Space& space,
+                        const std::vector<std::string>& target_ids) {
+  auto* profile = owner_win->GetProfile();
+  std::vector<std::string> pinned_ids;
+  std::vector<std::string> normal_ids;
+  base::flat_set<split_tabs::SplitTabId> seen_splits;
+  for (const auto& tid : target_ids) {
+    auto* t = OpenTabData::Find(profile, tid);
+    if (!t)
+      continue;
+    if (t->IsSplit() && !seen_splits.insert(*t->GetSplit()).second)
+      continue;
+    const auto& d = OpenTabData::From(t);
+    if (d.kind() == TabKind::kEssential || d.lock_tab() || d.parent() ||
+        d.space() == space.id) {
+      continue;
+    }
+    if (d.kind() == TabKind::kPinned)
+      pinned_ids.push_back(tid);
+    else
+      normal_ids.push_back(tid);
+  }
+  if (!pinned_ids.empty()) {
+    MoveItems(owner_win, pinned_ids,
+              {.section = TabKind::kPinned, .space = space.id});
+  }
+  if (!normal_ids.empty()) {
+    MoveItems(owner_win, normal_ids,
+              {.section = TabKind::kNormal, .space = space.id});
+  }
+}
+
 void RunTabMenuItem(BrowserView* browser_view,
                     const std::string& tab_id,
+                    const std::vector<std::string>& target_ids,
                     const std::string& id) {
   auto* browser = browser_view->browser();
   auto* tab = OpenTabData::Find(browser->GetProfile(), tab_id);
@@ -475,22 +587,32 @@ void RunTabMenuItem(BrowserView* browser_view,
     auto space_guard = spaces.SetInsertionSpace(spaces.active());
     chrome::NewTab(browser, NewTabTypes::kNewTabCommand);
   } else if (id == "folder-new" || id == "change-label") {
-    if (id == "folder-new" && owner_win != browser) {
-      ActivateInWindow(browser, tab);
-    }
-    auto* sidebar = VisibleSidebar(browser_view);
-    if (sidebar) {
-      auto* ui = SidebarUI::ForContents(sidebar->GetWebContents());
-      if (ui)
-        ui->BeginTabEdit(OpenTabData::Id(tab), id == "folder-new");
-    }
+    BeginTabEdit(browser_view, tab, id == "folder-new");
   } else if (id == "calendar-pill" && CalendarAnchor(tab)) {
     SetCalendarPill(tab, !CalendarPill(tab));
   } else if (id == "folder-remove") {
     MoveTabToFolder(tab, nullptr);
   } else if (id.starts_with("folder-move:")) {
-    if (const auto* folder = owner_spaces.FindFolder(id.substr(12))) {
-      MoveTabToFolder(tab, folder);
+    if (const auto* folder = spaces.FindFolder(id.substr(12));
+        folder && !folder->is_live_folder && folder->space == spaces.active()) {
+      std::vector<std::string> ids;
+      for (const auto& tid : target_ids) {
+        auto* t = OpenTabData::Find(browser->GetProfile(), tid);
+        if (!t || t->IsSplit())
+          continue;
+        const auto& d = OpenTabData::From(t);
+        if (d.kind() == TabKind::kEssential || d.lock_tab() || d.parent() ||
+            d.space() != folder->space) {
+          continue;
+        }
+        ids.push_back(tid);
+      }
+      if (!ids.empty()) {
+        MoveItems(browser, ids,
+                  {.section = TabKind::kPinned,
+                   .space = folder->space,
+                   .folder = folder->id});
+      }
     }
   } else if (id == "split-add") {
     if (owner_win != browser) {
@@ -551,13 +673,19 @@ void RunTabMenuItem(BrowserView* browser_view,
   } else if (id == "bookmark") {
     ActivateInWindow(browser, tab);
     chrome::ExecuteCommand(browser, IDC_BOOKMARK_THIS_TAB);
-  } else if (id == "move-start" || id == "move-end") {
-    MoveToEdge(tab, /*first=*/id == "move-start");
   } else if (id == "move-new-window") {
     if (auto* created = chrome::OpenEmptyWindow(browser->GetProfile(), false)) {
       auto* created_strip = created->GetTabStripModel();
       const auto blank = created_strip->GetActiveTab()->GetHandle();
-      ActivateInWindow(created, tab);
+      base::flat_set<split_tabs::SplitTabId> moved_splits;
+      for (const auto& tid : target_ids) {
+        auto* t = OpenTabData::Find(browser->GetProfile(), tid);
+        if (!t)
+          continue;
+        if (t->IsSplit() && !moved_splits.insert(*t->GetSplit()).second)
+          continue;
+        ActivateInWindow(created, t, /*exchange_active=*/false);
+      }
       // The new tab page of an extension can stay behind and has no use. The
       // window removes its own blank.
       if (auto* unused = blank.Get();
@@ -571,9 +699,52 @@ void RunTabMenuItem(BrowserView* browser_view,
           OpenTabData::From(owner_strip->GetActiveTab()).lock_tab())
         ShowStart(owner_win);
     }
+  } else if (id.starts_with("move-window:")) {
+    int target_session = 0;
+    if (base::StringToInt(id.substr(12), &target_session)) {
+      Window* target_win = nullptr;
+      for (auto* other : OtherMoveWindows(browser)) {
+        if (other->GetSessionID().id() == target_session) {
+          target_win = other;
+          break;
+        }
+      }
+      if (target_win) {
+        auto& target_spaces = WindowSpaces::From(target_win);
+        if (const auto* dest_space = target_spaces.Find(target_spaces.active());
+            dest_space && !target_spaces.Locked(dest_space->id)) {
+          const auto peers = target_spaces.Peers(target_win);
+          const bool same_sidebar = std::ranges::contains(peers, owner_win);
+          if (same_sidebar) {
+            MoveTargetsToSpace(owner_win, *dest_space, target_ids);
+          }
+          base::flat_set<split_tabs::SplitTabId> moved_splits;
+          for (const auto& tid : target_ids) {
+            auto* t = OpenTabData::Find(browser->GetProfile(), tid);
+            if (!t)
+              continue;
+            if (t->IsSplit() && !moved_splits.insert(*t->GetSplit()).second)
+              continue;
+            if (t->GetBrowserWindowInterface() == target_win)
+              continue;
+            if (same_sidebar) {
+              ActivateInWindow(target_win, t, /*exchange_active=*/false);
+            } else {
+              TakeTab(target_win, t, *dest_space);
+            }
+          }
+          if (same_sidebar && owner_strip->count() == 1 &&
+              OpenTabData::From(owner_strip->GetActiveTab()).lock_tab()) {
+            ShowStart(owner_win);
+          }
+          target_win->GetWindow()->Activate();
+        }
+      }
+    }
   } else if (id.starts_with("move-space:")) {
-    if (auto* space = owner_spaces.Find(id.substr(11))) {
-      MoveTab(tab, *space);
+    if (const auto* space = owner_spaces.Find(id.substr(11));
+        space && !owner_spaces.Locked(space->id)) {
+      MoveTargetsToSpace(owner_win, *space, target_ids);
     }
   } else if (id == "share-copy-url" || id == "share-copy-md") {
     const auto url_u16 = base::UTF8ToUTF16(tab->GetURL().spec());
@@ -698,30 +869,31 @@ MenuItems TabMenuItems(Window* browser, tabs::TabInterface* tab) {
     }
   };
 
-  // Section 1: New Tab Below / Move to Folder / Split View
+  const auto targets = MenuTargetIds(browser, tab);
+  // Section 1: New Tab Below / Pin to Folder / Split View
   items.push_back(ActionItem("new-tab-below", "New Tab Below"));
-  if (!essential && !is_split && !otr) {
+  if (!essential && !is_split && !otr && !spaces.Locked(spaces.active())) {
     MenuItems folder_items;
-    folder_items.push_back(ActionItem("folder-new", "New Folder"));
     const auto current_folder = data.folder();
-    bool added_sep = false;
+    bool has_folder = false;
     for (const auto& f : spaces.folders()) {
-      if (f.space != spaces.active() ||
-          (current_folder && *current_folder == f.id)) {
+      if (f.space != spaces.active() || f.is_live_folder)
         continue;
-      }
-      if (!added_sep) {
-        folder_items.push_back(Sep());
-        added_sep = true;
-      }
-      folder_items.push_back(ActionItem("folder-move:" + f.id, f.name));
+      if (targets.size() <= 1 && current_folder && *current_folder == f.id)
+        continue;
+      folder_items.push_back(
+          ActionItem("folder-move:" + f.id, FolderMenuLabel(spaces, f)));
+      has_folder = true;
     }
+    if (has_folder)
+      folder_items.push_back(Sep());
+    folder_items.push_back(ActionItem("folder-new", "New Folder\xE2\x80\xA6"));
     if (current_folder) {
       folder_items.push_back(Sep());
       folder_items.push_back(ActionItem("folder-remove", "Remove from Folder"));
     }
     items.push_back(
-        SubmenuItem("move-to-folder", "Move to Folder", std::move(folder_items)));
+        SubmenuItem("pin-to-folder", "Pin to Folder", std::move(folder_items)));
   }
   if (is_split) {
     items.push_back(ActionItem("split-separate", "Separate Tab from Split"));
@@ -774,23 +946,30 @@ MenuItems TabMenuItems(Window* browser, tabs::TabInterface* tab) {
 
   // Section 5: Bookmark / Move Tab / Share / Containers / Select All
   items.push_back(ActionItem("bookmark", "Bookmark Tab\xE2\x80\xA6"));
-  if (!essential) {
+  if (!essential && !targets.empty()) {
     MenuItems move_items;
-    move_items.push_back(ActionItem("move-start", "Move to Start"));
-    move_items.push_back(ActionItem("move-end", "Move to End"));
-    move_items.push_back(ActionItem("move-new-window", "Move to New Window"));
-    bool space_sep = false;
-    for (const auto& s : spaces.all()) {
-      if (s.id == spaces.active())
-        continue;
-      if (!space_sep) {
-        move_items.push_back(Sep());
-        space_sep = true;
+    if (!otr) {
+      for (const auto& s : spaces.all()) {
+        if (s.id == spaces.active() || spaces.Locked(s.id))
+          continue;
+        move_items.push_back(
+            ActionItem("move-space:" + s.id, SpaceMenuLabel(s)));
       }
-      move_items.push_back(
-          ActionItem("move-space:" + s.id, "Move to " + s.name, !is_split));
     }
-    items.push_back(SubmenuItem("move-tab", "Move Tab", std::move(move_items)));
+    if (!move_items.empty())
+      move_items.push_back(Sep());
+    move_items.push_back(ActionItem("move-new-window", "New Window"));
+    for (auto* other : OtherMoveWindows(browser)) {
+      move_items.push_back(ActionItem(
+          "move-window:" + base::NumberToString(other->GetSessionID().id()),
+          WindowMenuLabel(other)));
+    }
+    const std::string move_label =
+        targets.size() > 1
+            ? "Move " + base::NumberToString(targets.size()) + " Tabs"
+            : "Move Tab";
+    items.push_back(
+        SubmenuItem("move-tab", move_label, std::move(move_items)));
   }
   {
     MenuItems share_items;
@@ -970,7 +1149,10 @@ class Host : public views::View,
         base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
     changes.Add(
         kShortcutOverridesPref,
-        base::BindRepeating(&Host::CancelOverride, base::Unretained(this)));
+        base::BindRepeating(&Host::ShortcutsChanged, base::Unretained(this)));
+#if BUILDFLAG(IS_MAC)
+    SyncMenuBarShortcuts(window()->GetProfile());
+#endif
     compact = prefs()->GetBoolean("open.compact") &&
               !WindowSpaces::From(window()).little();
     split_limit_sub_ = WindowSpaces::From(window()).ObserveSplitLimit(
@@ -1085,6 +1267,9 @@ class Host : public views::View,
       caller_activation_ = ++browser_activation;
       if (auto* little = panels.Find("little"))
         little->Update();
+#if BUILDFLAG(IS_MAC)
+      SyncMenuBarShortcuts(window()->GetProfile());
+#endif
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
       if (WindowSpaces::From(window()).synced() &&
           !window()->GetProfile()->IsOffTheRecord())
@@ -1242,8 +1427,10 @@ class Host : public views::View,
     auto* tab = OpenTabData::Find(window()->GetProfile(), id);
     if (!tab)
       return;
+    auto targets = MenuTargetIds(window(), tab);
     OpenMenu(TabMenuItems(window(), tab), SidebarPoint(x, y),
-             base::BindOnce(&RunTabMenuItem, base::Unretained(view_), id));
+             base::BindOnce(&RunTabMenuItem, base::Unretained(view_), id,
+                            std::move(targets)));
   }
   bool OpenSpaceColorPicker(const std::string& space_id,
                             std::optional<gfx::Point> sidebar_point) override {
@@ -1762,6 +1949,17 @@ class Host : public views::View,
     blocked.reset();
     if (toasts())
       toasts()->Hide("shortcut-blocked");
+  }
+  void ShortcutsChanged() {
+    CancelOverride();
+#if BUILDFLAG(IS_MAC)
+    SyncMenuBarShortcuts(window()->GetProfile());
+#endif
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+    if (WindowSpaces::From(window()).synced() &&
+        !window()->GetProfile()->IsOffTheRecord())
+      LittleShortcut::Get().SetProfile(window()->GetProfile());
+#endif
   }
 
   std::string_view Policy(const Binding& binding) const {
@@ -2502,9 +2700,10 @@ bool OpenTabContextMenu(BrowserView* view,
     return false;
   gfx::Point screen(x, y);
   views::View::ConvertPointToScreen(view, &screen);
+  auto targets = MenuTargetIds(host->window(), tab);
   host->OpenMenu(TabMenuItems(host->window(), tab), screen,
                  base::BindOnce(&RunTabMenuItem, base::Unretained(view),
-                                tab_id));
+                                tab_id, std::move(targets)));
   return true;
 }
 std::optional<base::ListValue> ReadMenu(BrowserView* view) {
@@ -2526,6 +2725,42 @@ views::WebView* VisibleSidebar(BrowserView* view) {
   if (IsCompact(view) && !host->reveal.revealed())
     return nullptr;
   return static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+}
+bool BeginTabEdit(BrowserView* view, tabs::TabInterface* tab, bool new_folder) {
+  auto* host = view ? Get(view) : nullptr;
+  if (!host || !tab)
+    return false;
+  auto* browser = view->browser();
+  auto& spaces = WindowSpaces::From(browser);
+  const auto& data = OpenTabData::From(tab);
+  if (spaces.little() || data.kind() == TabKind::kEssential ||
+      data.lock_tab() || data.parent()) {
+    return false;
+  }
+  if (!new_folder &&
+      !browser->GetProfile()->GetPrefs()->GetBoolean("open.tabs.rename_tabs")) {
+    return false;
+  }
+  if (new_folder &&
+      (browser->GetProfile()->IsOffTheRecord() || tab->IsSplit() ||
+       spaces.Locked(spaces.active()) || !SidebarRefusal(browser).empty())) {
+    return false;
+  }
+  if (tab->GetBrowserWindowInterface() != browser) {
+    ActivateInWindow(browser, tab);
+  }
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  auto* ui = sidebar && sidebar->GetWebContents()
+                 ? SidebarUI::ForContents(sidebar->GetWebContents())
+                 : nullptr;
+  if (!ui)
+    return false;
+  if (IsCompact(view))
+    host->reveal.SetHold(Hold::kRenaming, true);
+  sidebar->GetWebContents()->Focus();
+  ui->BeginTabEdit(OpenTabData::Id(tab), new_folder);
+  return true;
 }
 void ShowToast(BrowserView* view,
                std::string id,
@@ -2616,7 +2851,7 @@ bool RunAction(Window* window, std::string_view id) {
   const bool little = WindowSpaces::From(window).little();
   if ((little || host->panels.Find("library")) &&
       (id == "toggle-sidebar" || id == "compact-mode-toggle" ||
-       id == "compact-mode-show-sidebar"))
+       id == "compact-mode-show-sidebar" || id == "rename-tab"))
     return false;
   if (little && id == "glance-expand")
     return !AdoptLittleTabs(window, "").tabs.empty();
@@ -2716,6 +2951,8 @@ bool RunAction(Window* window, std::string_view id) {
                                           ? TabKind::kNormal
                                           : TabKind::kPinned)
         .empty();
+  } else if (id == "rename-tab") {
+    return BeginTabEdit(view, active, /*new_folder=*/false);
   } else
     return Urlbar::Run(view, id);
   return true;

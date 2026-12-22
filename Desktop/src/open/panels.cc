@@ -142,6 +142,7 @@
 #include "open/basics.h"
 #include "open/little_window.h"
 #include "open/media_controls.h"
+#include "open/menu_bar.h"
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/pages.h"
@@ -318,6 +319,10 @@ constexpr Setting kSettings[] = {
     {"links", "routing", "Space Routing"},
     {"links", "little", "New Little Open Window"},
     {"search", "default-search", "Default search engine"},
+    {"search", "search-suggest", "Show search suggestions",
+     prefs::kSearchSuggestEnabled},
+    {"search", "site-search", "Search a site with Tab",
+     "open.urlbar.site_search"},
     {"search", "search", "Manage search engines"},
     {"language", "app-language", "Display language"},
     {"language", "languages", "Preferred languages"},
@@ -520,7 +525,8 @@ std::string ShortcutCategory(std::string_view action) {
     return "Navigation";
   if (action == "close-tab" || action == "close-window" || action == "new-tab" ||
       action == "toggle-pin-tab" || action == "pinned-tab-reset-shortcut" ||
-      action == "duplicate-tab" || action == "close-all-unpinned-tabs" ||
+      action == "duplicate-tab" || action == "rename-tab" ||
+      action == "close-all-unpinned-tabs" ||
       action == "next-tab" || action == "previous-tab" ||
       action == "new-unsynced-window" || action == "new-little-window" ||
       action == "key_newNavigator" || action == "key_privatebrowsing" ||
@@ -835,6 +841,9 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     auto shortcuts_changed = base::BindRepeating(
         [](Panel* panel) {
           panel->pending_shortcut_.reset();
+#if BUILDFLAG(IS_MAC)
+          SyncMenuBarShortcuts(panel->profile_);
+#endif
           panel->Update();
         },
         base::Unretained(this));
@@ -1935,6 +1944,11 @@ std::string Panel::BuildSettingsPayload() const {
   p.Set("glance_modifier", prefs()->GetString(kGlanceModifier));
   p.Set("peek_other_sites", prefs()->GetBoolean(kPeekOtherSites));
   p.Set("peek_shift_click", prefs()->GetBoolean(kPeekShiftClick));
+  p.Set("search_suggest_enabled",
+        prefs()->GetBoolean(prefs::kSearchSuggestEnabled));
+  p.Set("search_suggest_managed",
+        IsPrefLocked(prefs(), prefs::kSearchSuggestEnabled));
+  p.Set("site_search_enabled", prefs()->GetBoolean("open.urlbar.site_search"));
   p.Set("window_drag_enabled",
         prefs()->GetBoolean("open.window_drag.enabled"));
   p.Set("loading_indicator",
@@ -3472,6 +3486,12 @@ void Panel::HandleSettingsCommand(const std::string& action,
       prefs()->SetBoolean(kPeekOtherSites, val->GetBool());
     } else if (*key == "peek_shift_click" && val->is_bool()) {
       prefs()->SetBoolean(kPeekShiftClick, val->GetBool());
+    } else if (*key == "search_suggest_enabled" && val->is_bool()) {
+      if (IsPrefLocked(prefs(), prefs::kSearchSuggestEnabled))
+        return std::move(callback).Run(JsonError("managed-by-policy"));
+      prefs()->SetBoolean(prefs::kSearchSuggestEnabled, val->GetBool());
+    } else if (*key == "site_search_enabled" && val->is_bool()) {
+      prefs()->SetBoolean("open.urlbar.site_search", val->GetBool());
     } else if (*key == "window_drag_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.window_drag.enabled", val->GetBool());
     } else if (*key == "loading_indicator" && val->is_bool()) {

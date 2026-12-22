@@ -3,6 +3,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include <array>
+#include <optional>
 
 #include "base/command_line.h"
 #include "base/strings/string_split.h"
@@ -437,6 +438,7 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
   };
   static constexpr auto commands = std::to_array<Command>({
       {"new-tab", IDC_NEW_TAB},
+      {"settings", IDC_OPTIONS},
       {"basics", IDC_CHROME_TIPS},
       {"news", IDC_CHROME_WHATS_NEW},
       {"copy-link", IDC_COPY_URL},
@@ -450,15 +452,31 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       {"pin-tab", IDC_WINDOW_PIN_TAB},
       {"duplicate-tab", IDC_DUPLICATE_TAB},
       {"bookmark", IDC_BOOKMARK_THIS_TAB},
+      {"bookmark-all", IDC_BOOKMARK_ALL_TABS},
       {"print", IDC_PRINT},
       {"reload", IDC_RELOAD},
+      {"reload-skip-cache", IDC_RELOAD_BYPASSING_CACHE},
+      {"stop", IDC_STOP},
       {"zoom-in", IDC_ZOOM_PLUS},
       {"move-tab-to-window", IDC_MOVE_TAB_TO_NEW_WINDOW},
       {"web-store", IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE},
+      {"extensions", IDC_MANAGE_EXTENSIONS},
       {"passwords", IDC_SHOW_PASSWORD_MANAGER},
       {"payments", IDC_SHOW_PAYMENT_METHODS},
       {"contact-info", IDC_SHOW_CONTACT_INFO},
       {"performance", IDC_PERFORMANCE},
+      {"find", IDC_FIND},
+      {"find-next", IDC_FIND_NEXT},
+      {"find-previous", IDC_FIND_PREVIOUS},
+      {"save-page", IDC_SAVE_PAGE},
+      {"reopen-closed", IDC_RESTORE_TAB},
+      {"open-location", IDC_FOCUS_LOCATION},
+      {"open-file", IDC_OPEN_FILE},
+      {"toggle-sidebar", IDC_TOGGLE_VERTICAL_TABS_COLLAPSE},
+      {"back", IDC_BACK},
+      {"forward", IDC_FORWARD},
+      {"next-tab", IDC_CYCLE_TO_NEXT_TAB},
+      {"previous-tab", IDC_CYCLE_TO_PREV_TAB},
   });
   const bool settings = item == "settings";
   const bool list = item == "list";
@@ -469,20 +487,47 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
   }
   if (!list && !settings && !tag)
     return Error("invalid_args", "Unknown menu bar item");
+  auto modifiers_list = [](NSMenuItem* entry) {
+    base::ListValue mods;
+    const NSEventModifierFlags mask = entry.keyEquivalentModifierMask;
+    const std::string key = base::SysNSStringToUTF8(entry.keyEquivalent);
+    if (mask & NSEventModifierFlagCommand)
+      mods.Append("Cmd");
+    if (mask & NSEventModifierFlagControl)
+      mods.Append("Ctrl");
+    if (mask & NSEventModifierFlagOption)
+      mods.Append("Alt");
+    if ((mask & NSEventModifierFlagShift) ||
+        (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z')) {
+      mods.Append("Shift");
+    }
+    return mods;
+  };
   base::ListValue entries;
-  for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
+  auto scan = [&](auto&& self, NSMenu* menu, NSString* top_title)
+      -> std::optional<base::DictValue> {
+    if (!menu)
+      return std::nullopt;
     if (list)
-      [top.submenu update];
-    for (NSMenuItem* entry in top.submenu.itemArray) {
+      [menu update];
+    for (NSMenuItem* entry in menu.itemArray) {
+      if (entry.submenu) {
+        if (auto found = self(self, entry.submenu, top_title))
+          return found;
+      }
       if (list) {
         for (const auto& command : commands) {
           if (entry.tag == command.tag) {
-            entries.Append(base::DictValue()
-                               .Set("item", std::string(command.name))
-                               .Set("menu", base::SysNSStringToUTF8(top.title))
-                               .Set("title", base::SysNSStringToUTF8(entry.title))
-                               .Set("enabled", !!entry.enabled)
-                               .Set("hidden", !!entry.hidden));
+            entries.Append(
+                base::DictValue()
+                    .Set("item", std::string(command.name))
+                    .Set("menu", base::SysNSStringToUTF8(top_title))
+                    .Set("title", base::SysNSStringToUTF8(entry.title))
+                    .Set("enabled", !!entry.enabled)
+                    .Set("hidden", !!entry.hidden)
+                    .Set("key_equivalent",
+                         base::SysNSStringToUTF8(entry.keyEquivalent))
+                    .Set("modifiers", modifiers_list(entry)));
           }
         }
         continue;
@@ -490,18 +535,22 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       if (settings ? entry.action == @selector(showPreferences:)
                    : entry.tag == tag) {
         // Validates the item, then uses its real target and action.
-        [top.submenu update];
+        [menu update];
         // New Tab to the Right and New Tab Below share their command ID.
         // Dispatch only the variant that the menu actually presents.
         if (entry.hidden)
           continue;
         if (!entry.enabled)
           return Error("not_visible", "The menu bar item is disabled");
-        [top.submenu
-            performActionForItemAtIndex:[top.submenu indexOfItem:entry]];
+        [menu performActionForItemAtIndex:[menu indexOfItem:entry]];
         return Success();
       }
     }
+    return std::nullopt;
+  };
+  for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
+    if (auto done = scan(scan, top.submenu, top.title))
+      return std::move(*done);
   }
   if (list)
     return Success(base::Value(std::move(entries)));

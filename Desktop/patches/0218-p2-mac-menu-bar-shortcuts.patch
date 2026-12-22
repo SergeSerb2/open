@@ -1,0 +1,28 @@
+--- a/chrome/browser/global_keyboard_shortcuts_mac.mm
++++ b/chrome/browser/global_keyboard_shortcuts_mac.mm
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "open/menu_bar.h"
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/base/accelerators/platform_accelerator_cocoa.h"
+ #import "ui/base/cocoa/nsmenu_additions.h"
+@@ -215,6 +216,8 @@
+   // Scan through keycodes and see if it corresponds to one of the non-menu
+   // shortcuts.
+   for (NSMenuItem* menu_item : GetMenuItemsNotPresentInMainMenu()) {
++    if (open_desktop::IsMenuCommandShortcutOverridden(menu_item.tag))
++      continue;
+     if ([menu_item cr_firesForKeyEquivalentEvent:event])
+       return ShortcutCommand(menu_item.tag);
+   }
+@@ -238,6 +241,8 @@
+   // Scan through keycodes and see if it corresponds to one of the non-menu
+   // shortcuts.
+   for (const auto& shortcut : GetDelayedShortcutsNotPresentInMainMenu()) {
++    if (open_desktop::IsMenuCommandShortcutOverridden(shortcut.chrome_command))
++      continue;
+     if (MatchesEventForKeyboardShortcut(shortcut, cmdKey, shiftKey, cntrlKey,
+                                         optKey, keyCode)) {
+       return shortcut.chrome_command;

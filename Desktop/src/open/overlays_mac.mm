@@ -7,16 +7,25 @@
 #include "open/overlays.h"
 #include "open/chrome_views.h"
 #include "open/little_window.h"
+#include "open/menu_bar.h"
 #include "open/panels.h"
+#include "open/shortcuts.h"
 #include "open/sidebar_reveal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <string_view>
 
+#include "base/containers/flat_set.h"
+#include "base/no_destructor.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "open/surfaces.h"
+#include "ui/base/accelerators/platform_accelerator_cocoa.h"
+#include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 
 #import <AppKit/AppKit.h>
 
@@ -350,6 +359,121 @@ bool HasMarkedText(views::Widget* widget) {
       widget->GetNativeWindow().GetNativeNSWindow().firstResponder;
   return [responder conformsToProtocol:@protocol(NSTextInputClient)] &&
          [(id<NSTextInputClient>)responder hasMarkedText];
+}
+
+namespace {
+
+struct MenuCommandAction {
+  int command;
+  std::string_view action;
+};
+
+constexpr std::array<MenuCommandAction, 24> kMenuCommandActions = {{
+    {IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, "toggle-sidebar"},
+    {IDC_WINDOW_PIN_TAB, "toggle-pin-tab"},
+    {IDC_DUPLICATE_TAB, "duplicate-tab"},
+    {IDC_COPY_URL, "copy-url"},
+    {IDC_BACK, "back"},
+    {IDC_FORWARD, "forward"},
+    {IDC_CYCLE_TO_NEXT_TAB, "next-tab"},
+    {IDC_CYCLE_TO_PREV_TAB, "previous-tab"},
+    {IDC_OPEN_FILE, "openFileKb"},
+    {IDC_SAVE_PAGE, "key_savePage"},
+    {IDC_RESTORE_TAB, "key_restoreLastClosedTabOrWindowOrSession"},
+    {IDC_FOCUS_LOCATION, "focusURLBar"},
+    {IDC_FIND, "key_find"},
+    {IDC_CONTENT_CONTEXT_SELECTALL, "key_selectAll"},
+    {IDC_RELOAD, "key_reload"},
+    {IDC_OPTIONS, "key_preferences"},
+    {IDC_BOOKMARK_THIS_TAB, "addBookmarkAsKb"},
+    {IDC_MANAGE_EXTENSIONS, "key_openAddons"},
+    {IDC_PRINT, "printKb"},
+    {IDC_BOOKMARK_ALL_TABS, "bookmarkAllTabsKb"},
+    {IDC_RELOAD_BYPASSING_CACHE, "key_reload_skip_cache"},
+    {IDC_FIND_NEXT, "key_findAgain"},
+    {IDC_FIND_PREVIOUS, "key_findPrevious"},
+    {IDC_STOP, "key_stop"},
+}};
+
+base::flat_set<int>& OverriddenMenuCommands() {
+  static base::NoDestructor<base::flat_set<int>> overridden;
+  return *overridden;
+}
+
+void ApplyBindingToMenuItem(NSMenuItem* item, const Binding& binding) {
+  const ui::Accelerator accel = binding.Key();
+  unichar shifted = 0;
+  unichar plain = 0;
+  if (accel.key_code() != ui::VKEY_UNKNOWN &&
+      ui::MacKeyCodeForWindowsKeyCode(accel.key_code(), 0, &shifted, &plain) !=
+          -1) {
+    KeyEquivalentAndModifierMask* equivalent =
+        ui::GetKeyEquivalentAndModifierMaskFromAccelerator(accel);
+    item.keyEquivalent = equivalent.keyEquivalent;
+    item.keyEquivalentModifierMask = equivalent.modifierMask;
+  } else {
+    item.keyEquivalent = @"";
+    item.keyEquivalentModifierMask = 0;
+  }
+}
+
+void SyncMenuItems(NSMenu* menu, const std::vector<Binding>& bindings) {
+  if (!menu)
+    return;
+  NSArray<NSMenuItem*>* items = menu.itemArray;
+  const NSUInteger count = items.count;
+  for (NSUInteger i = 0; i < count; ++i) {
+    NSMenuItem* item = items[i];
+    if (item.submenu)
+      SyncMenuItems(item.submenu, bindings);
+    if (item.isSeparatorItem || item.tag <= 0)
+      continue;
+    auto mapping = std::ranges::find(kMenuCommandActions, item.tag,
+                                     &MenuCommandAction::command);
+    if (mapping == kMenuCommandActions.end())
+      continue;
+    auto binding =
+        std::ranges::find(bindings, mapping->action, &Binding::action);
+    if (binding == bindings.end())
+      continue;
+    ApplyBindingToMenuItem(item, *binding);
+    if (item.tag == IDC_RELOAD_BYPASSING_CACHE && i > 0) {
+      NSMenuItem* prev = items[i - 1];
+      if (prev.tag == IDC_RELOAD) {
+        const BOOL matches_prev =
+            item.keyEquivalent.length > 0 && prev.keyEquivalent.length > 0 &&
+            [item.keyEquivalent caseInsensitiveCompare:prev.keyEquivalent] ==
+                NSOrderedSame &&
+            (![item.keyEquivalent isEqualToString:prev.keyEquivalent] ||
+             item.keyEquivalentModifierMask != prev.keyEquivalentModifierMask);
+        item.alternate = matches_prev;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void SyncMenuBarShortcuts(Profile* profile) {
+  if (!profile)
+    return;
+  auto& overridden = OverriddenMenuCommands();
+  overridden.clear();
+  for (const auto& entry : kMenuCommandActions) {
+    if (IsShortcutCustomized(profile, entry.action))
+      overridden.insert(entry.command);
+  }
+  if (IsShortcutCustomized(profile, "next-tab"))
+    overridden.insert(IDC_SELECT_NEXT_TAB);
+  if (IsShortcutCustomized(profile, "previous-tab"))
+    overridden.insert(IDC_SELECT_PREVIOUS_TAB);
+  if (!NSApp || !NSApp.mainMenu)
+    return;
+  SyncMenuItems(NSApp.mainMenu, EffectiveShortcuts(profile));
+}
+
+bool IsMenuCommandShortcutOverridden(int command_id) {
+  return OverriddenMenuCommands().contains(command_id);
 }
 
 }  // namespace open_desktop
