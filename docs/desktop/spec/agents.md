@@ -86,13 +86,13 @@ The browser asks the person before the action happens. The rules hold at every l
 
 - On a control: this step, and at most 3 requests that it sends at once from this site to the named site. A control that says delete also covers one DELETE there.
 - On requests: the requests in the question. They are of one kind, from one site to one other. Each DELETE has its own question.
-- It ends with the next step, a new page, an error, a time limit or a cancelled call. It belongs to one agent and one connection.
+- It ends with the next step, a new page, the arrival of the form, an error, a time limit or a cancelled call. It belongs to one agent and one connection.
 
 **"Allow ordinary requests on this site for this session"** covers rule 2 only, for requests from the site to itself. The control must be proven ordinary: Open can read all its names, knows the language, and finds no reason to ask. No name, only an icon, a cut name or a language without a list is not ordinary. It never covers rule 1 or DELETE.
 
 **The question** is a native window dialog. It names the agent, the control, the real site of the frame and the reason. It shows the text that the agent typed, where the form goes and the names of its fields. It shows an amount only if exactly one stands near the control. Page text is short and in quotation marks that it cannot close. Don't Allow is the default. The dialog ignores input for the first moment and while something covers it, and it closes floating video windows. The page and the agent have no way to read it or press it. It closes as "no" after two minutes, on Stop, on take-over and when the page goes away. One step gives at most 2 questions about its control and 3 about its requests. Then it ends with an error.
 
-**After No**, the agent gets `refused` with the order not to try another way. The step is over: Open blocks what it still sends. The refused addresses stay blocked in that tab without a new question, until the agent opens a page there again or the person works in the tab. Another approved control can still send to them. When nobody answers or the page goes away, the agent gets `no_answer`, the step is over too, but the next step can ask again.
+**After No**, the agent gets `refused` with the order not to try another way. The step is over: Open blocks what it still sends. The refused addresses stay blocked in that tab without a new question, until the agent opens a page there again or the person works in the tab. An address counts without its query, so on a site that sends everything to one address, one No stops all changes in that page. Another approved control can still send to them. When nobody answers or the page goes away, the agent gets `no_answer`, the step is over too, but the next step can ask again.
 
 **While the person decides**, the agent's call waits. Clients give up on a call after about a minute, so it ends after 45 seconds with `waiting_for_person`. This tells the agent to stop until the person says so. The next call returns what the earlier step changed. It does not act, so nothing happens twice.
 

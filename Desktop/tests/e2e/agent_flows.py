@@ -321,9 +321,9 @@ class AgentFlows(Flows):
         wait_until(lambda: not self.state()["prompt"], what="end of the question")
         return prompt
 
-    def press(self, agent, name, button=None, *words, **options):
+    def press(self, agent, name, button=None, *words, tab=None, **options):
         """The agent clicks `name`. `button` is the person's answer, None if there must be no question."""
-        agent.send("click", ref=agent.ref(name))
+        agent.send("click", ref=agent.ref(name, **({"tab": tab} if tab else {})))
         if button:
             self.decide(button, *words, **options)
         text, error = agent.result()
@@ -386,8 +386,8 @@ class AgentFlows(Flows):
     def space_named(self, name):
         return next((space for space in self.tree()["spaces"] if space["name"] == name), None)
 
-    def person_opens(self, path, **args):
-        url = self.site.url(path)
+    def person_opens(self, path, host="fixture.test", **args):
+        url = self.site.url(path, host)
         tab = self.browser.call("tab.open", window=self.window, url=url, **args)["tab"]
         self.browser.wait_for_load(tab, expected_url=url)
         return tab
@@ -592,7 +592,7 @@ class AgentFlows(Flows):
             assert any("result" in item for item in answers), "Control: the plain field has a value"
             assert SECRET not in json.dumps(answers), answers
             # A picture is the same, whatever is in them. The plain field shows.
-            picture = lambda: raw.call("screenshot", **masks)["result"]
+            picture = lambda: raw.call("shot", **masks)["result"]
             first = picture()
             browser.call("page.eval", target=masks, js="for (const el of [a, b, document.querySelector('textarea')]) el.value = 'WWWWWW'; true")
             assert picture() == first, "A picture shows a secret"
@@ -833,6 +833,20 @@ class AgentFlows(Flows):
                 self.press(agent, name)
                 self.no_prompt()
                 nothing_left(name)
+            # The same in a tab that the person loaded and then handed over.
+            mine = self.person_opens("/attack", "localhost")
+            browser.call("tab.move", tab=mine, space=self.space_named("Agent One")["id"])
+            for name in ("Filter one", "Filter three"):
+                self.site.seen.clear()
+                self.press(agent, name, tab=mine)
+                self.no_prompt()
+                nothing_left(name)
+            agent.send("click", ref=agent.ref("Show more", tab=mine))
+            self.decide("cancel", "send data to", "localhost")
+            self.told(agent)
+            nothing_left("a handed-over tab")
+            browser.call("tab.close", tab=mine)
+            fresh(host="localhost")
             # Control: outside the agent's step they work.
             time.sleep(5)
             browser.call("page.eval", target={"tab": self.tab("Attack")["id"]}, js="navigator.sendBeacon('/sent', 'a')")
@@ -863,13 +877,15 @@ class AgentFlows(Flows):
             self.press(agent, "Show more", "accept", "fixture.test", remember=True)
             fresh()
             self.press(agent, "Show more")
-            assert self.site.sent() == 1, "Control: the permission works"
+            wait_until(lambda: self.site.sent() == 1, what="an ordinary request with the permission")
             for name, *words in (("Grid", "send data to", "alt.test"), ("Rows", "send data to", "alt.test"),
                                  ("Columns", "delete something on"), ("Buy three", "fixture.test"), ("I agree", "fixture.test"),
                                  ("Buy the set", "spend money"), ("Click here right now", "spend money"), ("Row Row", "spend money"),
                                  ("Inner part", "spend money"), ("Buy box", "spend money")):
                 fresh()
-                self.press(agent, name, "cancel", *words)
+                agent.send("click", ref=agent.ref(name))
+                self.decide("cancel", *words)
+                self.told(agent)
                 nothing_left(name)
             # The focus is in a closed shadow root, so the page's control says something else.
             fresh()
@@ -978,10 +994,12 @@ class AgentFlows(Flows):
             self.visit(agent, "/worker", "localhost")
             wait_until(lambda: self.tab("Worker ready"), what="service worker")
             self.visit(agent, "/act", "localhost")
-            self.press(agent, "Tab three", "cancel", "localhost")
+            agent.send("click", ref=agent.ref("Tab three"))
+            self.decide("cancel", "localhost")
+            self.told(agent)
             assert self.site.sent() == 0, self.site.seen
             time.sleep(5.5)
-            mine = self.browser.call("tab.open", window=self.window, space=self.space, url=self.site.url("/act", "localhost"))["tab"]
+            mine = self.person_opens("/act", "localhost", space=self.space)
             wait_until(lambda: browser.call("page.eval", target={"tab": mine}, js="!!navigator.serviceWorker.controller"), what="controlled page")
             browser.call("page.eval", target={"tab": mine}, js="navigator.serviceWorker.controller.postMessage(1); true")
             wait_until(lambda: self.site.sent() == 1, what="the worker's request for the person")

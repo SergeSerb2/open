@@ -338,10 +338,11 @@ void Session::Hello(const Dict& args, Reply reply) {
   const std::string parent = link_->parent_program().AsUTF8Unsafe();
   // Many agents run in the same program, such as node. One refusal blocks one
   // name there, and a second one blocks them all.
+  // Without both paths nobody knows which program it is.
   int refusals = 0;
   for (const auto& entry : LoadAll(profile_.get())) {
-    if (entry.blocked() && entry.program == program &&
-        entry.parent == parent &&
+    if (entry.blocked() && !program.empty() && !parent.empty() &&
+        entry.program == program && entry.parent == parent &&
         (LookAlike(entry.name, name_) ||
          // Without the number that Ask() gives to a name in use.
          LookAlike(entry.name.substr(0, entry.name.rfind(" (")), name_) ||

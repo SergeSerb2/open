@@ -437,6 +437,9 @@ void Control::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
   AddSite(handle->GetRenderFrameHost());
+  if (handle->IsPost()) {
+    action_->deed.approvals.clear();  // The form that the person allowed.
+  }
   if (handle->IsInPrimaryMainFrame()) {
     // The page that asked is gone, and its requests with it.
     Drop("no_answer");
