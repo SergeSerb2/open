@@ -1,16 +1,19 @@
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-@@ -1646,7 +1646,8 @@
+@@ -1646,7 +1646,12 @@
      const bool in_sidebar =
          !open_desktop::GetFrameMode(browser_view_).horizontal ||
          open_desktop::GetSidebarPlacement(browser_view_).card;
--    const int margin = in_sidebar ? 2 : 1;
++#if BUILDFLAG(IS_MAC)
 +    // On Mac the horizontal row already follows the page edges.
-+    const int margin = in_sidebar ? 2 : (BUILDFLAG(IS_MAC) ? 0 : 1);
++    const int margin = in_sidebar ? 2 : 0;
++#else
+     const int margin = in_sidebar ? 2 : 1;
++#endif
      const int left = in_sidebar ? 2 * margin : margin;
      place(location_bar_view_, left, 0, std::max(0, addr_w - left - margin),
            row_height + 1, true);
-@@ -1971,7 +1972,16 @@
+@@ -1971,7 +1976,16 @@
      }
    }
 
