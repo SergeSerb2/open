@@ -155,7 +155,7 @@ ZenImporter::ZenImporter(BrowserWindowInterface* window,
 
 ZenImporter::~ZenImporter() {
   if (adding_)
-    SidebarStore::For(browser_profile_)->FinishAdd(/*complete=*/false);
+    SidebarStore::For(browser_profile_)->FinishAdd();
 }
 
 void ZenImporter::Start() {
@@ -282,18 +282,31 @@ bool ZenImporter::AddSidebar() {
       tabs.push_back(std::move(row));
     }
   }
+  // The panes of a split are all pinned or all normal. The store has only the
+  // pinned ones, each split as one row.
+  std::map<std::string, Dict> splits;
   for (auto& row : tabs) {
-    if (const auto split = Text(row, "split");
-        !split.empty() && panes.at(split) < 2) {
+    const auto split = Text(row, "split");
+    const bool whole = !split.empty() && panes.at(split) > 1;
+    if (!whole) {
       row.Remove("split");
       row.Remove("layout");
     }
-    if (row.contains("pin")) {
-      auto pin = row.Clone();
-      pin.Remove("url");
-      new_pins.Append(std::move(pin));
+    if (!row.contains("pin"))
+      continue;
+    auto pin = row.Clone();
+    for (auto key : {"url", "split", "layout"})
+      pin.Remove(key);
+    if (whole) {
+      splits[split].Set("id", split);
+      splits[split].Set("layout", Text(row, "layout"));
+      splits[split].EnsureList("tabs")->Append(Text(row, "id"));
     }
+    new_pins.Append(std::move(pin));
   }
+  List new_splits;
+  for (auto& [id, split] : splits)
+    new_splits.Append(std::move(split));
   for (const auto& id : source.order) {
     if (added.contains(id.GetString())) {
       new_order.Append(id.GetString());
@@ -305,6 +318,7 @@ bool ZenImporter::AddSidebar() {
                                                  .Set("spaces", std::move(new_spaces))
                                                  .Set("folders", std::move(new_folders))
                                                  .Set("tabs", std::move(new_pins))
+                                                 .Set("splits", std::move(new_splits))
                                                  .Set("order", std::move(new_order)))) {
     for (const auto& id : created)
       DeleteContainer(profile, id);
@@ -398,7 +412,7 @@ void ZenImporter::FinishSidebar() {
   order.insert(order.end(), order_.begin(), order_.end());
   ApplyOrder(window_, std::move(order));
   adding_ = false;
-  SidebarStore::For(browser_profile_)->FinishAdd(/*complete=*/true);
+  SidebarStore::For(browser_profile_)->FinishAdd();
 }
 
 void ZenImporter::AddBookmarks() {

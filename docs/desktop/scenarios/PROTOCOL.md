@@ -172,6 +172,7 @@ In Compact Mode the `sidebar` region has the final bounds of the sidebar, also w
 | `hello` | — | `{protocol: 1, product, version, engine: {version, commit}, os, arch, implemented: [cmd]}` |
 | `app.quit` | — | Normal quit path (the one Quit uses). Responds, then the process exits |
 | `pref.set` | `name, value` | Sets a pref from the table in §9. Unknown name → `invalid_args` |
+| `session.restore` | `window` | Open only. Restores the last session into this window, as the button after a crash does |
 | `session.status` | `tab` | `{save_seq, saved: {entries: [{url}], index} or null}`: what the most recent completed session write recorded for this tab |
 | `events.subscribe` | `names: [..]` | Starts events (§8) on this connection |
 

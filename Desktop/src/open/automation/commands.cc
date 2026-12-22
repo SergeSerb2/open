@@ -37,6 +37,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/accelerator_table.h"
@@ -218,6 +219,7 @@ constexpr Command kCommands[] = {
     {"folder.set_collapsed", "folder:s collapsed:b"},
     {"container.create", "name:s"},
     {"capture.window", "window:i path:s"},
+    {"session.restore", "window:i"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
@@ -2634,6 +2636,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     return std::move(reply).Run(Success(
         Value(Dict().Set("split", panes.front()->GetSplit()->ToString()))));
+  }
+  if (cmd == "session.restore") {
+    SessionRestore::RestoreSessionAfterCrash(window);
+    return std::move(reply).Run(Success());
   }
   if (cmd == "space.create") {
     const auto& name = *args.FindString("name");
