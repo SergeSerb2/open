@@ -2439,6 +2439,7 @@ FrameMode GetFrameMode(views::View* view) {
                      !(side_panel && side_panel->GetVisible()) &&
                      ShowsStartPage(host->window(), tab->GetContents()),
                  !expanded};
+  mode.has_sidebar = true;
 #if BUILDFLAG(IS_MAC)
   if (auto* little = host->panels.Find("little")) {
     mode.little_back = little->little_back();

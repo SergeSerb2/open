@@ -1,0 +1,108 @@
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -530,7 +530,7 @@ bool ExtensionsToolbarDesktop::ShouldForceVisibility(
+ 
+   if (popped_out_action_.has_value() &&
+       popped_out_action_.value() == extension_id) {
+-    return model_->IsActionPinned(extension_id);
++    return !HasSidebar() || model_->IsActionPinned(extension_id);
+   }
+ 
+   if (extension_with_open_context_menu_id_.has_value() &&
+@@ -692,8 +692,8 @@ void ExtensionsToolbarDesktop::PopOutAction(
+   // TODO(pbos): Highlight popout differently.
+   CHECK(!popped_out_action_.has_value(), base::NotFatalUntil::M162);
+   popped_out_action_ = action_id;
+-  if (IsSidebarRowMode() || IsNarrowRailMode() ||
+-      !model_->IsActionPinned(action_id)) {
++  if (HasSidebar() && (IsSidebarRowMode() || IsNarrowRailMode() ||
++                       !model_->IsActionPinned(action_id))) {
+     if (GetVisible()) {
+       GetAnimatingLayoutManager()->PostOrQueueAction(std::move(closure));
+     } else {
+@@ -1219,7 +1219,7 @@ bool ExtensionsToolbarDesktop::IsSidebarRowMode() const {
+     return false;
+   }
+   const auto mode = open_desktop::GetFrameMode(browser_view);
+-  if (mode.little || mode.welcome || mode.rail) {
++  if (!mode.has_sidebar || mode.little || mode.welcome || mode.rail) {
+     return false;
+   }
+   const auto placement = open_desktop::GetSidebarPlacement(browser_view);
+@@ -1236,6 +1236,12 @@ bool ExtensionsToolbarDesktop::IsNarrowRailMode() const {
+   return !mode.little && !mode.welcome && mode.rail;
+ }
+ 
++bool ExtensionsToolbarDesktop::HasSidebar() const {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  return browser_view && open_desktop::GetFrameMode(browser_view).has_sidebar;
++}
++
+ bool ExtensionsToolbarDesktop::HasPinnedExtensions() const {
+   return !toolbar_view_model_->GetPinnedActionIds().empty();
+ }
+@@ -1272,9 +1278,7 @@ void ExtensionsToolbarDesktop::SyncOpenLayoutMode() {
+     if (close_side_panel_button_) {
+       close_side_panel_button_->SetProperty(views::kViewIgnoredByLayoutKey,
+                                             sidebar_row);
+-      if (sidebar_row) {
+-        close_side_panel_button_->SetVisible(false);
+-      }
++      close_side_panel_button_->SetVisible(side_panel_active_ && !sidebar_row);
+     }
+     for (const auto& it : icons_) {
+       UpdateIconVisibility(it.first);
+@@ -1325,6 +1329,13 @@ bool ExtensionsToolbarDesktop::ShouldContainerBeVisible() const {
+     return false;
+   }
+ 
++  // The setup page covers the header, whose layout hides the row.
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_);
++      browser_view && open_desktop::GetFrameMode(browser_view).welcome) {
++    return false;
++  }
++
+   if (IsSidebarRowMode()) {
+     return HasPinnedExtensions() || sidebar_row_animation_.is_animating();
+   }
+@@ -1396,7 +1407,8 @@ void ExtensionsToolbarDesktop::OnMenuClosed() {
+ }
+ 
+ void ExtensionsToolbarDesktop::UpdateSidePanelState(bool is_active) {
+-  close_side_panel_button_->SetVisible(is_active);
++  side_panel_active_ = is_active;
++  close_side_panel_button_->SetVisible(is_active && !in_sidebar_row_mode_);
+   if (is_active) {
+     close_side_panel_button_anchor_highlight_ =
+         close_side_panel_button_->AddAnchorHighlight();
+@@ -1494,7 +1506,8 @@ views::BubbleAnchor ExtensionsToolbarDesktop::GetReferenceButtonForPopup(
+   const bool by_user = std::exchange(next_popup_by_user_, true);
+   BrowserView* const browser_view =
+       BrowserView::GetBrowserViewForBrowser(browser_);
+-  if (!by_user || !model_->IsActionPinned(action_id) || IsNarrowRailMode()) {
++  if (HasSidebar() && (!by_user || !model_->IsActionPinned(action_id) ||
++                       IsNarrowRailMode())) {
+     if (views::View* site =
+             open_desktop::GetSiteButtonAnchorView(browser_view)) {
+       return views::BubbleAnchor(site);
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
+@@ -176,6 +176,8 @@ class ExtensionsToolbarDesktop : public ToolbarIconContainerView,
+ 
+   bool IsSidebarRowMode() const;
+   bool IsNarrowRailMode() const;
++  // Web app windows and popups have no sidebar and keep the stock toolbar.
++  bool HasSidebar() const;
+   bool HasPinnedExtensions() const;
+   int GetSidebarRowHeight() const;
+   void SyncOpenLayoutMode();
+@@ -361,6 +363,7 @@ class ExtensionsToolbarDesktop : public ToolbarIconContainerView,
+   void MaybeShowIPH();
+ 
+   bool in_sidebar_row_mode_ = false;
++  bool side_panel_active_ = false;
+   bool next_popup_by_user_ = true;
+   gfx::SlideAnimation sidebar_row_animation_{this};
+ 

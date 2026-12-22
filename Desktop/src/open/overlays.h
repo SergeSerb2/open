@@ -51,6 +51,8 @@ struct FrameMode {
   // The start page has the whole page area. It is no card and has no gap.
   bool start_page = false;
   bool rail = false;
+  // False in windows without our sidebar, such as web apps and popups.
+  bool has_sidebar = false;
 #if BUILDFLAG(IS_MAC)
   bool little_back = false;
   int little_actions = 0;
