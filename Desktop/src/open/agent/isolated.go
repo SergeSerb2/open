@@ -174,6 +174,21 @@ func (b *isolated) event(m message) {
 		if t != nil {
 			t.forgetTools(str(m.Params, "frame", "id"))
 		}
+		if t != nil && str(m.Params, "frame", "id") == t.target {
+			// The browser can keep the old page for "back". Then its frames
+			// send no event, but their objects are gone.
+			for frame, number := range b.numbers {
+				if doc := b.documents[number]; doc != nil && slices.Contains(t.sessions, doc.session) {
+					b.forget(frame)
+					t.forgetTools(frame)
+				}
+			}
+			if str(m.Params, "type") == "BackForwardCacheRestore" {
+				// It does not list the tools of the page again by itself.
+				b.pipe.send(m.Session, "WebMCP.disable", object{})
+				b.pipe.send(m.Session, "WebMCP.enable", object{})
+			}
+		}
 	case "Page.frameDetached":
 		b.forget(str(m.Params, "frameId"))
 		if t != nil {

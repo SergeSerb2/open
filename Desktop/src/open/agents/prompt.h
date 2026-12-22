@@ -3,8 +3,8 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
-#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/values.h"
 #include "open/agents/store.h"
@@ -13,24 +13,36 @@ class BrowserWindowInterface;
 
 namespace open_desktop::agents {
 
-// The native question "May this agent use your browser?". Destroy it to close
-// the dialog without an answer.
+struct Question {
+  std::string title;
+  std::vector<std::string> text;
+  bool levels = false;   // Let the person pick a level.
+  std::string remember;  // The label of a checkbox. Empty: no checkbox.
+};
+
+struct Answer {
+  bool allowed = false;
+  // False if the dialog closed by itself, for example after two minutes. That
+  // is a no, but not a refusal by the person.
+  bool given = false;
+  Level level = Level::kRead;
+  bool remember = false;
+};
+
+// A native question over the browser window. Don't Allow is the default. A page
+// cannot reach it, and an agent has no input for it. Destroy it to close the
+// dialog without an answer.
 class Prompt {
  public:
-  // No level: the person refused. The callback does not run when the dialog
-  // goes away without an answer, for example with its window.
-  using Answer = base::OnceCallback<void(std::optional<Level>)>;
+  using Callback = base::OnceCallback<void(Answer)>;
   virtual ~Prompt() = default;
   static std::unique_ptr<Prompt> Show(BrowserWindowInterface* window,
-                                      const std::string& name,
-                                      const base::FilePath& program,
-                                      const base::FilePath& parent,
-                                      Answer answer,
-                                      base::OnceClosure gone);
+                                      const Question& question,
+                                      Callback answer);
 
   // For the automation socket of the tests. `button` is `accept` or `cancel`.
   static base::Value Read();
-  static bool Respond(const std::string& button, Level level);
+  static bool Respond(const std::string& button, Level level, bool remember);
 };
 
 }  // namespace open_desktop::agents

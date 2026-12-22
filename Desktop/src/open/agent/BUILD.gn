@@ -13,6 +13,7 @@ if (is_mac) {
 action("agent") {
   script = "build.py"
   inputs = [
+    "diff.go",
     "errors.go",
     "go.mod",
     "isolated.go",

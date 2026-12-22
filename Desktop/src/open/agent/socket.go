@@ -13,8 +13,8 @@ import (
 
 const socketVersion = 1
 
-// How long one tool call waits for the person to answer the prompt. Clients
-// give up on a call after about a minute.
+// How long one tool call waits for the person. Clients give up on a call after
+// a minute, and a progress message does not change that.
 const patience = 45 * time.Second
 
 // connected sends commands to the person's running browser. The browser checks
@@ -23,15 +23,17 @@ type connected struct {
 	folder, name string
 	link         io.ReadWriteCloser
 	replies      chan reply
-	greeted      bool // Hello is sent and has no answer yet.
 	ready        bool
+	pending      bool // The last command waits for the person's answer.
+	asked        bool // The person got a question since the last look.
 	id           int
 }
 
 type reply struct {
-	ID     int
-	Result object
-	Error  string
+	ID      int
+	Result  object
+	Error   string
+	Waiting bool // Open asks the person first. The answer follows.
 }
 
 func agentFolder() (string, error) {
@@ -113,8 +115,16 @@ func (c *connected) send(command string, args object) error {
 	return nil
 }
 
-func (c *connected) receive(limit time.Duration, late string) (object, error) {
-	deadline := time.After(limit)
+func (c *connected) receive() (object, error) {
+	// The person can take two minutes to pick a file.
+	late, deadline := "timeout", time.After(150*time.Second)
+	wait := func() {
+		c.pending, c.asked = true, true
+		late, deadline = "waiting_for_person", time.After(patience)
+	}
+	if c.pending {
+		wait()
+	}
 	for {
 		select {
 		case r, open := <-c.replies:
@@ -123,6 +133,14 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 				return nil, fault{code: "stopped"}
 			case r.ID != c.id:
 				continue // The answer to a command that timed out.
+			case r.Waiting:
+				if !c.pending {
+					wait()
+				}
+				continue
+			}
+			c.pending = false
+			switch {
 			case r.Error != "":
 				return nil, fault{code: r.Error}
 			case r.Result == nil:
@@ -138,15 +156,13 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 // greet asks for permission. While the person decides, the next call waits for
 // the same answer. After a refusal, the next call asks the browser again.
 func (c *connected) greet() error {
-	if !c.greeted {
+	if !c.pending {
 		if err := c.send("hello", object{"version": socketVersion, "name": c.name, "key": c.keys()[c.name]}); err != nil {
 			return err
 		}
-		c.greeted = true
 	}
-	welcome, err := c.receive(patience, "waiting_for_person")
+	welcome, err := c.receive()
 	if err != nil {
-		c.greeted = err == error(fault{code: "waiting_for_person"})
 		return err
 	}
 	if key := str(welcome, "key"); key != "" {
@@ -164,11 +180,23 @@ func (c *connected) do(command string, args object) (object, error) {
 			return nil, err
 		}
 	}
+	if c.pending {
+		return nil, fault{code: "waiting_for_person"}
+	}
 	if err := c.send(command, args); err != nil {
 		return nil, err
 	}
-	// The person can take two minutes to pick a file.
-	return c.receive(150*time.Second, "timeout")
+	return c.receive()
+}
+
+// resume waits for the answer to a step of an earlier call. It says whether
+// there was one.
+func (c *connected) resume() (bool, error) {
+	if !c.ready || !c.pending {
+		return false, nil
+	}
+	_, err := c.receive()
+	return true, err
 }
 
 // Windows pipe names cannot hold a path. The browser makes the same name.

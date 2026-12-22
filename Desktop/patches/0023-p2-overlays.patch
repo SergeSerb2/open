@@ -14,10 +14,9 @@
      registry.ForWebUI<WebUIBrowserUI>()
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2317,6 +2317,21 @@
+@@ -2317,5 +2317,20 @@
  #if BUILDFLAG(ENABLE_SESSION_SERVICE)
    RegisterSessionServiceLogProfilePrefs(registry);
-   registry->RegisterDictionaryPref("open.folders");
 +  registry->RegisterBooleanPref("open.compact", false);
 +  registry->RegisterBooleanPref("open.compact.flash", false);
 +  registry->RegisterBooleanPref("open.urlbar.replace_newtab", true);

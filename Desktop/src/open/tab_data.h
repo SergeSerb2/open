@@ -247,10 +247,10 @@ class WindowSpaces {
                      int moving_count = 1) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
-  // The session record. See WriteWindowRecord() in sidebar_store.h.
+  // The session record. See WriteRecord() in sidebar_store.h.
   std::map<std::string, std::string> Serialize(
       BrowserWindowInterface* window) const;
-  // Without a good record, the window keeps the sidebar that it has.
+  // A malformed record isolates the window from the shared sidebar.
   void BeginRestore(BrowserWindowInterface* window,
                     const std::map<std::string, std::string>& extra_data);
   // For a recently closed window, before its tabs return.
@@ -356,13 +356,13 @@ class OpenTabData {
   void TakeNewId(tabs::TabInterface* tab);
   // Does nothing without a good record. The tab is then a new normal one.
   static void StageRestore(content::WebContents* contents,
-                           const std::string& data);
+                           const std::map<std::string, std::string>& data);
   // Empty selects default storage. A deleted or unknown Container returns
   // nullopt so restore also drops the sessionStorage namespace from its old
   // partition.
   static std::optional<std::string> RestoredContainer(
       Profile* profile,
-      const std::string& data);
+      const std::map<std::string, std::string>& data);
   // A New Tab page that was never used for anything.
   static bool UnusedNewTab(tabs::TabInterface* tab);
   // True for a tab of a closing window that must not become a recently closed
@@ -372,8 +372,8 @@ class OpenTabData {
   static std::string Id(content::WebContents* contents);
   // The session record. The sidebar store has the rest of a shared pin, but a
   // recently closed tab must describe itself.
-  static std::string Serialize(content::WebContents* contents,
-                               bool closed = false);
+  static std::map<std::string, std::string> Serialize(
+      content::WebContents* contents, bool closed = false);
   // Everything a new tab needs to be this tab.
   base::DictValue Record() const;
   // True when a tab with the ID of this session record is open.

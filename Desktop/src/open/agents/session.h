@@ -4,10 +4,13 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
 #include "open/agents/control.h"
@@ -29,10 +32,8 @@ class Session {
  public:
   class Delegate {
    public:
-    // The person answers one prompt at a time. Calls Session::Ask when it is
-    // this session's turn.
-    virtual void RequestPrompt(Session* session) = 0;
-    virtual void PromptDone() = 0;
+    // The person refused a new program.
+    virtual void Refused(Profile* profile) = 0;
     // The connection or the permission ended. Destroys the session later.
     virtual void SessionEnded(Session* session) = 0;
 
@@ -43,12 +44,12 @@ class Session {
   Session(std::unique_ptr<Link> link, Delegate* delegate);
   ~Session();
 
-  void Ask();
   void End();
   // The sidebar shows other data now.
   void ShowChange();
 
   Profile* profile() const { return profile_.get(); }
+  const std::string& id() const { return id_; }
   const std::string& name() const { return name_; }
   bool allowed() const { return allowed_; }
   bool WorksIn(const std::string& space) const;
@@ -57,6 +58,17 @@ class Session {
   bool paused() const { return !Paused().empty(); }
   void Continue();
   Page* FindPage(content::WebContents* contents) const;
+
+  // What the person allowed for this connection: an origin, or a page tool.
+  void Allow(std::string what) { grants_.insert(std::move(what)); }
+  bool Allows(const std::string& what) const { return grants_.contains(what); }
+  // Tells open-agent that the running command waits for the person.
+  void ShowWaiting();
+  // The next answer to the agent says that a request did not leave.
+  void SetRefusal(std::string code) { refusal_ = std::move(code); }
+  std::string TakeRefusal() { return std::exchange(refusal_, ""); }
+
+  base::WeakPtr<Session> GetWeakPtr() { return weak_.GetWeakPtr(); }
 
  private:
   using State = base::expected<Dict, std::string>;
@@ -68,8 +80,8 @@ class Session {
   void Welcome(std::string key, Reply reply);
   void Enter(std::string key, Reply reply);
   void SaveUse();
-  void OnAnswer(std::optional<Level> level);
-  void OnPromptGone();
+  void Ask(base::ScopedClosureRunner turn);
+  void OnAnswer(Answer answer);
   void ClosePrompt();
 
   void Dispatch(const std::string& command, const Dict& args, Reply reply);
@@ -92,15 +104,20 @@ class Session {
   std::unique_ptr<Link> link_;
   const raw_ptr<Delegate> delegate_;
   base::WeakPtr<Profile> profile_;
+  std::string id_;  // Empty: a program that the person does not know yet.
   std::string name_;
   bool allowed_ = false;
   bool ended_ = false;
   bool busy_ = false;
+  int command_ = 0;  // The id of the running command.
   std::deque<std::string> waiting_;
   std::string space_;
   std::string current_;  // The tab that the agent used last.
   std::map<std::string, std::unique_ptr<Page>> pages_;
   std::unique_ptr<Prompt> prompt_;
+  base::ScopedClosureRunner turn_;
+  std::set<std::string> grants_;
+  std::string refusal_;
   Reply greeting_;
   base::WeakPtrFactory<Session> weak_{this};
 };

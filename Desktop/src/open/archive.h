@@ -180,8 +180,9 @@ class Archive : public base::SupportsUserData::Data,
   // Tabs that are on their way to the database. One that is used or moved in
   // the meantime leaves this set and stays open.
   std::set<std::string> writing_;
-  // Tabs that the Archive is closing now.
-  std::set<std::string> closing_;
+  // Tabs that the Archive is closing now. By handle, because a closed tab has
+  // lost its ID when the strip reports that it is gone.
+  std::set<tabs::TabHandle> closing_;
   std::set<std::string> clearing_;
   // Removed before the recently closed tabs were loaded.
   std::set<std::string> forget_closed_;
