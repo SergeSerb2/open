@@ -1724,10 +1724,14 @@ void ClickPanelSelectorAt(base::WeakPtr<Window> window,
       panel->GetWidget()->Activate();
     panel->RequestFocus();
   }
-  auto result =
-      kind == "settings"
-          ? SendClickNative(panel->GetWidget()->GetNativeWindow(), point, args)
-          : SendClick(window.get(), point, args);
+  if (kind == "settings") {
+    // This click can close the widget. Its WebContents can outlive the
+    // window without servicing another script. Acknowledge native dispatch
+    // here, as for page clicks. The caller observes the resulting UI state.
+    return std::move(reply).Run(
+        SendClickNative(panel->GetWidget()->GetNativeWindow(), point, args));
+  }
+  auto result = SendClick(window.get(), point, args);
   if (!result.FindBool("ok").value())
     return std::move(reply).Run(std::move(result));
   auto* current = FindPanelBySurface(window.get(), kind);

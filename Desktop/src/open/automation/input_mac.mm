@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include "base/command_line.h"
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -119,6 +120,16 @@ base::DictValue DispatchMacKey(NSWindow* native,
   if (code < 0) {
     return Error("invalid_args", "Unknown key");
   }
+  // A physical backward Delete produces DEL. Forward Delete has its own
+  // function character and key code.
+  if (key == ui::VKEY_BACK)
+    plain = character = NSDeleteCharacter;
+  const bool arrow = key >= ui::VKEY_LEFT && key <= ui::VKEY_DOWN;
+  if (arrow)
+    flags |= NSEventModifierFlagNumericPad | NSEventModifierFlagFunction;
+  const bool headless_edit =
+      (arrow || key == ui::VKEY_BACK || key == ui::VKEY_DELETE) &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch("headless");
   for (int i = 0; i < repeat; ++i) {
     for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
       NSEvent* event = [NSEvent
@@ -134,7 +145,14 @@ base::DictValue DispatchMacKey(NSWindow* native,
                                                               length:1]
                             isARepeat:NO
                               keyCode:code];
-      if (via_app && type == NSEventTypeKeyDown) {
+      if (via_app && type == NSEventTypeKeyDown && headless_edit &&
+          native.firstResponder == native.contentView) {
+        // Headless windows have no system key window for AppKit to route
+        // editing keys to. Give Views its normal keyDown: after the overlay.
+        // Web contents still need NSApp's performKeyEquivalent: path.
+        if (!HandleOverlayEvent(event))
+          [native.firstResponder keyDown:event];
+      } else if (via_app && type == NSEventTypeKeyDown) {
         [NSApp sendEvent:event];
       } else {
         // AppKit drops key-up when there is no system key window, and
@@ -196,10 +214,14 @@ base::DictValue DispatchMacClick(NSWindow* native,
                                                       fromView:nil]];
         if (!hit)
           return Error("not_visible", "No view at target center");
-        if (right)
+        if (right) {
           [hit rightMouseDown:event];
-        else
+        } else {
+          // Direct mouseDown: bypasses NSWindow's first-responder transfer.
+          if (hit.acceptsFirstResponder && native.firstResponder != hit)
+            [native makeFirstResponder:hit];
           [hit mouseDown:event];
+        }
       } else if (right) {
         [hit rightMouseUp:event];
       } else {
