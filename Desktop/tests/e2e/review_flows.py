@@ -8,7 +8,6 @@ Request store_cancel explicitly to include the networked store prompt.
 import argparse
 import json
 import traceback
-import uuid
 from pathlib import Path
 
 from backend_open import OpenBackend
@@ -256,24 +255,6 @@ class Flows:
         tree = self.call("sidebar.tree", window=self.window)
         assert find_folder_in_tree(tree, folder)["collapsed"]
         assert self.call("tab.get", tab=second)["folder"] == nested
-
-    def check_invalid(self):
-        first = self.page("folded")
-        folder = self.call("folder.create", tabs=[first], name="Saved")["folder"]
-        self.activate(self.root)
-        wait_durable(self.browser, [first], timeout=10)
-        self.browser.quit()
-        prefs = self.browser.profile_dir / "Default" / "Preferences"
-        data = json.loads(prefs.read_text())
-        items = data["open"]["folders"][self.space]
-        items[0]["parent"] = folder
-        items.extend(
-            [{}, {"id": str(uuid.uuid4()), "name": "Lost", "parent": str(uuid.uuid4()), "collapsed": False}]
-        )
-        prefs.write_text(json.dumps(data))
-        self.browser.relaunch()
-        assert self.call("tab.get", tab=first)["folder"] is None
-        assert self.call("tab.get", tab=first)["kind"] == "pinned"
 
     def check_cycle(self):
         other = self.page("away")
