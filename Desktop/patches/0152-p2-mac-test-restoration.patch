@@ -1,0 +1,16 @@
+--- a/chrome/app/chrome_main_mac.mm
++++ b/chrome/app/chrome_main_mac.mm
+@@ -105,4 +105,13 @@
+ void SetUpBundleOverrides() {
+   @autoreleasepool {
++    // Disposable profiles share AppKit's crash history for this bundle.
++    // Register a process-only default before NSApplication starts. Passing
++    // YES on the command line also gives Chromium a URL to open.
++    const auto* command = base::CommandLine::ForCurrentProcess();
++    if (!command->HasSwitch(switches::kProcessType) &&
++        command->HasSwitch("automation-socket")) {
++      [NSUserDefaults.standardUserDefaults
++          registerDefaults:@{@"ApplePersistenceIgnoreState" : @YES}];
++    }
+     base::apple::SetOverrideFrameworkBundlePath(
+         chrome::GetFrameworkBundlePath());
