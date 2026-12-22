@@ -358,6 +358,10 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   const mediaControls = mountMediaControls(actions);
 
+  const update = el("button", "update-ready", { hidden: "" });
+  update.append("Update ready", el("span", "update-action"));
+  update.lastElementChild!.textContent = "Restart";
+
   const library = el("button", "library", { "aria-label": "Library" });
   library.append(glyph(kLibraryPaths, "0 0 20 20", true));
   const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
@@ -366,7 +370,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   const footer = el("div", "sidebar-footer");
   footer.append(library, switcher, createNew);
 
-  sidebar.append(pager.themes, pager.element, mediaControls.element, footer);
+  sidebar.append(pager.themes, pager.element, mediaControls.element, update, footer);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -440,6 +444,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "space-actions": return actions.openSpaceMenu(current!.activeSpaceId);
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
       case "library": return actions.openLibrary();
+      case "update-ready": return actions.restartToUpdate?.();
       case "create-new": return actions.createNew();
     }
     if (tabId) {
@@ -743,6 +748,9 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     });
     setTheme(mediaControls.element, activePage.theme);
     setTheme(footer, activePage.theme);
+    setTheme(update, activePage.theme);
+    toggle(update, "hidden", !model.update);
+    toggle(update, "overdue", model.update === "overdue");
     if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
       hoveredPin = null;
     }

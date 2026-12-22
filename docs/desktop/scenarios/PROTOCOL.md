@@ -136,8 +136,12 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
                          "hidden_offset": -240, "header_offset": 0, "card_offset": 0}},
   "compact": {"enabled": false, "sidebar_held": false},
   "urlbar": {"open": false, "floating": false, "newtab": false,
-             "search_mode": "null|commands|spaces", "query": "",
-             "results": [{"type": "action|space|tab|url|search", "title": "…", "action": "…|null", "space": "SpaceId|null"}]},
+             "search_mode": "null|commands|site|tabs|history|bookmarks",
+             "search_site": "", "tab_site": "", "query": "", "text": "",
+             "selection_start": 0, "selection_end": 0, "complete": true,
+             "results": [{"type": "action|space|tab|split|folder|url|page|search|search_word",
+                          "title": "…", "detail": "…", "hint": "…", "selected": false, "url": "…|null",
+                          "tab": "OpenTabId|null", "action": "…|null", "space": "SpaceId|null"}]},
   "content": {"tab": "OpenTabId", "live": true},
   "split": {"id": "SplitId", "layout": "vsep", "panes": [{"tab": "OpenTabId", "active": true}]},
   "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false},
@@ -146,7 +150,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 }
 ```
 
-`split` and `glance` are `null` when not shown. `content.live` is false when the window shows a placeholder preview for a tab whose live page is in another window (window sync).
+`urlbar.query` is what the user typed; `urlbar.text` adds an inline completion. `tab_site` is the site that Tab would search. `split` and `glance` are `null` when not shown. `content.live` is false when the window shows a placeholder preview for a tab whose live page is in another window (window sync).
 
 ### Layout
 
@@ -401,6 +405,9 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | --- | --- | --- |
 | `welcome.state` | `window` | `{active, stage, page_id, back_enabled, seen_pref, chrome_hidden, title_text, rendered}` |
 | `welcome.advance` | `window, [select_essentials]` | `{stage, page_id, active}`. Advances the onboarding splash or wizard step (optionally selecting starter Essentials by index) |
+| `welcome.import` | `window` | Opens the import step alone, as Settings does. Every `welcome.*` reply also has `{busy, message, items, payload}`; `payload` is the JSON that the import page gets |
+| `welcome.activate` | `window, id` | Selects a source, a profile or a part to import |
+| `welcome.back` | `window` | Goes back one step, or closes the import step |
 
 ### 12.9 Settings
 
