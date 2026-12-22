@@ -30,6 +30,8 @@ export async function openDemo(query, options = {}) {
   return page;
 }
 
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
+
 export async function openPage(path, {root = kRoot, width = 186, height = 700, scale = 1, reducedMotion = false, media = {}} = {}) {
   const server = createServer((request, response) => {
     const path = normalize(new URL(request.url, 'http://x').pathname);
@@ -44,6 +46,8 @@ export async function openPage(path, {root = kRoot, width = 186, height = 700, s
     `--window-size=${Math.max(width, 500)},${height + 100}`,
     ...(process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean), 'about:blank',
   ], {stdio: ['ignore', 'ignore', 'pipe']});
+  // A stopped test takes its Chrome along.
+  process.on('exit', () => chrome.kill('SIGKILL'));
   const exited = new Promise(resolve => chrome.on('exit', resolve));
   const endpoint = await new Promise((resolve, reject) => {
     let log = '';
