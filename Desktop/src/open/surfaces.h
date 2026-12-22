@@ -10,6 +10,9 @@ namespace tabs {
 class TabInterface;
 }
 class BrowserWindowInterface;
+namespace content {
+class WebContents;
+}
 namespace views {
 class View;
 }
@@ -21,6 +24,9 @@ inline constexpr int kSidebarViewId = 819501;
 inline constexpr int kAddressToolbarHeight = 37;
 inline constexpr int kSidebarHeaderHeight = 41 + kAddressToolbarHeight;
 
+// Call before the first load. The renderer's base colour only applies once it
+// draws; until then Aura fills the surface with an opaque white fallback.
+void SetTransparentBackground(content::WebContents* contents);
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window);
 void SetSidebarHovered(views::View* region, bool hovered);
 inline constexpr int kSyncPreviewId = 819520;

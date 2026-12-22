@@ -2,6 +2,7 @@
 #define OPEN_FLOATING_VIEW_H_
 
 #include "open/sidebar_ui.h"
+#include "open/surfaces.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_targeter_delegate.h"
 
@@ -39,7 +40,7 @@ class FloatingPage : public FloatingView, public Handler {
  public:
   void Load(const GURL& url) {
     auto* web = GetWebContents(url);
-    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SetTransparentBackground(web);
     OverlayPipe<Handler>::Attach(web, this);
     UpdateRects({});
     LoadInitialURL(url);

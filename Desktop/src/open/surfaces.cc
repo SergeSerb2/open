@@ -27,6 +27,7 @@
 #include "ui/gfx/skia_paint_util.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
+#include "ui/views/controls/webview/web_contents_set_background_color.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
@@ -293,7 +294,7 @@ class Overlay : public views::View, public views::ViewObserver {
     const GURL url(limit ? "chrome://open-overlay/#limit"
                          : "chrome://open-overlay/");
     auto* web = controls_->GetWebContents(url);
-    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SetTransparentBackground(web);
     SidebarUI::Attach(web, window);
     controls_->LoadInitialURL(url);
     shadow_ = AddChildView(std::make_unique<GlanceShadow>(foreground));
@@ -392,6 +393,12 @@ void InstallSyncPreview(BrowserWindowInterface* window, views::View* contents) {
       std::make_unique<SyncPreview>(window, contents));
 }
 
+void SetTransparentBackground(content::WebContents* contents) {
+  views::WebContentsSetBackgroundColor::CreateForWebContentsWithColor(
+      contents, SK_ColorTRANSPARENT);
+  contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+}
+
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   auto sidebar = std::make_unique<Surface>(window->GetProfile());
   sidebar->SetID(kSidebarViewId);
@@ -399,7 +406,10 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   sidebar->SetPreferredSize(
       gfx::Size(tabs::kVerticalTabStripDefaultUncollapsedWidth, 40));
   const GURL url("chrome://open-sidebar/");
-  SidebarUI::Attach(sidebar->GetWebContents(url), window);
+  auto* web = sidebar->GetWebContents(url);
+  // The strip region behind the page paints the fill.
+  SetTransparentBackground(web);
+  SidebarUI::Attach(web, window);
   sidebar->LoadInitialURL(url);
   return sidebar;
 }
