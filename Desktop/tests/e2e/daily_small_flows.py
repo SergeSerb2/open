@@ -106,7 +106,7 @@ class Flows:
         self.call("tab.activate", window=self.window, tab=tab_other)
         time.sleep(1.0)
         assert not self._in_pip(tab_v), "split pane stayed visible but opened PiP"
-        self.call("split.remove", tab=tab_other)
+        self.call("command.run", window=self.window, action="split-view-unsplit")
 
         # 3. Muted video and ad-size (<200x120) video do NOT trigger auto-PiP.
         tab_muted = self._open_loopback("p/auto-pip-muted", space=self.space, foreground=True)
@@ -201,7 +201,7 @@ class Flows:
         t1 = self._open_loopback("p/fold-a", space=self.space, foreground=False)
         t2 = self._open_loopback("p/fold-b", space=self.space, foreground=False)
         folder = self.call("folder.create", tabs=[t1, t2], name="Reading")["folder"]
-        self.call("folder.toggle", folder=folder)
+        self.call("folder.set_collapsed", folder=folder, collapsed=True)
         # Verify hover preview opens after 400ms and clicking activates t2.
         wait_until(
             lambda: self.call(
@@ -247,13 +247,14 @@ class Flows:
     def little_window_details(self):
         # 1. Developer toolbar never shows in a Little window even on localhost/127.0.0.1.
         local_url = f"{self.fixtures.loopback_origin}/p/local-dev"
-        little = self.call("little.open", url=local_url)
+        little = self.call("little_window.open", url=local_url)
         little_win = little["window"]
-        little_tab = little["tab"]
+        little_tab = wait_until(
+            lambda: self.call("ui.state", window=little_win)["content"]["tab"], what="page of the Little window",
+        )
         self.browser.wait_for_load(little_tab, expected_url=local_url)
         ui = self.call("ui.state", window=little_win)
-        dev = ui.get("developer_toolbar") or {}
-        assert not dev.get("visible", False), f"dev toolbar shown in Little window: {ui}"
+        assert ui["developer_toolbar_height"] == 0, f"dev toolbar shown in Little window: {ui}"
 
         # 2. Importing a shared Space from a Little window closes it and shows the Space in main.
         share_id = "AAAA-BBBB-CCCC-DDDD"

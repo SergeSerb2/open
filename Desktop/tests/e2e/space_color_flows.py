@@ -13,9 +13,7 @@ Verifies:
 
 import argparse
 import json
-import shutil
 import statistics
-import tempfile
 from pathlib import Path
 
 from PIL import Image
@@ -233,28 +231,18 @@ def main():
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     fixtures = FixtureServer()
-    profile_dir = Path(tempfile.mkdtemp(prefix="open-space-color-"))
     browser = OpenBackend(
         args.open_binary,
         fixture_origin=fixtures.origin,
         log_dir=args.out_dir,
-        user_data_dir=profile_dir,
         extra_args=["--headless"],
     )
     try:
         browser.launch()
         home, saved_theme, second, second_theme = exercise(browser, fixtures, args.out_dir)
-        browser.close()
 
-        # Relaunch with the same profile and verify the saved themes persist.
-        browser = OpenBackend(
-            args.open_binary,
-            fixture_origin=fixtures.origin,
-            log_dir=args.out_dir / "restart",
-            user_data_dir=profile_dir,
-            extra_args=["--headless"],
-        )
-        browser.launch()
+        # The saved themes survive a restart.
+        browser.relaunch()
         window = browser.call("window.list")[0]["id"]
         wait_until(
             lambda: any(
@@ -270,7 +258,6 @@ def main():
     finally:
         browser.close()
         fixtures.close()
-        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -229,7 +229,7 @@ class Flows:
 
         # Dismiss user-show and move pointer away: sidebar must stay open while popup is open.
         self.call("command.run", window=self.window, action="compact-mode-show-sidebar")
-        self.call("input.move", window=self.window, x=900, y=500)
+        self.call("input.sidebar_move", window=self.window, x=900, y=500)
         compact_state = self.call("ui.state", window=self.window)["compact"]
         assert compact_state["state"] == "shown" and compact_state["takes_input"], compact_state
         assert "popup" in compact_state["holds"] or "bubble" in compact_state["holds"], compact_state
