@@ -64,7 +64,7 @@ struct OpenTabData {                      // the ONLY Open-owned per-tab state
 **Compact Mode sidebar (2026-12-21).** Until this date a second, on-demand WebUI page (the drawer) showed the sidebar in Compact Mode, and the docked page and the drawer moved separately. `SidebarReveal` (`Desktop/src/open/sidebar_reveal.{h,cc}`) replaces it and is the only owner:
 
 - The strip region and the header (`top_container`) have their final bounds at all times. One translation, computed once per compositor frame, goes to both layers. `kLayerTransformIsVisualOnlyKey` (patch 0095) keeps that translation out of `View` geometry, so a layout during the motion does not clip the page or move an anchor.
-- The renderer does not know the motion. It gets no `visibilitychange`, no resize and no CSS transition. `SidebarPage.SetConcealed` pauses its animations while the sidebar is hidden.
+- The renderer does not know the motion. It gets no `visibilitychange`, no resize and no CSS transition. `SidebarPage.SetPresentation` pauses its animations while the sidebar is hidden, and removes the opaque theme layers of the Space pager while the sidebar is the card.
 - Input is switched explicitly: at the start of a hide the page below gets the clicks, at the start of a reveal the sidebar gets them. Hover uses the fixed final rectangle, never the moving layer.
 - A hold is a named reason to stay open: hover, user-show, popup, flash, renaming, dragging, empty tab, editing, bubble, menu. The sidebar hides when the set is empty.
 - The page changes its size once for a Compact Mode toggle, before a hide or after a reveal. A collapse or an expansion also reflows the page once, on every platform (patch 0096): the page keeps its wide size and the sidebar's edge moves only the clip.

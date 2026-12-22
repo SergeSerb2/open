@@ -24,7 +24,7 @@ from scenarios.p1 import panel_read
 SHOW = "Accel+Alt+S"
 COMPACT = "Accel+S"
 PAGE = (200, 30, 140)
-LIST = "document.querySelector('[data-open=space-scroll]')"
+LIST = "document.querySelector('[data-open=space-page]:not([inert]) [data-open=space-scroll]')"
 
 
 def same_offset(frames):
