@@ -412,7 +412,7 @@
   align-items: center;
   gap: 16px;
   padding: 12px 12px 12px 20px;
-  background: color-mix(in oklch, var(--fill) 45%, var(--open-sail));
+  background: color-mix(in srgb, var(--fill) 45%, var(--open-sail));
   font-size: 13px;
   line-height: 18px;
 

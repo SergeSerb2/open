@@ -26,7 +26,7 @@ function build(web, root) {
   execFileSync('npx', ['-y', 'tsrs', '-p', join(root, 'src/tsconfig.json'), '--noEmit', 'false', '--outDir', join(root, 'js')],
                {stdio: 'inherit'});
   for (const from of ['js/panels', 'js/sidebar', 'src/panels', 'src/sidebar']) {
-    for (const file of readdirSync(join(root, from)).filter(name => /\.(js|css|html)$/.test(name))) {
+    for (const file of readdirSync(join(root, from)).filter(name => /\.(js|css|html|png)$/.test(name))) {
       cpSync(join(root, from, file), join(root, file));
       if (from.endsWith('sidebar')) cpSync(join(root, from, file), join(root, 'sidebar', file));
     }

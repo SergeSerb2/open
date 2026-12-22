@@ -105,6 +105,7 @@ export const surfaces = [
   ...['left', 'right'].map(side => ({name: 'sidebar-' + side, path: `sidebar/demo.html?state=cloths&theme=$theme&side=${side}`, size: [280, 640], ready: 900})),
   {name: 'sidebar-pinned', path: 'sidebar/demo.html?state=pinned&theme=$theme', size: [210, 460], ready: 900},
   {name: 'sidebar-folders', path: 'sidebar/demo.html?state=folders&theme=$theme', size: [210, 520], ready: 900},
+  {name: 'peek-buttons', path: 'overlay.html', size: [300, 220], floats: true},
   {name: 'new-space', path: 'sidebar.html', size: [260, 460], floats: true, sent: [['editSpace', null]], act: `document.querySelector('[name=name]').value = 'Morning'`},
   {name: 'command-bar', path: 'overlays/urlbar/urlbar.html', size: [860, 560], floats: true, sent: [bar('wi', [
     result(0, 'Wind at six', 'weather.example/wind'), ...openTabs, result(2, 'wind map'), result(1, 'Knots for beginners', 'knots.example'),

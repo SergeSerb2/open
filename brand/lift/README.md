@@ -1,71 +1,39 @@
 # Lift: the mark and the daily look
 
-Status: a proposal. Nothing here is in the app. The current icon and the current sidebar look did not change.
+Lift is the look of Open Desktop: a hot-air balloon, its cloth, its stitches and its light. This folder holds the reasons, the numbers and the checks. The values are in `Desktop/webui/sidebar/tokens.css`.
 
-Recommended mark: **Two Gores**.
+## The mark
 
-## The three marks
-
-We made 80 rough marks (`sketches/`, 30 of them in the first round) and kept three. Each one starts from another idea.
-
-| | Two Gores | Way Out | Flyaway |
-|---|---|---|---|
-| Idea | A letter. The O is two pieces of balloon cloth. The seam opens and the sun comes up. | A place. You are inside the balloon and look at the round way out. | A moment. The wind takes a flap of cloth and the sun is behind it. |
-| Why it stays | It is the O, the opening, the sun and the balloon in one shape. | It is the first picture of the setup. | It is not a ring. It has no close neighbor in our search. |
-| Weak point | It is a round O for a browser. A quick eye can connect it with a known red O. Orange around blue is also the color pair of another known browser. | A sunrise in a circle is common. At 16 px only a ring stays. | It has no letter. At 64 px it can look like a map. |
-
-What we cut, and why:
-
-- The mouth of the balloon from below: it became an eye with lashes.
-- The O with a lid that lifts: it became a toy ball.
-- Rings with a dot, straight rays, full color wheels, an O with a gap at the right.
-- An oval opening in Two Gores: too near a known browser. The opening is now pointed.
-- Two Gores on blue: it got lost between the many blue icons of a Dock. The tile is now flame, and the sky is in the opening.
-- A gap around the sun in the one-color Two Gores: at 16 px it was a ring with a dot, and larger it was a slit eye. The sun now grows out of the foot.
-- Shiny gradients: they looked cheap. The cloth is now flat facets.
-
-### Similar marks
-
-We compared the one-color marks, pixel by pixel, with 3,478 marks of the simple-icons 16.41.0 library (1.0 is the same picture).
-
-| Mark | Closest | Note |
-|---|---|---|
-| Two Gores | 0.89, Laravel Horizon. Firefox 0.84, Opera 0.73, Chrome 0.66, Safari 0.62. All of these are round discs; the pointed opening is the difference. | The idea "O with a rising sun" is also in the 2008 Obama campaign logo. |
-| Way Out | 0.92, Laravel Horizon. A generic "sunrise" icon 0.83 | Nearly the same picture in one color. The campaign logo is close too. |
-| Flyaway | 0.67, LottieFiles | No close neighbor. |
-
-This is a search, not legal clearance. A trademark check is still necessary.
-
-### Drawings
-
-- `svg/<mark>/icon-{16,32,64,128,512,1024}.svg`: 16, 32, 64 and 128 are separate drawings. 512 and 1024 share one. Small sizes lose folds and gradients and get a larger sun.
-- `svg/<mark>/one-color-{16,32,1024}.svg`: one ink, no tile.
-- `icons/Open-<mark>.icon`: layers for the icon tool of macOS. It makes the default, dark, clear and tinted looks.
-- `mark3d.py`: each mark as an object above the clouds of the Lift scene (Blender).
-
-macOS makes its small sizes from the `.icon` layers, not from our 16 px drawing. The drawing is for favicons, Windows and Linux.
+The mark is Twist: a hot-air balloon with flame and cream stripes that turn around it, leaning as it lifts off over soft clouds. It is our own 3D scene in `mark/twist.cpp`; `mark/make.py` makes every icon, installer picture and logo from it. Do not edit the output files by hand. Below 64 px it uses fewer, wider stripes and thicker ropes, or none at 16 px. Use `mark/one-color.svg` where only one color is possible, and `mark/one-color-small.svg` at small sizes. Keep the lean, the stripe direction and the colors.
 
 ## Colors
 
-The roles and values are in `tokens.py`. `Desktop/webui/sidebar/tokens-lift.css` holds the same values. All contrast and color-blindness numbers are in [colors.md](colors.md).
+One file has the roles: `Desktop/webui/sidebar/tokens.css`. Every page that the browser draws loads it. Four roles have a native copy in `Desktop/src/open/space_theme.h`, for the views that paint the window. `tokens.py` stops if the two differ.
 
-- **Base:** ground, sail, ink, sky, on-sky, flame, sun. Sky is for "you can act here". Flame is for "this needs you". Sun is for "this is done".
-- **Space colors:** eight cloths. The strong dye is for the setup, the film and the site. The app mixes it down to a pale or a dark cloth with the same math as `Desktop/src/open/space_theme.h`.
-- **Text contrast:** the smallest value is 4.95:1 in the table and 4.80:1 on the real page (the Space name). The goal was 4.5:1.
-- **Color blindness:** the dyes stay apart (6.0 or more). Some pale and dark cloths do not (1.6 at the lowest, dawn and lagoon). Thus a Space must always show its icon and its name too.
+| Role | Use |
+|---|---|
+| `--open-window-bg` | The ground: a window with no Space color, the page of the Library and of Settings |
+| `--open-sail` | What lies on the ground: cards, menus, toasts, the command bar |
+| `--open-ink`, `--open-text`, `--open-text-quiet` | Text. Quiet text is 70 % ink. |
+| `--open-sky`, `--open-on-sky` | You can act here: the main button, links, the focus ring |
+| `--open-flame` | This needs you: a prompt, an error |
+| `--open-sun`, `--open-on-sun` | Marked text, a paused download |
+
+- **Space colors:** eight cloths with a name each, in `Desktop/webui/sidebar/cloths.ts`. A new Space gets one of them. A color that a person already has does not change.
+- **Text contrast:** 4.5:1 or more on every surface. [colors.md](colors.md) has the table, and the lowest value over all other colors that a Space can have.
+- **Color blindness:** some pale and dark cloths look alike to some people. Thus a Space always shows its icon and its name too. Without an icon it shows the first letter of the name.
 
 ## Materials and motion
 
 | Part | What it is | Why |
 |---|---|---|
-| Weave | One 24 px tile, drawn once per Space theme. It fades out at the top. | You feel cloth, but you do not read it. |
+| Weave | One 24 px tile over the sidebar. It does not move with the rows or with a swipe. Off with Increase Contrast and with Reduce Transparency. | You feel cloth, but you do not read it. |
 | Seam | The line between pinned and today tabs is a row of stitches. | A seam is where two cloths meet. |
 | Active tab | A piece of sail (light), or a lighter cloth (dark). | It is the brightest thing in the sidebar. |
-| Focus ring | 2 px, sky. At least 3.5:1 on each surface in the table. | It is the only blue line. |
-| Space light | One warm glow, 300 ms, when a Space opens. | The burner lights the balloon for a moment. In dark mode it is a weak, deep flame. Quiet text stays at 4.5:1 or more on the cloth and on a hovered row. |
-| Download lift | The icon rises 4 px and settles in 360 ms. | **Not wired.** The browser does not send `finished` yet. |
+| Focus ring | 2 px, sky. | One ring for every control. |
+| Space light | One warm glow, 300 ms, after a Space has opened. Off with Reduce Motion. | The burner lights the balloon for a moment. |
 
-Nothing repeats, and nothing is longer than 400 ms. `prefers-reduced-motion` stops both motions.
+Nothing repeats, and nothing runs when the window is idle. Do not add a second palette to a page: use a role, or add a role to `tokens.css`.
 
 ## Type
 
@@ -77,25 +45,16 @@ Nothing repeats, and nothing is longer than 400 ms. `prefers-reduced-motion` sto
 
 The license lets us ship both fonts in an app. The license text must ship with them. Dela Gothic One is 2.5 MB, so ship only the letters that we use. The font files are not in this repo.
 
-## See it
-
-Open `Desktop/webui/sidebar/demo.html?state=lift&brand=lift&theme=dark&side=right`. Without `brand=lift` the page does not load the new file. The app does not package it.
-
-## Make it again
+## Check it
 
 ```sh
-python3 brand/lift/marks.py                          # svg/
-python3 brand/lift/icons.py                          # icons/
-python3 brand/lift/tokens.py                         # the tables in colors.md
-brand/lift/tools/export-png.sh <out>/png
-brand/lift/tools/render-icons.sh <mac> <out>/apple   # needs Icon Composer
-brand/lift/tools/render-3d.sh <mac> <out>/3d         # needs Blender
-brand/lift/tools/shoot-day.sh <mac> <out>/day
-python3 brand/lift/sheets.py <out> <fonts> <html>    # the sheets, then tools/shot.sh
+export CHROME=<Chrome for Testing> CHROME_ARGS=--headless=new
+python3 brand/lift/tokens.py                             # native copy, contrast, color blindness (the text of colors.md)
+node brand/lift/tools/surfaces.mjs <out> --jobs 8        # a picture of every surface, and the contrast of every text on it
+node brand/lift/tools/calm.mjs                           # the light, the weave and the frame times of a swipe
+python3 brand/lift/sheets.py <before> <after> <out>      # before and after, side by side
 ```
 
-`tools/shoot-states.mjs` takes the pictures of focus, light and lift. `tools/check-day.mjs` measures text contrast and frame times on the real page.
+`surfaces.mjs --web <dir>` takes the pages of another tree, so you can make the "before" pictures. To see the sidebar in a browser, build it (`Desktop/webui/sidebar/README.md`) and open `demo.html?state=cloths&theme=dark`.
 
-## Not checked
-
-The real app window, 120 Hz, the toolbar next to the weave, Windows and Linux, the installed icon in a real Dock, and trademarks.
+These checks use the real pages, but not the real app window.

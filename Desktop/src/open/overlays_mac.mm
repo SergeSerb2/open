@@ -8,7 +8,6 @@
 #include "open/little_window.h"
 
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
 
 #include "base/functional/bind.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"

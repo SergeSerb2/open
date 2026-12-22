@@ -185,11 +185,11 @@ function dragSpaces(): Fixture {
 
 // Five cloths as the browser resolves them (brand/lift/tokens.py --json).
 const kCloths: readonly SpaceTheme[] = [
-  { light: "#fde8bd", dark: "#3c301a", accentLight: "#f9b939", accentDark: "#f9b939" },
-  { light: "#d4e7f7", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
-  { light: "#cee1d4", dark: "#192f20", accentLight: "#2b7d44", accentDark: "#2b7d44" },
+  { light: "#fde9c2", dark: "#3b301a", accentLight: "#f9b939", accentDark: "#f9b939" },
+  { light: "#cde3f5", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
+  { light: "#cee1d4", dark: "#1a3422", accentLight: "#2b7d44", accentDark: "#2b7d44" },
   { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
-  { light: "#e0d8fb", dark: "#352569", accentLight: "#6941ea", accentDark: "#6941ea" },
+  { light: "#e0d8fb", dark: "#2e2155", accentLight: "#6941ea", accentDark: "#6941ea" },
 ];
 
 function clothSpaces(): Fixture {
