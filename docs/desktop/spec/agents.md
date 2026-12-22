@@ -48,7 +48,7 @@ The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user
 Read is not harmless: the agent opens addresses with the person's sign-ins, and an address can carry data out or change something on a bad site.
 
 - The agent gets one Space, named after it, with the person's sign-ins. The person hands over a tab by moving it there, and takes it back by moving it out. New tabs and pop-ups of an agent's tab stay in the agent's Space, behind the person's tab. Little windows, unsynced windows and Peek are out of scope.
-- The Space shows the agent's name and **Stop**, and marks the tab in use. Stop ends the running command and refuses all that waits. The next connection asks again.
+- The Space shows the agent's name and **Stop**, and marks the tab in use. Stop ends every connection of each agent that works in that Space (including its other connections in other Spaces) and refuses all that waits. That agent needs a new Allow before it acts again. An agent that does not work in that Space keeps working.
 - **Take over:** a real click or key in a controlled tab pauses every agent there until the person presses **Continue**. The state belongs to the tab, so a second connection or a restart does not undo it.
 
 ## Tools

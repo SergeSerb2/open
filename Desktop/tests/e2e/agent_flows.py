@@ -1659,6 +1659,41 @@ class AgentFlows(Flows):
             assert picture() != first
             raw.close()
 
+    def check_stop_all_sessions(self):
+        """Pressing Stop in a Space ends every connection of each agent working there,
+        including its other connections in other Spaces, while leaving unrelated agents alone.
+        Without the repair, agents::Stop only ended sessions whose current tab was in that Space
+        and Session::level() ignored entry->ask, so the second connection kept acting."""
+        with self.start("agent-stop-all-sessions") as browser:
+            mine = self.person_opens("/mine", space=self.space)
+            one = self.agent("Agent One", level="full")
+            two = self.agent("Agent Two", level="interact")
+            assert "Home" in two.call("open", url=self.site.url("/"))
+            # Agent One's first connection works in the person's Space; its second works in its own Space.
+            assert SECRET in one.call("read", tab=mine)
+            other_conn = self.raw("Agent One")
+            assert "result" in other_conn.call("open", url=self.site.url("/"))
+            agent_tab = next(
+                t["id"] for t in flatten_tree_tabs(self.tree())
+                if t["title"] == "Home" and browser.call("tab.get", tab=t["id"])["space"] == self.space_named("Agent One")["id"]
+            )
+            assert "result" in other_conn.call("tree", tab=agent_tab)
+
+            browser.call("space.activate", window=self.window, space=self.space)
+            self.press_sidebar("agent-stop")
+
+            # Both connections of Agent One must be ended.
+            assert other_conn.call("tree", tab=agent_tab) is None, "Second connection in another Space stayed alive"
+            other_conn.close()
+            one.fail("stopped", "tabs")
+            # Agent Two does not work in the person's Space and keeps working.
+            assert "Home" in two.call("tabs")
+            # Agent One needs a new Allow before it can act again.
+            one.send("tabs")
+            prompt = self.answer(level="read", name="Agent One")
+            assert "again" in prompt["title"], prompt
+            assert not one.result()[1]
+
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(AgentFlows).items() if key.startswith("check_")}

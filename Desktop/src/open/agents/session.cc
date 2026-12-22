@@ -489,7 +489,7 @@ void Session::SaveUse() {
 
 Level Session::level() const {
   const auto entry = Load(profile_.get(), id_);
-  return entry ? entry->level : Level::kOff;
+  return entry && !entry->ask ? entry->level : Level::kOff;
 }
 
 BrowserWindowInterface* Session::Window() const {
