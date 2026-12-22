@@ -108,6 +108,15 @@ struct Folder {
 };
 
 // Owned by the window's TabStripServiceFeature, independent of WebUI lifetime.
+// The window frame's color, a step between the themes of two Spaces. The
+// sidebar pager sets it. Until then the frame shows the active Space.
+struct FrameBlend {
+  std::string from;
+  std::string to;
+  double progress = 0;
+  base::RepeatingClosureList changed;
+};
+
 class WindowSpaces {
  public:
   DECLARE_USER_DATA(WindowSpaces);
@@ -124,6 +133,7 @@ class WindowSpaces {
   }
   bool HasLockedSpace() const;
   WindowLockState lock_state;
+  FrameBlend frame_blend;
   bool restoring() const { return restoring_; }
   bool restoring_blank() const { return restoring_blank_; }
   bool synced() const { return synced_; }

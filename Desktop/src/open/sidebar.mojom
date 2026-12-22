@@ -103,6 +103,34 @@ struct SidebarModel {
   bool new_tab_top;
 };
 
+// One opaque window fill per color scheme, as 0xRRGGBB. The browser resolves
+// them, so the sidebar and the window frame paint the same color.
+struct SpaceTheme {
+  uint32 light;
+  uint32 dark;
+  uint32 accent_light;
+  uint32 accent_dark;
+};
+
+// The list of one Space for the pager. SidebarModel carries the rows of the
+// active Space, so `pinned` and `tabs` are null for it.
+struct SpacePage {
+  string id;
+  SpaceTheme? theme;
+  // Spaces with the same key show the same Essentials.
+  string essentials;
+  // The tab a switch to this Space selects.
+  string? resume_tab;
+  array<Item>? pinned;
+  array<Row>? tabs;
+};
+
+// Essentials of a container that the active Space does not show.
+struct EssentialsGroup {
+  string id;
+  array<Row> rows;
+};
+
 struct SidebarRegion {
   string id;
   double x;
@@ -121,6 +149,10 @@ interface SidebarPage {
   BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
+
+  // Space pager. `pages` holds only the pages that changed; `essentials` is
+  // null when no group changed. A ShowSidebar call always follows.
+  ShowSpaces(array<SpacePage> pages, array<EssentialsGroup>? essentials);
 };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
@@ -170,6 +202,13 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   UpdateLiveFolder(string id, string? url, double interval_ms, int32 max_items, double time_range_ms);
   RetryLiveFolder(string id);
   DeleteFolder(string id);
+
+  // Space pager. A swipe came to rest on this Space. The reply follows the
+  // model that shows the result.
+  SettleSpace(string id) => ();
+  // The window frame paints the color `progress` (0 to 1) of the way between
+  // the themes of two Spaces.
+  BlendSpaces(string from, string to, double progress);
 };
 
 // Bound only to the on-demand Glance controls in the owning window.

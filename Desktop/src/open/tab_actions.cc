@@ -507,6 +507,22 @@ void ActivateTab(tabs::TabInterface* tab) {
   tab->GetContents()->Focus();
 }
 
+tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
+                                const Space& space) {
+  tabs::TabInterface* recent = nullptr;
+  for (auto* tab : SidebarTabs(window)) {
+    const auto& data = OpenTabData::From(tab);
+    if (data.space() != space.id)
+      continue;
+    if (OpenTabData::Id(tab) == space.last_tab)
+      return tab;
+    if (!recent ||
+        data.last_selected() > OpenTabData::From(recent).last_selected())
+      recent = tab;
+  }
+  return recent;
+}
+
 void ActivateSpace(BrowserWindowInterface* window,
                    const Space& space,
                    bool cycling) {
@@ -521,21 +537,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     return;
   spaces.lock_state.settle.Stop();
   spaces.lock_state.waiting_for.clear();
-  tabs::TabInterface* recent = nullptr;
-  for (auto* tab : SidebarTabs(window)) {
-    if (!OpenTabData::From(tab).parent() &&
-        OpenTabData::From(tab).space() == space.id) {
-      if (OpenTabData::Id(tab) == space.last_tab) {
-        recent = tab;
-        break;
-      }
-      if (!recent || OpenTabData::From(tab).last_selected() >
-                         OpenTabData::From(recent).last_selected()) {
-        recent = tab;
-      }
-    }
-  }
-  if (recent) {
+  if (auto* recent = TabToResume(window, space)) {
     ActivateInWindow(window, recent);
   } else {
     spaces.ClearPlaceholder(window);
