@@ -46,6 +46,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
+#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -1284,15 +1285,16 @@ class Host : public views::View,
   }
   void DragOut(std::vector<std::string> ids,
                mojom::DragPicturePtr picture,
-               base::OnceCallback<void(mojom::DragEnd)> done) override {
+               base::OnceCallback<void(mojom::DragEnd)> on_drag_end) override {
     open_desktop::DragOut(view_, std::move(ids), std::move(picture),
-                          std::move(done));
+                          std::move(on_drag_end));
   }
   mojom::DragOfferPtr CurrentDrag() override {
     return open_desktop::CurrentDrag(view_);
   }
-  std::string OpenDropped(const MoveTarget& target) override {
-    return open_desktop::OpenDropped(view_, target);
+  void OpenDropped(const MoveTarget& drop_target,
+                   base::OnceCallback<void(std::string)> on_open) override {
+    open_desktop::OpenDropped(view_, drop_target, std::move(on_open));
   }
   void SyncZOrder() {
     if (!view_)
@@ -1317,11 +1319,11 @@ class Host : public views::View,
   }
   void OpenMenu(const MenuItems& items,
                 const gfx::Point& screen,
-                NativeMenu::Done done) {
+                NativeMenu::Done on_menu_done) {
     CloseSiteControl();
     DismissUrlbar();
     CloseMenu();
-    menu_ = std::make_unique<NativeMenu>(items, std::move(done));
+    menu_ = std::make_unique<NativeMenu>(items, std::move(on_menu_done));
     if (compact) {
       menu_hold_ = true;
       SyncPopupHold();
