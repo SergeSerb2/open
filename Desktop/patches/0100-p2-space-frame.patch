@@ -10,15 +10,16 @@
        "//open/floating_view.h",
 --- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  
  #include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
  
 +#include "base/functional/bind.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/frame/themed_background.h"
  #include "open/chrome_views.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
-@@ -53,8 +54,15 @@ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
+@@ -53,8 +55,15 @@ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
  
  void MultiContentsBackgroundView::UpdateSolidLayerColor() {
    CHECK(layer()->AsSolidColor());
