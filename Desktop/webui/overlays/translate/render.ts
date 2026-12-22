@@ -399,6 +399,7 @@ export function mountTranslateBar(
         btn.className = 'do';
         btn.dataset['action'] = 'translate';
         btn.textContent = 'Translate';
+        btn.disabled = !model.canTranslate;
         btn.addEventListener('click', () => {
           showingOriginal = false;
           actions.translate();

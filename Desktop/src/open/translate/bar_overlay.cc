@@ -37,6 +37,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_observer.h"
@@ -55,7 +56,9 @@ class TranslateBarView : public FloatingView,
 
  public:
   TranslateBarView(BrowserView* owner, content::WebContents* page)
-      : FloatingView(owner), page_(page->GetWeakPtr()) {}
+      : FloatingView(owner), page_(page->GetWeakPtr()) {
+    GetViewAccessibility().SetName(u"Translate bar");
+  }
 
   ~TranslateBarView() override {
     exit_timer_.Stop();

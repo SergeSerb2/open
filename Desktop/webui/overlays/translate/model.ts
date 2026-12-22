@@ -131,8 +131,7 @@ export function resolveBarKind(
     case TranslateState.kTranslated:
       return 'translated';
     case TranslateState.kFailed:
-      if (model.errorCode === TranslateErrorCode.kUnsupportedPair ||
-          !model.canTranslate) {
+      if (model.errorCode === TranslateErrorCode.kUnsupportedPair) {
         return 'unsupported';
       }
       return 'failed';
@@ -148,7 +147,10 @@ export function resolveBarKind(
       if (!hasSource) {
         return 'choose';
       }
-      if (!model.canTranslate) {
+      const listLoaded = model.sourceLanguages.length > 0 ||
+          model.targetLanguages.length > 0 ||
+          model.errorCode === TranslateErrorCode.kUnsupportedPair;
+      if (!model.canTranslate && listLoaded) {
         return 'unsupported';
       }
       return 'offered';

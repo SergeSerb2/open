@@ -220,10 +220,72 @@ async function flowStateTableAndTexts() {
     const initialRects = await calls(page, 'setSolidRects');
     assert.equal(initialRects.length, 0, 'Must not report solid rects before first update');
 
-    // 1. kOffered
+    // 1a. Lazy language-list load (security rule): bar opens on a detected
+    // foreign language before the server list arrives -> language row with
+    // Translate disabled and no new text; switches to unsupported/failed or
+    // enables once the list arrives.
+    await clearCalls(page);
+    await push(page, makeModel({
+      sourceLang: 'fr',
+      detectedLang: 'fr',
+      targetLang: 'en',
+      canTranslate: false,
+      sourceLanguages: [],
+      targetLanguages: [],
+    }));
+    await settle(page);
+    const loading = await page.evaluate(`({
+      state: document.querySelector('[data-open=translate-bar]')?.dataset.state,
+      src: document.querySelector('[data-field=source]')?.selectedOptions[0]?.textContent,
+      dst: document.querySelector('[data-field=target]')?.selectedOptions[0]?.textContent,
+      btn: document.querySelector('[data-action=translate]')?.textContent,
+      disabled: document.querySelector('[data-action=translate]')?.disabled,
+    })`);
+    assert.deepEqual(loading, {
+      state: 'offered',
+      src: 'French',
+      dst: 'English',
+      btn: 'Translate',
+      disabled: true,
+    });
+    await page.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter'});
+    await page.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter'});
+    await sleep(30);
+    assert.equal((await calls(page, 'translate')).length, 0,
+                 'Enter must not trigger translate while language list loads');
+
+    // List arrives without Icelandic -> unsupported.
+    await push(page, makeModel({
+      sourceLang: 'is',
+      detectedLang: 'is',
+      canTranslate: false,
+    }));
+    await settle(page);
+    assert.equal((await readBar(page)).state, 'unsupported');
+    assert.equal(await page.evaluate(`document.querySelector('.say b')?.textContent`),
+                 'Open cannot translate Icelandic yet');
+
+    // List fetch fails offline (empty list, canTranslate: false) -> failed.
+    await push(page, makeModel({
+      state: State.kFailed,
+      sourceLang: 'fr',
+      detectedLang: 'fr',
+      canTranslate: false,
+      sourceLanguages: [],
+      targetLanguages: [],
+      errorCode: Err.kOfflineOrNetwork,
+    }));
+    await settle(page);
+    assert.equal((await readBar(page)).state, 'failed');
+    assert.equal(await page.evaluate(`document.querySelector('.say b')?.textContent`),
+                 'French did not arrive');
+
+    // 1. kOffered (list ready)
+    await clearCalls(page);
     await push(page, makeModel());
     await settle(page);
     let snap = await readBar(page);
+    assert.equal(await page.evaluate(`document.querySelector('[data-action=translate]')?.disabled`), false);
     assert.equal(snap.state, 'offered');
     assert.equal(snap.side, 'right');
     assert.equal(Math.round(snap.rect.top), 10);
@@ -811,6 +873,62 @@ async function flowContrastLightAndDark() {
         for (const item of checks) {
           assert.ok(item.ratio >= 4.5,
                     `Contrast ${item.ratio} < 4.5 in ${scheme}/${name} for "${item.text}" (${item.tag})`);
+        }
+
+        // Measure single-line text boxes against the middle of their row (<= 0.5 px).
+        const alignChecks = await page.evaluate(`(() => {
+          const bar = document.querySelector('[data-open=translate-bar]');
+          const row = bar.querySelector('.row');
+          const rowRect = row.getBoundingClientRect();
+          const rowMid = (rowRect.top + rowRect.bottom) / 2;
+          const out = [];
+          function measureText(container, el, label) {
+            const cr = container.getBoundingClientRect();
+            const mid = (cr.top + cr.bottom) / 2;
+            const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let tn = tw.nextNode();
+            while (tn && !tn.textContent.trim()) tn = tw.nextNode();
+            if (!tn) return;
+            const rng = document.createRange();
+            rng.selectNodeContents(tn);
+            const tr = rng.getBoundingClientRect();
+            if (tr.height <= 0) return;
+            const textMid = (tr.top + tr.bottom) / 2;
+            out.push({label, diff: Number((textMid - mid).toFixed(2)), textMid, mid});
+          }
+          if (!row.classList.contains('two')) {
+            for (const el of row.querySelectorAll('.do, .arrow, .switch button, .say b')) {
+              if (el.checkVisibility({visibilityProperty: true})) {
+                measureText(row, el, el.className || el.tagName);
+              }
+            }
+            for (const sel of row.querySelectorAll('select.lang')) {
+              if (!sel.checkVisibility({visibilityProperty: true})) continue;
+              const sr = sel.getBoundingClientRect();
+              const selMid = (sr.top + sr.bottom) / 2;
+              const lh = getComputedStyle(sel).lineHeight;
+              out.push({
+                label: 'select.lang',
+                diff: Number((selMid - rowMid).toFixed(2)),
+                lineHeight: lh,
+              });
+            }
+          }
+          for (const btn of bar.querySelectorAll('.menu button')) {
+            if (btn.checkVisibility({visibilityProperty: true})) {
+              measureText(btn, btn, 'menu button');
+            }
+          }
+          return out;
+        })()`);
+        for (const a of alignChecks) {
+          assert.ok(
+              Math.abs(a.diff) <= 0.5,
+              `Vertical text offset ${a.diff}px (> 0.5px) in ${scheme}/${name} for ${a.label}`);
+          if (a.label === 'select.lang') {
+            assert.equal(a.lineHeight, 'normal',
+                         `select.lang line-height must be normal in ${scheme}/${name}`);
+          }
         }
       }
       assert.deepEqual(page.errors, []);

@@ -94,6 +94,7 @@ body {
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: normal;
   field-sizing: content;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -113,6 +114,7 @@ body {
   flex: none;
   width: 14px;
   color: var(--open-text-quiet);
+  line-height: normal;
   text-align: center;
 }
 
@@ -138,6 +140,10 @@ body {
   white-space: nowrap;
 }
 
+.row:not(.two) .say b {
+  line-height: normal;
+}
+
 .say small {
   display: block;
   overflow: hidden;
@@ -155,7 +161,10 @@ body {
 }
 
 .do {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
   height: 30px;
   margin-inline: 8px 4px;
   padding: 0 14px;
@@ -163,13 +172,18 @@ body {
   border-radius: 9px;
   background: var(--open-sky);
   color: var(--open-on-sky);
-  font: 600 13px/18px var(--open-font-ui);
+  font: 600 13px/normal var(--open-font-ui);
 }
 
 .do.quiet {
   background: var(--open-element-bg);
   color: inherit;
   font-weight: 500;
+}
+
+.do:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .icon {
@@ -227,6 +241,9 @@ body {
 
 .switch button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
   max-width: 130px;
   height: 26px;
@@ -237,6 +254,7 @@ body {
   background: transparent;
   color: var(--open-text-quiet);
   font: inherit;
+  line-height: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -287,6 +305,7 @@ body {
   align-items: center;
   width: 100%;
   height: 32px;
+  padding-block: 0;
   padding-inline: 32px 10px;
   overflow: hidden;
   border: 0;
@@ -294,6 +313,7 @@ body {
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: normal;
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
