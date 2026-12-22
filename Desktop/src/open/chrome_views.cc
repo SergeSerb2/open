@@ -45,6 +45,7 @@
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "open/tab_drag.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -894,7 +895,53 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 
   bool OnMousePressed(const ui::MouseEvent& event) override {
     FocusPaneTab();
+    pressed_ = event.location();
     return true;
+  }
+
+  // Dragging the header over another pane swaps the two at the release.
+  bool OnMouseDragged(const ui::MouseEvent& event) override {
+    if (!is_in_split_ || (event.location() - pressed_).Length() < 8)
+      return true;
+    gfx::Point point = event.location();
+    ConvertPointToScreen(this, &point);
+    ContentsContainerView* over = nullptr;
+    for (ContentsContainerView* pane :
+         browser_view_->multi_contents_view()->contents_container_views()) {
+      if (pane->GetVisible() && pane->contents_view() != contents_view_ &&
+          pane->GetBoundsInScreen().Contains(point))
+        over = pane;
+    }
+    auto* contents = over ? over->contents_view()->web_contents() : nullptr;
+    auto* tab =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    const auto handle = tab ? tab->GetHandle() : tabs::TabHandle::Null();
+    if (handle != swap_with_) {
+      swap_with_ = handle;
+      swap_place_ = tab ? ShowPlace(over) : nullptr;
+    }
+    return true;
+  }
+
+  void OnMouseReleased(const ui::MouseEvent& event) override {
+    auto* other = swap_with_.Get();
+    OnMouseCaptureLost();
+    auto* contents = contents_view_->web_contents();
+    auto* tab =
+        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (!other || !tab || !tab->IsSplit() ||
+        tab->GetSplit() != other->GetSplit())
+      return;
+    auto panes = SplitPanes(tab);
+    std::iter_swap(std::ranges::find(panes, tab),
+                   std::ranges::find(panes, other));
+    CreateSplit(std::move(panes), SplitLayout(tab));
+    ActivateTab(tab);
+  }
+
+  void OnMouseCaptureLost() override {
+    swap_with_ = tabs::TabHandle::Null();
+    swap_place_.reset();
   }
 
   void OnThemeChanged() override {
@@ -1147,6 +1194,9 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
   raw_ptr<IconButton> inspector_ = nullptr;
   bool is_in_split_ = false;
   bool is_active_ = false;
+  gfx::Point pressed_;
+  tabs::TabHandle swap_with_ = tabs::TabHandle::Null();
+  std::unique_ptr<views::Widget> swap_place_;
   raw_ptr<IconButton> back_ = nullptr;
   raw_ptr<IconButton> forward_ = nullptr;
   raw_ptr<IconButton> reload_ = nullptr;

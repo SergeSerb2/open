@@ -193,6 +193,11 @@ class SidebarUI::Handler
     receiver_.Bind(std::move(receiver));
   }
 
+  void MoveSelected(bool down) {
+    if (page_.is_bound())
+      page_->MoveSelected(down);
+  }
+
   void RevealFolder(const std::string& id) {
     reveal_folder_ = id;
     ScheduleUpdate();
@@ -255,6 +260,8 @@ class SidebarUI::Handler
       delegate->SidebarPageAttached();
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
+    move_selected_ = spaces().ObserveMoveSelected(base::BindRepeating(
+        &Handler::MoveSelected, base::Unretained(this)));
     if (auto* media =
             media_controls::MediaControlsController::From(window_.get())) {
       media_changes_ = media->Observe(base::BindRepeating(
@@ -281,6 +288,7 @@ class SidebarUI::Handler
     observation_.Reset();
     pref_registrar_.RemoveAll();
     changes_ = {};
+    move_selected_ = {};
     media_changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
@@ -750,6 +758,22 @@ class SidebarUI::Handler
     std::move(done).Run(tab && SetTabKind(tab, LocalKind(kind)).empty());
   }
 
+  static MoveTarget LocalTarget(const mojom::MoveTarget& target) {
+    return {.section = LocalKind(target.section),
+            .space = target.space.value_or(""),
+            .folder = target.folder.value_or(""),
+            .neighbor = target.neighbor.value_or(""),
+            .before = target.before};
+  }
+
+  // An empty error is success.
+  static void Report(
+      std::string error,
+      base::OnceCallback<void(const std::optional<std::string>&)> done) {
+    std::move(done).Run(error.empty() ? std::nullopt
+                                      : std::make_optional(std::move(error)));
+  }
+
   static TabKind LocalKind(mojom::Kind kind) {
     return kind == mojom::Kind::kEssential ? TabKind::kEssential
            : kind == mojom::Kind::kPinned  ? TabKind::kPinned
@@ -770,15 +794,38 @@ class SidebarUI::Handler
                  MoveItemsCallback done) override {
     if (!window_)
       return std::move(done).Run("no-window");
-    auto error = open_desktop::MoveItems(
-        window_.get(), ids,
-        {.section = LocalKind(target->section),
-         .space = target->space.value_or(""),
-         .folder = target->folder.value_or(""),
-         .neighbor = target->neighbor.value_or(""),
-         .before = target->before});
-    std::move(done).Run(error.empty() ? std::nullopt
-                                      : std::make_optional(std::move(error)));
+    Report(open_desktop::MoveItems(window_.get(), ids, LocalTarget(*target)),
+           std::move(done));
+  }
+
+  void OpenDropped(mojom::MoveTargetPtr target,
+                   OpenDroppedCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    Report(delegate ? delegate->OpenDropped(LocalTarget(*target)) : "no-window",
+           std::move(done));
+  }
+
+  void DragOut(const std::vector<std::string>& ids,
+               mojom::DragPicturePtr picture,
+               DragOutCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    const auto known = [&](const std::string& id) {
+      return Find(id) || FindFolder(id);
+    };
+    if (!delegate || ids.empty() || !std::ranges::all_of(ids, known))
+      return std::move(done).Run(true);
+    delegate->DragOut(ids, std::move(picture), std::move(done));
+  }
+
+  void GetDrag(GetDragCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    std::move(done).Run(delegate ? delegate->CurrentDrag() : nullptr);
   }
 
   void NewTab() override {
@@ -1137,6 +1184,7 @@ class SidebarUI::Handler
   std::optional<std::vector<mojom::EssentialsGroupPtr>> sent_essentials_;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
+  base::CallbackListSubscription move_selected_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>

@@ -39,6 +39,16 @@ source_set("ui") {
   ]
 }
 
+# The page's drop hook uses this file, so it must not depend on that code.
+source_set("sidebar_drop") {
+  public = [ "sidebar_drop.h" ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+  ]
+}
+
 # Declarations only. //chrome/browser:core defines them and depends on the
 # Cocoa code that calls them.
 source_set("menu_bar_header") {

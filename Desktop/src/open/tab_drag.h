@@ -1,0 +1,45 @@
+#ifndef OPEN_TAB_DRAG_H_
+#define OPEN_TAB_DRAG_H_
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/functional/callback_forward.h"
+#include "open/sidebar.mojom.h"
+
+class BrowserView;
+
+namespace views {
+class View;
+class Widget;
+}  // namespace views
+
+namespace open_desktop {
+
+struct MoveTarget;
+
+// The part of a sidebar drag that the sidebar page cannot do: outside the
+// page, over the web pages and in other windows. See
+// docs/desktop/spec/tab-drag.md.
+
+// Runs a system drag of these tabs, or of one folder, to its end. `done` gets
+// true when the items did not move.
+void DragOut(BrowserView* view,
+             std::vector<std::string> ids,
+             mojom::DragPicturePtr picture,
+             base::OnceCallback<void(bool)> done);
+
+// The items of that drag, when this window can take them.
+mojom::DragOfferPtr CurrentDrag(BrowserView* view);
+
+// Opens what was last dropped on the sidebar of this window. Returns why it
+// cannot, or an empty string.
+std::string OpenDropped(BrowserView* view, const MoveTarget& target);
+
+// Marks the place of this pane until the result goes away.
+std::unique_ptr<views::Widget> ShowPlace(views::View* pane);
+
+}  // namespace open_desktop
+
+#endif  // OPEN_TAB_DRAG_H_
