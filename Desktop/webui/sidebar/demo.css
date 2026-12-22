@@ -151,3 +151,18 @@ body {
   background: light-dark(rgb(244 246 251), rgb(20 20 23));
   box-shadow: rgba(0, 0, 0, 0.24) 0 3px 8px;
 }
+
+/* ?side=right: the column at the other side of the window. */
+:root[side="right"] {
+  & [data-demo="toolbar"] {
+    inset: 0 0 auto auto;
+  }
+
+  & [data-demo="sidebar-view"] {
+    inset: 78px 0 0 auto;
+  }
+
+  & [data-demo="content"] {
+    inset: 8px 186px 8px 8px;
+  }
+}

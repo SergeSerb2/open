@@ -1,13 +1,14 @@
 // Open Desktop sidebar: projects a SidebarModel snapshot onto the DOM.
 //
 // mountSidebar() builds the fixed parts once (pager, media controls, footer)
-// and returns a render function. Every Space has its own page (header, pinned
+// and returns a render function. drag.ts moves the rows. Every Space has its own page (header, pinned
 // and normal sections) that stays mounted in the pager (space-pager.ts). Each
 // render reuses the row element of every tab and folder by id and writes only
 // what changed, so the nodes under the pointer, the keyboard focus and the
 // scroll offsets survive title and order changes.
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
+import { TabDrag } from "./drag.js";
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
 import { place, SpacePager } from "./space-pager.js";
@@ -368,6 +369,17 @@ export function mountSidebar(sidebar, actions) {
     window.addEventListener("keydown", updateHint);
     window.addEventListener("keyup", updateHint);
     window.addEventListener("blur", () => updateHint());
+    // Before the click handler, so the click that ends a drag stops there.
+    const drag = new TabDrag({
+        sidebar, pager: pager.element, switcher,
+        page: () => {
+            const { space, scroll } = views.get(current.activeSpaceId);
+            return { id: current.activeSpaceId, space, header: space.firstElementChild, scroll };
+        },
+        essentials: () => essentials.get(shownPages.find(page => page.id === current.activeSpaceId).essentials),
+        model: () => current,
+        layoutEssentials: () => layoutEssentials(shownPages),
+    }, actions);
     // Every action is a button (the folder label is role="button"); a click
     // elsewhere on a tab row activates the tab.
     sidebar.addEventListener("click", event => {
@@ -421,26 +433,6 @@ export function mountSidebar(sidebar, actions) {
             actions.toggleFolder(target.closest('[data-open="folder"]').dataset["id"]);
         }
     });
-    // A link dropped on a tab row loads in that tab (prototype sidebar.ts).
-    sidebar.addEventListener("dragover", event => {
-        const types = event.dataTransfer.types;
-        if (event.target.closest('[data-open="tab"]') && (types.includes("text/uri-list") || types.includes("text/plain"))) {
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "copy";
-        }
-    });
-    sidebar.addEventListener("drop", async (event) => {
-        const row = event.target.closest('[data-open="tab"]');
-        if (!row) {
-            return;
-        }
-        event.preventDefault();
-        const data = event.dataTransfer;
-        const link = data.types.includes("text/uri-list") ? data.getData("URL") : data.getData("text/plain").trim();
-        if (!(await actions.dropLink(row.dataset["id"], link))) {
-            console.error("Dropped URL or tab is invalid");
-        }
-    });
     // Middle click closes a tab.
     sidebar.addEventListener("auxclick", event => {
         const row = event.target.closest('[data-open="tab"]');
@@ -480,13 +472,15 @@ export function mountSidebar(sidebar, actions) {
         clearTimeout(settled);
         settled = setTimeout(() => markOverflow(tabRows.values(), lists()), 100);
         layoutEssentials(shownPages);
-        for (const view of views.values()) {
-            reveal(view, false);
+        if (!drag.active) {
+            for (const view of views.values()) {
+                reveal(view, false);
+            }
         }
         layoutSwitcher();
     });
     resized.observe(sidebar);
-    return function render(model) {
+    function draw(model) {
         const switched = current?.activeSpaceId !== model.activeSpaceId;
         const recounted = current?.spaces.length !== model.spaces.length;
         current = model;
@@ -732,11 +726,18 @@ export function mountSidebar(sidebar, actions) {
         layoutEssentials(pages);
         markOverflow([...changedRows].filter(row => sidebar.contains(row)), lists());
         const still = switched || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        for (const view of views.values()) {
-            reveal(view, !still && !view.page.inert);
+        // A drag has the scroll position.
+        if (!drag.active) {
+            for (const view of views.values()) {
+                reveal(view, !still && !view.page.inert);
+            }
         }
         if (switched || recounted) {
             layoutSwitcher();
         }
+    }
+    return {
+        render: model => drag.render(() => draw(model)),
+        moveSelected: down => void drag.step(down),
     };
 }

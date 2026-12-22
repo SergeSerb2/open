@@ -102,7 +102,8 @@ export async function openDemo(query, {width = 186, height = 700, scale = 1, red
       return Buffer.from((await send('Page.captureScreenshot', {format: 'png'})).data, 'base64');
     },
     async close() {
-      await send('Browser.close', {}, undefined).catch(() => chrome.kill());
+      // Chrome can exit before it answers.
+      send('Browser.close', {}, undefined).catch(() => chrome.kill());
       await exited;
       server.close();
       rmSync(profile, {recursive: true, force: true});
