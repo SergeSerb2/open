@@ -41,6 +41,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -342,9 +343,23 @@ class SidebarUI::Handler
 
   // Pinning can move a tab and change selection within a single mutation.
   // Project the owning strip only after it has finished notifying observers.
+  // During bulk import, coalesce updates so each tab batch does not rebuild
+  // the full sidebar projection.
   void ScheduleUpdate() {
-    if (page_.is_bound() && !scheduled_) {
-      scheduled_ = true;
+    if (!page_.is_bound())
+      return;
+    const bool importing =
+        window_ && SidebarRefusal(window_.get()) == "sidebar-importing";
+    if (scheduled_ && (!deferred_ || importing))
+      return;
+    weak_.InvalidateWeakPtrs();
+    scheduled_ = true;
+    deferred_ = importing;
+    if (importing) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()),
+          base::Milliseconds(250));
+    } else {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(&Handler::SendModel, weak_.GetWeakPtr()));
     }
@@ -352,6 +367,7 @@ class SidebarUI::Handler
 
   void SendModel() {
     scheduled_ = false;
+    deferred_ = false;
     if (!window_) {
       return;
     }
@@ -395,7 +411,14 @@ class SidebarUI::Handler
       }
       model->spaces.push_back(std::move(entry));
     }
-    for (auto* tab : SidebarTabs(window_.get())) {
+    const auto ordered_items = SidebarItems(window_.get());
+    Panes sidebar_tabs;
+    sidebar_tabs.reserve(ordered_items.size());
+    for (const auto& id : ordered_items) {
+      if (auto* tab = OpenTabData::Find(window_->GetProfile(), id))
+        sidebar_tabs.push_back(tab);
+    }
+    for (auto* tab : sidebar_tabs) {
       auto& data = OpenTabData::From(tab);
       const bool concealed =
           data.space() == spaces().active() && data.Locked(spaces());
@@ -414,10 +437,11 @@ class SidebarUI::Handler
       }
     }
     for (const auto& item :
-         PinnedItems(window_.get(), model->active_space_id)) {
+         PinnedItemsFromOrder(window_.get(), model->active_space_id,
+                              ordered_items)) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
-    for (auto* tab : SidebarTabs(window_.get())) {
+    for (auto* tab : sidebar_tabs) {
       if (tab->GetBrowserWindowInterface() == window_.get() &&
           CalendarAnchor(tab) && OpenTabData::From(tab).Visible(spaces())) {
         if (panel.FindBool("prompted").value())
@@ -462,7 +486,7 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
-    SendSpaces();
+    SendSpaces(ordered_items, sidebar_tabs);
     page_->ShowSidebar(std::move(model));
   }
 
@@ -473,11 +497,12 @@ class SidebarUI::Handler
 
   // Sends the pages that changed since the last call. Rows of a locked Space
   // stay concealed (MakeRow, MakeItem).
-  void SendSpaces() {
+  void SendSpaces(const std::vector<std::string>& ordered_items,
+                  const Panes& sidebar_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
-    for (auto* tab : SidebarTabs(window_.get())) {
+    for (auto* tab : sidebar_tabs) {
       const auto& data = OpenTabData::From(tab);
       if (data.kind() == TabKind::kEssential) {
         // An Essential can outlive its container's last Space.
@@ -507,7 +532,8 @@ class SidebarUI::Handler
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
         page->pinned.emplace();
-        for (const auto& item : PinnedItems(window_.get(), space.id))
+        for (const auto& item :
+             PinnedItemsFromOrder(window_.get(), space.id, ordered_items))
           page->pinned->push_back(MakeItem(window_.get(), item));
         auto* tab = TabToResume(window_.get(), space);
         if (tab && !spaces().Locked(space.id))
@@ -1284,6 +1310,7 @@ class SidebarUI::Handler
 
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
+  bool deferred_ = false;
   uint32_t serial_ = 0;
   bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;

@@ -2099,4 +2099,8 @@ page.readRendered.addListener(() => {
   return {rendered: sidebarOk && contentOk, anchorPosition: ''};
 });
 
+page.flush.addListener(async () => {
+  await handler.sync();
+});
+
 handler.observe(page.$.bindNewPipeAndPassRemote());

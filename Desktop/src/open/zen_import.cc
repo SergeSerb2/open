@@ -6,11 +6,13 @@
 #include <set>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/token.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
@@ -41,8 +43,10 @@ namespace {
 using Dict = base::DictValue;
 using List = base::ListValue;
 
-// One task inserts this many tabs, so input and frames run in between.
+// One task inserts at most this many tabs and yields once the time budget is
+// spent, so input and frames stay responsive during large imports.
 constexpr size_t kTabsPerTask = 10;
+constexpr base::TimeDelta kTabBudget = base::Milliseconds(20);
 constexpr size_t kPagesPerTask = 500;
 constexpr int kMaxEssentials = 12;
 
@@ -339,7 +343,37 @@ bool ZenImporter::AddSidebar() {
   }
   if (spaces.Find(source.active))
     result_.space = source.active;
-  rows_ = std::move(tabs);
+  // Insert in final sidebar order so FinishSidebar() needs no bulk strip moves.
+  std::vector<OrderedTab> ordered;
+  ordered.reserve(tabs.size());
+  std::map<std::string, size_t> row_index;
+  for (size_t i = 0; i < tabs.size(); ++i) {
+    const auto& row = tabs[i];
+    const auto id = Text(row, "id");
+    const bool pin = row.contains("pin");
+    const auto space = Text(row, "space");
+    const TabKind kind = !pin            ? TabKind::kNormal
+                         : space.empty() ? TabKind::kEssential
+                                         : TabKind::kPinned;
+    ordered.push_back({id, kind, space, Text(row, "folder"), 0, false});
+    row_index.emplace(id, i);
+  }
+  const auto arranged =
+      ArrangeIds(spaces.all(), spaces.folders(), ordered, order_,
+                 /*strip_wins=*/false);
+  rows_.clear();
+  rows_.reserve(tabs.size());
+  std::vector<bool> taken(tabs.size(), false);
+  for (const auto& id : arranged) {
+    if (auto it = row_index.find(id); it != row_index.end() && !taken[it->second]) {
+      taken[it->second] = true;
+      rows_.push_back(std::move(tabs[it->second]));
+    }
+  }
+  for (size_t i = 0; i < tabs.size(); ++i) {
+    if (!taken[i])
+      rows_.push_back(std::move(tabs[i]));
+  }
   for (const auto& icon : profile_.icons)
     icons_.try_emplace(icon.page, &icon);
   return true;
@@ -358,10 +392,11 @@ void ZenImporter::InsertTabs() {
   // Null when the history of this profile could not start. Tabs need no icon.
   auto* favicons = FaviconServiceFactory::GetForProfile(
       browser_profile_, ServiceAccessType::EXPLICIT_ACCESS);
+  const auto started = base::TimeTicks::Now();
+  const size_t start = next_;
   const size_t end = std::min(next_ + kTabsPerTask, rows_.size());
-  const auto count = static_cast<int>(end - next_);
-  for (; next_ < end; ++next_) {
-    const auto& row = rows_[next_];
+  while (next_ < end) {
+    const auto& row = rows_[next_++];
     const GURL url(Text(row, "url"));
     auto* tab = InsertRecord(
         window_,
@@ -370,18 +405,20 @@ void ZenImporter::InsertTabs() {
                                .container = Text(row, "container")}),
         row);
     auto icon = icons_.find(url);
-    if (!favicons || icon == icons_.end())
-      continue;
-    favicons->MergeFavicon(
-        url, icon->second->icon, favicon_base::IconType::kFavicon,
-        base::MakeRefCounted<base::RefCountedBytes>(icon->second->png),
-        gfx::Size());
-    // Shows the stored icon. An unloaded tab asks no site for it.
-    if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(
-            tab->GetContents()))
-      driver->FetchFavicon(url, /*is_same_document=*/false);
+    if (favicons && icon != icons_.end()) {
+      favicons->MergeFavicon(
+          url, icon->second->icon, favicon_base::IconType::kFavicon,
+          base::MakeRefCounted<base::RefCountedBytes>(icon->second->png),
+          gfx::Size());
+      // Shows the stored icon. An unloaded tab asks no site for it.
+      if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(
+              tab->GetContents()))
+        driver->FetchFavicon(url, /*is_same_document=*/false);
+    }
+    if (next_ < end && base::TimeTicks::Now() - started >= kTabBudget)
+      break;
   }
-  Advance(count);
+  Advance(static_cast<int>(next_ - start));
   if (next_ < rows_.size()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -414,8 +451,9 @@ void ZenImporter::FinishSidebar() {
   }
   // The new items are below the old ones in each section.
   auto order = WindowSpaces::From(window_).Order(window_);
+  const base::flat_set<std::string_view> imported(order_.begin(), order_.end());
   std::erase_if(order, [&](const std::string& id) {
-    return std::ranges::contains(order_, id);
+    return imported.contains(id);
   });
   order.insert(order.end(), order_.begin(), order_.end());
   ApplyOrder(window_, std::move(order));
