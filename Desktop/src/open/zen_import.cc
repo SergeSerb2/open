@@ -42,7 +42,7 @@ using Dict = base::DictValue;
 using List = base::ListValue;
 
 // One task inserts this many tabs, so input and frames run in between.
-constexpr size_t kTabsPerTask = 10;
+constexpr size_t kTabsPerTask = 5;
 constexpr size_t kPagesPerTask = 500;
 constexpr int kMaxEssentials = 12;
 

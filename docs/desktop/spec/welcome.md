@@ -4,6 +4,26 @@ Source dirs: `src/zen/welcome/`, `src/zen/common/modules/ZenStartup.mjs`. Zen te
 
 Note: Per `AGENTS.md` and `docs/desktop/GOAL.md`, onboarding and the Welcome experience keep Open's own identity (Twist balloon mark, DECISIONS 41, Open branding, and Chrome Web Store ad blocker equivalent) while matching Zen 1.26b's onboarding flow, layout, and visual quality.
 
+## Open Desktop: the setup inside the balloon
+
+The look is Open's own (DECISIONS 40). The person stands in a hot-air balloon while it fills, answers the questions, lifts off, and the sail below the balloon becomes the browser window. The reference below still sets the questions, their order and their effects.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| Steps, choices, effects | `Desktop/src/open/panels.cc` | `Activate`, `Advance`, `Back`. `Land` puts the Essentials and the folder in place below the setup, shows the sidebar there and replies with a picture of the window. The next `Advance` closes the setup. |
+| Questions and controls | `Desktop/webui/welcome/welcome.ts`, `import.ts` | Real text and buttons over the scene |
+| What stands behind them | `Desktop/webui/welcome/scene.ts` | The live balloon, or still pictures |
+| The balloon | `Desktop/webui/lift/` | WebGL2, own code. It knows no question, so other pages can use it. |
+
+- **Pace.** The film starts with the first picture. The questions, Skip and Escape are there from the start. The first answer makes the opening 2.4 times faster. Each question goes 0.55 m nearer to the crown. The flight takes 15 s.
+- **Skip.** Escape or "Skip setup" ends the setup from every step, also in the flight. A question without an answer keeps its default: nothing is imported, the search engine stays, ads are blocked, no Essentials. An import that runs comes to its end first.
+- **Keyboard.** Enter is the main button. Tab reaches every control, arrows move between the choices. The heading of a new question gets the focus, so a screen reader reads it with its hint. The canvas is hidden from reading aids.
+- **Sound.** All of it is made by code. It starts with the first click or key, because a page may not play before that. The Sound button mutes it.
+- **Still pictures** take the place of the scene with Reduce Motion, without WebGL2, on software graphics, when the balloon is not there after 4 s, when the first 1.5 s have fewer than 38 pictures, and when the graphics process ends. The import from Settings always uses them.
+- **After the setup** the page goes away with its renderer, and every texture, buffer and program is deleted before that.
+
+Test page: `node Desktop/tests/webui/setup_flows.mjs --build DIR`, serve DIR, open `panels.html?step=0`. Checks: the same file without `--build`, `brand/lift/tools/surfaces.mjs --only welcome` for the contrast, and `p1_15_welcome_onboarding_flow` in the real app.
+
 ## Behaviors
 
 B1. First-run trigger & guards (`ZenStartup.#checkForWelcomePage`) → runs `ZenWelcome.mjs` on startup when `zen.welcome-screen.seen` is `false` (or `zen.welcome-screen.always-show` is `true`), then immediately flips `zen.welcome-screen.seen = true` and records `zen.updates.last-build-id` and `zen.updates.last-version`. Skipped (and marked seen) under `MOZ_HEADLESS`; skipped without resizing in kiosk mode (`BrowserHandler.kiosk`, gh-15976). (`src/zen/common/modules/ZenStartup.mjs:188-220`)

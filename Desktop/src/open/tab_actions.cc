@@ -87,9 +87,11 @@ bool InSidebar(const WindowSpaces& spaces, const tabs::TabInterface* tab) {
 }
 
 // Fills the places that sidebar tabs have in this strip in sidebar order.
-// Previews and the blank keep their places.
+// Previews and the blank keep their places. Puts the `moved` tabs in their
+// places first. When only those are out of order, no other tab moves.
 void ArrangeStrip(BrowserWindowInterface* window,
-                  const std::vector<std::string>& ids) {
+                  const std::vector<std::string>& ids,
+                  const Panes& moved) {
   auto& spaces = WindowSpaces::From(window);
   auto* strip = window->GetTabStripModel();
   auto arranging = spaces.BeginArrange();
@@ -102,22 +104,28 @@ void ArrangeStrip(BrowserWindowInterface* window,
         InSidebar(spaces, tab) && seen.insert(id).second)
       plan.push_back(tab);
   }
-  int place = 0;
-  for (auto* tab : plan) {
-    const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
-    if (panes.front() != tab)
-      continue;
-    while (!InSidebar(spaces, strip->GetTabAtIndex(place)))
-      ++place;
-    const int from = strip->GetIndexOfTab(tab);
-    if (from != place) {
-      if (tab->IsSplit())
-        strip->MoveSplitTo(*tab->GetSplit(), place, tab->IsPinned(),
-                           std::nullopt);
-      else
-        strip->MoveWebContentsAt(from, place, /*select_after_move=*/false);
+  for (const bool all : {false, true}) {
+    int place = 0;
+    for (auto* tab : plan) {
+      const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+      if (panes.front() != tab)
+        continue;
+      const int size = static_cast<int>(panes.size());
+      while (place < strip->count() &&
+             !InSidebar(spaces, strip->GetTabAtIndex(place)))
+        ++place;
+      const int from = strip->GetIndexOfTab(tab);
+      if (from != place && (all || std::ranges::contains(moved, tab))) {
+        // The tabs above the place go up by one unit when this one leaves.
+        const int to = from < place ? place - size : place;
+        if (tab->IsSplit())
+          strip->MoveSplitTo(*tab->GetSplit(), to, tab->IsPinned(),
+                             std::nullopt);
+        else
+          strip->MoveWebContentsAt(from, to, /*select_after_move=*/false);
+      }
+      place = strip->GetIndexOfTab(tab) + size;
     }
-    place += static_cast<int>(panes.size());
   }
 }
 
@@ -189,8 +197,13 @@ std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
 }
 
 Panes SidebarTabs(BrowserWindowInterface* window) {
+  return SidebarTabs(window, SidebarItems(window));
+}
+
+Panes SidebarTabs(BrowserWindowInterface* window,
+                  const std::vector<std::string>& items) {
   Panes tabs;
-  for (const auto& id : SidebarItems(window)) {
+  for (const auto& id : items) {
     if (auto* tab = OpenTabData::Find(window->GetProfile(), id))
       tabs.push_back(tab);
   }
@@ -203,14 +216,15 @@ void SettleOrder(BrowserWindowInterface* window) {
 }
 
 void ApplyOrder(BrowserWindowInterface* window,
-                std::vector<std::string> order) {
+                std::vector<std::string> order,
+                const Panes& moved) {
   auto& saved = WindowSpaces::From(window).Order(window);
   saved = std::move(order);
   const auto items = SidebarItems(window, /*strip_wins=*/false);
   saved = items;
   const auto owners = Owners(window);
   for (auto* owner : owners)
-    ArrangeStrip(owner, items);
+    ArrangeStrip(owner, items, moved);
   // Save notifies peer observers, so update every window before publishing.
   for (auto* owner : owners)
     WindowSpaces::From(owner).Save(owner);
@@ -649,10 +663,11 @@ void ActivateTab(tabs::TabInterface* tab) {
 }
 
 tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
-                                const Space& space) {
+                                const Space& space,
+                                const Panes& tabs) {
   // Only the tab that this Space showed last may load.
   auto* last = OpenTabData::Find(window->GetProfile(), space.last_tab);
-  return last && std::ranges::contains(SidebarTabs(window), last) &&
+  return last && std::ranges::contains(tabs, last) &&
                  OpenTabData::From(last).VisibleIn(WindowSpaces::From(window),
                                                    space.id)
              ? last
@@ -673,7 +688,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     return;
   spaces.lock_state.settle.Stop();
   spaces.lock_state.waiting_for.clear();
-  if (auto* last = TabToResume(window, space)) {
+  if (auto* last = TabToResume(window, space, SidebarTabs(window))) {
     const bool essential =
         OpenTabData::From(last).kind() == TabKind::kEssential;
     if (essential)
@@ -847,10 +862,11 @@ using PinnedGroups =
     std::map<std::optional<std::string>, std::vector<PinnedItem>>;
 
 PinnedGroups CollectPinnedItems(BrowserWindowInterface* window,
-                                const std::string& space) {
+                                const std::string& space,
+                                const std::vector<std::string>& items) {
   PinnedGroups siblings;
   const auto& state = WindowSpaces::From(window);
-  for (const auto& id : SidebarItems(window)) {
+  for (const auto& id : items) {
     if (const auto* folder = state.FindFolder(id)) {
       if (folder->space == space)
         siblings[folder->parent].push_back({nullptr, folder, {}});
@@ -1166,7 +1182,7 @@ std::string MoveItems(BrowserWindowInterface* window,
       strip->SetSplitPinned(*tab->GetSplit(), pin);
     }
   }
-  ApplyOrder(window, std::move(order));
+  ApplyOrder(window, std::move(order), tabs);
   return {};
 }
 
@@ -1340,7 +1356,13 @@ void UnloadFolder(BrowserWindowInterface* window, const Folder& folder) {
 
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space) {
-  auto siblings = CollectPinnedItems(window, space);
+  return PinnedItems(window, space, SidebarItems(window));
+}
+
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space,
+                                    const std::vector<std::string>& items) {
+  auto siblings = CollectPinnedItems(window, space, items);
   auto nest =
       [&](auto&& self,
           const std::optional<std::string>& parent) -> std::vector<PinnedItem> {

@@ -126,7 +126,19 @@ export const surfaces = [
   {name: 'little-window', ...panels, size: [700, 420], sent: [panel('little', '', {title: '⌘O', intro: true, backEnabled: true,
     downloads: [item('1', 'flight-plan.pdf', '44% of 9.6 MB')], navigation: [item('container:c1', 'Work', '', true), item('container:c2', 'Bank')],
     items: [item('s1', 'Morning', '', true), item('s2', 'Work')]})], act: `document.querySelector('.promote + button')?.click()`},
-  {name: 'welcome-colors', ...panels, size: [900, 620], sent: [panel('welcome', 'colors', {title: 'Choose a color', accent: '#5ca4e0', backEnabled: true})]},
+  ...[
+    ['splash', 'Welcome to Open'],
+    ['import', 'Make yourself at home', {items: [item('fresh', 'Start fresh', '', true), item('0', 'Import from another browser', 'Personal')],
+                                         payload: '{"only":false,"review":false}'}],
+    ['colors', 'Choose a color for your Space', {accent: '#5ca4e0'}],
+    ['search', 'Choose a search engine', {items: ['Google', 'DuckDuckGo', 'Bing'].map((name, i) => item(name, name, '', !i))}],
+    ['block-ads', 'Block intrusive ads?', {items: [item('block', 'Yes, block intrusive ads', '', true), item('allow', 'No, allow ads')]}],
+    ['essentials', 'Keep your favorites close', {items: ['Obsidian', 'Discord', 'Trello', 'Slack', 'GitHub', 'Tuta', 'Notion', 'Calendar', 'Figma'].map((name, i) => item(String(i), name, '', i < 2))}],
+    ['default-browser', 'Open links here'],
+    ['finish', 'You’re ready to browse'],
+  ].map(([section, title, extra]) => ({
+    name: 'welcome-' + section, ...panels, size: [1200, 720], ready: 900,
+    sent: [panel('welcome', section, {title, accent: '', backEnabled: section !== 'splash' && section !== 'import', ...extra})]})),
   {name: 'page-share', path: 'page.html', size: [900, 560], floats: true, sent: [page({shareType: 'space', title: 'Morning', author: 'Shared with you', rows: [
     {depth: 0, label: 'Plans', folder: true}, {depth: 1, label: 'Crew list', folder: false}, {depth: 0, label: 'Launch field', folder: false}]})]},
 ];

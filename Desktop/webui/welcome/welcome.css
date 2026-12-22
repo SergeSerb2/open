@@ -1,0 +1,265 @@
+/* The setup inside the balloon. The questions stand in the room, the choices
+   lie on a sail, and everything else is on dark tags, so that each text can be
+   read on each stripe. */
+
+[data-open=welcome] {
+  position: fixed;
+  inset: 0;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  /* The scene has its own light, so its texts do not follow the system. */
+  color-scheme: dark;
+  --shade: var(--open-on-sun);
+  background: var(--shade) url(dark.jpg) center / cover;
+  color: var(--open-ink);
+  font: 500 14px system-ui;
+
+  .scene,
+  .scene > * {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  > section {
+    position: absolute;
+    isolation: isolate;
+    inset: auto auto 72px 28px;
+    width: min(620px, calc(100% - 56px));
+    max-height: calc(100% - 100px);
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 14px;
+    padding: 0;
+    margin: 0;
+    overflow: visible;
+  }
+
+  .words {
+    width: fit-content;
+    padding-inline-start: 6px;
+    position: relative;
+  }
+
+  /* The shade that lets the words be read on a white stripe. */
+  &.still .words::before {
+    content: '';
+    position: absolute;
+    inset: -28px -44px -26px -60px;
+    z-index: -1;
+    background: color-mix(in srgb, var(--shade) 64%, transparent);
+    border-radius: 60px;
+    filter: blur(22px);
+  }
+
+  /* The scene shows the same words in the light of the room. */
+  .sewn .words { color: transparent; }
+
+  .words h1:focus {
+    outline: none;
+    box-shadow: none;
+  }
+
+  h1 {
+    margin: 0 0 4px;
+    font-size: 42px;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -1.3px;
+    white-space: nowrap;
+  }
+
+  .words p {
+    margin: 0;
+    color: inherit;
+    font-size: 17px;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .card {
+    color-scheme: light;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    width: 440px;
+    box-sizing: border-box;
+    padding: 12px;
+    overflow: auto;
+    border-radius: 14px;
+    background: var(--open-weave), var(--open-sail);
+    box-shadow: var(--open-lifted-shadow), inset 0 0 0 5px var(--open-sail);
+    outline: 1.5px dashed var(--open-separator);
+    outline-offset: -6px;
+    color: var(--open-text);
+    scrollbar-width: thin;
+  }
+
+  .card[data-page=colors] {
+    display: block;
+    padding: 16px 14px 6px;
+  }
+  .card[data-page=essentials] { grid-template-columns: repeat(3, 1fr); }
+
+  .choice,
+  .profile,
+  .part {
+    min-height: 38px;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 9px;
+    background: none;
+    color: inherit;
+    font: 500 14px system-ui;
+    text-align: start;
+  }
+
+  :is(.choice, .profile, .part):enabled:hover { background: var(--open-hover-bg); }
+
+  [aria-pressed=true]:is(.choice, .profile),
+  .part[aria-checked=true] {
+    background: var(--open-active-bg);
+    font-weight: 650;
+  }
+
+  [aria-pressed=true]:is(.choice, .profile)::after,
+  .part[aria-checked=true] strong::after {
+    content: '✓';
+    float: inline-end;
+  }
+
+  .source { display: contents; }
+  .profile { padding-inline-start: 28px; }
+
+  .part {
+    grid-column: 1 / -1;
+    display: grid;
+  }
+  .part span {
+    font-size: 13px;
+    color: var(--open-text-quiet);
+  }
+
+  .card :is(.note, progress, h2, ul) {
+    grid-column: 1 / -1;
+    margin: 4px 12px;
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .card h2 { font-weight: 650; }
+  .card ul { padding-inline-start: 16px; }
+  .card progress {
+    width: auto;
+    accent-color: var(--open-sky);
+  }
+
+  .ways,
+  .tags {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tags {
+    position: absolute;
+    inset: auto 28px 20px;
+  }
+  .steps { margin: 0 auto 0 0; }
+
+  .tag {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 13px;
+    border: none;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--shade) 80%, transparent);
+    color: inherit;
+    font: 600 14px system-ui;
+  }
+  .tag span {
+    font-weight: 500;
+    opacity: .8;
+  }
+  .tag:is(button):enabled:hover { background: var(--shade); }
+  .tag:disabled { display: none; }
+
+  .sound::before {
+    content: '';
+    width: 16px;
+    height: 16px;
+    background: currentcolor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM10.500 6a3 3 0 0 1 0 4M12.500 4a6 6 0 0 1 0 8'/%3E%3C/svg%3E");
+  }
+  .sound[aria-pressed=false]::before {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6v4h2.500L8 13V3L4.500 6zM11 6.500l3 3M14 6.500l-3 3'/%3E%3C/svg%3E");
+  }
+
+  kbd {
+    padding: 1px 6px;
+    margin: 0;
+    border: 1.5px solid;
+    border-radius: 5px;
+    background: none;
+    font: 600 11px system-ui;
+  }
+
+  .primary,
+  .main {
+    color-scheme: light;
+    height: 40px;
+    padding: 0 20px;
+    border: none;
+    border-radius: 11px;
+    background: var(--open-sky);
+    color: var(--open-on-sky);
+    box-shadow: 0 0 0 2px var(--open-sail), 0 4px 16px color-mix(in srgb, var(--shade) 40%, transparent);
+    font: 650 15px system-ui;
+  }
+  :is(.primary, .main):enabled:hover { background: color-mix(in srgb, var(--open-sky), white 14%); }
+
+  /* Here "Not now" goes on, and the other answer is the one to see. */
+  .default-browser .primary {
+    background: color-mix(in srgb, var(--shade) 80%, transparent);
+    color: var(--open-sail);
+    box-shadow: none;
+  }
+  .default-browser .primary:enabled:hover { background: var(--shade); }
+
+  .ways > .tag {
+    height: 40px;
+    border-radius: 11px;
+  }
+  /* Blue on a cream edge: one of the two stands out on each stripe. */
+  :focus-visible {
+    color-scheme: light;
+    outline: 2px solid var(--open-sky);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px var(--open-sail);
+  }
+  .choice:focus-visible {
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  &.still .sound { display: none; }
+  /* The balloon flies with the window. Only the way out stays. */
+  &.flight > section {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .3s;
+  }
+  /* It leaves before the window is there, and Escape still works. */
+  &.flight .tags {
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity .6s 10s, visibility 0s 10.6s;
+  }
+
+  /* Stripes behind the first question must not hide it. */
+  .splash .words { margin-bottom: 6px; }
+}

@@ -1982,10 +1982,11 @@ FrameMode GetFrameMode(views::View* view) {
   const bool expanded = prefs->GetBoolean("open.view.sidebar_expanded");
   const bool single =
       expanded && prefs->GetBoolean("open.view.use_single_toolbar");
+  auto* setup = host->panels.Find("welcome");
   return {prefs->GetBoolean("open.sidebar.on_right"),
           !single,
           WindowSpaces::From(host->window()).little(),
-          host->panels.Find("welcome") != nullptr,
+          setup && !setup->settled(),
           WindowSpaces::From(host->window()).urlbar_only(),
           host->panels.LibraryWidth()};
 }
