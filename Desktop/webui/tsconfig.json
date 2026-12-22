@@ -71,6 +71,7 @@
     "overlays/urlbar/main.ts",
     "translate_engine/engine.ts",
     "translate_engine/main.ts",
-    "translate_engine/worker.ts"
+    "translate_engine/worker.ts",
+    "translate/page.ts"
   ]
 }

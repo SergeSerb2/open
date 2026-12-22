@@ -135,3 +135,11 @@
        "//open/translate/prefs.cc",
        "//open/translate/prefs.h",
        "//open/translate/engine_host.cc",
+@@ -1590,6 +1592,7 @@
+       "//open/translate:engine_ui",
+       "//open/webui/translate_engine:resources",
+       "//third_party/zlib/google:compression_utils",
++      "//open/webui:resources",
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
+       "//chrome/browser/ui/extensions",
