@@ -151,11 +151,12 @@ export class Lift {
   // ready when it draws for the first time. That happens here, not in the film.
   async complete() {
     const {canvas, device, weather} = this;
+    if (this.gone) {
+      return;
+    }
     this.cloth.wake();
-    await nextFrame();
     this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
     this.frame(STEP);
-    await nextFrame();
     const work = build(device, this.ropePass, this.cord, this.quad, WIDE * canvas.height / canvas.width);
     let made = work.next();
     while (!made.done) {
