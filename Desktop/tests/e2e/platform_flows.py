@@ -21,7 +21,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import PINNED_EXTENSION, wait_until
 from scenarios.p0 import bootstrap_start
-from scenarios.p1 import set_click, set_element
+from scenarios.p1 import open_site, set_click, set_element, site_click
 
 HEADLESS = ["--headless", "--screen-info={3200x2000}"]
 # Components and extensions share these hosts. The gvt1.com hosts serve files.
@@ -324,6 +324,79 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
             call("input.key", window=window, chord="Accel+Shift+P")
             private = wait_until(lambda: windows() - before, what="private window").pop()
             assert cross_site(private) == "absent"
+
+    def check_side_panel(self):
+        """An open side panel changes only the page edge that it touches."""
+        gap = 8  # DIP between Open's page and the window
+        with (tempfile.TemporaryDirectory(prefix="open-e2e-panel-") as temp,
+              # Without --test-type, Chromium's flag warning supplies a bar.
+              self.open("side-panel", omit_args=("--test-type",)) as (browser, fixtures)):
+            call = browser.call
+            Path(temp, "manifest.json").write_text(json.dumps({
+                "manifest_version": 3, "name": "Side panel probe", "version": "1",
+                "permissions": ["sidePanel"], "action": {"default_title": "Panel"},
+                "side_panel": {"default_path": "panel.html"},
+                "background": {"service_worker": "worker.js"}}))
+            Path(temp, "panel.html").write_text("<!doctype html><title>Panel</title>Panel")
+            Path(temp, "worker.js").write_text(
+                "chrome.sidePanel.setPanelBehavior({openPanelOnActionClick: true});")
+            window, space, tab = bootstrap_start(browser, fixtures)
+            extension = call("extensions.load_unpacked", path=temp)["id"]
+            time.sleep(1)  # The worker sets the click behavior.
+
+            def layout():
+                regions = call("ui.layout", window=window)["regions"]
+                page, bar = regions["content"], regions["infobar"]
+                assert bar["visible"], "This flow needs a visible bar"
+                assert (bar["x"], bar["width"]) == (page["x"], page["width"]), (bar, page)
+                return page, regions.get("side_panel", {"visible": False})
+
+            def settled():
+                last = layout()
+                while True:
+                    time.sleep(.5)
+                    if (now := layout()) == last:
+                        return now
+                    last = now
+
+            def toggle(visible):
+                open_site(browser, window, tab)
+                site_click(browser, window, tab, "#addon-" + extension)
+                wait_until(lambda: layout()[1]["visible"] == visible, what=f"side panel visible: {visible}")
+                return settled()
+
+            def right(box):
+                return box["x"] + box["width"]
+
+            def bottom(box):
+                return box["y"] + box["height"]
+
+            def compare(name, *, next_to_sidebar=False, split=False):
+                before, panel = settled()
+                assert not panel["visible"]
+                page, panel = toggle(True)
+                state = f"{name}: {before} -> {page}, panel {panel}"
+                for edge in ("x", "y", "height"):
+                    assert page[edge] == before[edge], state
+                # The control: the panel must really take room from the page.
+                assert before["width"] - page["width"] > 200, state
+                # The split host adds 9 DIP above and 7 DIP right of its panes.
+                assert panel["y"] == before["y"] + (9 if split else 0), state
+                assert bottom(panel) == bottom(before) + gap, state
+                assert right(page) == panel["x"] + (7 if split else 0), state
+                assert right(panel) == right(before) + (0 if split or next_to_sidebar else gap), state
+                assert toggle(False)[0] == before, state
+
+            compare("sidebar left")
+            call("pref.set", name="sidebar.on_right", value=True)
+            compare("sidebar right", next_to_sidebar=True)
+            call("pref.set", name="sidebar.on_right", value=False)
+            url = fixtures.url("p/split")
+            other = call("tab.open", window=window, url=url, space=space)["tab"]
+            browser.wait_for_load(other, expected_url=url)
+            call("split.create", tabs=[tab, other], layout="vsep")
+            call("tab.activate", window=window, tab=tab)
+            compare("split", split=True)
 
 
 def main():
