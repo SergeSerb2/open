@@ -89,6 +89,27 @@ def ticket(stage, directory, *args):
         time.sleep(15)
 
 
+def copy_to_m1(directory):
+    ticket("archive", directory)
+    # A new directory per run preserves previous apps and avoids any checkout.
+    dest = "Developer/open-desktop-builds/" + Path(directory).name
+    home = subprocess.check_output(["ssh", "m1-dev", "pwd"], text=True).strip()
+    subprocess.run(["ssh", "m1-dev", f"mkdir -p Developer/open-desktop-builds && mkdir {dest}"],
+                   check=True)
+    for name in ("m1.sha256", "m1.tar"):
+        subprocess.run(["scp", "-3", f"m5:{ROOT}/{directory}/{name}",
+                        f"m1-dev:{dest}/{name}"], check=True)
+    subprocess.run(["ssh", "m1-dev", f"cd {dest} && /bin/bash -se"], input="""\
+/usr/bin/shasum -a 256 -c m1.sha256
+/usr/bin/tar -xf m1.tar
+rm m1.tar
+source Desktop/VERSIONS
+/usr/bin/lockf -k /tmp/open-onscreen-e2e.lock /usr/bin/python3 -u kit/verify-app.py "$CHROMIUM_TAG" "$CHROMIUM_COMMIT"
+""", text=True, check=True)
+    mac(f"rm {directory}/m1.tar")
+    print("M1 verified", f"{home}/{dest}/src/out/Open/Chromium.app", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit")
@@ -96,13 +117,14 @@ def main():
     parser.add_argument("--bootstrap", action="store_true", help="populate --cache on a fresh sandbox")
     parser.add_argument("--budget-start", type=int, help="initial boat creditUsedSeconds for this task")
     parser.add_argument("--workers", type=int, choices=range(1, 12), default=10)
+    parser.add_argument("--m1", action="store_true", help="copy and verify the app on m1-dev")
     parser.add_argument("--incrementals", action="store_true",
                         help="measure separate C++ and WebUI touches after verification")
     parser.add_argument("--verify", action="store_true",
                         help="launch and check the built app after worker cleanup")
     parser.add_argument("--stage", choices=["prepare", "owned", "proof", "build"], default="build")
     args = parser.parse_args()
-    if args.incrementals:
+    if args.m1 or args.incrementals:
         args.verify = True
     if args.verify and args.stage != "build":
         parser.error("--verify requires the build stage")
@@ -166,6 +188,8 @@ def main():
             ], check=True)
             mac(f"cat > {directory}/codec.mp4", input=clip.read_bytes())
         ticket("verify", directory)
+    if args.m1:
+        copy_to_m1(directory)
     if args.incrementals:
         wait_before_wave(12)
         with wave(1, 3600, args.cache, baseline):

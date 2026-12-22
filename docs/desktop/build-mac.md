@@ -132,6 +132,17 @@ checks finished. Keep `--cache` and `--budget-start` unchanged. Keep the complet
 The download reuses each part whose checksum still matches. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.
 
+## Copy to the M1
+
+After the focused compile is clean, use the same revision and budget
+start with `--stage build --m1 --incrementals`. Omit `--bootstrap`.
+The script checks the M5 app, archives the bundle and its verification
+inputs under the M5 watchdog, and transfers them through the coordinator.
+It checks the archive digest before extracting on `m1-dev`. The copy
+lives under `~/Developer/open-desktop-builds/<run>/src/out/Open/Chromium.app`.
+The M1 uses its screen lock and a fresh profile for the same launch checks.
+No app is installed in `/Applications`.
+
 ## Incremental timing
 
 Use `--incrementals` on a build to run the launch checks, then measure two
