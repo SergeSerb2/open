@@ -102,6 +102,8 @@ export interface SidebarModel {
   mediaCards: MediaCard[];
   showNewTab: boolean;
   newTabTop: boolean;
+  updateReady: boolean;
+  updateOverdue: boolean;
 }
 
 export interface SpaceTheme {
@@ -228,6 +230,7 @@ export interface SidebarRemote {
   lockSpacesNow(): void;
   requestSpaceUnlock(): void;
   openSpaceMenu(id: string): void;
+  restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;
   createSpace(name: string, icon: string | null): void;

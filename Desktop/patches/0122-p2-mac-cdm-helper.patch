@@ -1,0 +1,60 @@
+--- a/content/browser/child_process_host_impl.cc
++++ b/content/browser/child_process_host_impl.cc
+@@ -93,6 +93,8 @@ base::FilePath ChildProcessHost::GetChildPath(int flags,
+       child_suffix = kMacHelperSuffix_renderer;
+     } else if (flags == CHILD_GPU) {
+       child_suffix = kMacHelperSuffix_gpu;
++    } else if (flags == CHILD_CDM) {
++      child_suffix = kMacHelperSuffix_cdm;
+     } else if (flags != CHILD_NORMAL) {
+       NOTREACHED();
+     }
+--- a/content/browser/media/service_factory.cc
++++ b/content/browser/media/service_factory.cc
+@@ -14,6 +14,7 @@
+ #include "base/threading/sequence_local_storage_slot.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/service_process_host.h"
+ #include "content/public/common/content_client.h"
+@@ -251,6 +252,9 @@ T& GetService(const media::CdmType& cdm_type,
+     if (base::FeatureList::IsEnabled(media::kCdmProcessPriorityElevation)) {
+       options.WithPriority(base::Process::Priority::kUserBlocking);
+     }
++#if BUILDFLAG(IS_MAC)
++    options.WithChildFlags(ChildProcessHost::CHILD_CDM);
++#endif  // BUILDFLAG(IS_MAC)
+     ServiceProcessHost::Launch(broker_remote.BindNewPipeAndPassReceiver(),
+                                options.Pass());
+ 
+--- a/content/public/app/mac_helpers.gni
++++ b/content/public/app/mac_helpers.gni
+@@ -45,4 +45,13 @@ content_mac_helpers = [
+     "",
+     " (GPU)",
+   ],
++
++  # A helper that loads a content decryption module from another vendor. Only
++  # this helper gets the library validation entitlement, because the basic
++  # helper also runs the network service.
++  [
++    "cdm",
++    ".cdm",
++    " (CDM)",
++  ],
+ ]
+--- a/content/public/browser/child_process_host.h
++++ b/content/public/browser/child_process_host.h
+@@ -100,6 +100,10 @@ class CONTENT_EXPORT ChildProcessHost {
+     // allow-jit entitlement instead.
+     CHILD_GPU,
+ 
++    // Starts a child process that can load a content decryption module signed by
++    // another vendor.
++    CHILD_CDM,
++
+     // Marker for the start of embedder-specific helper child process types.
+     // Values greater than CHILD_EMBEDDER_FIRST are reserved for embedder
+     // process types. Content provides no fallback resolution for these types;

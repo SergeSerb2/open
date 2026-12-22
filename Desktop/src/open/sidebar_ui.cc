@@ -38,6 +38,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -61,6 +62,7 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "open/tab_actions.h"
+#include "open/updates.h"
 #include "ui/webui/webui_util.h"
 
 namespace open_desktop {
@@ -267,6 +269,8 @@ class SidebarUI::Handler
       media_changes_ = media->Observe(base::BindRepeating(
           &Handler::ScheduleUpdate, base::Unretained(this)));
     }
+    update_changes_ = updates::Observe(base::BindRepeating(
+        &Handler::ScheduleUpdate, base::Unretained(this)));
     pref_registrar_.Init(window_->GetProfile()->GetPrefs());
     auto on_pref = base::BindRepeating(&Handler::ScheduleUpdate,
                                        base::Unretained(this));
@@ -329,6 +333,9 @@ class SidebarUI::Handler
         "open.tabs.show_newtab_vertical");
     model->new_tab_top = window_->GetProfile()->GetPrefs()->GetBoolean(
         "open.view.show_newtab_button_top");
+    const auto update = updates::GetStatus();
+    model->update_ready = update.ready;
+    model->update_overdue = update.overdue;
     auto panel = CalendarPanel(window_.get(), "");
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
@@ -712,6 +719,10 @@ class SidebarUI::Handler
   void Rendered(uint32_t revision) override {
     if (window_) {
       spaces().SidebarRendered(revision);
+      if (!updates_started_) {
+        updates_started_ = true;
+        updates::StartInBackground();
+      }
     }
   }
 
@@ -1176,8 +1187,14 @@ class SidebarUI::Handler
     }
   }
 
+  void RestartToUpdate() override {
+    if (updates::GetStatus().ready)
+      chrome::AttemptRestart();
+  }
+
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
+  bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.
   std::map<std::string, mojom::SpacePagePtr> sent_pages_;
@@ -1185,6 +1202,7 @@ class SidebarUI::Handler
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
   base::CallbackListSubscription move_selected_;
+  base::CallbackListSubscription update_changes_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>

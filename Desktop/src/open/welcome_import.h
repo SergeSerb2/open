@@ -13,9 +13,9 @@
 namespace open_desktop {
 inline constexpr size_t kMaxBookmarkNodes = 2500;
 
-// Only the index of a detected source crosses the renderer boundary.
+// kZen has its own reader and importer, see zen_import.h. Only the index of a detected source crosses the renderer boundary.
 struct ImportSource {
-  enum Format { kChrome, kPlaces, kSafari, kSidebar };
+  enum Format { kChrome, kPlaces, kSafari, kSidebar, kZen };
   Format format;
   std::string label;
   std::string profile;

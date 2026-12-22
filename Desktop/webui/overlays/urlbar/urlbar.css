@@ -1,244 +1,217 @@
 /*
- * This Source Code Form is subject to the terms of the Mozilla Public
- * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * Open Desktop command bar.
  *
- * Open Desktop floating URL/command bar overlay styles.
- *
- * Adapted from Zen, commit a9b6d24f890de22ec0ea6b547d278431a2c02ed1
- * (/home/serge/.cache/open-desktop/zen-src):
- *   src/zen/common/styles/zen-omnibox.css
- *   src/zen/common/styles/zen-animations.css       (zen-urlbar-searchmode)
- *   src/zen/common/styles/zen-tokens.css           (components/urlbar tokens)
- *   src/zen/common/styles/zen-buttons.css          (--zen-accent-button-background)
- *   src/zen/common/styles/schemes/light.inc.css
- *   src/zen/common/styles/schemes/dark.inc.css
- * plus Firefox base rules from Zen 1.26b omni.ja:
- *   browser/chrome/browser/skin/classic/browser/urlbar/view-proton.css
- *
- * Reuses --open-* tokens from ../../sidebar/tokens.css.
+ * One panel in the center of the window. Every color keeps the hue of the
+ * current Space (--accent) at a fixed lightness, so contrast does not depend
+ * on the theme. Reuses --open-* tokens from ../../sidebar/tokens.css.
+ * render.ts repeats the row, status and padding sizes.
  */
 
 :root {
   color-scheme: light;
   font-family: var(--open-font-ui);
-  font-size: var(--open-font-size-ui);
-
-  /* Accent button background used for selected rows (zen-buttons.css:152-155). */
-  --open-accent-button-bg: light-dark(
-    oklch(from var(--open-accent) clamp(0.35, l, 0.6) c h),
-    oklch(from var(--open-accent) clamp(0.55, l, 0.7) c h)
-  );
-
-  /* URL bar tokens (zen-tokens.css:443-460, zen-omnibox.css:20-33, schemes/*.inc.css). */
-  --open-urlbar-label-tint: light-dark(oklch(0 0 0 / 50%), oklch(1 0 0 / 20%));
-  --open-urlbar-selected-favicon-bg: oklch(1 0 0 / 90%);
-  --open-urlbar-floating-shadow: 0 30px 140px -15px light-dark(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.6));
-  --open-urlbar-shortcut-shadow: 0 0 0 1px rgba(0, 0, 0, 0.1);
-  --open-urlbar-floating-outline-color: light-dark(oklch(0 0 0 / 20%), #4a4a4a);
-  --open-urlbar-outline-offset: 0px;
-  --open-urlbar-floating-min-width: min(90%, 62rem);
-  --open-urlbar-results-max-height: 244px;
-  --open-urlbar-notification-height: 56px;
-  --open-urlbar-view-url-color: light-dark(#4a4a4a, #aaa);
-  --open-urlbar-dialog-bg: light-dark(#fafafa, #1c1c1c);
-  --open-urlbar-contrast-70: light-dark(oklch(0 0 0 / 70%), oklch(1 0 0 / 70%));
-  --open-urlbar-results-padding: 12px;
-  --open-urlbar-row-gutter: 1.67px;
-  --open-urlbar-row-min-height: 45px;
-  --open-urlbar-inner-radius: 8px;
 }
 
 :root[scheme='dark'] {
   color-scheme: dark;
-  --open-urlbar-outline-offset: -1px;
 }
 
-*,
-::before,
-::after {
+[data-open='urlbar'],
+[data-open='urlbar'] * {
   box-sizing: border-box;
 }
 
-/* Transparent overlay host: input outside the solid bar passes through to the
-   page (ARCHITECTURE.md §3). */
-[data-open='urlbar-overlay'] {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1000;
-}
-
-/* ==========================================================================
-   Floating URL bar container (#urlbar[open][zen-floating-urlbar="true"],
-   zen-omnibox.css:245-305, 468-485)
-   ========================================================================== */
-
 [data-open='urlbar'] {
-  position: fixed;
-  top: var(--open-urlbar-top, calc(50% - 166.5px));
-  left: 50%;
-  translate: -50% 0%;
-  min-width: var(--open-urlbar-floating-min-width);
-  width: var(--open-urlbar-width, var(--open-urlbar-floating-min-width));
-  border-radius: 15px;
-  font-size: 1.15em;
-  color: light-dark(rgb(0 0 0), rgb(255 255 255));
-  pointer-events: auto;
-  user-select: none;
-  z-index: 1000;
+  --panel: light-dark(
+    oklch(from var(--accent) 0.988 min(c, 0.006) h),
+    oklch(from var(--accent) 0.235 min(c, 0.016) h)
+  );
+  --ink: light-dark(
+    oklch(from var(--accent) 0.24 min(c, 0.02) h),
+    oklch(from var(--accent) 0.95 min(c, 0.01) h)
+  );
+  --muted: light-dark(
+    oklch(from var(--accent) 0.48 min(c, 0.02) h),
+    oklch(from var(--accent) 0.74 min(c, 0.02) h)
+  );
+  --fill: light-dark(
+    oklch(from var(--accent) 0.93 min(c, 0.035) h),
+    oklch(from var(--accent) 0.34 min(c, 0.045) h)
+  );
+  --mark: light-dark(
+    oklch(from var(--accent) 0.87 min(c, 0.075) h),
+    oklch(from var(--accent) 0.44 min(c, 0.09) h)
+  );
+  --caret: light-dark(
+    oklch(from var(--accent) 0.55 min(c, 0.19) h),
+    oklch(from var(--accent) 0.78 min(c, 0.14) h)
+  );
+  --hairline: light-dark(oklch(0 0 0 / 11%), oklch(1 0 0 / 13%));
+  /* The height that the panel is centered for: the input and eight rows. The
+     top stays put while the results change. */
+  --top: max(40px, (100vh - 432px) / 2);
+  /* The page sets --note to the height of the message. */
+  --list-max: calc(100vh - var(--top) - 64px - 40px - var(--note, 0px));
 
-  &[hidden] {
+  position: fixed;
+  top: var(--top);
+  left: 50%;
+  width: min(768px, 100vw - 80px);
+  margin-left: calc(min(768px, 100vw - 80px) / -2);
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 2px 4px light-dark(oklch(0 0 0 / 4%), oklch(0 0 0 / 20%)),
+    0 12px 28px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 28%)),
+    0 36px 80px light-dark(oklch(0 0 0 / 14%), oklch(0 0 0 / 40%));
+  transform-origin: 50% 32px;
+  animation: urlbar-open 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  user-select: none;
+  cursor: default;
+
+  &[closing] {
+    /* The browser removes the page after 80 ms. The message takes a frame.
+       An animation, because a transition here was skipped in some runs of
+       Desktop/tools/urlbar-states.mjs. */
+    animation: urlbar-close 60ms ease-out forwards;
+    pointer-events: none;
+  }
+
+  & [hidden] {
     display: none;
   }
 
-  /* Search-mode switch pulse + glow ring (ZenUrlbarController.mjs:437-449,
-     zen-omnibox.css:290-299, zen-animations.css:72-92). */
-  &[animate-searchmode] {
-    @media not (prefers-reduced-motion: reduce) {
-      animation: open-urlbar-mode-pulse 0.25s ease;
-    }
+  & :where(button) {
+    border: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: default;
+  }
 
-    &::before {
-      position: absolute;
-      content: '';
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      border-radius: inherit;
-      pointer-events: none;
+  & svg {
+    flex: none;
+    display: block;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
 
-      @media not (prefers-reduced-motion: reduce) {
-        animation: open-urlbar-searchmode 1s ease-out forwards;
-      }
-    }
+  & img {
+    flex: none;
+    display: block;
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
   }
 }
 
-[data-open='urlbar']:not([floating]) {
-  --inline-width: var(--anchor-width);
-  min-width: 0;
-  width: var(--inline-width);
-  left: clamp(0px, var(--anchor-left), 100% - var(--inline-width));
-  top: max(0px, var(--anchor-top) - 5px);
-  translate: none;
-  border-radius: 10px;
-  font-size: 1em;
-
-  & > [data-open='urlbar-input-container'] {
-    height: 48px;
-  }
-
-  &[single-toolbar] {
-    --inline-width: min(90%, 40rem);
-
-    & > [data-open='urlbar-input-container'] {
-      height: 52px;
-    }
+@keyframes urlbar-open {
+  from {
+    opacity: 0;
+    scale: 0.985;
   }
 }
 
-[data-open='urlbar-spaces'] {
-  margin: 0 12px 12px;
-  padding: 6px 12px;
-  border: none;
-  border-radius: 8px;
-  background: var(--open-urlbar-dialog-bg);
-  color: inherit;
-}
-
-/* The opaque backing follows the same border box through layout and resize. */
-[data-open='urlbar'][acrylic] {
-  background: light-dark(white, #1a1a1a);
-}
-
-/* Backdrop surface (.urlbar-background, zen-omnibox.css:264-288) */
-[data-open='urlbar-background'] {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background-color: light-dark(rgb(255 255 255), rgb(26 26 26));
-  box-shadow: var(--open-urlbar-floating-shadow);
-  outline: 0.5px solid var(--open-urlbar-floating-outline-color);
-  outline-offset: var(--open-urlbar-outline-offset);
-
-  [data-open='urlbar'][acrylic] > & {
-    @media not (prefers-reduced-transparency: reduce) {
-      background-color: light-dark(rgba(255, 255, 255, 0.94), rgba(26, 26, 26, 0.85));
-      backdrop-filter: blur(40px);
-    }
+@keyframes urlbar-close {
+  to {
+    opacity: 0;
   }
 }
 
-/* ==========================================================================
-   Input row (.urlbar-input-container, zen-omnibox.css:471-505, urlbar-css.patch)
-   ========================================================================== */
+/* --- Input -------------------------------------------------------------- */
 
 [data-open='urlbar-input-container'] {
   display: flex;
   align-items: center;
-  height: 62px;
-  padding-inline: 14px;
+  height: 64px;
+  padding-inline: 20px 16px;
 }
 
-/* Leading search icon (#identity-icon-box, zen-omnibox.css:115-122, 500-505) */
-[data-open='urlbar-icon'] {
+[data-open='urlbar-lead'] {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 6px;
-  margin-inline: 2px 4px;
-  border-radius: 8px;
-  color: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
-
-  & > svg {
-    width: 14px;
-    height: 14px;
-    display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-}
-
-/* Search mode pill (#urlbar-search-mode-indicator, zen-omnibox.css:630-638, 723-726).
-   capture:urlbar-commands shows black text in light and white in dark because
-   Firefox --urlbar-box-text-color inherits the bar text color. */
-[data-open='urlbar-search-mode'] {
-  flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  padding: 4px 8px;
-  margin-inline-end: 0;
-  border-radius: 9999px;
-  background-color: color-mix(in srgb, var(--open-accent) 50%, var(--open-urlbar-label-tint) 50%);
-  color: light-dark(rgb(0 0 0), rgb(255 255 255));
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 17px;
+  margin-inline-end: 10px;
+  color: var(--muted);
 
-  &[hidden] {
-    display: none;
+  & > svg:first-child {
+    width: 20px;
+    height: 20px;
+    stroke-width: 1.3;
+  }
+
+  /* What the bar searches. A click goes back to the whole browser. */
+  &[mode] {
+    gap: 8px;
+    height: 32px;
+    margin-inline: -8px 10px;
+    padding-inline: 10px 8px;
+    border-radius: 9px;
+    background: var(--fill);
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 550;
+    white-space: nowrap;
+
+    & > svg:first-child {
+      width: 16px;
+      height: 16px;
+      stroke-width: 1.4;
+    }
+
+    & > svg:last-child {
+      width: 12px;
+      height: 12px;
+      stroke-width: 1.8;
+      color: var(--muted);
+    }
+
+    &:hover > svg:last-child {
+      color: var(--ink);
+    }
   }
 }
 
-/* The active editor is the Views omnibox. Mirror its selection without
-   focusing the popup or sending keyboard events to the WebUI renderer. */
 [data-open='urlbar-field'] {
+  --cut-start: 0px;
+  --cut-end: 0px;
   position: relative;
   flex: 1;
   min-width: 0;
-  margin-inline-start: 6.9px;
-  font-weight: normal;
+  height: 32px;
+  font-size: 19px;
+  letter-spacing: -0.01em;
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--cut-start),
+    black calc(100% - var(--cut-end)),
+    transparent
+  );
 
-  & > input {
-    width: 100%;
-    margin: 0;
+  &[cut-start] {
+    --cut-start: 24px;
+  }
+
+  &[cut-end] {
+    --cut-end: 24px;
+  }
+
+  & > input,
+  & > span {
+    padding-inline: 2px;
+    font: inherit;
+    letter-spacing: inherit;
+    line-height: 32px;
   }
 
   & > span {
@@ -246,471 +219,290 @@
     inset: 0;
     overflow: hidden;
     white-space: pre;
-    line-height: 38px;
     color: transparent;
     pointer-events: none;
   }
 
   & > span > span {
-    background: rgb(53 132 228);
-    color: white;
+    display: inline-block;
+    height: 26px;
+    margin-block: 3px;
+    border-radius: 4px;
+    background: var(--mark);
+    color: var(--ink);
+    line-height: 26px;
+    vertical-align: top;
   }
 
-  & > span > span:empty {
-    border-inline-start: 1px solid light-dark(black, white);
+  & > span > [caret] {
+    width: 2px;
+    height: 22px;
+    margin: 5px -1px;
+    border-radius: 1px;
+    background: var(--caret);
   }
 
+  /* While the pointer selects, Blink paints the selection itself. */
   &:has(input:active) > span {
     visibility: hidden;
   }
 }
 
-/* Input field (#urlbar-input, zen-omnibox.css:124-130, 248-254).
-   capture:urlbar-newtab & urlbar-commands: input starts 6.9px after icon/pill. */
 [data-open='urlbar-input'] {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  margin: 0 0 0 6.9px;
-  padding: 0;
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin: 0;
   border: 0;
   outline: 0;
   background: transparent;
   color: inherit;
-  font: inherit;
-  font-weight: normal;
   user-select: text;
+  cursor: text;
 
   &::placeholder {
-    color: light-dark(rgba(0, 0, 0, 0.54), rgba(255, 255, 255, 0.54));
-    text-overflow: ellipsis;
+    color: var(--muted);
+    opacity: 1;
   }
 
   &::selection {
-    background: rgb(53 132 228);
-    color: rgb(255 255 255);
+    background: var(--mark);
+    color: var(--ink);
   }
 }
 
-/* ==========================================================================
-   Results list (.urlbarView, #urlbar-results, view-proton.css:87-236,
-   zen-omnibox.css:513-696)
-   ========================================================================== */
-
-[data-open='urlbar-view'] {
+[data-open='urlbar-site-hint'] {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  margin-inline: var(--open-urlbar-results-padding);
-  width: calc(100% - 2 * var(--open-urlbar-results-padding));
-  overflow: visible;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: 16px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
 
-  &[hidden] {
-    display: none;
+  &:hover {
+    color: var(--ink);
+  }
+}
+
+[data-open='urlbar-key'] {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* --- Results ------------------------------------------------------------ */
+
+/* Growth is quick. A shorter list waits, because the next result set often
+   needs the space again. */
+[data-open='urlbar-view'] {
+  max-height: var(--list-max);
+  overflow: hidden;
+  transition: height 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  &[shrink] {
+    transition-delay: 160ms;
   }
 }
 
 [data-open='urlbar-results'] {
-  width: calc(100% + 2 * var(--open-urlbar-row-gutter));
-  margin-inline: calc(-1 * var(--open-urlbar-row-gutter));
-  padding-block: calc(var(--open-urlbar-results-padding) - var(--open-urlbar-row-gutter)) 0;
-  margin-block-end: calc(var(--open-urlbar-results-padding) - 2px);
-  border-top: 1px solid color-mix(in srgb, currentColor, transparent 93%);
-  max-height: var(--open-urlbar-results-max-height);
+  position: relative;
+  max-height: var(--list-max);
+  padding: 4px 8px 12px;
   overflow-y: auto;
+  /* The list padding, so whole rows stay in view. */
+  scroll-padding: 4px 0 12px;
   scrollbar-width: none;
+}
+
+[data-open='urlbar-selection'] {
+  position: absolute;
+  inset: 4px 8px auto;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--fill);
+  transition: translate 90ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-open='urlbar-row'] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding-inline: 12px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
-/* Result row (.urlbarView-row, zen-omnibox.css:640-684, view-proton.css:135-222).
-   content-box min-height 45px + 2px block borders = 49px (top-site/history);
-   dynamic action/space rows size from inner 44px + 4px border = 48px. */
-[data-open='urlbar-row'] {
-  position: relative;
-  box-sizing: content-box;
-  display: flex;
-  align-items: center;
-  min-height: var(--open-urlbar-row-min-height);
-  border-block: 2px solid transparent;
-  border-radius: var(--open-urlbar-inner-radius);
-  background-clip: padding-box;
-  color: var(--open-urlbar-contrast-70);
-  cursor: default;
-
-  &:is([kind='action'], [kind='space'], [kind='extension'], [kind='folder']) {
-    min-height: 44px;
-  }
-
-  &:not([selected]):hover {
-    background-color: color-mix(in srgb, var(--open-branding-bg-reverse) 5%, transparent 95%);
-  }
-
-  &[selected] {
-    --open-urlbar-selected-bg: color-mix(in srgb, var(--open-accent-button-bg), transparent 40%);
-    --open-urlbar-selected-color: color-mix(in srgb, var(--open-urlbar-selected-bg), black 30%);
-    background-color: var(--open-urlbar-selected-bg);
-    color: rgb(255 255 255);
-
-    & [data-open='urlbar-title'],
-    & [data-open='urlbar-url'],
-    & [data-open='urlbar-title-separator'],
-    & [data-open='urlbar-action'] {
-      color: rgb(255 255 255);
-    }
-
-    & [data-open='urlbar-favicon'] {
-      background-color: var(--open-urlbar-selected-favicon-bg);
-      color: var(--open-urlbar-selected-color);
-    }
-
-    & [data-open='urlbar-shortcut'] {
-      background-color: var(--open-urlbar-selected-favicon-bg);
-      color: var(--open-urlbar-selected-color);
-    }
-
-    & [data-open='urlbar-badge'] {
-      background-color: color-mix(in srgb, var(--open-branding-bg-reverse), transparent 80%);
-      color: rgb(255 255 255);
-    }
-  }
-}
-
-[data-open='urlbar-row-inner'] {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  padding: 10px 8px;
-  overflow: hidden;
-}
-
-/* Favicon / action glyph (.urlbarView-favicon, zen-omnibox.css:523-528) */
 [data-open='urlbar-favicon'] {
   flex: none;
   display: grid;
+  place-content: center;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 4px;
-  margin-inline: 0 12px;
-  border-radius: 4px;
-  color: inherit;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: 12px;
+  color: var(--muted);
 
-  & > img {
-    width: 16px;
-    height: 16px;
-    object-fit: contain;
-    display: block;
+  & > i {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
   }
 
-  & > svg {
-    width: 14px;
-    height: 14px;
-    display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.65;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-}
-
-/* Title (.urlbarView-title, zen-omnibox.css:236-243, 513-515) */
-[data-open='urlbar-title'] {
-  font-size: 14px;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-
-  & > strong {
-    font-weight: 700;
-  }
-}
-
-/* Em-dash separator (.urlbarView-title-separator, zen-omnibox.css:517-521).
-   capture:urlbar-newtab: 0.38em inline margin aligns the URL text with Zen. */
-[data-open='urlbar-title-separator'] {
-  flex: none;
-  margin-inline: 0.38em;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--open-urlbar-view-url-color);
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-/* Secondary URL (.urlbarView-url, zen-theme.css:127 --link-color overrides
-   --zen-urlbar-view-url-color on Linux captures: #101010 light / #e2e2e2 dark). */
-[data-open='urlbar-url'] {
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--open-branding-bg-reverse);
-  overflow: hidden;
-  text-overflow: ellipsis;
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-/* Space / extension badge (.urlbarView-prettyName, zen-omnibox.css:548-578) */
-[data-open='urlbar-badge'] {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  margin-inline-start: 6px;
-  border-radius: 4px;
-  background-color: color-mix(in srgb, var(--open-branding-bg-reverse), transparent 90%);
-  color: color-mix(in srgb, var(--open-badge-accent, var(--open-accent)), currentColor 95%);
-  font-size: 12px;
-  font-weight: 600;
-
-  &[hidden] {
-    display: none;
+  [selected] > & {
+    color: var(--ink);
   }
 
-  & > img {
-    width: var(--open-size-item-small);
-    height: var(--open-size-item-small);
-    object-fit: contain;
+  /* The panes of a split view share the slot: two overlap, more make a grid. */
+  &:has(img + img) {
+    grid-template: 20px / 20px;
+
+    & > img {
+      grid-area: 1 / 1;
+      place-self: start;
+      width: 13px;
+      height: 13px;
+    }
+
+    & > img + img {
+      place-self: end;
+      border-radius: 3px;
+      box-shadow: 0 0 0 1.5px var(--panel);
+    }
+
+    [selected] > & > img + img {
+      box-shadow: 0 0 0 1.5px var(--fill);
+    }
   }
-}
 
-[data-open='urlbar-row'][kind='folder'] {
-  & [data-open='urlbar-title'] {
-    flex: none;
-    font-weight: 700;
-  }
+  &:has(img + img + img) {
+    grid-template: 9px 9px / 9px 9px;
+    gap: 2px;
 
-  & [data-open='urlbar-badge'] {
-    flex: 0 1 auto;
-    min-width: 0;
-    direction: ltr;
-
-    & > span {
-      overflow: hidden;
-      text-overflow: ellipsis;
+    & > img {
+      grid-area: auto;
+      place-self: center;
+      width: 9px;
+      height: 9px;
+      box-shadow: none;
     }
   }
 }
 
-/* Switch-to-tab / action cue (.urlbarView-action, zen-omnibox.css:580-618) */
+[data-open='urlbar-title'] {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &:not(:has(+ :empty)) {
+    max-width: 62%;
+  }
+}
+
+[data-open='urlbar-detail'] {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-inline-start: 10px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
 [data-open='urlbar-action'] {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-  padding-inline-end: 4px;
-  font-size: 14px;
-  font-weight: 600;
-  scale: 0.93;
-  transform-origin: right;
-  opacity: 0.7;
+  margin-inline-start: 16px;
+  color: var(--muted);
+  font-size: 13px;
 
-  [data-open='urlbar-row'][selected] & {
-    opacity: 1;
+  &[shortcut] {
+    letter-spacing: 0.06em;
   }
 
-  &[hidden] {
-    display: none;
+  &[enter],
+  [tabs] & {
+    visibility: hidden;
   }
 
-  & > svg {
-    width: 16px;
-    height: 16px;
-    display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.65;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  [selected] > & {
+    visibility: visible;
+    color: var(--ink);
   }
 }
 
-/* Keyboard shortcut pill (.urlbarView-shortcutContent, zen-omnibox.css:534-555) */
-[data-open='urlbar-shortcut'] {
-  flex: none;
-  margin-inline-start: auto;
-  margin-inline-end: 2px;
-  padding: 6px 8px;
-  border-radius: 4px;
-  background-color: color-mix(in srgb, var(--open-branding-bg-reverse), transparent 95%);
-  box-shadow: var(--open-urlbar-shortcut-shadow);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  text-transform: uppercase;
-
-  &:empty,
-  &[hidden] {
-    display: none;
-  }
-}
-
-/* ==========================================================================
-   Bottom notification strip (#zen-urlbar-notification, zen-omnibox.css:744-809)
-   ========================================================================== */
-
-[data-open='urlbar'][has-notification][no-results]::after {
-  content: '';
-  display: block;
-  height: var(--open-urlbar-notification-height);
-}
-
-[data-open='urlbar-notification'] {
-  position: relative;
+[data-open='urlbar-status'] {
   display: flex;
   align-items: center;
-  height: var(--open-urlbar-notification-height);
   gap: 12px;
-  padding-inline: 16px;
-  border-radius: 0 0 15px 15px;
-  background-color: var(--open-urlbar-dialog-bg);
-  background-image: linear-gradient(color-mix(in srgb, black 25%, transparent) 0 0);
+  height: 40px;
+  margin: 0;
+  padding: 0 22px 14px;
+  color: var(--muted);
   font-size: 13px;
-  translate: 0 100%;
-  opacity: 0;
-  transition:
-    translate 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 0.3s ease-out;
-
-  &[shown] {
-    translate: 0 0;
-    opacity: 1;
-  }
-
-  &[hidden] {
-    display: none;
-  }
 }
 
-[data-open='urlbar-notification-icon'] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  opacity: 0.6;
+/* --- Message ------------------------------------------------------------ */
 
-  & > svg {
-    width: 16px;
-    height: 16px;
-    display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+[data-open='urlbar-notification'] {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 12px 12px 20px;
+  background: color-mix(in oklch, var(--fill) 45%, var(--panel));
+  font-size: 13px;
+  line-height: 18px;
+
+  & p {
+    margin: 0;
   }
 }
 
 [data-open='urlbar-notification-text'] {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
 }
 
 [data-open='urlbar-notification-title'] {
-  margin: 0;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-[data-open='urlbar-notification-description'] {
-  margin: 0;
-  opacity: 0.6;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-
-  &:empty {
-    display: none;
-  }
 }
 
 [data-open='urlbar-notification-buttons'] {
   flex: none;
   display: flex;
-  gap: 8px;
+  gap: 6px;
 
   & > button {
-    appearance: none;
-    margin: 0;
-    padding: 6px 14px;
-    border: 0;
+    height: 30px;
+    padding-inline: 12px;
     border-radius: 8px;
-    background-color: color-mix(in srgb, currentColor 10%, transparent);
-    color: inherit;
-    font: inherit;
-    font-weight: 500;
-    cursor: pointer;
+    font-weight: 550;
 
-    &:hover {
-      background-color: color-mix(in srgb, currentColor 16%, transparent);
+    &:hover,
+    &:last-child {
+      background: var(--fill);
     }
   }
 }
 
-/* ==========================================================================
-   Animations (zen-animations.css:72-92, ZenUrlbarController.mjs:437-449)
-   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  [data-open='urlbar'] {
+    animation-name: urlbar-fade;
+  }
 
-@keyframes open-urlbar-mode-pulse {
-  0% {
-    scale: 1;
-  }
-  50% {
-    scale: 0.98;
-  }
-  100% {
-    scale: 1;
+  [data-open='urlbar-view'],
+  [data-open='urlbar-selection'] {
+    transition: none;
   }
 }
 
-@keyframes open-urlbar-searchmode {
-  0% {
-    box-shadow: 0 0 20px
-      color-mix(
-        in srgb,
-        color-mix(in srgb, var(--open-accent), var(--open-text) 20%),
-        light-dark(rgba(0, 0, 0, 0.3), transparent) 50%
-      );
-  }
-  100% {
-    box-shadow: 0 0 250px color-mix(in srgb, var(--open-accent), transparent 100%);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  [data-open='urlbar'][floating]:not([animate-searchmode]) {
-    transform-origin: center 24px;
-    transition: opacity 130ms ease-out, scale 190ms cubic-bezier(.2, .85, .28, 1.08);
-
-    @starting-style {
-      opacity: 0;
-      scale: .982;
-    }
-  }
-
-  [data-open='urlbar-row'] {
-    transition: background-color 85ms ease-out;
-  }
-
-  [data-open='urlbar-row'][selected] [data-open='urlbar-action'] {
-    animation: action-in 140ms ease-out;
-  }
-
-  @keyframes action-in {
-    from {
-      opacity: 0;
-      translate: -4px 0;
-    }
+@keyframes urlbar-fade {
+  from {
+    opacity: 0;
   }
 }

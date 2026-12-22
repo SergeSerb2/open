@@ -249,14 +249,14 @@ class Flows(UrlbarFlows):
     def check_enter(self):
         tab = self.page("current")
         target = self.fixtures.url("p/target")
-        for modifiers in ["Alt+"] + (["Accel+"] if MAC else []):
-            self.query(target)
-            self.key(modifiers + "Enter")
-            new = wait_until(lambda: t if (t := self.state()["content"]["tab"]) != tab else None,
-                             timeout=4, what=f"new tab from {modifiers}Enter")
-            self.browser.wait_for_load(new, expected_url=target)
-            assert self.url(tab) == self.fixtures.url("p/current")
-            self.activate(tab)
+        # urlbar_flows.py covers Accel+Enter, which opens behind the bar.
+        self.query(target)
+        self.key("Alt+Enter")
+        new = wait_until(lambda: t if (t := self.state()["content"]["tab"]) != tab else None,
+                         timeout=4, what="new tab from Alt+Enter")
+        self.browser.wait_for_load(new, expected_url=target)
+        assert self.url(tab) == self.fixtures.url("p/current")
+        self.activate(tab)
         # Negative control: plain Enter uses the current tab.
         self.query(target)
         self.key("Enter")

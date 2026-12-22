@@ -5,7 +5,6 @@ Each flow has a new profile and a loopback fixture server.
 """
 
 import argparse
-import json
 import sys
 import time
 import traceback
@@ -80,6 +79,9 @@ class Flows(BrowserFlows):
         # A tab switch after inline rename can still be restoring page focus.
         # Retry only when the browser rejected the input without typing it.
         def enter_query():
+            # In an open bar the same chord closes it.
+            if self.bar()["open"]:
+                self.key("Escape")
             self.key("Accel+L")
             try:
                 self.type(text)
@@ -219,7 +221,7 @@ class Flows(BrowserFlows):
         assert [(r["folder"], r["path"]) for r in matches] == [
             (parent, root_path), (leaf, leaf_path), (child, child_path)
         ], rows
-        assert self.rendered("""Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-badge]'),
+        assert self.rendered("""Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-detail]'),
             e => e.textContent)""") == [root_path, leaf_path, child_path]
         assert self.sidebar("folio missing") == []
         assert [r["folder"] for r in self.sidebar("notes folio")] == [child]
@@ -297,10 +299,6 @@ class Flows(BrowserFlows):
             self.key("Accel+L")
             self.key("Backspace")
             assert self.bar()["open"] and self.bar()["query"] == ""
-            self.click_page_input(page, url)
-            self.key("Accel+L")
-            self.type("` Space")
-            assert self.bar()["search_mode"] == "spaces"
             self.click_page_input(page, url)
 
         self.key("Accel+T")
@@ -445,14 +443,6 @@ class Flows(BrowserFlows):
         assert self.bar()["search_mode"] == "commands"
         self.type("Meridian")
         assert [r["space"] for r in self.bar()["results"]] == [other]
-        self.key("Escape")
-        self.key("Accel+L")
-        self.type("` Meridian")
-        bar = self.bar()
-        assert bar["search_mode"] == "spaces" and bar["query"] == "Meridian", bar
-        assert [r["space"] for r in bar["results"]] == [other]
-        self.key("Enter")
-        assert self.state()["active_space"] == other
 
     def click_popup(self, selector):
         def click():
@@ -467,39 +457,294 @@ class Flows(BrowserFlows):
 
         wait_until(click, timeout=4, what=f"clickable {selector}")
 
-    def check_options(self):
-        self.call("space.create", window=self.window, name="Outpost")
-        self.query("Outpost")
-        shown = "document.querySelector('[data-open=urlbar-spaces]').checkVisibility()"
-        assert not self.rendered(shown)
-        assert self.rendered("!!document.querySelector('[data-open=urlbar][acrylic]')")
+    def results(self, ready, what):
+        return wait_until(lambda: r if (r := self.bar()["results"]) and ready(r) else None,
+                          timeout=5, what=what)
+
+    def visit(self, url):
+        # Typed addresses rank above followed links, so the bar completes them.
+        self.key("Accel+T")
+        self.type(url)
+        self.key("Enter")
+        tab = wait_until(lambda: next((t["id"] for t in flatten_tree_tabs(self.tree()) if t["url"] == url), None),
+                         timeout=10, what=f"tab for {url}")
+        self.browser.wait_for_load(tab, expected_url=url)
+        return tab
+
+    def check_completion(self):
+        host = self.fixtures.url("").removeprefix("http://").split(":")[0]
+        self.visit(self.fixtures.url("p/typed"))
+        self.activate(self.root)
+        self.key("Accel+T")
+        for letter in host[:3]:
+            self.type(letter)
+        bar = wait_until(lambda: b if len((b := self.bar())["text"]) > 3 else None, timeout=5, what="completion")
+        assert bar["query"] == host[:3] and bar["text"].startswith(host), bar
+        assert (bar["selection_start"], bar["selection_end"]) == (3, len(bar["text"])), bar
+        assert bar["results"][0]["selected"] and host in bar["results"][0]["url"], bar
+        # Backspace removes only the completion, and it does not come back.
+        self.key("Backspace")
+        time.sleep(0.5)
+        bar = self.bar()
+        assert bar["text"] == bar["query"] == host[:3], bar
+        # The next letter completes again. The right arrow accepts.
+        self.type(host[3])
+        wait_until(lambda: len(self.bar()["text"]) > 4, timeout=5, what="second completion")
+        self.key("ArrowRight")
+        bar = self.bar()
+        assert bar["query"] == bar["text"] and bar["selection_start"] == bar["selection_end"] == len(bar["text"]), bar
         self.key("Escape")
-        self.call("pref.set", name="theme.acrylic_urlbar", value=False)
-        self.call("pref.set", name="urlbar.hide_one_offs", value=False)
-        self.query("Outpost")
-        assert self.rendered(shown)
-        assert not self.rendered("!!document.querySelector('[data-open=urlbar][acrylic]')")
-        self.click_popup("[data-open=urlbar-spaces]")
-        wait_until(lambda: self.bar()["search_mode"] == "spaces", timeout=4, what="Spaces shortcut")
-        assert self.bar()["results"][0]["type"] == "space"
+        # Negative control: pasted text and an unknown address stay as entered.
+        self.key("Accel+L")
+        self.type(host[:3])
+        time.sleep(0.5)
+        assert self.bar()["text"] == host[:3], self.bar()
         self.key("Escape")
-        self.call("pref.set", name="urlbar.shortcuts.spaces", value=False)
-        self.query("` Outpost")
-        assert not self.rendered(shown) and self.bar()["search_mode"] is None
+        self.key("Accel+L")
+        for letter in "zzqx":
+            self.type(letter)
+        time.sleep(0.5)
+        assert self.bar()["text"] == "zzqx", self.bar()
+
+    def check_site_search(self):
+        self.key("Accel+T")
+        self.type("wikipedia")
+        wait_until(lambda: self.bar()["tab_site"] == "Wikipedia", timeout=5, what="Tab hint")
+        hint = "document.querySelector('[data-open=urlbar-site-hint]')"
+        wait_until(lambda: self.rendered(f"{hint}.checkVisibility() && {hint}.textContent") == "Search WikipediaTab",
+                   timeout=4, what="rendered Tab hint")
+        self.key("Tab")
+        bar = self.bar()
+        assert (bar["search_mode"], bar["search_site"], bar["query"]) == ("site", "Wikipedia", ""), bar
+        self.type("Zebra & crossing")
+        row = self.results(lambda r: r[0]["title"] == "Zebra & crossing", "site search row")[0]
+        assert row["selected"] and "wikipedia.org/" in row["url"], row
+        assert "Zebra+%26+crossing" in row["url"], row
+        # Backspace on an empty query leaves the site and gives the text back.
+        self.key("Accel+A")
+        self.key("Backspace")
+        assert self.bar()["search_mode"] == "site"
+        self.key("Backspace")
+        bar = self.bar()
+        assert bar["search_mode"] is None and bar["query"] == "wikipedia", bar
         self.key("Escape")
-        self.call("pref.set", name="urlbar.behavior", value="default")
-        self.query("inline placement")
-        assert not self.bar()["floating"]
-        assert self.rendered("!!document.querySelector('[data-open=urlbar]:not([floating])')")
+        # Negative control: without a matching site, Tab moves to the next row.
+        rows = self.query("zzqx wikipedia")
+        assert self.bar()["tab_site"] == "" and rows[0]["selected"], rows
+        self.key("Tab")
+        assert self.bar()["search_mode"] is None, self.bar()
+
+    def check_words(self):
+        tab = self.page("wordpage")
+        self.rename(tab, "Wordlabel")
+        self.activate(self.root)
+        rows = self.query("@t")
+        assert (rows[0]["type"], rows[0]["detail"], rows[0]["selected"]) == ("search_word", "@tabs", True), rows
+        self.key("Enter")
+        bar = self.bar()
+        assert bar["open"] and bar["search_mode"] == "tabs" and bar["query"] == "", bar
+        self.type("wordl")
+        rows = self.results(lambda r: len(r) == 1, "one tab")
+        assert (rows[0]["type"], rows[0]["tab"]) == ("tab", tab), rows
         self.key("Escape")
-        self.call("pref.set", name="urlbar.behavior", value="float")
-        self.call("input.click", window=self.window, target={"surface": "urlbar", "tab": self.root})
-        wait_until(lambda: self.bar()["floating"], timeout=4, what="always float on click")
+        for word, mode in (("@history ", "history"), ("@bookmarks ", "bookmarks")):
+            self.key("Accel+L")
+            self.type(word)
+            assert (self.bar()["search_mode"], self.bar()["query"]) == (mode, ""), self.bar()
+            self.type("wordpage")
+            if mode == "history":
+                rows = self.results(lambda r: True, "history rows")
+                assert {r["type"] for r in rows} == {"url"} and all("wordpage" in r["url"] for r in rows), rows
+            else:
+                wait_until(lambda: self.bar()["complete"], timeout=5, what="bookmark search")
+                assert self.bar()["results"] == [], self.bar()
+            self.key("Escape")
+        # Negative control: another word is an ordinary query.
+        self.query("@nothing here")
+        assert self.bar()["search_mode"] is None
+
+    def check_open_tabs(self):
+        older, newer = self.page("older"), self.page("newer")
+        self.activate(older)
+        self.activate(newer)
+        self.activate(self.root)
+        count = len(flatten_tree_tabs(self.tree()))
+        self.key("Accel+T")
+        rows = self.bar()["results"]
+        assert [(r["type"], r["tab"], r["hint"]) for r in rows[:2]] == [
+            ("tab", newer, "Switch to Tab"), ("tab", older, "Switch to Tab")], rows
+        assert self.root not in [r["tab"] for r in rows] and rows[0]["selected"], rows
+        self.key("ArrowDown")
+        self.key("Enter")
+        assert self.state()["content"]["tab"] == older and not self.bar()["open"]
+        assert len(flatten_tree_tabs(self.tree())) == count
+        # An address that is open switches to its tab and appears once.
+        url = self.fixtures.url("p/newer")
+        rows = self.query(url)
+        same = [r for r in rows if r["url"] and r["url"].rstrip("/") == url]
+        assert [(r["type"], r["tab"]) for r in same] == [("tab", newer)] and rows[0] == same[0], rows
+        self.key("Escape")
+        # Negative control: the setting turns the list off.
+        self.call("pref.set", name="urlbar.suggest_openpage", value=False)
+        self.key("Accel+T")
+        assert self.bar()["results"] == [], self.bar()
+
+    def check_split_row(self):
+        left, right = self.page("splitleft"), self.page("splitright")
+        lone = self.page("splitlone")
+        for tab, label in ((left, "Leftpane"), (right, "Rightpane"), (lone, "Lonepane")):
+            self.rename(tab, label)
+        self.call("split.create", tabs=[left, right], layout="vsep")
+        self.activate(self.root)
+        assert self.state()["split"] is None
+        rows = [r for r in self.query("rightpane") if r["type"] in ("tab", "split")]
+        assert [r["type"] for r in rows] == ["split"], rows
+        assert "Leftpane" in rows[0]["title"] and "Rightpane" in rows[0]["title"], rows
+        while not next(r for r in self.bar()["results"] if r["type"] == "split")["selected"]:
+            self.key("ArrowDown")
+        self.key("Enter")
+        split = self.state()["split"]
+        assert split and {p["tab"] for p in split["panes"]} == {left, right}, split
+        # Negative control: a tab outside the split stays a tab row.
+        self.activate(self.root)
+        rows = [r for r in self.query("lonepane") if r["type"] in ("tab", "split")]
+        assert [(r["type"], r["tab"]) for r in rows] == [("tab", lone)], rows
+
+    def check_background(self):
+        target = self.fixtures.url("p/behind")
+        before = {t["id"] for t in flatten_tree_tabs(self.tree())}
+        self.query(target)
+        self.key("Accel+Enter")
+        new = wait_until(lambda: {t["id"] for t in flatten_tree_tabs(self.tree())} - before,
+                         timeout=5, what="background tab")
+        assert len(new) == 1
+        self.browser.wait_for_load(*new, expected_url=target)
+        bar = self.bar()
+        assert bar["open"] and self.state()["content"]["tab"] == self.root, bar
+        assert (bar["selection_start"], bar["selection_end"]) == (0, len(target)), bar
+        # Typing replaces the query, so the next address needs no other key.
+        second = self.fixtures.url("p/behind2")
+        self.type(second)
+        assert self.bar()["query"] == second
+        # Negative control: plain Enter opens here and closes the bar.
+        self.key("Enter")
+        self.browser.wait_for_load(self.root, expected_url=second)
+        assert not self.bar()["open"] and self.state()["content"]["tab"] == self.root
+
+    def check_toggle(self):
+        self.page("toggle")
+        self.key("Accel+L")
+        assert self.bar()["open"] and not self.bar()["newtab"]
+        self.key("Accel+L")
+        assert not self.bar()["open"]
+        wait_until(lambda: self.state()["focus"]["area"] == "page", timeout=4, what="page focus")
+        # Negative control: the other chord changes the bar and keeps it open.
+        self.key("Accel+L")
+        self.key("Accel+T")
+        assert self.bar()["open"] and self.bar()["newtab"]
+        self.key("Accel+L")
+        assert self.bar()["open"] and not self.bar()["newtab"]
+
+    def check_click_through(self):
+        tab = self.page("beside")
+        self.activate(self.root)
+        self.key("Accel+T")
+        # Negative control: a click on the bar reaches the bar only.
+        self.click_popup("[data-open=urlbar-input]")
+        assert self.bar()["open"] and self.state()["content"]["tab"] == self.root
+        # The rest of the window stays live. One click opens the sidebar row.
+        self.call("input.click", window=self.window, target={"surface": "sidebar", "tab": tab})
+        wait_until(lambda: self.state()["content"]["tab"] == tab, timeout=4, what="sidebar row")
+        assert not self.bar()["open"], self.bar()
+
+    def check_stable_rows(self):
+        for name in ("steady one", "steady two", "steady three"):
+            self.page(name.replace(" ", "-"))
+        self.activate(self.root)
+        self.key("Accel+L")
+        self.type("steady")
+        self.results(lambda r: len(r) > 1, "two rows")
+        self.key("ArrowDown")
+        kept = [r["title"] for r in self.bar()["results"][:2]]
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            rows = self.bar()["results"]
+            assert [r["title"] for r in rows[:2]] == kept and rows[1]["selected"], (kept, rows)
+            time.sleep(0.02)
+        assert self.bar()["complete"]
+        # Negative control: a new query starts at its own first row.
+        self.type(" t")
+        rows = self.results(lambda r: r[0]["selected"], "new query")
+        assert [r["title"] for r in rows[:2]] != kept, rows
+
+    def check_connected_actions(self):
+        self.page("actions")
+
+        def run(text, action):
+            rows = self.query(text)
+            assert action in [r["action"] for r in rows], rows
+            while next(r for r in self.bar()["results"] if r["selected"])["action"] != action:
+                self.key("ArrowDown")
+            self.key("Enter")
+
+        side = self.state()["sidebar"]["side"]
+        run("move sidebar", "tabs-right")
+        wait_until(lambda: self.state()["sidebar"]["side"] != side, timeout=4, what="moved sidebar")
+        run("move sidebar", "tabs-right")
+        wait_until(lambda: self.state()["sidebar"]["side"] == side, timeout=4, what="sidebar back")
+        run("new boost", "new-boost")
+        wait_until(lambda: self.call("site_control.rendered", window=self.window, selector="#boost-editor"),
+                   timeout=6, what="Boost editor")
+        self.call("site_control.close", window=self.window)
+        run("space routing", "space-routing")
+        wait_until(lambda: (s := self.call("library.state", window=self.window))["open"] and
+                   s["active_tab"] == "space-routing", timeout=6, what="Space Routing")
+        self.call("library.toggle", window=self.window)
+        # Negative control: an action that cannot run here is not a result.
+        self.call("pref.set", name="library.enabled", value=False)
+        assert "space-routing" not in [r["action"] for r in self.query("space routing")]
+
+    def check_centered(self):
+        # The visual harness records the first frame. This checks the last one.
+        self.key("Accel+T")
+        box = wait_until(lambda: self.rendered("""(bar => bar && bar.getAnimations().length === 0 &&
+            (r => [r.x + r.width / 2, innerWidth / 2, r.y])(bar.getBoundingClientRect()))(
+                document.querySelector('[data-open=urlbar]'))"""), timeout=4, what="settled bar")
+        assert abs(box[0] - box[1]) <= 1 and box[2] >= 40, box
+        self.key("Escape")
+
+    def note(self):
+        return self.rendered("(n => n && !n.hidden ? n.textContent : '')("
+                             "document.querySelector('[data-open=urlbar-notification]'))")
+
+    def check_explained(self):
+        self.page("explained")
+        self.query("explained")
+        assert "About these results" in self.note(), self.note()
+        self.click_popup("[data-open=urlbar-notification-buttons] button:last-child")
+        wait_until(lambda: not self.note(), timeout=4, what="message dismissed")
+        assert self.bar()["open"] and self.bar()["query"] == "explained"
+        # Negative control: the same results do not bring it back.
+        self.query("explained")
+        assert self.note() == ""
+        self.key("Escape")
+
+    def check_explained_settings(self):
+        self.query("settings")
+        assert "About these results" in self.note(), self.note()
+        self.click_popup("[data-open=urlbar-notification-buttons] button:first-child")
+        wait_until(lambda: (s := self.call("settings.state"))["open"] and s["pane"] == "search",
+                   timeout=5, what="Search in Settings")
+        wait_until(lambda: self.call("settings.rendered", selector="#search-results-info"),
+                   timeout=5, what="results text in Settings")
+        assert not self.bar()["open"], self.bar()
+        self.call("settings.close")
 
     def check_notification(self):
         self.query("notification")
         self.call("urlbar.notify", window=self.window, title="Pin this tab?", description="Keep this page",
                   buttons=[{"label": "Pin", "action": "pin-tab"}])
+        wait_until(lambda: "Pin this tab?" in self.note(), timeout=4, what="notification")
         self.click_popup("[data-open=urlbar-notification-buttons] button")
         wait_until(lambda: self.call("tab.get", tab=self.root)["kind"] == "pinned", timeout=4,
                    what="notification command")
@@ -525,43 +770,9 @@ class Flows(BrowserFlows):
         self.page("privatetitle")
         self.activate(self.root)
         assert self.sidebar("page privatetitle") == []
-
-    def check_top_sites(self):
-        tab = self.call("tab.open", window=self.window, url="chrome://new-tab-page/")["tab"]
-        self.browser.wait_for_load(tab)
-        url = self.fixtures.url("p/shortcut")
-
-        def evaluate(expression):
-            return self.call("page.eval", target={"tab": tab}, js=expression)
-
-        tiles = "document.querySelector('ntp-app')?.shadowRoot?.querySelector('cr-most-visited')?.shadowRoot"
-        wait_until(lambda: evaluate(f"{tiles}?.querySelector('#addShortcut')?.checkVisibility()"),
-                   timeout=5, what="New Tab shortcut button")
-        evaluate(f"{tiles}.querySelector('#addShortcut').click()")
-        wait_until(lambda: evaluate(f"{tiles}?.querySelector('#dialogInputUrl')?.checkVisibility()"),
-                   timeout=4, what="shortcut dialog")
-        evaluate(f"""(() => {{
-          const tiles = {tiles};
-          for (const [selector, value] of [['#dialogInputName', 'Pinned shortcut'],
-                                           ['#dialogInputUrl', {json.dumps(url)}]]) {{
-            const input = tiles.querySelector(selector).shadowRoot.querySelector('input');
-            input.value = value;
-            input.dispatchEvent(new Event('input', {{bubbles: true, composed: true}}));
-          }}
-        }})()""")
-        wait_until(lambda: evaluate(f"!!{tiles}.querySelector('.action-button:not([disabled])')"),
-                   timeout=4, what="valid shortcut")
-        evaluate(f"{tiles}.querySelector('.action-button').click()")
-        wait_until(lambda: evaluate(f"!!{tiles}.querySelector('a[href={json.dumps(url)}]')"),
-                   timeout=4, what="saved shortcut")
-        self.activate(self.root)
-        for pinned in (True, False, True):
-            self.call("pref.set", name="urlbar.show_pinned", value=pinned)
-            self.key("Accel+T")
-            wait_until(lambda: self.bar()["complete"], timeout=4, what="Top Sites")
-            rows = [r["url"] for r in self.bar()["results"] if r["type"] == "top-site"]
-            assert rows.count(url) == int(pinned), rows
-            self.key("Escape")
+        # A Private window cannot remember the first-time message.
+        self.query("privatetitle")
+        assert self.note() == ""
 
     def check_pinned(self):
         tab = self.page("pin")

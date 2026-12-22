@@ -2,6 +2,13 @@
 
 Source dirs: `src/zen/urlbar/ZenUBActionsProvider.sys.mjs`, `src/zen/urlbar/ZenUBGlobalActions.sys.mjs`, `src/zen/urlbar/ZenUBResultsLearner.sys.mjs`, `src/zen/urlbar/ZenUBProvider.sys.mjs`, `src/zen/urlbar/ZenUrlbarController.mjs`, `src/browser/components/urlbar/content/UrlbarShared-mjs.patch`, `src/browser/components/urlbar/content/UrlbarChildController-mjs.patch`, `src/browser/components/urlbar/content/UrlbarInputBase-mjs.patch`, `src/browser/components/urlbar/UrlbarProvidersManager-sys-mjs.patch`, `src/browser/components/urlbar/UrlbarMuxerStandard-sys-mjs.patch`, `src/browser/components/urlbar/UrlbarPrefs-sys-mjs.patch`, `src/browser/components/sessionstore/TabState-sys-mjs.patch`, `src/zen/common/styles/zen-omnibox.css`, `src/zen/common/styles/zen-animations.css`, `prefs/zen/zen-urlbar.yaml`. Zen tests: 2 files (see [../zen-browser-tests.md#area-ub-actions](../zen-browser-tests.md#area-ub-actions)).
 
+## Where Open differs (decision 22)
+
+This file describes the reference browser. Open starts at 2 characters, accepts
+other names for a command ("incognito" finds Open Private Window), and shows at
+most 3 commands in a normal search. Space Routing, New Boost and Move Sidebar to
+the Other Side run the real feature. A command that cannot run now is not shown.
+
 ## Behaviors
 
 B1. Provider registration and activation → `registerZenUrlbarProviders()` registers `ZenUrlbarProviderGlobalActions` (heuristic-type provider, priority `0`, dynamic type `"zen-actions"`) on the `"urlbar"` SAP. `isActive` returns true when in `RESULT_SOURCE.WORKSPACES` (`10`) or `RESULT_SOURCE.ZEN_ACTIONS` (`9`) search mode, or when `zen.urlbar.suggestions.quick-actions` is true, `searchString.length` is strictly between `2` and `UrlbarShared.MAX_TEXT_LENGTH` (i.e. `>= 3` characters), and the input does not match `REGEXP_LIKE_PROTOCOL`. (`src/zen/urlbar/ZenUBProvider.sys.mjs:15-24`, `src/zen/urlbar/ZenUBActionsProvider.sys.mjs:16, 140-173, 443-445`, `src/browser/components/urlbar/content/UrlbarShared-mjs.patch:25-26`)

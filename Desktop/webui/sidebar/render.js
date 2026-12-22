@@ -278,6 +278,9 @@ export function mountSidebar(sidebar, actions) {
         blend: (from, to, progress) => actions.blendSpaces?.(from, to, progress),
     });
     const mediaControls = mountMediaControls(actions);
+    const update = el("button", "update-ready", { hidden: "" });
+    update.append("Update ready", el("span", "update-action"));
+    update.lastElementChild.textContent = "Restart";
     const library = el("button", "library", { "aria-label": "Library" });
     library.append(glyph(kLibraryPaths, "0 0 20 20", true));
     const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
@@ -285,7 +288,7 @@ export function mountSidebar(sidebar, actions) {
     createNew.append(glyph([kPlusPath]));
     const footer = el("div", "sidebar-footer");
     footer.append(library, switcher, createNew);
-    sidebar.append(pager.themes, pager.element, mediaControls.element, footer);
+    sidebar.append(pager.themes, pager.element, mediaControls.element, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -366,6 +369,7 @@ export function mountSidebar(sidebar, actions) {
             case "space-actions": return actions.openSpaceMenu(current.activeSpaceId);
             case "space-button": return actions.switchSpace(button.dataset["id"]);
             case "library": return actions.openLibrary();
+            case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
         }
         if (tabId) {
@@ -624,6 +628,9 @@ export function mountSidebar(sidebar, actions) {
         });
         setTheme(mediaControls.element, activePage.theme);
         setTheme(footer, activePage.theme);
+        setTheme(update, activePage.theme);
+        toggle(update, "hidden", !model.update);
+        toggle(update, "overdue", model.update === "overdue");
         if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
             hoveredPin = null;
         }
