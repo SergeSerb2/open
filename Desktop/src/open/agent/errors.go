@@ -4,7 +4,10 @@ import "fmt"
 
 // A fault is a code for programs and a next step for the agent. Both backends
 // return codes only. The detail never holds page data unless it is marked.
-type fault struct{ code, detail string }
+type fault struct {
+	code, detail string
+	page         string // What changed on the page, for the agent.
+}
 
 func (f fault) Error() string { return f.code }
 
@@ -14,20 +17,21 @@ var nextStep = map[string]string{
 	"approval_needed":     "Open refuses to submit forms and to run page tools for agents on real sites. Ask the person to do this step in the tab.",
 	"blocked_url":         "Only http and https addresses without a user name can open.",
 	"browser_unavailable": "The browser stopped. Start again with open.",
-	"covered":             "Another element is on top. Take a snapshot, close the dialog or banner, then try again.",
+	"covered":             "Another element is on top. Close the dialog or banner, then try again.",
 	"dialog_open":         "The page shows a dialog. Ask the person to answer it in the tab.",
-	"disabled":            "The control is disabled or read-only. Fill the fields that it depends on, then take a snapshot.",
+	"disabled":            "The control is disabled or read-only. It can depend on another field.",
 	"download_held":       "Open holds this file because it can be harmful. Only the person can keep it, in Open's downloads.",
-	"download_failed":     "The click started no download, or it stopped. Take a snapshot and check the link.",
-	"hidden":              "The control is not visible. Take a snapshot. It can need a menu or tab to open first.",
+	"download_failed":     "The click started no download, or it stopped. Read the page and check the link.",
+	"hidden":              "The control is not visible. It can need a menu or tab to open first.",
 	"invalid_arguments":   "Check the arguments against the tool schema.",
-	"invalid_offset":      "The page is shorter now. Start again without after.",
+	"invalid_offset":      "There is less now. Start again without after.",
 	"navigation_failed":   "The page did not load. Check the address.",
 	"needs_full":          "This needs the level Full. The person can change it in Settings > Agents.",
 	"needs_interact":      "The person allowed reading only. They can change it in Settings > Agents.",
+	"no_control":          "No control has exactly this name. Use a ref such as @3. Read with find gives them.",
 	"no_files":            "No file is available. Start open-agent with --file PATH for each file the page may get.",
 	"no_history":          "There is no page in that direction.",
-	"no_option":           "No enabled option has that label. Take a snapshot to see the options.",
+	"no_option":           "No enabled option has that label. Read with the ref of the field to see all options.",
 	"no_page_tool":        "The page has no such tool now. Call site without a tool to list them.",
 	"no_window":           "Open has no window. Ask the person to open one.",
 	"no_tab":              "That tab is closed or not yours. Call tabs, or open an address.",
@@ -40,18 +44,19 @@ var nextStep = map[string]string{
 	"page_unavailable":    "The page changed or cannot be read. Try again.",
 	"paused":              "The person took over this tab. Wait until they press Continue in the sidebar.",
 	"protected_field":     "Agents cannot read or fill password, one-time code and card fields. Ask the person to fill it in the tab.",
+	"several_controls":    "Use the ref. Read with find gives them.",
 	"sidebar_locked":      "Open cannot add a Space for you now. The sidebar tells the person why. Ask them to look there.",
 	"space_locked":        "Your Space is locked. Ask the person to unlock it.",
-	"stale_ref":           "That control changed or is gone. Take a snapshot and use the new reference.",
+	"stale_ref":           "That control changed or is gone. Use a new ref from the page.",
 	"stopped":             "The person stopped this agent, or Open closed. Do not continue until they ask you to.",
 	"timeout":             "The browser did not answer in time. Try again.",
 	"unsupported_page":    "Only http and https pages can be read.",
-	"use_download":        "This link downloads a file. Use download.",
-	"use_select":          "This is a list. Use select with the option's label.",
+	"use_download":        "This link downloads a file. Click it with how: save.",
+	"use_select":          "This is a list. Use fill with the option's label.",
 	"use_upload":          "This is a file field. Use upload.",
-	"wait_timeout":        "It did not happen in time. Take a snapshot to see the page as it is.",
+	"wait_timeout":        "It did not happen in time.",
 	"waiting_for_person":  "Open is asking the person to allow this agent. Tell them to answer in Open, then call again.",
-	"wrong_control":       "This tool does not fit that control. Check its role in the snapshot.",
+	"wrong_control":       "This tool does not fit that control. Click it, then choose from what opens.",
 }
 
 func (f fault) explain() string {
@@ -59,5 +64,9 @@ func (f fault) explain() string {
 	if f.detail != "" {
 		text = f.detail + " " + text
 	}
-	return fmt.Sprintf("%s: %s", f.code, text)
+	text = fmt.Sprintf("%s: %s", f.code, text)
+	if f.page != "" {
+		text += "\nThe page now:\n" + f.page
+	}
+	return text
 }
