@@ -60,7 +60,7 @@ function update() {
   setTimeout(() => show({
     kind: 'welcome', section: section(), title: only ? 'Import from another browser' : STEPS[step][1], query: '', layout: '',
     right: false, customizing: false, closedTabs: false, copied: false, backEnabled: step > 1 && !busy, platform: 'mac',
-    accent: chosen.accent, message: '', busy, intro: false, maxHeight: 0, downloads: [], navigation: [], items: items(),
+    accent: chosen.accent, message: only && !busy && !SOURCES.length ? 'No other browser was found on this computer.' : '', busy, intro: false, maxHeight: 0, downloads: [], navigation: [], items: items(),
     payload: section() === 'import' ? payload() : '',
   }), 4);
 }

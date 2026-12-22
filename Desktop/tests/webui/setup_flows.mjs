@@ -130,6 +130,11 @@ const flows = {
     await page.until('document.querySelector(".colors")', 'colors');
     assert.equal(await page.calls(), 'advance import');
   },
+  async nowhere(page) {
+    assert.equal(await page.evaluate('[document.querySelector("#hint").textContent, document.querySelector(".primary").textContent].join("|")'),
+                 'No other browser was found on this computer.|Done');
+    assert(await page.evaluate('!document.querySelector(".card")'), 'no list');
+  },
   async looking(page) {
     assert(await page.evaluate('document.querySelector(".import .primary").disabled && !document.querySelector(".card")'), 'nothing to answer yet');
   },
@@ -182,7 +187,8 @@ const flows = {
     assert.equal(asked, [...kSteps.slice(index, 7).map(step => 'advance ' + step), 'land', 'advance finish', 'closed'].join('|'));
   }])),
 };
-const kQuery = name => name === 'settings' ? 'step=1&only' : name === 'alone' || name === 'looking' ? 'step=1&' + name : name.startsWith('skip-') ? 'step=' + kSteps.indexOf(name.slice(5)) : 'step=0';
+const kQueries = {settings: 'step=1&only', nowhere: 'step=1&only&alone', alone: 'step=1&alone', looking: 'step=1&looking'};
+const kQuery = name => kQueries[name] ?? (name.startsWith('skip-') ? 'step=' + kSteps.indexOf(name.slice(5)) : 'step=0');
 
 const args = process.argv.slice(2);
 if (args[0] === '--build') {
