@@ -108,6 +108,16 @@ small,
   gap: 2px;
 }
 
+[data-open=about][data-platform=mac] {
+  border-top: round(up, var(--titlebar-height), 8px) solid transparent;
+  padding-top: 8px;
+  overflow-y: auto;
+}
+
+[data-open=about][data-platform=mac] .hint {
+  margin: 4px 0;
+}
+
 [data-open=about] h1 {
   margin-bottom: 4px;
   font-size: 1.25em;

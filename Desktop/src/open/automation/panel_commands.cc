@@ -82,6 +82,9 @@ Dict DialogState(Panel* dialog, Profile* profile) {
   auto bounds = dialog->GetWidget()->GetWindowBoundsInScreen();
   result.Set("width", bounds.width());
   result.Set("height", bounds.height());
+#if BUILDFLAG(IS_MAC)
+  result.Set("native", MacDialogGeometry(dialog->GetWidget()));
+#endif
   auto model = dialog->Model();
   if (dialog->kind() == "about") {
     result.Set("app_name", model->title);
@@ -130,9 +133,10 @@ void DialogCommand(std::string_view cmd,
   }
   if (cmd.ends_with(".open")) {
     auto* browser = RegularWindow(profile);
-    if (!browser)
+    auto* panels = browser ? GetPanels(browser) : nullptr;
+    if (!panels)
       return std::move(reply).Run(Rejected("no-browser"));
-    dialog = GetPanels(browser)->Show(kind);
+    dialog = panels->Show(kind);
     if (const auto* pane = args.FindString("pane")) {
       if (!dialog->HasSection(*pane))
         return std::move(reply).Run(
@@ -143,6 +147,12 @@ void DialogCommand(std::string_view cmd,
     if (!dialog)
       return std::move(reply).Run(Rejected("dialog-closed"));
     if (cmd.ends_with(".close")) {
+#if BUILDFLAG(IS_MAC)
+      if (args.FindBool("native_button").value_or(false)) {
+        ClickMacCloseButton(dialog->GetWidget());
+        return std::move(reply).Run(Success());
+      }
+#endif
       if (kind == "about")
         dialog->GetFocusManager()->ProcessAccelerator(
             ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));

@@ -44,6 +44,8 @@ body {
   gap: 12px;
   padding: 8px;
   background: color-mix(in srgb, var(--open-ink) 5%, var(--open-window-bg));
+  /* Keep the title bar clear even when the categories scroll. */
+  border-top: round(up, var(--titlebar-height, 0px), 8px) solid transparent;
   border-inline-end: 1px solid var(--open-line);
   overflow-y: auto;
   scrollbar-width: none;

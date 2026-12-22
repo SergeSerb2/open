@@ -9,6 +9,7 @@
 #include "open/panels.h"
 #include "open/sidebar_reveal.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
@@ -21,9 +22,11 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/widget/native_widget_mac.h"
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop {
@@ -33,6 +36,25 @@ constexpr std::array kWindowButtons = {NSWindowCloseButton,
                                        NSWindowMiniaturizeButton,
                                        NSWindowZoomButton};
 
+// Set the mask before AppKit creates the frame. Changing it after Init()
+// can change the client size and move the restored window.
+class MacDialogWidget final : public views::NativeWidgetMac {
+ public:
+  explicit MacDialogWidget(views::Widget* widget)
+      : views::NativeWidgetMac(widget) {}
+
+ private:
+  void PopulateCreateWindowParams(
+      const views::Widget::InitParams& init,
+      remote_cocoa::mojom::CreateWindowParams* params) override {
+    views::NativeWidgetMac::PopulateCreateWindowParams(init, params);
+    params->style_mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                         NSWindowStyleMaskFullSizeContentView;
+    params->titlebar_appears_transparent = true;
+    params->window_title_hidden = true;
+  }
+};
+
 NSRunningApplication* previous_application;
 
 void RememberApplication(NSRunningApplication* app) {
@@ -40,6 +62,29 @@ void RememberApplication(NSRunningApplication* app) {
     previous_application = app;
 }
 }  // namespace
+
+views::NativeWidget* CreateMacDialogWidget(views::Widget* widget) {
+  return new MacDialogWidget(widget);
+}
+
+int DialogTitlebarHeight(views::Widget* widget) {
+  if (!widget || widget->IsClosed())
+    return 0;
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  if (!window)
+    return 0;
+  // The full-size content view extends under the title bar. Account for
+  // the controls too, even on systems with a transparent layout guide.
+  CGFloat top = NSHeight(window.frame) - NSMaxY(window.contentLayoutRect);
+  for (auto kind : kWindowButtons) {
+    NSButton* button = [window standardWindowButton:kind];
+    if (button) {
+      NSRect rect = [button convertRect:button.bounds toView:nil];
+      top = std::max(top, NSHeight(window.frame) - NSMinY(rect));
+    }
+  }
+  return std::ceil(top);
+}
 
 int CaptionWidth(BrowserView* view) {
   const auto params =
@@ -114,8 +159,8 @@ void SidebarReveal::PositionWindowButtons() {
     button_origins_.reset();
 }
 
-base::ListValue WindowButtonFrames(BrowserView* view) {
-  NSWindow* window = view->GetNativeWindow().GetNativeNSWindow();
+base::ListValue WindowButtonFrames(views::Widget* widget) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
   base::ListValue result;
   for (auto kind : kWindowButtons) {
     NSButton* button = [window standardWindowButton:kind];
@@ -124,6 +169,7 @@ base::ListValue WindowButtonFrames(BrowserView* view) {
     NSRect rect = [button convertRect:button.bounds toView:window.contentView];
     result.Append(base::DictValue()
                       .Set("visible", !button.isHiddenOrHasHiddenAncestor)
+                      .Set("enabled", static_cast<bool>(button.enabled))
                       .Set("x", NSMinX(rect))
                       .Set("y", window.contentView.isFlipped
                                     ? NSMinY(rect)
