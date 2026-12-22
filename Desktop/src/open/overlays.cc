@@ -88,6 +88,7 @@
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/view_targeter.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
@@ -1305,10 +1306,13 @@ class Host : public views::View,
 #if BUILDFLAG(IS_MAC)
     // On macOS, NativeViewHostMac attaches each WebView's NSView directly to
     // the window's BridgedContentView; keep AppKit hit-testing z-order aligned
-    // with the Views order (page, sidebar, then Host's surfaces).
-    std::vector<content::WebContents*> front = {
+    // with the Views order (page, its surface, sidebar, then Host's surfaces).
+    std::vector<content::WebContents*> front;
+    if (surface())
+      front.push_back(surface()->web_contents());
+    front.push_back(
         static_cast<views::WebView*>(view_->GetViewByID(kSidebarViewId))
-            ->web_contents()};
+            ->web_contents());
     for (views::View* child : children()) {
       if (auto* surface = views::AsViewClass<FloatingView>(child))
         front.push_back(surface->web_contents());
@@ -1456,12 +1460,22 @@ class Host : public views::View,
                                         url == chrome::kChromeUINewTabPageURL);
   }
 
-  PageSurface* surface() { return Find<PageSurface>(kHost + 4); }
+  // Belongs to the page, so the sidebar and its header cover it.
+  PageSurface* surface() {
+    return static_cast<PageSurface*>(surface_.view());
+  }
   PageSurface* EnsureSurface() {
     if (!surface()) {
-      auto* page = Add<PageSurface>(kHost + 4, 0);
+      auto* page = view_->AddChildViewAt(
+          std::make_unique<PageSurface>(view_),
+          *view_->GetIndexOf(
+              view_->vertical_tab_strip_region_view_for_testing()));
+      surface_.SetView(page);
+      page->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      page->SetBoundsRect(view_->GetLocalBounds());
       page->Position();
       page->Load(GURL("chrome://open-sidebar/page.html"));
+      SyncZOrder();
     }
     return surface();
   }
@@ -1499,7 +1513,7 @@ class Host : public views::View,
   void PageChanged() {
     drag.Attach(web_contents());
     if (auto* page = surface(); page && page->HasShare())
-      RemoveChildViewT(page);
+      view_->RemoveChildViewT(page);
     if (web_contents() && !window()->GetProfile()->IsOffTheRecord()) {
       const auto& url = web_contents()->GetLastCommittedURL();
       auto link = ParseShareURL(*prefs(), url);
@@ -1556,7 +1570,7 @@ class Host : public views::View,
     if (!WindowSpaces::From(window()).calendar_anchor.empty())
       CalendarPanel(window(), "close");
     if (surface())
-      RemoveChildViewT(surface());
+      view_->RemoveChildViewT(surface());
     PageChanged();
     panels.TabChanged(contents);
     UpdateEmptyTab();
@@ -1823,6 +1837,7 @@ class Host : public views::View,
   }
 
   raw_ptr<BrowserView> view_;
+  views::ViewTracker surface_;
   WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   ui::ScopedUnownedUserData<PeekUndoHost> peek_undo_;
@@ -2016,8 +2031,10 @@ void LayoutOverlays(BrowserView* view) {
       close->SetVisible(WindowSpaces::From(host->window()).urlbar_only());
       close->SetBounds(view->width() - 42, 8, 34, 34);
     }
-    if (host->surface())
-      host->surface()->Position();
+    if (auto* surface = host->surface()) {
+      surface->SetBoundsRect(view->GetLocalBounds());
+      surface->Position();
+    }
     host->reveal.Layout();
     host->SyncZOrder();
   }
