@@ -608,6 +608,7 @@ kbd {
 }
 
 .containers:popover-open { right: 216px; }
+
 .containers strong {
   padding: 8px 6px 4px;
   font-size: 11px;
@@ -623,8 +624,14 @@ kbd {
   padding: 16px;
   font-size: 13px;
 }
+
 .confirm p { margin: 0 0 4px; }
-.confirm button { padding: 8px 14px; border-radius: 8px; text-align: center; }
+
+.confirm button {
+  padding: 8px 14px;
+  border-radius: 8px;
+  text-align: center;
+}
 
 .intro {
   position: fixed;

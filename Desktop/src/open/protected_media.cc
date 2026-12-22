@@ -320,7 +320,7 @@ class Service : public component_updater::ComponentUpdateService::Observer {
   Module module_ = Module::kOff;
   int progress_ = -1;
   std::string error_;
-  std::set<const void*> private_users_;
+  std::set<raw_ptr<const void>> private_users_;
   base::RepeatingClosureList changed_;
 };
 
