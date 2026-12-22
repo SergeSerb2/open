@@ -69,7 +69,6 @@ class Panel : public PanelBase,
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
   void OnRevealed() override;
   void ReadRendered(RenderReply reply);
-  void FlushHandler(base::OnceClosure done);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
   int library_width() const { return library_width_; }
@@ -107,7 +106,6 @@ class Panel : public PanelBase,
   void Advance(const std::vector<uint32_t>& essentials) override;
   void Back() override;
   void Land(LandCallback callback) override;
-  void Sync(SyncCallback callback) override;
   void Command(const std::string& action,
                const std::string& payload,
                CommandCallback callback) override;

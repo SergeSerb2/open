@@ -203,9 +203,6 @@ export class PanelPageCallbackRouter {
   readRendered: {
     addListener(cb: () => PanelRendered | Promise<PanelRendered>): number;
   };
-  flush: {
-    addListener(cb: () => Promise<void> | void): number;
-  };
 }
 
 export interface PanelHandlerRemote {
@@ -221,7 +218,6 @@ export interface PanelHandlerRemote {
   advance(essentials: number[]): void;
   back(): void;
   land(): Promise<{image: string|null}>;
-  sync(): Promise<void>;
   command(action: string, payload: string): Promise<{ result: string }>;
   readMediaData(path: string, maxDim: number): Promise<{ dataUrl: string | null }>;
 }

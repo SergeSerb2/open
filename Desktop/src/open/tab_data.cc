@@ -910,8 +910,6 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
     return ids;
   };
   int start = 0;
-  int section_size = 0;
-  const bool track_folders = pin && moved.kind() != TabKind::kEssential;
   std::vector<Path> section;
   for (int i = 0; i < strip.count(); ++i) {
     if (i >= moving && i < moving + moving_count)
@@ -919,15 +917,12 @@ int WindowSpaces::ConstrainIndex(TabStripModel& strip,
     const auto& data = OpenTabData::From(strip.GetTabAtIndex(i));
     const auto other = rank(data.kind(), data.space());
     start += other < target;
-    if (other == target) {
-      ++section_size;
-      if (track_folders)
-        section.push_back(path(data));
-    }
+    if (other == target)
+      section.push_back(path(data));
   }
-  const int end = start + section_size;
+  const int end = start + static_cast<int>(section.size());
   index = std::clamp(index, start, end);
-  if (!track_folders)
+  if (!pin || moved.kind() == TabKind::kEssential)
     return index;
 
   // The tabs of a folder stay together. Take the nearest place that keeps the
