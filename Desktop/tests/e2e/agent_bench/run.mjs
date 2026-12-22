@@ -43,7 +43,8 @@ async function run(subject, name, round) {
   child.stdout.on('data', d => text += d);
   child.stderr.on('data', d => errors += d);
   const started = Date.now();
-  const limit = setTimeout(() => child.kill(), 240_000);
+  let slow = false;
+  const limit = setTimeout(() => { slow = true; child.kill(); }, 240_000);
   await new Promise(done => child.once('close', done));
   clearTimeout(limit);
   const lines = parse(text), end = lines.find(l => l.type === 'result'), init = lines.find(l => l.subtype === 'init');
@@ -54,7 +55,7 @@ async function run(subject, name, round) {
   const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
   const summed = [...requests.values()].reduce((n, v) => n + v.input_tokens + v.cache_creation_input_tokens + v.cache_read_input_tokens, 0);
   const problem = !init?.tools.length || !init.model.startsWith(o.model) ? 'harness: no tools or another model' :
-    !end || end.is_error && end.api_error_status ? 'harness: ' + (end?.result ?? errors).slice(0, 200) : judge(task, end.result, site.log);
+    slow ? 'over four minutes' : !end || end.is_error && end.api_error_status ? 'harness: ' + (end?.result ?? errors).slice(0, 200) : judge(task, end.result, site.log);
   const row = {subject: label, task: name, group: task.group, unseen: !!task.unseen, model: o.model, effort: o.effort, round, label: o.label, problem, turns: requests.size, calls,
     total: input + (u.output_tokens ?? 0), input, output: u.output_tokens ?? 0, first: Math.max(0, ...[...requests.values()].slice(0, 1).map(v => v.input_tokens + v.cache_creation_input_tokens + v.cache_read_input_tokens)),
     usd: end?.total_cost_usd ?? 0, seconds: Math.round((Date.now() - started) / 100) / 10, mismatch: summed !== input, answer: (end?.result ?? '').slice(0, 400), when: new Date().toISOString()};
@@ -72,6 +73,7 @@ const spread = list => Math.sqrt(list.reduce((a, b) => a + (b - mean(list)) ** 2
 
 // Runs that the service broke do not count for or against a tool.
 export function report(rows) {
+  for (const r of rows.filter(r => r.problem.startsWith('harness'))) console.log(`Not counted: ${r.subject} ${r.task} round ${r.round}: ${r.problem}`);
   rows = rows.filter(r => !r.problem.startsWith('harness'));
   const subjects = [...new Set(rows.map(r => r.subject))];
   const show = (title, key) => {
