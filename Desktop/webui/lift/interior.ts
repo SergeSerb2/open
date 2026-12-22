@@ -86,7 +86,9 @@ void main() {
   vec4 broad = texture(uCreases, vCloth * vec2(.5, .125));
   vec4 crisp = texture(uCreases, vCloth.yx * vec2(.37, 1.13) + .37);
   float k = uCreased * (.5 + 1. * smoothstep(.02, .3, vLoose)) * (1. - .3 * c.letter);
-  vec2 slope = (broad.xy - .5) * .85 * k + (crisp.yx - .5) * .45 * k;
+  // Where the cloth is pressed together the pattern would turn into lines.
+  float press = smoothstep(.022, .085, w.y);
+  vec2 slope = (broad.xy - .5) * .85 * k * (1. - .75 * press) + (crisp.yx - .5) * .45 * k * (1. - press);
   slope.x += (c.dense - c.letter * .6) * .05;
   vec3 n = normalize(across - vAlong * slope.x - vUp * slope.y);
   float hollow = mix(1., .55 + .9 * broad.z, .5 * min(k, 1.));
@@ -116,7 +118,9 @@ void main() {
   inside += uMouth * max(0., dot(n, m) / sqrt(md)) * 26. / (18. + md) * hollow;
   vec3 g = uCrown - vPlace;
   float gd = dot(g, g);
-  inside += uCrownLight * max(0., dot(n, g) / sqrt(gd) * .92 + .08) * 16. / (3. + gd) * hollow;
+  // The crown is a wide light: close to it, small creases have no dark side.
+  float close = 14. / (14. + gd), turned = dot(n, g) / sqrt(gd);
+  inside += uCrownLight * mix(max(0., turned * .92 + .08), .30 + .22 * turned, close) * 17. / (9. + gd) * hollow;
   inside += uFlame * max(0., dot(n, m) / sqrt(md) * .85 + .15) * 90. / (40. + md);
   light += dye * inside;
 
@@ -124,7 +128,7 @@ void main() {
   vec3 h = normalize(view + uSun);
   float rim = .01 + .16 * pow(1. - max(dot(n, view), 0.), 4.);
   float shine = pow(max(dot(n, h), 0.), 26.);
-  light += beam * shine * .16 + (uRoom[0] * .7 + uMouth * .10 + uCrownLight * 3.2 / (6. + gd)) * rim * hollow;
+  light += beam * shine * .16 + (uRoom[0] * .7 + uMouth * .10 + uCrownLight * 3.2 / (12. + gd)) * rim * hollow;
 
   vec3 haze = texture(uHaze, gl_FragCoord.xy / uSize).rgb;
   outColor = vec4(film(light + haze), 1.);
@@ -250,12 +254,12 @@ void main() {
   vec2 at = vec2(vWord.x, 1. - vWord.y);
   float ink = textureLod(uWords, at, 0.).a;
   // The words keep some light off the cloth behind them.
-  float shade = textureLod(uWords, at, 3.5).a * .35 + textureLod(uWords, at, 5.).a * .55 + textureLod(uWords, at, 6.2).a * .7;
+  float shade = textureLod(uWords, at, 3.2).a * .62 + textureLod(uWords, at, 5.).a * .55 + textureLod(uWords, at, 6.2).a * .7;
   vec3 s = toSun(vPlace);
   vec4 m = textureLod(uSunMap, s.xy / uHalf * .5 + .5, 2.2);
   vec3 beam = m.rgb * smoothstep(0., .02, s.z - m.a) * uSunLight;
   // Never darker than a reader needs.
   vec3 light = max(vec3(.80), .34 + beam * .62 + uRoom[0] * .55);
   float a = ink * uShown;
-  outColor = vec4(film(uInk * light) * a, a + (1. - a) * min(shade, .62) * uShown);
+  outColor = vec4(film(uInk * light) * a, a + (1. - a) * min(shade, .74) * uShown);
 }`;
