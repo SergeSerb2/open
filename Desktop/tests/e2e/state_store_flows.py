@@ -39,6 +39,12 @@ def outline(nodes):
     return result
 
 
+def large_space_names(count):
+    # ValidSpace accepts up to 400 UTF-8 bytes per name. Use enough
+    # distinct, valid names to cross the session record limits.
+    return [f"{index:03} " + "x" * 396 for index in range(count)]
+
+
 def rewrite_session(path, change):
     """Edit the extra data of each window and tab in a cleartext session file."""
     raw = path.read_bytes()
@@ -1167,8 +1173,8 @@ class Flows:
         """R3.6. A mismatched window piece must not make a local pin shared."""
         shared = self.fill()
         local = self.call("window.new", synced=False)["window"]
-        for i in range(16):
-            space = self.call("space.create", window=local, name=str(i) + "x" * 3000)["space"]
+        for name in large_space_names(128):  # 50 KiB, more than one 32 KiB piece.
+            space = self.call("space.create", window=local, name=name)["space"]
         pin = self.page("local", window=local, space=space, foreground=True)
         self.call("tab.set_kind", tab=pin, kind="pinned")
         wait_durable(self.browser, [pin, self.root])
@@ -1240,8 +1246,8 @@ class Flows:
         """Findings 12 and 25: a large unsynced sidebar survives a crash and Recently Closed."""
         shape = self.fill()
         window = self.call("window.new", synced=self.negative)["window"]
-        # Chromium drops a value over 64 KB.
-        names = [f"{index:02} " + "x" * 3000 for index in range(25)]
+        # 75 KiB of names. Chromium drops a single value over 64 KiB.
+        names = large_space_names(192)
         for name in names:
             space = self.call("space.create", window=window, name=name)["space"]
         page = self.page("alone", space=space, window=window, foreground=True)
