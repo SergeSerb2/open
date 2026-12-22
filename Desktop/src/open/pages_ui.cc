@@ -157,9 +157,13 @@ class PagesUI::Handler : public mojom::BasicsHandler,
     auto& spaces = WindowSpaces::From(tab_->GetBrowserWindowInterface());
     const auto* space = spaces.Find(OpenTabData::From(tab_).space());
     const auto colors = space ? SpaceColors(*space) : std::nullopt;
-    return colors ? mojom::SpaceTheme::New(colors->light, colors->dark,
-                                           colors->accent_light,
-                                           colors->accent_dark)
+    return colors ? mojom::SpaceTheme::New(
+                        std::vector<uint32_t>(colors->light.begin(),
+                                              colors->light.end()),
+                        std::vector<uint32_t>(colors->dark.begin(),
+                                              colors->dark.end()),
+                        colors->accent_light, colors->accent_dark,
+                        colors->texture)
                   : nullptr;
   }
 

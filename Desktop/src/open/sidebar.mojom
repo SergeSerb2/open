@@ -161,13 +161,15 @@ struct SidebarModel {
   DownloadProgress? downloads;
 };
 
-// One opaque window fill per color scheme, as 0xRRGGBB. The browser resolves
-// them, so the sidebar and the window frame paint the same color.
+// Three vertical window-fill stops (top, middle, bottom) per color scheme, as
+// 0xRRGGBB, plus primary accent and weave opacity (0 to 1). The browser
+// resolves them, so the sidebar and the window frame paint the same values.
 struct SpaceTheme {
-  uint32 light;
-  uint32 dark;
+  array<uint32> light;
+  array<uint32> dark;
   uint32 accent_light;
   uint32 accent_dark;
+  double texture;
 };
 
 // The list of one Space for the pager. SidebarModel carries the rows of the
@@ -233,6 +235,9 @@ interface SidebarPage {
   // As the Compact Mode card the browser paints the surface. A concealed
   // sidebar is hidden while its page stays ready.
   SetPresentation(bool card, bool concealed);
+  // The sidebar's top offset inside the window and the full window height (DIPs),
+  // so the vertical Space gradient aligns across the sidebar/frame seam.
+  SetFrameGeometry(int32 top, int32 height);
   EditSpace(Space? space);
   BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
@@ -296,6 +301,7 @@ interface Sidebar {
   // Gives a tab that the person took over back to the agent.
   ContinueAgent(string space_id);
   OpenSpaceMenu(string id);
+  OpenSpaceColorPicker(string id, int32 anchor_x, int32 anchor_y);
   OpenLibrary() => (bool accepted);
   CreateNew();
   // `color` is 0xRRGGBB.

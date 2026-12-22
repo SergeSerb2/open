@@ -37,6 +37,7 @@ void SetSidebarHovered(views::View* region, bool hovered);
 // Tells the page that nobody can see it, so it stops its own animations. The
 // page stays visible to Chromium and keeps its last frame for the next reveal.
 void SetSidebarPresentation(views::View* region, bool card, bool concealed);
+void SetSidebarFrameGeometry(views::View* region, int top, int height);
 inline constexpr int kSyncPreviewId = 819520;
 void InstallSyncPreview(BrowserWindowInterface* window, views::View* contents);
 inline constexpr int kGlanceFrameId = 819521;

@@ -28,7 +28,17 @@ export function keys(caps: readonly string[]): HTMLElement {
 // A theme as the browser sends it.
 export function cloth(theme: WireTheme|null): SpaceTheme|null {
   const css = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
-  return theme && {light: css(theme.light), dark: css(theme.dark), accentLight: css(theme.accentLight), accentDark: css(theme.accentDark)};
+  const stops = (list: readonly number[]): readonly [string, string, string] => {
+    const first = css(list[0] ?? 0);
+    return [first, css(list[1] ?? list[0] ?? 0), css(list[2] ?? list[0] ?? 0)];
+  };
+  return theme && {
+    light: stops(theme.light),
+    dark: stops(theme.dark),
+    accentLight: css(theme.accentLight),
+    accentDark: css(theme.accentDark),
+    texture: theme.texture,
+  };
 }
 
 // The page wears the cloth of its Space.
@@ -41,7 +51,7 @@ export function wear(theme: SpaceTheme|null) {
   const accent = theme?.accentLight ?? DYE.sky, warm = accent.slice(1, 3) > accent.slice(5, 7);
   style.setProperty('--other', warm ? DYE.sky : DYE.orange);
   if (theme) {
-    style.setProperty('--cloth', `light-dark(${theme.light}, ${theme.dark})`);
+    style.setProperty('--cloth', `light-dark(${theme.light[0]}, ${theme.dark[0]})`);
     style.setProperty('--open-accent', `light-dark(${theme.accentLight}, ${theme.accentDark})`);
   } else {
     style.removeProperty('--cloth');

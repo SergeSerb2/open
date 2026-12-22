@@ -67,7 +67,7 @@ base::ListValue WindowButtonFrames(views::Widget* widget);
 #endif
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
-enum class PopoverOwner { kAppMenu, kSiteControl, kProtectedMedia };
+enum class PopoverOwner { kAppMenu, kSiteControl, kProtectedMedia, kSpaceColor };
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned);
 class FloatingView;
 void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay);
@@ -91,6 +91,10 @@ bool OpenBarFromStart(BrowserWindowInterface* window);
 class Urlbar;
 Urlbar* FloatingUrlbar(BrowserView* view);
 views::WebView* FloatingToasts(BrowserView* view);
+views::WebView* FloatingSpaceColorPicker(BrowserView* view);
+bool OpenSpaceColorPicker(BrowserView* view,
+                          std::string space_id = {},
+                          std::optional<gfx::Point> anchor = std::nullopt);
 bool IsFloatingUrlbarOpen(BrowserWindowInterface* window);
 void ShowToast(BrowserView* view,
                std::string id,

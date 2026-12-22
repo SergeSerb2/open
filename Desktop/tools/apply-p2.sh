@@ -38,6 +38,8 @@ cp "$desktop/webui/overlays/urlbar/urlbar.html" open/webui/overlays/urlbar/
 cp "$desktop/webui/overlays/toast/toast.html" open/webui/overlays/toast/
 mkdir -p open/webui/overlays/site
 cp "$desktop/webui/overlays/site/"{main.ts,editor.ts,controls.ts,site.css,site.html} open/webui/overlays/site/
+mkdir -p open/webui/overlays/space-color
+cp "$desktop/webui/overlays/space-color/"{field.ts,model.ts,render.ts,main.ts,space-color.css,space-color.html} open/webui/overlays/space-color/
 mkdir -p open/webui/panels
 cp "$desktop/webui/panels/"{BUILD.gn,archive.ts,common.ts,icons.ts,library.html,library.css,library.ts,settings.html,settings.css,settings.ts} open/webui/panels/
 mkdir -p open/webui/translate

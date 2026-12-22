@@ -16,7 +16,11 @@ class ContentsWebView;
 
 namespace gfx {
 class Point;
+class RectF;
 class RoundedCornersF;
+}
+namespace gfx {
+class Canvas;
 }
 namespace content {
 class WebContents;
@@ -46,9 +50,23 @@ SkColor ThemeColor(const space_theme::Role& role,
 SkColor WindowBgColor(bool dark);
 // Text and icons that are not the main thing to read.
 SkColor QuietInkColor(bool dark);
-// The window fill: the active Space's color, or the step of the sidebar's
+// The window fill: the active Space's stops, or the step of the sidebar's
 // current Space swipe. `changed` runs when it changes.
+struct FrameFill {
+  space_theme::Stops stops;
+  double texture = space_theme::kDefaultTexture;
+  bool IsSolid() const { return stops[0] == stops[1] && stops[1] == stops[2]; }
+};
+FrameFill GetFrameFill(BrowserWindowInterface* window, bool dark);
 SkColor FrameColor(BrowserWindowInterface* window, bool dark);
+void PaintFrameBackground(gfx::Canvas* canvas,
+                          const views::View* view,
+                          BrowserView* browser_view);
+void PaintFrameBackground(gfx::Canvas* canvas,
+                          const views::View* view,
+                          BrowserView* browser_view,
+                          const gfx::RectF& rect,
+                          float radius);
 base::CallbackListSubscription ObserveFrameColor(BrowserWindowInterface* window,
                                                  base::RepeatingClosure changed);
 #if BUILDFLAG(IS_MAC)
@@ -67,7 +85,7 @@ std::unique_ptr<views::Background> CreateSidebarHeaderBackground(
 // The floating card of Compact Mode, a child of the strip region that also
 // paints its shadow around the region.
 inline constexpr int kSidebarCardOutset = 16;
-std::unique_ptr<views::View> CreateSidebarCard();
+std::unique_ptr<views::View> CreateSidebarCard(BrowserView* browser_view);
 void SetSidebarCardVisible(views::View* region, bool visible);
 
 ui::ImageModel CreateDotsMenuIcon(SkColor color, int size);

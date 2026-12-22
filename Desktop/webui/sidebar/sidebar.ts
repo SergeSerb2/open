@@ -125,11 +125,16 @@ function item(data: WireItem): Item {
 
 function spaceTheme(data: WireSpaceTheme): SpaceTheme {
   const css = (color: number) => '#' + color.toString(16).padStart(6, '0');
+  const stops = (list: readonly number[]): readonly [string, string, string] => {
+    const first = css(list[0] ?? 0);
+    return [first, css(list[1] ?? list[0] ?? 0), css(list[2] ?? list[0] ?? 0)];
+  };
   return {
-    light: css(data.light),
-    dark: css(data.dark),
+    light: stops(data.light),
+    dark: stops(data.dark),
     accentLight: css(data.accentLight),
     accentDark: css(data.accentDark),
+    texture: data.texture,
   };
 }
 
@@ -250,8 +255,10 @@ const actions: SidebarActions = {
   switchSpace: id => sidebar.switchSpace(id),
   settleSpace: id => sidebar.settleSpace(id),
   openSpaceMenu: id => {
-    if (!lockSupported) {
-      sidebar.openSpaceMenu(id);
+    if (!foldersAvailable) {
+      if (!lockSupported) {
+        sidebar.openSpaceMenu(id);
+      }
       return;
     }
     const button = root.querySelector<HTMLElement>('[data-open=space][active] [data-open=space-actions]')!;
@@ -557,6 +564,15 @@ page.setPresentation.addListener((card, concealed) => {
   document.documentElement.toggleAttribute('card', card);
   document.documentElement.toggleAttribute('concealed', concealed);
 });
+page.setFrameGeometry.addListener((top, height) => {
+  if (height > 0) {
+    document.documentElement.style.setProperty('--open-frame-top', `${top}px`);
+    document.documentElement.style.setProperty('--open-frame-height', `${height}px`);
+  } else {
+    document.documentElement.style.removeProperty('--open-frame-top');
+    document.documentElement.style.removeProperty('--open-frame-height');
+  }
+});
 page.editSpace.addListener(space => {
   editing = space;
   name.value = space?.name ?? '';
@@ -700,10 +716,16 @@ async function showMenu(target: Element, x: number, y: number) {
     const id = lockSupported ? button?.dataset['id'] ?? activeSpace : activeSpace;
     const space = spaces.find(entry => entry.id === id);
     if (!space) return;
+    if (id === activeSpace) {
+      items.push(
+          action('space-rename', 'Rename Space', () => sidebar.openSpaceMenu(id)),
+          action('space-color', 'Change Color…', () => {
+            const header = root.querySelector<HTMLElement>('[data-open=space][active] [data-open=space-header]');
+            const rect = header?.getBoundingClientRect();
+            sidebar.openSpaceColorPicker(id, Math.round(rect?.right ?? 0), Math.round(rect?.top ?? 8));
+          }, {enabled: !space.locked}));
+    }
     if (lockSupported) {
-      if (id === activeSpace) {
-        items.push(action('space-rename', 'Rename Space', () => sidebar.openSpaceMenu(id)));
-      }
       runs.set('space-lock-toggle', () => sidebar.toggleSpaceLock(id));
       const lock = [
         item(MenuItemKind.kAction, 'space-lock-note',
@@ -715,6 +737,8 @@ async function showMenu(target: Element, x: number, y: number) {
         lock.push(action('space-lock-now', 'Lock Now', () => sidebar.lockSpacesNow()));
       }
       items.push(submenu('space-lock-menu', 'Lock Space', lock), separator());
+    } else if (id === activeSpace) {
+      items.push(separator());
     }
     if (id === activeSpace && !space.locked) {
       items.push(

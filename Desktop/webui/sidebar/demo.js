@@ -17,6 +17,7 @@
 //   ?state=cloths
 //          -> five Spaces with the colors of cloths.ts.
 //   ?side=left (default) | right
+//   ?frame=mac uses the narrow Mac capture and this page's navigation history.
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
@@ -25,6 +26,8 @@ const kOptions = {
     theme: ["light", "dark"],
     state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "cloths"],
     side: ["left", "right"],
+    frame: ["default", "mac"],
+    rail: ["0", "1"],
 };
 const kNotes = "Notes — Ben Capture";
 const kHome = "Home — Ben Capture";
@@ -59,20 +62,27 @@ function tab(title, options = {}) {
 function oneSpace(pinned, tabs, essentials = []) {
     return { essentials, spaces: [{ space: { id: "space", name: "Space", icon: null }, pinned, tabs }], activeSpaceId: "space" };
 }
+const solid = (light, dark, accentLight, accentDark) => ({
+    light: [light, light, light],
+    dark: [dark, dark, dark],
+    accentLight,
+    accentDark,
+    texture: 1,
+});
 // Theme colors as the browser resolves them (Desktop/src/open/space_theme.h;
 // Desktop/tests/webui/space_theme_check.cc prints them).
 const kThemes = [
-    { light: "#f9d4d3", dark: "#581f1e", accentLight: "#f10500", accentDark: "#e53935" },
-    { light: "#fde3a2", dark: "#3b3117", accentLight: "#f7b000", accentDark: "#fbc02d" },
-    { light: "#c9e4ca", dark: "#1f3720", accentLight: "#20bb27", accentDark: "#43a047" },
-    { light: "#b3e6ed", dark: "#0f373c", accentLight: "#00b7ce", accentDark: "#00acc1" },
-    { light: "#c5e0f8", dark: "#16344e", accentLight: "#007ce8", accentDark: "#1e88e5" },
-    { light: "#ead6ef", dark: "#4a1b56", accentLight: "#a405ce", accentDark: "#8e24aa" },
-    { light: "#fbd2e0", dark: "#4b2733", accentLight: "#ff095c", accentDark: "#f06292" },
-    { light: "#dcdcdc", dark: "#323232", accentLight: "#787878", accentDark: "#787878" },
-    { light: "#ffff8e", dark: "#343410", accentLight: "#e7e700", accentDark: "#ffff00" },
-    { light: "#d9d9ff", dark: "#0b0b7c", accentLight: "#0000e7", accentDark: "#0000ff" },
-    { light: "#dcdcdc", dark: "#0b0b0b", accentLight: "#000000", accentDark: "#000000" },
+    solid("#f9d4d3", "#581f1e", "#f10500", "#e53935"),
+    solid("#fde3a2", "#3b3117", "#f7b000", "#fbc02d"),
+    solid("#c9e4ca", "#1f3720", "#20bb27", "#43a047"),
+    solid("#b3e6ed", "#0f373c", "#00b7ce", "#00acc1"),
+    solid("#c5e0f8", "#16344e", "#007ce8", "#1e88e5"),
+    solid("#ead6ef", "#4a1b56", "#a405ce", "#8e24aa"),
+    solid("#fbd2e0", "#4b2733", "#ff095c", "#f06292"),
+    solid("#dcdcdc", "#323232", "#787878", "#787878"),
+    solid("#ffff8e", "#343410", "#e7e700", "#ffff00"),
+    solid("#d9d9ff", "#0b0b7c", "#0000e7", "#0000ff"),
+    solid("#dcdcdc", "#0b0b0b", "#000000", "#000000"),
 ];
 function manySpaces() {
     const names = ["Home", "Work", "Travel", "Reading", "Music", "Research", "Garden", "Vault", "Studio", "Client", "Lab", "Archive"];
@@ -137,11 +147,11 @@ function dragSpaces() {
 }
 // Five cloths as the browser resolves them (brand/lift/tokens.py --json).
 const kCloths = [
-    { light: "#fde9c2", dark: "#3b301a", accentLight: "#f9b939", accentDark: "#f9b939" },
-    { light: "#cde3f5", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
-    { light: "#cee1d4", dark: "#1a3422", accentLight: "#2b7d44", accentDark: "#2b7d44" },
-    { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
-    { light: "#e0d8fb", dark: "#2e2155", accentLight: "#6941ea", accentDark: "#6941ea" },
+    solid("#fde9c2", "#3b301a", "#f9b939", "#f9b939"),
+    solid("#cde3f5", "#233341", "#5ca4e0", "#5ca4e0"),
+    solid("#cee1d4", "#1a3422", "#2b7d44", "#2b7d44"),
+    solid("#ffd5be", "#502611", "#ff5e0a", "#ff5e0a"),
+    solid("#e0d8fb", "#2e2155", "#6941ea", "#6941ea"),
 ];
 function clothSpaces() {
     const names = ["Morning", "Work", "Garden", "Kitchen", "Night"];
@@ -238,6 +248,22 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 document.documentElement.setAttribute("side", read("side"));
+if (read("rail") === "1") {
+    document.documentElement.setAttribute("rail", "1");
+}
+if (read("frame") === "mac") {
+    document.documentElement.setAttribute("frame", "mac");
+    const back = document.querySelector('[action="back"]');
+    const forward = document.querySelector('[action="forward"]');
+    const updateHistory = () => {
+        back.disabled = !window.navigation.canGoBack;
+        forward.disabled = !window.navigation.canGoForward;
+    };
+    back.onclick = () => history.back();
+    forward.onclick = () => history.forward();
+    window.navigation.addEventListener("currententrychange", updateHistory);
+    updateHistory();
+}
 export const fixture = kFixtures[state]();
 function activeSpace() {
     return fixture.spaces.find(data => data.space.id === fixture.activeSpaceId);
@@ -283,6 +309,7 @@ function model() {
         activeSpaceId: fixture.activeSpaceId,
         pinned: space.space.locked ? conceal(allTabs(space.pinned)) : space.pinned,
         tabs: space.space.locked ? conceal(space.tabs) : space.tabs,
+        ...(fixture.downloads !== undefined ? { downloads: fixture.downloads } : {}),
     };
 }
 // Replaces one tab wherever it is (Essentials, pinned, folders, tabs).
@@ -324,10 +351,15 @@ function enterSpace(id) {
     }
 }
 // What the front end reported, for Desktop/tests/webui.
-export const log = { settled: [], blends: [], locked: [] };
-function color(id) {
+export const log = {
+    settled: [],
+    blends: [],
+    locked: [],
+    library: [],
+};
+function stopColor(id, index) {
     const theme = fixture.spaces.find(data => data.space.id === id).theme;
-    return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
+    return theme ? `light-dark(${theme.light[index]}, ${theme.dark[index]})` : "var(--open-window-bg)";
 }
 // How the browser side answers a move, for Desktop/tests/webui. The model and
 // the reply use two pipes, so either can come first.
@@ -528,23 +560,37 @@ export const actions = {
         enterSpace(id);
         update();
     },
-    async settleSpace(id) {
+    settleSpace(id) {
         log.settled.push(id);
         enterSpace(id);
         if (activeSpace().space.locked) {
             log.locked.push(id);
         }
         update();
+        return Promise.resolve();
     },
     // The page background stands in for the window frame.
     blendSpaces(from, to, progress) {
         log.blends.push([from, to, progress]);
-        document.body.style.background = `color-mix(in srgb, ${color(to)} ${progress * 100}%, ${color(from)})`;
+        const mixStop = (index) => `color-mix(in srgb, ${stopColor(to, index)} ${progress * 100}%, ${stopColor(from, index)})`;
+        const s0 = mixStop(0), s1 = mixStop(1), s2 = mixStop(2);
+        document.body.style.background = s0 === s1 && s1 === s2
+            ? s0
+            : `linear-gradient(180deg, ${s0} 0%, ${s1} 50%, ${s2} 100%)`;
     },
     openSpaceMenu(id) {
         console.info(`sidebar demo: Space menu for ${id}`);
     },
-    openLibrary() {
+    openLibrary(target) {
+        log.library.push({ target: target ?? "default" });
+        if (target === "downloads" && fixture.downloads && fixture.downloads.badge !== "none" && !fixture.downloads.needsAnswer) {
+            fixture.downloads = fixture.downloads.ring === "none" ? null : {
+                ...fixture.downloads,
+                badge: "none",
+                justCompleted: false,
+            };
+            update();
+        }
         console.info("sidebar demo: Library");
     },
     createNew() {

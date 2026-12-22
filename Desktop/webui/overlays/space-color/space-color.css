@@ -1,0 +1,267 @@
+/* Space color picker overlay popover (316 px wide, light and dark). */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--open-font-ui);
+  font-size: var(--open-font-size-ui);
+  pointer-events: none;
+  user-select: none;
+}
+
+.pick {
+  position: fixed;
+  width: 316px;
+  padding: 10px;
+  border-radius: 18px;
+  background: var(--open-sail);
+  color: var(--open-text);
+  box-shadow:
+    0 0 0 0.5px var(--open-line),
+    0 14px 44px rgb(0 0 0 / 0.28);
+  pointer-events: auto;
+  outline: none;
+}
+
+.field {
+  position: relative;
+  height: 172px;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.field canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.thread {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dot {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  box-shadow:
+    0 1px 5px rgb(0 0 0 / 0.4),
+    inset 0 0 0 0.5px rgb(0 0 0 / 0.25);
+  cursor: grab;
+  pointer-events: auto;
+
+  &:active {
+    cursor: grabbing;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--open-sky);
+    outline-offset: 2px;
+  }
+}
+
+.dot.a {
+  width: 34px;
+  height: 34px;
+}
+
+.dot.b {
+  width: 24px;
+  height: 24px;
+}
+
+.count {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  border-radius: 10px;
+  background: rgb(255 252 245 / 0.86);
+  color: #231a12;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+
+  button {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: inherit;
+    width: 30px;
+    height: 28px;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    place-items: center;
+    font: 500 17px var(--open-font-ui);
+    cursor: pointer;
+
+    &:first-child {
+      border-radius: 10px 0 0 10px;
+    }
+
+    &:last-child {
+      border-radius: 0 10px 10px 0;
+    }
+
+    &:hover:not(:disabled) {
+      background: rgb(35 26 18 / 0.08);
+    }
+
+    &:disabled,
+    &.off {
+      opacity: 0.35;
+      cursor: default;
+    }
+  }
+
+  button + button {
+    border-left: 1px solid rgb(35 26 18 / 0.14);
+  }
+}
+
+.cl {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px 4px;
+}
+
+.cloth {
+  appearance: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background-image: var(--open-weave);
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+
+  &.on {
+    box-shadow:
+      0 0 0 2px var(--open-sail),
+      0 0 0 4px var(--open-ink);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--open-sky);
+    outline-offset: 4px;
+  }
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 4px;
+  font-size: 12.5px;
+}
+
+.track {
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.16);
+  cursor: pointer;
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow:
+      0 1px 4px rgb(0 0 0 / 0.35),
+      0 0 0 0.5px rgb(0 0 0 / 0.15);
+    cursor: grab;
+  }
+
+  &:active::-webkit-slider-thumb {
+    cursor: grabbing;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--open-sky);
+    outline-offset: 3px;
+  }
+}
+
+.weave-t {
+  background:
+    linear-gradient(90deg, var(--open-sail), transparent),
+    repeating-linear-gradient(
+      45deg,
+      color-mix(in srgb, var(--open-ink) 26%, transparent) 0 1.5px,
+      transparent 1.5px 4px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--open-ink) 26%, transparent) 0 1.5px,
+      transparent 1.5px 4px
+    ),
+    var(--open-element-bg);
+}
+
+.foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0 0;
+}
+
+.btn {
+  appearance: none;
+  border: none;
+  height: 30px;
+  border-radius: 9px;
+  padding: 0 12px;
+  display: grid;
+  place-items: center;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--open-text);
+  background: var(--open-element-bg);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--open-element-bg-hover);
+  }
+
+  &.ghost {
+    background: none;
+    color: var(--open-text-quiet);
+
+    &:hover:not(:disabled) {
+      background: var(--open-hover-bg);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}

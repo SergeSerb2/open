@@ -243,6 +243,12 @@ class SidebarUI::Handler
     }
   }
 
+  void SetFrameGeometry(int top, int height) {
+    if (page_.is_bound()) {
+      page_->SetFrameGeometry(top, height);
+    }
+  }
+
   void NewSpace() {
     if (page_.is_bound()) {
       page_->EditSpace(nullptr);
@@ -557,9 +563,10 @@ class SidebarUI::Handler
       page->id = space.id;
       page->essentials = EssentialsKey(space);
       if (const auto colors = SpaceColors(space)) {
-        page->theme =
-            mojom::SpaceTheme::New(colors->light, colors->dark,
-                                   colors->accent_light, colors->accent_dark);
+        page->theme = mojom::SpaceTheme::New(
+            std::vector<uint32_t>(colors->light.begin(), colors->light.end()),
+            std::vector<uint32_t>(colors->dark.begin(), colors->dark.end()),
+            colors->accent_light, colors->accent_dark, colors->texture);
       }
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
@@ -1158,6 +1165,20 @@ class SidebarUI::Handler
     }
   }
 
+  void OpenSpaceColorPicker(const std::string& id,
+                            int32_t anchor_x,
+                            int32_t anchor_y) override {
+    if (!window_ || Refuses() || window_->GetProfile()->IsOffTheRecord())
+      return;
+    const auto* space = spaces().Find(id);
+    if (!space || spaces().Locked(id))
+      return;
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->OpenSpaceColorPicker(id, gfx::Point(anchor_x, anchor_y));
+    }
+  }
+
   void OpenLibrary(OpenLibraryCallback done) override {
     auto* delegate =
         window_ ? SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
@@ -1437,6 +1458,12 @@ void SidebarUI::SetPresentation(bool card, bool concealed) {
   }
 }
 
+void SidebarUI::SetFrameGeometry(int top, int height) {
+  if (handler_) {
+    handler_->SetFrameGeometry(top, height);
+  }
+}
+
 void SidebarUI::NewSpace() {
   if (handler_)
     handler_->NewSpace();
@@ -1497,6 +1524,12 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::TranslateBarHandler> receiver) {
   OverlayPipe<mojom::TranslateBarHandler>::Bind(web_ui()->GetWebContents(),
                                                 std::move(receiver));
+}
+
+void SidebarUI::BindInterface(
+    mojo::PendingReceiver<mojom::SpaceColorHandler> receiver) {
+  OverlayPipe<mojom::SpaceColorHandler>::Bind(web_ui()->GetWebContents(),
+                                              std::move(receiver));
 }
 
 void SidebarUI::BindInterface(

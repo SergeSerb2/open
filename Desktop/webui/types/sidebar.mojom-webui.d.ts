@@ -160,10 +160,11 @@ export interface SidebarModel {
 }
 
 export interface SpaceTheme {
-  light: number;
-  dark: number;
+  light: number[];
+  dark: number[];
   accentLight: number;
   accentDark: number;
+  texture: number;
 }
 
 export interface SpacePage {
@@ -225,6 +226,7 @@ export class SidebarPageCallbackRouter {
   showSidebar: { addListener(cb: (model: SidebarModel) => void): number };
   setImplicitHover: { addListener(cb: (hovered: boolean) => void): number };
   setPresentation: { addListener(cb: (card: boolean, concealed: boolean) => void): number };
+  setFrameGeometry: { addListener(cb: (top: number, height: number) => void): number };
   editSpace: { addListener(cb: (space: Space | null) => void): number };
   beginTabEdit: { addListener(cb: (id: string, newFolder: boolean) => void): number };
   editTab: {
@@ -291,6 +293,7 @@ export interface SidebarRemote {
   stopAgent(spaceId: string): void;
   continueAgent(spaceId: string): void;
   openSpaceMenu(id: string): void;
+  openSpaceColorPicker(id: string, anchorX: number, anchorY: number): void;
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
   createNew(): void;

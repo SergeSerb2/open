@@ -877,6 +877,24 @@ void WindowSpaces::UpdateSpace(BrowserWindowInterface* window,
   Save(window);
 }
 
+void WindowSpaces::PreviewSpaceTheme(BrowserWindowInterface* window,
+                                     const std::string& id,
+                                     const std::string& theme_json) {
+  if (auto* match = Find(id)) {
+    match->theme_json = theme_json;
+    frame_blend.changed.Notify();
+    changed_.Notify();
+  }
+  for (auto* peer : Peers(window)) {
+    auto& other = From(peer);
+    if (auto* match = other.Find(id)) {
+      match->theme_json = theme_json;
+      other.frame_blend.changed.Notify();
+      other.changed_.Notify();
+    }
+  }
+}
+
 std::string WindowSpaces::TakeInsertionSpace() {
   return insertion_space_.empty() ? active_
                                   : std::exchange(insertion_space_, {});

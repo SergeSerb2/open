@@ -102,9 +102,19 @@ svg[filled] {
   :root[card] & {
     display: none;
   }
+}
 
-  /* The weave lies over all Space colors at once, so a Space change moves no
-     texture. The native toolbar above has no weave, so it starts softly. */
+[data-open='space-theme'] {
+  position: absolute;
+  inset: 0;
+  background-color: var(--open-window-bg);
+  background-position: 0 calc(-1 * var(--open-frame-top, 0px));
+  background-size: 100% var(--open-frame-height, 100%);
+  background-repeat: no-repeat;
+
+  /* The weave lies over each stationary Space layer, so a Space change blends
+     its opacity without moving the texture. The native toolbar above has no
+     weave, so it starts softly. */
   @media not ((prefers-contrast: more) or (prefers-reduced-transparency: reduce)) {
     &::after {
       content: '';
@@ -112,18 +122,13 @@ svg[filled] {
       inset: 0;
       background: var(--open-weave) 0 0 / 24px 24px;
       mask: linear-gradient(transparent, black 72px);
+      opacity: var(--open-weave-opacity, 1);
 
       :root[scheme='dark'] & {
-        opacity: 0.45;
+        opacity: calc(var(--open-weave-opacity, 1) * 0.45);
       }
     }
   }
-}
-
-[data-open='space-theme'] {
-  position: absolute;
-  inset: 0;
-  background: var(--open-window-bg);
 }
 
 /* The Space pager (space-pager.ts): pages side by side, one empty page at

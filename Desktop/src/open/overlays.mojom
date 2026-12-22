@@ -238,3 +238,41 @@ interface SiteHandler {
   Preview(string selector, bool visible);
   Capture() => (string? image);
 };
+
+// Space color picker popover.
+struct SpaceColorStop {
+  uint8 r;
+  uint8 g;
+  uint8 b;
+};
+
+struct SpaceColorModel {
+  string space_id;
+  string space_name;
+  int32 anchor_x;
+  int32 anchor_y;
+  bool right;
+  bool has_theme;
+  // 1 to 3 sRGB colors when has_theme is true; primary first.
+  array<SpaceColorStop> colors;
+  double opacity;
+  double min_opacity;
+  double texture;
+};
+
+interface SpaceColorPage {
+  Update(SpaceColorModel model);
+};
+
+interface SpaceColorHandler {
+  Observe(pending_remote<SpaceColorPage> page);
+  SetSolidRects(array<SolidRect> rects);
+  // Live visual preview only; never writes to disk.
+  Preview(array<SpaceColorStop> colors, double opacity, double texture);
+  // Persists the current theme to disk (at most once per second while open).
+  Save(array<SpaceColorStop> colors, double opacity, double texture);
+  // Keeps the current change, flushes any unsaved edit to disk, and closes.
+  Done();
+  // Restores the theme from before the picker opened and closes.
+  Cancel();
+};

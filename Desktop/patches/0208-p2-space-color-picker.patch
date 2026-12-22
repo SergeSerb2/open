@@ -1,0 +1,23 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1078,6 +1078,8 @@
+       "//open/window_drag.h",
+       "//open/overlays.cc",
+       "//open/overlays.h",
++      "//open/space_color_picker.cc",
++      "//open/space_color_picker.h",
+       "//open/translate/bar_entry.h",
+       "//open/translate/bar_overlay.cc",
+       "//open/translate/bar_overlay.h",
+--- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
++++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
+@@ -613,7 +613,8 @@
+       .Add<open_desktop::mojom::PanelHandler>()
+       .Add<open_desktop::mojom::PageSurfaceHandler>()
+       .Add<open_desktop::mojom::ToastHandler>()
+-      .Add<open_desktop::mojom::TranslateBarHandler>();
++      .Add<open_desktop::mojom::TranslateBarHandler>()
++      .Add<open_desktop::mojom::SpaceColorHandler>();
+ 
+   if (webui_browser::IsWebUIBrowserEnabled()) {
+     registry.ForWebUI<WebUIBrowserUI>()

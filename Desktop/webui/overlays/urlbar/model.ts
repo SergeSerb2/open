@@ -37,6 +37,7 @@ const kIdGlyphs: Record<string, Glyph> = {
   'compact-mode-toggle': 'sidebar',
   'tabs-right': 'sidebar',
   'theme-picker': 'drop',
+  'change-space-color': 'drop',
   'library': 'library',
   'new-split-view': 'split',
   'expand-view': 'expand',

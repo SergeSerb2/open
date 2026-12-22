@@ -284,3 +284,42 @@ export interface SiteHandlerRemote {
 export class SiteHandler {
   static getRemote(): SiteHandlerRemote;
 }
+
+export interface SpaceColorStop {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export interface SpaceColorModel {
+  spaceId: string;
+  spaceName: string;
+  anchorX: number;
+  anchorY: number;
+  right: boolean;
+  hasTheme: boolean;
+  colors: SpaceColorStop[];
+  opacity: number;
+  minOpacity: number;
+  texture: number;
+}
+
+export interface SpaceColorPageRemote {}
+
+export class SpaceColorPageCallbackRouter {
+  $: {bindNewPipeAndPassRemote(): SpaceColorPageRemote};
+  update: {addListener(cb: (model: SpaceColorModel) => void): number};
+}
+
+export interface SpaceColorHandlerRemote {
+  observe(page: SpaceColorPageRemote): void;
+  setSolidRects(rects: SolidRect[]): void;
+  preview(colors: SpaceColorStop[], opacity: number, texture: number): void;
+  save(colors: SpaceColorStop[], opacity: number, texture: number): void;
+  done(): void;
+  cancel(): void;
+}
+
+export class SpaceColorHandler {
+  static getRemote(): SpaceColorHandlerRemote;
+}

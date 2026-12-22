@@ -21,6 +21,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "cc/paint/paint_shader.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
@@ -430,7 +431,7 @@ void PaintSoftCardShadow(gfx::Canvas* canvas,
   canvas->Restore();
 }
 
-// Fills the view with the frame color and repaints it when that changes.
+// Fills the view with the frame gradient/color and repaints it on change.
 class FrameBackground : public views::Background {
  public:
   explicit FrameBackground(BrowserView* browser_view)
@@ -444,7 +445,7 @@ class FrameBackground : public views::Background {
           window, base::BindRepeating(&views::View::SchedulePaint,
                                       base::Unretained(view)));
     }
-    canvas->DrawColor(FrameColor(window, IsDarkTheme(view)));
+    PaintFrameBackground(canvas, view, browser_view_);
   }
 
   void OnViewThemeChanged(views::View* view) override { view->SchedulePaint(); }
@@ -475,7 +476,8 @@ constexpr int kSidebarCardId = 819522;
 class SidebarCard : public views::View {
   METADATA_HEADER(SidebarCard, views::View)
  public:
-  SidebarCard() {
+  explicit SidebarCard(BrowserView* browser_view)
+      : browser_view_(browser_view) {
     SetID(kSidebarCardId);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
     SetCanProcessEventsWithinSubtree(false);
@@ -484,16 +486,29 @@ class SidebarCard : public views::View {
     layer()->SetFillsBoundsOpaquely(false);
   }
   void OnPaint(gfx::Canvas* canvas) override {
+    if (!subscription_ && browser_view_) {
+      subscription_ = ObserveFrameColor(
+          browser_view_->browser(),
+          base::BindRepeating(&views::View::SchedulePaint,
+                              base::Unretained(this)));
+    }
     gfx::Rect card = GetLocalBounds();
     card.Inset(kSidebarCardOutset);
     PaintSoftCardShadow(canvas, card, kContentCardRadius,
                         SkColorSetARGB(0x3d, 0x00, 0x00, 0x00), 3.f, 8.f);
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    flags.setColor(WindowBgColor(IsDarkTheme(this)));
-    canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, flags);
+    if (browser_view_) {
+      PaintFrameBackground(canvas, this, browser_view_, gfx::RectF(card),
+                           kContentCardRadius);
+    } else {
+      cc::PaintFlags fill;
+      fill.setAntiAlias(true);
+      fill.setColor(WindowBgColor(IsDarkTheme(this)));
+      canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, fill);
+    }
     gfx::RectF border(card);
     border.Inset(.5f);
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
     flags.setStyle(cc::PaintFlags::kStroke_Style);
     flags.setStrokeWidth(1);
     flags.setColor(SkColorSetARGB(0x26, 0xff, 0xff, 0xff));
@@ -503,6 +518,10 @@ class SidebarCard : public views::View {
     views::View::OnThemeChanged();
     SchedulePaint();
   }
+
+ private:
+  raw_ptr<BrowserView> browser_view_;
+  base::CallbackListSubscription subscription_;
 };
 BEGIN_METADATA(SidebarCard)
 END_METADATA
@@ -1504,24 +1523,91 @@ SkColor QuietInkColor(bool dark) {
   return ThemeColor(space_theme::kInk, dark, 0.7);
 }
 
-SkColor FrameColor(BrowserWindowInterface* window, bool dark) {
+FrameFill GetFrameFill(BrowserWindowInterface* window, bool dark) {
   auto* spaces = WindowSpaces::MaybeFrom(window);
   const auto* active = spaces ? spaces->Find(spaces->active()) : nullptr;
+  const uint32_t ground =
+      dark ? space_theme::kGround.dark : space_theme::kGround.light;
+  const FrameFill fallback{{ground, ground, ground},
+                           space_theme::kDefaultTexture};
   if (!active)
-    return WindowBgColor(dark);
-  const auto color = [dark](const Space& space) {
+    return fallback;
+  const auto resolve = [dark, ground](const Space& space) -> FrameFill {
     const auto colors = SpaceColors(space);
     if (!colors)
-      return dark ? space_theme::kGround.dark : space_theme::kGround.light;
-    return dark ? colors->dark : colors->light;
+      return {{ground, ground, ground}, space_theme::kDefaultTexture};
+    return {dark ? colors->dark : colors->light, colors->texture};
   };
   const auto& blend = spaces->frame_blend;
   const auto* from = spaces->Find(blend.from);
   const auto* to = spaces->Find(blend.to);
   if (!from || !to)
-    from = to = active;
-  return SkColorSetA(
-      space_theme::Blend(color(*from), color(*to), blend.progress), 0xff);
+    return resolve(*active);
+  const FrameFill a = resolve(*from);
+  const FrameFill b = resolve(*to);
+  return {space_theme::Blend(a.stops, b.stops, blend.progress),
+          std::lerp(a.texture, b.texture, blend.progress)};
+}
+
+SkColor FrameColor(BrowserWindowInterface* window, bool dark) {
+  return SkColorSetA(GetFrameFill(window, dark).stops[0], 0xff);
+}
+
+namespace {
+
+cc::PaintFlags MakeFrameFillFlags(const views::View* view,
+                                  BrowserView* browser_view,
+                                  const FrameFill& fill) {
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setStyle(cc::PaintFlags::kFill_Style);
+  if (fill.IsSolid() || browser_view->height() <= 0) {
+    flags.setColor(SkColorSetA(fill.stops[0], 0xff));
+    return flags;
+  }
+  gfx::Point origin;
+  views::View::ConvertPointToTarget(view, browser_view, &origin);
+  const float top = static_cast<float>(-origin.y());
+  const float bottom = top + static_cast<float>(browser_view->height());
+  const std::array<SkPoint, 2> pts = {
+      SkPoint::Make(0.f, top),
+      SkPoint::Make(0.f, bottom),
+  };
+  const std::array<SkColor4f, 3> colors = {
+      SkColor4f::FromColor(SkColorSetA(fill.stops[0], 0xff)),
+      SkColor4f::FromColor(SkColorSetA(fill.stops[1], 0xff)),
+      SkColor4f::FromColor(SkColorSetA(fill.stops[2], 0xff)),
+  };
+  constexpr std::array<SkScalar, 3> pos = {0.f, 0.5f, 1.f};
+  flags.setShader(cc::PaintShader::MakeLinearGradient(
+      pts.data(), colors.data(), pos.data(), 3, SkTileMode::kClamp));
+  return flags;
+}
+
+}  // namespace
+
+void PaintFrameBackground(gfx::Canvas* canvas,
+                          const views::View* view,
+                          BrowserView* browser_view) {
+  const FrameFill fill =
+      GetFrameFill(browser_view->browser(), IsDarkTheme(view));
+  if (fill.IsSolid() || browser_view->height() <= 0) {
+    canvas->DrawColor(SkColorSetA(fill.stops[0], 0xff));
+    return;
+  }
+  canvas->DrawRect(gfx::RectF(view->GetLocalBounds()),
+                   MakeFrameFillFlags(view, browser_view, fill));
+}
+
+void PaintFrameBackground(gfx::Canvas* canvas,
+                          const views::View* view,
+                          BrowserView* browser_view,
+                          const gfx::RectF& rect,
+                          float radius) {
+  const FrameFill fill =
+      GetFrameFill(browser_view->browser(), IsDarkTheme(view));
+  canvas->DrawRoundRect(rect, radius,
+                        MakeFrameFillFlags(view, browser_view, fill));
 }
 
 base::CallbackListSubscription ObserveFrameColor(
@@ -1556,8 +1642,8 @@ std::unique_ptr<views::Background> CreateSidebarHeaderBackground(
   return std::make_unique<SidebarHeaderBackground>(browser_view);
 }
 
-std::unique_ptr<views::View> CreateSidebarCard() {
-  return std::make_unique<SidebarCard>();
+std::unique_ptr<views::View> CreateSidebarCard(BrowserView* browser_view) {
+  return std::make_unique<SidebarCard>(browser_view);
 }
 
 void SetSidebarCardVisible(views::View* region, bool visible) {

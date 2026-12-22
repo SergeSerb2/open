@@ -123,8 +123,22 @@ export class SpacePager {
         }
         this.pages = pages;
         pages.forEach((page, index) => {
-            this.themes.children[index].style.background =
-                page.theme ? `light-dark(${page.theme.light}, ${page.theme.dark})` : "";
+            const layer = this.themes.children[index];
+            const theme = page.theme;
+            if (!theme) {
+                layer.style.backgroundColor = "";
+                layer.style.backgroundImage = "";
+                layer.style.removeProperty("--open-weave-opacity");
+                return;
+            }
+            const [l0, l1, l2] = theme.light;
+            const [d0, d1, d2] = theme.dark;
+            const top = `light-dark(${l0}, ${d0})`;
+            layer.style.backgroundColor = top;
+            layer.style.backgroundImage = l0 === l1 && l1 === l2 && d0 === d1 && d1 === d2
+                ? ""
+                : `linear-gradient(180deg, ${top} 0%, light-dark(${l1}, ${d1}) 50%, light-dark(${l2}, ${d2}) 100%)`;
+            layer.style.setProperty("--open-weave-opacity", String(theme.texture));
         });
         if (!this.commits && active !== this.target) {
             this.follow(active);

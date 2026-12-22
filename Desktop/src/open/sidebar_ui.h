@@ -2,9 +2,12 @@
 #define OPEN_SIDEBAR_UI_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "ui/gfx/geometry/point.h"
 
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
@@ -67,6 +70,9 @@ class SidebarOverlayDelegate {
   virtual bool OpenDownloadWarningBubble(const std::string& guid) = 0;
   virtual void DismissUrlbar() = 0;
   virtual void OpenTabMenu(const std::string& id, int x, int y) = 0;
+  virtual bool OpenSpaceColorPicker(
+      const std::string& space_id,
+      std::optional<gfx::Point> sidebar_point) = 0;
   virtual void SidebarPageAttached() = 0;
   virtual void SetSidebarHold(mojom::SidebarHold hold, bool enabled) = 0;
   virtual void DismissSidebar() = 0;
@@ -105,6 +111,7 @@ class SidebarUI : public ui::MojoWebUIController {
   void NewSpace();
   void SetImplicitHover(bool hovered);
   void SetPresentation(bool card, bool concealed);
+  void SetFrameGeometry(int top, int height);
   void BeginTabEdit(const std::string& id, bool new_folder);
   void EditTab(const std::string& id,
                const std::string& text,
@@ -118,6 +125,8 @@ class SidebarUI : public ui::MojoWebUIController {
   void BindInterface(mojo::PendingReceiver<mojom::ToastHandler> receiver);
   void BindInterface(
       mojo::PendingReceiver<mojom::TranslateBarHandler> receiver);
+  void BindInterface(
+      mojo::PendingReceiver<mojom::SpaceColorHandler> receiver);
   void BindInterface(mojo::PendingReceiver<mojom::PageSurfaceHandler> receiver);
   void BindInterface(
       mojo::PendingReceiver<mojom::ContextMenuHandler> receiver);

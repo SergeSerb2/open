@@ -106,20 +106,28 @@ function oneSpace(pinned: Item[], tabs: Tab[], essentials: Tab[] = []): Fixture 
   return { essentials, spaces: [{ space: { id: "space", name: "Space", icon: null }, pinned, tabs }], activeSpaceId: "space" };
 }
 
+const solid = (light: string, dark: string, accentLight: string, accentDark: string): SpaceTheme => ({
+  light: [light, light, light],
+  dark: [dark, dark, dark],
+  accentLight,
+  accentDark,
+  texture: 1,
+});
+
 // Theme colors as the browser resolves them (Desktop/src/open/space_theme.h;
 // Desktop/tests/webui/space_theme_check.cc prints them).
 const kThemes: readonly SpaceTheme[] = [
-  { light: "#f9d4d3", dark: "#581f1e", accentLight: "#f10500", accentDark: "#e53935" },
-  { light: "#fde3a2", dark: "#3b3117", accentLight: "#f7b000", accentDark: "#fbc02d" },
-  { light: "#c9e4ca", dark: "#1f3720", accentLight: "#20bb27", accentDark: "#43a047" },
-  { light: "#b3e6ed", dark: "#0f373c", accentLight: "#00b7ce", accentDark: "#00acc1" },
-  { light: "#c5e0f8", dark: "#16344e", accentLight: "#007ce8", accentDark: "#1e88e5" },
-  { light: "#ead6ef", dark: "#4a1b56", accentLight: "#a405ce", accentDark: "#8e24aa" },
-  { light: "#fbd2e0", dark: "#4b2733", accentLight: "#ff095c", accentDark: "#f06292" },
-  { light: "#dcdcdc", dark: "#323232", accentLight: "#787878", accentDark: "#787878" },
-  { light: "#ffff8e", dark: "#343410", accentLight: "#e7e700", accentDark: "#ffff00" },
-  { light: "#d9d9ff", dark: "#0b0b7c", accentLight: "#0000e7", accentDark: "#0000ff" },
-  { light: "#dcdcdc", dark: "#0b0b0b", accentLight: "#000000", accentDark: "#000000" },
+  solid("#f9d4d3", "#581f1e", "#f10500", "#e53935"),
+  solid("#fde3a2", "#3b3117", "#f7b000", "#fbc02d"),
+  solid("#c9e4ca", "#1f3720", "#20bb27", "#43a047"),
+  solid("#b3e6ed", "#0f373c", "#00b7ce", "#00acc1"),
+  solid("#c5e0f8", "#16344e", "#007ce8", "#1e88e5"),
+  solid("#ead6ef", "#4a1b56", "#a405ce", "#8e24aa"),
+  solid("#fbd2e0", "#4b2733", "#ff095c", "#f06292"),
+  solid("#dcdcdc", "#323232", "#787878", "#787878"),
+  solid("#ffff8e", "#343410", "#e7e700", "#ffff00"),
+  solid("#d9d9ff", "#0b0b7c", "#0000e7", "#0000ff"),
+  solid("#dcdcdc", "#0b0b0b", "#000000", "#000000"),
 ];
 
 function manySpaces(): Fixture {
@@ -189,11 +197,11 @@ function dragSpaces(): Fixture {
 
 // Five cloths as the browser resolves them (brand/lift/tokens.py --json).
 const kCloths: readonly SpaceTheme[] = [
-  { light: "#fde9c2", dark: "#3b301a", accentLight: "#f9b939", accentDark: "#f9b939" },
-  { light: "#cde3f5", dark: "#233341", accentLight: "#5ca4e0", accentDark: "#5ca4e0" },
-  { light: "#cee1d4", dark: "#1a3422", accentLight: "#2b7d44", accentDark: "#2b7d44" },
-  { light: "#ffd5be", dark: "#502611", accentLight: "#ff5e0a", accentDark: "#ff5e0a" },
-  { light: "#e0d8fb", dark: "#2e2155", accentLight: "#6941ea", accentDark: "#6941ea" },
+  solid("#fde9c2", "#3b301a", "#f9b939", "#f9b939"),
+  solid("#cde3f5", "#233341", "#5ca4e0", "#5ca4e0"),
+  solid("#cee1d4", "#1a3422", "#2b7d44", "#2b7d44"),
+  solid("#ffd5be", "#502611", "#ff5e0a", "#ff5e0a"),
+  solid("#e0d8fb", "#2e2155", "#6941ea", "#6941ea"),
 ];
 
 function clothSpaces(): Fixture {
@@ -435,9 +443,9 @@ export const log = {
   library: [] as Array<{ target: "default" | "downloads" | "warning" }>,
 };
 
-function color(id: string): string {
+function stopColor(id: string, index: 0 | 1 | 2): string {
   const theme = fixture.spaces.find(data => data.space.id === id)!.theme;
-  return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
+  return theme ? `light-dark(${theme.light[index]}, ${theme.dark[index]})` : "var(--open-window-bg)";
 }
 
 // How the browser side answers a move, for Desktop/tests/webui. The model and
@@ -657,7 +665,12 @@ export const actions: SidebarActions = {
   // The page background stands in for the window frame.
   blendSpaces(from, to, progress) {
     log.blends.push([from, to, progress]);
-    document.body.style.background = `color-mix(in srgb, ${color(to)} ${progress * 100}%, ${color(from)})`;
+    const mixStop = (index: 0 | 1 | 2) =>
+      `color-mix(in srgb, ${stopColor(to, index)} ${progress * 100}%, ${stopColor(from, index)})`;
+    const s0 = mixStop(0), s1 = mixStop(1), s2 = mixStop(2);
+    document.body.style.background = s0 === s1 && s1 === s2
+      ? s0
+      : `linear-gradient(180deg, ${s0} 0%, ${s1} 50%, ${s2} 100%)`;
   },
   openSpaceMenu(id) {
     console.info(`sidebar demo: Space menu for ${id}`);

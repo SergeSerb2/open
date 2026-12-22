@@ -109,6 +109,8 @@ constexpr Action kActions[] = {
      "split tab|side by side"},
     {"expand-view", "Expand current view", 0, "close split|unsplit"},
     {"new-space", "New Space", 0, "create space|add space"},
+    {"change-space-color", "Change Space Color", 0,
+     "space color|space theme|gradient|change color"},
     {"new-folder", "New Folder", 0, "create folder|group tabs"},
     {"collapse-folders", "Collapse All Folders"},
     {"expand-folders", "Expand All Folders"},
@@ -214,6 +216,9 @@ bool Available(Window* window, const Action& action) {
     return spaces.all().size() > 1;
   if (id == "new-space")
     return !profile->IsOffTheRecord();
+  if (id == "change-space-color")
+    return !locked && !spaces.little() && !profile->IsOffTheRecord() &&
+           SidebarRefusal(window).empty();
   if (id == "new-folder")
     return !locked && !profile->IsOffTheRecord();
   if (id == "collapse-folders" || id == "expand-folders") {
@@ -933,6 +938,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
     if (!ui || !SidebarRefusal(window).empty())
       return false;
     ui->NewSpace();
+  } else if (id == "change-space-color") {
+    return OpenSpaceColorPicker(owner);
   } else if (id == "collapse-folders" || id == "expand-folders") {
     for (const auto& f : spaces.folders())
       if (f.space == spaces.active())

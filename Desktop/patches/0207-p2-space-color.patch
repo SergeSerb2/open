@@ -1,0 +1,69 @@
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -33,38 +33,42 @@ const gfx::RoundedCornersF& MultiContentsBackgroundView::GetRoundedCorners()
+ 
+ void MultiContentsBackgroundView::OnThemeChanged() {
+   views::View::OnThemeChanged();
+-  if (auto new_type = CalculateLayerType(); new_type != layer()->type()) {
+-    SetPaintToLayer(new_type);
+-  }
+-
+-  if (layer()->AsSolidColor()) {
+-    UpdateSolidLayerColor();
+-  } else {
+-    SchedulePaint();
+-  }
++  UpdateSolidLayerColor();
+ }
+ 
+ void MultiContentsBackgroundView::OnPaint(gfx::Canvas* canvas) {
+   CHECK(layer()->AsTextured());
+-  ThemedBackground::PaintBackground(canvas, this, browser_view_);
++  open_desktop::PaintFrameBackground(canvas, this, browser_view_);
+ }
+ 
+ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
+-  return ui::LAYER_SOLID_COLOR;
++  return open_desktop::GetFrameFill(browser_view_->browser(),
++                                    open_desktop::IsDarkTheme(this))
++                 .IsSolid()
++             ? ui::LAYER_SOLID_COLOR
++             : ui::LAYER_TEXTURED;
+ }
+ 
+ void MultiContentsBackgroundView::UpdateSolidLayerColor() {
+-  CHECK(layer()->AsSolidColor());
+   auto* window = browser_view_->browser();
+   if (!frame_color_) {
+     frame_color_ = open_desktop::ObserveFrameColor(
+         window,
+         base::BindRepeating(&MultiContentsBackgroundView::UpdateSolidLayerColor,
+                             base::Unretained(this)));
+   }
++  if (auto new_type = CalculateLayerType(); new_type != layer()->type()) {
++    const gfx::RoundedCornersF radii = GetRoundedCorners();
++    SetPaintToLayer(new_type);
++    SetRoundedCorners(radii);
++  }
+   const SkColor color = open_desktop::FrameColor(
+       window, open_desktop::IsDarkTheme(this));
+-  layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
++  if (layer()->AsSolidColor()) {
++    layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
++  } else {
++    SchedulePaint();
++  }
+ #if BUILDFLAG(IS_MAC)
+   if (browser_view_->GetIsNormalType())
+     open_desktop::SetWindowFrameColor(GetWidget(), color);
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -234,7 +234,7 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+       views::kFlexBehaviorKey,
+       views::FlexSpecification(content_area_view->GetDefaultFlexRule()));
+   // The floating card of Compact Mode sits below everything else.
+-  card_ = AddChildViewAt(open_desktop::CreateSidebarCard(), 0);
++  card_ = AddChildViewAt(open_desktop::CreateSidebarCard(browser_view), 0);
+   content_area_view_ = AddChildView(std::move(content_area_view));
+   content_area_view_->SetPaintToLayer();
+   content_area_view_->layer()->SetFillsBoundsOpaquely(false);

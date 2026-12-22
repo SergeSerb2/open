@@ -20,13 +20,19 @@
 namespace open_desktop::space_theme {
 
 using Rgb = std::array<double, 3>;
+using Stops = std::array<uint32_t, 3>;
+
+// Default weave opacity when a Space theme omits `texture`.
+inline constexpr double kDefaultTexture = 1.0;
 
 struct Colors {
-  // 0xRRGGBB.
-  uint32_t light;
-  uint32_t dark;
+  // Three vertical stops (top, middle, bottom), 0xRRGGBB.
+  // 1 color = same three times; 2 colors = first, their middle, second.
+  Stops light;
+  Stops dark;
   uint32_t accent_light;
   uint32_t accent_dark;
+  double texture = kDefaultTexture;
 };
 
 // The roles that native views paint, for the light and the dark scheme. They
@@ -84,6 +90,11 @@ inline uint32_t Blend(uint32_t from, uint32_t to, double t) {
   return Pack(Mix(Unpack(from), Unpack(to), t));
 }
 
+inline Stops Blend(const Stops& from, const Stops& to, double t) {
+  return {Blend(from[0], to[0], t), Blend(from[1], to[1], t),
+          Blend(from[2], to[2], t)};
+}
+
 // getAccentColorForUI: a light window needs a stronger, darker accent.
 inline Rgb LightAccent(const Rgb& color) {
   const auto [low, high] = std::ranges::minmax(color);
@@ -109,8 +120,15 @@ inline Rgb LightAccent(const Rgb& color) {
   return out;
 }
 
+struct ResolvedStop {
+  uint32_t light;
+  uint32_t dark;
+};
+
 // `opacity` is the theme's intensity, 0.3 to 0.8 (0.25 on Windows and Linux).
-inline Colors Resolve(const Rgb& color, double opacity, double min_opacity) {
+inline ResolvedStop ResolveStop(const Rgb& color,
+                                double opacity,
+                                double min_opacity) {
   const double intensity =
       std::clamp((opacity - min_opacity) / (0.8 - min_opacity), 0., 1.);
   const double alpha = 0.2 + 0.68 * intensity * intensity;
@@ -125,7 +143,37 @@ inline Colors Resolve(const Rgb& color, double opacity, double min_opacity) {
   for (double t = alpha; Luminance(dark) > kMaxDarkLuminance; t *= 0.98)
     dark = Mix(kDark, color, t);
 
-  return {Pack(light), Pack(dark), Pack(LightAccent(color)), Pack(color)};
+  return {Pack(light), Pack(dark)};
+}
+
+// Resolves 1 to 3 colors (primary first) into three vertical stops.
+inline Colors Resolve(const std::array<Rgb, 3>& colors,
+                      size_t count,
+                      double opacity,
+                      double min_opacity,
+                      double texture = kDefaultTexture) {
+  const ResolvedStop first = ResolveStop(colors[0], opacity, min_opacity);
+  Stops light = {first.light, first.light, first.light};
+  Stops dark = {first.dark, first.dark, first.dark};
+  if (count == 2) {
+    const ResolvedStop second = ResolveStop(colors[1], opacity, min_opacity);
+    light = {first.light, Blend(first.light, second.light, 0.5), second.light};
+    dark = {first.dark, Blend(first.dark, second.dark, 0.5), second.dark};
+  } else if (count >= 3) {
+    const ResolvedStop second = ResolveStop(colors[1], opacity, min_opacity);
+    const ResolvedStop third = ResolveStop(colors[2], opacity, min_opacity);
+    light = {first.light, second.light, third.light};
+    dark = {first.dark, second.dark, third.dark};
+  }
+  return {light, dark, Pack(LightAccent(colors[0])), Pack(colors[0]),
+          std::clamp(texture, 0., 1.)};
+}
+
+inline Colors Resolve(const Rgb& color,
+                      double opacity,
+                      double min_opacity,
+                      double texture = kDefaultTexture) {
+  return Resolve({color, color, color}, 1, opacity, min_opacity, texture);
 }
 
 }  // namespace open_desktop::space_theme
