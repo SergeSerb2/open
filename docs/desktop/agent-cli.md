@@ -71,6 +71,8 @@ Rules that save tokens. Each cut says what is missing and how to get it.
 - **Cards** are one line each, also when the page builds them from plain boxes.
 - **Long pages.** A page of up to 6,000 characters comes whole. A longer one
   starts with 3,000. The note names the next part and the headings below.
+- **Choices.** A list shows 12 options and says how many more there are. `read`
+  with its `ref` gives all of them, and `find` also searches the hidden ones.
 - **The same page** is not sent twice. `open` with the address of the open page
   does not load it again, because that would lose what the agent did.
 - **Tools** that cannot work in a mode are not in the list.
@@ -168,7 +170,9 @@ Claude Sonnet 5.6 at low effort, isolated mode, Chrome for Testing 158 headless
 shell on Linux arm64. 26 tasks, three runs each, 78 runs for each tool. Tokens
 are the mean of the whole run: every turn with its history, plus the output.
 "Before" is commit `14be0ce3`, "now" is `e7c270e4`, Playwright MCP is 0.0.88.
-All 234 runs gave the correct result.
+All 234 runs gave the correct result. Later commits changed the output of one
+benchmark page, the checkout form: its long list now says how to see the rest.
+That page was not measured again.
 
 | Tasks | Before: turns, tokens | Now: turns, tokens | Playwright MCP: turns, tokens |
 | --- | --- | --- | --- |
@@ -181,13 +185,16 @@ All 234 runs gave the correct result.
 | **All** | **5.0, 27,324** | **4.0, 15,635** | **4.5, 50,729** |
 | The 11 tasks kept out of development | 4.8, 26,841 | 4.1, 16,591 | 4.4, 49,098 |
 
-The mean of one round of 26 tasks went from 26,725 to 28,294 before, from
-14,700 to 16,345 now, and from 48,655 to 51,821 with Playwright MCP.
+Between the three rounds, the mean of all 26 tasks was between 26,725 and 28,294
+before, between 14,700 and 16,345 now, and between 48,655 and 51,821 with
+Playwright MCP. Tokens count cache reads in full. In money a run cost $0.0251
+before, $0.0170 now, and $0.0348 with Playwright MCP.
 
 Two tasks cost more now than before. On a shopping list that draws itself again
-after each action (45,554 against 34,551), the result calls the replaced lines
-"gone or hidden", and in two of three runs the model loaded the page again to
-check. On a long checkout form (16,304 against 14,412) it read the page once
+after each action (45,554 against 34,551), the model loaded the page again in
+two of three runs to check that its changes were saved, lost them, and did them
+again. A guess at the cause: the result calls the replaced lines "gone or
+hidden". On a long checkout form (16,304 against 14,412) it read the page once
 more in two of three runs.
 
 Record the browser build and host with each result. A run against stock

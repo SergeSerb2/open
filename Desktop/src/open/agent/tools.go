@@ -586,8 +586,8 @@ func (o *outline) search(query string, after int) string {
 	}
 	var hits []hit
 	best := 0
-	consider := func(l *line, text string) {
-		lower, n := strings.ToLower(text), 0
+	consider := func(l *line, from, text string) {
+		lower, n := strings.ToLower(from), 0
 		for _, w := range words {
 			if strings.Contains(lower, w) {
 				n++
@@ -606,10 +606,22 @@ func (o *outline) search(query string, after int) string {
 		}
 		if len(l.items) > 3 {
 			for _, item := range l.items {
-				consider(l, item)
+				consider(l, item, item)
 			}
 		} else {
-			consider(l, l.text)
+			consider(l, l.text, l.text)
+		}
+	}
+	// The options that the line of a long list does not show.
+	for _, c := range o.controls {
+		if len(c.options) <= optionLimit {
+			continue
+		}
+		i := slices.IndexFunc(o.lines, func(l *line) bool { return !l.summary && strings.Contains(l.text, "]("+c.ref+")") })
+		for _, option := range c.options[optionLimit:] {
+			if i >= 0 {
+				consider(o.lines[i], option, fmt.Sprintf("%q is an option of [%s %q](%s)", option, c.role, c.name, c.ref))
+			}
 		}
 	}
 	if best*2 < len(words) || best == 0 {

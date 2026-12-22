@@ -7,6 +7,9 @@ import (
 	"unicode"
 )
 
+// A longer list says how many options are not shown.
+const optionLimit = 12
+
 // A control as the agent last saw it.
 type control struct {
 	tab, node  string
@@ -69,7 +72,6 @@ var blocks = map[string]bool{
 
 const (
 	cardLimit = 300 // A longer item keeps its lines.
-	nameLimit = 120
 	foldLinks = 6   // A menu with fewer controls stays as it is.
 	foldNames = 400 // Characters of names that stand for a folded part.
 	footNames = 150 // The same for a footer.
@@ -303,7 +305,7 @@ func (o *outline) walk(n object, nodes map[string]object) {
 		o.control(role, n)
 		acts = true
 	}
-	if acts && o.ref != nil && len([]rune(name)) <= nameLimit && strings.Contains(letters(name), letters(plain(n, nodes))) {
+	if acts && o.ref != nil && strings.Contains(letters(name), letters(plain(n, nodes))) {
 		// The name says it all. There can still be a control inside.
 		o.quiet++
 		defer func() { o.quiet-- }()
@@ -395,7 +397,7 @@ func (o *outline) walk(n object, nodes map[string]object) {
 			}
 		}
 	case "dialog", "alertdialog":
-		o.add(strings.TrimSpace("[dialog "+clip(name, nameLimit)) + "]")
+		o.add(strings.TrimSpace("[dialog "+strings.Join(strings.Fields(name), " ")) + "]")
 		o.breakLine()
 		o.children(n, nodes)
 	case "navigation", "contentinfo":
@@ -467,7 +469,7 @@ func (o *outline) fold(n object, role string, start, first int) {
 	}
 	text := role
 	if c.name != "" {
-		text += fmt.Sprintf(" %q", clip(c.name, nameLimit))
+		text += fmt.Sprintf(" %q", c.name)
 	}
 	text = "[" + text + ": " + strings.TrimPrefix(names, ", ")
 	if left > 0 {
@@ -527,13 +529,9 @@ func (o *outline) list(role string, n object, nodes map[string]object) {
 		n["value"] = strings.Join(chosen, " | ")
 	}
 	if len(options) > 0 {
-		shown := options
-		if len(shown) > 12 {
-			shown = shown[:12]
-		}
-		n["options"] = strings.Join(shown, " | ")
-		if len(options) > 12 {
-			n["options"] = fmt.Sprintf("%s | … %d options", n["options"], len(options))
+		n["options"] = strings.Join(options[:min(len(options), optionLimit)], " | ")
+		if len(options) > optionLimit {
+			n["options"] = fmt.Sprintf("%s | … %d more, read this ref to see all", n["options"], len(options)-optionLimit)
 		}
 	}
 	o.control(role, n)
@@ -560,9 +558,9 @@ func (o *outline) control(role string, n object) {
 			o.parts = o.parts[:end]
 		}
 		if states := state(role, n); role == "link" && c.name != "" {
-			o.parts = append(o.parts, "["+clip(name, nameLimit)+"]("+ref+")"+states)
+			o.parts = append(o.parts, "["+c.name+"]("+ref+")"+states)
 		} else if c.name != "" {
-			o.parts = append(o.parts, fmt.Sprintf("[%s %q%s](%s)", role, clip(name, nameLimit), states, ref))
+			o.parts = append(o.parts, fmt.Sprintf("[%s %q%s](%s)", role, c.name, states, ref))
 		} else {
 			o.parts = append(o.parts, "["+role+states+"]("+ref+")")
 		}
@@ -581,7 +579,7 @@ func identity(n object) string {
 func state(role string, n object) string {
 	out := ""
 	if value := str(n, "value"); value != "" {
-		out += " = " + clip(value, 60)
+		out += " = " + strings.Join(strings.Fields(value), " ")
 	}
 	if n["filled"] == true {
 		out += " filled"

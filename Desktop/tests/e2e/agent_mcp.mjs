@@ -56,6 +56,8 @@ const pages = {
     <dialog id=d><p>Sure?</p><button onclick="d.close()">Yes</button></dialog></main><script>const say = t => o.textContent = t;
     const send = () => { m.ariaInvalid = !m.value.includes('@'); e.textContent = m.value.includes('@') ? 'sent ' + [m.value, c.value, k.checked] : 'Bad address'; };</script>`,
   '/clock': () => `<p>steady</p><p id=t>morning</p><script>setTimeout(() => t.textContent = 'noon', 800)</script>`,
+  '/full': () => `<title>Full</title><main><button>${'long name '.repeat(20)}€42</button><p><a href=/x>${'long link '.repeat(20)}€43</a></p>
+    <select aria-label=Town>${Array.from({length: 15}, (_, i) => `<option>Town ${i}`).join('')}</select></main>`,
   '/table': () => `<title>Table</title><main><table><tr><th>No<th>City</tr>${Array.from({length: 400}, (_, i) => `<tr><td>N-${i}<td>${i % 9 ? 'Oslo' : 'Turin'}`).join('')}</table><h2>Last part</h2><p>${'word '.repeat(900)}end</p></main>`,
   // A page that tries to talk to the agent and to change what a tool means.
   '/tools': () => `<h1>Tools</h1><script>
@@ -296,6 +298,15 @@ try {
     assert.match(await ok('read', {find: 'turin N-396'}), /N-396 \| Turin/);
     assert.match(await ok('read', {find: 'unicorn'}), /^Nothing here has "unicorn"/);
     assert.match(await ok('read', {find: 'Oslo'}), /\[\d+ more matches: after=\d+\]$/);
+  });
+  await flow('nothing is cut in silence: long names, long lists', async () => {
+    const text = await ok('open', {url: origin + '/full'});
+    assert.match(text, /\[button "long name .*€42"\]\(@\d+\)/);
+    assert.match(text, /\[long link .*€43\]\(@\d+\)/);
+    assert.match(text, /Town 11 \| … 3 more, read this ref to see all\)\]\(@\d+\)/);
+    assert.match(await ok('read', {ref: 'Town'}), /^Town 0\n[^]*Town 14$/);
+    assert.match(await ok('read', {find: 'Town 13'}), /"Town 13" is an option of \[combobox "Town"\]\(@\d+\)/);
+    assert.match(await ok('fill', {fields: [{ref: 'Town', value: 'Town 13'}]}), /= Town 13/);
   });
   await flow('long pages: every line comes once, each part says what is missing', async () => {
     for (const [path, want] of [['/long', Array.from({length: 900}, (_, i) => `Line ${i} 🦊`)],
