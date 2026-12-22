@@ -79,7 +79,6 @@ export function arrival(t: number, square: Eye): {weather: Partial<Weather>, eye
 // change, the burner fires, and the sail becomes the window.
 export const PLAY = 11.4, BURN = 21.6, LANDED = BURN + 15.2;
 export const MORNING = STRIPES;
-export {EVENING} from './tokens.js';
 
 export function journey(t: number, square: Eye) {
   return t < BURN ? opening(t) : arrival(t - BURN, square);
