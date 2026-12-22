@@ -66,7 +66,7 @@ An open address bar does not block shortcuts. A shortcut other than New Tab or F
 | Close Split View (`zen-split-view-unsplit`) | `Cmd+Option+U` | `Ctrl+Alt+U` | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:34` |
 | New Empty Split View (`zen-new-empty-split-view`) | `Cmd+Shift+*` | `Ctrl+Shift+*` | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:35` |
 | Toggle Sidebar's Width (`zen-toggle-sidebar`) | *(unbound)* | *(unbound)* | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:37` |
-| Toggle Library (`zen-library-toggle`) | `Option+Shift+L` | `Alt+Shift+L` | `website` | `src/browser/base/content/zen-keysets.inc.xhtml:38`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:103` |
+| Toggle Library (`zen-library-toggle`) | `Command+Shift+L` (Open; reference: `Option+Shift+L`) | `Ctrl+Shift+L` (Open; reference: `Alt+Shift+L`) | `website` | `src/browser/base/content/zen-keysets.inc.xhtml:38`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:103` |
 | Expand Glance (`zen-glance-expand`) | `Cmd+O` | `Ctrl+O` | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:39` |
 | Toggle Pin Tab (`zen-toggle-pin-tab`) | `Cmd+Shift+D` | `Ctrl+Shift+D` | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:40` |
 | Reset Pinned Tab to Pinned URL (`zen-pinned-tab-reset-shortcut`) | *(unbound)* | *(unbound)* | `ask` | `src/browser/base/content/zen-keysets.inc.xhtml:41` |
