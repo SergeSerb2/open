@@ -27,7 +27,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
-#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/simple_message_box.h"
@@ -42,6 +41,7 @@
 #include "crypto/hash.h"
 #include "open/archive.h"
 #include "open/sidebar_import.h"
+#include "open/tab_actions.h"
 #include "ui/base/base_window.h"
 
 namespace open_desktop {
@@ -136,7 +136,7 @@ void CloseRemoteTab(tabs::TabInterface* tab, const Archived& archived) {
     Archive::For(owner->GetProfile())->File(tab, it->second);
   auto* strip = owner->GetTabStripModel();
   if (strip->count() == 1)
-    chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+    ShowStart(owner);
   strip->CloseTab(tab->GetHandle(), CLOSE_NONE);
 }
 

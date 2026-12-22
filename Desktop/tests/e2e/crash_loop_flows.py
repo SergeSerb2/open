@@ -129,7 +129,7 @@ def exercise(browser, fixtures):
 
     # 3 & 4 & 5. After TWO quick crashes in a row: restore every window, Space,
     #            folder, split and tab, load NO page, show one quiet message in
-    #            the front window only, no Chromium crash bubble.
+    #            each window, no Chromium crash bubble.
     browser.relaunch()
     assert crash_file.exists() and crash_file.read_text().strip() == "3"
 
@@ -165,13 +165,11 @@ def exercise(browser, fixtures):
             info = call("tab.get", tab=tid)
             assert not info["loaded"] and not info["loading"], f"tab {tid} loaded unexpectedly: {info}"
 
-        # Quiet message is visible ONLY in the front window, with no crash bubble.
-        f_state = wait_until(
-            lambda: (s := call("ui.state", window=f_win))["crash_hold"]["visible"] and s,
-            timeout=10, what="crash-hold message in front window",
-        )
-        b_state = call("ui.state", window=b_win)
-        assert not b_state["crash_hold"]["visible"], b_state
+        # Each window holds its page back and says so, whichever is in front.
+        f_state, b_state = (wait_until(
+            lambda: (s := call("ui.state", window=win))["crash_hold"]["visible"] and s,
+            timeout=10, what=f"crash-hold message in window {win}",
+        ) for win in (f_win, b_win))
         assert not f_state["bubbles"] and not b_state["bubbles"], (f_state, b_state)
 
         # Verify exact message copy and zero mention of forbidden brands.
@@ -181,11 +179,15 @@ def exercise(browser, fixtures):
             js="({title: document.querySelector('h1')?.textContent, "
                "body: document.querySelector('p')?.textContent, "
                "button: document.querySelector('button')?.textContent, "
-               "text: document.body.innerText})",
+               "text: document.body.innerText, "
+               "top: document.querySelector('article')?.getBoundingClientRect().top})",
         )
         assert dom["title"] == EXPECTED_TITLE, dom
         assert dom["body"] == EXPECTED_BODY, dom
         assert dom["button"] == EXPECTED_BUTTON, dom
+        # The message stands under the line of the start page.
+        start = f_state["start_page"]
+        assert start["line"] and dom["top"] > start["line_center"]["y"] + 14, (start, dom)
         lower = dom["text"].lower()
         assert "zen" not in lower and "arc" not in lower, dom
         return f_win, b_win
@@ -217,6 +219,10 @@ def exercise(browser, fixtures):
     browser.wait_for_load(split_b, expected_url=fixtures.url("p/split-b"))
     assert not call("tab.get", tab=other_tab)["loaded"]
     assert not call("tab.get", tab=win2_tab)["loaded"]
+    assert call("ui.state", window=second_win)["crash_hold"]["visible"]
+    call("input.click", window=second_win, target={"surface": "page-surface", "selector": "button"})
+    browser.wait_for_load(win2_tab, expected_url=fixtures.url("p/second-window"))
+    assert not call("ui.state", window=second_win)["crash_hold"]["visible"]
     print("PASS points 3 & 4: Load this page loads active split and closes message")
 
     # Crash #3 within window -> clicking any other tab in sidebar closes message and loads it.
@@ -230,6 +236,7 @@ def exercise(browser, fixtures):
     assert not call("tab.get", tab=split_a)["loaded"]
     assert not call("tab.get", tab=split_b)["loaded"]
     assert not call("tab.get", tab=win2_tab)["loaded"]
+    assert call("ui.state", window=second_win)["crash_hold"]["visible"]
     print("PASS point 4: clicking any tab loads it and closes message")
 
     # Crash #4 within window -> relaunch WITH a command-line URL: external link

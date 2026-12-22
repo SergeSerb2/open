@@ -500,7 +500,7 @@ def panel_click(b: Any, window: int, surface: str, selector: str) -> None:
         # DOM layout can precede the next native input-region update.
         try:
             b.call("input.click", window=window, target={
-                "surface": surface, "tab": active_tab_id(b, window), "selector": selector})
+                "surface": surface, "selector": selector})
         except ProtocolError as error:
             if error.code == "not_visible":
                 return False

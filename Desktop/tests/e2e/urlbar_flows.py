@@ -756,10 +756,12 @@ class Flows(BrowserFlows):
             assert self.state()["content"]["tab"] != tab
         # The last tab of a window takes the bar of that window with it.
         peer = self.call("window.new", synced=False)["window"]
+        last = self.call("tab.open", window=peer, url=self.fixtures.url("p/last"))["tab"]
+        self.browser.wait_for_load(last, expected_url=self.fixtures.url("p/last"))
         self.call("input.key", window=peer, chord="Accel+L")
         self.call("input.type", window=peer, text="closing")
         assert self.call("ui.state", window=peer)["urlbar"]["open"]
-        self.call("tab.close", tab=self.call("ui.state", window=peer)["content"]["tab"])
+        self.call("tab.close", tab=last)
 
         def ended():
             try:

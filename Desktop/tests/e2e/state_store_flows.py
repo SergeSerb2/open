@@ -18,7 +18,7 @@ from order_flows import Orders
 from protocol import ProtocolError, wait_until
 from scenarios.p0 import (bootstrap_start, find_folder_in_tree, find_space, flatten_tree_tabs,
                           wait_durable, withhold_open_session)
-from scenarios.p1 import active_tab_id, lib_element, set_click
+from scenarios.p1 import lib_element, set_click
 from sync_flows import ControlFailure, new_id, record, remove, snapshot
 
 LOG_TO_STDERR = "--enable-logging=stderr"
@@ -422,7 +422,7 @@ class Flows:
         kept = []
         for name in ("one", "two"):
             peer = self.call("window.new", synced=True)["window"]
-            unused = active_tab_id(self.browser, peer)
+            unused = self.call("tab.open", window=peer, url="chrome://newtab/")["tab"]
             assert self.call("tab.get", tab=unused)["kind"] == "normal"
             kept.append(self.page(name, window=peer))
             if self.negative:
@@ -998,10 +998,8 @@ class Flows:
             self.call("tab.set_kind", tab=tab, kind="pinned")
         # The only tab of its window is one of the panes.
         peer = self.call("window.new", synced=True)["window"]
-        unused = active_tab_id(self.browser, peer)
         far = self.page("far", window=peer)
         self.call("tab.set_kind", tab=far, kind="pinned")
-        self.call("tab.close", tab=unused)
         wait_durable(self.browser, [self.root, a, b, c, far])
         self.browser.quit()
         doc = json.loads(self.store.read_text())

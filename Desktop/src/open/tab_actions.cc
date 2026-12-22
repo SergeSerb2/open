@@ -3,6 +3,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <utility>
@@ -12,13 +13,16 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/simple_message_box.h"
+#include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -33,9 +37,11 @@
 #include "content/public/browser/web_contents.h"
 #include "open/archive.h"
 #include "open/basics.h"
+#include "open/little_window.h"
 #include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
+#include "open/start_page.h"
 #include "ui/base/base_window.h"
 #include "ui/base/accelerators/accelerator.h"
 
@@ -44,6 +50,17 @@ namespace {
 
 bool creating_unsynced_window = false;
 bool creating_little_window = false;
+
+void ShowEmpty(BrowserWindowInterface* window, const Space& space) {
+  auto& spaces = WindowSpaces::From(window);
+  spaces.ClearPlaceholder(window);
+  spaces.SelectEmpty(space);
+  spaces.calendar_anchor.clear();
+  spaces.EnsureBlank(window, /*select=*/true);
+  // Empty-to-empty switches reuse the selected contents. There may be no
+  // native activation notification to publish the new Space.
+  spaces.Save(window);
+}
 
 // Selects another tab before `tab` leaves the Space together with `leaving`.
 void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
@@ -66,7 +83,7 @@ void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
   } else if (spaces.Locked(spaces.active())) {
     spaces.EnsureBlank(window, /*select=*/true);
   } else {
-    chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+    ShowStart(window);
   }
 }
 
@@ -146,6 +163,16 @@ bool ValidSpace(const std::string& name,
          name.size() <= 400 && (!icon || icon->size() <= 64);
 }
 
+void ShowStart(BrowserWindowInterface* window) {
+  auto* spaces = WindowSpaces::MaybeFrom(window);
+  if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL || !spaces ||
+      spaces->little() || !OwnsNewTab(window->GetProfile())) {
+    chrome::AddTabAt(window, GURL(), -1, true);
+    return;
+  }
+  ShowEmpty(window, *spaces->Find(spaces->active()));
+}
+
 void InitializeWindow(BrowserWindowInterface* window) {
   if (CreatingLittleWindow())
     WindowSpaces::From(window).MarkLittle();
@@ -159,7 +186,20 @@ bool CreatingLittleWindow() {
   return creating_little_window;
 }
 
+BrowserWindowInterface* RestoreWaitingSession(Profile* profile) {
+  if (profile->IsOffTheRecord())
+    return nullptr;
+  auto* service = SessionServiceFactory::GetForProfile(profile);
+  if (!service || service->had_window() ||
+      !service->RestoreIfNecessary(StartupTabs(), /*restore_apps=*/false))
+    return nullptr;
+  return RegularWindow(profile);
+}
+
 BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little) {
+  // Before the marks below, which would also apply to the restored windows.
+  if (!little)
+    RestoreWaitingSession(profile);
   base::AutoReset<bool> popup(&creating_little_window, little);
   base::AutoReset<bool> unsynced(&creating_unsynced_window, true);
   return chrome::OpenEmptyWindow(profile, false);
@@ -633,6 +673,50 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   return true;
 }
 
+bool LacksPageFor(BrowserWindowInterface* window, int command) {
+  static constexpr auto kPageCommands = std::to_array<int>(
+      {IDC_BACK,
+       IDC_FORWARD,
+       IDC_RELOAD,
+       IDC_RELOAD_BYPASSING_CACHE,
+       IDC_RELOAD_CLEARING_CACHE,
+       IDC_STOP,
+       IDC_DUPLICATE_TAB,
+       IDC_MOVE_TAB_TO_NEW_WINDOW,
+       IDC_WINDOW_PIN_TAB,
+       IDC_WINDOW_MUTE_SITE,
+       IDC_BOOKMARK_THIS_TAB,
+       IDC_READING_LIST_MENU_ADD_TAB,
+       IDC_SHOW_READING_MODE,
+       IDC_SHOW_TRANSLATE,
+       IDC_FIND,
+       IDC_FIND_NEXT,
+       IDC_FIND_PREVIOUS,
+       IDC_PRINT,
+       IDC_BASIC_PRINT,
+       IDC_SAVE_PAGE,
+       IDC_ZOOM_PLUS,
+       IDC_ZOOM_NORMAL,
+       IDC_ZOOM_MINUS,
+       IDC_COPY_URL,
+       IDC_EMAIL_PAGE_LOCATION,
+       IDC_QRCODE_GENERATOR,
+       IDC_ROUTE_MEDIA,
+       IDC_SEND_TAB_TO_SELF,
+       IDC_SHARING_HUB,
+       IDC_SHARING_HUB_SCREENSHOT,
+       IDC_CREATE_SHORTCUT,
+       IDC_INSTALL_PWA,
+       IDC_VIEW_SOURCE,
+       IDC_DEV_TOOLS,
+       IDC_DEV_TOOLS_CONSOLE,
+       IDC_DEV_TOOLS_INSPECT,
+       IDC_DEV_TOOLS_TOGGLE});
+  const auto* contents = window->GetTabStripModel()->GetActiveWebContents();
+  return contents && OpenTabData::IsLockTab(contents) &&
+         std::ranges::contains(kPageCommands, command);
+}
+
 std::string SplitWithNewTab(Panes panes, std::string_view layout) {
   if (panes.empty())
     return "invalid-split";
@@ -754,13 +838,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     if (essential)
       spaces.Selected(last);
   } else {
-    spaces.ClearPlaceholder(window);
-    spaces.SelectEmpty(space);
-    spaces.calendar_anchor.clear();
-    spaces.EnsureBlank(window, /*select=*/true);
-    // Empty-to-empty switches reuse the selected contents. There may be no
-    // native activation notification to publish the new Space.
-    spaces.Save(window);
+    ShowEmpty(window, space);
   }
 }
 
@@ -812,7 +890,7 @@ bool DeleteSpace(BrowserWindowInterface* window,
     auto* owner = tab->GetBrowserWindowInterface();
     auto* strip = owner->GetTabStripModel();
     if (strip->count() == 1)
-      chrome::NewTab(owner, NewTabTypes::kNoUserAction);
+      ShowStart(owner);
     strip->CloseTab(handle, close_types);
   }
   // A page can veto close in beforeunload. Retain the Space if any owned

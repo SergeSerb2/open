@@ -1,0 +1,83 @@
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -233,7 +233,7 @@
+ #if BUILDFLAG(IS_MAC)
+       // On OSX, a new window should not start a new session if it was opened
+       // from the dock or the menubar.
+-      && !app_controller_mac::IsOpeningNewWindow()
++      && (!had_window_ || !app_controller_mac::IsOpeningNewWindow())
+ #endif  // BUILDFLAG(IS_MAC)
+   ) {
+     return true;
+@@ -541,6 +541,7 @@
+ 
+   has_open_trackable_browsers_ = true;
+   move_on_new_browser_ = true;
++  had_window_ = true;
+ 
+   ScheduleCommand(CreateSetWindowTypeCommand(window_id, window_type));
+ }
+@@ -626,13 +627,15 @@
+     sessions::TabRestoreService* tab_restore_service =
+         TabRestoreServiceFactory::GetForProfileIfExisting(profile());
+ 
+-    if (ShouldTriggerSessionRestoreForBrowser(browser) &&
++    if ((!had_window_ || ShouldTriggerSessionRestoreForBrowser(browser)) &&
+         pref.ShouldRestoreLastSession() &&
+         (!tab_restore_service || !tab_restore_service->IsRestoring())) {
+       SessionRestore::RestoreSession(
+           profile(), browser,
+           SessionRestore::RESTORE_BROWSER |
+               (browser ? 0 : SessionRestore::ALWAYS_CREATE_TABBED_BROWSER) |
++              // The Dock's New Window needs a window when this returns.
++              (browser || had_window_ ? 0 : SessionRestore::SYNCHRONOUS) |
+               (restore_apps ? SessionRestore::RESTORE_APPS : 0),
+           startup_tabs);
+       return true;
+@@ -716,6 +719,7 @@
+     // SetWindowType messages. Set these here to make sure our state is correct.
+     has_open_trackable_browsers_ = true;
+     move_on_new_browser_ = true;
++    had_window_ = true;
+   }
+   command_storage_manager()->StartSaveTimer();
+ }
+--- a/chrome/browser/sessions/session_service.h
++++ b/chrome/browser/sessions/session_service.h
+@@ -85,6 +85,11 @@
+   // know whether the caller intends for us to restore apps or not.
+   bool RestoreIfNecessary(const StartupTabs& startup_tabs, bool restore_apps);
+ 
++  // Whether a window that belongs in the session has opened in this run. Until
++  // then the file of the last run is its only copy, and any window opened
++  // without a restore replaces it.
++  bool had_window() const { return had_window_; }
++
+   // Moves the current session to the last session. This is useful when a
+   // checkpoint occurs, such as when the user launches the app and no tabbed
+   // browsers are running.
+@@ -293,6 +298,8 @@
+   // on current/last session.
+   bool move_on_new_browser_ = false;
+ 
++  bool had_window_ = false;
++
+   // For browser_tests, since we want to simulate the browser shutting down
+   // without quitting.
+   bool force_browser_not_alive_with_no_windows_ = false;
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1031,6 +1031,13 @@
+     return nullptr;
+   }
+ 
++  if (!open_desktop::CreatingLittleWindow()) {
++    if (auto* restored = open_desktop::RestoreWaitingSession(profile)) {
++      restored->GetWindow()->Show();
++      return restored;
++    }
++  }
++
+   BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL, profile,
+                                    true);
+   params.should_trigger_session_restore = should_trigger_session_restore;

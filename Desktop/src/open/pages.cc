@@ -16,6 +16,7 @@
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/sidebar_store.h"
+#include "open/start_page.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -51,11 +52,14 @@ void ShowPage(BrowserWindowInterface* window, const char* url) {
     Load(window, url, Disposition::kNewForegroundTab);
 }
 
-// The selected tab, if it is a new one that nobody has used.
+// True if the window shows the start page, or a new tab that nobody has used.
 bool HasBlankTab(BrowserWindowInterface* window) {
   auto* tab = window->GetTabStripModel()->GetActiveTab();
-  return tab && !OpenTabData::From(tab).lock_tab() &&
-         OpenTabData::UnusedNewTab(tab);
+  if (!tab)
+    return false;
+  return OpenTabData::From(tab).lock_tab()
+             ? ShowsStartPage(window, tab->GetContents())
+             : OpenTabData::UnusedNewTab(tab);
 }
 
 void OpenNews(base::WeakPtr<BrowserWindowInterface> window) {

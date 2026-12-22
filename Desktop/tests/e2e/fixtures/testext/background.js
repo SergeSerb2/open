@@ -57,6 +57,10 @@ async function handleQuery(msg) {
     }
     return list;
   }
+  if (q === "valid") {
+    const found = await Promise.all(msg.ids.map(id => api.tabs.get(id).then(() => id, () => null)));
+    return found.filter(id => id !== null);
+  }
   if (q === "active") {
     const filter = { active: true };
     if (msg.windowId !== undefined && msg.windowId !== null) {

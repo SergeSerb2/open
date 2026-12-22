@@ -12,7 +12,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import wait_until
 from scenarios.p0 import bootstrap_start, find_folder_in_tree, find_space, flatten_tree_tabs
-from scenarios.p1 import active_tab_id, lib_element, panel_read
+from scenarios.p1 import lib_element, panel_read
 
 
 class Orders:
@@ -23,9 +23,8 @@ class Orders:
         self.window, self.space, self.root = bootstrap_start(browser, fixtures)
         self.call("pref.set", name="device_sync.normal_tabs", value=True)
         self.peer = self.call("window.new", synced=True)["window"]
-        self.remote = active_tab_id(browser, self.peer)
         url = fixtures.url("p/peer")
-        self.call("tab.navigate", tab=self.remote, url=url)
+        self.remote = self.call("tab.open", window=self.peer, url=url)["tab"]
         browser.wait_for_load(self.remote, expected_url=url)
         self.call("window.focus", window=self.window)
 
