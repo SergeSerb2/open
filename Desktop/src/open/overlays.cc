@@ -42,6 +42,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
@@ -898,6 +899,7 @@ class Host : public views::View,
              public views::ViewTargeterDelegate,
              public views::FocusChangeListener,
              public views::WidgetObserver,
+             public TabStripModelObserver,
              public SidebarOverlayDelegate,
              public PeekUndoHost,
              public mojom::ContextMenuHandler,
@@ -922,6 +924,7 @@ class Host : public views::View,
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
     widget_.Observe(view_->GetWidget());
+    window()->GetTabStripModel()->AddObserver(this);
     if (WindowSpaces::From(window()).little()) {
       close_field_ = AddChildView(std::make_unique<views::LabelButton>(
           base::BindRepeating([](Host* host) { host->GetWidget()->Close(); },
@@ -1172,6 +1175,12 @@ class Host : public views::View,
     if (auto* sidebar = VisibleSidebar(view_))
       views::View::ConvertPointToScreen(sidebar, &point);
     return point;
+  }
+  // The window closes. TabChanged() does not run without a tab, and there is no
+  // page that could get the focus back.
+  void TabStripEmpty() override {
+    if (auto* open = bar())
+      open->Retire();
   }
   void OnFocusManagerDestroying(views::FocusManager*) override {
     focus_.Reset();
@@ -1439,7 +1448,13 @@ class Host : public views::View,
     auto value = newtab  ? saved_query
                  : blank ? std::u16string()
                          : base::UTF8ToUTF16(url.spec());
-    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), 0)
+    // Below the other surfaces, but above a bar that still plays its exit.
+    size_t position = 0;
+    for (size_t i = 0; i < children().size(); ++i) {
+      if (views::IsViewClass<Urlbar>(children()[i]))
+        position = i + 1;
+    }
+    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), position)
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
@@ -2143,10 +2158,10 @@ void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
   // A draft that stays in the address pill keeps only what the user typed.
   if (retain && field->GetText() != host->bar()->typed())
     field->SetUserText(host->bar()->typed(), false);
+  auto* bar = host->bar();
+  bar->Retire();
   if (reason == UrlbarClose::kReplace) {
-    auto removed = host->RemoveChildViewT(host->bar());
-  } else {
-    host->bar()->Retire();
+    auto removed = host->RemoveChildViewT(bar);
   }
   if (newtab)
     WindowSpaces::From(host->window()).NotifyChanged();

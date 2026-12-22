@@ -72,11 +72,15 @@ def state(folder: Path):
             for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
-def read(folder: Path):
-    """The reader's result. A crash or a sanitizer report is a failure."""
+def read(folder: Path, large=False):
+    """The reader's result. A crash or a sanitizer report is a failure.
+
+    A large file takes the address sanitizer 100 times as long with its check
+    for stack use after return, so `large` leaves out that one check."""
     with tempfile.TemporaryDirectory(prefix="tmp-", dir=COPIES.name) as tmp:
         done = subprocess.run([READER, folder], capture_output=True, text=True, timeout=30,
-                              env=dict(os.environ, TMPDIR=tmp))
+                              env=dict(os.environ, TMPDIR=tmp,
+                                       **({"ASAN_OPTIONS": "detect_stack_use_after_return=0"} if large else {})))
         left = os.listdir(tmp)
     if done.returncode or done.stderr or left:
         raise AssertionError(f"exit {done.returncode}, left {left}: {done.stderr[:600]}")
@@ -93,13 +97,13 @@ class Case:
             item = source / name
             (shutil.copytree if item.is_dir() else shutil.copy2)(item, self.dir / name)
 
-    def run(self, doc=None, raw=None):
+    def run(self, doc=None, raw=None, large=False):
         if doc is not None:
             raw = pack(json.dumps(doc).encode())
         if raw is not None:
             (self.dir / MAIN).write_bytes(raw)
         try:
-            return read(self.dir)
+            return read(self.dir, large)
         finally:
             shutil.rmtree(self.dir)
 
@@ -306,6 +310,85 @@ def older_copy_and_sync_off(source):
     (c.dir / MAIN).unlink()
     (c.dir / "sessionstore.jsonlz4").write_bytes(pack(json.dumps(session).encode()))
     assert c.run() is None
+
+
+@case
+def windows_that_repeat_everything(source):
+    """Each window of a session has a copy of the Spaces, folders and synced tabs."""
+    def run(spaces=30, folders=300, tabs=2000, windows=4):
+        window = {"spaces": [{"uuid": f"s{i}", "name": f"S{i}"} for i in range(spaces)],
+                  "folders": [{"id": f"f{i}", "name": f"F{i}", "workspaceId": "s0", "isLiveFolder": i == 0}
+                              for i in range(folders)],
+                  "tabs": [tab(f"empty-{i}", zenIsEmpty=True, groupId=f"f{i}") for i in range(folders)] +
+                          [tab(i, zenWorkspace="s1") for i in range(tabs)]}
+        session = {"version": ["sessionrestore", 1],
+                   "windows": [{**window, "tabs": window["tabs"] + [tab(f"own-{i}")]} for i in range(windows)]}
+        c = Case(source)
+        (c.dir / MAIN).unlink()
+        (c.dir / "sessionstore.jsonlz4").write_bytes(pack(json.dumps(session).encode()))
+        return c.run(large=True)
+    r = run()
+    assert (len(r["spaces"]), len(r["folders"]), len(r["tabs"])) == (30, 300, 2004), r and len(r["tabs"])
+    assert list(r["skipped_tabs"].values()) == [1], r["skipped_tabs"]
+    # The limits count what is left: at the limit, and one over it.
+    assert run(spaces=100, folders=1000, tabs=4998, windows=2)
+    for over in ({"spaces": 101}, {"folders": 1001}, {"tabs": 4999, "windows": 2}):
+        assert run(**over) is None, over
+
+
+@case
+def hostile_icons(source):
+    """Small rows that name large icons again and again do not fill the memory."""
+    png = b"\x89PNG\r\n\x1a\n"
+
+    def run(tabs, fill):
+        c = Case(source, only_sidebar=False)
+        c.doc["tabs"], c.doc["folders"], c.doc["splitViewData"] = [tab(i) for i in range(tabs)], [], []
+        for old in c.dir.glob("favicons.sqlite*"):
+            old.unlink()
+        shutil.copy(source.parent / "closed" / "favicons.sqlite", c.dir)
+        db = sqlite3.connect(c.dir / "favicons.sqlite")
+        for table in ("moz_icons_to_pages", "moz_pages_w_icons", "moz_icons"):
+            db.execute(f"DELETE FROM {table}")
+        fill(db)
+        db.commit()
+        db.close()
+        return c.run(c.doc)
+
+    def icon(db, key, data, url="https://e.example/i"):
+        db.execute("INSERT INTO moz_icons(id,icon_url,fixed_icon_url_hash,width,data) VALUES(?,?,?,32,?)",
+                   (key, f"{url}{key}", key, data))
+
+    def pages(db, rows):
+        db.executemany("INSERT INTO moz_pages_w_icons(id,page_url,page_url_hash) VALUES(?,?,?)",
+                       [(key, f"https://e.example/{page}", key) for key, page in rows])
+
+    def links(db, rows):
+        db.executemany("INSERT INTO moz_icons_to_pages(page_id,icon_id) VALUES(?,?)", rows)
+
+    def one_page_many_rows(db):
+        icon(db, 1, png.ljust(65536, b"x"))
+        pages(db, [(i, 0) for i in range(1, 100001)])
+        links(db, [(i, 1) for i in range(1, 100001)])
+    r = run(1, one_page_many_rows)
+    assert r["icons"] == 1 and len(r["tabs"]) == 1, r["icons"]
+
+    def many_pages_one_icon(db):
+        icon(db, 1, png.ljust(65536, b"x"))
+        pages(db, [(i + 1, i) for i in range(2000)])
+        links(db, [(i + 1, 1) for i in range(2000)])
+    r = run(2000, many_pages_one_icon)
+    assert 0 < r["icon_bytes"] <= 32 << 20 and len(r["tabs"]) == 2000, r["icon_bytes"]
+
+    def unusable(db):
+        icon(db, 1, png.ljust(65537, b"x"))
+        icon(db, 2, b"<svg>" * 9)
+        icon(db, 3, png + b"x", "https://e.example/" + "i" * 65536)
+        icon(db, 4, png + b"good")
+        pages(db, [(1, 0)])
+        links(db, [(1, i) for i in range(1, 5)])
+    r = run(1, unusable)
+    assert (r["icons"], r["icon_bytes"]) == (1, len("https://e.example/i4") + 12), (r["icons"], r["icon_bytes"])
 
 
 @case

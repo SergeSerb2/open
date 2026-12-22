@@ -1,20 +1,33 @@
 #ifndef OPEN_URLBAR_H_
 #define OPEN_URLBAR_H_
 
-#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/timer/timer.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_match.h"
 #include "open/floating_view.h"
 
 class OmniboxView;
 
 namespace open_desktop {
+
+// One result. The page draws `shown`. Enter and Delete use `match` of the same
+// row, so they cannot act on another result that has the same ID.
+struct UrlbarRow {
+  mojom::UrlbarResultPtr shown;
+  // Null when the row does not come from autocomplete.
+  std::unique_ptr<AutocompleteMatch> match;
+
+  mojom::UrlbarResult& operator*() const { return *shown; }
+  mojom::UrlbarResult* operator->() const { return shown.get(); }
+};
 
 using UrlbarBase = FloatingPage<mojom::UrlbarHandler, mojom::UrlbarPage>;
 class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
@@ -39,8 +52,10 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void Update() override;
   bool Key(int code, int modifiers);
   void Dismiss() override;
-  // Plays the exit and then removes this view. The bar stops accepting input
-  // at once, and a new one can open before the exit ends.
+  // Ends the bar: its results, pending callbacks, edit menu, buttons and page
+  // input stop here, and nothing can show it again. The view stays until its
+  // exit has played, and a new bar can open before that. Each way to close the
+  // bar comes through here. Use only copies of its data afterwards.
   void Retire();
   bool newtab() const { return model_->newtab; }
   bool in_search_mode() const {
@@ -60,7 +75,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   static bool Run(BrowserView* owner, std::string_view id);
 
  private:
-  using Rows = std::vector<mojom::UrlbarResultPtr>;
+  using Rows = std::vector<UrlbarRow>;
 
   OmniboxView* field() const;
   void OnResultChanged(AutocompleteController*, bool) override;
@@ -75,6 +90,7 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   Rows Suggestions();
   // Shows the rest of the first result's address in the field, selected.
   void Complete();
+  void DropCompletion();
   // The site that Tab searches for the current text.
   std::optional<Site> FindSite() const;
   GURL SiteSearchUrl() const;
@@ -91,10 +107,14 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void ClearSearchMode() override;
   void ClickNotification(uint32_t revision, uint32_t index) override;
 
+  // Without the results, which are in `rows_`.
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
   std::unique_ptr<AutocompleteController> autocomplete_;
-  // Matches behind the URL rows, by row ID.
-  std::map<std::string, AutocompleteMatch> matches_;
+  base::ScopedObservation<AutocompleteController,
+                          AutocompleteController::Observer>
+      autocomplete_observation_{this};
+  // The matches point to providers of `autocomplete_`.
+  Rows rows_;
   std::u16string typed_;
   // The query to restore when Backspace leaves a search mode.
   std::u16string before_mode_;
@@ -108,7 +128,6 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   // The first result becomes the selection as soon as there is one.
   bool select_first_ = false;
   bool starting_ = false;
-  bool retired_ = false;
   uint32_t revision_ = 0;
   std::vector<Button> buttons_;
   base::CallbackListSubscription spaces_changed_;

@@ -1,0 +1,46 @@
+--- a/ui/views/controls/textfield/textfield.cc
++++ b/ui/views/controls/textfield/textfield.cc
+@@ -680,6 +680,11 @@
+   model_->ClearEditHistory();
+ }
+ 
++void Textfield::CloseContextMenu() {
++  menu_weak_ptr_factory_.InvalidateWeakPtrs();
++  context_menu_runner_.reset();
++}
++
+ void Textfield::SetObscuredGlyphSpacing(int spacing) {
+   GetRenderText()->SetObscuredGlyphSpacing(spacing);
+ }
+@@ -1337,7 +1342,7 @@
+   ui::Clipboard::GetForCurrentThread()->GetAllAvailableFormats(
+       ui::ClipboardBuffer::kCopyPaste, data_dst,
+       base::BindOnce(&Textfield::ShowContextMenuForViewImplComplete,
+-                     weak_ptr_factory_.GetWeakPtr(), point, source_type));
++                     menu_weak_ptr_factory_.GetWeakPtr(), point, source_type));
+ }
+ 
+ void Textfield::ShowContextMenuForViewImplComplete(
+--- a/ui/views/controls/textfield/textfield.h
++++ b/ui/views/controls/textfield/textfield.h
+@@ -345,6 +345,10 @@
+   // Clears Edit history.
+   void ClearEditHistory();
+ 
++  // Cancels the context menu, or a request to show it that still waits for the
++  // clipboard.
++  void CloseContextMenu();
++
+   // Set extra spacing placed between glyphs; used for obscured text styling.
+   void SetObscuredGlyphSpacing(int spacing);
+ 
+@@ -1022,6 +1026,9 @@
+ 
+   // Used to bind drop callback functions to this object.
+   base::WeakPtrFactory<Textfield> drop_weak_ptr_factory_{this};
++
++  // Used to bind the request to show the context menu.
++  base::WeakPtrFactory<Textfield> menu_weak_ptr_factory_{this};
+ };
+ 
+ BEGIN_VIEW_BUILDER(VIEWS_EXPORT, Textfield, View)
