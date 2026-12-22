@@ -2012,6 +2012,14 @@ svg[filled] {
   z-index: 10;
   pointer-events: none;
 
+  /* On the dark color of a Space, a gray row would look brown. */
+  &[space-theme] {
+    --open-drag-surface: light-dark(
+      color-mix(in srgb, var(--open-accent) 6%, white),
+      color-mix(in srgb, var(--open-accent) 34%, rgb(58, 58, 60))
+    );
+  }
+
   /* Holding at a side edge: the next Space comes from there. */
   &::before,
   &::after {
@@ -2071,7 +2079,7 @@ svg[filled] {
     box-shadow:
       0 0 0 0.5px rgba(0, 0, 0, 0.12),
       0 6px 18px rgba(0, 0, 0, 0.22);
-    transition: box-shadow var(--open-drag-motion);
+    transition: box-shadow var(--open-drag-motion), background-color var(--open-drag-motion);
 
     @starting-style {
       box-shadow: 0 0 0 0 transparent, 0 0 0 transparent;

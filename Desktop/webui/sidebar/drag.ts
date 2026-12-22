@@ -329,9 +329,6 @@ export class TabDrag {
     this.session = {
       ...start, space: page.id, scroll: page.scroll, scrollTop: page.scroll.scrollTop, opened: new Set(), target: null, order: "",
     };
-    const theme = page.space.style.getPropertyValue("--open-accent");
-    this.layer.toggleAttribute("space-theme", page.space.hasAttribute("space-theme"));
-    this.layer.style.setProperty("--open-accent", theme);
     this.parts.sidebar.setAttribute("dragging", start.phase);
     document.documentElement.toggleAttribute("dragging-tab", true);
     this.measure();
@@ -441,6 +438,9 @@ export class TabDrag {
     }
     const page = this.parts.page();
     const again = this.measured === page.id;
+    // The lifted row takes the color of the Space that it is over.
+    this.layer.toggleAttribute("space-theme", page.space.hasAttribute("space-theme"));
+    this.layer.style.setProperty("--open-accent", page.space.style.getPropertyValue("--open-accent"));
     this.glide.run(again ? this.look() : [], this.moves, () => {
       this.glide.stop();
       const ids = new Set(session.ids);
