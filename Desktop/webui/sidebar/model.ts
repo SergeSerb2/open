@@ -32,6 +32,8 @@ export interface Tab {
   readonly splitId?: string | null;
   // Live Folder managed item sublabel (zen-show-sublabel).
   readonly sublabel?: string | null;
+  // The top Peek of this tab: a badge with the favicon of its page.
+  readonly peek?: { readonly favicon: string | null; readonly title: string } | null;
 }
 
 export interface LiveFolderState {

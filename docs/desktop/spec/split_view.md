@@ -2,6 +2,10 @@
 
 Source dirs: `src/zen/split-view/`, `src/zen/common/actors/ZenContentHandlerChild.sys.mjs`, `src/zen/drag-and-drop/ZenDragAndDrop.js`. Zen tests: 8 files (see ../zen-browser-tests.md#area-split_view).
 
+## Open Desktop: movement
+
+The rest of this file describes Zen. In Open, the panes of a split move as one: a new pane opens from its outer edge while the others give way (200 ms), and a closed pane goes back to it (150 ms). Each page gets its final layout once; a page that becomes smaller keeps its old layout under a clip until the movement ends. A drag of the divider resizes the pages directly. With reduced motion the panes fade for 100 ms and do not move.
+
 ## Behaviors
 
 B1. Splitting 2 to 4 visible, non-empty tabs (via shortcut, tab context menu, or drag) → creates a split-view tab group (`split-view-group`), sets `zen-split-view="true"` on `#tabbrowser-tabpanels` and `#tabbrowser-tabbox`, marks each tab with `split-view="true"`, marks each pane container with `is-zen-split="true"` and `zen-split="true"`, activates every pane's docShell simultaneously, and positions each pane via percentage CSS `inset` computed from a recursive layout tree (`nsSplitNode` / `nsSplitLeafNode`). (`src/zen/split-view/ZenViewSplitter.mjs:93`, `src/zen/split-view/ZenViewSplitter.mjs:1529-1635`, `src/zen/split-view/ZenViewSplitter.mjs:1698-1738`, `src/zen/split-view/ZenViewSplitter.mjs:2105-2162`, `src/zen/split-view/ZenViewSplitter.mjs:2332-2360`)

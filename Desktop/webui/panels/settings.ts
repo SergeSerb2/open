@@ -55,7 +55,8 @@ interface SettingsPrefs {
   default_external_route: string;
   little_shortcut: string;
   glance_modifier: string;
-  glance_essential_links: boolean;
+  peek_other_sites: boolean;
+  peek_shift_click: boolean;
   window_drag_enabled: boolean;
   loading_indicator: boolean;
   gpc_enabled: boolean;
@@ -906,20 +907,29 @@ function buildPanesOnce(): void {
     littleCard.appendChild(scRow);
     pane.appendChild(littleCard);
 
-    const glanceCard = el('div', 'card');
-    glanceCard.appendChild(el('div', 'card-title', 'Glance'));
+    const peekCard = el('div', 'card');
+    peekCard.appendChild(el('div', 'card-title', 'Peek'));
+    peekCard.appendChild(makeToggleRow(
+        'peek-other-sites',
+        'Open links to other sites in Peek',
+        'For links in pinned tabs and Essentials. Sign-in pages open in their own tab.',
+        'peek_other_sites'));
+    peekCard.appendChild(makeToggleRow(
+        'peek-shift',
+        'Open links in Peek with Shift+click',
+        'When this is off, Shift+click opens a new window.',
+        'peek_shift_click'));
     const modRow = el('div', 'setting-row');
-    modRow.dataset['searchText'] = 'glance activation modifier click link preview';
+    modRow.dataset['searchText'] = 'peek activation modifier click link preview';
     const modText = el('div', 'row-text');
-    modText.appendChild(el('span', 'row-label', 'Activation modifier'));
-    modText.appendChild(el('span', 'row-desc', 'Hold this modifier key while clicking a link to open it in Glance.'));
+    modText.appendChild(el('span', 'row-label', 'Other click modifier'));
+    modText.appendChild(el('span', 'row-desc', 'Hold this key and click a link to open it in Peek.'));
     const modGroup = el('div', 'controls-row');
     modGroup.id = 'pref-glance-modifier';
     const mac = isMacPlatform();
     for (const [val, label] of [
       ['alt', mac ? 'Option' : 'Alt'],
       ['ctrl', 'Ctrl'],
-      ['shift', 'Shift'],
       ['meta', mac ? 'Cmd' : 'Super'],
       ['none', 'Off'],
     ] as const) {
@@ -930,14 +940,8 @@ function buildPanesOnce(): void {
       modGroup.appendChild(btn);
     }
     modRow.append(modText, modGroup);
-    glanceCard.appendChild(modRow);
-
-    glanceCard.appendChild(makeToggleRow(
-        'glance-essential',
-        'Open external links from Essentials in Glance',
-        'Keep Essential tabs focused while previewing outbound links.',
-        'glance_essential_links'));
-    pane.appendChild(glanceCard);
+    peekCard.appendChild(modRow);
+    pane.appendChild(peekCard);
 
     const routeCard = el('div', 'card');
     routeCard.appendChild(el('div', 'card-title', 'Space Routing'));
@@ -1826,7 +1830,9 @@ function syncControls(): void {
   const glanceGroup = document.getElementById('pref-glance-modifier');
   if (glanceGroup) {
     for (const btn of glanceGroup.querySelectorAll<HTMLButtonElement>('[data-glance-mod]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset['glanceMod'] === p.glance_modifier));
+      // Shift has its own switch. A choice of it from an earlier version is off.
+      const modifier = p.glance_modifier === 'shift' ? 'none' : p.glance_modifier;
+      btn.setAttribute('aria-pressed', String(btn.dataset['glanceMod'] === modifier));
     }
   }
 

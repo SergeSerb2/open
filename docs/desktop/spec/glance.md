@@ -2,6 +2,25 @@
 
 Source dirs: `src/zen/glance/`, `src/zen/common/actors/ZenContentHandlerChild.sys.mjs`, `src/zen/common/actors/ZenContentHandlerParent.sys.mjs`. Zen tests: 8 files (see ../zen-browser-tests.md#area-glance).
 
+## Open Desktop: Peek
+
+The rest of this file describes Zen. By decision 23, Open has one link preview, named **Peek**. Code names, action IDs and the `glance` fields of the protocol stay. Open differs from Zen as follows.
+
+| Subject | Open |
+| --- | --- |
+| Shift+click | Opens a link in a Peek. Settings has a switch for it. |
+| Second key | Option/Alt, Control or Command, or off (`glance.activation_modifiers`). |
+| By itself | A plain click in a pinned tab, an Essential or a Peek, when the link goes to another registrable domain. Never for sign-in pages: known sign-in hosts, OAuth and SAML paths and parameters, in either direction. Settings has a switch for it. |
+| Stack | Up to 5. In a full stack the top page follows the link itself. |
+| Close | One Escape closes the top Peek. "Peek closed" with Undo stays for 5 seconds. Until then the page is kept, muted, and Undo shows it again without a load. A page that asks before it closes is closed at once; Undo then loads its history again. |
+| Split | Works from an Essential too. The Essential stays in its place; a copy of its page takes the left pane. |
+| Sidebar | The favicon of the top Peek is a badge on the row of its source. |
+| Opening | 200 ms. The page is laid out once at its final size and grows from the link as a transformed layer. Until its first paint the card has the page's background color, or the theme's; after 150 ms it shows the host name. |
+| Closing | 150 ms, back to the link. A new command takes over from the current position. |
+| Reduced motion | A 100 ms fade without movement. |
+
+`Desktop/src/open/pane_motion.cc` holds the movement, `link_route.cc` and `peek.cc` the triggers. The durations are our own choice.
+
 ## Behaviors
 
 B1. Shift-clicking a link (configured by `zen.glance.activation-modifiers`, default `"shift"`, with click-drag jitter tolerance `<= 4px`), Shift-clicking a bookmark, or choosing "Open Link in Glance" from the page context menu → creates a preview tab nested inside the parent tab's `.tab-content` with `zen-glance-tab="true"` and shared `glance-id`, renders it centered at `80%` width and `100%` height inside `.browserSidebarContainer.zen-glance-overlay`, scales the parent container down to `0.97` at `0.3` opacity and sets `parentBrowserContainer.inert = true`, and shows floating close/expand/split buttons alongside the overlay. (`src/zen/glance/ZenGlanceManager.mjs:9`, `src/zen/glance/ZenGlanceManager.mjs:222-238`, `src/zen/glance/ZenGlanceManager.mjs:343-414`, `src/zen/glance/ZenGlanceManager.mjs:550-601`, `src/zen/glance/ZenGlanceManager.mjs:658-677`, `src/zen/glance/ZenGlanceManager.mjs:1521-1548`, `src/zen/glance/ZenGlanceManager.mjs:1985-2048`, `src/zen/common/actors/ZenContentHandlerChild.sys.mjs:21-25`, `src/zen/common/actors/ZenContentHandlerChild.sys.mjs:41`)

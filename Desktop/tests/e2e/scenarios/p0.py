@@ -1615,6 +1615,8 @@ def p0_16_glance_open_hide_expand(b: Any, fx: FixtureServer, ctx: ScenarioContex
 
     if ctx.negative:
         b.call("pref.set", name="glance.activation_modifiers", value="alt")
+        if ctx.is_open():  # Shift+click has its own switch in Open.
+            b.call("pref.set", name="peek.shift_click", value=False)
 
     ctx.step("step_1")
     t = b.call("tab.open", window=w1, url=fx.url("glance-src"), space=s1, foreground=True)["tab"]

@@ -59,6 +59,8 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -107,6 +109,7 @@
 #include "open/chromium_revision.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
+#include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
@@ -245,9 +248,11 @@ constexpr Setting kSettings[] = {
      "open.integrations.google_calendar.enabled"},
     {"containers", "containers", "Manage Containers"},
     {"links", "little-external", "Open external links in Little Open"},
-    {"links", "glance-trigger", "Open Glance with click modifier"},
-    {"links", "glance-essential", "Open external links from Essentials in Glance",
-     "open.glance.open_essential_external_links"},
+    {"links", "peek-other-sites", "Open links to other sites in Peek",
+     kPeekOtherSites},
+    {"links", "peek-shift", "Open links in Peek with Shift+click",
+     kPeekShiftClick},
+    {"links", "glance-trigger", "Open Peek with another click modifier"},
     {"links", "routing", "Space Routing"},
     {"links", "little", "New Little Open Window"},
     {"search", "default-search", "Default search engine"},
@@ -376,7 +381,7 @@ std::string ShortcutCategory(std::string_view action) {
     return "Spaces";
   if (action.starts_with("split-") || action == "new-empty-split-view" ||
       action.starts_with("glance-"))
-    return "Split View & Glance";
+    return "Split View & Peek";
   if (action.starts_with("compact-") || action == "toggle-sidebar" ||
       action == "library-toggle")
     return "Window & Sidebar";
@@ -1559,8 +1564,8 @@ std::string Panel::BuildSettingsPayload() const {
   auto little_sc = FindEffectiveShortcut(profile_, "new-little-window");
   p.Set("little_shortcut", little_sc ? little_sc->Chord(true) : "");
   p.Set("glance_modifier", prefs()->GetString(kGlanceModifier));
-  p.Set("glance_essential_links",
-        prefs()->GetBoolean("open.glance.open_essential_external_links"));
+  p.Set("peek_other_sites", prefs()->GetBoolean(kPeekOtherSites));
+  p.Set("peek_shift_click", prefs()->GetBoolean(kPeekShiftClick));
   p.Set("window_drag_enabled",
         prefs()->GetBoolean("open.window_drag.enabled"));
   p.Set("loading_indicator",
@@ -1893,6 +1898,17 @@ mojom::PanelModelPtr Panel::Model() {
       for (auto [id, name] : prefs()->GetDict(kContainersPref)) {
         model->navigation.push_back(Item::New(
             "container:" + id, name.GetString(), "", id == data.container()));
+      }
+      const auto profiles = g_browser_process->profile_manager()
+                                ->GetProfileAttributesStorage()
+                                .GetAllProfilesAttributesSortedForDisplay();
+      for (const auto* entry : profiles) {
+        if (profiles.size() > 1 && !entry->IsOmitted()) {
+          model->navigation.push_back(
+              Item::New("profile:" + entry->GetPath().AsUTF8Unsafe(),
+                        base::UTF16ToUTF8(entry->GetName()), "",
+                        entry->GetPath() == profile_->GetPath()));
+        }
       }
     }
     for (const auto& item : downloads_->items()) {
@@ -2763,13 +2779,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
       space_routing::SaveRules(profile_, std::move(cfg.rules), val->GetString());
     } else if (*key == "glance_modifier" && val->is_string()) {
       const auto& v = val->GetString();
-      if (v != "shift" && v != "ctrl" && v != "alt" && v != "meta" &&
-          v != "none")
+      if (v != "ctrl" && v != "alt" && v != "meta" && v != "none")
         return std::move(callback).Run(JsonError("invalid-value"));
       prefs()->SetString(kGlanceModifier, v);
-    } else if (*key == "glance_essential_links" && val->is_bool()) {
-      prefs()->SetBoolean("open.glance.open_essential_external_links",
-                          val->GetBool());
+    } else if (*key == "peek_other_sites" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekOtherSites, val->GetBool());
+    } else if (*key == "peek_shift_click" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekShiftClick, val->GetBool());
     } else if (*key == "window_drag_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.window_drag.enabled", val->GetBool());
     } else if (*key == "loading_indicator" && val->is_bool()) {
@@ -3291,6 +3307,8 @@ void Panel::Activate(const std::string& id) {
       Update();
     } else if (id.starts_with("container:")) {
       SwitchLittleContainer(browser, id.substr(10));
+    } else if (id.starts_with("profile:")) {
+      SwitchLittleProfile(browser, base::FilePath::FromUTF8Unsafe(id.substr(8)));
     } else if (id.starts_with("reveal:") || id.starts_with("dismiss:")) {
       downloads_->Activate(id);
     } else {

@@ -87,6 +87,7 @@ function row(data: Row): Tab {
       favicon: data.changedUrl.faviconUrl,
       title: data.changedUrl.title,
     },
+    peek: data.peek && { favicon: data.peek.faviconUrl, title: data.peek.title },
   };
 }
 

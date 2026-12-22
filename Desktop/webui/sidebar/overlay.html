@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>Glance</title>
+<title>Peek</title>
 <style>
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public
@@ -51,19 +51,7 @@ button {
     scale: 1.02;
   }
   &:enabled:active { scale: 0.98; }
-  &:disabled { opacity: 0.5; }
 }
-
-#close[waitconfirmation] {
-  background: rgb(220, 53, 69);
-  color: white;
-  display: flex;
-  justify-content: space-evenly;
-  width: min(80px, calc(10vw - 2 * min(12px, 2vw)));
-  height: min(32px, 6vw);
-  border-radius: 16px;
-}
-#close[waitconfirmation]::after { content: 'Esc'; }
 
 svg {
   width: 50%;
@@ -74,19 +62,10 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-@media (prefers-reduced-motion: no-preference) {
-  nav { animation: enter 200ms ease-out 200ms backwards; }
-  @keyframes enter {
-    from {
-      opacity: 0;
-      transform: translateX(-12px);
-    }
-  }
-}
 </style>
 <body>
-  <nav data-open="glance-actions" aria-label="Glance">
-    <button id="close" title="Close Glance" aria-label="Close Glance">
+  <nav data-open="glance-actions" aria-label="Peek">
+    <button id="close" title="Close Peek" aria-label="Close Peek">
       <svg viewBox="0 0 16 16"><path d="M3 3l10 10M3 13L13 3"/></svg>
     </button>
     <button id="expand" title="Expand to tab" aria-label="Expand to tab">

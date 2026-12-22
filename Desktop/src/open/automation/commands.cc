@@ -83,6 +83,7 @@
 #include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/sidebar_file.h"
@@ -856,7 +857,8 @@ Dict State(Window* window) {
                   .Set("parent", OpenTabData::Id(parent))
                   .Set("parent_interactive",
                        GlanceParentInteractive(view->multi_contents_view()))
-                  .Set("confirming", OpenTabData::From(active).confirming()));
+                  .Set("depth", static_cast<int>(
+                                    OpenTabData::From(parent).peeks().size())));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -1124,6 +1126,8 @@ void ClickAt(base::WeakPtr<Window> window,
       target = site->overlay();
   } else if (surface == "urlbar") {
     target = FloatingUrlbar(view);
+  } else if (surface == "toast") {
+    target = FloatingToasts(view);
   } else if (sidebar) {
     target = VisibleSidebar(view);
   } else if (surface == "page") {
@@ -1147,7 +1151,7 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // A picker can be laid out before its next animation frame publishes the
   // native input region. Do not click through it to the page underneath.
-  if ((panel || surface == "urlbar") &&
+  if ((panel || surface == "urlbar" || surface == "toast") &&
       !target->HitTestPoint(point - bounds.OffsetFromOrigin()))
     return std::move(reply).Run(
         Error("not_visible", "Outside panel input region"));
@@ -1307,6 +1311,12 @@ void Click(Window* window,
         SendClick(window, ClientBounds(view, button).CenterPoint(), args);
     bar->OnOmniboxHovered(false);
     return std::move(reply).Run(std::move(result));
+  } else if (surface == "toast" && target.FindString("selector")) {
+    auto* toasts = FloatingToasts(view);
+    if (!toasts || !toasts->web_contents())
+      return std::move(reply).Run(Error("not_visible", "No toast"));
+    contents = toasts->web_contents();
+    selector = *target.FindString("selector");
   } else if (surface == "site" && target.FindString("selector")) {
     auto* ctrl = site_control::SiteControlController::From(window);
     auto* panel = ctrl ? ctrl->overlay() : nullptr;
@@ -2512,12 +2522,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetString("open.pinned.close_behavior", *value);
       return std::move(reply).Run(Success());
     }
+    if (name == "peek.other_sites" || name == "peek.shift_click") {
+      const auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "A boolean"));
+      ProfileManager::GetLastUsedProfile()->GetPrefs()->SetBoolean(
+          name == "peek.other_sites" ? kPeekOtherSites : kPeekShiftClick,
+          *value);
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
       return std::move(reply).Run(Error("invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
-    if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
-                   *value != "meta")) {
+    if (!value || (*value != "ctrl" && *value != "alt" && *value != "meta" &&
+                   *value != "none")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
     }
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,

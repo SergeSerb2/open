@@ -646,7 +646,10 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
     check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
-    ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
+    if ctx.is_open():  # Open's field has its own size.
+        ctx.assert_eq((st2["width"], st2["height"]), (490, 66), "size of the address field window")
+    else:
+        ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
 
     ctx.step("after_3")
     b.call("input.key", window=wl, chord="Escape")
