@@ -1,0 +1,63 @@
+--- a/chrome/browser/ui/cocoa/browser_window_command_handler.mm
++++ b/chrome/browser/ui/cocoa/browser_window_command_handler.mm
+@@ -13,9 +13,11 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/overlays.h"
+ #import "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #include "ui/gfx/native_ui_types.h"
+@@ -108,6 +110,16 @@
+ - (void)commandDispatch:(id)sender window:(NSWindow*)window {
+   CHECK(sender, base::NotFatalUntil::M162);
+   int command = [sender tag];
++  // File > New Tab opens the same surface as its shortcut. This is the menu's
++  // own path, because the action itself can run IDC_NEW_TAB.
++  if (command == IDC_NEW_TAB) {
++    auto* view =
++        BrowserView::GetBrowserViewForNativeWindow(gfx::NativeWindow(window));
++    if (view && view->GetIsNormalType()) {
++      open_desktop::RunAction(view->browser(), "new-tab");
++      return;
++    }
++  }
+   bool was_executed = false;
+   FindBridgeForSender(sender, window)
+       ->host()
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -4,6 +4,7 @@
+ 
+ #import "chrome/browser/app_controller_mac.h"
+ #include "open/little_window.h"
++#include "open/overlays.h"
+ 
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
+@@ -1757,7 +1758,7 @@
+       // Create a new tab in an existing browser window (which we activate) if
+       // possible.
+       if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-        chrome::ExecuteCommand(browser, IDC_NEW_TAB);
++        open_desktop::RunAction(browser, "new-tab");
+         break;
+       }
+       [[fallthrough]];  // To create new window.
+@@ -2112,11 +2113,7 @@
+     return;
+   }
+   // Re-use an existing browser, or create a new one.
+-  if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
+-    chrome::ShowSettings(browser);
+-  } else {
+-    chrome::OpenOptionsWindow(profile);
+-  }
++  open_desktop::RunAction(ActivateOrCreateBrowser(profile), "key_preferences");
+ }
+ 
+ - (IBAction)orderFrontStandardAboutPanel:(id)sender {
