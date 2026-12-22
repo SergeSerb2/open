@@ -6,6 +6,15 @@
 
 #include "open/overlays.h"
 #include "open/little_window.h"
+#include "open/panels.h"
+#include "open/sidebar_reveal.h"
+
+#include <cmath>
+
+#include "chrome/browser/ui/views/frame/browser_frame_view.h"
+#include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
+#include "chrome/browser/ui/views/frame/top_container_view.h"
+#include "open/surfaces.h"
 
 #import <AppKit/AppKit.h>
 
@@ -14,11 +23,16 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop {
 
 namespace {
+constexpr std::array kWindowButtons = {NSWindowCloseButton,
+                                       NSWindowMiniaturizeButton,
+                                       NSWindowZoomButton};
+
 NSRunningApplication* previous_application;
 
 void RememberApplication(NSRunningApplication* app) {
@@ -26,6 +40,79 @@ void RememberApplication(NSRunningApplication* app) {
     previous_application = app;
 }
 }  // namespace
+
+int CaptionWidth(BrowserView* view) {
+  const auto params =
+      view->browser_widget()->GetFrameView()->GetBrowserLayoutParams();
+  return std::ceil(params.leading_exclusion.ContentWithPadding().width());
+}
+
+void SidebarReveal::PositionWindowButtons() {
+  // Popups and DevTools have a system title bar outside our client area.
+  if (!view_->GetIsNormalType())
+    return;
+  NSWindow* window = view_->GetNativeWindow().GetNativeNSWindow();
+  const auto mode = GetFrameMode(view_);
+  if (mode.little) {
+    // The Back button is fixed to the leading edge of this WebUI.
+    if (auto* little = GetPanels(view_->browser())->Find("little")) {
+      little->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      auto bounds = view_->GetLocalBounds();
+      bounds.Inset(gfx::Insets::TLBR(0, CaptionWidth(view_), 0, 0));
+      little->SetBoundsRect(bounds);
+    }
+  }
+  const bool slides = !mode.little && !mode.welcome && !view_->IsFullscreen();
+  const bool hidden = view_->IsFullscreen() ||
+                      (slides && phase_ == Phase::kHidden);
+  // On the opposite edge, mirror the motion out through the left edge.
+  const double dx = slides && moving() ? -std::abs(offset_) : 0;
+  const auto* header = view_->top_container();
+  const int center = mode.little ? 26 : header->y() +
+      (kSidebarHeaderHeight - kAddressToolbarHeight) / 2;
+  std::array<double, 3> origins;
+  for (size_t i = 0; i < kWindowButtons.size(); ++i) {
+    NSButton* button = [window standardWindowButton:kWindowButtons[i]];
+    NSView* parent = button.superview;
+    NSRect frame = button.frame;
+    origins[i] = button_origins_ ? (*button_origins_)[i] : frame.origin.x;
+    frame.origin.x = origins[i] + dx;
+    if (!hidden && !mode.welcome) {
+      NSPoint mid = [parent convertPoint:NSMakePoint(0, NSHeight(window.frame) - center)
+                                fromView:nil];
+      frame.origin.y = mid.y - NSHeight(frame) / 2;
+    }
+    if (!NSEqualPoints(frame.origin, button.frame.origin))
+      [button setFrameOrigin:frame.origin];
+    if (button.hidden != hidden)
+      button.hidden = hidden;
+  }
+  // Never integrate frame deltas. AppKit may relayout during the slide.
+  if (moving())
+    button_origins_ = origins;
+  else
+    button_origins_.reset();
+}
+
+base::ListValue WindowButtonFrames(BrowserView* view) {
+  NSWindow* window = view->GetNativeWindow().GetNativeNSWindow();
+  base::ListValue result;
+  for (auto kind : kWindowButtons) {
+    NSButton* button = [window standardWindowButton:kind];
+    if (!button)
+      continue;
+    NSRect rect = [button convertRect:button.bounds toView:window.contentView];
+    result.Append(base::DictValue()
+                      .Set("visible", !button.isHiddenOrHasHiddenAncestor)
+                      .Set("x", NSMinX(rect))
+                      .Set("y", window.contentView.isFlipped
+                                    ? NSMinY(rect)
+                                    : NSHeight(window.contentView.bounds) - NSMaxY(rect))
+                      .Set("width", NSWidth(rect))
+                      .Set("height", NSHeight(rect)));
+  }
+  return result;
+}
 
 void ObserveLittleCaller() {
   NSWorkspace* workspace = NSWorkspace.sharedWorkspace;

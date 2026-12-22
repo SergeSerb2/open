@@ -58,6 +58,11 @@ const flows = {
     const [x, y] = await page.point('Tab 3');
     await lift(page, 'Tab 3', [x + 20, y + 8]);
     assert.equal(await page.evaluate('clean().cards'), 1);
+    assert(await page.evaluate(`(() => {
+      const card = $('drag-card-box').getBoundingClientRect();
+      const sidebar = $('sidebar').getBoundingClientRect();
+      return card.width > 0 && card.left >= sidebar.left && card.right <= sidebar.right;
+    })()`), 'the drag picture stays inside the sidebar');
     await drop(page);
     assert.deepEqual(await moves(page), []);
   },

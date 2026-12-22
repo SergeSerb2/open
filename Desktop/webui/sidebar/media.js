@@ -8,6 +8,7 @@
 //   src/zen/media/zen-media-controls.inc.xhtml
 // Changes: XUL elements become HTML with data-open names; all button icons are
 // our own recreated inline SVGs (hard rule 1).
+import { setIcon } from "./favicon.js";
 const kSvgNs = "http://www.w3.org/2000/svg";
 const kMaxStackedCards = 3;
 const kMaxPeekLevels = 2;
@@ -332,9 +333,7 @@ export function mountMediaControls(actions) {
         element.style.zIndex = String(100 - index);
         node.titleEl.textContent = data.title;
         node.artistEl.textContent = data.artist;
-        node.faviconEl.toggleAttribute("blank", data.favicon === null);
-        node.faviconEl.style.backgroundImage =
-            data.favicon === null ? "" : `url(${JSON.stringify(data.favicon)})`;
+        setIcon(node.faviconEl, data.favicon);
         node.prevBtn.disabled = !data.canPrev;
         node.playPauseBtn.disabled = !data.canPlayPause;
         node.playPauseBtn.setAttribute("aria-label", data.playing ? "Pause" : "Play");
