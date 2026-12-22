@@ -312,3 +312,28 @@ def read_mozlz4_json(path: Path) -> dict[str, Any]:
 
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_menu(call: Callable[..., Any], window: Any) -> dict[str, Any]:
+    """Waits for the window's native context menu and returns every item by id."""
+
+    def flat(items: list[dict[str, Any]]) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for item in items:
+            found[item["id"]] = item
+            found.update(flat(item.get("items", [])))
+        return found
+
+    def ready() -> Any:
+        menu = call("ui.context_menu", window=window, action="read")
+        return flat(menu["items"]) if menu["open"] else None
+
+    return wait_until(ready, timeout=5.0, interval=0.05, what="open context menu")
+
+
+def choose_menu(call: Callable[..., Any], window: Any, item: str) -> None:
+    """Runs one enabled item of the open native menu and waits for it to close."""
+    assert read_menu(call, window)[item]["enabled"], item
+    call("ui.context_menu", window=window, action="choose", id=item)
+    wait_until(lambda: not call("ui.context_menu", window=window, action="read")["open"],
+               timeout=5.0, interval=0.05, what="closed context menu")

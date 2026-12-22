@@ -8,7 +8,7 @@ import argparse
 import sys
 
 from backend_open import OpenSocketClient
-from protocol import ProtocolError, wait_until
+from protocol import ProtocolError, choose_menu, wait_until
 from scenarios.p0 import find_folder_in_tree, find_space
 from urlbar_flows import check_blank_split_shortcuts
 
@@ -45,8 +45,7 @@ def exercise(client):
                  target={"surface": "sidebar", "selector": selector})
 
         click("[data-open=space-header]", "right")
-        click("[data-open=space-lock-menu] summary")
-        click(f"[data-open=space-lock-{command}]")
+        choose_menu(call, w, f"space-lock-{command}")
 
     def rejected(action, w=window):
         try:

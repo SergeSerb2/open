@@ -1114,8 +1114,14 @@ void SidebarUI::BindInterface(
 
 void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::ContextMenuHandler> receiver) {
-  OverlayPipe<mojom::ContextMenuHandler>::Bind(web_ui()->GetWebContents(),
-                                               std::move(receiver));
+  auto* page = web_ui()->GetWebContents();
+  auto* host = static_cast<Host*>(page->GetUserData(kHostKey));
+  auto* delegate = host && host->window
+                       ? SidebarOverlayDelegate::Get(
+                             host->window->GetUnownedUserDataHost())
+                       : nullptr;
+  if (delegate)
+    delegate->BindMenu(std::move(receiver), page);
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(OverlayUI)

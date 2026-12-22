@@ -27,7 +27,6 @@
     "overlays/compact/model.ts",
     "overlays/compact/render.ts",
     "overlays/compact/main.ts",
-    "overlays/menu/main.ts",
     "overlays/site/main.ts",
     "overlays/toast/model.ts",
     "overlays/toast/render.ts",
