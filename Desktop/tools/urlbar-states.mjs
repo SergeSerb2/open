@@ -86,7 +86,7 @@ const kStates = {
     row(Kind.bookmark, 'Git - Reference', 'git-scm.com/docs'),
     row(Kind.history, 'Issues · open/desktop', 'github.com/open/desktop/issues'),
   ], {start: 3, tabSite: 'GitHub'}),
-  'site-empty': () => model('', [], {mode: Mode.site, site: 'GitHub',
+  'site-empty': () => model('', [row(Kind.history, 'GitHub', 'github.com')], {mode: Mode.site, site: 'GitHub',
                                      siteFavicon: icons['github.com']}),
   'site-search': () => model('zero knowledge sync', [
     row(Kind.search, 'zero knowledge sync', 'Search GitHub', {favicons: [icons['github.com']]}),
@@ -104,12 +104,14 @@ const kStates = {
     row(Kind.history, 'color-mix() in practice', 'news.ycombinator.com/item?id=4210'),
     row(Kind.history, 'Color tokens', 'figma.com/file/color-tokens'),
   ], {mode: Mode.history}),
+  'history-empty': () => model('', [], {mode: Mode.history}),
+  'tabs-none': () => model('', [], {mode: Mode.tabs}),
   'no-match': () => model('quarterly', [], {mode: Mode.bookmarks}),
   'commands-mode': () => model('', [
-    action('new-split-view', 'New Split View', '⌃⇧='), action('copy-url', 'Copy Current URL', '⌘⇧C'),
+    action('new-split-view', 'New Split View', '⌃⇧='), action('copy-url', 'Copy Current URL', '⇧⌘C'),
     action('compact-mode-toggle', 'Toggle Compact Mode', '⌘S'), action('new-space', 'New Space'),
     action('theme-picker', 'Open Theme Picker'), action('duplicate-tab', 'Duplicate Current Tab'),
-    action('screenshot', 'Capture Screenshot', '⌘⇧5'), action('key_preferences', 'Settings', '⌘,'),
+    action('screenshot', 'Capture Screenshot', '⇧⌘5'), action('key_preferences', 'Settings', '⌘,'),
   ], {mode: Mode.commands, selected: 1}),
   'mixed': () => model('res', [
     search('res'),
@@ -117,7 +119,7 @@ const kStates = {
         {hint: 'Switch to Split View', favicons: [icons['docs.rs'], icons['en.wikipedia.org']]}),
     space('Research', '#2f9e6e'),
     row(Kind.folder, 'Resources', 'Work / Design', {hint: 'Show in Sidebar'}),
-    action('key_restoreLastClosedTabOrWindowOrSession', 'Reopen Closed Tab', '⌘⇧T'),
+    action('key_restoreLastClosedTabOrWindowOrSession', 'Reopen Closed Tab', '⇧⌘T'),
     row(Kind.extension, 'Restyle', 'Extension'), search('restaurants near me'),
   ], {selected: 1}),
   'long-titles': () => model('distributed', [
