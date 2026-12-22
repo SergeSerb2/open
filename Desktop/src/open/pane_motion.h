@@ -14,6 +14,7 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/gfx/animation/linear_animation.h"
 #include "ui/gfx/animation/tween.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/animation/animation_delegate_views.h"
@@ -31,7 +32,6 @@ namespace ui {
 class Layer;
 }
 namespace views {
-struct ProposedLayout;
 class WebView;
 }  // namespace views
 
@@ -52,9 +52,8 @@ struct Pane {
 // final before the first frame. Only layers move, all in the same tick, so a
 // new change can start from the picture that is on screen.
 //
-// A page is laid out once. A page that grows gets its final size at the start
-// and is uncovered. A page that shrinks keeps its size, is covered, and gets its
-// final size at the end.
+// Each page is laid out once at its final size. A growing page is uncovered.
+// A shrinking page keeps its previous picture over it as the clip closes.
 class PaneMotion : public views::View, public views::AnimationDelegateViews {
   METADATA_HEADER(PaneMotion, views::View)
 
@@ -66,8 +65,6 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
 
   // Remember the picture on screen. The first call before a layout counts.
   void Capture();
-  // Keep a shrinking page at its old size while it moves.
-  void Propose(views::ProposedLayout& layout) const;
   // The final layout is applied: start to move, or stay on it.
   void LaidOut(std::vector<Pane> panes);
   // Where the tab of this page view was laid out when it was last on screen.
@@ -126,7 +123,6 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   void AnimationProgressed(const gfx::Animation* animation) override;
   void AnimationEnded(const gfx::Animation* animation) override;
 
-  bool Fresh() const;
   void Start();
   void Finish();
   // The panes that move got another tab or another place.
@@ -165,13 +161,8 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   std::map<std::string, std::pair<gfx::Rect, gfx::Size>> pages_;
 
   bool captured_ = false;
-  base::TimeTicks captured_at_;
-  gfx::Size captured_size_;
+  gfx::Point captured_origin_;
   std::vector<Seen> seen_;
-
-  // Final bounds from the last proposed layout, and the bounds held instead.
-  mutable std::map<const views::View*, gfx::Rect> final_;
-  mutable std::map<const views::View*, gfx::Rect> held_;
 
   // The pages on screen, after the last layout.
   std::vector<base::CallbackListSubscription> leaving_;
@@ -188,7 +179,6 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
 
 // For the page area of any window: without a PaneMotion these do nothing.
 void CapturePanes(views::View* contents);
-void HoldPanes(const views::View* contents, views::ProposedLayout& layout);
 void PanesLaidOut(views::View* contents, std::vector<Pane> panes);
 
 }  // namespace open_desktop

@@ -14,9 +14,10 @@ A clip fails on:
   white    a blank white area in a growing Peek on the colored fixture
   plate    a Peek covers its whole rectangle without growing to it
   backdrop the page behind a closing Peek returns to full contrast in one step
+  late-row the split panes finish before the sidebar changes its rows
   snap     something that must move is at its end after fewer than 3 positions between
 
-The last three need to know what the step is for, so they run only where the journey
+The last six need to know what the step is for, so they run only where the journey
 says so in `Journey.expect`: `fills`, `grows`, `shrinks` and `moves`.
 
 In a step that must grow, shrink or move, two pages pass over each other. A flicker or
@@ -416,6 +417,20 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         else:
             new = np.array([n == 0 or not same(track[n], track[n - 1]) for n in range(len(track))])
             out |= movement(found, "snap", a, between & new, there, counts)
+            if (clip.steps["journey"] == "split-view" and clip.steps["browser"] == "open"
+                    and "page_left" in lines[a]):
+                # The fixture opens with its docked sidebar on the left. Use
+                # only tiles that change between the two settled row layouts.
+                left = int(lines[a]["page_left"] - 12 * clip.scale) // TILE
+                rows = np.s_[round(110 * clip.scale / TILE):-round(70 * clip.scale / TILE), :left]
+                mask = distance(before[rows], after[rows]) > 16
+                if mask.sum() >= MIN_TILES:
+                    end_panes = a + int(np.flatnonzero(there)[0])
+                    row = next(n for n in range(a, z + 1)
+                               if (distance(small[n][rows], after[rows])[mask] < 8).mean() > 0.5)
+                    out["row_frame"] = row
+                    if row > end_panes:
+                        found.append({"kind": "late-row", "frame": end_panes, "until": row - 1})
     out["events"] = [e | {k: int(v) for k, v in e.items() if isinstance(v, np.integer)} for e in sorted(found, key=lambda e: e["frame"])]
     if passing:
         for e in out["events"]:

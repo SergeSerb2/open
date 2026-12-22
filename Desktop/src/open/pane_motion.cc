@@ -35,7 +35,6 @@
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
-#include "ui/views/layout/proposed_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
@@ -45,8 +44,6 @@ namespace {
 constexpr auto kOpening = base::Milliseconds(200);
 constexpr auto kClosing = base::Milliseconds(150);
 constexpr auto kReducedFade = base::Milliseconds(100);
-// A layout that comes later than this belongs to a different change.
-constexpr auto kCaptureLife = base::Milliseconds(100);
 constexpr auto kLoadingDelay = base::Milliseconds(150);
 constexpr float kCardRadius = 5.f;
 constexpr int kShadowReach = 24;
@@ -324,11 +321,6 @@ std::string PaneMotion::TabIn(const Pane& pane) const {
   return tab ? OpenTabData::Id(tab) : std::string();
 }
 
-bool PaneMotion::Fresh() const {
-  return captured_ && captured_size_ == contents_->size() &&
-         base::TimeTicks::Now() - captured_at_ < kCaptureLife;
-}
-
 PaneMotion::Look PaneMotion::At(const Item& item, double progress) const {
   if (progress >= 1.)
     return item.to;
@@ -391,11 +383,12 @@ void PaneMotion::Remove(views::ViewTracker& view) {
 }
 
 void PaneMotion::Capture() {
-  if (Fresh() || !window_ || window_->GetTabStripModel()->closing_all())
+  if (captured_ || !window_ || window_->GetTabStripModel()->closing_all())
     return;
   captured_ = true;
-  captured_at_ = base::TimeTicks::Now();
-  captured_size_ = contents_->size();
+  contents_->InvalidateLayout();
+  captured_origin_ = gfx::Point();
+  ConvertPointToWidget(contents_, &captured_origin_);
   seen_.clear();
 
   auto remember = [&](views::View* view, const views::View* page, bool dimmed) {
@@ -471,45 +464,10 @@ bool PaneMotion::Superseded() const {
   return std::ranges::any_of(items_, [this](const Item& item) {
     if (item.ghost || item.tab.empty())
       return false;
-    const auto target = final_.find(item.view->view());
-    return target == final_.end() ||
-           gfx::RectF(target->second) != item.to.rect ||
-           TabIn(item.view->view()) != item.tab;
+    auto* view = item.view->view();
+    return !view || !view->GetVisible() ||
+           gfx::RectF(view->bounds()) != item.to.rect || TabIn(view) != item.tab;
   });
-}
-
-void PaneMotion::Propose(views::ProposedLayout& layout) const {
-  if (layout.host_size != contents_->size())
-    return;
-  // Views can reuse a proposal made while the WebViews were empty.
-  final_.clear();
-  for (const auto& child : layout.child_layouts) {
-    if (child.visible && std::ranges::any_of(panes_, [&](const auto& pane) {
-          return pane.first->view() == child.child_view;
-        }))
-      final_[child.child_view] = child.bounds;
-  }
-  // A held page belongs to one movement, and to the size at which it began.
-  // Give it up here: this same pass then places every page where it stays.
-  if (captured_ || contents_->size() != captured_size_ || Superseded())
-    held_.clear();
-  const bool fresh = Fresh() && !ReducedMotion() && GetWidget() &&
-                     GetWidget()->IsVisible();
-  for (auto& child : layout.child_layouts) {
-    if (!final_.contains(child.child_view))
-      continue;
-    if (fresh) {
-      const auto seen =
-          std::ranges::find(seen_, TabIn(child.child_view), &Seen::tab);
-      if (seen != seen_.end() &&
-          (seen->bounds.width() > child.bounds.width() + 1 ||
-           seen->bounds.height() > child.bounds.height() + 1)) {
-        held_[child.child_view] = seen->bounds;
-      }
-    }
-    if (const auto held = held_.find(child.child_view); held != held_.end())
-      child.bounds = held->second;
-  }
 }
 
 std::optional<gfx::Rect> PaneMotion::PageBounds(const views::View* page) const {
@@ -544,18 +502,15 @@ void PaneMotion::LaidOut(std::vector<Pane> panes) {
     panes_.emplace_back(std::make_unique<views::ViewTracker>(pane.container),
                         std::make_unique<views::ViewTracker>(pane.page));
     const std::string tab = TabIn(pane);
-    if (!tab.empty() && pane.container->GetVisible() &&
-        !held_.contains(pane.container)) {
+    if (!tab.empty() && pane.container->GetVisible()) {
       pages_[tab] = {PageRect(pane.container, pane.page), contents_->size()};
     }
   }
   UpdatePeekViews();
   WatchPages();
   if (captured_) {
-    const bool start = window_ && (Fresh() || !held_.empty()) && GetWidget() &&
-                       GetWidget()->IsVisible();
     captured_ = false;
-    if (start)
+    if (window_ && GetWidget() && GetWidget()->IsVisible())
       Start();
     else
       Finish();
@@ -757,6 +712,16 @@ void PaneMotion::Start() {
   items_.clear();
   animation_.Stop();
 
+  // Split mode moves and resizes the host itself. Rebase the old picture
+  // into the new host, including when the active pane changes sides.
+  gfx::Point origin_in_widget;
+  ConvertPointToWidget(contents_, &origin_in_widget);
+  const auto offset = captured_origin_ - origin_in_widget;
+  for (auto& seen : seen_) {
+    seen.bounds.Offset(offset);
+    seen.look.rect.Offset(offset.x(), offset.y());
+  }
+
   const bool reduced = ReducedMotion();
   auto* active = window_->GetTabStripModel()->GetActiveTab();
   auto* root = active ? OpenTabData::From(active).parent() : nullptr;
@@ -777,9 +742,7 @@ void PaneMotion::Start() {
     if (tab.empty())
       continue;
     present.push_back(tab);
-    const auto target = final_.find(view);
-    const gfx::Rect bounds =
-        target == final_.end() ? view->bounds() : target->second;
+    const gfx::Rect bounds = view->bounds();
     const Look rest{gfx::RectF(bounds), 1.f, 1.f};
     const auto seen = std::ranges::find(seen_, tab, &Seen::tab);
     if (seen != seen_.end()) {
@@ -787,13 +750,23 @@ void PaneMotion::Start() {
       Look before = seen->look;
       // The source page goes from behind the Peek back to its own pane, which
       // can have a header above the page.
-      if (seen->dimmed && !held_.contains(view)) {
+      if (seen->dimmed) {
         before.rect = Scaled(gfx::RectF(bounds), contents_->GetLocalBounds(),
                              before.scale);
       }
-      // A held page needs its clip, also when it is in its place already.
-      if (before != rest || held_.contains(view))
+      if (before != rest)
         Add(view, before, rest).tab = tab;
+      // The new page is already at its final size. Carry the old surface
+      // over it until the clip fits, then dissolve the last few pixels.
+      if (!seen->dimmed && !seen->peek &&
+          (before.rect.width() > bounds.width() ||
+           before.rect.height() > bounds.height())) {
+        Look gone = reduced ? before : rest;
+        gone.opacity = 0.f;
+        auto& picture = Add(AddGhost(*seen, true), before, gone);
+        picture.ghost = true;
+        picture.fade_start = .8;
+      }
     } else if (root) {
       if (opens && tab == shown) {
         arrives = true;
@@ -870,9 +843,8 @@ void PaneMotion::Start() {
       to = BesideEdge(seen.bounds);
     }
     if (reduced) {
-      // A pane that would slide away is gone at once.
-      if (!seen.peek && to.opacity == seen.look.opacity)
-        continue;
+      to.opacity = 0.f;
+      above = true;
       to.rect = seen.look.rect;
       to.scale = seen.look.scale;
       fade_start = 0;
@@ -938,7 +910,7 @@ void PaneMotion::Start() {
   }
 
   if (reduced) {
-    // Nothing moves. What is new or gone fades; a split is applied at once.
+    // Nothing moves. New and departing pictures crossfade.
     std::erase_if(items_, [](const Item& item) {
       return !item.ghost && item.from.opacity == item.to.opacity;
     });
@@ -986,13 +958,6 @@ void PaneMotion::AnimationEnded(const gfx::Animation* animation) {
 }
 
 void PaneMotion::Finish() {
-  // Give a page that shrank its final layout in the same frame in which its
-  // clip goes away. During a layout nothing is held here: see `Propose`.
-  if (!held_.empty()) {
-    held_.clear();
-    contents_->InvalidateLayout();
-    contents_->DeprecatedLayoutImmediately();
-  }
   auto items = std::exchange(items_, {});
   animation_.Stop();
   for (auto& item : items) {
@@ -1023,11 +988,6 @@ END_METADATA
 void CapturePanes(views::View* contents) {
   if (auto* motion = PaneMotion::From(contents))
     motion->Capture();
-}
-
-void HoldPanes(const views::View* contents, views::ProposedLayout& layout) {
-  if (const auto* motion = PaneMotion::From(contents))
-    motion->Propose(layout);
 }
 
 void PanesLaidOut(views::View* contents, std::vector<Pane> panes) {
