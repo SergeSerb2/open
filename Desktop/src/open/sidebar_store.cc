@@ -12,6 +12,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/token.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -285,8 +286,8 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
 
   struct Entry {
     Place place;
-    const std::string* id;
-    const Folder* folder;
+    raw_ptr<const std::string> id;
+    raw_ptr<const Folder> folder;
   };
   using Parent = std::tuple<TabKind, std::string, const Folder*>;
   std::map<Parent, std::vector<Entry>> siblings;
@@ -309,7 +310,7 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
     for (const auto& entry : siblings[parent]) {
       ids.push_back(*entry.id);
       if (entry.folder)
-        self(self, {TabKind::kPinned, entry.folder->space, entry.folder});
+        self(self, {TabKind::kPinned, entry.folder->space, entry.folder.get()});
     }
   };
   emit(emit, {TabKind::kEssential, "", nullptr});
@@ -976,7 +977,8 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
         if (!synced && pin != pins.end()) {
           // Only the shared sidebar can have the pin. This is a copy.
           row->Set("id", base::Uuid::GenerateRandomV4().AsLowercaseString());
-          tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+          tab->extra_data.insert_or_assign(kTabKey,
+                                           base::WriteJson(*row).value());
           return false;
         }
         // This page is already open, or an earlier window has the pin.
@@ -987,7 +989,8 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
           return false;
         if (pin != pins.end()) {
           tab->pinned = true;
-          tab->extra_data[kTabKey] = base::WriteJson(*pin->second).value();
+          tab->extra_data.insert_or_assign(
+              kTabKey, base::WriteJson(*pin->second).value());
           // SeedSplits() makes the saved splits that the session lacks.
           if (tab->split_id &&
               tab->split_id->ToString() != Text(*pin->second, "split"))
@@ -1000,7 +1003,8 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
           row->Remove(key);
         if (Text(*row, "space").empty())
           row->Set("space", active);
-        tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+        tab->extra_data.insert_or_assign(kTabKey,
+                                         base::WriteJson(*row).value());
         return false;
       });
       auto place = [&](const auto& tab) {
