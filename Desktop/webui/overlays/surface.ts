@@ -1,6 +1,10 @@
 import type {SolidRect} from '../overlays.mojom-webui.js';
 
-export function watchSurface(selector: string, handler: {setSolidRects(rects: SolidRect[]): void}) {
+// The browser draws a surface from its first solid area on. A page has no
+// content of its own before its first `update`, so it reports nothing until then.
+export function watchSurface(
+    selector: string, handler: {setSolidRects(rects: SolidRect[]): void},
+    update: {addListener(listener: () => void): unknown}) {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
   function theme() {
     document.documentElement.setAttribute('scheme', scheme.matches ? 'dark' : 'light');
@@ -8,7 +12,8 @@ export function watchSurface(selector: string, handler: {setSolidRects(rects: So
   theme();
   scheme.addEventListener('change', theme);
 
-  let pending = false;
+  let ready = false;
+  let pending = true;
   function measure() {
     pending = false;
     const rects = Array.from(document.querySelectorAll<HTMLElement>(selector))
@@ -38,5 +43,11 @@ export function watchSurface(selector: string, handler: {setSolidRects(rects: So
   new MutationObserver(schedule).observe(document.body, {
     subtree: true, childList: true, attributes: true,
   });
-  schedule();
+  update.addListener(() => {
+    if (!ready) {
+      ready = true;
+      pending = false;
+      schedule();
+    }
+  });
 }

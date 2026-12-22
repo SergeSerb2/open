@@ -64,6 +64,14 @@ def page_edge(path):
     return 1.0
 
 
+def page_share(path, left):
+    """The share of the window right of `left` that shows the page's own color."""
+    image = Image.open(path).convert("RGB")
+    image = image.crop((int(left * image.width) + 24, 0, image.width, image.height))
+    seen = dict((color, count) for count, color in image.getcolors(image.width * image.height))
+    return seen.get(PAGE, 0) / (image.width * image.height)
+
+
 class Reveal:
     def __init__(self, browser, fixtures, out):
         self.browser = browser
@@ -167,6 +175,8 @@ class Reveal:
         assert high - low > .05, (low, high)
         limit = max(bare_area(shot("hidden")), bare_area(shot("shown"))) + .002
 
+        # A surface above the page can also hide it with the window's own color.
+        clear = page_share(shot("hidden"), high) - .002
         between = 0
         for i in range(24):
             self.key(SHOW)
@@ -176,13 +186,15 @@ class Reveal:
             between += low + .01 < edge < high - .01
             area = bare_area(shot(f"move-{i}"))
             assert area <= limit, f"bare area {area:.4f} > {limit:.4f} in {shot(f'move-{i}')}"
+            share = page_share(shot(f"move-{i}"), high)
+            assert share >= clear, f"page {share:.4f} < {clear:.4f} in {shot(f'move-{i}')}"
             self.until("hidden" if i % 2 == 0 else "shown")
         assert between >= 3, f"only {between} captures show the sidebar in motion"
 
         self.page("document.body.innerHTML = '<div style=\"position:fixed;right:0;top:0;"
                   "width:200px;height:200px;background:#fff\"></div>'; true")
         take("control")
-        if bare_area(shot("control")) <= limit:
+        if bare_area(shot("control")) <= limit or page_share(shot("control"), high) >= clear:
             raise RuntimeError("negative control passed: a white area is not seen")
 
     # Acceptance 3.

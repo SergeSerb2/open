@@ -15,6 +15,7 @@ class WebContents;
 }
 namespace views {
 class View;
+class WebView;
 }
 
 namespace open_desktop {
@@ -27,6 +28,12 @@ inline constexpr int kSidebarHeaderHeight = 41 + kAddressToolbarHeight;
 // Call before the first load. The renderer's base colour only applies once it
 // draws; until then Aura fills the surface with an opaque white fallback.
 void SetTransparentBackground(content::WebContents* contents);
+// The one rule for every surface above the page: nothing of it is drawn before
+// its renderer has a frame with the surface's own content. A document paints
+// before its scripts run, and that first paint can fill the whole window.
+void ConcealSurface(views::View* surface);
+// Draws a concealed surface from the frame with its current content on.
+void RevealSurface(views::WebView* surface);
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window);
 void SetSidebarHovered(views::View* region, bool hovered);
 // Tells the page that nobody can see it, so it stops its own animations. The

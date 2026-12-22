@@ -15,9 +15,12 @@ export interface CommandReply {
   [key: string]: unknown;
 }
 
+// The browser draws a surface from its first solid area on. A page has no
+// content of its own before its first `update`, so it reports nothing until then.
 export function watchSurface(
     selector: string,
-    handler: {setSolidRects(rects: SolidRect[]): void}): void {
+    handler: {setSolidRects(rects: SolidRect[]): void},
+    update: {addListener(listener: () => void): unknown}): void {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
   function applyScheme(): void {
     document.documentElement.setAttribute(
@@ -26,7 +29,8 @@ export function watchSurface(
   applyScheme();
   scheme.addEventListener('change', applyScheme);
 
-  let pending = false;
+  let ready = false;
+  let pending = true;
   function measure(): void {
     pending = false;
     const rects = Array.from(document.querySelectorAll<HTMLElement>(selector))
@@ -52,7 +56,13 @@ export function watchSurface(
     childList: true,
     attributes: true,
   });
-  schedule();
+  update.addListener(() => {
+    if (!ready) {
+      ready = true;
+      pending = false;
+      schedule();
+    }
+  });
 }
 
 export async function runCommand(

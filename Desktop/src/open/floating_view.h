@@ -41,6 +41,7 @@ class FloatingPage : public FloatingView, public Handler {
   void Load(const GURL& url) {
     auto* web = GetWebContents(url);
     SetTransparentBackground(web);
+    ConcealSurface(this);
     OverlayPipe<Handler>::Attach(web, this);
     UpdateRects({});
     LoadInitialURL(url);
