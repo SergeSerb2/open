@@ -5,6 +5,7 @@
 // In-place Space Routing navigation throttle adapted from Zen Browser:
 //   src/zen/space-routing/ZenSpaceRoutingNavigation.sys.mjs (commit a9b6d24f)
 
+#include "open/agents/agents.h"
 #include "open/site_features.h"
 
 #include <map>
@@ -327,7 +328,7 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
       return PROCEED;
     }
     const GURL& current_url = contents->GetLastCommittedURL();
-    if (current_url == url) {
+    if (current_url == url || agents::Controls(contents)) {
       return PROCEED;
     }
     auto* spaces = WindowSpaces::MaybeFrom(window);
