@@ -31,6 +31,7 @@ export class Stage {
   private last = 0;
   private idle = 0;
   private late: number[] = [];
+  private crawl = 0;
   private level = 0;
   private sewn = -1;
   private cut = [hello, names].map(ready);  // cut before the flight, because it takes longer than a frame
@@ -179,6 +180,13 @@ export class Stage {
   // Late pictures in a row make the picture smaller. If that does not help, the
   // page is better with stills.
   private watch(gap: number) {
+    // One long pause is another program. Many of them are a computer without a
+    // graphics chip, and there the still pictures are better at once.
+    this.crawl = gap > .1 ? this.crawl + 1 : 0;
+    if (this.crawl === 10) {
+      this.fail();
+      return;
+    }
     if (gap > .25) {
       this.late = [];
       return;

@@ -97,6 +97,9 @@ export function flight(moment: Moment): {weather: Partial<Weather>, eye: Eye} {
     return inside(moment);
   }
   const eyes = (portrait(size) ? TALL_STOPS : WIDE_STOPS).map(s => stop(s, size));
+  // A very wide window shows more sky on the right, not on the left behind the words.
+  const more = clamp(size[0] / size[1] - 1.6, 0, .6) * eyes[0]!.tall * 35, [x, y, z] = eyes[0]!.look;
+  eyes[0]!.look = [x + more, y, z];
   if (place < FIRST) {
     const t = (place - 1) * OUT, seen = arrival(t, eyes[0]!), room = inside({...moment, place: 1});
     if (!seen.weather.outside) {
