@@ -173,7 +173,7 @@ def moves(p):
     """Each move works from its sail, counts once the person did it, and stays."""
     p.seed()
     p.browser.launch()
-    _, first, start = bootstrap_start(p.browser, p.fixtures)
+    _, first, _ = bootstrap_start(p.browser, p.fixtures)
     second = p.call("space.create", window=p.window, name="Work")["space"]
     p.call("space.activate", window=p.window, space=first)
     p.browser.quit()
@@ -286,7 +286,7 @@ def update(p):
 
 
 def quiet(p):
-    """Small repairs, a setting that is off, and a private window open nothing."""
+    """Small repairs and a setting that is off open nothing."""
     p.seed()
     p.browser.launch()
     bootstrap_start(p.browser, p.fixtures)
