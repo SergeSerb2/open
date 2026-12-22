@@ -609,6 +609,7 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
+  add("infobar", view->infobar_container());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
       views::View* container =

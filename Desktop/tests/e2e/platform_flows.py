@@ -273,6 +273,20 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
                 # Negative control: a folder that Open does not search.
                 assert "not found" in ask("test.unsearched")
 
+    def check_no_api_key_bar(self):
+        """A normal start shows no bar. The control proves that a bar is visible."""
+        def bar(name, omit):
+            with self.open(name, omit_args=omit) as (browser, _):
+                window = browser.call("window.list")[0]["id"]
+                time.sleep(5)
+                region = browser.call("ui.layout", window=window)["regions"]["infobar"]
+                return region["visible"]
+
+        # --test-type hides every startup bar, so neither start uses it.
+        assert not bar("no-bar", ("--test-type", "--host-resolver-rules"))
+        # Chromium warns about --host-resolver-rules in the same startup code.
+        assert bar("no-bar-control", ("--test-type",))
+
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
