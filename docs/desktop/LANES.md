@@ -27,9 +27,9 @@ Zen is MPL-2.0, and reuse is allowed (`DECISIONS.md` row 8). You may copy or ada
 
 | Resource | Use | Rules |
 | --- | --- | --- |
-| serge-pc WSL (`ssh serge-pc`, then `wsl -e bash -lc '...'`; 16 cores, 23 GB RAM) | Linux x64 builds and e2e, Windows x64 cross builds | Check free space on Windows C: as well as in Ubuntu. Start long jobs detached (`setsid`). Keep link jobs ≤ 4 (RAM). |
+| **OFF LIMITS in the current phase.** serge-pc WSL (`ssh serge-pc`, then `wsl -e bash -lc '...'`; 16 cores, 23 GB RAM) | Linux x64 builds and e2e, Windows x64 cross builds | Check free space on Windows C: as well as in Ubuntu. Start long jobs detached (`setsid`). Keep link jobs ≤ 4 (RAM). |
 | boat.dev (`boat` CLI on the Linux VM) | Remote compile farm (`Engine/fork/remote/`, Unified `boat-farm.sh`) | Stay inside the $20 plan's included hours. Never turn on extra-starts or top up the wallet. Run `down` after each compile wave. `--no-env` on every build sandbox. |
-| M5 (`ssh m5`; the user's laptop) | macOS arm64 builds and Mac e2e | Every compile through `~/Library/Caches/OpenRE/scripts/heavy.sh`; a full Chromium build only as `OPEN_HEAVY_EXCLUSIVE=1 heavy.sh`, nice 10. Never drive the user's screen, mouse or keyboard. |
+| M5 (`ssh m5`; the user's laptop) | macOS arm64 builds and Mac e2e | Every compile through `~/Library/Caches/OpenRE/scripts/heavy.sh`; a full Chromium build only as `OPEN_HEAVY_EXCLUSIVE=1 heavy.sh`, nice 10. Test windows may open on screen (`DECISIONS.md` row 20). Never use the system mouse or keyboard. |
 | Linux VM (this machine, arm64, 18 cores, 31 GB) | Docs, scripts, Zen captures under Xvfb, WebUI builds | No Chromium build here. |
 | Google Colab | Not used | Ephemeral disk and few CPUs do not fit Chromium builds. |
 

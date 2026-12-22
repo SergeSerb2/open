@@ -2,6 +2,19 @@
 
 User decision, 2026-12-13: build Open Desktop.
 
+## Current phase: Mac quality climb (user decision, 2026-12-21)
+
+This section overrides the rest of this file where they differ.
+
+- **Focus:** Open Desktop on macOS, on the shared code base. Write fixes in shared code so Windows and Linux get them too. Do not use serge-pc (Windows or its WSL) in this phase. Until it is available again, report shared changes as NOT VERIFIED on Windows and Linux.
+- **Reference:** Zen 1.27.1b, scored 9.5. The user uses Zen daily and moves to Open only because of the Chromium base.
+- **Look:** Zen's layout, sizes, menus and shortcuts, with Open's own finish: colors, materials, icons, spacing details and motion. Fresher and smoother than Zen.
+- **Arc wins over Zen in four areas:** the command bar; Peek and the Little window; the Library and auto-archive; the Space swipe and its motion. Facts come from `docs/re/`.
+- **Highest weight (daily use):** Spaces, Essentials, pins and folders; Compact Mode; Split View and Glance; extensions, autofill, passkeys and staying signed in.
+- **Finish line:** functionality, stability, performance, features, freshness and polish each score 8.5 or more from two independent judges of different model families. A crash, data loss or visible flicker blocks a pass. See `quality/RUBRIC.md`.
+- **Evidence:** real windows on a real display. Scripted scenario passes are regression checks. They do not raise a score: 59 of 59 passed on a build the user called extremely broken.
+- **Delivery:** one build at the finish line. No interim builds for the user.
+
 ## The goal
 
 Open Desktop is a browser for macOS, Windows and Linux. Its engine is our own Chromium fork. Its user-visible behavior matches Zen 1.26b one to one: layout, visuals, animations, shortcuts, menus, settings and features. One implementation of the interface serves all three operating systems, as Zen does. Chrome Web Store extensions work.
