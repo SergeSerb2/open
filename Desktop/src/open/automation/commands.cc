@@ -1411,9 +1411,12 @@ void ClickSidebarSelector(Window* window,
   }
   const std::string& selector = *args.FindDict("target")->FindString("selector");
   std::string script = base::StrCat(
-      {"(() => { const el = document.querySelector(",
+      // Every Space keeps its list in the page. The pages that a switch does
+      // not show are inert, so a match in the current one comes first.
+      {"(() => { const all = [...document.querySelectorAll(",
        base::GetQuotedJSONString(selector),
-       "); if (!el) return null; const r = el.getBoundingClientRect();"
+       ")]; const el = all.find(e => !e.closest('[inert]')) ?? all[0];"
+       "if (!el) return null; const r = el.getBoundingClientRect();"
        "if (!r.width || !r.height || !el.checkVisibility()) return false;"
        "const x = Math.floor(r.x + r.width / 2);"
        "const y = Math.floor(r.y + r.height / 2);"

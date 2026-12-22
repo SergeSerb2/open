@@ -1,0 +1,67 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1048,6 +1048,7 @@ source_set("core") {
+     sources += [
+       "//open/chrome_views.cc",
+       "//open/chrome_views.h",
++      "//open/space_theme.h",
+       "//open/boosts.cc",
+       "//open/boosts.h",
+       "//open/floating_view.h",
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
+ 
++#include "base/functional/bind.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "open/chrome_views.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -53,8 +54,15 @@ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
+ 
+ void MultiContentsBackgroundView::UpdateSolidLayerColor() {
+   CHECK(layer()->AsSolidColor());
+-  const SkColor color =
+-      open_desktop::WindowBgColor(open_desktop::IsDarkTheme(GetNativeTheme()));
++  auto* window = browser_view_->browser();
++  if (!frame_color_) {
++    frame_color_ = open_desktop::ObserveFrameColor(
++        window,
++        base::BindRepeating(&MultiContentsBackgroundView::UpdateSolidLayerColor,
++                            base::Unretained(this)));
++  }
++  const SkColor color = open_desktop::FrameColor(
++      window, open_desktop::IsDarkTheme(GetNativeTheme()));
+   layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
+ }
+ 
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.h
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_BACKGROUND_VIEW_H_
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_BACKGROUND_VIEW_H_
+ 
++#include "base/callback_list.h"
+ #include "ui/views/view.h"
+ class BrowserView;
+ 
+@@ -39,6 +40,7 @@ class MultiContentsBackgroundView : public views::View {
+   void UpdateSolidLayerColor();
+ 
+   const raw_ptr<BrowserView> browser_view_;
++  base::CallbackListSubscription frame_color_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_BACKGROUND_VIEW_H_
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -301,7 +301,7 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+ 
+   SetProperty(views::kElementIdentifierKey, kTabStripRegionElementId);
+ 
+-  SetBackground(open_desktop::CreateSidebarHeaderBackground());
++  SetBackground(open_desktop::CreateSidebarHeaderBackground(browser_view));
+ 
+   shadow_frame_ = AddChildView(std::make_unique<ShadowFrameView>(
+       kExpandOnHoverShadowElevation, kExpandOnHoverShadowAlpha));

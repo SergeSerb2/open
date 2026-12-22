@@ -577,6 +577,17 @@ void ActivateTab(tabs::TabInterface* tab) {
   tab->GetContents()->Focus();
 }
 
+tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
+                                const Space& space) {
+  // Only the tab that this Space showed last may load.
+  auto* last = OpenTabData::Find(space.last_tab);
+  return last && std::ranges::contains(SidebarTabs(window), last) &&
+                 OpenTabData::From(last).VisibleIn(WindowSpaces::From(window),
+                                                   space.id)
+             ? last
+             : nullptr;
+}
+
 void ActivateSpace(BrowserWindowInterface* window,
                    const Space& space,
                    bool cycling) {
@@ -591,10 +602,7 @@ void ActivateSpace(BrowserWindowInterface* window,
     return;
   spaces.lock_state.settle.Stop();
   spaces.lock_state.waiting_for.clear();
-  // Only the tab that this Space showed last may load.
-  tabs::TabInterface* last = OpenTabData::Find(space.last_tab);
-  if (last && std::ranges::contains(SidebarTabs(window), last) &&
-      OpenTabData::From(last).VisibleIn(spaces, space.id)) {
+  if (auto* last = TabToResume(window, space)) {
     const bool essential =
         OpenTabData::From(last).kind() == TabKind::kEssential;
     if (essential)

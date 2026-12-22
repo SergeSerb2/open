@@ -78,6 +78,9 @@ struct SpaceShortcutModifiers {
   int cycle;
 };
 SpaceShortcutModifiers GetSpaceShortcutModifiers();
+// The tab that a switch to `space` selects, or null for an empty Space.
+tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
+                                const Space& space);
 void CycleSpace(BrowserWindowInterface* window, bool next);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
