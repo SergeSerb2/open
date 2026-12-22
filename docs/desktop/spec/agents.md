@@ -40,9 +40,11 @@ The socket is `~/.open-agent/socket`, or `agent/socket` in the folder of `--user
 | Interact | Click, type, select, download, upload, page tools |
 | Full | All unlocked Spaces of this profile. Cookies of the open page |
 
+Read is not harmless: the agent opens addresses with the person's sign-ins, and an address can carry data out or change something on a bad site.
+
 - The agent gets one Space, named after it, with the person's sign-ins. The person hands over a tab by moving it there, and takes it back by moving it out. New tabs and pop-ups of an agent's tab stay in the agent's Space, behind the person's tab. Little windows, unsynced windows and Peek are out of scope.
 - The Space shows the agent's name and **Stop**, and marks the tab in use. Stop ends the running command and voids the key, so the next connection asks again.
-- **Take over:** a real click or key in a controlled tab pauses the agent until the person presses **Continue**.
+- **Take over:** a real click or key in a controlled tab pauses every agent there until the person presses **Continue**. The state belongs to the tab, so a second connection or a restart does not undo it.
 
 ## Tools
 
@@ -67,4 +69,4 @@ The prompt is native. It names the agent, the site and the action, quotes the co
 
 **What this cannot detect.** A GET that changes something. A message on a WebSocket that was already open (many chat apps), when the label gives no hint. An editor that saves or shares while the agent types. An action that the page starts later than 5 seconds. A page that lies about a label and uses GET. Data that the agent puts in a URL. A browser cannot recognize every purchase or message.
 
-**Until this exists**, the browser cancels each form submission in a controlled tab, except from localhost to localhost, and refuses page tools in the same way. This does **not** stop a button that sends with `fetch`, or a pop-up that sends its own form. Do not give Interact on real accounts before the approval step ships.
+**Until this exists**, the browser cancels each form submission in a controlled tab and in tabs that it opened, except from localhost to localhost, and refuses page tools in the same way. This does **not** stop a button that sends with `fetch`. Do not give Interact on real accounts before the approval step ships.

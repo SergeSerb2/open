@@ -1156,7 +1156,7 @@ function buildPanesOnce(): void {
     listCard.dataset['searchText'] = 'agents ai mcp claude code codex automation access remove';
     pane.appendChild(listCard);
     pane.appendChild(el('p', 'row-desc',
-        'Read: open and read pages. Interact: also click, type, download and add files you pick. ' +
+        'Read: open and read pages with your sign-ins. Interact: also click, type, download and add files you pick. ' +
         'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles.'));
     panesRoot.appendChild(pane);
   }

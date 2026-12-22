@@ -27,6 +27,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
+#include "open/agents/control.h"
 #include "open/agents/link.h"
 #include "open/agents/session.h"
 #include "open/agents/store.h"
@@ -71,15 +72,6 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
       }
     }
     return all;
-  }
-
-  Page* FindPage(content::WebContents* contents) const {
-    for (const auto& session : sessions_) {
-      if (auto* page = session->FindPage(contents)) {
-        return page;
-      }
-    }
-    return nullptr;
   }
 
  private:
@@ -175,10 +167,8 @@ class FormThrottle : public content::NavigationThrottle {
         net::IsLocalhost(handle->GetURL())) {
       return PROCEED;
     }
-    if (auto* page = contents_ && Service::instance()
-                         ? Service::instance()->FindPage(contents_.get())
-                         : nullptr) {
-      page->SetBlocked();
+    if (contents_) {
+      Control::For(contents_.get()).SetBlocked();
     }
     return CANCEL_AND_IGNORE;
   }
@@ -193,9 +183,27 @@ void Register(ChromeBrowserMainParts& parts) {
 }
 
 bool Controls(content::WebContents* contents) {
+  auto* control = contents ? Control::FromWebContents(contents) : nullptr;
+  return control && control->held() && InReach(contents);
+}
+
+bool InReach(content::WebContents* contents) {
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   auto* service = Service::instance();
-  auto* page = service && contents ? service->FindPage(contents) : nullptr;
-  return page && !page->paused();
+  return tab && service && service->Find([&](const Session& session) {
+    return session.InScope(tab);
+  });
+}
+
+void TakenOver(content::WebContents* contents) {
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  for (Session* session : Service::instance()->All(
+           [&](const Session& item) { return item.InScope(tab); })) {
+    if (auto* page = session->FindPage(contents)) {
+      page->Fail("paused");
+    }
+    session->ShowChange();
+  }
 }
 
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
@@ -226,7 +234,8 @@ void MaybeAddFormThrottle(content::NavigationThrottleRegistry& registry) {
   }
   // A form can open its result in a new tab.
   for (auto* contents : {handle.GetWebContents(), InitiatorOf(handle)}) {
-    if (Controls(contents)) {
+    auto* control = contents ? Control::FromWebContents(contents) : nullptr;
+    if (control && control->held()) {
       registry.AddThrottle(std::make_unique<FormThrottle>(registry, contents));
       return;
     }

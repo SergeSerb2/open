@@ -39,21 +39,12 @@ class Page : public content::DevToolsAgentHostClient,
              public content::WebContentsObserver,
              public ui::SelectFileDialog::Listener {
  public:
-  Page(content::WebContents* contents,
-       std::string agent,
-       base::RepeatingClosure changed);
+  Page(content::WebContents* contents, std::string agent);
   ~Page() override;
 
   void Run(const std::string& command, const Dict& args, Reply reply);
   // Ends the running command with this code.
   void Fail(std::string code);
-  bool paused() const { return paused_; }
-  void Continue() { paused_ = false; }
-
-  // The form throttle calls this. The agent hears about it with its next
-  // command, because a page can submit long after the click.
-  void SetBlocked() { blocked_ = true; }
-  bool TakeBlocked() { return std::exchange(blocked_, false); }
 
  private:
   using Next = base::OnceCallback<void(Dict)>;
@@ -88,7 +79,6 @@ class Page : public content::DevToolsAgentHostClient,
   bool MayWriteLocalFiles() override;
 
   // content::WebContentsObserver:
-  void DidGetUserInteraction(const blink::WebInputEvent& event) override;
   void DidStopLoading() override;
   void WebContentsDestroyed() override;
 
@@ -173,7 +163,6 @@ class Page : public content::DevToolsAgentHostClient,
   void CallTool(std::string id, base::Value input);
 
   const std::string agent_;
-  const base::RepeatingClosure changed_;
   scoped_refptr<content::DevToolsAgentHost> host_;
   // The page first, then its frames in other processes.
   std::vector<std::string> sessions_;
@@ -183,8 +172,6 @@ class Page : public content::DevToolsAgentHostClient,
   std::map<int, Call> calls_;
 
   Reply reply_;
-  bool paused_ = false;
-  bool blocked_ = false;
   bool dialog_ = false;    // The person has to answer the page's dialog.
   bool pressing_ = false;  // A press can close the page.
   bool mark_ = false;

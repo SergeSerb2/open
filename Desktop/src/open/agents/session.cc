@@ -378,14 +378,24 @@ bool Session::WorksOn(ModelTab* tab) const {
   return pages_.contains(current_) && OpenTabData::Id(tab) == current_;
 }
 
-bool Session::paused() const {
-  return std::ranges::any_of(
-      pages_, [](const auto& page) { return page.second->paused(); });
+std::vector<Control*> Session::Paused() const {
+  std::vector<Control*> paused;
+  if (auto* window = Window()) {
+    for (auto* tab : SidebarTabs(window)) {
+      auto* control = Control::FromWebContents(tab->GetContents());
+      if (control && control->paused() && InScope(tab) &&
+          (control->agent() == name_ ||
+           pages_.contains(OpenTabData::Id(tab)))) {
+        paused.push_back(control);
+      }
+    }
+  }
+  return paused;
 }
 
 void Session::Continue() {
-  for (auto& page : pages_) {
-    page.second->Continue();
+  for (auto* control : Paused()) {
+    control->Continue();
   }
   ShowChange();
 }
@@ -446,12 +456,10 @@ void Session::Dispatch(const std::string& command,
   auto* contents = tab->GetContents();
   auto& page = pages_[id];
   if (!page || page->web_contents() != contents) {
-    page = std::make_unique<Page>(
-        contents, name_,
-        base::BindRepeating(&Session::ShowChange, weak_.GetWeakPtr()));
+    page = std::make_unique<Page>(contents, name_);
   }
   SetCurrent(id);
-  if (page->paused()) {
+  if (!Control::For(contents).Take(name_)) {
     return std::move(reply).Run(base::unexpected("paused"));
   }
   if (command == "close") {
@@ -493,19 +501,25 @@ Dict Session::Describe(ModelTab* tab) const {
 }
 
 void Session::ListTabs(Reply reply) {
-  // A page can submit a form some time after the click.
-  for (auto& page : pages_) {
-    if (page.second->TakeBlocked()) {
-      return std::move(reply).Run(base::unexpected("approval_needed"));
-    }
-  }
   base::ListValue list;
+  bool blocked = false;
   if (auto* window = Window()) {
     for (auto* tab : SidebarTabs(window)) {
-      if (InScope(tab) && IsWebPage(tab->GetContents()->GetVisibleURL())) {
+      if (!InScope(tab)) {
+        continue;
+      }
+      auto* control = Control::FromWebContents(tab->GetContents());
+      if (control && control->agent() == name_ && control->TakeBlocked()) {
+        blocked = true;
+      }
+      if (IsWebPage(tab->GetContents()->GetVisibleURL())) {
         list.Append(Describe(tab));
       }
     }
+  }
+  // A page can submit a form some time after the click.
+  if (blocked) {
+    return std::move(reply).Run(base::unexpected("approval_needed"));
   }
   std::move(reply).Run(Dict().Set("tabs", std::move(list)));
 }
@@ -522,11 +536,8 @@ void Session::Open(const Dict& args, Reply reply) {
   if (!id.empty() && !(tab = FindTab(id))) {
     return std::move(reply).Run(base::unexpected("no_tab"));
   }
-  if (tab) {
-    const auto page = pages_.find(id);
-    if (page != pages_.end() && page->second->paused()) {
-      return std::move(reply).Run(base::unexpected("paused"));
-    }
+  if (tab && !Control::For(tab->GetContents()).Take(name_)) {
+    return std::move(reply).Run(base::unexpected("paused"));
   }
   auto* window = tab ? tab->GetBrowserWindowInterface() : Window();
   if (!window) {
@@ -581,10 +592,9 @@ void Session::Arrive(content::WebContents* contents,
                      std::string id,
                      bool created,
                      Reply reply) {
+  Control::For(contents).Take(name_);
   if (!pages_.contains(id)) {
-    pages_[id] = std::make_unique<Page>(
-        contents, name_,
-        base::BindRepeating(&Session::ShowChange, weak_.GetWeakPtr()));
+    pages_[id] = std::make_unique<Page>(contents, name_);
   }
   SetCurrent(id);
   Arrival::Wait(

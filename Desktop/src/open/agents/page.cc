@@ -27,7 +27,6 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
 #include "open/agents/page_script.h"
-#include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/shell_dialogs/selected_file_info.h"
@@ -157,12 +156,8 @@ class Page::Download : public content::DownloadManager::Observer,
       item_{this};
 };
 
-Page::Page(content::WebContents* contents,
-           std::string agent,
-           base::RepeatingClosure changed)
-    : content::WebContentsObserver(contents),
-      agent_(std::move(agent)),
-      changed_(std::move(changed)) {}
+Page::Page(content::WebContents* contents, std::string agent)
+    : content::WebContentsObserver(contents), agent_(std::move(agent)) {}
 
 Page::~Page() {
   if (picker_) {
@@ -349,9 +344,6 @@ void Page::Send(const std::string& session,
 
 void Page::Run(const std::string& command, const Dict& args, Reply reply) {
   reply_ = std::move(reply);
-  if (paused_) {
-    return Fail("paused");
-  }
   if (dialog_) {
     return Fail("dialog_open");
   }
@@ -498,21 +490,6 @@ void Page::Fail(std::string code) {
   if (reply) {
     std::move(reply).Run(base::unexpected(std::move(code)));
   }
-}
-
-void Page::DidGetUserInteraction(const blink::WebInputEvent& event) {
-  using Type = blink::WebInputEvent::Type;
-  const auto type = event.GetType();
-  // Scrolling is watching. A click or a key is taking over.
-  if (paused_ ||
-      (event.GetModifiers() & blink::WebInputEvent::kFromDebugger) ||
-      (type != Type::kMouseDown && type != Type::kRawKeyDown &&
-       type != Type::kTouchStart)) {
-    return;
-  }
-  paused_ = true;
-  Fail("paused");
-  changed_.Run();
 }
 
 void Page::DidStopLoading() {

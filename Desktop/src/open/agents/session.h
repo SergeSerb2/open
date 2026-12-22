@@ -5,10 +5,12 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
+#include "open/agents/control.h"
 #include "open/agents/link.h"
 #include "open/agents/page.h"
 #include "open/agents/prompt.h"
@@ -51,7 +53,8 @@ class Session {
   bool allowed() const { return allowed_; }
   bool WorksIn(const std::string& space) const;
   bool WorksOn(tabs::TabInterface* tab) const;
-  bool paused() const;
+  bool InScope(tabs::TabInterface* tab) const;
+  bool paused() const { return !Paused().empty(); }
   void Continue();
   Page* FindPage(content::WebContents* contents) const;
 
@@ -77,8 +80,9 @@ class Session {
               bool created,
               Reply reply);
   Dict Describe(tabs::TabInterface* tab) const;
+  // Tabs of this agent that the person took over.
+  std::vector<Control*> Paused() const;
   Level level() const;
-  bool InScope(tabs::TabInterface* tab) const;
   tabs::TabInterface* FindTab(const std::string& id) const;
   BrowserWindowInterface* Window() const;
   std::string EnsureSpace(BrowserWindowInterface* window);
