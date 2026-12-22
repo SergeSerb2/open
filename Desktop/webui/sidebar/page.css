@@ -1,5 +1,4 @@
 :root {
-  color-scheme: light dark;
   font: 14px system-ui;
   background: transparent;
 }
@@ -20,7 +19,7 @@ body {
   opacity: 0;
   border-radius: 99px;
   overflow: hidden;
-  color: color-mix(in srgb, AccentColor, CanvasText 70%);
+  color: var(--open-sky);
   transition:
     width 300ms,
     opacity 300ms;
@@ -83,11 +82,11 @@ section:not([hidden]) {
 
 article {
   width: min(380px, 75%);
-  background: Canvas;
-  color: CanvasText;
+  background: var(--open-sail);
+  color: var(--open-text);
   padding: 24px;
   border-radius: 18px;
-  box-shadow: 0 14px 44px #0003;
+  box-shadow: var(--open-lifted-shadow);
   max-height: 75%;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -99,14 +98,14 @@ h1 {
 
 header,
 p {
-  color: GrayText;
+  color: var(--open-text-quiet);
 }
 
 ul {
   padding: 6px;
   list-style: none;
   border-radius: 10px;
-  background: color-mix(in srgb, CanvasText 6%, transparent);
+  background: var(--open-element-bg);
 }
 
 li {
@@ -125,8 +124,8 @@ button {
   padding: 10px;
   border: none;
   border-radius: 10px;
-  background: AccentColor;
-  color: AccentColorText;
+  background: var(--open-sky);
+  color: var(--open-on-sky);
   font: inherit;
 }
 
