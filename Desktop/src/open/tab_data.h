@@ -383,6 +383,7 @@ class OpenTabData {
   // The last time that a person selected this tab or did something in it.
   base::Time last_used() const { return last_used_; }
   void Use(tabs::TabInterface* tab);
+  void SetLastUsed(tabs::TabInterface* tab, base::Time time);
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
     space_ = space.id;

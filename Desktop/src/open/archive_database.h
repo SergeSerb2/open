@@ -3,11 +3,13 @@
 
 #include <stdint.h>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/functional/function_ref.h"
 #include "base/time/time.h"
 #include "sql/database.h"
 #include "sql/meta_table.h"
@@ -124,6 +126,8 @@ class ArchiveDatabase {
   ArchiveResult Query(const ArchiveQuery& query);
   // Newest first. The IDs that are not in the Archive are left out.
   std::vector<ArchiveEntry> Load(const std::vector<std::string>& ids);
+  std::map<std::string, ArchiveReason> Reasons(
+      const std::vector<std::string>& ids);
 
   // These return the IDs that they removed.
   std::vector<std::string> Remove(const std::vector<std::string>& ids);
@@ -132,7 +136,8 @@ class ArchiveDatabase {
                                  const std::vector<std::string>& keep_spaces);
   std::vector<std::string> ForgetSite(const std::string& domain);
   // Drops the pages that were visited in [begin, end), and the entries that
-  // were showing one. Without `urls`, every address matches.
+  // were showing one. Without `urls`, every address matches. With them, a pinned
+  // address goes too. It has no time.
   std::vector<std::string> Forget(
       base::Time begin,
       base::Time end,
@@ -142,11 +147,17 @@ class ArchiveDatabase {
   bool Open();
   void OnError(int error, sql::Statement* statement);
   bool AddOne(const ArchiveEntry& entry);
-  // Deletes the entries that match, with everything that belongs to them.
-  std::vector<std::string> DeleteWhere(
-      const std::string& condition,
-      const std::vector<std::string>& texts = {},
-      const std::vector<base::Time>& times = {});
+  // Runs `change` in one transaction, and drops the pages and icons that belong
+  // to no entry then.
+  bool Write(base::FunctionRef<bool()> change);
+  // Adds the IDs that were there to `removed`.
+  bool Erase(const std::vector<std::string>& ids,
+             std::vector<std::string>* removed);
+  std::vector<std::string> ForgetWhere(
+      base::Time begin,
+      base::Time end,
+      bool pins,
+      base::FunctionRef<bool(const std::string&)> match);
 
   const base::FilePath path_;
   sql::Database db_;

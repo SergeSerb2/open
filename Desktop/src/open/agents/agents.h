@@ -33,6 +33,9 @@ void Register(ChromeBrowserMainParts& parts);
 // True while an agent can act in this page. False after the person took over.
 bool Controls(content::WebContents* contents);
 
+// True for every page that an agent holds, also while the person has it.
+bool Uses(content::WebContents* contents);
+
 // Keeps a tab or window that an agent's page opens in the Space of that page,
 // behind the person's tab. Hold the result until the tab is in the strip.
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params);

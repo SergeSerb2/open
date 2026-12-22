@@ -40,6 +40,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "crypto/hash.h"
+#include "open/archive.h"
 #include "open/sidebar_import.h"
 #include "ui/base/base_window.h"
 
@@ -116,8 +117,23 @@ std::string LocalIcon(std::string icon) {
              : "";
 }
 
-void CloseRemoteTab(tabs::TabInterface* tab) {
+// The tabs of a batch that are in the Archive of the other device.
+using Archived = std::map<std::string, ArchiveReason>;
+
+// True if this tab, or the split that it is in, is not unused on this device.
+bool UsedHere(tabs::TabInterface* tab) {
+  return std::ranges::any_of(
+      tab->IsSplit() ? SplitPanes(tab) : Panes{tab}, [](auto* pane) {
+        return UseClock() - OpenTabData::From(pane).last_used() <
+                   base::Hours(kArchiveHours[1]) ||
+               !Archive::Keeps(pane).empty();
+      });
+}
+
+void CloseRemoteTab(tabs::TabInterface* tab, const Archived& archived) {
   auto* owner = tab->GetBrowserWindowInterface();
+  if (auto it = archived.find(OpenTabData::Id(tab)); it != archived.end())
+    Archive::For(owner->GetProfile())->File(tab, it->second);
   auto* strip = owner->GetTabStripModel();
   if (strip->count() == 1)
     chrome::NewTab(owner, NewTabTypes::kNoUserAction);
@@ -345,7 +361,8 @@ IdSet KnownElsewhere(Window* window, const Dict* uploaded) {
 bool DeleteRemoteFolder(Window* window,
                         const std::string& id,
                         const IdSet& retained,
-                        const IdSet& gone) {
+                        const IdSet& gone,
+                        const Archived& archived) {
   auto& spaces = WindowSpaces::From(window);
   if (!spaces.FindFolder(id))
     return true;
@@ -405,7 +422,7 @@ bool DeleteRemoteFolder(Window* window,
   }
   for (const auto& item : closing) {
     if (auto* tab = OpenTabData::Find(profile, item))
-      CloseRemoteTab(tab);
+      CloseRemoteTab(tab, archived);
   }
   // Delete from the leaves up. DeleteEmptyFolder checks all strips, so a
   // pending or vetoed beforeunload keeps its ancestry intact for retry.
@@ -595,6 +612,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   auto* profile = window->GetProfile();
   List failed;
   IdSet seen, retained, removed, deleting;
+  Archived archived;
   std::map<std::string, std::vector<const Dict*>> batch;
   // Tabs, folders and Spaces keep their kind. A record of another kind would
   // give two items one ID.
@@ -638,6 +656,10 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     }
     if (deleted) {
       removed.insert(id);
+      if (auto reason = r->FindInt("archived"); reason && *reason >= 0 &&
+          *reason <= static_cast<int>(ArchiveReason::kCleared)) {
+        archived.emplace(id, static_cast<ArchiveReason>(*reason));
+      }
       continue;
     }
     const auto* payload = r->FindDict("cleartext");
@@ -805,15 +827,28 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
   auto owners = spaces.Peers(window);
   owners.push_back(window);
   auto close_tabs_and_splits = [&]() {
+    // A tab that is used here outlives its time on the other device. The
+    // tombstone comes again.
+    IdSet stays;
+    for (const auto& [id, reason] : archived) {
+      auto* tab = OpenTabData::Find(profile, id);
+      if (reason != ArchiveReason::kUnused || !tab || !UsedHere(tab))
+        continue;
+      stays.insert(id);
+      if (auto split = tab->GetSplit(); split && removed.contains(WireId(*split)))
+        stays.insert(WireId(*split));
+    }
+    for (const auto& id : stays)
+      failed.Append(id);
     for (const auto& id : removed) {
-      if (dependents->contains(id))
+      if (dependents->contains(id) || stays.contains(id))
         continue;
       if (auto* tab = OpenTabData::Find(profile, id);
           tab && std::ranges::contains(SidebarTabs(window), tab))
-        CloseRemoteTab(tab);
+        CloseRemoteTab(tab, archived);
     }
     for (const auto& id : removed) {
-      if (dependents->contains(id))
+      if (dependents->contains(id) || stays.contains(id))
         continue;
       if (auto split = ReadSplitId(id)) {
         for (auto* owner : owners) {
@@ -982,7 +1017,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
     close_tabs_and_splits();
   for (const auto& id : removed) {
     if (!dependents->contains(id) &&
-        !DeleteRemoteFolder(window, id, retained, gone))
+        !DeleteRemoteFolder(window, id, retained, gone, archived))
       failed.Append(id);
   }
 

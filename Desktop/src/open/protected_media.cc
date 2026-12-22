@@ -24,6 +24,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/common/chrome_paths.h"
@@ -50,6 +51,8 @@
 #include "open/chrome_views.h"
 #include "open/overlays.h"
 #include "third_party/widevine/cdm/buildflags.h"
+#include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -266,14 +269,19 @@ class Service : public component_updater::ComponentUpdateService::Observer {
   }
 
   void OnDownloaded(update_client::Error result) {
-    // A scheduled check can already be busy with it. OnEvent() then reports.
     if (module_ != Module::kDownloading ||
-        result == update_client::Error::UPDATE_IN_PROGRESS)
-      return;
-    if (result != update_client::Error::NONE)
+        result == update_client::Error::NONE)
+      return;  // OnEvent() reports the end of a check.
+    if (result != update_client::Error::UPDATE_IN_PROGRESS) {
       Fail(static_cast<int>(result));
-    else if (!installed_)
-      Set(Module::kFailed, "Google offers no module for this computer.");
+      return;
+    }
+    // A scheduled check of all components is busy. It can be done with this one
+    // already, and then no other event comes.
+    update_client::CrxUpdateItem item;
+    if (Updater()->GetComponentDetails(component_updater::kWidevineComponentId,
+                                       &item))
+      OnEvent(item);
   }
 
   void Fail(int code) {
@@ -292,6 +300,9 @@ class Service : public component_updater::ComponentUpdateService::Observer {
       return;
     if (item.state == update_client::ComponentState::kUpdateError) {
       Fail(item.error_code);
+    } else if (item.state == update_client::ComponentState::kUpToDate) {
+      if (!installed_)
+        Set(Module::kFailed, "Google offers no module for this computer.");
     } else if (item.state == update_client::ComponentState::kDownloading &&
                item.total_bytes > 0) {
       const int progress = std::clamp<int64_t>(
@@ -383,6 +394,33 @@ bool Consents(content::RenderFrameHost& frame) {
          Service::Get().ConsentFor(ProfileOf(frame));
 }
 
+// The widget owns this view, and the view owns the parts that change.
+class PromptBody : public views::View {
+  METADATA_HEADER(PromptBody, views::View)
+
+ public:
+  PromptBody() {
+    SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 12));
+    text_ = AddChildView(std::make_unique<views::Label>(
+        std::u16string(), views::style::CONTEXT_DIALOG_BODY_TEXT,
+        views::style::STYLE_SECONDARY));
+    text_->SetMultiLine(true);
+    text_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+    bar_ = AddChildView(std::make_unique<views::ProgressBar>());
+    bar_->GetViewAccessibility().SetName(u"Download progress");
+  }
+
+  views::Label& text() { return *text_; }
+  views::ProgressBar& bar() { return *bar_; }
+
+ private:
+  raw_ptr<views::Label> text_;
+  raw_ptr<views::ProgressBar> bar_;
+};
+BEGIN_METADATA(PromptBody)
+END_METADATA
+
 class Prompt : public views::BubbleDialogDelegate {
  public:
   enum class Step { kAsk, kProgress, kFailed, kDone };
@@ -399,55 +437,48 @@ class Prompt : public views::BubbleDialogDelegate {
     set_fixed_width(340);
     SetAcceptCallbackWithClose(base::BindRepeating(respond, true));
     SetCancelCallbackWithClose(base::BindRepeating(respond, false));
-    auto* body = SetContentsView(std::make_unique<views::View>());
-    body->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 12));
-    text_ = body->AddChildView(std::make_unique<views::Label>(
-        std::u16string(), views::style::CONTEXT_DIALOG_BODY_TEXT,
-        views::style::STYLE_SECONDARY));
-    text_->SetMultiLine(true);
-    text_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    bar_ = body->AddChildView(std::make_unique<views::ProgressBar>());
-    bar_->GetViewAccessibility().SetName(u"Download progress");
+    SetContentsView(std::make_unique<PromptBody>());
   }
 
   Step step() const { return step_; }
-  std::u16string text() const { return std::u16string(text_->GetText()); }
+  std::u16string text() { return std::u16string(body().text().GetText()); }
 
   void Update(Step step) {
     using enum ui::mojom::DialogButton;
     const auto& service = Service::Get();
     step_ = step;
     const int both = static_cast<int>(kOk) | static_cast<int>(kCancel);
-    bar_->SetVisible(step == Step::kProgress);
+    auto& text = body().text();
+    auto& bar = body().bar();
+    bar.SetVisible(step == Step::kProgress);
     switch (step) {
       case Step::kAsk:
         SetTitle(u"Play protected media on " + site_ + u"?");
-        text_->SetText(AskText());
+        text.SetText(AskText());
         SetButtonLabel(kOk, u"Allow");
         SetButtonLabel(kCancel, u"Not now");
         SetButtons(both);
         break;
       case Step::kProgress:
         SetTitle(u"Downloading Google Widevine");
-        text_->SetText(service.progress() < 0
-                           ? u"Contacting Google…"
-                           : base::NumberToString16(service.progress()) +
-                                 u"% of the download is done.");
-        bar_->SetValue(service.progress() < 0 ? -1 : service.progress() / 100.);
+        text.SetText(service.progress() < 0
+                         ? u"Contacting Google…"
+                         : base::NumberToString16(service.progress()) +
+                               u"% of the download is done.");
+        bar.SetValue(service.progress() < 0 ? -1 : service.progress() / 100.);
         SetButtonLabel(kCancel, u"Hide");
         SetButtons(static_cast<int>(kCancel));
         break;
       case Step::kFailed:
         SetTitle(u"Google Widevine is not ready");
-        text_->SetText(base::UTF8ToUTF16(service.error()));
+        text.SetText(base::UTF8ToUTF16(service.error()));
         SetButtonLabel(kOk, u"Retry");
         SetButtonLabel(kCancel, u"Close");
         SetButtons(both);
         break;
       case Step::kDone:
         SetTitle(u"Protected media is on");
-        text_->SetText(u"Reload the page so that " + site_ + u" can use it.");
+        text.SetText(u"Reload the page so that " + site_ + u" can use it.");
         SetButtonLabel(kOk, u"Reload page");
         SetButtonLabel(kCancel, u"Later");
         SetButtons(both);
@@ -458,6 +489,8 @@ class Prompt : public views::BubbleDialogDelegate {
   }
 
  private:
+  PromptBody& body() { return static_cast<PromptBody&>(*GetContentsView()); }
+
   std::u16string AskText() const {
     const bool is_private = profile_->IsOffTheRecord();
     if (Service::Get().ConsentFor(profile_)) {
@@ -480,8 +513,6 @@ class Prompt : public views::BubbleDialogDelegate {
   const std::u16string site_;
   const raw_ptr<Profile> profile_;
   Step step_ = Step::kAsk;
-  raw_ptr<views::Label> text_;
-  raw_ptr<views::ProgressBar> bar_;
 };
 
 // One page's request and its prompt.
@@ -522,11 +553,18 @@ class PageMedia : public content::WebContentsObserver,
     if (!view)
       return;
     wants_prompt_ = false;
+    // A small window that floats over other apps cannot hold the prompt. The
+    // page got its refusal already.
+    if (DesktopBrowserWindowCapabilities::IsDocumentPictureInPicture(window))
+      return;
     // Compact Mode: keep the sidebar and its address bar on screen.
     pinned_.SetView(view);
     PinPopover(view, PopoverOwner::kProtectedMedia, true);
+    // A popup or a web app window can be without an address bar.
     views::View* anchor = view->GetLocationBarView();
-    if (auto* button = anchor->GetViewByID(kSiteButtonId);
+    if (anchor && !anchor->IsDrawn())
+      anchor = nullptr;
+    if (auto* button = anchor ? anchor->GetViewByID(kSiteButtonId) : nullptr;
         button && button->IsDrawn() && !button->size().IsEmpty())
       anchor = button;
     auto& frame = *web_contents()->GetPrimaryMainFrame();
@@ -537,10 +575,9 @@ class PageMedia : public content::WebContentsObserver,
             url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC),
         ProfileOf(frame),
         base::BindRepeating(&PageMedia::Respond, base::Unretained(this)));
-    if (!anchor->IsDrawn()) {
-      // No address bar in this window: use the top of the page.
+    if (!anchor) {
+      // The prompt goes to the top of the page.
       const auto page = web_contents()->GetContainerBounds();
-      prompt_->SetAnchorView(nullptr);
       prompt_->set_parent_window(view->GetWidget()->GetNativeView());
       prompt_->SetArrow(views::BubbleBorder::TOP_CENTER);
       prompt_->SetAnchorRect(gfx::Rect(page.CenterPoint().x(), page.y(), 1, 1));

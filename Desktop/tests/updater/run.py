@@ -42,8 +42,20 @@ def run(*command, **options):
     return result.stdout
 
 
-# macOS refuses some disk image commands while another one runs.
+# macOS refuses some disk image commands while another one runs. The lock orders
+# ours. Sparkle's installers in the other cases mount images too, so repeat.
 IMAGES = threading.Lock()
+
+
+def run_image(*command):
+    for attempt in range(10):
+        try:
+            return run(*command)
+        except RuntimeError as error:
+            if attempt == 9 or "hdiutil" not in str(error):
+                raise
+            print(f"  macOS refused a disk image command: {str(error).strip().splitlines()[-1][:300]}")
+            time.sleep(1)
 
 
 def signature_ok(app):
@@ -111,11 +123,15 @@ class Shared:
         include = root / "include"
         include.mkdir()
         (include / "open").symlink_to(DESKTOP / "src/open")
+        # The warnings that Chromium's build turns into errors.
         run("xcrun", "clang++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-            "-Wno-unused-parameter", "-mmacosx-version-min=13.0", "-dynamiclib",
+            "-Wno-unused-parameter", "-Wshadow", "-Wimplicit-retain-self",
+            "-Wobjc-missing-property-synthesis", "-Wobjc-property-assign-on-object-type",
+            "-Wunsafe-buffer-usage", "-Wshorten-64-to-32", "-Wextra-semi", "-Wimplicit-fallthrough",
+            "-Wunreachable-code-aggressive", "-Wthread-safety", "-mmacosx-version-min=13.0", "-dynamiclib",
             f"-I{include}", f"-I{DESKTOP / 'src/open/third_party'}",
             DESKTOP / "src/open/updater_sparkle.mm", HERE / "app.mm",
-            "-framework", "AppKit", "-framework", "Security",
+            "-framework", "AppKit", "-framework", "Security", "-framework", "ServiceManagement",
             "-install_name", "@rpath/Core.framework/Versions/A/Core", "-o", core / "Versions/A/Core")
         (core / "Versions/Current").symlink_to("A")
         for name in ("Core", "Resources"):  # Like Chromium, no link for Frameworks.
@@ -209,8 +225,8 @@ class Case:
         dmg = self.web / "update.dmg"
         dmg.unlink(missing_ok=True)
         with IMAGES:
-            run("hdiutil", "create", "-volname", self.name, "-srcfolder", folder, "-format", "UDZO", dmg)
-            run(sys.executable, TOOLS / "appcast.py", "--archive", dmg,
+            run_image("hdiutil", "create", "-volname", self.name, "-srcfolder", folder, "-format", "UDZO", dmg)
+            run_image(sys.executable, TOOLS / "appcast.py", "--archive", dmg,
                 "--url", f"http://127.0.0.1:{self.server.server_port}/update.dmg",
                 "--notes-url", "https://example.com/notes", "--out", self.web / "appcast.xml",
                 "--sparkle-bin", self.shared.bin / "bin", "--ed-key-file", self.shared.root / "ours.seed",
@@ -255,8 +271,24 @@ class Case:
         temporary.write_text(text)
         temporary.rename(self.root / "command")
 
+    def trigger(self, phase, count, command):
+        """Run `command` when the app gets into `phase` for the `count`-th time."""
+        (self.root / "trigger").write_text(json.dumps({"phase": phase, "count": count, "command": command}))
+
+    def starts(self):
+        """The builds that started since open(), after a time for one start too many."""
+        self.wait_no_installer()
+        time.sleep(3)
+        return [entry["build"] for entry in self.log() if entry.get("started")]
+
+    def locked(self):
+        return "group:everyone deny delete" in run("ls", "-lde", self.app)
+
     def exit(self, text):
         self.command(text)
+        return self.exited()
+
+    def exited(self):
         entry = self.wait(lambda e: "exit" in e, "exit")
         self.gone(entry["pid"])
         return entry
@@ -282,7 +314,7 @@ class Case:
 
     def installers(self):
         """The Autoupdate processes of this case."""
-        return [line for line in run("ps", "-axo", "pid=,command=").splitlines()
+        return [int(line.split()[0]) for line in run("ps", "-axo", "pid=,command=").splitlines()
                 if "Autoupdate" in line and self.id in line]
 
     def wait_no_installer(self):
@@ -310,19 +342,26 @@ class Case:
         [app] = cache.glob("*/*/*.app")
         return app
 
-    def close(self, keep):
+    def kill_apps(self):
         self.log()
         for pid in self.pids:
             if self.alive(pid):
                 os.kill(pid, signal.SIGKILL)
-        for line in self.installers():
-            os.kill(int(line.split()[0]), signal.SIGKILL)
+
+    def close(self, keep):
+        self.kill_apps()
+        for pid in self.installers():
+            os.kill(pid, signal.SIGKILL)
         self.server.shutdown()
         subprocess.run(["defaults", "delete", self.id], capture_output=True)
+        # That leaves an empty file.
+        (Path.home() / "Library/Preferences" / f"{self.id}.plist").unlink(missing_ok=True)
         for folder in ("Caches", "HTTPStorages"):
             shutil.rmtree(Path.home() / "Library" / folder / self.id, ignore_errors=True)
         if not keep:
-            shutil.rmtree(self.root, ignore_errors=True)
+            if self.app.exists():
+                run("chmod", "-N", self.app)  # Nobody can delete a locked app.
+            shutil.rmtree(self.root)
 
 
 def start(case, **publish):
@@ -459,7 +498,7 @@ def tamper_while_waiting(case):
     case.old_app_works()
 
 
-def damaged_inside(case):
+def start_damaged(case):
     """A validly signed archive whose nested Updater.app was already broken."""
     case.build(100, "install")
     new = case.build(200, "new")
@@ -472,15 +511,198 @@ def damaged_inside(case):
         run("ditto", new, folder / new.name)
         dmg = case.web / "update.dmg"
         dmg.unlink()
-        run("hdiutil", "create", "-volname", case.name, "-srcfolder", folder, "-format", "UDZO", dmg)
+        run_image("hdiutil", "create", "-volname", case.name, "-srcfolder", folder, "-format", "UDZO", dmg)
     signature = run(case.shared.bin / "bin/sign_update", "--ed-key-file",
                     case.shared.root / "ours.seed", "-p", dmg).strip()
     case.resign_feed(lambda text: re.sub(r'length="[0-9]+"', f'length="{dmg.stat().st_size}"', re.sub(
         r'edSignature="[^"]+"', f'edSignature="{signature}"', text)))
+
+
+def damaged_inside(case):
+    start_damaged(case)
     case.open()
     case.phase(PREPARING)
     case.phase(FAILED)
     case.exit("quit")
+    case.old_app_works()
+
+
+def refused_for_good(case):
+    """The old app stays, and the next check opens the lock but skips the update."""
+    case.wait_no_installer()
+    assert case.installed() == "100", "the refused update is installed"
+    assert case.locked()
+    old = manifest(case.app)
+    case.open()
+    limit = time.monotonic() + 30
+    while case.locked():
+        assert time.monotonic() < limit, "the app stays locked"
+        time.sleep(0.1)
+    case.exit("quit")
+    case.old_app_works()
+    assert manifest(case.app) == old
+
+
+def quit_verifying_damaged(case):
+    """The second PREPARING: Sparkle's installer is armed, our check starts."""
+    start_damaged(case)
+    case.trigger(PREPARING, 2, "quit")
+    case.open()
+    case.exited()
+    refused_for_good(case)
+
+
+def restart_verifying_damaged(case):
+    start_damaged(case)
+    case.trigger(PREPARING, 2, "restart")
+    case.open()
+    assert not case.exited()["handedOver"]
+    assert case.starts() == ["100", "100"], case.log()
+    case.exit("quit")
+    case.old_app_works()
+
+
+def crash_verifying_damaged(case):
+    start_damaged(case)
+    case.trigger(PREPARING, 2, "crash")
+    case.open()
+    case.exited()
+    case.wait_no_installer()
+    assert case.installed() == "100", "an update that nobody verified is installed"
+    assert case.locked()
+    case.open()  # It tries once more and then refuses.
+    case.phase(PREPARING)
+    case.phase(FAILED)
+    case.exit("quit")
+    refused_for_good(case)
+
+
+def quit_verifying(case):
+    """A good update installs also if the person quits during the check."""
+    new = start(case)
+    case.trigger(PREPARING, 2, "quit")
+    case.open()
+    case.exited()
+    case.wait_installed(200)
+    case.wait_no_installer()
+    case.same_as(new)
+    assert not case.locked()
+
+
+def crash_verifying(case):
+    """Nobody verified it, so it must not install. The next start gets it."""
+    new = start(case)
+    case.trigger(PREPARING, 2, "crash")
+    case.open()
+    case.exited()
+    case.wait_no_installer()
+    assert case.installed() == "100", "an update that nobody verified is installed"
+    assert case.locked()
+    case.open()
+    case.phase(READY)
+    assert not case.locked()
+    case.exit("quit")
+    case.wait_installed(200)
+    case.same_as(new)
+
+
+def quit_refusing(case):
+    start_damaged(case)
+    case.trigger(FAILED, 1, "quit")
+    case.open()
+    case.exited()
+    refused_for_good(case)
+
+
+def crash_refusing(case):
+    start_damaged(case)
+    case.trigger(FAILED, 1, "crash")
+    case.open()
+    case.exited()
+    refused_for_good(case)
+
+
+def restart_tampered(case):
+    start(case)
+    case.open()
+    case.phase(READY)
+    break_updater_app(case.staged())
+    assert not case.exit("restart")["handedOver"]
+    assert case.starts() == ["100", "100"], case.log()
+    case.exit("quit")
+    case.old_app_works()
+
+
+def slow_answer(case):
+    """Sparkle's installer answers after 4 seconds: Sparkle starts the app."""
+    new = start(case)
+    case.open()
+    case.phase(READY)
+    [installer] = case.installers()
+    os.kill(installer, signal.SIGSTOP)
+    case.command("restart")
+    time.sleep(4)
+    os.kill(installer, signal.SIGCONT)
+    assert case.exited()["handedOver"]
+    case.wait(lambda e: e.get("started") and e["build"] == "200", "relaunch")
+    assert case.starts() == ["100", "200"], case.log()
+    case.same_as(new)
+    case.exit("quit")
+
+
+def no_answer(case):
+    """Sparkle's installer hangs: the caller starts the old app, once."""
+    new = start(case)
+    case.open()
+    first = case.phase(READY)["pid"]
+    [installer] = case.installers()
+    os.kill(installer, signal.SIGSTOP)
+    assert not case.exit("restart")["handedOver"]
+    assert case.starts() == ["100", "100"], case.log()
+    [second] = {entry["pid"] for entry in case.log()} - {first}
+    assert case.alive(second) and case.installed() == "100"
+    # The old app gets the update again, and this time all goes well.
+    case.wait(lambda e: e.get("phase") == READY and e["pid"] == second, "the update once more")
+    case.command("restart")
+    assert case.wait(lambda e: "exit" in e and e["pid"] == second, "second exit")["handedOver"]
+    case.phase(UP_TO_DATE, 200)
+    case.same_as(new)
+    case.exit("quit")
+
+
+def reopen_at_once(case):
+    """The person quits with a ready update and opens the app during the swap."""
+    new = start(case)
+    case.open()
+    old = manifest(case.app)
+    case.phase(READY)
+    case.exit("quit")
+    case.open()
+    case.wait_no_installer()
+    assert signature_ok(case.app)
+    if case.installed() == "100":  # The new process was first. Nothing swaps under it.
+        assert manifest(case.app) == old
+        assert {entry["build"] for entry in case.log()} == {"100"}
+        case.wait(lambda e: e.get("phase") in (FAILED, READY), "end of the first check")
+        case.command("check")
+        case.phase(READY)
+        assert case.exit("restart")["handedOver"]
+    case.phase(UP_TO_DATE, 200)
+    case.same_as(new)
+    case.exit("quit")
+
+
+def ready_date(case):
+    """The stored date can be absent or damaged. A ready update has a date."""
+    start(case)
+    for value in ("{build = 200;}", '{build = 200; since = "soon";}'):
+        run("defaults", "write", case.id, "OpenUpdateReady", value)
+        before = time.time() - 1
+        case.open()
+        assert case.phase(READY)["readySince"] >= before
+        [installer] = case.installers()
+        os.kill(installer, signal.SIGKILL)  # So that it gets ready once more.
+        case.exit("crash")
     case.old_app_works()
 
 
@@ -490,7 +712,7 @@ def tamper_without_our_check(case):
     case.open()
     case.phase(READY)
     break_updater_app(case.staged())
-    case.exit("exit-unchecked")
+    case.exit("crash")
     case.wait_installed(200)
     result = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(case.app)],
                             capture_output=True, text=True)
@@ -534,22 +756,24 @@ def offline(case):
     case.old_app_works()
 
 
-def read_only(case):
+def move_from_image(case, applications):
+    """Moves the app from a read-only disk image. It must arrive in `applications`."""
     app = case.build(100, "install")
     dmg = case.root / "image.dmg"
     mount = case.root / "mount"
     mount.mkdir()
     with IMAGES:
-        run("hdiutil", "create", "-volname", case.name, "-srcfolder", app.parent, "-format", "UDZO", dmg)
-        run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
-    target = None
+        run_image("hdiutil", "create", "-volname", case.name, "-srcfolder", app.parent, "-format", "UDZO", dmg)
+        run_image("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
+    target = applications / app.name
+    assert not target.exists()
     try:
         case.open(mount / app.name)
         case.phase(NEEDS_MOVE)
         case.command("check")  # About always asks for a check.
         case.command("move")
-        target = Path(case.wait(lambda e: "moved" in e, "move")["moved"])
-        assert target.name == app.name and "Applications" in target.parts, target
+        moved = case.wait(lambda e: "moved" in e, "move")["moved"]
+        assert moved == str(target), moved
         assert not [e for e in case.log() if e.get("phase") == CHECKING], "the check hid the move"
         assert manifest(target) == manifest(app) and signature_ok(target)
         case.exit("quit")
@@ -557,8 +781,8 @@ def read_only(case):
         case.wait(lambda e: e.get("phase") == IDLE, "working updater")
         case.exit("quit")
     finally:
-        if target and target.name == app.name:
-            shutil.rmtree(target)
+        case.kill_apps()  # An app on the image keeps it mounted.
+        shutil.rmtree(target, ignore_errors=True)
         with IMAGES:
             for _ in range(20):
                 if subprocess.run(["hdiutil", "detach", str(mount)], capture_output=True).returncode == 0:
@@ -568,9 +792,30 @@ def read_only(case):
                 raise AssertionError(f"cannot unmount {mount}")
 
 
+def read_only(case):
+    move_from_image(case, Path("/Applications"))
+
+
+def move_past_other_app(case):
+    """/Applications holds a damaged app of the same name. We never touch it."""
+    other = Path("/Applications") / case.app.name
+    assert not other.exists()
+    try:
+        run("ditto", case.build(300, "other"), other)
+        break_updater_app(other)
+        before = manifest(other)
+        move_from_image(case, Path.home() / "Applications")
+        assert manifest(other) == before
+    finally:
+        shutil.rmtree(other)
+
+
 CASES = [restart, quit_installs, quit_during_download, crash_when_ready, damaged_archive,
          wrong_archive_key, wrong_feed_key, wrong_signer, downgrade, tamper_while_waiting,
-         damaged_inside, tamper_without_our_check, automatic_off, offline, read_only]
+         damaged_inside, tamper_without_our_check, automatic_off, offline, read_only,
+         quit_verifying, crash_verifying, quit_verifying_damaged, restart_verifying_damaged,
+         crash_verifying_damaged, quit_refusing, crash_refusing, restart_tampered,
+         slow_answer, no_answer, reopen_at_once, ready_date, move_past_other_app]
 
 
 def main():
@@ -604,7 +849,7 @@ def main():
         if args.keep:
             print(root)
         else:
-            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(root)
     print(f"{len(cases) - failures} of {len(cases)} passed")
     return bool(failures)
 
