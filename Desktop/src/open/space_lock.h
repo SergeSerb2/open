@@ -27,7 +27,6 @@ struct WindowLockState {
   std::string fallback;
   std::string waiting_for;
   base::OneShotTimer settle;
-  base::TimeTicks swipe_until;
 };
 
 // Profile data owns one pending OS request. Only the opt-in IDs are durable.

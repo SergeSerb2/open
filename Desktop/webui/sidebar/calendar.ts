@@ -121,7 +121,10 @@ export class Calendar {
   }
 
   private render() {
-    document.querySelectorAll('.calendar-countdown').forEach(node => node.remove());
+    for (const badge of document.querySelectorAll('.calendar-countdown')) {
+      badge.parentElement!.removeAttribute('countdown');
+      badge.remove();
+    }
     const now = Date.now();
     for (const [id, key] of Object.entries(this.contexts)) {
       const tab = this.findTab(id);
@@ -142,6 +145,7 @@ export class Calendar {
       badge.className = 'calendar-countdown';
       badge.textContent = essential ? when : next.title + ' ' + when;
       tab.append(badge);
+      tab.setAttribute('countdown', '');
     }
     const key = this.contexts[this.anchor];
     const anchor = this.findTab(this.anchor);

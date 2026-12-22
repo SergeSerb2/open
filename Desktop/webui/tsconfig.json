@@ -17,6 +17,7 @@
     "sidebar/model.ts",
     "sidebar/folder-icon.ts",
     "sidebar/media.ts",
+    "sidebar/space-pager.ts",
     "sidebar/render.ts",
     "sidebar/calendar.ts",
     "sidebar/reveal.ts",

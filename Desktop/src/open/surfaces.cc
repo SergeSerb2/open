@@ -448,10 +448,10 @@ void SetSidebarHovered(views::View* region, bool hovered) {
   }
 }
 
-void SetSidebarConcealed(views::View* region, bool concealed) {
+void SetSidebarPresentation(views::View* region, bool card, bool concealed) {
   auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
   if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
-    ui->SetConcealed(concealed);
+    ui->SetPresentation(card, concealed);
   }
 }
 

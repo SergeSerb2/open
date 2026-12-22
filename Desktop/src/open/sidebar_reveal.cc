@@ -270,7 +270,7 @@ void SidebarReveal::SyncInput() {
   }
   SetSidebarCardVisible(region, card_ && phase_ != Phase::kHidden &&
                                     !view_->IsFullscreen());
-  SetConcealed(phase_ == Phase::kHidden && !view_->IsFullscreen());
+  SyncPresentation();
 }
 
 void SidebarReveal::OnAnimationStep(base::TimeTicks timestamp) {
@@ -373,18 +373,20 @@ void SidebarReveal::SetHovered(bool hovered) {
   SetSidebarHovered(strip(), hovered);
 }
 
-void SidebarReveal::SetConcealed(bool concealed) {
-  if (concealed_ == concealed)
+void SidebarReveal::SyncPresentation() {
+  const bool concealed = phase_ == Phase::kHidden && !view_->IsFullscreen();
+  if (concealed_ == concealed && page_card_ == card_)
     return;
   concealed_ = concealed;
-  SetSidebarConcealed(strip(), concealed);
+  page_card_ = card_;
+  SetSidebarPresentation(strip(), card_, concealed_);
   if (concealed)
     SetHovered(false);
 }
 
 void SidebarReveal::PageAttached() {
   SetSidebarHovered(strip(), hovered_);
-  SetSidebarConcealed(strip(), concealed_);
+  SetSidebarPresentation(strip(), page_card_, concealed_);
 }
 
 bool SidebarReveal::PointerOrFocusInside() const {

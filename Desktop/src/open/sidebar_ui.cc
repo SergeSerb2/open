@@ -10,6 +10,7 @@
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
+#include "open/chrome_views.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
 #include "open/share.h"
@@ -25,6 +26,8 @@
 #include "chrome/browser/ui/browser_commands.h"
 
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -201,9 +204,9 @@ class SidebarUI::Handler
     }
   }
 
-  void SetConcealed(bool concealed) {
+  void SetPresentation(bool card, bool concealed) {
     if (page_.is_bound()) {
-      page_->SetConcealed(concealed);
+      page_->SetPresentation(card, concealed);
     }
   }
 
@@ -395,7 +398,79 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
+    SendSpaces();
     page_->ShowSidebar(std::move(model));
+  }
+
+  // The Essentials that `space` shows (OpenTabData::Visible).
+  std::string EssentialsKey(const Space& space) {
+    return spaces().separate_essentials() ? space.container : std::string();
+  }
+
+  // Sends the pages that changed since the last call. Rows of a locked Space
+  // stay concealed (MakeRow, MakeItem).
+  void SendSpaces() {
+    const auto& all = spaces().all();
+    const Space& active = *spaces().Find(spaces().active());
+    std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
+    for (auto* tab : SidebarTabs(window_.get())) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.kind() == TabKind::kEssential) {
+        // An Essential can outlive its container's last Space.
+        const bool own_group =
+            spaces().separate_essentials() &&
+            std::ranges::contains(all, data.container(), &Space::container);
+        const std::string key = own_group ? data.container() : std::string();
+        if (key != EssentialsKey(active))
+          essentials[key].push_back(MakeRow(window_.get(), tab));
+      } else if (data.kind() == TabKind::kNormal && data.space() != active.id) {
+        tabs[data.space()].push_back(MakeRow(window_.get(), tab));
+      }
+    }
+
+    std::map<std::string, mojom::SpacePagePtr> pages;
+    std::vector<mojom::SpacePagePtr> changed;
+    bool themes_changed = false;
+    for (const auto& space : all) {
+      auto page = mojom::SpacePage::New();
+      page->id = space.id;
+      page->essentials = EssentialsKey(space);
+      if (const auto colors = SpaceColors(space)) {
+        page->theme =
+            mojom::SpaceTheme::New(colors->light, colors->dark,
+                                   colors->accent_light, colors->accent_dark);
+      }
+      if (space.id != active.id) {
+        page->tabs = std::move(tabs[space.id]);
+        page->pinned.emplace();
+        for (const auto& item : PinnedItems(window_.get(), space.id))
+          page->pinned->push_back(MakeItem(window_.get(), item));
+        auto* tab = TabToResume(window_.get(), space);
+        if (tab && !spaces().Locked(space.id))
+          page->resume_tab = OpenTabData::Id(tab);
+      }
+      const auto sent = sent_pages_.find(space.id);
+      if (sent == sent_pages_.end() || sent->second != page) {
+        themes_changed |= sent == sent_pages_.end() ||
+                          sent->second->theme != page->theme;
+        changed.push_back(page.Clone());
+      }
+      pages.emplace(space.id, std::move(page));
+    }
+    sent_pages_ = std::move(pages);
+
+    std::vector<mojom::EssentialsGroupPtr> groups;
+    for (auto& [id, rows] : essentials)
+      groups.push_back(mojom::EssentialsGroup::New(id, std::move(rows)));
+    std::optional<std::vector<mojom::EssentialsGroupPtr>> update;
+    if (sent_essentials_ != groups) {
+      update = mojo::Clone(groups);
+      sent_essentials_ = std::move(groups);
+    }
+    if (!changed.empty() || update)
+      page_->ShowSpaces(std::move(changed), std::move(update));
+    if (themes_changed)
+      spaces().frame_blend.changed.Notify();
   }
 
   tabs::TabInterface* Find(const std::string& id) {
@@ -823,12 +898,33 @@ class SidebarUI::Handler
   }
 
   void SwipeSpace(int32_t direction) override {
-    if (!window_ || !spaces().lock() || direction < -1 || direction > 1)
-      return;
-    spaces().lock_state.swipe_until =
-        base::TimeTicks::Now() + base::Milliseconds(180);
-    if (direction)
+    if (window_ && direction)
       CycleSpace(window_.get(), direction > 0);
+  }
+
+  void SettleSpace(const std::string& id, SettleSpaceCallback done) override {
+    SwitchSpace(id);
+    if (window_ && page_.is_bound()) {
+      weak_.InvalidateWeakPtrs();
+      SendModel();
+    }
+    std::move(done).Run();
+  }
+
+  void BlendSpaces(const std::string& from,
+                   const std::string& to,
+                   double progress) override {
+    if (!(progress >= 0 && progress <= 1)) {
+      receiver_.ReportBadMessage("Space blend out of range");
+      return;
+    }
+    if (!window_)
+      return;
+    auto& blend = spaces().frame_blend;
+    blend.from = from;
+    blend.to = to;
+    blend.progress = progress;
+    blend.changed.Notify();
   }
 
   void ToggleSpaceLock(const std::string& id) override {
@@ -1036,6 +1132,9 @@ class SidebarUI::Handler
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
   std::optional<std::string> reveal_folder_;
+  // What the page last got from ShowSpaces.
+  std::map<std::string, mojom::SpacePagePtr> sent_pages_;
+  std::optional<std::vector<mojom::EssentialsGroupPtr>> sent_essentials_;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
   PrefChangeRegistrar pref_registrar_;
@@ -1087,9 +1186,9 @@ void SidebarUI::SetImplicitHover(bool hovered) {
   }
 }
 
-void SidebarUI::SetConcealed(bool concealed) {
+void SidebarUI::SetPresentation(bool card, bool concealed) {
   if (handler_) {
-    handler_->SetConcealed(concealed);
+    handler_->SetPresentation(card, concealed);
   }
 }
 

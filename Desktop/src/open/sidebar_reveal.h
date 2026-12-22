@@ -101,7 +101,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   void Track();
   void Poll();
   void SetHovered(bool hovered);
-  void SetConcealed(bool concealed);
+  void SyncPresentation();
   bool PointerOrFocusInside() const;
   void UpdateBubbles();
   void UpdateMenus();
@@ -125,6 +125,8 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   std::optional<gfx::Point> pointer_;
   std::optional<gfx::Point> cursor_;
   bool hovered_ = false;
+  // The page's last presentation.
+  bool page_card_ = false;
   bool concealed_ = false;
   std::optional<std::vector<gfx::RectF>> input_;
   base::RepeatingTimer poll_;

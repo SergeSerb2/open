@@ -39,6 +39,7 @@ build_webui("build") {
     "overlays/urlbar/model.ts",
     "overlays/urlbar/render.ts",
     "sidebar/render.ts",
+    "sidebar/space-pager.ts",
     "sidebar/sidebar.ts",
   ]
   mojo_files = [

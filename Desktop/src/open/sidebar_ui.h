@@ -74,7 +74,7 @@ class SidebarUI : public ui::MojoWebUIController {
                      BrowserWindowInterface* window);
   void RevealFolder(const std::string& id);
   void SetImplicitHover(bool hovered);
-  void SetConcealed(bool concealed);
+  void SetPresentation(bool card, bool concealed);
   void BeginTabEdit(const std::string& id, bool new_folder);
   void EditTab(const std::string& id,
                const std::string& text,

@@ -4,14 +4,14 @@
 //
 // Adapted from Zen Browser:
 //   src/zen/live-folders/ZenLiveFoldersUI.sys.mjs (commit a9b6d24f)
-//   src/zen/spaces/ZenSpaceLock.sys.mjs and ZenSpacesSwipe.mjs (commit a9b6d24f)
+//   src/zen/spaces/ZenSpaceLock.sys.mjs (commit a9b6d24f)
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
-import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, Tab} from './model.js';
+import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
-import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space} from '../sidebar.mojom-webui.js';
+import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
 import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
 import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
@@ -118,6 +118,16 @@ function item(data: WireItem): Item {
   };
 }
 
+function spaceTheme(data: WireSpaceTheme): SpaceTheme {
+  const css = (color: number) => '#' + color.toString(16).padStart(6, '0');
+  return {
+    light: css(data.light),
+    dark: css(data.dark),
+    accentLight: css(data.accentLight),
+    accentDark: css(data.accentDark),
+  };
+}
+
 function mediaCard(data: WireMediaCard): MediaCard {
   return {
     tabId: data.tabId,
@@ -191,12 +201,13 @@ const actions: SidebarActions = {
   toggleFolder: id => sidebar.toggleFolder(id),
   unloadFolder: id => sidebar.unloadFolder(id),
   switchSpace: id => sidebar.switchSpace(id),
+  settleSpace: id => sidebar.settleSpace(id),
   openSpaceMenu: id => {
     if (!lockSupported) {
       sidebar.openSpaceMenu(id);
       return;
     }
-    const button = root.querySelector<HTMLElement>('[data-open=space-actions]')!;
+    const button = root.querySelector<HTMLElement>('[data-open=space][active] [data-open=space-actions]')!;
     const {left, bottom} = button.getBoundingClientRect();
     showMenu(button, left, bottom);
   },
@@ -208,7 +219,10 @@ const actions: SidebarActions = {
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
 };
-const render = mountSidebar(root, actions);
+const render = mountSidebar(root, {
+  ...actions,
+  blendSpaces: (from, to, progress) => sidebar.blendSpaces(from, to, progress),
+});
 watchHolds(sidebar);
 
 let canRename = false;
@@ -361,6 +375,32 @@ async function exportSpace() {
   }
 }
 
+const pages = new Map<string, SpacePage>();
+let otherEssentials = new Map<string, Tab[]>();
+page.showSpaces.addListener((changed, essentials) => {
+  for (const data of changed) {
+    pages.set(data.id, {
+      id: data.id,
+      theme: data.theme && spaceTheme(data.theme),
+      essentials: data.essentials,
+      resumeTab: data.resumeTab,
+      pinned: data.pinned?.map(item) ?? [],
+      tabs: data.tabs?.map(row) ?? [],
+    });
+  }
+  if (essentials) {
+    otherEssentials = new Map(essentials.map(group => [group.id, group.rows.map(row)]));
+  }
+});
+
+// Resolves when no slide is under way: rows move until then.
+async function slideEnd() {
+  const pager = root.querySelector('[data-open=space-pager]')!;
+  while (pager.hasAttribute('moving')) {
+    await new Promise(resolve => pager.addEventListener('space-pager-settled', resolve, {once: true}));
+  }
+}
+
 page.showSidebar.addListener(model => {
   canRename = model.canRename;
   calendarTabs = model.calendarTabs;
@@ -395,7 +435,6 @@ page.showSidebar.addListener(model => {
   }
   collect(pinned, 0);
   const focused = document.activeElement?.matches('[role=tab]');
-  const selected = root.querySelector('[aria-selected=true]');
   render({
     spaces,
     activeSpaceId: activeSpace,
@@ -408,13 +447,12 @@ page.showSidebar.addListener(model => {
       barVisible: model.mediaBarVisible,
       cards: model.mediaCards.map(mediaCard),
     },
+    pages: spaces.flatMap(space => pages.get(space.id) ?? []),
+    otherEssentials,
+    urlbarNewtab: model.urlbarNewtab,
     showNewTab: model.showNewTab,
     newTabTop: model.newTabTop,
   });
-  // New Tab borrows the visual selection without changing tab identity.
-  root.querySelector('[data-open=new-tab]')?.toggleAttribute('in-urlbar', model.urlbarNewtab);
-  if (model.urlbarNewtab)
-    root.querySelector('[role=tab][selected]')?.removeAttribute('selected');
   if (model.revealFolder) {
     const label = root.querySelector(
         `[data-open=folder][data-id="${CSS.escape(model.revealFolder)}"] > [data-open=folder-label]`);
@@ -428,17 +466,19 @@ page.showSidebar.addListener(model => {
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor);
   if (model.revision) {
-    sidebar.rendered(model.revision);
+    void slideEnd().then(() => sidebar.rendered(model.revision));
   }
   if (focused) {
-    // Follow a new selection. A Ctrl+click far from it keeps the list in place.
-    const row = root.querySelector<HTMLElement>('[aria-selected=true]');
-    row?.focus({preventScroll: row === selected});
+    // The page may still be out of view; the pager brings it in.
+    root.querySelector<HTMLElement>('[aria-selected=true]')?.focus({preventScroll: true});
   }
 });
-page.getRowBounds.addListener(() => {
-  const rows = Array.from(root.querySelectorAll<HTMLElement>(
-      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher], [data-open=new-tab]'), element => {
+page.getRowBounds.addListener(async () => {
+  await slideEnd();
+  const shown = Array.from(root.querySelectorAll<HTMLElement>(
+      '[data-open=tab], [data-open=folder-label], [data-open=space-switcher], [data-open=new-tab]'))
+      .filter(element => !element.closest('[data-open=space-page][inert], [data-open=essentials][inert]'));
+  const rows = shown.map(element => {
     const folder = element.closest<HTMLElement>('[data-open=folder]');
     const id = element.matches('[data-open=tab]')
       ? 'tab:' + element.dataset['id']
@@ -461,8 +501,10 @@ page.getRowBounds.addListener(() => {
   return {rows};
 });
 page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover', hover));
-page.setConcealed.addListener(
-    concealed => document.documentElement.toggleAttribute('concealed', concealed));
+page.setPresentation.addListener((card, concealed) => {
+  document.documentElement.toggleAttribute('card', card);
+  document.documentElement.toggleAttribute('concealed', concealed);
+});
 page.editSpace.addListener(space => {
   editing = space;
   name.value = space?.name ?? '';
@@ -495,29 +537,9 @@ root.addEventListener('dblclick', e => {
     editTab(label.closest<HTMLElement>('[role=tab]')!.dataset['id']!);
   }
   if ((e.target as Element).matches('[data-open=space-name]')) {
-    sidebar.openSpaceMenu(root.querySelector<HTMLElement>('[data-open=space]')!.dataset['id']!);
+    sidebar.openSpaceMenu(activeSpace);
   }
 });
-
-// Keep the browser's settle timer aware of the whole horizontal gesture,
-// including momentum events after the Space has changed.
-let distance = 0;
-let lastWheel = 0;
-let switched = false;
-root.addEventListener('wheel', event => {
-  if (!lockSupported || event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) ||
-      (event.target as Element).closest('[data-open=space-switcher]')) return;
-  event.preventDefault();
-  if (event.timeStamp - lastWheel > 180) {
-    distance = 0;
-    switched = false;
-  }
-  lastWheel = event.timeStamp;
-  distance += event.deltaX;
-  const move = !switched && Math.abs(distance) >= root.clientWidth / 4;
-  sidebar.swipeSpace(move ? Math.sign(distance) : 0);
-  switched ||= move;
-}, {passive: false});
 
 root.addEventListener('contextmenu', e => {
   e.preventDefault();
