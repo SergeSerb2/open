@@ -58,7 +58,6 @@ std::unique_ptr<content::WebContents> MakeUnloaded(Window* window,
 }
 
 tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
-  auto* profile = window->GetProfile();
   auto contents = MakeUnloaded(window, item);
   auto data =
       Dict()
@@ -66,19 +65,26 @@ tabs::TabInterface* InsertUnloaded(Window* window, const ImportedTab& item) {
           .Set("space", item.kind == TabKind::kEssential ? "" : item.space)
           .Set("container", item.container)
           .Set("custom_title", item.custom_title);
-  const bool pin = item.kind != TabKind::kNormal;
-  if (pin) {
+  if (item.kind != TabKind::kNormal) {
     data.Set("pin", item.url.spec());
     data.Set("title", item.title);
   }
   if (!item.folder.empty())
     data.Set("folder", item.folder);
-  OpenTabData::StageRestore(contents.get(), base::WriteJson(data).value());
+  return InsertRecord(window, std::move(contents), data);
+}
+
+tabs::TabInterface* InsertRecord(Window* window,
+                                 std::unique_ptr<content::WebContents> contents,
+                                 const Dict& record) {
+  const bool pin = record.contains("pin");
+  OpenTabData::StageRestore(contents.get(), base::WriteJson(record).value());
   auto* strip = window->GetTabStripModel();
   int index = strip->InsertWebContentsAt(strip->count(), std::move(contents),
                                          pin ? ADD_PINNED : ADD_NONE);
   auto* tab = strip->GetTabAtIndex(index);
-  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(profile))
+  if (auto* service =
+          SessionServiceFactory::GetForProfileIfExisting(window->GetProfile()))
     service->TabRestored(tab->GetContents(), pin);
   return tab;
 }

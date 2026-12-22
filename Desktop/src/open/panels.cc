@@ -2523,38 +2523,28 @@ void Panel::HandleLibraryCommand(const std::string& action,
           (data.contains("folder_id") && !folder_id)) {
         return std::move(callback).Run(JsonError("cannot-move-tab"));
       }
-      // MoveTabRelative can move or pin before it uses the drop target.
-      // Resolve the entire destination in the owning strip before any write.
-      auto& source = WindowSpaces::From(tab->GetBrowserWindowInterface());
-      const auto* space = source.Find(*space_id);
-      if (!space || source.Locked(*space_id))
+      const auto& moved = OpenTabData::From(tab);
+      if (moved.kind() == TabKind::kEssential)
         return std::move(callback).Run(JsonError("cannot-move-tab"));
-      const Folder* folder = nullptr;
-      if (folder_id && !folder_id->empty()) {
-        const auto* displayed = spaces.FindFolder(*folder_id);
-        folder = source.FindFolder(*folder_id);
-        if (!displayed || displayed->space != *space_id ||
-            displayed->is_live_folder || !folder ||
-            folder->space != *space_id || folder->is_live_folder) {
-          return std::move(callback).Run(JsonError("cannot-move-tab"));
-        }
-      }
-      tabs::TabInterface* anchor = nullptr;
+      MoveTarget target{.section = moved.kind(),
+                        .space = *space_id,
+                        .folder = folder_id ? *folder_id : "",
+                        .before = before};
+      if (!target.folder.empty())
+        target.section = TabKind::kPinned;
       if (anchor_id) {
-        anchor = FindLibraryTab(anchor_id);
-        if (!anchor || anchor == tab ||
-            OpenTabData::From(anchor).space() != *space_id ||
-            OpenTabData::From(anchor).folder().value_or("") !=
-                (folder ? folder->id : "")) {
+        auto* anchor = FindLibraryTab(anchor_id);
+        if (!anchor || OpenTabData::From(anchor).kind() == TabKind::kEssential)
           return std::move(callback).Run(JsonError("cannot-move-tab"));
-        }
+        target.neighbor = *anchor_id;
+        target.section = OpenTabData::From(anchor).kind();
       }
       base::AutoReset<bool> keep(&keep_open_, true);
-      if (anchor || folder) {
-        MoveTabRelative(tab, *space, anchor, before, folder);
-      } else {
-        MoveTab(tab, *space);
-      }
+      // The Library can also show a tab of a window with its own Spaces.
+      if (!MoveItems(tab->GetBrowserWindowInterface(), {OpenTabData::Id(tab)},
+                     target)
+               .empty())
+        return std::move(callback).Run(JsonError("cannot-move-tab"));
       Update();
       return std::move(callback).Run(JsonOk());
     }
