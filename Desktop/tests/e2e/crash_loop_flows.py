@@ -246,18 +246,20 @@ def exercise(browser, fixtures):
     browser.extra_args.append(cmdline_url)
     browser.relaunch()
     browser.extra_args.remove(cmdline_url)
-    front = wait_until(lambda: find_window_with_tab(call, split_a), what="front window with cmdline url")
-    cmdline_tab = wait_until(
-        lambda: next((t["id"] for t in flatten_tree_tabs(call("sidebar.tree", window=front))
-                      if t["url"] == cmdline_url), None),
-        timeout=10, what="command-line URL tab",
-    )
-    browser.wait_for_load(cmdline_tab, expected_url=cmdline_url)
-    for tid in (split_a, split_b, other_tab, win2_tab):
-        info = call("tab.get", tab=tid)
-        assert not info["loaded"] and not info["loading"], f"restored tab {tid} loaded with cmdline URL: {info}"
-    call("tab.close", tab=cmdline_tab)
-    print("PASS point 3: command-line URL opens while restored tabs stay unloaded")
+    # An outside link opens Little first. The saved session waits for a
+    # normal window, even if this run must hold back the restored pages.
+    windows = wait_until(lambda: call("window.list"), what="Little window for outside link")
+    assert len(windows) == 1 and windows[0]["kind"] == "little", windows
+    little = windows[0]
+    browser.wait_for_load(little["active_tab"], expected_url=cmdline_url)
+    assert not call("ui.state", window=little["id"])["crash_hold"]["visible"]
+    restored = call("window.new")["window"]
+    front, second_win = check_held_state()
+    assert restored in (front, second_win), call("window.list")
+    call("window.close", window=little["id"])
+    wait_until(lambda: all(w["id"] != little["id"] for w in call("window.list")),
+               what="Little window closed")
+    print("PASS point 3: Little loaded the link and both normal windows held their pages")
 
     # Clean exit resets the crash counter to 0.
     call("tab.activate", window=front, tab=split_a)

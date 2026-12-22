@@ -147,7 +147,11 @@ class Panel : public PanelBase,
   void CheckForUpdate();
   void Settle();
   void Portray();
-  void Portrayed(std::unique_ptr<viz::CopyOutputResult> result);
+  void PortrayWindow(const SkBitmap& page);
+  void Portrayed(const SkBitmap& page,
+                 const gfx::RectF& place,
+                 float radius,
+                 std::unique_ptr<viz::CopyOutputResult> result);
   void UpdateStatus(VersionUpdater::Status status,
                     int progress,
                     bool,

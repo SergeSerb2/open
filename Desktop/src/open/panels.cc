@@ -83,6 +83,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/common/chrome_paths.h"
@@ -110,6 +111,7 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -120,6 +122,7 @@
 #include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
+#include "open/content_card.h"
 #include "open/basics.h"
 #include "open/little_window.h"
 #include "open/news.h"
@@ -135,6 +138,8 @@
 #include "open/tab_data.h"
 #include "open/updates.h"
 #include "open/urlbar.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -145,6 +150,7 @@
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_observer.h"
@@ -3998,7 +4004,32 @@ void Panel::Land(LandCallback callback) {
 }
 
 void Panel::Portray() {
+  // The copied layers show the sidebar, but not the page. The page gives its
+  // own picture.
+  auto* page = window()->GetTabStripModel()->GetActiveWebContents();
+  auto* view = page && !OpenTabData::IsLockTab(page)
+                   ? page->GetRenderWidgetHostView()
+                   : nullptr;
+  if (!view)
+    return PortrayWindow(SkBitmap());
+  view->CopyFromSurface(
+      {}, {}, base::Seconds(1),
+      base::BindOnce(
+          [](base::WeakPtr<Panel> panel,
+             const content::CopyFromSurfaceResult& result) {
+            if (panel)
+              panel->PortrayWindow(result.has_value() ? result->bitmap
+                                                      : SkBitmap());
+          },
+          weak_.GetWeakPtr()));
+}
+
+void Panel::PortrayWindow(const SkBitmap& page) {
   auto* window_layer = GetWidget()->GetLayer();
+  const float scale = window_layer->device_scale_factor();
+  auto* contents = owner()->GetActiveContentsWebView();
+  gfx::RectF place(contents->ConvertRectToWidget(contents->GetLocalBounds()));
+  place.Scale(scale);
   portrait_ =
       std::make_unique<ui::LayerTreeOwner>(CopyLayers(window_layer, layer()));
   // A request draws a hidden layer for its own picture only.
@@ -4008,24 +4039,41 @@ void Panel::Portray() {
       std::make_unique<viz::CopyOutputRequest>(
           viz::CopyOutputRequest::ResultFormat::RGBA,
           viz::CopyOutputRequest::ResultDestination::kSystemMemory,
-          base::BindOnce(&Panel::Portrayed, weak_.GetWeakPtr())));
+          base::BindOnce(&Panel::Portrayed, weak_.GetWeakPtr(), page, place,
+                         kContentCardRadius * scale)));
 }
 
-void Panel::Portrayed(std::unique_ptr<viz::CopyOutputResult> result) {
+void Panel::Portrayed(const SkBitmap& page,
+                      const gfx::RectF& place,
+                      float radius,
+                      std::unique_ptr<viz::CopyOutputResult> result) {
   portrait_.reset();
   auto access = result->ScopedAccessSkBitmap();
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::TaskPriority::USER_VISIBLE},
       base::BindOnce(
-          [](const SkBitmap& bitmap) -> std::optional<std::string> {
-            if (!bitmap.readyToDraw())
+          [](const SkBitmap& window, const SkBitmap& page,
+             const gfx::RectF& place,
+             float radius) -> std::optional<std::string> {
+            if (!window.readyToDraw())
               return std::nullopt;
-            auto bytes = gfx::PNGCodec::FastEncodeBGRASkBitmap(bitmap, true);
+            SkBitmap picture;
+            if (!picture.tryAllocPixels(window.info()))
+              return std::nullopt;
+            SkCanvas canvas(picture);
+            canvas.drawImage(window.asImage(), 0, 0);
+            if (page.readyToDraw()) {
+              const SkRect rect = gfx::RectFToSkRect(place);
+              canvas.clipRRect(SkRRect::MakeRectXY(rect, radius, radius), true);
+              canvas.drawImageRect(page.asImage(), rect,
+                                   SkSamplingOptions(SkFilterMode::kLinear));
+            }
+            auto bytes = gfx::PNGCodec::FastEncodeBGRASkBitmap(picture, true);
             if (!bytes)
               return std::nullopt;
             return "data:image/png;base64," + base::Base64Encode(*bytes);
           },
-          access.GetOutScopedBitmap()),
+          access.GetOutScopedBitmap(), page, place, radius),
       std::move(landing_));
 }
 
