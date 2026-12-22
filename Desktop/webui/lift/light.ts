@@ -53,25 +53,6 @@ Nylon nylon(vec2 at, vec2 w) {
   return o;
 }`;
 
-// Other balloons rise outside. Inside, only their shadows show. at is in
-// metres across the sun's direction.
-export const PASSING = `
-uniform vec4 uPassing[2];
-float balloonAt(vec2 p) {
-  float d = p.y > 0. ? length(p) - 1. : (abs(p.x) - mix(.17, 1., pow(clamp(1. + p.y / 1.62, 0., 1.), .72))) * .84;
-  d = max(d, -p.y - 1.62);
-  vec2 b = abs(p - vec2(0., -1.99)) - vec2(.15, .12);
-  return min(d, max(b.x, b.y));
-}
-float passing(vec2 at) {
-  float shade = 0.;
-  for (int i = 0; i < 2; i++) {
-    float d = balloonAt((at - uPassing[i].xy) / uPassing[i].z) * uPassing[i].z;
-    shade = max(shade, smoothstep(uPassing[i].w, -uPassing[i].w, d));
-  }
-  return shade;
-}`;
-
 // Small folds for the cloth, tileable: slope in x and y, height, sheen.
 export const CREASE_BAKE = `
 in vec2 vAt;
@@ -147,13 +128,13 @@ void main() {
   gl_Position = vec4(s.xy / uHalf, vSun.z * 2. - 1., 1.);
 }`;
 
-export const SUN_FRAGMENT = NYLON + PASSING + `
+export const SUN_FRAGMENT = NYLON + `
 in vec2 vCloth;
 in vec3 vSun;
 out vec4 outLight;
 void main() {
   Nylon n = nylon(vCloth, fwidth(vCloth));
-  outLight = vec4(pow(n.dye, vec3(1.25)) * (1. - .85 * n.dense) * (1. - passing(vSun.xy)), vSun.z);
+  outLight = vec4(pow(n.dye, vec3(1.25)) * (1. - .85 * n.dense), vSun.z);
 }`;
 
 export const SUNLIGHT = `

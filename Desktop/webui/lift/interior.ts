@@ -1,7 +1,7 @@
 // Inside the balloon: the cloth, the air, the crown and its line.
 
-import {PIVOT} from './envelope.js';
-import {FILM, NYLON, PASSING, SUNLIGHT} from './light.js';
+import {PIVOT, REACH} from './envelope.js';
+import {FILM, NYLON, SUNLIGHT} from './light.js';
 
 const EYE = `
 uniform mat4 uView;
@@ -55,7 +55,7 @@ void main() {
   outHaze = vec4((sum / STEPS) * (uSunLight * phase + uFlame * .10) * uMist * (1. - exp(-far * .09)), 1.);
 }`;
 
-export const CLOTH = FILM + EYE + SUNLIGHT + NYLON + PASSING + `
+export const CLOTH = FILM + EYE + SUNLIGHT + NYLON + `
 in vec3 vPlace;
 in vec3 vAcross;
 in vec3 vAlong;
@@ -68,6 +68,7 @@ uniform vec2 uSize;
 uniform vec3 uRoom[4];
 uniform vec3 uSky;
 uniform vec3 uGlow;
+uniform vec3 uEarly;
 uniform vec3 uMouth;
 uniform vec3 uFlame;
 uniform float uCreased;
@@ -82,7 +83,8 @@ void main() {
   // Creases: broad folds and crisp ones, stronger where the cloth is loose.
   vec4 broad = texture(uCreases, vCloth * vec2(.5, .125));
   vec4 crisp = texture(uCreases, vCloth.yx * vec2(.37, 1.13) + .37);
-  float k = uCreased * (.5 + 1. * smoothstep(.02, .3, vLoose)) * (1. - .3 * c.letter);
+  float tidy = smoothstep(${REACH - 8}, ${REACH - 3}, vCloth.y);
+  float k = uCreased * (.5 + 1. * smoothstep(.02, .3, vLoose)) * (1. - .3 * c.letter) * (1. - .85 * tidy);
   // Where the cloth is pressed together the pattern would turn into lines.
   float press = smoothstep(.022, .085, w.y);
   vec2 slope = (broad.xy - .5) * .85 * k * (1. - .75 * press) + (crisp.yx - .5) * .45 * k * (1. - press);
@@ -97,11 +99,13 @@ void main() {
   float gap = s.z - first;
   float outer = 1. - smoothstep(.008, .02, gap);
   float back = dot(-n, uSun);
-  float through = max(0., back * .92 + .08) * outer * (1. - passing(s.xy));
+  float through = max(0., back * .92 + .08) * outer;
   vec3 stain = pow(c.dye, vec3(1.12));
   float thin = 1. - .82 * c.dense;
   float up = .5 - .5 * n.z;
-  vec3 light = stain * thin * (uSunLight * through + mix(uGlow, uSky, smoothstep(.1, .9, up)) * (.35 + .65 * hollow));
+  // Before the sun is up, the far end has the first light.
+  vec3 early = uEarly * smoothstep(${REACH - 13}, ${REACH}, vCloth.y);
+  vec3 light = stain * thin * (uSunLight * through + mix(uGlow, uSky, smoothstep(.1, .9, up)) * (.35 + .65 * hollow) + early);
 
   // Inside: beams from the far wall, light from all stripes, the open mouth.
   float soft = clamp(1.2 + gap * 5., 1.2, 4.);
@@ -147,6 +151,7 @@ uniform vec2 uSize;
 uniform float uTwist;
 uniform vec3 uRoom[4];
 uniform vec3 uSky;
+uniform vec3 uEarly;
 uniform vec3 uSunLight;
 out vec4 outColor;
 void main() {
@@ -155,8 +160,8 @@ void main() {
   Nylon c = nylon(vec2(turn, 24.), vec2(w, 0.));
   vec3 all = vec3(0.);
   for (int i = 0; i < 8; i++) all += uDyes[i] / 8.;
-  vec3 dye = mix(all * .7, c.dye * (1. - .5 * c.dense), smoothstep(.05, .30, r));
-  vec3 light = uRoom[0] * .95 + uSky * .9 + uSunLight * (.40 + .16 * vDisc.x + .16 * vDisc.y);
+  vec3 dye = mix(all, c.dye * (1. - .5 * c.dense), smoothstep(.0, .05, r));
+  vec3 light = uRoom[0] * .95 + uSky * .9 + uEarly + uSunLight * (.40 + .16 * vDisc.x + .16 * vDisc.y);
   outColor = vec4(film(dye * light + texture(uHaze, gl_FragCoord.xy / uSize).rgb), 1.);
 }`;
 
@@ -217,8 +222,7 @@ void main() {
   outColor = vec4(film(uCord * light * mix(1., .55 + .5 * ply, fade)), 1.);
 }`;
 
-// Words that stand in the room. The beams of the stripes and the shadows of the
-// other balloons move over them.
+// Words that stand in the room. The beams of the stripes move over them.
 export const WORDS_VERTEX = `
 layout(location = 0) in vec2 aCell;
 ${EYE}
@@ -235,7 +239,7 @@ void main() {
   gl_Position = vec4(p, 0., 1.);
 }`;
 
-export const WORDS = FILM + SUNLIGHT + PASSING + `
+export const WORDS = FILM + SUNLIGHT + `
 in vec2 vWord;
 in vec3 vPlace;
 uniform sampler2D uWords;

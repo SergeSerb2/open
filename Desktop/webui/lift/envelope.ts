@@ -3,7 +3,7 @@
 
 import type {Weave} from './cloth.js';
 import type {Vec} from './math.js';
-import {dot, noise, smooth} from './math.js';
+import {dot, mix, noise, smooth} from './math.js';
 
 export const GORES = 16;
 export const COLUMNS = GORES * 12;
@@ -55,9 +55,10 @@ const waves = (count: number, frequency: [number, number], turns: [number, numbe
 export const SWELLS = waves(12, [.5, 2.2], [1, 6]);
 export const RIPPLES = waves(16, [3, 9], [8, 30]);
 
-// Where the crown ring is. The cloth hangs from it, the disc fills it.
+// Where the crown ring is. The cloth hangs from it, the disc fills it. It
+// stays off the grass, so the stripes reach it in smooth lines.
 export function crown(lift: number, upright: number, time: number): Vec {
-  return [.05 * Math.sin(time * .7), LENGTH, 1.5 + .55 * lift + 1.2 * upright + .04 * Math.sin(time * 1.1)];
+  return [.05 * Math.sin(time * .7), LENGTH, mix(1.9 + 2.3 * lift, 3.25, upright) + .04 * Math.sin(time * 1.1)];
 }
 
 const SHAPE = `
@@ -93,23 +94,21 @@ vec3 shape(ivec2 c, vec4 rest) {
   swell /= 6.;
   ripple /= 8.;
   float low = clamp(-cos(a), 0., 1.);
-  float slack = (1. - fill) * (.35 + .65 * (1. - low));
-  r += swell * (.10 + .95 * slack) * min(1., r / 4.) + ripple * (.035 + .13 * slack) * (.4 + .6 * bulge);
-  float gather = clamp((t - .72) / .28, 0., 1.);
-  r += .05 * sin(g * PI * 10.) * gather * gather * (1. - bulge * .3);
+  // The last metres before the crown are tight: no folds around the point.
+  float tidy = smoothstep(15., 20., y);
+  float slack = (1. - fill) * (.35 + .65 * (1. - low)) * (1. - tidy);
+  r += (swell * (.10 + .95 * slack) * min(1., r / 4.) + ripple * (.035 + .13 * slack) * (.4 + .6 * bulge)) * (1. - tidy);
   vec3 p = vec3(sin(a) * r * (1. + .14 * (1. - fill)), y, cos(a) * r * mix(.62, 1., fill));
   float floorAt = mix(-2.05, -9.5, uUpright) - .10 * ripple * (1. - low);
+  p.z += (uCrown.z - 2.05) * smoothstep(12., 21.5, y);
   p.z = floorAt + .9 * log(1. + exp((p.z - floorAt) / .9)) + 2.05;
   // Without air the cloth is a low tunnel. The crew holds a line along its top.
   float loose = 1. - smoothstep(.04, .62, fill);
   float x = sin(a) * rest.x * .7;
   float ridge = .42 + (1.42 + .2 * swell + .75 * smoothstep(8., 20., y)) * exp(-x * x / 2.6) + .2 * swell + .10 * ripple;
   vec3 flat_ = vec3(x, y, mix(.03 + .05 * abs(ripple), ridge, smoothstep(-.25, .25, cos(a))));
-  loose *= smoothstep(.6, 5., y) * (1. - .55 * smoothstep(19., 22., y));
-  p = mix(p, flat_, loose);
-  float ends = smoothstep(19.5, 22.3, y);
-  p.z += (uCrown.z - 2.05) * ends;
-  return p;
+  loose *= smoothstep(.6, 5., y) * (1. - tidy);
+  return mix(p, flat_, loose);
 }`;
 
 export const ENVELOPE: Weave = {

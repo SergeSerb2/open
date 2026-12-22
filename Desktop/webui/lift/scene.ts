@@ -12,8 +12,8 @@ import {letters} from './letters.js';
 import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
 import {HULL, WIDE} from './outside.js';
 import type {Vec} from './math.js';
-import {add, blend, clamp, cross, mix, multiply, perspective, scale, smooth, sub, unit, view} from './math.js';
-import {CORD, STRIPES, dyes} from './tokens.js';
+import {add, blend, clamp, cross, multiply, perspective, scale, smooth, sub, unit, view} from './math.js';
+import {STRIPES, dyes} from './tokens.js';
 
 export interface Weather {
   front: number;     // how far the air of the fan has come, in metres
@@ -341,8 +341,8 @@ export class Lift {
     const light = {
       uSunMap: this.sunMap.texture, uSunView: sunView, uSunRange: [10, 50], uHalf: SUN_HALF, uSun: sun, uSunLight: sunLight,
       ...this.colored(), uSewn: w.sewn,
-      uPassing: [-6.2, .30 * this.time % 30 - 5.5, 1.35, .10, 5.4, .22 * this.time % 30 - 3, .75, .07],
       uRoom: room(inside, sun, scale(sunLight, .56), scale(sky, .5)), uSky: scale(sky, .55), uGlow: ground, uMouth: mouth,
+      uEarly: scale([1, .86, .74], .16 * (1 - w.dawn) ** 2),
       uCrown: at, uTwist: w.twist, uFlame: scale([1, .46, .12], w.flame * 3.4),
       uExposure: w.exposure, uCloth: this.cloth.texture, uRest: this.cloth.rest, uTime: this.time,
     };
@@ -369,10 +369,6 @@ export class Lift {
     device.draw(this.sheet);
     this.crownPass.use(inner);
     device.draw(this.disc);
-    if (this.ropePass) {
-      this.ropePass.use({...inner, uKnots: this.line(at), uCord: CORD});
-      device.draw(this.cord);
-    }
     if (this.shown && this.wordsPass) {
       const {eye} = this, f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), top = cross(side, f);
       gl.disable(gl.DEPTH_TEST);
@@ -388,21 +384,5 @@ export class Lift {
 
   private cells([columns, rows]: [number, number]) {
     return [ENVELOPE.columns / columns, (ENVELOPE.rows - 1) / rows];
-  }
-
-  // The crown line hangs from the disc, lies on the cloth and ends beside us.
-  private line(from: Vec): Float32Array {
-    const out = new Float32Array(128);
-    const rise = 1 - smooth(0, 1, this.weather.upright), buried = 1 - smooth(6, 16, this.weather.front);
-    // The person lets it go when the balloon stands up.
-    const held = 1 - smooth(.06, .4, this.weather.upright);
-    for (let i = 0; i < 32; i++) {
-      const t = i / 31, y = mix(from[1] - .2, 1.2, t);
-      const hang = Math.exp(-t * 7);
-      const x = mix(from[0], .72 + .38 * Math.sin(y * .52 + .8) * t * (1 - t * .5) * 2, smooth(0, .35, t)) + .02 * Math.sin(y * 2.1 + this.time);
-      const z = mix(.17 + .02 * Math.sin(y * 1.7), from[2], hang * .97 + .03) * rise - buried + (from[2] - 3.4 * t) * (1 - rise);
-      out.set([x + 1.4 * t * (1 - rise), y, z, .011 * held], i * 4);
-    }
-    return out;
   }
 }

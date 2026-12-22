@@ -7,14 +7,19 @@ import type {Eye, Weather} from './scene.js';
 import {STRIPES} from './tokens.js';
 
 export const FULL_ROOM: Eye = {at: [.35, 2.6, 1.75], look: [-1.3, 16, 4.6], up: [0, 0, 1], tall: .62};
-const TUNNEL: Eye = {at: [.7, 2.3, .8], look: [-4.6, 20, 2.3], up: [0, 0, 1], tall: .5956};
+// The person lies on the back. The cloth is close above the face, and the far
+// end is not in the picture.
+const TUNNEL: Eye = {at: [.7, 2.3, .8], look: [-2.4, 8.6, 8.6], up: [0, 0, 1], tall: .62};
 
 export function between(a: Eye, b: Eye, t: number): Eye {
   return {at: blend(a.at, b.at, t), look: blend(a.look, b.look, t), up: blend(a.up, b.up, t) as Vec, tall: mix(a.tall, b.tall, t)};
 }
 
 export function opening(t: number): {weather: Partial<Weather>, eye: Eye} {
-  const rise = smooth(3.2, 8.4, t);
+  // The cloth goes up close to the eye. The eye follows it and opens wide, so
+  // the greeting stays whole.
+  const rise = smooth(3.2, 8.4, t), down = smooth(3.5, 6.4, t), wide = smooth(3.1, 4.7, t) * (1 - smooth(5.6, 9.4, t));
+  const eye = between(TUNNEL, FULL_ROOM, rise);
   return {
     weather: {
       front: -4 + 5 * Math.max(0, t - 1.3) + .3 * Math.max(0, t - 1.3) ** 2,
@@ -30,7 +35,7 @@ export function opening(t: number): {weather: Partial<Weather>, eye: Eye} {
       mist: mix(.55, .2, smooth(3, 9, t)),
       exposure: mix(1.5, 1.09, smooth(3, 8, t)),
     },
-    eye: between(TUNNEL, FULL_ROOM, rise),
+    eye: {...eye, look: blend(TUNNEL.look, add(FULL_ROOM.look, [0, 0, 2.6 * wide]), down), tall: eye.tall + .17 * wide},
   };
 }
 
