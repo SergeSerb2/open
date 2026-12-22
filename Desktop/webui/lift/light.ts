@@ -11,7 +11,7 @@ vec3 film(vec3 c) {
   if (peak > .76) {
     float d = .24, next = 1. - d * d / (peak + d - .76);
     c *= next / peak;
-    c = mix(c, vec3(next), 1. - 1. / (.15 * (peak - next) + 1.));
+    c = mix(c, vec3(next), 1. - 1. / (.06 * (peak - next) + 1.));
   }
   c = mix(c * 12.92, 1.055 * pow(max(c, 1e-5), vec3(1. / 2.4)) - .055, step(.0031308, c));
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));

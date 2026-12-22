@@ -36,7 +36,7 @@ float domes(vec2 p, float cells, float seed) {
 void main() {
   vec2 p = vAt + .012 * vec2(domes(vAt, 12., 9.), domes(vAt, 12., 71.));
   float big = domes(p, 4., 3.);
-  float h = .50 * big + .27 * domes(p, 9., 15.) + .125 * domes(p, 21., 27.) + .062 * domes(p, 45., 41.) + .03 * domes(p, 93., 57.);
+  float h = .50 * big + .30 * domes(p, 9., 15.) + .135 * domes(p, 21., 27.) + .040 * domes(p, 45., 41.) + .010 * domes(p, 93., 57.);
   outHeight = vec4(h, 0., 0., 1.);
 }`;
 

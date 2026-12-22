@@ -77,13 +77,13 @@ export class Sound {
     this.last = at;
     const {levels: l} = this;
     const to = (level: GainNode, value: number, soon = .08) => level.gain.setTargetAtTime(value, at, soon);
-    const inside = w.outside ? 0 : 1 - .7 * smooth(.5, 1, w.opened);
+    const inside = w.outside ? 0 : 1;
     const edge = w.fan * smooth(0, 1, 1 - Math.abs(w.front - 11) / 14);
     const gust = .5 + .5 * Math.sin(time * 5.1 + Math.sin(time * 1.3) * 1.7);
     to(l.fan, w.fan * .34);
     to(l.hum, w.fan * .10);
     this.tones.forEach((tone, i) => tone.frequency.setTargetAtTime([46, 92.6, 139][i]! * (.35 + .65 * Math.min(1, w.fan * 1.6)), at, .15));
-    to(l.cloth, inside * (.02 + edge * gust * .62 + w.fan * gust * .07));
+    to(l.cloth, w.veil * .30 + inside * (.02 + edge * gust * .62 + w.fan * gust * .07));
     to(l.crisp, inside * (edge * gust * gust * .16) + (w.outside ? w.wind * gust * gust * .035 * (1 - w.calm) : 0), .03);
     to(l.burner, w.flame * .20, w.flame > .5 ? .05 : .22);
     to(l.roar, w.flame * .06, w.flame > .5 ? .04 : .18);

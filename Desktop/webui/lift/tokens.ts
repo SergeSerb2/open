@@ -7,10 +7,10 @@ const linear = (hex: string): Vec => [1, 3, 5].map(i => {
   return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
 }) as Vec;
 
-export const STRIPES = ['#ffb52b', '#e23b2e', '#fff3dc', '#1488c9', '#ff7a1a', '#1fa67a', '#fff3dc', '#2a4aa0'];
-export const CROWN = linear('#ff8a00');
+export const FLAME = '#f4552b';
+export const STRIPES = ['#1488c9', '#ffb52b', '#fff3dc', '#2a4aa0', '#e23b2e', '#1fa67a', '#fff3dc', '#ff6a1f'];
 export const CORD = linear('#f3e7cf');
-export const LINE = linear('#8a5a34');
+export const LINE = linear('#f0e2c6');
 export const BRASS = linear('#ffb648');
 
 export const dyes = (colors: readonly string[]): Vec[] =>

@@ -10,6 +10,7 @@ export const COLUMNS = GORES * 12;
 export const ROWS = 160;
 export const LENGTH = 22.3;
 export const CROWN = 1.25;
+export const PIVOT = .6;
 
 const PROFILE: Array<[number, number]> = [
   [0, 1.75], [.08, 2.6], [.2, 4.4], [.36, 6.5], [.54, 7.9], [.68, 8.2], [.82, 7.35], [.93, 4.9], [.98, 2.5], [1, CROWN]];
@@ -66,15 +67,18 @@ uniform float uTime;
 uniform float uFront;
 uniform float uFill;
 uniform float uUpright;
+uniform float uTwist;
 uniform vec3 uCrown;
 const float PI = 3.14159265;
 float air(float y) { return uFill * smoothstep(0., 8., uFront - y); }
 vec3 shape(ivec2 c, vec4 rest) {
-  float a = -PI + 2. * PI * float(c.x) / float(COLUMNS);
   float t = float(c.y) / float(ROWS - 1), y = rest.y;
+  float seat = -PI + 2. * PI * float(c.x) / float(COLUMNS);
+  // The stripes turn around the balloon. The letters are where they stay upright.
+  float a = seat + uTwist * (t - ${PIVOT});
   float fill = air(y);
   if (c.y == ROWS - 1) return uCrown + vec3(sin(a), 0., cos(a)) * ${CROWN};
-  float g = a / (2. * PI) * ${GORES}. + .5;
+  float g = seat / (2. * PI) * ${GORES}. + .5;
   float bulge = pow(abs(sin(PI * g)), .75);
   float r = rest.x * (.95 + .075 * bulge);
   float swell = 0., ripple = 0.;

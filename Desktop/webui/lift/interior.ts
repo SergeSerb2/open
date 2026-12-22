@@ -1,5 +1,6 @@
 // Inside the balloon: the cloth, the air, the crown and its line.
 
+import {PIVOT} from './envelope.js';
 import {FILM, NYLON, PASSING, SUNLIGHT} from './light.js';
 
 const EYE = `
@@ -34,7 +35,6 @@ void main() {
 export const HAZE = EYE + SUNLIGHT + `
 in vec3 vPlace;
 uniform vec3 uCrown;
-uniform vec3 uCrownLight;
 uniform vec3 uFlame;
 uniform float uMist;
 out vec4 outHaze;
@@ -49,8 +49,6 @@ void main() {
     vec3 s = toSun(p);
     vec4 l = textureLod(uSunMap, s.xy / uHalf * .5 + .5, 2.5);
     sum += l.rgb * smoothstep(.0, .03, s.z - l.a);
-    vec3 c = uCrown - p;
-    sum += uCrownLight * .9 / (2.5 + dot(c, c));
   }
   float toward = dot(ray / far, uSun);
   float phase = .55 + .9 * pow(max(toward, 0.), 3.);
@@ -71,10 +69,9 @@ uniform vec3 uRoom[4];
 uniform vec3 uSky;
 uniform vec3 uGlow;
 uniform vec3 uMouth;
-uniform vec3 uCrown;
-uniform vec3 uCrownLight;
 uniform vec3 uFlame;
 uniform float uCreased;
+uniform vec4 uVeil;
 out vec4 outColor;
 void main() {
   vec2 w = fwidth(vCloth);
@@ -116,11 +113,6 @@ void main() {
   vec3 m = vec3(0., -3., 3.) - vPlace;
   float md = dot(m, m);
   inside += uMouth * max(0., dot(n, m) / sqrt(md)) * 26. / (18. + md) * hollow;
-  vec3 g = uCrown - vPlace;
-  float gd = dot(g, g);
-  // The crown is a wide light: close to it, small creases have no dark side.
-  float close = 14. / (14. + gd), turned = dot(n, g) / sqrt(gd);
-  inside += uCrownLight * mix(max(0., turned * .92 + .08), .30 + .22 * turned, close) * 17. / (9. + gd) * hollow;
   inside += uFlame * max(0., dot(n, m) / sqrt(md) * .85 + .15) * 90. / (40. + md);
   light += dye * inside;
 
@@ -128,10 +120,10 @@ void main() {
   vec3 h = normalize(view + uSun);
   float rim = .01 + .16 * pow(1. - max(dot(n, view), 0.), 4.);
   float shine = pow(max(dot(n, h), 0.), 26.);
-  light += beam * shine * .16 + (uRoom[0] * .7 + uMouth * .10 + uCrownLight * 3.2 / (12. + gd)) * rim * hollow;
+  light += beam * shine * .16 + (uRoom[0] * .7 + uMouth * .10) * rim * hollow;
 
   vec3 haze = texture(uHaze, gl_FragCoord.xy / uSize).rgb;
-  outColor = vec4(film(light + haze), 1.);
+  outColor = vec4(mix(film(light + haze), uVeil.rgb, uVeil.a), 1.);
 }`;
 
 export const CROWN_VERTEX = `
@@ -139,31 +131,33 @@ layout(location = 0) in vec2 aCell;
 ${EYE}
 uniform vec3 uCrown;
 uniform float uTime;
-uniform float uAway;
 out vec2 vDisc;
 void main() {
   float a = aCell.x / 48. * 6.2831853, r = aCell.y / 6.;
-  vDisc = vec2(cos(a), sin(a)) * r;
+  vDisc = vec2(sin(a), cos(a)) * r;
   float dome = .36 * (1. - r * r) + .03 * sin(uTime * 1.7 + r * 4.) * (1. - r);
-  // The valve slides off the opening, like one disc before another.
-  vec3 p = uCrown + vec3(vDisc.x * 1.36 - uAway * 1.6, -.16 + dome + uAway * .5, vDisc.y * 1.36 + uAway * 3.1);
-  gl_Position = uView * vec4(p, 1.);
+  gl_Position = uView * vec4(uCrown + vec3(vDisc.x * 1.36, -.16 + dome, vDisc.y * 1.36), 1.);
 }`;
 
-export const CROWN = FILM + `
+// The top of the balloon: the stripes turn into one point.
+export const CROWN = FILM + NYLON + `
 in vec2 vDisc;
 uniform sampler2D uHaze;
 uniform vec2 uSize;
-uniform vec3 uCrownColor;
-uniform float uTime;
+uniform float uTwist;
+uniform vec3 uRoom[4];
+uniform vec3 uSky;
+uniform vec3 uSunLight;
 out vec4 outColor;
 void main() {
-  float r = length(vDisc), a = atan(vDisc.y, vDisc.x);
-  float w = fwidth(a * 2.5465);
-  float seam = 1. - smoothstep(.02, .02 + w * 1.5, abs(fract(a * 2.5465 + .5) - .5));
-  vec3 c = uCrownColor * (1. + .16 * (1. - r) - .10 * seam * smoothstep(.12, .4, r));
-  c *= 1. - .18 * smoothstep(.93, 1., r);
-  outColor = vec4(film(c + texture(uHaze, gl_FragCoord.xy / uSize).rgb * .3), 1.);
+  float r = length(vDisc), a = atan(vDisc.x, vDisc.y) - uTwist * ${1 - PIVOT};
+  float turn = a / 6.2831853 * 16. + 8.5 - 3.2 * (1. - r) * (1. - r), w = 2.55 * fwidth(r) / max(r, .02);
+  Nylon c = nylon(vec2(turn, 24.), vec2(w, 0.));
+  vec3 all = vec3(0.);
+  for (int i = 0; i < 8; i++) all += uDyes[i] / 8.;
+  vec3 dye = mix(all * .7, c.dye * (1. - .5 * c.dense), smoothstep(.05, .30, r));
+  vec3 light = uRoom[0] * .95 + uSky * .9 + uSunLight * (.40 + .16 * vDisc.x + .16 * vDisc.y);
+  outColor = vec4(film(dye * light + texture(uHaze, gl_FragCoord.xy / uSize).rgb), 1.);
 }`;
 
 // A rope is a ribbon that faces the eye and is shaded as a round cord.
@@ -202,7 +196,6 @@ in vec3 vAxis;
 uniform vec3 uRoom[4];
 uniform vec3 uMouth;
 uniform vec3 uCrown;
-uniform vec3 uCrownLight;
 uniform vec3 uFlame;
 uniform vec3 uCord;
 out vec4 outColor;
@@ -220,7 +213,7 @@ void main() {
   light += max(vec3(0.), uRoom[0] + (uRoom[1] * n.x + uRoom[3] * n.z) * .66);
   vec3 c = uCrown - vPlace;
   float cd = dot(c, c);
-  light += uCrownLight * max(0., dot(n, c) / sqrt(cd) * .7 + .3) * 14. / (3. + cd) + (uMouth * .5 + uFlame * .8) * max(0., -n.y * .6 + .5);
+  light += (uMouth * .5 + uFlame * .8) * max(0., -n.y * .6 + .5);
   outColor = vec4(film(uCord * light * mix(1., .55 + .5 * ply, fade)), 1.);
 }`;
 

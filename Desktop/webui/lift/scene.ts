@@ -13,7 +13,7 @@ import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
 import {HULL, WIDE} from './outside.js';
 import type {Vec} from './math.js';
 import {add, blend, clamp, cross, mix, multiply, perspective, scale, smooth, sub, unit, view} from './math.js';
-import {CORD, CROWN as CROWN_COLOR, STRIPES, dyes} from './tokens.js';
+import {CORD, STRIPES, dyes} from './tokens.js';
 
 export interface Weather {
   front: number;     // how far the air of the fan has come, in metres
@@ -21,13 +21,13 @@ export interface Weather {
   upright: number;   // 0 lies on the grass, 1 stands in the air
   fan: number;
   dawn: number;      // 0 is before sunrise, 1 is morning
-  glow: number;      // light of the crown
   flame: number;
   sewn: number;      // the letters
   mist: number;
   creased: number;
   exposure: number;
-  opened: number;    // the crown valve
+  twist: number;     // how far the stripes turn around the balloon, in radians
+  veil: number;      // the cloth of one stripe in front of the eye, 1 hides all
   blind: number;     // how bright the sky is for eyes that come from inside
   outside: boolean;
   wind: number;
@@ -59,8 +59,8 @@ const nextFrame = () => new Promise(requestAnimationFrame);
 
 export class Lift {
   readonly weather: Weather = {
-    front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, glow: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    opened: 0, blind: 1, outside: false, wind: 1, calm: 0};
+    front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, calm: 0};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
 
@@ -160,13 +160,12 @@ export class Lift {
       made = work.next();
     }
     this.away = made.value;
-    const {shown} = this, {opened, outside} = weather;
+    const {shown} = this;
     this.wordsPass = device.program('words', WORDS_VERTEX, WORDS);
     this.away.step(this.touching(1), weather, 0);
     this.drawOutside(this.away);
-    weather.opened = this.shown = 1;
+    this.shown = 1;
     this.drawInside();
-    Object.assign(weather, {opened, outside});
     this.shown = shown;
     this.drawInside();
     await nextFrame();
@@ -265,12 +264,18 @@ export class Lift {
   private look(): Look {
     const {canvas, weather, time} = this, eye = this.outdoors();
     const shared = {
-      ...this.camera(eye), ...this.colored(), uRest: this.cloth.rest, uCreases: this.creases.texture, uSunMap: this.sunMap.texture};
+      ...this.camera(eye), ...this.colored(), uVeil: this.veil(), uTwist: this.weather.twist, uRest: this.cloth.rest, uCreases: this.creases.texture, uSunMap: this.sunMap.texture};
     return {eye, weather, time, size: [canvas.width, canvas.height], shared};
   }
 
   private colored() {
     return {uDyes: this.colors.flat(), uNext: this.next.flat(), uTurn: this.turn, uLetters: this.letters};
+  }
+
+  // The eye goes through the cloth of the stripe that looks at the person.
+  private veil(): number[] {
+    const [r, g, b] = this.next[0]!.map(c => Math.min(1, c * 1.5 + .05) ** (1 / 2.2)) as Vec;
+    return [r, g, b, this.weather.veil];
   }
 
   private touching(steps: number) {
@@ -303,7 +308,7 @@ export class Lift {
   private air() {
     const w = this.weather;
     return {
-      uSwells: SWELLS, uRipples: RIPPLES, uTime: this.time, uFront: w.front, uFill: w.fill, uUpright: w.upright,
+      uTwist: w.twist, uSwells: SWELLS, uRipples: RIPPLES, uTime: this.time, uFront: w.front, uFill: w.fill, uUpright: w.upright,
       uFan: w.fan, uCrown: this.crownAt(),
     };
   }
@@ -316,8 +321,8 @@ export class Lift {
     const {gl, device, canvas, weather: w} = this;
     const sun = unit(blend([.93, .30, .06], [.70, .36, .50], w.dawn));
     const day = w.dawn * w.dawn;
-    const sunLight = scale(blend([1, .30, .10], [1, .85, .64], w.dawn), 1.75 * (.02 + .98 * day));
-    const sky = scale(blend([.19, .10, .31], [.36, .58, .82], w.dawn), .24 + .5 * day);
+    const sunLight = scale(blend([1, .58, .30], [1, .85, .64], w.dawn), 1.75 * (.07 + .93 * day));
+    const sky = scale(blend([.13, .14, .34], [.36, .58, .82], w.dawn), .24 + .5 * day);
     const ground = scale([.10, .17, .05], .04 + .5 * day);
     const mouth = scale(blend([.16, .22, .42], [1, .92, .80], w.dawn), .02 + .42 * day);
     const at = this.crownAt();
@@ -328,7 +333,7 @@ export class Lift {
       ...this.colored(), uSewn: w.sewn,
       uPassing: [-6.2, .30 * this.time % 30 - 5.5, 1.35, .10, 5.4, .22 * this.time % 30 - 3, .75, .07],
       uRoom: room(inside, sun, scale(sunLight, .56), scale(sky, .5)), uSky: scale(sky, .55), uGlow: ground, uMouth: mouth,
-      uCrown: at, uCrownLight: scale(CROWN_COLOR, w.glow * mix(2.5, .5, w.dawn)), uFlame: scale([1, .46, .12], w.flame * 3.4),
+      uCrown: at, uTwist: w.twist, uFlame: scale([1, .46, .12], w.flame * 3.4),
       uExposure: w.exposure, uCloth: this.cloth.texture, uRest: this.cloth.rest, uTime: this.time,
     };
 
@@ -347,22 +352,14 @@ export class Lift {
     this.hazePass.use({...light, ...camera, uCells: this.cells(FAR_CELLS), uMist: w.mist});
     device.draw(this.farSheet);
 
-    const away = w.opened > 0 && this.away, look = this.look();
-    if (away) {
-      away.drawSky(look);
-    }
     this.clear();
-    if (away) {
-      away.drawFar(look);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
-    }
     gl.enable(gl.DEPTH_TEST);
-    const inner = {...light, ...camera, uHaze: this.haze.texture, uCreases: this.creases.texture};
+    const inner = {...light, ...camera, uHaze: this.haze.texture, uCreases: this.creases.texture, uVeil: this.veil()};
     this.clothPass.use({...inner, uCells: this.cells(CELLS), uCreased: w.creased});
     device.draw(this.sheet);
-    this.crownPass.use({...inner, uCrownColor: scale(CROWN_COLOR, w.glow * .9 / w.exposure), uAway: w.opened});
+    this.crownPass.use(inner);
     device.draw(this.disc);
-    this.ropePass.use({...inner, uKnots: this.line([at[0] - 1.6 * w.opened, at[1] + .5 * w.opened, at[2] + 3.1 * w.opened]), uCord: CORD});
+    this.ropePass.use({...inner, uKnots: this.line(at), uCord: CORD});
     device.draw(this.cord);
     if (this.shown && this.wordsPass) {
       const {eye} = this, f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), top = cross(side, f);
@@ -392,7 +389,7 @@ export class Lift {
       const hang = Math.exp(-t * 7);
       const x = mix(from[0], .72 + .38 * Math.sin(y * .52 + .8) * t * (1 - t * .5) * 2, smooth(0, .35, t)) + .02 * Math.sin(y * 2.1 + this.time);
       const z = mix(.17 + .02 * Math.sin(y * 1.7), from[2], hang * .97 + .03) * rise - buried + (from[2] - 3.4 * t) * (1 - rise);
-      out.set([x + (1.4 * t - 5 * this.weather.opened) * (1 - rise), y, z, .011 * held], i * 4);
+      out.set([x + 1.4 * t * (1 - rise), y, z, .011 * held], i * 4);
     }
     return out;
   }

@@ -186,10 +186,10 @@ function rigging() {
         to.push(...b, sag);
       };
       for (const e of EYELETS) {
-        run([(e - .5) * WIDE, 0, tall * .485], [RING[0] - Math.cos(e * Math.PI) * 1.45, RING[1] - Math.sin(e * Math.PI) * 1.015, RING[2]], .022, .05);
+        run([(e - .5) * WIDE, 0, tall * .485], [RING[0] - Math.cos(e * Math.PI) * 1.45, RING[1] - Math.sin(e * Math.PI) * 1.015, RING[2]], .032, .05);
       }
       for (let i = 0; i < LEGS; i++) {
-        run(around(RING, 1.45, i + .5, LEGS, .7), around(HULL, 1.75, i + .5, LEGS), .022, 0);
+        run(around(RING, 1.45, i + .5, LEGS, .7), around(HULL, 1.75, i + .5, LEGS), .032, 0);
       }
       for (const {at} of FLEET) {
         for (let i = 0; i < LEGS; i++) {
