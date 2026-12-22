@@ -83,6 +83,7 @@
 #include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/peek.h"
 #include "open/shortcuts.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
@@ -842,7 +843,8 @@ Dict State(Window* window) {
                   .Set("parent", OpenTabData::Id(parent))
                   .Set("parent_interactive",
                        GlanceParentInteractive(view->multi_contents_view()))
-                  .Set("confirming", OpenTabData::From(active).confirming()));
+                  .Set("depth", static_cast<int>(
+                                    OpenTabData::From(parent).peeks().size())));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -2348,12 +2350,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetString("open.pinned.close_behavior", *value);
       return std::move(reply).Run(Success());
     }
+    if (name == "peek.other_sites" || name == "peek.shift_click") {
+      const auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "A boolean"));
+      ProfileManager::GetLastUsedProfile()->GetPrefs()->SetBoolean(
+          name == "peek.other_sites" ? kPeekOtherSites : kPeekShiftClick,
+          *value);
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
       return std::move(reply).Run(Error("invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
-    if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
-                   *value != "meta")) {
+    if (!value || (*value != "ctrl" && *value != "alt" && *value != "meta" &&
+                   *value != "none")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
     }
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,

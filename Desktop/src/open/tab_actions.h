@@ -37,6 +37,9 @@ std::string CreateSplit(
     std::optional<split_tabs::SplitTabId> restore = std::nullopt);
 enum class GlanceCommand { kClose, kExpand, kSplit };
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
+bool UndoPeek(BrowserWindowInterface* window, const std::string& id);
+// Closes the Peeks that wait for Undo now.
+void CloseDismissedPeeks(BrowserWindowInterface* window);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);

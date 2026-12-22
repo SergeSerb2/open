@@ -62,6 +62,7 @@
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/panels.h"
+#include "open/peek.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/surfaces.h"
@@ -223,11 +224,16 @@ class Toasts : public ToastBase {
   METADATA_HEADER(Toasts, FloatingView)
  public:
   explicit Toasts(BrowserView* owner) : ToastBase(owner) {}
-  void Show(std::string id, std::string message, std::string keys) {
+  void Show(std::string id,
+            std::string message,
+            std::string keys,
+            base::OnceClosure undo = {}) {
     auto& entry = entries_[id];
+    entry.undo = std::move(undo);
     auto item = mojom::ToastItem::New();
     item->id = id;
-    item->timeout_ms = 3000;
+    item->can_undo = !entry.undo.is_null();
+    item->timeout_ms = item->can_undo ? 5000 : 3000;
     item->revision = ++revision_;
     item->phase = entry.item ? Phase::kReusing : Phase::kEntering;
     if (!keys.empty())
@@ -256,7 +262,8 @@ class Toasts : public ToastBase {
     for (const auto& [id, entry] : entries_) {
       if (entry.item->phase == Phase::kExiting)
         continue;
-      auto toast = base::DictValue().Set("kind", id);
+      auto toast =
+          base::DictValue().Set("kind", id).Set("undo", entry.item->can_undo);
       for (const auto& segment : entry.item->segments) {
         if (segment->is_shortcut())
           toast.Set("shortcut", segment->get_shortcut());
@@ -314,8 +321,18 @@ class Toasts : public ToastBase {
     else
       Update();
   }
+  void Undo(const std::string& id) override {
+    auto it = entries_.find(id);
+    if (it == entries_.end() || it->second.item->phase == Phase::kExiting ||
+        !it->second.undo)
+      return;
+    auto undo = std::move(it->second.undo);
+    Hide(id);
+    std::move(undo).Run();
+  }
   struct Entry {
     mojom::ToastItemPtr item;
+    base::OnceClosure undo;
     base::OneShotTimer timer;
     bool hovered = false;
   };
@@ -936,6 +953,7 @@ class Host : public views::View,
              public views::FocusChangeListener,
              public views::WidgetObserver,
              public SidebarOverlayDelegate,
+             public PeekUndoHost,
              public mojom::ContextMenuHandler,
              public content::RenderWidgetHost::InputEventObserver,
              public content::RenderWidgetHostObserver,
@@ -945,6 +963,7 @@ class Host : public views::View,
   explicit Host(BrowserView* view)
       : view_(view),
         sidebar_delegate_(window()->GetUnownedUserDataHost(), *this),
+        peek_undo_(window()->GetUnownedUserDataHost(), *this),
         panels(view, this) {
     SetID(kHost);
     SetProperty(views::kViewIgnoredByLayoutKey, true);
@@ -1374,10 +1393,27 @@ class Host : public views::View,
     return surface;
   }
   void Toast(std::string id, std::string text, std::string keys) override {
+    EnsureToasts().Show(id, text, keys);
+  }
+  Toasts& EnsureToasts() {
     if (!toasts())
       Add<Toasts>(kHost + 3, children().size())
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
-    toasts()->Show(id, text, keys);
+    return *toasts();
+  }
+  void ShowPeekUndo(const std::string& tab) override {
+    EnsureToasts().Show(
+        "peek-closed:" + tab, "Peek closed", {},
+        base::BindOnce(
+            [](base::WeakPtr<BrowserWindowInterface> window, std::string tab) {
+              if (window)
+                UndoPeek(window.get(), tab);
+            },
+            window()->GetWeakPtr(), tab));
+  }
+  void HidePeekUndo(const std::string& tab) override {
+    if (toasts())
+      toasts()->Hide("peek-closed:" + tab);
   }
   void SetToolbarHover(bool show) {
     if (toolbar_hover == show)
@@ -1892,6 +1928,7 @@ class Host : public views::View,
   raw_ptr<BrowserView> view_;
   WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
+  ui::ScopedUnownedUserData<PeekUndoHost> peek_undo_;
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_{this};
   base::ScopedObservation<views::Widget, views::WidgetObserver> widget_{this};

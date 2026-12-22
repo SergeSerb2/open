@@ -14,7 +14,7 @@
 import { mountSidebar } from "./render.js";
 const kOptions = {
     theme: ["light", "dark"],
-    state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "folders", "spaces"],
+    state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces"],
 };
 const kNotes = "Notes — Ben Capture";
 const kHome = "Home — Ben Capture";
@@ -40,6 +40,7 @@ function tab(title, options = {}) {
         favicon: options.favicon ?? null,
         unloaded: options.unloaded ?? false,
         changedUrl: options.changedUrl ?? null,
+        peek: options.peek ?? null,
         multiselected: options.multiselected ?? false,
         audible: options.audible ?? false,
     };
@@ -52,6 +53,10 @@ const kFixtures = {
     essentials: () => oneSpace([], [tab(kNotes), tab(kHome, { active: true })], Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`))),
     pinned: () => oneSpace([tab(kWork), tab(kHome, { active: true }), tab(kGlance)], [tab(kSplitLeft), tab(kNotes)]),
     "pinned-changed": () => oneSpace([tab(kSplitRight, { changedUrl: { favicon: null, title: kWork } }), tab(kHome, { active: true }), tab(kGlance)], [tab(kSplitLeft), tab(kNotes)]),
+    peek: () => oneSpace([
+        tab(kWork, { favicon: kIconGreen, active: true, peek: { favicon: kIconOrange, title: kNotes } }),
+        tab(kHome, { peek: { favicon: null, title: kNotes } }),
+    ], [tab(kNotes)], [tab("Mail", { favicon: kIconBlue, peek: { favicon: kIconGreen, title: kNotes } }), tab("Calendar", { favicon: kIconGreen })]),
     hover: () => ({ ...oneSpace([], [tab(kNotes), tab(kHome, { active: true })]), hover: kNotes }),
     "essentials-selected": () => oneSpace([tab(kWork, { favicon: kIconGreen })], [tab(kNotes, { favicon: kIconOrange })], [
         tab("Mail", { favicon: kIconBlue, active: true }),

@@ -40,6 +40,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "ui/gfx/geometry/point_conversions.h"
 
 namespace open_desktop {
 namespace {
@@ -1138,12 +1139,27 @@ class OpenTabData::Interaction
 
   ~Interaction() override = default;
 
-  bool Consume() {
-    const bool clicked = mouse_.IsObserving();
+  LinkPress Take() {
+    LinkPress press;
+    press.pending = mouse_.IsObserving();
+    press.modifiers = modifiers_;
     mouse_.Reset();
-    return clicked;
+    // A press focuses its link. A link that wraps can have a focus rectangle
+    // that says little about the place of the press.
+    const bool pressed = press.pending || base::TimeTicks::Now() - pressed_at_ <
+                                              base::Seconds(1);
+    press.link = focus_;
+    if (pressed && (!focus_.Contains(point_) || focus_.height() > 120))
+      press.link = gfx::Rect(point_.x() - 60, point_.y() - 10, 120, 20);
+    if (!pressed)
+      press.modifiers = 0;
+    if (!press.link.IsEmpty()) {
+      press.link.Offset(-web_contents()
+                             ->GetContainerBounds()
+                             .OffsetFromOrigin());
+    }
+    return press;
   }
-  bool focused() const { return focused_; }
   bool pending_restore() const { return pending_restore_; }
 
  private:
@@ -1151,13 +1167,13 @@ class OpenTabData::Interaction
                 content::WebContents*,
                 content::WebContents* replacement) {
     mouse_.Reset();
-    focused_ = false;
+    focus_ = gfx::Rect();
     Observe(replacement);
   }
 
   void OnFocusChangedInPage(
       const content::FocusedNodeDetails& details) override {
-    focused_ = !details.node_bounds_in_screen.IsEmpty();
+    focus_ = details.node_bounds_in_screen;
   }
 
   void TitleWasSet(content::NavigationEntry*) override { NotifyTabPeers(); }
@@ -1213,29 +1229,19 @@ class OpenTabData::Interaction
     if (tab->IsSplit() && !tab->IsActivated()) {
       window->GetTabStripModel()->ActivateTab(tab->GetHandle());
     }
-    const auto& pref =
-        window->GetProfile()->GetPrefs()->GetString(kGlanceModifier);
-    int modifier;
-    if (pref == "shift") {
-      modifier = Input::kShiftKey;
-    } else if (pref == "alt") {
-      modifier = Input::kAltKey;
-    } else if (pref == "ctrl") {
-      modifier = Input::kControlKey;
-    } else if (pref == "meta") {
-      modifier = Input::kMetaKey;
-    } else {
-      return;
-    }
-    if ((event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
-                                 Input::kMetaKey | Input::kShiftKey)) ==
-        modifier) {
-      mouse_.Observe(
-          web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
-    }
+    modifiers_ = event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
+                                         Input::kMetaKey | Input::kShiftKey);
+    point_ = gfx::ToRoundedPoint(
+        static_cast<const blink::WebMouseEvent&>(event).PositionInScreen());
+    pressed_at_ = base::TimeTicks::Now();
+    mouse_.Observe(
+        web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
   }
 
-  bool focused_ = false;
+  int modifiers_ = 0;
+  gfx::Point point_;
+  base::TimeTicks pressed_at_;
+  gfx::Rect focus_;
   bool pending_restore_;
   base::ScopedObservation<content::RenderWidgetHost,
                           content::RenderWidgetHost::InputEventObserver>
@@ -1244,41 +1250,47 @@ class OpenTabData::Interaction
   base::WeakPtrFactory<Interaction> weak_{this};
 };
 
-bool OpenTabData::ConsumeGlanceClick() {
-  return interaction_->Consume();
+LinkPress OpenTabData::TakeLinkPress() {
+  return interaction_->Take();
+}
+
+std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
+  std::vector<tabs::TabInterface*> open;
+  for (const auto& peek : peeks_) {
+    if (peek)
+      open.push_back(peek.get());
+  }
+  return open;
+}
+
+tabs::TabInterface* OpenTabData::glance() const {
+  const auto open = peeks();
+  return open.empty() ? nullptr : open.back();
 }
 
 void OpenTabData::Attach(tabs::TabInterface* parent,
                          tabs::TabInterface* preview) {
+  Detach();
   parent_ = parent->GetWeakPtr();
-  From(parent).glance_ = preview->GetWeakPtr();
+  From(parent).peeks_.push_back(preview->GetWeakPtr());
   Save(preview);
 }
 
 void OpenTabData::Detach() {
-  confirmation_.Stop();
+  dismissal_.Stop();
   if (parent_) {
-    From(parent_.get()).glance_.reset();
+    std::erase_if(From(parent_.get()).peeks_, [this](const auto& peek) {
+      return !peek || &From(peek.get()) == this;
+    });
   }
   parent_.reset();
 }
 
-bool OpenTabData::ConfirmEscape(tabs::TabInterface* preview) {
-  if (confirming() || !interaction_->focused()) {
-    return false;
-  }
-  auto* window = preview->GetBrowserWindowInterface();
-  confirmation_.Start(
-      FROM_HERE, base::Seconds(3),
-      base::BindOnce(
-          [](base::WeakPtr<BrowserWindowInterface> window) {
-            if (window) {
-              WindowSpaces::From(window.get()).Save(window.get());
-            }
-          },
-          window->GetWeakPtr()));
-  WindowSpaces::From(window).Save(window);
-  return true;
+void OpenTabData::Dismiss(base::OnceClosure expired) {
+  auto parent = parent_;
+  Detach();
+  parent_ = parent;
+  dismissal_.Start(FROM_HERE, base::Seconds(5), std::move(expired));
 }
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)

@@ -115,6 +115,13 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   const bool local = tab->GetBrowserWindowInterface() == window;
   row->active = IsActiveInWindow(window, tab) ||
                 (data.glance() && IsActiveInWindow(window, data.glance()));
+  if (auto* top = data.glance()) {
+    auto* page = top->GetContents()->GetController().GetVisibleEntry();
+    row->peek = mojom::Peek::New(
+        base::UTF16ToUTF8(OpenTabData::From(top).Title(top)),
+        page && !page->GetFavicon().url.is_empty() ? Favicon(top->GetURL())
+                                                   : std::nullopt);
+  }
   auto* entry = contents->GetController().GetVisibleEntry();
   const bool has_favicon = entry && !entry->GetFavicon().url.is_empty();
   if (data.icon().starts_with("data:image/"))
@@ -1132,28 +1139,6 @@ void OverlayUI::BindInterface(mojo::PendingReceiver<mojom::Glance> receiver) {
   if (web_ui()->GetWebContents()->GetUserData(kHostKey)) {
     receiver_.reset();
     receiver_.Bind(std::move(receiver));
-  }
-}
-
-void OverlayUI::Observe(mojo::PendingRemote<mojom::GlancePage> page) {
-  auto* host =
-      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
-  if (host->window) {
-    page_.reset();
-    page_.Bind(std::move(page));
-    changes_ = WindowSpaces::From(host->window.get())
-                   .Observe(base::BindRepeating(&OverlayUI::UpdateConfirmation,
-                                                base::Unretained(this)));
-    UpdateConfirmation();
-  }
-}
-
-void OverlayUI::UpdateConfirmation() {
-  auto* host =
-      static_cast<Host*>(web_ui()->GetWebContents()->GetUserData(kHostKey));
-  if (host->window) {
-    auto* active = host->window->GetTabStripModel()->GetActiveTab();
-    page_->ConfirmClose(active && OpenTabData::From(active).confirming());
   }
 }
 

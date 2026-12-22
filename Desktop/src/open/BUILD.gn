@@ -41,6 +41,8 @@ source_set("ui") {
 
 source_set("surfaces") {
   sources = [
+    "pane_motion.cc",
+    "pane_motion.h",
     "surfaces.cc",
     "surfaces.h",
   ]
@@ -58,7 +60,11 @@ source_set("surfaces") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs",
     "//content/public/browser",
+    "//chrome/browser/ui/color:color_headers",
+    "//skia",
     "//ui/base/metadata",
+    "//ui/color",
+    "//ui/gfx/geometry",
     "//ui/views",
     "//ui/views/controls/webview",
   ]
@@ -95,6 +101,8 @@ source_set("tab_actions") {
     "sidebar_import.h",
     "device_sync.cc",
     "device_sync.h",
+    "peek.cc",
+    "peek.h",
     "share.cc",
     "share.h",
     "shortcuts.cc",
@@ -126,6 +134,8 @@ source_set("tab_actions") {
     "//third_party/blink/public/common",
     "//ui/events:events_base",
     "//ui/base/idle",
+    "//net",
+    "//ui/gfx/geometry",
   ]
   if (is_mac) {
     sources += [ "space_lock_mac.mm" ]

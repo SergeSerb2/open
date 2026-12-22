@@ -3,6 +3,9 @@
 
 #include <memory>
 
+namespace content {
+class WebContents;
+}
 namespace gfx {
 class Rect;
 }
@@ -36,7 +39,8 @@ gfx::Rect PaneBounds(tabs::TabInterface* tab,
                      int width,
                      int height);
 bool GlanceParentInteractive(views::View* contents);
-void HideGlance(views::View* contents);
+// Before `next` shows. The overlay stays for another Peek of the same source.
+void HideGlance(views::View* contents, content::WebContents* next = nullptr);
 
 }  // namespace open_desktop
 

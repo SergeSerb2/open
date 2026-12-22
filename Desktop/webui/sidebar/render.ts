@@ -150,9 +150,18 @@ function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "
   toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
   toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
   tab.setAttribute("aria-selected", String(data.active));
-  tab.setAttribute("aria-label", data.title);
+  tab.setAttribute("aria-label", data.peek ? `${data.title}, Peek: ${data.peek.title}` : data.title);
   tab.tabIndex = data.active ? 0 : -1;
-  setIcon(find(tab, "tab-icon"), data.favicon);
+  const icon = find(tab, "tab-icon");
+  setIcon(icon, data.favicon);
+  if (data.peek) {
+    if (!icon.firstElementChild) {
+      icon.append(el("span", "tab-peek"));
+    }
+    setIcon(icon.firstElementChild as HTMLElement, data.peek.favicon);
+  } else {
+    icon.replaceChildren();
+  }
   setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
   find(tab, "tab-label").textContent = data.title;
   find(tab, "tab-sublabel").textContent = sublabel;
