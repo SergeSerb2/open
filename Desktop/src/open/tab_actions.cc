@@ -744,7 +744,7 @@ void ActivateTab(tabs::TabInterface* tab) {
       data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())))
     return;
   // Activating it again starts no load that could ask.
-  if (data.MissingContainer() && tab->IsActivated())
+  if (data.MissingContainer(tab) && tab->IsActivated())
     HoldMissingContainer(tab);
   if (auto* preview = OpenTabData::From(tab).glance()) {
     tab = preview;
@@ -1193,17 +1193,14 @@ std::string MoveItems(BrowserWindowInterface* window,
       strip->SetTabPinned(tab->GetHandle(), pin);
       continue;
     }
-    // Pinning a single pane would dissolve the split. Move it as one when all
-    // its panes have their new kind.
-    const auto panes = SplitPanes(tab);
-    if (std::ranges::all_of(panes, [&](auto* pane) {
+    // Pinning a single pane would dissolve the split, and MoveSplitTo() keeps
+    // the state of the split beside it. Change it as one when all its panes
+    // have their new kind. ApplyOrder() moves it.
+    if (std::ranges::all_of(SplitPanes(tab), [&](auto* pane) {
           return OpenTabData::From(pane).kind() == target.section;
         })) {
       auto arranging = WindowSpaces::From(owner).BeginArrange();
-      const int size = static_cast<int>(panes.size());
-      strip->MoveSplitTo(*tab->GetSplit(),
-                         strip->IndexOfFirstNonPinnedTab() - (pin ? 0 : size),
-                         pin, std::nullopt);
+      strip->SetSplitPinned(*tab->GetSplit(), pin);
     }
   }
   ApplyOrder(window, std::move(order));
@@ -1444,9 +1441,22 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 }
 
 void HoldMissingContainer(tabs::TabInterface* tab) {
+  auto& data = OpenTabData::From(tab);
+  if (auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+      HasContainer(profile, data.container())) {
+    // The container came back, for example with a sync. A page cannot change
+    // its cookie jar, so give the tab a page that has the right one.
+    auto replacement = CopyTabHistory(tab);
+    tab->GetBrowserWindowInterface()->GetTabStripModel()->DiscardWebContents(
+        tab->GetContents(), std::move(replacement));
+    if (auto* service = SessionServiceFactory::GetForProfileIfExisting(profile))
+      service->TabRestored(tab->GetContents(), tab->IsPinned());
+    if (tab->IsActivated())
+      tab->GetContents()->GetController().LoadIfNecessary();
+    return;
+  }
   // The next activation tries again.
   tab->GetContents()->GetController().SetNeedsReload();
-  auto& data = OpenTabData::From(tab);
   if (!tab->IsActivated() || std::exchange(data.asking_container, true))
     return;
   chrome::ShowQuestionMessageBoxAsync(

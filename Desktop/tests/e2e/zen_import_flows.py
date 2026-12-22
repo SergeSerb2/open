@@ -203,7 +203,7 @@ class Flows:
         wait_until(store.exists, timeout=8, what="the first file")
         self.browser.quit()
         newer = json.loads(store.read_text())
-        newer["version"] = 1 if self.negative else 2
+        newer["version"] = 2 if self.negative else 3
         store.write_text(json.dumps(newer))
         text = store.read_bytes()
         self.browser.relaunch()
