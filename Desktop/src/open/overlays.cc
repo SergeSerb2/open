@@ -1016,7 +1016,7 @@ class Host : public views::View,
   }
   void OnKeyEvent(ui::KeyEvent* event) override {
     if (event->type() == ui::EventType::kKeyPressed && !event->is_char() &&
-        active() && Key(input::NativeWebKeyboardEvent(*event))) {
+        OverlayKey(view_, input::NativeWebKeyboardEvent(*event))) {
       event->StopPropagation();
     }
   }
@@ -1054,6 +1054,10 @@ class Host : public views::View,
   }
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
     if (!active) {
+      // A waiting shortcut must not run in the background. The queue can also
+      // be draining here, with nothing pending.
+      queued.clear();
+      CancelKey();
       DismissOnBlur();
     } else {
       if (caller_activation_ != browser_activation)
@@ -1684,15 +1688,29 @@ class Host : public views::View,
     return GetWidget()->GetInputMethod()->GetTextInputType() !=
            ui::TEXT_INPUT_TYPE_NONE;
   }
+  // Whether the input method or the field can use this key while it composes.
+  static bool ComposingFieldUses(int code, int mods) {
+#if BUILDFLAG(IS_MAC)
+    // The input method sees the key after this. It has Control and Option
+    // chords of its own.
+    const bool command = mods & kCmd;
+#else
+    // The input method saw the key first and left it.
+    const bool command = mods & (kCtrl | kAlt);
+#endif
+    return !command || IsTextEditingChord(code, mods);
+  }
   // Order: composition text, then a text chord in the focused field, then
   // the shortcut table. In the table a small locked set never waits for the
   // page. Returning false lets the native event continue to the field.
   bool Key(const input::NativeWebKeyboardEvent& event) {
     // An open menu has the keyboard.
-    if ((menu_ && menu_->IsRunning()) || Composing())
+    if (menu_ && menu_->IsRunning())
       return false;
     int code = event.windows_key_code;
     int mods = event.GetModifiers() & (kCmd | kShift | kCtrl | kAlt);
+    if (Composing() && ComposingFieldUses(code, mods))
+      return false;
     if (code == ui::VKEY_ESCAPE && !mods) {
       auto* ctrl = site_control::SiteControlController::From(window());
       if (ctrl && ctrl->IsOpen()) {
@@ -1845,12 +1863,18 @@ class Host : public views::View,
     page_hung_ = false;
   }
   void FinishKey(bool consumed) {
+    // The user opened the address bar while these keys waited. They were typed
+    // for the page behind it.
+    if (bar()) {
+      CancelKey();
+      return;
+    }
     const Binding binding = *pending;
     const bool repeat = pending_repeat_;
     // Detach the old widget before dispatch. An action can synchronously
     // switch tabs and cancel any outstanding acknowledgement.
     DetachKey();
-    if (!bar() && active() && !repeat) {
+    if (active() && !repeat) {
       if (!consumed) {
         RunAction(window(), binding.action);
       } else if (Policy(binding) == "ask") {
