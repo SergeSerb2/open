@@ -178,7 +178,7 @@ class Flows:
               return document.querySelector('#history-footer .selection-summary')?.textContent?.trim() || '';
             })()""",
         )
-        assert summary == "3 selected · Delete", summary
+        assert summary == "3 selectedDelete", summary
         self.call("input.key", window=self.window, chord="Escape")
         wait_until(
             lambda: not panel_read(self.browser, self.window, "library",

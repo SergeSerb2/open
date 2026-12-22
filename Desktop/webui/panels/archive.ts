@@ -563,7 +563,6 @@ export class ArchiveView {
     });
     summary.append(
         el('span', 'selection-count', `${count.toLocaleString()} selected`),
-        el('span', 'selection-sep', ' · '),
         del);
     const actions = el('div', 'archive-bar-actions');
     actions.append(

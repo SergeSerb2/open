@@ -239,7 +239,7 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await clickCenter(page, '.history-row:nth-of-type(4) .row-main', 8); // Shift
       await waitFor(page, 'document.querySelector("#history-footer .selection-summary")', 'history bar');
       const histText = await page.evaluate('document.querySelector("#history-footer .selection-summary").textContent.trim()');
-      assert.equal(histText, '3 selected · Delete');
+      assert.equal(histText, '3 selectedDelete');
       await capture(page, 'item3-history-multiselect.png');
       // Escape clears selection.
       await key('Escape', 27);
@@ -260,7 +260,7 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await clickCenter(page, '.download-row:nth-of-type(3) .row-main', 8); // Shift
       await waitFor(page, 'document.querySelector("#downloads-footer .selection-summary")', 'downloads bar');
       const dlText = await page.evaluate('document.querySelector("#downloads-footer .selection-summary").textContent.trim()');
-      assert.equal(dlText, '3 selected · Delete');
+      assert.equal(dlText, '3 selectedDelete');
       await key('Escape', 27);
       await waitFor(page, '!document.querySelector("#downloads-footer .selection-summary")', 'downloads escape clear');
       await clickCenter(page, '.download-row:nth-of-type(1) .row-main', 4);
@@ -288,7 +288,7 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await clickCenter(page, '.archive-row[data-index="2"] .row-main', 8); // Shift
       await waitFor(page, 'document.querySelector("#archive-bar .selection-summary")', 'archive bar');
       const archText = await page.evaluate('document.querySelector("#archive-bar .selection-summary").textContent.trim()');
-      assert.equal(archText, '3 selected · Delete');
+      assert.equal(archText, '3 selectedDelete');
       await key('Escape', 27);
       await waitFor(page, '!document.querySelector("#archive-bar .selection-summary")', 'archive escape clear');
       await clickCenter(page, '.archive-row[data-index="0"] .row-main', 4);

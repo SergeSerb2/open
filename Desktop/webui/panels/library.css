@@ -1136,8 +1136,8 @@ body {
   white-space: nowrap;
 }
 
-.selection-sep {
-  color: var(--open-text-quiet);
+.selection-delete-btn {
+  margin-inline-start: 10px;
 }
 
 .archive-row-loading::before {

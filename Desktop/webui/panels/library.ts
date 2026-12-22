@@ -322,7 +322,6 @@ function renderSelectionBar(
   del.addEventListener('click', onDelete);
   summary.append(
       el('span', 'selection-count', `${count.toLocaleString()} selected`),
-      el('span', 'selection-sep', ' · '),
       del);
   bar.replaceChildren(cancel, summary);
 }
