@@ -28,6 +28,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
+#include "open/archive.h"
 #include "open/sidebar_store.h"
 #include "ui/base/accelerators/accelerator.h"
 
@@ -121,6 +122,8 @@ void InitializeWindow(BrowserWindowInterface* window) {
     WindowSpaces::From(window).MarkLittle();
   WindowSpaces::From(window).Initialize(window, !creating_unsynced_window,
                                         base::BindRepeating(&RestorePreview));
+  if (auto* archive = Archive::For(window->GetProfile()))
+    archive->Watch(window);
 }
 
 bool CreatingLittleWindow() {
@@ -1343,6 +1346,7 @@ void CloseUnpinned(BrowserWindowInterface* window) {
   if (spaces.Locked(active))
     return;
   std::vector<tabs::TabHandle> closable;
+  Panes cleared;
   for (auto* tab : *window->GetTabStripModel()) {
     auto& data = OpenTabData::From(tab);
     if (!data.lock_tab() && !data.parent() &&
@@ -1350,8 +1354,11 @@ void CloseUnpinned(BrowserWindowInterface* window) {
         !tab->IsSelected() && !tab->GetContents()->IsCurrentlyAudible() &&
         OpenTabData::From(tab).space() == active) {
       closable.push_back(tab->GetHandle());
+      cleared.push_back(tab);
     }
   }
+  if (auto* archive = Archive::For(window->GetProfile()))
+    archive->Clearing(cleared);
   for (auto handle : closable) {
     window->GetTabStripModel()->CloseTab(
         handle, CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);

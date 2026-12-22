@@ -111,6 +111,10 @@ source_set("tab_data") {
 
 source_set("tab_actions") {
   sources = [
+    "archive.cc",
+    "archive.h",
+    "archive_database.cc",
+    "archive_database.h",
     "sidebar_import.cc",
     "sidebar_import.h",
     "sidebar_store.cc",
@@ -126,9 +130,24 @@ source_set("tab_actions") {
     "tab_actions.cc",
     "tab_actions.h",
   ]
-  public_deps = [ ":tab_data" ]
+  public_deps = [
+    ":tab_data",
+    "//components/history/core/browser",
+    "//components/prefs",
+    "//components/sessions",
+    "//skia",
+    "//sql",
+  ]
   deps = [
+    "//base:i18n",
+    "//chrome/browser/history",
     "//chrome/browser/lifetime",
+    "//chrome/browser/media/webrtc",
+    "//chrome/browser/prefs:util",
+    "//chrome/browser/ui:browser_tabrestore",
+    "//components/download/public/common:public",
+    "//components/performance_manager",
+    "//components/url_formatter",
     "//chrome/common",
     "//components/sessions",
     "//components/split_tabs",
