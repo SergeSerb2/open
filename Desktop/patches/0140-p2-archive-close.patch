@@ -18,3 +18,13 @@
      return std::nullopt;
    }
  
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1571,6 +1571,7 @@
+     sources = [ "browser_tab_strip_model_delegate.cc" ]
+     public_deps = [ ":browser_tab_strip" ]
+     deps = [
++      "//open:tab_actions",
+       ":browser_commands",
+       ":browser_init_state",
+       ":browser_live_tab_context",

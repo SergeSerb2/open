@@ -45,7 +45,7 @@
 #include "open/agents/agents.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_store.h"
-#include "third_party/blink/public/mojom/frame/frame.mojom.h"
+#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
