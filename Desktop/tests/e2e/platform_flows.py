@@ -1,0 +1,182 @@
+"""Run platform_flows.py --open-binary /path/to/browser [flow ...] on a real build.
+
+The update flows need internet access. They send all traffic, except the
+fixture hosts, through a local proxy that records every contacted host.
+"""
+
+import argparse
+import contextlib
+import select
+import socket
+import socketserver
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from backend_open import OpenBackend
+from fixtures_server import FixtureServer
+from protocol import PINNED_EXTENSION, wait_until
+from scenarios.p0 import bootstrap_start
+
+HEADLESS = ["--headless", "--screen-info={3200x2000}"]
+# Components and extensions share these hosts. The gvt1.com hosts serve files.
+UPDATE_HOSTS = {"update.googleapis.com", "clients2.google.com", "clients2.googleusercontent.com",
+                "dl.google.com"}
+COMPONENTS = {"CertificateRevocation", "PKIMetadata", "PKIMetadataFastpush", "FileTypePolicies"}
+
+
+class RecordingProxy:
+    """An HTTP proxy that forwards traffic and remembers the host names."""
+
+    def __init__(self):
+        self.hosts = []
+        hosts = self.hosts
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                line = self.rfile.readline()
+                method, target, _ = line.decode("latin-1").split(" ", 2)
+                headers = b""
+                while (header := self.rfile.readline()) not in (b"\r\n", b""):
+                    headers += header
+                if method == "CONNECT":
+                    host, port = target.rsplit(":", 1)
+                    prefix = b""
+                else:
+                    host, _, path = target.removeprefix("http://").partition("/")
+                    host, _, port = host.partition(":")
+                    port = port or 80
+                    length = next((int(h.split(b":")[1]) for h in headers.splitlines()
+                                   if h.lower().startswith(b"content-length:")), 0)
+                    prefix = (f"{method} /{path} HTTP/1.1\r\n".encode("latin-1") + headers
+                              + b"Connection: close\r\n\r\n" + self.rfile.read(length))
+                hosts.append(host)
+                with socket.create_connection((host, int(port)), timeout=20) as upstream:
+                    if method == "CONNECT":
+                        self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n")
+                    upstream.sendall(prefix)
+                    peers = {self.connection: upstream, upstream: self.connection}
+                    while True:
+                        for ready in select.select(list(peers), [], [])[0]:
+                            data = ready.recv(65536)
+                            if not data:
+                                return
+                            peers[ready].sendall(data)
+
+        class Server(socketserver.ThreadingTCPServer):
+            daemon_threads = True
+
+            def handle_error(self, request, client_address):
+                pass  # The browser drops idle connections. The host is recorded.
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        self.args = [f"--proxy-server=127.0.0.1:{self._server.server_address[1]}",
+                     "--proxy-bypass-list=fixture.test;alt.test"]
+
+    def unexpected(self):
+        return {h for h in self.hosts if h not in UPDATE_HOSTS and not h.endswith(".gvt1.com")}
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class Flows:
+    def __init__(self, binary: Path, out_dir: Path):
+        self.binary = binary
+        self.out_dir = out_dir
+
+    @contextlib.contextmanager
+    def open(self, name, *args, headless=True, **options):
+        fixtures = FixtureServer()
+        browser = OpenBackend(self.binary, extra_args=[*(HEADLESS if headless else []), *args],
+                              fixture_origin=fixtures.origin, log_dir=self.out_dir / name, **options)
+        try:
+            browser.launch()
+            yield browser, fixtures
+        finally:
+            browser.close()
+            fixtures.close()
+
+    def check_components(self):
+        """Only the allowed components arrive, and nothing else contacts a host."""
+        proxy = RecordingProxy()
+        try:
+            with self.open("components", *proxy.args, "--component-updater=fast-update",
+                           headless=False, omit_args=("--test-type",)) as (browser, fixtures):
+                bootstrap_start(browser, fixtures)
+
+                def installed():
+                    return {path.parent.parent.name for path in browser.profile_dir.glob("*/*/manifest.json")}
+
+                required = {"CertificateRevocation", "PKIMetadata", "FileTypePolicies"}
+                wait_until(lambda: required <= installed(), timeout=180, interval=1,
+                           what=f"components {sorted(required)}")
+                # Other services start their first request within some minutes.
+                time.sleep(180)
+                assert installed() <= COMPONENTS, installed()
+                assert not (browser.profile_dir / "WidevineCdm").exists()
+                assert "update.googleapis.com" in proxy.hosts, proxy.hosts
+                assert not proxy.unexpected(), proxy.unexpected()
+        finally:
+            proxy.close()
+
+    def update_check(self, name, *args):
+        """Click Update on the extensions page. Return the hosts it contacts."""
+        proxy = RecordingProxy()
+        try:
+            # Without components, only the extension updater uses the hosts.
+            with self.open(name, *proxy.args, "--disable-component-update", *args) as (browser, fixtures):
+                window, _, _ = bootstrap_start(browser, fixtures)
+                extension = PINNED_EXTENSION["chrome_store_id"]
+                dialog = browser.call("extensions.install_from_store", id=extension)["dialog"]
+                browser.call("dialog.respond", dialog=dialog, button="accept")
+                wait_until(lambda: extension in [e["id"] for e in browser.call("extensions.list")],
+                           timeout=60, what="extension from the store")
+                tab = browser.call("tab.open", window=window, url="chrome://extensions/")["tab"]
+                button = ("document.querySelector('extensions-manager')?.shadowRoot"
+                          "?.querySelector('extensions-toolbar')?.shadowRoot?.querySelector('#updateNow')")
+                wait_until(lambda: browser.call("page.eval", target={"tab": tab}, js=f"!!{button}"),
+                           timeout=15, what="Update button")
+                time.sleep(5)  # Let the requests of the installation end.
+                before = len(proxy.hosts)
+                browser.call("page.eval", target={"tab": tab}, js=f"{button}.click(); true")
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    if UPDATE_HOSTS & set(proxy.hosts[before:]):
+                        break
+                    time.sleep(.2)
+                return set(proxy.hosts[before:]) & UPDATE_HOSTS
+        finally:
+            proxy.close()
+
+    def check_extension_updates(self):
+        assert self.update_check("extension-updates"), "No update request left the browser"
+        # The old global switch is the negative control: it stops the request.
+        blocked = self.update_check("extension-updates-control", "--disable-background-networking")
+        assert not blocked, blocked
+
+
+def main():
+    flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--open-binary", required=True, type=Path)
+    parser.add_argument("--out-dir", type=Path, default=Path(".re/platform-flows"))
+    parser.add_argument("flows", nargs="*", help=", ".join(flows))
+    args = parser.parse_args()
+    failed = False
+    for name in args.flows or flows:
+        try:
+            flows[name](Flows(args.open_binary, args.out_dir))
+            print(name, "PASS", flush=True)
+        except Exception:
+            failed = True
+            print(name, "FAIL", flush=True)
+            traceback.print_exc()
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

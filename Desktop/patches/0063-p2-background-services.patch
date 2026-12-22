@@ -2,7 +2,7 @@
 +++ b/chrome/app/chrome_crash_reporter_client.cc
 @@ -196,6 +196,9 @@
  }
-
+ 
  bool ChromeCrashReporterClient::GetCollectStatsConsent() {
 +#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 +  return false;
@@ -16,8 +16,97 @@
  #endif  // BUILDFLAG(IS_ANDROID)
 +#endif
  }
-
+ 
  // ChromeOS relies on the system crash_reporter (via kernel core_pattern) to
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -649,7 +649,8 @@
+              ash::features::kOnDeviceSpeechRecognition) &&
+          ash::IsUserBrowserContext(const_cast<Profile*>(profile));
+ #else
+-  return !command_line.HasSwitch(switches::kDisableComponentUpdate);
++  // Open does not download Google's speech recognition components.
++  return false;
+ #endif
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/component_updater/iwa_key_distribution_component_installer.cc
++++ b/chrome/browser/component_updater/iwa_key_distribution_component_installer.cc
+@@ -47,10 +47,8 @@
+   // With `switches::kDisableComponentUpdate`, set by default in browser tests,
+   // the component updater refuses on-demand updates. Don't queue one, as
+   // IwaKeyDistributionInfoProvider would otherwise wait for it to time out.
+-  return IsComponentSupported() &&
+-         !base::CommandLine::ForCurrentProcess()->HasSwitch(
+-             switches::kDisableComponentUpdate) &&
+-         g_browser_process && g_browser_process->component_updater();
++  // Open's component updater always refuses this component.
++  return false;
+ }
+ 
+ void QueueOnDemandUpdate(
+--- a/chrome/browser/component_updater/registration.cc
++++ b/chrome/browser/component_updater/registration.cc
+@@ -146,6 +146,14 @@
+ void RegisterComponentsForUpdate() {
+   auto* const cus = g_browser_process->component_updater();
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // Keep in step with kAllowedComponents in component_updater_service.cc.
++#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
++  RegisterFileTypePoliciesComponent(cus);
++#endif
++  RegisterCRLSetComponent(cus);
++  MaybeRegisterPKIMetadataComponent(cus);
++#else
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+   RegisterRecoveryImprovedComponent(cus, g_browser_process->local_state());
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+@@ -235,14 +243,17 @@
+ #if BUILDFLAG(IS_WIN)
+   MaybeRegisterDynamicPatchComponent(cus);
+ #endif  // BUILDFLAG(IS_WIN)
++#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ 
+   base::FilePath path;
+   if (base::PathService::Get(chrome::DIR_USER_DATA, &path)) {
++#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
+     ManageAIEmbeddingsComponentRegistration(cus,
+                                             g_browser_process->local_state());
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+     ManageComponentExtensionRegistrations(cus);
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#endif  // !IS_WIN && !IS_MAC && !IS_LINUX
+     base::ThreadPool::PostTask(
+         FROM_HERE, {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
+         base::BindOnce(&DeleteOldComponents, path));
+--- a/chrome/browser/intranet_redirect_detector.cc
++++ b/chrome/browser/intranet_redirect_detector.cc
+@@ -17,6 +17,7 @@
+ #include "base/rand_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -263,6 +264,10 @@
+ }
+ 
+ bool IntranetRedirectDetector::IsEnabledByPolicy() {
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // Open sends no probe requests to random host names.
++  return false;
++#else
+   // The InterceptionChecksBehavior pref and the older
+   // DNSInterceptionChecksEnabled policy should each be able to disable
+   // interception checks. Therefore, we enable the redirect detector iff allowed
+@@ -283,4 +288,5 @@
+     return false;
+ 
+   return true;
++#endif
+ }
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
 @@ -23,6 +23,7 @@
@@ -34,16 +123,43 @@
    {
 -    base::ScopedAddFeatureFlags flags(base::CommandLine::ForCurrentProcess());
 +    auto* command = base::CommandLine::ForCurrentProcess();
-+    // Open ships its component data with the browser. Do not schedule
-+    // Chromium service requests or enroll in the field trial test config.
-+    command->AppendSwitch(switches::kDisableComponentUpdate);
-+    command->AppendSwitch(switches::kDisableBackgroundNetworking);
++    // Do not report site errors to Google or enroll in the field trial test
++    // config. Other unwanted services are disabled where they start:
++    // --disable-background-networking would also stop extension updates, and
++    // --disable-component-update would stop certificate revocation data.
 +    command->AppendSwitch(switches::kDisableDomainReliability);
 +    command->AppendSwitch("disable-field-trial-config");
 +    base::ScopedAddFeatureFlags flags(command);
      flags.DisableIfNotSet(features::kGlic);
      flags.DisableIfNotSet(features::kGlicActor);
      flags.DisableIfNotSet(features::kGlicRollout);
+--- a/chrome/browser/profiles/profile.cc
++++ b/chrome/browser/profiles/profile.cc
+@@ -358,7 +358,7 @@
+ void Profile::RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
+   registry->RegisterBooleanPref(
+       prefs::kSearchSuggestEnabled,
+-      true,
++      false,
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ #if BUILDFLAG(IS_ANDROID)
+   registry->RegisterStringPref(
+--- a/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc
++++ b/chrome/browser/safe_browsing/db/chrome_sb_protocol_config_provider.cc
+@@ -42,10 +42,9 @@
+ }
+ 
+ SBProtocolConfig GetSBProtocolConfig() {
+-  base::CommandLine* cmdline = base::CommandLine::ForCurrentProcess();
+-  return ::safe_browsing::GetSBProtocolConfig(
+-      GetProtocolConfigClientName(),
+-      cmdline->HasSwitch(::switches::kDisableBackgroundNetworking));
++  // Open has no Safe Browsing service. Never download its lists.
++  return ::safe_browsing::GetSBProtocolConfig(GetProtocolConfigClientName(),
++                                              /*disable_auto_update=*/true);
+ }
+ 
+ }  // namespace safe_browsing
 --- a/chrome/browser/search/search.cc
 +++ b/chrome/browser/search/search.cc
 @@ -194,9 +194,8 @@
@@ -58,6 +174,67 @@
      if (default_is_google) {
        return NewTabURLDetails(local_url, NEW_TAB_URL_VALID);
      }
+--- a/chrome/browser/translate/translate_service.cc
++++ b/chrome/browser/translate/translate_service.cc
+@@ -112,8 +112,9 @@
+     NOTREACHED();
+   }
+ 
+-  language_list->SetResourceRequestsAllowed(
+-      resource_request_allowed_notifier_.ResourceRequestsAllowed());
++  // Keep the built-in language list. Open has no Google Translate key, so do
++  // not fetch the server's list.
++  language_list->SetResourceRequestsAllowed(false);
+ }
+ 
+ // static
+--- a/components/component_updater/component_updater_service.cc
++++ b/components/component_updater/component_updater_service.cc
+@@ -11,6 +11,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -62,6 +63,18 @@
+ // restart the downloads.
+ constexpr base::TimeDelta kResumeDeferredUpdatesDelay = base::Seconds(5);
+ 
++// The only components that Open Desktop registers and downloads. Features also
++// register components on demand, so the service itself checks every ID.
++bool IsAllowedComponent(std::string_view id) {
++  static constexpr std::string_view kAllowedComponents[] = {
++      "hfnkpimlhhgieaddgfemjhofmfblmnib",  // Certificate revocation (CRLSet)
++      "efniojlnjndmcbiieegkicadnoecjjef",  // Certificate metadata (PKI)
++      "oaanfgijljhkdknnacjidbpmmgnghhjj",  // Certificate metadata, fast push
++      "khaoiebndkojlmppeemjhbpbandiljpe",  // Dangerous download file types
++  };
++  return std::ranges::contains(kAllowedComponents, id);
++}
++
+ // Returns true if the update client refused the update in `item` only
+ // because the connection is metered.
+ bool IsRefusedOnMeteredConnection(
+@@ -179,7 +192,7 @@
+     const ComponentRegistration& component) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (component.app_id.empty() || !component.version.IsValid() ||
+-      !component.installer) {
++      !component.installer || !IsAllowedComponent(component.app_id)) {
+     return false;
+   }
+ 
+@@ -370,7 +383,7 @@
+ 
+   // Checked before the registration, so that callers get the same answer for
+   // components that are not registered when update checks are disabled.
+-  if (update_checks_disabled_) {
++  if (update_checks_disabled_ || !IsAllowedComponent(id)) {
+     if (!callback.is_null()) {
+       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+           FROM_HERE, base::BindOnce(std::move(callback),
 --- a/components/metrics_services_manager/metrics_services_manager.cc
 +++ b/components/metrics_services_manager/metrics_services_manager.cc
 @@ -169,6 +169,11 @@
@@ -72,19 +249,53 @@
    // If the user has opted out of metrics, delete local UMA, UKM and DWA states.
    // TODO(crbug.com/40267999): The purges clean up the logs in the local state
    // but there is an additional last log that is created and stored right after
+--- a/components/network_time/network_time_tracker.cc
++++ b/components/network_time/network_time_tracker.cc
+@@ -312,7 +312,7 @@
+ // static
+ void NetworkTimeTracker::RegisterPrefs(PrefRegistrySimple* registry) {
+   registry->RegisterDictionaryPref(prefs::kNetworkTimeMapping);
+-  registry->RegisterBooleanPref(prefs::kNetworkTimeQueriesEnabled, true);
++  registry->RegisterBooleanPref(prefs::kNetworkTimeQueriesEnabled, false);
+ }
+ 
+ // static
+--- a/components/omnibox/browser/aim_eligibility_service_features.cc
++++ b/components/omnibox/browser/aim_eligibility_service_features.cc
+@@ -8,9 +8,9 @@
+ 
+ namespace omnibox {
+ 
+-BASE_FEATURE(kAimEnabled, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAimEnabled, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kAimServerEligibilityEnabled, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kAimServerEligibilityEnabled, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kAimCoBrowseEligibilityCheckEnabled,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -36,7 +36,7 @@
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kAimServerRequestOnStartupEnabled,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kAimStartupRequestDelayedUntilNetworkAvailableEnabled,
+              base::FEATURE_DISABLED_BY_DEFAULT);
 --- a/components/optimization_guide/core/optimization_guide_features.cc
 +++ b/components/optimization_guide/core/optimization_guide_features.cc
 @@ -45,10 +45,10 @@
-
+ 
  // Enables the syncing of the Optimization Hints component, which provides
  // hints for what optimizations can be applied on a page load.
 -BASE_FEATURE(kOptimizationHints, base::FEATURE_ENABLED_BY_DEFAULT);
 +BASE_FEATURE(kOptimizationHints, base::FEATURE_DISABLED_BY_DEFAULT);
-
+ 
  // Enables the prediction of optimization targets.
 -BASE_FEATURE(kOptimizationTargetPrediction, base::FEATURE_ENABLED_BY_DEFAULT);
 +BASE_FEATURE(kOptimizationTargetPrediction, base::FEATURE_DISABLED_BY_DEFAULT);
-
+ 
  // This feature flag does not turn off any behavior, it is only used for
  // experiment parameters.
 @@ -72,10 +72,10 @@
@@ -93,20 +304,20 @@
               "OptimizationHintsFetchingSRP",
 -             base::FEATURE_ENABLED_BY_DEFAULT);
 +             base::FEATURE_DISABLED_BY_DEFAULT);
-
+ 
  // Kill switch for disabling model quality logging.
 -BASE_FEATURE(kModelQualityLogging, base::FEATURE_ENABLED_BY_DEFAULT);
 +BASE_FEATURE(kModelQualityLogging, base::FEATURE_DISABLED_BY_DEFAULT);
-
+ 
  // An emergency kill switch feature to stop serving certain model versions per
  // optimization target. This is useful in exceptional situations when a bad
 @@ -86,7 +86,7 @@
-
+ 
  // Whether to enable model execution.
  BASE_FEATURE(kOptimizationGuideModelExecution,
 -             base::FEATURE_ENABLED_BY_DEFAULT);
 +             base::FEATURE_DISABLED_BY_DEFAULT);
-
+ 
  // Force show the AI page and all AI feature sub-pages in settings, even if they
  // would be unavailable otherwise. This is meant for development and test
 --- a/components/safe_browsing/core/common/safe_browsing_prefs.cc
@@ -120,6 +331,27 @@
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
    if (base::FeatureList::IsEnabled(kEsbAsASyncedSetting)) {
      registry->RegisterBooleanPref(
+--- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
++++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
+@@ -527,6 +527,10 @@
+ }
+ 
+ void GaiaCookieManagerService::TriggerListAccounts() {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  // Browser account reconciliation is independent of website sign-in.
++  return;
++#else
+   // Callers suspect that a check to Gaia needs to be done, don't rely on the
+   // in progress request, conditions might have changed while the request is
+   // in-flight.
+@@ -542,6 +546,7 @@
+         &GaiaCookieManagerService::MaybeStartFetchingListAccounts,
+         weak_ptr_factory_.GetWeakPtr()));
+   }
++#endif
+ }
+ 
+ void GaiaCookieManagerService::TriggerListAccountsIfStale() {
 --- a/components/variations/service/variations_service.cc
 +++ b/components/variations/service/variations_service.cc
 @@ -290,6 +290,9 @@
@@ -138,71 +370,5 @@
    return true;
 +#endif
  }
-
+ 
  // Returns the already downloaded first-run seed from native staging storage if
---- a/components/network_time/network_time_tracker.cc
-+++ b/components/network_time/network_time_tracker.cc
-@@ -312,7 +312,7 @@
- // static
- void NetworkTimeTracker::RegisterPrefs(PrefRegistrySimple* registry) {
-   registry->RegisterDictionaryPref(prefs::kNetworkTimeMapping);
--  registry->RegisterBooleanPref(prefs::kNetworkTimeQueriesEnabled, true);
-+  registry->RegisterBooleanPref(prefs::kNetworkTimeQueriesEnabled, false);
- }
-
- // static
---- a/chrome/browser/profiles/profile.cc
-+++ b/chrome/browser/profiles/profile.cc
-@@ -358,7 +358,7 @@
- void Profile::RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
-   registry->RegisterBooleanPref(
-       prefs::kSearchSuggestEnabled,
--      true,
-+      false,
-       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
- #if BUILDFLAG(IS_ANDROID)
-   registry->RegisterStringPref(
---- a/components/omnibox/browser/aim_eligibility_service_features.cc
-+++ b/components/omnibox/browser/aim_eligibility_service_features.cc
-@@ -8,9 +8,9 @@
-
- namespace omnibox {
-
--BASE_FEATURE(kAimEnabled, base::FEATURE_ENABLED_BY_DEFAULT);
-+BASE_FEATURE(kAimEnabled, base::FEATURE_DISABLED_BY_DEFAULT);
-
--BASE_FEATURE(kAimServerEligibilityEnabled, base::FEATURE_ENABLED_BY_DEFAULT);
-+BASE_FEATURE(kAimServerEligibilityEnabled, base::FEATURE_DISABLED_BY_DEFAULT);
-
- BASE_FEATURE(kAimCoBrowseEligibilityCheckEnabled,
-              base::FEATURE_ENABLED_BY_DEFAULT);
-@@ -36,7 +36,7 @@
-              base::FEATURE_DISABLED_BY_DEFAULT);
-
- BASE_FEATURE(kAimServerRequestOnStartupEnabled,
--             base::FEATURE_ENABLED_BY_DEFAULT);
-+             base::FEATURE_DISABLED_BY_DEFAULT);
-
- BASE_FEATURE(kAimStartupRequestDelayedUntilNetworkAvailableEnabled,
-              base::FEATURE_DISABLED_BY_DEFAULT);
---- a/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
-+++ b/components/signin/internal/identity_manager/gaia_cookie_manager_service.cc
-@@ -527,6 +527,10 @@
- }
-
- void GaiaCookieManagerService::TriggerListAccounts() {
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
-+  // Browser account reconciliation is independent of website sign-in.
-+  return;
-+#else
-   // Callers suspect that a check to Gaia needs to be done, don't rely on the
-   // in progress request, conditions might have changed while the request is
-   // in-flight.
-@@ -542,6 +546,7 @@
-         &GaiaCookieManagerService::MaybeStartFetchingListAccounts,
-         weak_ptr_factory_.GetWeakPtr()));
-   }
-+#endif
- }
-
- void GaiaCookieManagerService::TriggerListAccountsIfStale() {
