@@ -756,12 +756,18 @@ void TranslateController::RestoreFromBackForwardCache() {
     }
   }
   NotifyBar();
-  // page.ts stops its observers on pagehide when entering BFCache, so restart
-  // a live session for translated pages so lower blocks translate on scroll.
-  if (state_ == mojom::TranslateState::kTranslated && IsFeatureAvailable() &&
+  // page.ts stops its observers on pagehide when entering BFCache, so resume
+  // the session without reverting already-translated blocks.
+  if (state_ == mojom::TranslateState::kTranslated &&
       !source_lang_.empty() && !target_lang_.empty() &&
       source_lang_ != target_lang_) {
-    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
+    if (!IsFeatureAvailable()) {
+      Fail(mojom::TranslateErrorCode::kFeatureDisabled,
+           "Translation is not configured.");
+      return;
+    }
+    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true,
+                /*resume=*/true);
   }
 }
 
@@ -825,7 +831,9 @@ void TranslateController::CancelActiveWork() {
   session_id_ = ++next_session_id_;
 }
 
-void TranslateController::RequestPlan(bool auto_proceed, bool user_initiated) {
+void TranslateController::RequestPlan(bool auto_proceed,
+                                      bool user_initiated,
+                                      bool resume) {
   auto* store = GetModelBackend(GetProfile());
   if (!store) {
     Fail(mojom::TranslateErrorCode::kFeatureDisabled,
@@ -836,12 +844,13 @@ void TranslateController::RequestPlan(bool auto_proceed, bool user_initiated) {
   store->PlanPair(
       source_lang_, target_lang_,
       base::BindOnce(&TranslateController::OnPairPlanned,
-                     weak_factory_.GetWeakPtr(), token, auto_proceed),
+                     weak_factory_.GetWeakPtr(), token, auto_proceed, resume),
       user_initiated);
 }
 
 void TranslateController::OnPairPlanned(uint64_t token,
                                         bool auto_proceed,
+                                        bool resume,
                                         PairPlan plan,
                                         mojom::TranslateErrorCode error,
                                         std::string detail) {
@@ -872,6 +881,11 @@ void TranslateController::OnPairPlanned(uint64_t token,
     return;
   }
   if (!current_plan_.installed) {
+    if (resume) {
+      Fail(mojom::TranslateErrorCode::kUnknown,
+           "Translation models are not installed.");
+      return;
+    }
     downloaded_bytes_ = 0;
     download_progress_ = 0.0f;
     state_ = mojom::TranslateState::kNeedsDownload;
@@ -880,7 +894,7 @@ void TranslateController::OnPairPlanned(uint64_t token,
     NotifyBar();
     return;
   }
-  BeginTranslating();
+  BeginTranslating(resume);
 }
 
 void TranslateController::StartDownload() {
@@ -946,23 +960,28 @@ void TranslateController::OnDownloadDone(uint64_t download_token,
   BeginTranslating();
 }
 
-void TranslateController::BeginTranslating() {
+void TranslateController::BeginTranslating(bool resume) {
   if (!GetEngineBackend(GetProfile())) {
     Fail(mojom::TranslateErrorCode::kFeatureDisabled,
          "Translation engine is unavailable.");
     return;
   }
-  RevertIfNeeded();
+  const bool keep_translated = resume && has_applied_translations_;
+  if (!keep_translated) {
+    RevertIfNeeded();
+    translated_pieces_ = 0;
+    total_pieces_ = 0;
+    state_ = mojom::TranslateState::kTranslating;
+  } else {
+    state_ = mojom::TranslateState::kTranslated;
+  }
   session_id_ = ++next_session_id_;
-  translated_pieces_ = 0;
-  total_pieces_ = 0;
   in_flight_requests_.clear();
-  state_ = mojom::TranslateState::kTranslating;
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
   if (page_side_) {
     page_side_->Start(session_id_, source_lang_, target_lang_,
-                      /*html_mode=*/true);
+                      /*html_mode=*/true, /*resume=*/keep_translated);
   }
   NotifyBar();
 }

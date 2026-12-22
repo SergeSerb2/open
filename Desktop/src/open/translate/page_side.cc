@@ -140,7 +140,8 @@ std::string PageSide::LoadPageScript() {
 void PageSide::Start(uint64_t session_id,
                      std::string_view source_lang,
                      std::string_view target_lang,
-                     bool html_mode) {
+                     bool html_mode,
+                     bool resume) {
   if (session_id == 0 || session_id > kMaxSafeInteger) {
     FailSession(session_id, mojom::TranslateErrorCode::kUnknown,
                 "Invalid translation session.");
@@ -180,6 +181,9 @@ void PageSide::Start(uint64_t session_id,
   options.Set("sourceLang", source_lang);
   options.Set("targetLang", target_lang);
   options.Set("htmlMode", html_mode);
+  if (resume) {
+    options.Set("resume", true);
+  }
   options.Set("maxBatch", static_cast<int>(kMaxBatchPieces));
   options.Set("maxBatchChars", static_cast<int>(kMaxBatchChars));
   options.Set("maxPieceChars", static_cast<int>(kMaxPieceChars));
