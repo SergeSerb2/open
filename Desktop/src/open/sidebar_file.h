@@ -47,7 +47,14 @@ class SidebarFile : public base::SupportsUserData::Data {
     kInconsistent,
   };
   // Set by the automation socket only.
-  enum class Fault { kNone, kBackup, kWrite, kCrashAfterBackup, kSlowRead };
+  enum class Fault {
+    kNone,
+    kBackup,
+    kWrite,
+    kCrashAfterBackup,
+    kSlowRead,
+    kSlowAdd,
+  };
 
   // Starts to read the file.
   static void Attach(base::SupportsUserData* profile,
@@ -56,6 +63,8 @@ class SidebarFile : public base::SupportsUserData::Data {
   static SidebarFile* Get(base::SupportsUserData* profile);
   // The next `count` steps of this kind fail, in every profile.
   static void SetFaultForAutomation(Fault fault, int count);
+  // Uses up one of those steps.
+  static bool TakeFault(Fault fault);
 
   ~SidebarFile() override;
 

@@ -29,6 +29,7 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "open/sidebar_file.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
@@ -326,7 +327,8 @@ bool ZenImporter::AddSidebar() {
 
 void ZenImporter::InsertTabs() {
   // The page of an open tab can still stop the window from closing.
-  if (window_->GetTabStripModel()->closing_all()) {
+  if (window_->GetTabStripModel()->closing_all() ||
+      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&ZenImporter::InsertTabs, weak_.GetWeakPtr()),
         base::Seconds(1));

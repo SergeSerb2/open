@@ -18,7 +18,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import wait_until
+from protocol import ProtocolError, wait_until
 from scenarios.p0 import bootstrap_start, flatten_tree_tabs
 from state_store_flows import outline
 from sync_flows import ControlFailure
@@ -139,6 +139,85 @@ class Flows:
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
         wait_until(lambda: self.tree() == after, timeout=30, what="same sidebar after a restart")
+
+    def interrupt(self, stop):
+        """An import that stops while it adds its tabs loses no pin that it wrote."""
+        store = self.default / "Open Sidebar"
+        state = lambda: self.call("sidebar.store", window=self.window)
+        self.review()
+        self.call("sidebar.fault", step="slow-add", count=1000)
+        self.surface("advance")
+        wait_until(lambda: (s := state())["state"] == "adding" and s["dirty"] == s["committed"],
+                   timeout=15, what="the new pins in the file")
+        saved = json.loads(store.read_text())
+        pins = {row["id"]: (row["space"], row.get("folder")) for row in saved["tabs"]}
+        live = self.tree()["pages"]
+        assert set(pins) - set(live), "the import did not wait"
+        try:
+            self.call("space.create", window=self.window, name="Refused")
+        except ProtocolError as exc:
+            assert exc.code == "rejected", exc
+        else:
+            raise AssertionError("an edit was accepted while the import adds its tabs")
+        stop()
+        wait_until(lambda: state()["state"] == "ready", timeout=15, what="the store after the stop")
+        wait_until(lambda: set(pins) <= set(self.tree()["pages"]), timeout=15, what="every pin")
+        if self.negative:
+            self.call("tab.close", tab=next(iter(set(pins) - set(live))))
+        tree = self.tree()
+        found = {key: page[2:] for key, page in tree["pages"].items() if page[0] != "normal"}
+        self.target({key: found.get(key, (None, None))[1] for key in pins},
+                    {key: folder for key, (_, folder) in pins.items()}, "folders of the pins")
+        assert set(found) == set(pins), "a pin came twice"
+        assert [s[0] for s in tree["spaces"]] == [s["id"] for s in saved["spaces"]], tree["spaces"]
+        # The store saves again, and a restart shows the same.
+        self.call("space.create", window=self.window, name="Later")
+        wait_until(lambda: "Later" in [s["name"] for s in json.loads(store.read_text())["spaces"]],
+                   timeout=8, what="a later edit in the file")
+        after = self.tree()
+        self.restart()
+        wait_until(lambda: self.tree() == after, timeout=30, what="same sidebar after a restart")
+
+    def restart(self, *, kill=False):
+        (self.browser.kill if kill else self.browser.quit)()
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+
+    def check_killed(self):
+        self.interrupt(lambda: self.restart(kill=True))
+
+    def check_quit(self):
+        self.interrupt(self.restart)
+
+    def check_window_closed(self):
+        """Another window takes over from the window that imports."""
+        peer = self.call("window.new", synced=True)["window"]
+
+        def close():
+            window, self.window = self.window, peer
+            self.call("window.close", window=window)
+        self.interrupt(close)
+
+    def check_refused(self):
+        """An import into a sidebar that is read-only changes nothing and says so."""
+        store = self.default / "Open Sidebar"
+        wait_until(store.exists, timeout=8, what="the first file")
+        self.browser.quit()
+        newer = json.loads(store.read_text())
+        newer["version"] = 1 if self.negative else 2
+        store.write_text(json.dumps(newer))
+        text = store.read_bytes()
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        before = self.tree()
+        self.review()
+        self.surface("advance")
+        result = wait_until(lambda: (p := self.surface()["payload"])["stage"] == "result" and p,
+                            timeout=120, what="result")
+        self.target(result["failed"], ["sidebar"], "failed parts")
+        assert self.tree() == before
+        self.browser.quit()
+        assert store.read_bytes() == text
 
     def check_again(self):
         """A second import adds nothing and changes nothing."""

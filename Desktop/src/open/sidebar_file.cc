@@ -35,10 +35,6 @@ constexpr base::TimeDelta kLastRetry = base::Minutes(1);
 std::atomic<SidebarFile::Fault> fault_step = SidebarFile::Fault::kNone;
 std::atomic<int> fault_count = 0;
 
-bool TakeFault(SidebarFile::Fault step) {
-  return fault_step == step && fault_count.fetch_sub(1) > 0;
-}
-
 const std::string* Uuid(const base::DictValue& item, std::string_view key) {
   const auto* id = item.FindString(key);
   return id && base::Uuid::ParseLowercase(*id).is_valid() ? id : nullptr;
@@ -263,6 +259,11 @@ void SidebarFile::Attach(base::SupportsUserData* profile,
 // static
 SidebarFile* SidebarFile::Get(base::SupportsUserData* profile) {
   return static_cast<SidebarFile*>(profile->GetUserData(kKey));
+}
+
+// static
+bool SidebarFile::TakeFault(Fault fault) {
+  return fault_step == fault && fault_count.fetch_sub(1) > 0;
 }
 
 // static

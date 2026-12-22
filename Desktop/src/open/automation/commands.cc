@@ -937,6 +937,8 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
         {"crash-after-backup", Fault::kCrashAfterBackup},
         // For the next profile that opens.
         {"slow-read", Fault::kSlowRead},
+        // Each one holds the tabs of an import back for a second.
+        {"slow-add", Fault::kSlowAdd},
     };
     auto step = std::ranges::find(kSteps, *args.FindString("step"),
                                   &std::pair<std::string_view, Fault>::first);
