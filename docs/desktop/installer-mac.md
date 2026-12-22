@@ -225,11 +225,14 @@ Results on the M5, installed copy:
   at one commit and an out directory that is not shared.
 - **Internal names remain.** The executable is `Chromium` as required by
   the CLI. Helpers and the framework retain their compiled paths. Compiled
-  strings can still contain "Chromium". The Keychain service name
-  "Chromium Safe Storage" is compiled in. A normal launch probably asks for
-  access to the stock Chromium item when that item exists (not verified: no
-  GUI launch was made). The CLI uses
-  `--use-mock-keychain` and does not touch the Keychain.
+  strings can still contain "Chromium".
+- **Keychain.** Patch 0073 names the item "Open Desktop Safe Storage", account
+  "Open Desktop". `package.sh` refuses an app without that name or with
+  Chromium's name. The packages of 2026-12-19 and
+  2026-12-15 still use "Chromium Safe Storage", so a profile that they
+  encrypted cannot be read by a newer build: its saved passwords and cookies
+  are lost. The CLI uses `--use-mock-keychain` and does not touch the
+  Keychain.
 - **Crash database outside the profile.** Chromium opens its Crashpad
   database in `~/Library/Application Support/Open Desktop/Crashpad` before
   it reads `--user-data-dir`. The verification commands redirect it to the temporary home.

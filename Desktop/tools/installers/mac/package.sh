@@ -113,6 +113,12 @@ verify_app() { # app
   local a=$1 f="$1/$framework/Versions/$version" item
   [[ $(lipo -archs "$a/Contents/MacOS/Chromium") == arm64 ]]
   bundle verify "$a"
+  # The Keychain item must be Open's own. Another Chromium browser's item would
+  # raise an access prompt, and the two browsers would share one key.
+  if ! LC_ALL=C grep -aqF "$PRODUCT Safe Storage" "$f/Chromium Framework" ||
+     LC_ALL=C grep -aqF "Chromium Safe Storage" "$f/Chromium Framework"; then
+    echo "$a does not use the Keychain service '$PRODUCT Safe Storage'" >&2; exit 1
+  fi
   codesign --verify --deep --strict "$a"
   # Every Mach-O file in the bundle must carry a valid signature.
   local machos=0
