@@ -258,7 +258,7 @@
          chrome::CloseWebContents(browser, active_tab, true);
        }
  
-@@ -1819,9 +1821,13 @@
+@@ -1805,9 +1807,13 @@
    browser = nullptr;
  #endif
  
