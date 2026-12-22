@@ -337,6 +337,35 @@ class FixtureServer:
                     self._send_html(_html_doc("Key Capture", body))
                     return
 
+                if path == "/peek-src":
+                    # Links to this site, to another site and to its sign-in page.
+                    other = f"http://alt.test:{server_ref.port}"
+                    body = (
+                        "<h1>Peek Source</h1>"
+                        f'<p><a id="cross" href="{other}/p/alt">Other site</a></p>'
+                        '<p><a id="same" href="/p/same">This site</a></p>'
+                        f'<p><a id="signin" href="{other}/p/oauth/authorize">Sign in</a></p>'
+                        f'<p><a id="blank" target="_blank" href="{other}/p/blank">Other site, new tab</a></p>'
+                        '<p><a id="size" href="/peek-size">Page that notes its sizes</a></p>'
+                    )
+                    self._send_html(_html_doc("Peek Source", body))
+                    return
+
+                if path == "/peek-size":
+                    # Automation scripts run in their own world, so the page keeps its sizes in the DOM.
+                    body = """<h1>Peek Size</h1><a id="g" href="/p/glance-target">Open Preview</a><script>
+const sizes = [];
+function note() {
+  const size = innerWidth + "x" + innerHeight;
+  if (sizes.at(-1) !== size) sizes.push(size);
+  document.documentElement.dataset.sizes = JSON.stringify(sizes);
+}
+note();
+addEventListener("resize", note);
+</script>"""
+                    self._send_html(_html_doc("Peek Size", body))
+                    return
+
                 if path == "/glance-src":
                     body = (
                         "<h1>Preview Source</h1>"

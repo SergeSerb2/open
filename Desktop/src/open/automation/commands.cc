@@ -83,8 +83,10 @@
 #include "open/media_controls.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
+#include "open/sidebar_file.h"
 #include "open/sidebar_store.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
@@ -180,8 +182,11 @@ constexpr Command kCommands[] = {
     {"share.validate_document", "document:d"},
     {"share.overlay_state", "tab:s"},
     {"share.overlay_accept", "tab:s"},
-    {"device_sync.project", "uploaded:d?"},
-    {"device_sync.apply", "records:l uploaded:d?"},
+    {"device_sync.project", "uploaded:d? profile:s?"},
+    {"device_sync.apply", "records:l profile:s uploaded:d?"},
+    {"sidebar.store", "window:i?"},
+    {"sidebar.accept", "window:i"},
+    {"sidebar.fault", "step:s count:i"},
     {"window_drag.drag_content", "window:i tab:s x:i y:i dx:i dy:i"},
     {"ui.rename_tab", "window:i tab:s text:s commit:b?"},
     {"ui.loading_indicator", "window:i"},
@@ -339,7 +344,8 @@ Window* FindWindow(int id) {
 }
 
 ModelTab* FindTab(Window* scope, const std::string& id) {
-  auto* tab = OpenTabData::Find(id);
+  auto* tab = scope ? OpenTabData::Find(scope->GetProfile(), id)
+                    : OpenTabData::Find(id);
   if (!tab) {
     return nullptr;
   }
@@ -851,7 +857,8 @@ Dict State(Window* window) {
                   .Set("parent", OpenTabData::Id(parent))
                   .Set("parent_interactive",
                        GlanceParentInteractive(view->multi_contents_view()))
-                  .Set("confirming", OpenTabData::From(active).confirming()));
+                  .Set("depth", static_cast<int>(
+                                    OpenTabData::From(parent).peeks().size())));
   }
   const auto* focused = view->GetFocusManager()->GetFocusedView();
   const bool page =
@@ -896,6 +903,78 @@ Dict State(Window* window) {
                              .Set("live", Live(active->GetContents())));
   }
   return state;
+}
+
+// Commands that look at a sidebar while it loads, or that change no sidebar.
+constexpr std::string_view kNeverWait[] = {
+    "app.quit",    "events.subscribe", "window.list", "window.focus",
+    "window.new",  "ui.layout",        "ui.state",
+};
+
+std::string_view Name(SidebarStore::State state) {
+  switch (state) {
+    case SidebarStore::State::kLoading:
+      return "loading";
+    case SidebarStore::State::kMigrating:
+      return "migrating";
+    case SidebarStore::State::kReady:
+      return "ready";
+    case SidebarStore::State::kAdding:
+      return "adding";
+    case SidebarStore::State::kFailed:
+      return "failed";
+    case SidebarStore::State::kReadOnly:
+      return "read-only";
+  }
+}
+
+// Null for another command. Without a window, the last used profile answers.
+std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
+  if (cmd == "sidebar.fault") {
+    using Fault = SidebarFile::Fault;
+    constexpr std::pair<std::string_view, Fault> kSteps[] = {
+        {"none", Fault::kNone},
+        {"backup", Fault::kBackup},
+        {"write", Fault::kWrite},
+        {"crash-after-backup", Fault::kCrashAfterBackup},
+        // For the next profile that opens.
+        {"slow-read", Fault::kSlowRead},
+        // Each one holds the tabs of an import back for a second.
+        {"slow-add", Fault::kSlowAdd},
+    };
+    auto step = std::ranges::find(kSteps, *args.FindString("step"),
+                                  &std::pair<std::string_view, Fault>::first);
+    if (step == std::end(kSteps))
+      return Error("invalid_args", "Unknown step");
+    SidebarFile::SetFaultForAutomation(step->second, *args.FindInt("count"));
+    return Success();
+  }
+  if (cmd != "sidebar.store" && cmd != "sidebar.accept")
+    return std::nullopt;
+  const auto id = args.FindInt("window");
+  auto* window = id ? FindWindow(*id) : nullptr;
+  if (id && !window)
+    return Error("no_such_window", cmd);
+  auto* profile = window ? window->GetProfile()
+                         : ProfileManager::GetLastUsedProfileIfLoaded();
+  auto* store = profile ? SidebarStore::For(profile) : nullptr;
+  if (!store)
+    return Error("rejected", "No sidebar store",
+                 Dict().Set("reason", "private-window"));
+  if (cmd == "sidebar.accept") {
+    store->Accept();
+    return Success();
+  }
+  const auto* file = SidebarFile::Get(profile);
+  return Success(Value(
+      Dict()
+          .Set("state", Name(store->state()))
+          .Set("settled", store->Settled())
+          .Set("id", store->id())
+          .Set("durable", store->durable())
+          .Set("dirty", base::NumberToString(file->dirty_generation()))
+          .Set("committed", base::NumberToString(file->committed_generation()))
+          .Set("notice", store->Notice())));
 }
 
 Dict OpenTab(Window* window, const Dict& args) {
@@ -1047,6 +1126,8 @@ void ClickAt(base::WeakPtr<Window> window,
       target = site->overlay();
   } else if (surface == "urlbar") {
     target = FloatingUrlbar(view);
+  } else if (surface == "toast") {
+    target = FloatingToasts(view);
   } else if (sidebar) {
     target = VisibleSidebar(view);
   } else if (surface == "page") {
@@ -1070,7 +1151,7 @@ void ClickAt(base::WeakPtr<Window> window,
   }
   // A picker can be laid out before its next animation frame publishes the
   // native input region. Do not click through it to the page underneath.
-  if ((panel || surface == "urlbar") &&
+  if ((panel || surface == "urlbar" || surface == "toast") &&
       !target->HitTestPoint(point - bounds.OffsetFromOrigin()))
     return std::move(reply).Run(
         Error("not_visible", "Outside panel input region"));
@@ -1230,6 +1311,12 @@ void Click(Window* window,
         SendClick(window, ClientBounds(view, button).CenterPoint(), args);
     bar->OnOmniboxHovered(false);
     return std::move(reply).Run(std::move(result));
+  } else if (surface == "toast" && target.FindString("selector")) {
+    auto* toasts = FloatingToasts(view);
+    if (!toasts || !toasts->web_contents())
+      return std::move(reply).Run(Error("not_visible", "No toast"));
+    contents = toasts->web_contents();
+    selector = *target.FindString("selector");
   } else if (surface == "site" && target.FindString("selector")) {
     auto* ctrl = site_control::SiteControlController::From(window);
     auto* panel = ctrl ? ctrl->overlay() : nullptr;
@@ -1778,6 +1865,14 @@ List Windows() {
   return windows;
 }
 
+// Commands whose target has no refusal of its own.
+constexpr std::string_view kEdits[] = {
+    "space.create",
+    "live_folder.create",
+    "migration.import_bookmarks",
+    "migration.import_arc_sidebar",
+};
+
 void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   auto it = std::ranges::find(kCommands, cmd, &Command::name);
   if (it == std::end(kCommands)) {
@@ -1788,6 +1883,31 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "hello") {
     return std::move(reply).Run(Success(Value(Hello())));
+  }
+  if (cmd.starts_with("sidebar.")) {
+    if (auto result = StoreCommand(cmd, args))
+      return std::move(reply).Run(std::move(*result));
+  }
+  // An edit of a sidebar that is still loading applies when it is complete, and
+  // a query sees all of it.
+  if (!std::ranges::contains(kNeverWait, cmd)) {
+    const auto id = args.FindInt("window");
+    auto* target = id ? FindWindow(*id) : nullptr;
+    auto* profile = target ? target->GetProfile()
+                           : ProfileManager::GetLastUsedProfileIfLoaded();
+    auto* store = profile ? SidebarStore::For(profile) : nullptr;
+    if (store && !store->Settled()) {
+      return store->WhenSettled(base::BindOnce(
+          [](std::string name, Dict arguments, Reply done) {
+            Dispatch(name, arguments, std::move(done));
+          },
+          std::string(cmd), args.Clone(), std::move(reply)));
+    }
+    if (target && std::ranges::contains(kEdits, cmd)) {
+      if (auto reason = SidebarRefusal(target); !reason.empty())
+        return std::move(reply).Run(Error("rejected", cmd,
+                                          Dict().Set("reason", reason)));
+    }
   }
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
@@ -2151,26 +2271,35 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
               Error("invalid_args", "Expected ID to digest map"));
       }
     }
+    // A first projection names its profile. Everything after it belongs to that
+    // profile, whichever one the user looks at in the meantime.
+    const auto* id = args.FindString("profile");
+    if (!id && uploaded)
+      return std::move(reply).Run(Error("invalid_args", "Expected profile"));
+    std::string_view reason = id ? "profile-unavailable" : "no-synced-window";
     for (auto* candidate : GetAllBrowserWindowInterfaces()) {
-      if (candidate->GetProfile() != ProfileManager::GetLastUsedProfile() ||
-          candidate->GetType() != Window::TYPE_NORMAL ||
-          !WindowSpaces::From(candidate).synced())
+      auto* profile = candidate->GetProfile();
+      auto* store = SidebarStore::For(profile);
+      if (!store || candidate->GetType() != Window::TYPE_NORMAL ||
+          !WindowSpaces::From(candidate).synced() ||
+          (id ? store->id() != *id
+              : profile != ProfileManager::GetLastUsedProfile()))
         continue;
-      // Pins that are still missing would look like pins the user deleted.
-      if (!SidebarStore::For(candidate->GetProfile())->ready()) {
-        return std::move(reply).Run(
-            Error("rejected", "The sidebar is still loading",
-                  Dict().Set("reason", "sidebar-loading")));
+      // Pins that are missing would look like pins the user deleted.
+      if (!store->ready()) {
+        reason = store->Refusal().empty() ? "sidebar-loading"
+                                          : store->Refusal();
+        break;
       }
       auto result =
           cmd == "device_sync.project"
               ? ProjectSidebar(candidate, uploaded)
               : ApplySidebar(candidate, *args.FindList("records"), uploaded);
+      result.Set("profile", store->id());
       return std::move(reply).Run(Success(Value(std::move(result))));
     }
-    return std::move(reply).Run(
-        Error("rejected", "No synced window",
-              Dict().Set("reason", "no-synced-window")));
+    return std::move(reply).Run(Error("rejected", "Cannot sync this sidebar",
+                                      Dict().Set("reason", reason)));
   }
   if (cmd == "migration.import_bookmarks" ||
       cmd == "migration.import_arc_sidebar" || cmd == "share.serialize_space") {
@@ -2393,12 +2522,21 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetString("open.pinned.close_behavior", *value);
       return std::move(reply).Run(Success());
     }
+    if (name == "peek.other_sites" || name == "peek.shift_click") {
+      const auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "A boolean"));
+      ProfileManager::GetLastUsedProfile()->GetPrefs()->SetBoolean(
+          name == "peek.other_sites" ? kPeekOtherSites : kPeekShiftClick,
+          *value);
+      return std::move(reply).Run(Success());
+    }
     if (name != "glance.activation_modifiers") {
       return std::move(reply).Run(Error("invalid_args", "Preference"));
     }
     const auto* value = args.FindString("value");
-    if (!value || (*value != "shift" && *value != "ctrl" && *value != "alt" &&
-                   *value != "meta")) {
+    if (!value || (*value != "ctrl" && *value != "alt" && *value != "meta" &&
+                   *value != "none")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid modifier"));
     }
     ProfileManager::GetLastUsedProfile()->GetPrefs()->SetString(kGlanceModifier,

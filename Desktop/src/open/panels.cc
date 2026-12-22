@@ -59,6 +59,8 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -107,9 +109,11 @@
 #include "open/chromium_revision.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
+#include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
+#include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/updates.h"
@@ -244,9 +248,11 @@ constexpr Setting kSettings[] = {
      "open.integrations.google_calendar.enabled"},
     {"containers", "containers", "Manage Containers"},
     {"links", "little-external", "Open external links in Little Open"},
-    {"links", "glance-trigger", "Open Glance with click modifier"},
-    {"links", "glance-essential", "Open external links from Essentials in Glance",
-     "open.glance.open_essential_external_links"},
+    {"links", "peek-other-sites", "Open links to other sites in Peek",
+     kPeekOtherSites},
+    {"links", "peek-shift", "Open links in Peek with Shift+click",
+     kPeekShiftClick},
+    {"links", "glance-trigger", "Open Peek with another click modifier"},
     {"links", "routing", "Space Routing"},
     {"links", "little", "New Little Open Window"},
     {"search", "default-search", "Default search engine"},
@@ -375,7 +381,7 @@ std::string ShortcutCategory(std::string_view action) {
     return "Spaces";
   if (action.starts_with("split-") || action == "new-empty-split-view" ||
       action.starts_with("glance-"))
-    return "Split View & Glance";
+    return "Split View & Peek";
   if (action.starts_with("compact-") || action == "toggle-sidebar" ||
       action == "library-toggle")
     return "Window & Sidebar";
@@ -1558,8 +1564,8 @@ std::string Panel::BuildSettingsPayload() const {
   auto little_sc = FindEffectiveShortcut(profile_, "new-little-window");
   p.Set("little_shortcut", little_sc ? little_sc->Chord(true) : "");
   p.Set("glance_modifier", prefs()->GetString(kGlanceModifier));
-  p.Set("glance_essential_links",
-        prefs()->GetBoolean("open.glance.open_essential_external_links"));
+  p.Set("peek_other_sites", prefs()->GetBoolean(kPeekOtherSites));
+  p.Set("peek_shift_click", prefs()->GetBoolean(kPeekShiftClick));
   p.Set("window_drag_enabled",
         prefs()->GetBoolean("open.window_drag.enabled"));
   p.Set("loading_indicator",
@@ -1893,6 +1899,17 @@ mojom::PanelModelPtr Panel::Model() {
         model->navigation.push_back(Item::New(
             "container:" + id, name.GetString(), "", id == data.container()));
       }
+      const auto profiles = g_browser_process->profile_manager()
+                                ->GetProfileAttributesStorage()
+                                .GetAllProfilesAttributesSortedForDisplay();
+      for (const auto* entry : profiles) {
+        if (profiles.size() > 1 && !entry->IsOmitted()) {
+          model->navigation.push_back(
+              Item::New("profile:" + entry->GetPath().AsUTF8Unsafe(),
+                        base::UTF16ToUTF8(entry->GetName()), "",
+                        entry->GetPath() == profile_->GetPath()));
+        }
+      }
     }
     for (const auto& item : downloads_->items()) {
       const bool complete =
@@ -2031,7 +2048,7 @@ void Panel::Command(const std::string& action,
 // A row can outlive its model. Only resolve tabs still on this Library's
 // board, including synced peers but excluding Essentials and transient tabs.
 tabs::TabInterface* Panel::FindLibraryTab(const std::string* id) const {
-  auto* tab = id ? OpenTabData::Find(*id) : nullptr;
+  auto* tab = id ? OpenTabData::Find(profile_, *id) : nullptr;
   auto* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
   if (!source || source->GetProfile() != profile_ ||
       !std::ranges::contains(SidebarTabs(window()), tab)) {
@@ -2472,6 +2489,12 @@ void Panel::HandleLibraryCommand(const std::string& action,
         !IsLibrarySection(profile_, "spaces"))
       return std::move(callback).Run(JsonError("no-browser"));
     auto& spaces = WindowSpaces::From(browser);
+    if (action == "spaces.create" || action == "spaces.rename" ||
+        action == "spaces.remove" || action == "spaces.move_tab" ||
+        action == "spaces.reorder") {
+      if (auto reason = SidebarRefusal(browser); !reason.empty())
+        return std::move(callback).Run(JsonError(reason));
+    }
     if (action == "spaces.activate") {
       const auto* id = data.FindString("id");
       auto* space = id ? spaces.Find(*id) : nullptr;
@@ -2756,13 +2779,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
       space_routing::SaveRules(profile_, std::move(cfg.rules), val->GetString());
     } else if (*key == "glance_modifier" && val->is_string()) {
       const auto& v = val->GetString();
-      if (v != "shift" && v != "ctrl" && v != "alt" && v != "meta" &&
-          v != "none")
+      if (v != "ctrl" && v != "alt" && v != "meta" && v != "none")
         return std::move(callback).Run(JsonError("invalid-value"));
       prefs()->SetString(kGlanceModifier, v);
-    } else if (*key == "glance_essential_links" && val->is_bool()) {
-      prefs()->SetBoolean("open.glance.open_essential_external_links",
-                          val->GetBool());
+    } else if (*key == "peek_other_sites" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekOtherSites, val->GetBool());
+    } else if (*key == "peek_shift_click" && val->is_bool()) {
+      prefs()->SetBoolean(kPeekShiftClick, val->GetBool());
     } else if (*key == "window_drag_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.window_drag.enabled", val->GetBool());
     } else if (*key == "loading_indicator" && val->is_bool()) {
@@ -2845,11 +2868,19 @@ void Panel::HandleSettingsCommand(const std::string& action,
     // Compare identities even when a replacement leaves the count unchanged.
     auto pending = std::exchange(pending_deletion_, std::nullopt);
     const auto* token = data.FindString("confirmation");
+    const auto* pins = data.FindString("pins");
+    if (pins && *pins != "remove" && *pins != "keep")
+      return std::move(callback).Run(JsonError("invalid-pins"));
+    const int pinned = CountContainerPins(profile_, *id);
+    auto* store = SidebarStore::For(profile_);
+    if (pinned && store && !store->Refusal().empty())
+      return std::move(callback).Run(JsonError(store->Refusal()));
     auto tabs = ContainerTabIds(profile_, *id);
     const bool matches = token && pending && pending->id == *id &&
                          pending->token == *token && pending->tab_ids == tabs;
     const bool confirming = token || data.FindBool("confirmed").value_or(false);
-    if (!matches && (confirming || !tabs.empty())) {
+    // The user decides about the pins. Nothing removes them by default.
+    if ((!matches && (confirming || !tabs.empty())) || (pinned && !pins)) {
       pending_deletion_ = ContainerDeletion{
           *id, base::Uuid::GenerateRandomV4().AsLowercaseString(),
           std::move(tabs)};
@@ -2860,10 +2891,12 @@ void Panel::HandleSettingsCommand(const std::string& action,
                               .Set("ok", false)
                               .Set("error", "confirm-required")
                               .Set("tab_count", count)
+                              .Set("pinned_count", pinned)
                               .Set("confirmation", pending_deletion_->token))
               .value());
     }
-    if (!DeleteContainer(profile_, *id)) {
+    if (!(pins && *pins == "keep" ? DeleteContainerAndKeepPins(profile_, *id)
+                                   : DeleteContainer(profile_, *id))) {
       Update();
       return std::move(callback).Run(JsonError("close-vetoed"));
     }
@@ -3274,6 +3307,8 @@ void Panel::Activate(const std::string& id) {
       Update();
     } else if (id.starts_with("container:")) {
       SwitchLittleContainer(browser, id.substr(10));
+    } else if (id.starts_with("profile:")) {
+      SwitchLittleProfile(browser, base::FilePath::FromUTF8Unsafe(id.substr(8)));
     } else if (id.starts_with("reveal:") || id.starts_with("dismiss:")) {
       downloads_->Activate(id);
     } else {
@@ -3319,7 +3354,8 @@ void Panel::Activate(const std::string& id) {
                               "gradientColors",
                               base::ListValue().Append(std::move(primary))))
               .value();
-      spaces.UpdateSpace(browser, *space);
+      if (SidebarRefusal(browser).empty())
+        spaces.UpdateSpace(browser, *space);
       accent_ = "#" + id;
     } else if (section_ == "block-ads" && (id == "block" || id == "allow")) {
       block_ads_ = id == "block";
@@ -3357,6 +3393,11 @@ void Panel::Activate(const std::string& id) {
 }
 
 void Panel::FinishImport(std::optional<base::DictValue> data) {
+  auto* store = SidebarStore::For(window()->GetProfile());
+  if (store && !store->Settled()) {
+    return store->WhenSettled(base::BindOnce(
+        &Panel::FinishImport, weak_.GetWeakPtr(), std::move(data)));
+  }
   importing_ = false;
   if (data) {
     if (sources_[*source_].format == ImportSource::kSidebar) {

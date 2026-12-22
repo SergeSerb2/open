@@ -386,7 +386,13 @@ void PaintSoftCardShadow(gfx::Canvas* canvas,
   flags.setLooper(gfx::CreateShadowDrawLooper(
       {gfx::ShadowValue(gfx::Vector2d(0, static_cast<int>(dy)),
                         blur_radius * 2.0, color)}));
+  // Only around the card: a page that moves or fades shows what is behind it.
+  canvas->Save();
+  canvas->sk_canvas()->clipRRect(
+      static_cast<SkRRect>(gfx::RRectF(gfx::RectF(bounds), radius)),
+      SkClipOp::kDifference, true);
   canvas->DrawRoundRect(gfx::RectF(bounds), radius, flags);
+  canvas->Restore();
 }
 
 // Fills the view with the frame color and repaints it when that changes.
@@ -480,8 +486,7 @@ class WindowFrameBackground : public FrameBackground {
     const SkColor shadow = SkColorSetARGB(0x3d, 0x00, 0x00, 0x00);
     if (auto* glance = multi->GetViewByID(kGlanceFrameId);
         glance && glance->GetVisible()) {
-      // GlanceShadow paints the preview card's shadow above the translucent
-      // parent backdrop; skip the full-card shadow fill that would darken it.
+      // PaneMotion paints the shadow of the Peek card.
       return;
     }
 

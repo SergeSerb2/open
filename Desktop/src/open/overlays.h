@@ -68,6 +68,7 @@ SidebarPlacement GetSidebarPlacement(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
 class Urlbar;
 Urlbar* FloatingUrlbar(BrowserView* view);
+views::WebView* FloatingToasts(BrowserView* view);
 bool IsFloatingUrlbarOpen(BrowserWindowInterface* window);
 void ShowToast(BrowserView* view,
                std::string id,

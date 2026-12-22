@@ -1,0 +1,88 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "open/tab_actions.h"
++#include "open/pane_motion.h"
+ #include "open/surfaces.h"
+ #include "open/overlays.h"
+ #include "open/site_features.h"
+@@ -1815,7 +1816,7 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   CHECK(new_contents, base::NotFatalUntil::M162);
+   TRACE_EVENT0("ui", "BrowserView::OnActiveTabChanged");
+   open_desktop::OverlayTabChanged(this, new_contents);
+-  open_desktop::HideGlance(multi_contents_view_);
++  open_desktop::HideGlance(multi_contents_view_, new_contents);
+   views::WebView* active_contents_view = GetActiveContentsWebView();
+   bool tab_change_in_split_view =
+       IsTabChangeInSplitView(old_contents, new_contents);
+@@ -1979,6 +1980,7 @@ void BrowserView::OnTabDetached(content::WebContents* contents,
+   if (!was_active) {
+     return;
+   }
++  open_desktop::CapturePanes(multi_contents_view_);
+ 
+   // This is to unsubscribe the Window Management permission subscriber.
+   window_management_subscription_.reset();
+@@ -3399,6 +3401,12 @@ LocationBarView* BrowserView::GetLocationBarView() const {
+ // BrowserView, TabStripModelObserver implementation:
+ 
+ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
++  // Everything but a drag of the divider moves the panes.
++  if (change.type != SplitTabChange::Type::kVisualsChanged ||
++      change.GetVisualsChange()->old_visual_data().split_layout() !=
++          change.GetVisualsChange()->new_visual_data().split_layout()) {
++    open_desktop::CapturePanes(multi_contents_view_);
++  }
+   switch (change.type) {
+     case SplitTabChange::Type::kAdded: {
+       const tabs::TabInterface* active_tab =
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "open/chrome_views.h"
++#include "open/pane_motion.h"
+ #include "open/surfaces.h"
+ 
+ #include <algorithm>
+@@ -572,6 +573,7 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+       layouts.child_layouts.emplace_back(lens_overlay_view_.get(),
+           lens_overlay_view_->GetVisible(), gfx::Rect(width, height));
+       layouts.host_size = gfx::Size(width, height);
++      open_desktop::HoldPanes(this, layouts);
+       return layouts;
+     }
+   }
+@@ -611,9 +613,19 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+                                      gfx::Rect(width, height));
+ 
+   layouts.host_size = gfx::Size(width, height);
++  open_desktop::HoldPanes(this, layouts);
+   return layouts;
+ }
+ 
++void MultiContentsView::Layout(PassKey) {
++  LayoutSuperclass<views::View>(this);
++  std::vector<open_desktop::Pane> panes;
++  for (auto& container : contents_container_views_) {
++    panes.emplace_back(container.get(), container->contents_view());
++  }
++  open_desktop::PanesLaidOut(this, std::move(panes));
++}
++
+ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+   UpdateTopSeparatorLayer(layout);
+ 
+--- a/chrome/browser/ui/views/frame/multi_contents_view.h
++++ b/chrome/browser/ui/views/frame/multi_contents_view.h
+@@ -175,6 +175,7 @@ class MultiContentsView
+ 
+   // views::View:
+   void OnThemeChanged() override;
++  void Layout(PassKey) override;
+ 
+   const std::vector<raw_ptr<ContentsContainerView, DanglingUntriaged>>&
+   contents_container_views() const {

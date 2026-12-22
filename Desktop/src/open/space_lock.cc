@@ -268,7 +268,7 @@ void SpaceLock::Refresh(bool relocking) {
           active && OpenTabData::From(active).lock_tab() &&
           spaces->placeholder_tab().empty() && !spaces->empty_selection()) {
         auto* space = spaces->Find(spaces->active());
-        auto* last = OpenTabData::Find(space->last_tab);
+        auto* last = OpenTabData::Find(window->GetProfile(), space->last_tab);
         if (last && OpenTabData::From(last).space() == space->id &&
             last->GetBrowserWindowInterface() != window &&
             std::ranges::contains(SidebarTabs(window), last)) {

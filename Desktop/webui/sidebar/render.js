@@ -125,9 +125,19 @@ function updateTab(tab, data, kind, duplicate, selected, resumes) {
     toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
     toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
     tab.setAttribute("aria-selected", String(data.active));
-    tab.setAttribute("aria-label", data.title);
+    tab.setAttribute("aria-label", data.peek ? `${data.title}, Peek: ${data.peek.title}` : data.title);
     tab.tabIndex = data.active ? 0 : -1;
-    setIcon(find(tab, "tab-icon"), data.favicon);
+    const icon = find(tab, "tab-icon");
+    setIcon(icon, data.favicon);
+    if (data.peek) {
+        if (!icon.firstElementChild) {
+            icon.append(el("span", "tab-peek"));
+        }
+        setIcon(icon.firstElementChild, data.peek.favicon);
+    }
+    else {
+        icon.replaceChildren();
+    }
     setIcon(find(tab, "tab-original-icon"), data.changedUrl?.favicon ?? null);
     find(tab, "tab-label").textContent = data.title;
     find(tab, "tab-sublabel").textContent = sublabel;
@@ -271,6 +281,19 @@ const kMinSpaceButton = 19;
 function canCloseAll(tabs) {
     return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
 }
+// SidebarStore::Notice
+const kNotices = {
+    "disk-full": "Sidebar changes are not saved. The disk is full.",
+    "no-access": "Sidebar changes are not saved. Open cannot write to its profile folder.",
+    "backup-failed": "Sidebar changes are not saved. The safety copy cannot be written.",
+    "write-failed": "Sidebar changes are not saved. The sidebar file cannot be written.",
+    "inconsistent": "Sidebar changes are not saved. The last good sidebar is safe on disk.",
+    "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
+    "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
+    "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
+    "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
+    "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
+};
 export function mountSidebar(sidebar, actions) {
     sidebar.dataset["open"] = "sidebar";
     const pager = new SpacePager({
@@ -288,7 +311,12 @@ export function mountSidebar(sidebar, actions) {
     createNew.append(glyph([kPlusPath]));
     const footer = el("div", "sidebar-footer");
     footer.append(library, switcher, createNew);
-    sidebar.append(pager.themes, pager.element, mediaControls.element, update, footer);
+    const notice = el("div", "store-notice", { role: "status" });
+    const noticeText = el("span", "store-notice-text");
+    const accept = el("button", "store-accept");
+    accept.textContent = "Use this sidebar";
+    notice.append(noticeText, accept);
+    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -371,6 +399,7 @@ export function mountSidebar(sidebar, actions) {
             case "library": return actions.openLibrary();
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
+            case "store-accept": return actions.acceptSidebar?.();
         }
         if (tabId) {
             actions.activate(tabId, event.altKey);
@@ -628,6 +657,11 @@ export function mountSidebar(sidebar, actions) {
         });
         setTheme(mediaControls.element, activePage.theme);
         setTheme(footer, activePage.theme);
+        toggle(sidebar, "loading", !!model.loading);
+        setAttr(sidebar, "aria-busy", String(!!model.loading));
+        setText(noticeText, kNotices[model.notice ?? ""] ?? "");
+        toggle(notice, "shown", !!noticeText.textContent);
+        toggle(accept, "hidden", model.notice !== "not-restored");
         setTheme(update, activePage.theme);
         toggle(update, "hidden", !model.update);
         toggle(update, "overdue", model.update === "overdue");

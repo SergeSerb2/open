@@ -116,13 +116,9 @@ class OverlayUI : public ui::MojoWebUIController, public mojom::Glance {
   explicit OverlayUI(content::WebUI* web_ui);
   ~OverlayUI() override;
   void BindInterface(mojo::PendingReceiver<mojom::Glance> receiver);
-  void Observe(mojo::PendingRemote<mojom::GlancePage> page) override;
   void Run(mojom::GlanceAction action) override;
 
  private:
-  void UpdateConfirmation();
-  base::CallbackListSubscription changes_;
-  mojo::Remote<mojom::GlancePage> page_;
   mojo::Receiver<mojom::Glance> receiver_{this};
   WEB_UI_CONTROLLER_TYPE_DECL();
 };

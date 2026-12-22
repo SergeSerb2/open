@@ -252,7 +252,7 @@ Drag* current = nullptr;
 Panes TabsOf(const Drag& drag) {
   Panes tabs;
   for (const auto& id : drag.ids) {
-    auto* tab = OpenTabData::Find(id);
+    auto* tab = OpenTabData::Find(drag.profile, id);
     if (!tab || OpenTabData::From(tab).Locked(
                     WindowSpaces::From(tab->GetBrowserWindowInterface())))
       return {};
@@ -382,7 +382,7 @@ gfx::ImageSkia Picture(BrowserView* view,
   } else if (drag.ids.size() > 1) {
     title = base::NumberToString16(drag.ids.size()) + u" tabs";
   } else {
-    auto* tab = OpenTabData::Find(drag.ids.front());
+    auto* tab = OpenTabData::Find(drag.profile, drag.ids.front());
     auto* contents = tab->GetContents();
     const auto& renamed = OpenTabData::From(tab).custom_title();
     title = renamed.empty() ? contents->GetTitle() : base::UTF8ToUTF16(renamed);
@@ -653,7 +653,7 @@ std::string OpenDropped(BrowserView* view, const MoveTarget& target) {
   auto error = MoveItems(window, ids, target);
   if (!error.empty()) {
     for (const auto& id : ids)
-      CloseTab(OpenTabData::Find(id));
+      CloseTab(OpenTabData::Find(window->GetProfile(), id));
   }
   return error;
 }
