@@ -309,10 +309,11 @@ class WindowSpaces {
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
 
-// The last link that the user pressed in a page.
+// The last input of the user in a page, seen as the use of a link.
 struct LinkPress {
   // A left click that has not opened anything yet.
   bool pending = false;
+  // Of the last click or key.
   int modifiers = 0;
   // From the top left corner of the page. Empty when it is not known.
   gfx::Rect link;
@@ -371,16 +372,14 @@ class OpenTabData {
     return live_folder_item_id_;
   }
   const auto& pinned_entry() const { return pinned_entry_; }
-  // The source tab of a Peek, on every level of its stack.
+  // The source tab of a Peek, on every level of its stack and also while the
+  // Peek waits for Undo. Only `PeekStack` changes a stack.
   tabs::TabInterface* parent() const { return parent_.get(); }
   // The open Peeks of a source tab, from the bottom to the top.
   std::vector<tabs::TabInterface*> peeks() const;
   tabs::TabInterface* glance() const;
-  void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
-  void Detach();
-  // Leave the stack and keep the page for Undo until `expired` runs.
-  void Dismiss(base::OnceClosure expired);
-  bool dismissed() const { return dismissal_.IsRunning(); }
+  // A closed Peek that waits for Undo, out of sight.
+  bool dismissed() const { return peek_state_ == PeekState::kDismissed; }
   LinkPress TakeLinkPress();
   bool grid() const { return grid_; }
   bool single_left() const { return single_left_; }
@@ -419,13 +418,24 @@ class OpenTabData {
                            std::optional<std::string> item_id);
 
  private:
+  friend class PeekStack;
+  enum class PeekState {
+    kOpen,
+    // The page asks the user before it closes. It is still on screen.
+    kAsking,
+    kDismissed,
+  };
+
   void Save(tabs::TabInterface* tab);
   void OnPinned(tabs::TabInterface* tab, bool pinned);
 
   class Interaction;
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
+  // Every Peek of this tab, in every state.
   std::vector<base::WeakPtr<tabs::TabInterface>> peeks_;
+  PeekState peek_state_ = PeekState::kOpen;
+  // The Undo offer of a dismissed Peek.
   base::OneShotTimer dismissal_;
   bool single_left_ = false;
   bool grid_ = false;

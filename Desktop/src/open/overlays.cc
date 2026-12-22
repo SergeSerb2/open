@@ -64,6 +64,7 @@
 #include "open/menu_bar.h"
 #include "open/panels.h"
 #include "open/peek.h"
+#include "open/peek_stack.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/surfaces.h"
@@ -1347,7 +1348,7 @@ class Host : public views::View,
         base::BindOnce(
             [](base::WeakPtr<BrowserWindowInterface> window, std::string tab) {
               if (window)
-                UndoPeek(window.get(), tab);
+                PeekStack::Undo(window.get(), tab);
             },
             window()->GetWeakPtr(), tab));
   }

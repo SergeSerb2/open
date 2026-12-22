@@ -1297,7 +1297,7 @@ LinkPress OpenTabData::TakeLinkPress() {
 std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
   std::vector<tabs::TabInterface*> open;
   for (const auto& peek : peeks_) {
-    if (peek)
+    if (peek && !From(peek.get()).dismissed())
       open.push_back(peek.get());
   }
   return open;
@@ -1306,31 +1306,6 @@ std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
 tabs::TabInterface* OpenTabData::glance() const {
   const auto open = peeks();
   return open.empty() ? nullptr : open.back();
-}
-
-void OpenTabData::Attach(tabs::TabInterface* parent,
-                         tabs::TabInterface* preview) {
-  Detach();
-  parent_ = parent->GetWeakPtr();
-  From(parent).peeks_.push_back(preview->GetWeakPtr());
-  Save(preview);
-}
-
-void OpenTabData::Detach() {
-  dismissal_.Stop();
-  if (parent_) {
-    std::erase_if(From(parent_.get()).peeks_, [this](const auto& peek) {
-      return !peek || &From(peek.get()) == this;
-    });
-  }
-  parent_.reset();
-}
-
-void OpenTabData::Dismiss(base::OnceClosure expired) {
-  auto parent = parent_;
-  Detach();
-  parent_ = parent;
-  dismissal_.Start(FROM_HERE, base::Seconds(5), std::move(expired));
 }
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
