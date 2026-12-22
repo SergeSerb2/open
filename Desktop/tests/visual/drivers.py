@@ -195,6 +195,8 @@ class Zen(Shared, backend_zen.ZenBackend):
         self._client = client
         zen_capture.wait_for_zen_ready(client)
         self.version = "Zen " + client.execute_script("return Services.appinfo.version + ' / ' + AppConstants.ZEN_FIREFOX_VERSION")
+        # Unlike Chromium, Firefox does not come to the front when a shell starts it.
+        self.js("Cc['@mozilla.org/widget/macdocksupport;1'].getService(Ci.nsIMacDockSupport).activateApplication(true);")
         self._ensure_shim()
         self.first_window()
 
