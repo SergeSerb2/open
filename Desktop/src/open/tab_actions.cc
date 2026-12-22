@@ -42,6 +42,7 @@
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
 #include "open/start_page.h"
+#include "open/translate/config.h"
 #include "ui/base/base_window.h"
 #include "ui/base/accelerators/accelerator.h"
 
@@ -712,6 +713,9 @@ bool LacksPageFor(BrowserWindowInterface* window, int command) {
        IDC_DEV_TOOLS_CONSOLE,
        IDC_DEV_TOOLS_INSPECT,
        IDC_DEV_TOOLS_TOGGLE});
+  if (command == IDC_SHOW_TRANSLATE && !translate::IsFeatureAvailable()) {
+    return true;
+  }
   const auto* contents = window->GetTabStripModel()->GetActiveWebContents();
   return contents && OpenTabData::IsLockTab(contents) &&
          std::ranges::contains(kPageCommands, command);

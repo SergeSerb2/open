@@ -1,0 +1,29 @@
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("mojom") {
+  sources = [ "translate.mojom" ]
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//open:mojom",
+  ]
+  webui_module_path = "/"
+}
+
+source_set("engine_ui") {
+  sources = [
+    "engine_ui.cc",
+    "engine_ui.h",
+  ]
+  public_deps = [
+    ":mojom",
+    "//content/public/browser",
+    "//mojo/public/cpp/bindings",
+    "//ui/webui",
+  ]
+  deps = [
+    "//base",
+    "//content/public/common",
+    "//open/webui/translate_engine:resources",
+    "//services/network/public/mojom",
+  ]
+}

@@ -19,3 +19,17 @@ OPEN_DESKTOP_FEED_URL=https://sergeserb2.github.io/open-releases/desktop/appcast
 # The public key of the Keychain account "open-desktop" on the release Mac.
 # Empty until it exists; see docs/desktop/updates-mac.md. Without it, a package has no updater.
 OPEN_DESKTOP_UPDATE_KEY=
+
+# On-device page translation model server and Ed25519 public key (base64 of 32 bytes).
+# Empty until a host is chosen; when empty, the feature stays hidden and makes no request.
+OPEN_TRANSLATE_MODEL_BASE_URL=
+OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY=
+OPEN_TRANSLATE_MANIFEST_MIN_SERIAL=1
+
+# Pinned Bergamot WASM+SIMD translation engine (v0.4.5+321be8a).
+# Fetched and SHA-256 verified by Desktop/tools/remote/prepare.sh; never committed.
+TRANSLATE_ENGINE_VERSION=0.4.5+321be8a
+TRANSLATE_ENGINE_JS_URL=https://github.com/browsermt/bergamot-translator/releases/download/latest/bergamot-translator-worker.js
+TRANSLATE_ENGINE_JS_SHA256=2cb354e739ba02cb04ee93da0c24f4b4d9de5e17c26fc41f1aeed4fb41811a5c
+TRANSLATE_ENGINE_WASM_URL=https://github.com/browsermt/bergamot-translator/releases/download/latest/bergamot-translator-worker.wasm
+TRANSLATE_ENGINE_WASM_SHA256=65cf5be754ea6d44db018a38e1f4a5c2fb2d7ef601d0e0067abde4e3d145386f

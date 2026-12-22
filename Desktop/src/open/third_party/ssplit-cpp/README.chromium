@@ -1,0 +1,14 @@
+Name: ssplit-cpp
+Short Name: ssplit-cpp
+URL: https://github.com/ugermann/ssplit-cpp
+Version: 0.4.5+321be8a
+License: MIT
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Sentence splitting library linked into the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

@@ -113,6 +113,10 @@
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/tab_drag.h"
+#include "open/translate/backends.h"
+#include "open/translate/config.h"
+#include "open/translate/controller.h"
+#include "open/translate/prefs.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/accessibility/ax_enum_util.h"
@@ -312,6 +316,10 @@ constexpr Command kCommands[] = {
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
+    {"translate.state", "tab:s"},
+    {"translate.action", "tab:s action:s source:s? target:s? enabled:b?"},
+    {"translate.models", "window:i action:s pair:s?"},
+    {"translate.crash_engine", "window:i teardown:b?"},
 };
 
 std::vector<std::string> Strings(const List& list) {
@@ -321,6 +329,97 @@ std::vector<std::string> Strings(const List& list) {
       strings.push_back(item.GetString());
   }
   return strings;
+}
+
+std::string_view TranslateStateName(mojom::TranslateState state) {
+  switch (state) {
+    case mojom::TranslateState::kNone:
+      return "none";
+    case mojom::TranslateState::kOffered:
+      return "offered";
+    case mojom::TranslateState::kNeedsDownload:
+      return "needs_download";
+    case mojom::TranslateState::kDownloading:
+      return "downloading";
+    case mojom::TranslateState::kTranslating:
+      return "translating";
+    case mojom::TranslateState::kTranslated:
+      return "translated";
+    case mojom::TranslateState::kFailed:
+      return "failed";
+  }
+}
+
+std::string_view TranslateErrorName(mojom::TranslateErrorCode code) {
+  switch (code) {
+    case mojom::TranslateErrorCode::kNone:
+      return "none";
+    case mojom::TranslateErrorCode::kFeatureDisabled:
+      return "feature_disabled";
+    case mojom::TranslateErrorCode::kUnsupportedPair:
+      return "unsupported_pair";
+    case mojom::TranslateErrorCode::kOfflineOrNetwork:
+      return "offline_or_network";
+    case mojom::TranslateErrorCode::kSignatureInvalid:
+      return "signature_invalid";
+    case mojom::TranslateErrorCode::kHashMismatch:
+      return "hash_mismatch";
+    case mojom::TranslateErrorCode::kDiskQuotaExceeded:
+      return "disk_quota_exceeded";
+    case mojom::TranslateErrorCode::kEngineCrashed:
+      return "engine_crashed";
+    case mojom::TranslateErrorCode::kCancelled:
+      return "cancelled";
+    case mojom::TranslateErrorCode::kUnknown:
+      return "unknown";
+  }
+}
+
+Dict TranslateStateDict(ModelTab* tab) {
+  auto* contents = tab->GetContents();
+  auto* window = tab->GetBrowserWindowInterface();
+  auto* profile = window ? window->GetProfile() : nullptr;
+  auto* controller =
+      contents ? translate::TranslateController::FromWebContents(contents)
+               : nullptr;
+  auto* store = translate::GetModelBackend(profile);
+  Dict out;
+  out.Set("available", translate::IsFeatureAvailable());
+  out.Set("command_enabled",
+          window && chrome::SupportsCommand(window, IDC_SHOW_TRANSLATE) &&
+              chrome::IsCommandEnabled(window, IDC_SHOW_TRANSLATE));
+  out.Set("manifest_serial",
+          store ? static_cast<double>(store->CachedManifestSerialForTesting())
+                : 0.0);
+  out.Set("last_manifest_error",
+          store ? store->LastManifestErrorForTesting() : std::string());
+  if (!controller) {
+    out.Set("state", "none");
+    out.Set("bar_open", false);
+    return out;
+  }
+  auto model = controller->BuildBarModel();
+  out.Set("state", TranslateStateName(model->state));
+  out.Set("bar_open", controller->bar_open());
+  out.Set("detected_lang", model->detected_lang);
+  out.Set("source_lang", model->source_lang);
+  out.Set("target_lang", model->target_lang);
+  out.Set("page_host", model->page_host);
+  out.Set("can_translate", model->can_translate);
+  out.Set("download_bytes", static_cast<double>(model->download_bytes));
+  out.Set("disk_bytes", static_cast<double>(model->disk_bytes));
+  out.Set("downloaded_bytes", static_cast<double>(model->downloaded_bytes));
+  out.Set("download_progress", static_cast<double>(model->download_progress));
+  out.Set("translated_pieces", static_cast<int>(model->translated_pieces));
+  out.Set("total_pieces", static_cast<int>(model->total_pieces));
+  out.Set("always_translate_lang", model->always_translate_lang);
+  out.Set("never_translate_lang", model->never_translate_lang);
+  out.Set("never_translate_site", model->never_translate_site);
+  out.Set("is_private_window", model->is_private_window);
+  out.Set("error_code", TranslateErrorName(model->error_code));
+  out.Set("error_message", model->error_message);
+  out.Set("using_pivot", model->using_pivot);
+  return out;
 }
 
 // Drives the Archive of the last used profile. `advance` moves the clock that
@@ -2798,6 +2897,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "integrations.enabled",
         "integrations.google_calendar.enabled",
         "integrations.google_calendar.prompted",
+        "translate.enabled",
         "privacy.global_privacy_control"};
     if (std::ranges::contains(switches, name)) {
       auto value = args.FindBool("value");
@@ -2850,6 +2950,24 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         return std::move(reply).Run(
             Error("invalid_args", "Expected tab limit"));
       prefs->SetInteger("open." + name, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "translate.disk_quota_mb") {
+      auto value = args.FindInt("value");
+      if (!value || *value < translate::kMinDiskQuotaMb ||
+          *value > translate::kMaxDiskQuotaMb) {
+        return std::move(reply).Run(
+            Error("invalid_args", "Expected disk quota in MB"));
+      }
+      prefs->SetInteger(translate::kDiskQuotaMbPref, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "translate.target_language") {
+      const auto* value = args.FindString("value");
+      if (!value) {
+        return std::move(reply).Run(Error("invalid_args", "Expected string"));
+      }
+      prefs->SetString(translate::kTargetLanguagePref, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "library.media.folders") {
@@ -3168,6 +3286,64 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     return std::move(reply).Run(
         Success(Value(Dict().Set("open", ctrl->Close()))));
+  }
+  if (cmd == "translate.models") {
+    const auto& action = *args.FindString("action");
+    auto* store = translate::GetModelBackend(window->GetProfile());
+    if (action == "list") {
+      if (!store) {
+        return std::move(reply).Run(
+            Success(Value(Dict().Set("models", List()))));
+      }
+      return store->ListInstalled(base::BindOnce(
+          [](Reply done, std::vector<translate::InstalledModelInfo> models) {
+            List out;
+            for (const auto& info : models) {
+              out.Append(
+                  Dict()
+                      .Set("pair", info.pair)
+                      .Set("version", info.version)
+                      .Set("disk_bytes", static_cast<double>(info.disk_bytes)));
+            }
+            std::move(done).Run(
+                Success(Value(Dict().Set("models", std::move(out)))));
+          },
+          std::move(reply)));
+    }
+    if (action == "remove") {
+      const auto* pair = args.FindString("pair");
+      if (!pair || pair->empty()) {
+        return std::move(reply).Run(Error("invalid_args", "Expected pair"));
+      }
+      if (!store) {
+        return std::move(reply).Run(
+            Success(Value(Dict().Set("removed", false))));
+      }
+      return store->RemovePair(
+          *pair,
+          base::BindOnce(
+              [](Reply done, bool removed) {
+                std::move(done).Run(
+                    Success(Value(Dict().Set("removed", removed))));
+              },
+              std::move(reply)));
+    }
+    return std::move(reply).Run(
+        Error("invalid_args", "Expected list|remove"));
+  }
+  if (cmd == "translate.crash_engine") {
+    auto* engine = translate::GetEngineBackend(window->GetProfile());
+    if (!engine) {
+      return std::move(reply).Run(
+          Success(Value(Dict().Set("crashed", false))));
+    }
+    if (args.FindBool("teardown").value_or(false)) {
+      engine->TeardownNow();
+      return std::move(reply).Run(
+          Success(Value(Dict().Set("crashed", false).Set("torn_down", true))));
+    }
+    return std::move(reply).Run(Success(
+        Value(Dict().Set("crashed", engine->SimulateCrashForTesting()))));
   }
   if (cmd == "site_control.copied_boost") {
     auto* ctrl = site_control::SiteControlController::From(window);
@@ -3782,6 +3958,66 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("no_such_element", "No such button in the prompt", Dict()));
     return std::move(reply).Run(Success(
         Value(protected_media::ReadPrompt(tab->GetContents()))));
+  }
+  if (cmd == "translate.state") {
+    return std::move(reply).Run(Success(Value(TranslateStateDict(tab))));
+  }
+  if (cmd == "translate.action") {
+    auto* contents = tab->GetContents();
+    auto* controller =
+        contents ? translate::TranslateController::FromWebContents(contents)
+                 : nullptr;
+    if (!controller) {
+      return std::move(reply).Run(
+          Error("rejected", "Translate unavailable",
+                Dict().Set("reason", "translate-unavailable")));
+    }
+    const auto& action = *args.FindString("action");
+    if (action == "show_bar") {
+      controller->ShowBar();
+    } else if (action == "translate") {
+      controller->Translate();
+    } else if (action == "confirm_download") {
+      controller->ConfirmDownload();
+    } else if (action == "cancel_download") {
+      controller->CancelDownload();
+    } else if (action == "show_original") {
+      controller->ShowOriginal();
+    } else if (action == "retry") {
+      controller->Retry();
+    } else if (action == "dismiss") {
+      controller->Dismiss();
+    } else if (action == "select_languages") {
+      const auto* source = args.FindString("source");
+      const auto* target = args.FindString("target");
+      if (!source || !target) {
+        return std::move(reply).Run(
+            Error("invalid_args", "Expected source and target"));
+      }
+      controller->SelectLanguages(*source, *target);
+    } else if (action == "set_always_lang") {
+      auto enabled = args.FindBool("enabled");
+      if (!enabled) {
+        return std::move(reply).Run(Error("invalid_args", "Expected enabled"));
+      }
+      controller->SetAlwaysTranslateLanguage(*enabled);
+    } else if (action == "set_never_lang") {
+      auto enabled = args.FindBool("enabled");
+      if (!enabled) {
+        return std::move(reply).Run(Error("invalid_args", "Expected enabled"));
+      }
+      controller->SetNeverTranslateLanguage(*enabled);
+    } else if (action == "set_never_site") {
+      auto enabled = args.FindBool("enabled");
+      if (!enabled) {
+        return std::move(reply).Run(Error("invalid_args", "Expected enabled"));
+      }
+      controller->SetNeverTranslateSite(*enabled);
+    } else {
+      return std::move(reply).Run(
+          Error("invalid_args", "Unknown translate action"));
+    }
+    return std::move(reply).Run(Success(Value(TranslateStateDict(tab))));
   }
   if (cmd == "site_control.set_permission") {
     const auto& perm = *args.FindString("permission");

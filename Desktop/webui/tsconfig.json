@@ -7,7 +7,7 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
-    "rootDirs": [".", "./sidebar", "./panels", "./types"]
+    "rootDirs": [".", "./sidebar", "./panels", "./translate_engine", "./types"]
   },
   "files": [
     "lift/away.ts",
@@ -68,6 +68,10 @@
     "overlays/toast/main.ts",
     "overlays/urlbar/model.ts",
     "overlays/urlbar/render.ts",
-    "overlays/urlbar/main.ts"
+    "overlays/urlbar/main.ts",
+    "translate_engine/engine.ts",
+    "translate_engine/main.ts",
+    "translate_engine/worker.ts",
+    "translate/page.ts"
   ]
 }

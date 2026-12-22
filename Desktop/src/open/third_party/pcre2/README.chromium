@@ -1,0 +1,14 @@
+Name: PCRE2
+Short Name: pcre2
+URL: https://github.com/PCRE2Project/pcre2
+Version: 0.4.5+321be8a
+License: BSD-3-Clause
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Regular expression library linked by ssplit-cpp inside the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

@@ -1,0 +1,14 @@
+Name: Sparkle
+Short Name: sparkle
+URL: https://github.com/sparkle-project/Sparkle
+Version: 2.10.1
+License: MIT, BSD-2-Clause, BSD-3-Clause
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Software update framework headers used by Open Desktop on macOS.
+
+Local Modifications:
+Headers only; framework is embedded during macOS packaging.

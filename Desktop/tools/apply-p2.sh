@@ -16,6 +16,10 @@ mkdir -p open/webui
 cp -R "$desktop/src/open/." open/
 printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HEAD)" > open/chromium_revision.h
 printf 'inline constexpr char kOpenDesktopVersion[] = "%s";\n' "$OPEN_DESKTOP_VERSION" >> open/chromium_revision.h
+mkdir -p open/translate
+printf 'inline constexpr char kTranslateModelBaseUrl[] = "%s";\n' "${OPEN_TRANSLATE_MODEL_BASE_URL:-}" > open/translate/build_config.h
+printf 'inline constexpr char kTranslateManifestPublicKey[] = "%s";\n' "${OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY:-}" >> open/translate/build_config.h
+printf 'inline constexpr unsigned long long kTranslateManifestMinSerial = %sULL;\n' "${OPEN_TRANSLATE_MANIFEST_MIN_SERIAL:-1}" >> open/translate/build_config.h
 cp "$desktop/webui/prototype/compile.py" open/webui/
 cp "$desktop/webui/sidebar/"{BUILD.gn,page.html,page.ts,page.css,panels.html,panels.css,panels.ts,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css,mark.png} open/webui/
 mkdir -p open/webui/sidebar open/webui/overlays/{toast,urlbar}
@@ -36,3 +40,11 @@ mkdir -p open/webui/overlays/site
 cp "$desktop/webui/overlays/site/"{main.ts,editor.ts,controls.ts,site.css,site.html} open/webui/overlays/site/
 mkdir -p open/webui/panels
 cp "$desktop/webui/panels/"{BUILD.gn,archive.ts,common.ts,icons.ts,library.html,library.css,library.ts,settings.html,settings.css,settings.ts} open/webui/panels/
+mkdir -p open/webui/translate
+cp "$desktop/webui/translate/page.ts" open/webui/translate/
+mkdir -p open/webui/translate_engine/vendor
+cp "$desktop/webui/translate_engine/"{BUILD.gn,index.html,main.ts,engine.ts,worker.ts} open/webui/translate_engine/
+if [[ -n "${OPEN_TRANSLATE_ENGINE_DIR:-}" ]]; then
+  cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.js" open/webui/translate_engine/vendor/
+  cp "$OPEN_TRANSLATE_ENGINE_DIR/bergamot-translator-worker.wasm" open/webui/translate_engine/vendor/
+fi

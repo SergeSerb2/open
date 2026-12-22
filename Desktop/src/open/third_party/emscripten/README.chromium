@@ -1,0 +1,14 @@
+Name: Emscripten Runtime
+Short Name: emscripten
+URL: https://emscripten.org
+Version: 0.4.5+321be8a
+License: MIT, NCSA
+License File: LICENSE
+Security Critical: yes
+Shipped: yes
+
+Description:
+Emscripten JavaScript glue and WebAssembly runtime stubs bundled in the Bergamot WebAssembly module.
+
+Local Modifications:
+None.

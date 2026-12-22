@@ -1,0 +1,14 @@
+Name: Bergamot Neural Translation Models
+Short Name: translation-models
+URL: https://github.com/mozilla/translations
+Version: base-memory
+License: MPL-2.0
+License File: LICENSE
+Security Critical: no
+Shipped: yes
+
+Description:
+On-device neural machine translation student models published under MPL-2.0 (excluding trademarks). Model training code and definitions are available at https://github.com/mozilla/translations.
+
+Local Modifications:
+None.
