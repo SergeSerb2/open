@@ -6,7 +6,7 @@ import {HULL} from './outside.js';
 import type {Eye, Weather} from './scene.js';
 import {STRIPES} from './tokens.js';
 
-export const FULL_ROOM: Eye = {at: [.35, 2.6, 1.75], look: [-1.3, 16, 4.2], up: [0, 0, 1], tall: .5956};
+export const FULL_ROOM: Eye = {at: [.35, 2.6, 1.75], look: [-1.3, 16, 4.6], up: [0, 0, 1], tall: .62};
 const TUNNEL: Eye = {at: [.7, 2.3, .8], look: [-4.6, 20, 2.3], up: [0, 0, 1], tall: .5956};
 
 export function between(a: Eye, b: Eye, t: number): Eye {
@@ -52,7 +52,7 @@ export function arrival(t: number, square: Eye): {weather: Partial<Weather>, eye
     return {
       weather: {front: 60, fill: 1, upright: smooth(.1, 1.9, t), fan: .4 * (1 - smooth(.3, 1.6, t)), dawn: 1, flame, twist, sewn: 1, mist: .2, creased: mix(1, .6, smooth(.1, 1.7, t)),
         exposure: 1.09, veil: smooth(CLIMB - .5, CLIMB, t), blind: 1.25, outside: false, wind: 1, calm: 0},
-      eye: {at, look: add(at, scale(way, 13)), up: [0, Math.sin(stand), Math.cos(stand)], tall: .5956},
+      eye: {at, look: add(at, scale(way, 13)), up: [0, Math.sin(stand), Math.cos(stand)], tall: mix(FULL_ROOM.tall, .5956, k)},
     };
   }
   // It goes on at the speed that it had inside.
