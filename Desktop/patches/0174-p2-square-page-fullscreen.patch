@@ -1,0 +1,33 @@
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1865,13 +1865,12 @@
+           header && header->GetTransform() != shift)
+         header->SetTransform(shift);
+     }
+-    // A Little window has no visible strip and can skip the glass pass.
+-    // Use the same card policy as the normal window in either case.
+-    if (mode.little && !in_glass_mode() &&
+-        !is_fullscreen(layout_data_->window_state))
+-      multi->SetBackgroundRadii(gfx::RoundedCornersF());
+   }
+ #endif
++  // The view knows when its page is a card. A page that takes the whole screen
++  // is none, and a window without the glass pass below learns it only here.
++  if (!in_glass_mode() && views().multi_contents_view)
++    views().multi_contents_view->SetBackgroundRadii(gfx::RoundedCornersF());
+   // If the window goes out of glass mode, these changes won't hurt anything.
+   if (in_glass_mode()) {
+     gfx::RoundedCornersF content_corners;
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -243,6 +243,10 @@
+     GetActiveContentsContainerView()->SetRoundedCorners(effective);
+     GetInactiveContentsContainerView()->SetRoundedCorners(
+         gfx::RoundedCornersF());
++  } else {
++    for (auto& pane : contents_container_views_) {
++      pane->SetRoundedCorners(effective);
++    }
+   }
+ }
+ 
