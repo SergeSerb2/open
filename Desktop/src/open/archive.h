@@ -63,9 +63,8 @@ class Archive : public base::SupportsUserData::Data,
   // neither they nor their tabs are closed.
   static bool ReturnsAtNextLaunch(Profile* profile);
 
-  // Called while a tab that a person closed is still in its strip. False if it
-  // is not a recently closed tab, because the Archive closes it itself or it
-  // returns at the next launch.
+  // Called while the tab is still in its strip. Only a tab that returns at
+  // the next launch should stay out of recently closed tabs here.
   static bool TabClosing(content::WebContents* contents);
 
   void Watch(BrowserWindowInterface* window);
