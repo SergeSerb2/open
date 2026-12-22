@@ -89,6 +89,13 @@ export function svgIcon(
     case 'chevron-down':
       add('path', {d: 'M5.5 7.5l4.5 5 4.5-5'});
       break;
+    case 'chevron-up':
+      add('path', {d: 'M5.5 12.5l4.5-5 4.5 5'});
+      break;
+    case 'lock':
+      add('rect', {x: '4.5', y: '9', width: '11', height: '7.5', rx: '1.8'});
+      add('path', {d: 'M7 9V6.5a3 3 0 0 1 6 0V9'});
+      break;
     case 'customize':
       add('path', {d: 'M4 6h12M4 10h12M4 14h12'});
       add('circle', {cx: '7.5', cy: '6', r: '1.4', fill: 'currentColor'});
