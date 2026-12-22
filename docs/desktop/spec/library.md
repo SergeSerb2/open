@@ -20,6 +20,12 @@ B13. Boosts section → lists saved site Boosts across domains, filters by searc
 B14. Spaces section & cross-Space Drag and Drop → displays live-mirrored cards of every Space's tab strip (tagged with `zen-library-copy`), updates on tab/folder/gradient events, supports drag-and-drop of tabs/folders/splits within and across Spaces (with edge auto-scroll at `48px` edge, `12px` step) via `ZenLibraryDragAndDrop`, and expanding a collapsed folder inside a Space card mirrors the first-expand state accurately. (`src/zen/library/sections/ZenLibrarySpacesSection.mjs:20-45`, `src/zen/library/ZenLibraryDragAndDrop.mjs:5-296`, `src/zen/tests/library/browser_library_spaces_refresh.js`, `src/zen/tests/library/browser_library_folder_first_expand.js`)
 B15. Space Routing section → embeds management of URL-to-Space routing rules directly inside the Library drawer. (`src/zen/library/sections/ZenLibrarySpaceRoutingSection.mjs`, `src/zen/tests/library/browser_library_space_routing.js`)
 
+### Changes in Open
+
+- `Command+Shift+L` (macOS) or `Ctrl+Shift+L` opens and closes the Library ([DECISIONS.md](../DECISIONS.md), row 25).
+- The rail has an Archive section between Spaces and History. Private windows do not show it. See [archive.md](archive.md).
+- The right-click menu of a rail tab is a native menu, the same path as tab menus.
+
 ## Prefs
 
 | Pref | Default | Effect |

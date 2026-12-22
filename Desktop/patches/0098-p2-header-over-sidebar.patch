@@ -1,0 +1,15 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -3758,6 +3758,12 @@
+   // The top container must be placed in the same position before the
+   // reparenting to maintain the correct Z-order to ensure it can receive mouse
+   // events. See crbug.com/454852658.
++  // Open keeps the header over the sidebar, and the page's surface comes and
++  // goes below both.
++  if (vertical_tab_strip_region_view_) {
++    top_container_insertion_index_ =
++        *GetIndexOf(vertical_tab_strip_region_view_.get()) + 1;
++  }
+   CHECK(top_container_insertion_index_, base::NotFatalUntil::M162);
+   AddChildViewAt(top_container_.get(), top_container_insertion_index_.value());
+ 

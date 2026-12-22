@@ -76,6 +76,10 @@ int main(int, char** argv) {
     out.Set("newest", std::move(first));
   }
   out.Set("icons", int(profile->icons.size()));
+  size_t icon_bytes = 0;
+  for (auto& icon : profile->icons)
+    icon_bytes += icon.png.size() + icon.icon.spec().size();
+  out.Set("icon_bytes", int(icon_bytes));
   for (auto& [key, list] : {std::pair("skipped_tabs", &profile->skipped_tabs),
                             {"skipped_bookmarks", &profile->skipped_bookmarks},
                             {"skipped_history", &profile->skipped_history}}) {
