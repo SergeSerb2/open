@@ -897,6 +897,15 @@ bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
 }
 
 void Panel::Start() {
+#if BUILDFLAG(IS_MAC)
+  if (kind_ == "settings" || kind_ == "about") {
+    // Cover both waits, including a renderer that never sends its first rects.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&Panel::FinishDialogReveal,
+                                  weak_.GetWeakPtr(), true),
+        base::Seconds(5));
+  }
+#endif
   if (kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
   if (kind_ == "settings" || kind_ == "about")
@@ -2101,16 +2110,16 @@ void Panel::OnRevealed() {
   // composite it at full opacity before exposing the native window.
   if (kind_ == "settings" || kind_ == "about") {
     auto* widget = GetWidget();
-    if (!widget || widget->IsClosed() || !widget->GetCompositor())
-      return;
-    widget->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
-        base::BindOnce(
-            [](base::WeakPtr<views::Widget> dialog,
-               const viz::FrameTimingDetails&) {
-              if (dialog && !dialog->IsClosed())
-                dialog->SetOpacity(1.f);
-            },
-            widget->GetWeakPtr()));
+    if (widget && !widget->IsClosed() && !widget->CanActivate() &&
+        widget->GetCompositor()) {
+      widget->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+          base::BindOnce(
+              [](base::WeakPtr<Panel> panel, const viz::FrameTimingDetails&) {
+                if (panel)
+                  panel->FinishDialogReveal(false);
+              },
+              weak_.GetWeakPtr()));
+    }
   }
 #endif
   for (auto& reply : awaiting_reveal_)
@@ -4080,6 +4089,8 @@ Panel* Panels::Show(const std::string& kind) {
     delegate->SetCanFullscreen(false);
     auto* panel = delegate->SetContentsView(
         std::make_unique<Panel>(profile, nullptr, kind));
+    // AppKit also asks CanActivate() for key status on click and reopen.
+    params.activatable = views::Widget::InitParams::Activatable::kNo;
     params.native_widget = CreateMacDialogWidget(widget.get());
     params.bounds = bounds;
     widget->Init(std::move(params));
@@ -4097,7 +4108,14 @@ Panel* Panels::Show(const std::string& kind) {
           std::make_unique<DialogBoundsSaver>(profile, widget.get());
     }
     panel->Start();
+#if BUILDFLAG(IS_MAC)
+    // ShowInactive alone orders below the main window on the same screen.
+    // Order in front without becoming key so the compositor can draw.
+    widget->ShowInactive();
+    widget->MoveToActiveFullscreenSpace();
+#else
     widget->Show();
+#endif
     return panel;
   }
   auto panel =

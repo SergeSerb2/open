@@ -15,7 +15,7 @@ The M1 needs the matching test harness. Keep the printed window measurements.
 
 ```sh
 set -euo pipefail
-git fetch origin t3/mac-settings-window
+git fetch origin t3/mac-narrow-sidebar
 rev=$(git rev-parse FETCH_HEAD)
 log=.re/mac/settings-$rev.log
 setsid python3 -Bu Desktop/tools/remote/build-mac.py "$rev" \
@@ -28,6 +28,10 @@ git archive "$rev" Desktop/tests/e2e | ssh m1-dev "cd '$dest' && tar -xf -"
 ssh m1-dev "cd '$dest' && /usr/bin/lockf -k /tmp/open-onscreen-e2e.lock \
   /opt/homebrew/bin/python3 -Bu Desktop/tests/e2e/platform_flows.py \
   --open-binary src/out/Open/Chromium.app/Contents/MacOS/Chromium mac_dialogs"
+ssh m1-dev "cd '$dest' && /usr/bin/lockf -k /tmp/open-onscreen-e2e.lock \
+  /opt/homebrew/bin/python3 -Bu Desktop/tests/e2e/sidebar_reveal_flows.py \
+  --open-binary src/out/Open/Chromium.app/Contents/MacOS/Chromium \
+  narrow_history window_buttons fullscreen"
 ```
 
 After each run, use `ps -axo pid,ppid,command | grep -E 'T/open-(webui|site|setup)-'`
@@ -54,9 +58,27 @@ view. Repeat in light and dark.
    About, close it and capture its restored position. The socket disables
    the native drag loop. Leave this check open without a human drag.
 
-The 169-point sidebar in `screen-f0d3ba6de/minimum.png` has four distinct
-targets. A possible change would hide both arrows only when neither can
-navigate and the row is too narrow for standard targets. This would allow
-28-point targets for the sidebar button and Reload. Either arrow becoming
-available would restore the current row and move the other buttons slightly.
-The sidebar is unchanged.
+## Delayed opening
+
+The WebUI reports its first solid regions in `FloatingView::UpdateRects`.
+`OverlaySurface::OnVisualState` waits for renderer output. A crash conceals
+the page and schedules a reload. Neither a replacement document nor the
+subsequent successful compositor presentation has a guaranteed deadline.
+
+Watch the browser's insertion point during a cold open and a second open
+while loading. Neither dialog may receive keys until visible. Include a
+renderer restart during load, a hidden Space and a sleeping display where
+the test environment permits. On wake or Space return, check that a ready
+dialog can be raised without stealing focus from another app. After five
+seconds the dialog releases its opacity hold without requesting focus.
+If even the WebUI or native window frame is missing, the window closes.
+Open it again and check for a single working window.
+
+## Sidebar at minimum width
+
+Compare with `screen-f0d3ba6de/minimum.png`. At 169 points, record a new
+tab, its first navigation, Back, a fresh tab and a return to default width.
+Check that the sidebar button and Reload stay fixed when the arrows appear.
+Both arrows fade in together over 100 ms. With Reduce Motion they appear
+immediately. Verify the menu commands and swipe in both directions when
+available. Use only authorized human input for a system gesture.

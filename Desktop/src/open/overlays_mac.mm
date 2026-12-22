@@ -28,6 +28,7 @@
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/native_widget_mac.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_delegate.h"
 
 namespace open_desktop {
 
@@ -65,6 +66,34 @@ void RememberApplication(NSRunningApplication* app) {
 
 views::NativeWidget* CreateMacDialogWidget(views::Widget* widget) {
   return new MacDialogWidget(widget);
+}
+
+void Panel::FinishDialogReveal(bool timed_out) {
+  auto* widget = GetWidget();
+  if (!widget || widget->IsClosed() || widget->CanActivate())
+    return;
+  // A crash conceals the replacement document. Let it supply its own frame.
+  // If loading never succeeds, retire the invisible singleton so opening
+  // Settings or About again creates a fresh WebContents.
+  if (concealed()) {
+    if (timed_out)
+      widget->Close();
+    return;
+  }
+
+  // A hidden Space or sleeping display can delay presentation indefinitely.
+  // Release our opacity hold, but don't take focus on a late wake-up.
+  widget->SetOpacity(1.f);
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  // Chromium can itself defer alpha until the first compositor frame.
+  if (window.alphaValue < 1) {
+    if (timed_out)
+      widget->Close();
+    return;
+  }
+  widget->widget_delegate()->SetCanActivate(true);
+  if (!timed_out && NSApp.isActive && window.isVisible && window.isOnActiveSpace)
+    widget->Activate();
 }
 
 int DialogTitlebarHeight(views::Widget* widget) {
