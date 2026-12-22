@@ -112,7 +112,7 @@ class SyncPreview : public views::View, public views::ViewObserver {
     weak_.InvalidateWeakPtrs();
     image_ = gfx::ImageSkia();
     if (!id.empty()) {
-      auto* page = OpenTabData::Find(id)->GetContents();
+      auto* page = OpenTabData::Find(window_->GetProfile(), id)->GetContents();
       if (auto* surface = page->GetRenderWidgetHostView()) {
         surface->CopyFromSurface(
             {}, {}, base::Seconds(2),
@@ -306,13 +306,14 @@ class Overlay : public views::View, public views::ViewObserver {
     LayoutChildren();
 
     subscription_ = WindowSpaces::From(window).Observe(base::BindRepeating(
-        [](const std::string& id, views::View* host) {
-          auto* preview = OpenTabData::Find(id);
+        [](Profile* profile, const std::string& id, views::View* host) {
+          auto* preview = OpenTabData::Find(profile, id);
           if (!preview || !OpenTabData::From(preview).parent()) {
             HideGlance(host);
           }
         },
-        OpenTabData::Id(preview), base::Unretained(contents)));
+        base::Unretained(window->GetProfile()), OpenTabData::Id(preview),
+        base::Unretained(contents)));
   }
 
   void AddedToWidget() override {

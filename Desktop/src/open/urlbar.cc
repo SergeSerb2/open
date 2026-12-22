@@ -574,6 +574,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   if (id == "new-folder")
     return CreateFolder(window, {}, "New Folder", nullptr).has_value();
   if (id == "new-space") {
+    if (!SidebarRefusal(window).empty())
+      return false;
     auto space = spaces.Create(window, "New Space", std::nullopt);
     ActivateSpace(window, *spaces.Find(space));
   } else if (id == "collapse-folders" || id == "expand-folders") {
@@ -952,7 +954,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
       return;
   }
   if (picked->kind == Kind::kSwitchTab) {
-    auto* tab = OpenTabData::Find(*picked->tab_id);
+    auto* tab = OpenTabData::Find(browser->GetProfile(), *picked->tab_id);
     if (!tab || !std::ranges::contains(SidebarTabs(browser), tab) ||
         !CanSwitch(browser, tab) || tab->GetURL().spec() != picked->url) {
       CloseUrlbar(view, UrlbarClose::kDiscard);
@@ -1005,7 +1007,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else if (picked->kind == Kind::kFolder) {
     RevealFolder(browser, *picked);
   } else if (picked->kind == Kind::kSwitchTab) {
-    auto* tab = OpenTabData::Find(*picked->tab_id);
+    auto* tab = OpenTabData::Find(browser->GetProfile(), *picked->tab_id);
     if (tab && CanSwitch(browser, tab) && tab->GetURL().spec() == picked->url)
       ActivateInWindow(browser, tab);
   } else {

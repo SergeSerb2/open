@@ -335,6 +335,19 @@ function canCloseAll(tabs: readonly Tab[]): boolean {
   return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
 }
 
+// SidebarStore::Notice
+const kNotices: Readonly<Record<string, string>> = {
+  "disk-full": "Sidebar changes are not saved. The disk is full.",
+  "no-access": "Sidebar changes are not saved. Open cannot write to its profile folder.",
+  "backup-failed": "Sidebar changes are not saved. The safety copy cannot be written.",
+  "write-failed": "Sidebar changes are not saved. The sidebar file cannot be written.",
+  "inconsistent": "Sidebar changes are not saved. The last good sidebar is safe on disk.",
+  "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
+  "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
+  "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
+  "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
+};
+
 export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (model: SidebarModel) => void {
   sidebar.dataset["open"] = "sidebar";
 
@@ -353,7 +366,13 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   const footer = el("div", "sidebar-footer");
   footer.append(library, switcher, createNew);
 
-  sidebar.append(pager.themes, pager.element, mediaControls.element, footer);
+  const notice = el("div", "store-notice", { role: "status" });
+  const noticeText = el("span", "store-notice-text");
+  const accept = el("button", "store-accept");
+  accept.textContent = "Use this sidebar";
+  notice.append(noticeText, accept);
+
+  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, footer);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -426,6 +445,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
       case "library": return actions.openLibrary();
       case "create-new": return actions.createNew();
+      case "store-accept": return actions.acceptSidebar?.();
     }
     if (tabId) {
       actions.activate(tabId, event.altKey);
@@ -720,6 +740,11 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     });
     setTheme(mediaControls.element, activePage.theme);
     setTheme(footer, activePage.theme);
+    toggle(sidebar, "loading", !!model.loading);
+    setAttr(sidebar, "aria-busy", String(!!model.loading));
+    setText(noticeText, kNotices[model.notice ?? ""] ?? "");
+    toggle(notice, "shown", !!noticeText.textContent);
+    toggle(accept, "hidden", model.notice !== "not-restored");
     if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
       hoveredPin = null;
     }

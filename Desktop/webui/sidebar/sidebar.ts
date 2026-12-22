@@ -213,6 +213,7 @@ const actions: SidebarActions = {
   },
   requestSpaceUnlock: () => sidebar.requestSpaceUnlock(),
   openLibrary: () => sidebar.openLibrary(),
+  acceptSidebar: () => sidebar.acceptSidebar(),
   createNew: () => sidebar.createNew(),
   toggleMute: id => sidebar.toggleMute(id),
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
@@ -452,6 +453,8 @@ page.showSidebar.addListener(model => {
     urlbarNewtab: model.urlbarNewtab,
     showNewTab: model.showNewTab,
     newTabTop: model.newTabTop,
+    loading: model.loading,
+    notice: model.notice,
   });
   if (model.revealFolder) {
     const label = root.querySelector(
