@@ -124,7 +124,7 @@
        if (browser != browser_) {
 --- a/chrome/browser/sessions/session_restore_delegate.cc
 +++ b/chrome/browser/sessions/session_restore_delegate.cc
-@@ -97,7 +97,9 @@
+@@ -97,8 +97,14 @@
    web_contents_vector.reserve(tabs.size());
    for (const auto& tab : tabs) {
      CHECK(tab.contents());
@@ -133,8 +133,13 @@
 +      web_contents_vector.push_back(tab.contents());
 +    }
    }
++  // Every restored tab can be one that waits for its first use.
++  if (web_contents_vector.empty()) {
++    return;
++  }
    performance_manager::policies::ScheduleLoadForRestoredTabs(
        std::move(web_contents_vector));
+ }
 --- a/chrome/browser/prefs/session_startup_pref.cc
 +++ b/chrome/browser/prefs/session_startup_pref.cc
 @@ -66,14 +66,10 @@

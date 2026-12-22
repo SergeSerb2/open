@@ -9,6 +9,7 @@
 #include "open/sidebar.mojom.h"
 
 class BrowserView;
+class SkBitmap;
 
 namespace views {
 class View;
@@ -18,6 +19,12 @@ class Widget;
 namespace open_desktop {
 
 struct MoveTarget;
+
+// For the automation socket. Render the image without starting a system drag.
+SkBitmap TabDragPictureForTesting(BrowserView* view,
+                                  const std::string& id,
+                                  int width,
+                                  int height);
 
 // The part of a sidebar drag that the sidebar page cannot do: outside the
 // page, over the web pages and in other windows. See

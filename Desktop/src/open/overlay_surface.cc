@@ -52,7 +52,12 @@ void SetInputRects(content::WebContents* contents,
 }
 #endif
 
-void ReloadAfterCrash(content::WebContents* contents) {
+void ReloadAfterCrash(content::WebContents* contents,
+                      base::TerminationStatus status) {
+  // Chromium itself ends the processes at quit. The native window is already
+  // gone then, so a new document would have nothing to draw in.
+  if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION)
+    return;
   // Leave the observer notification before starting the replacement load.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(
@@ -135,9 +140,9 @@ std::optional<std::vector<gfx::RectF>> OverlaySurface::InputRects() const {
 }
 
 void OverlaySurface::PrimaryMainFrameRenderProcessGone(
-    base::TerminationStatus) {
+    base::TerminationStatus status) {
   Conceal();
-  ReloadAfterCrash(web_contents());
+  ReloadAfterCrash(web_contents(), status);
 }
 
 BEGIN_METADATA(OverlaySurface)

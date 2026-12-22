@@ -97,12 +97,12 @@ export class Away {
 
   constructor(private device: Device, private parts: Parts, private tall: number, private others: typeof FLEET) {
     this.hues = hues(others);
-    const {gl} = device;
     this.hull = device.grid(128, HEM + 96);
     this.fleet = device.grid(FLEET_COLUMNS, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(SAIL_CELLS[0], SAIL_CELLS[1]);
-    this.pages = [device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE)];
+    // White cloth until there is a picture.
+    this.pages = [device.picture(new ImageData(new Uint8ClampedArray([255, 252, 245, 255]), 1, 1), 1, 1)];
   }
 
   show(picture: TexImageSource, width: number, height: number, page = 0) {

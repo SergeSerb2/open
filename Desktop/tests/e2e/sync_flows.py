@@ -1,4 +1,4 @@
-"""Headless device sync regressions through the Open Desktop automation socket.
+"""Device sync regressions through the Open Desktop automation socket.
 
 Run sync_flows.py --open-binary /path/to/chrome [--with-negative] [flow ...].
 Each run uses a new profile, a loopback server and the real tab strip.
@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import json
+import sys
 import traceback
 import uuid
 from pathlib import Path
@@ -859,7 +860,9 @@ def main():
             fixtures = FixtureServer()
             browser = OpenBackend(
                 args.open_binary,
-                extra_args=["--headless", "--screen-info={3200x2000}"],
+                # The removal confirmation needs a Mac window to receive Enter.
+                extra_args=[] if sys.platform == "darwin" and name == "space_removal"
+                else ["--headless", "--screen-info={3200x2000}"],
                 fixture_origin=fixtures.origin,
                 log_dir=args.out_dir / label,
             )

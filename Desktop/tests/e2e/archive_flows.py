@@ -144,7 +144,12 @@ class Flows:
                         assert "error" not in message, message
                         return message["result"]
 
-            yield method
+            # The caller can still hold method after the context exits.
+            # Its buffered reader keeps the debugger attached until closed.
+            try:
+                yield method
+            finally:
+                stream.close()
 
     # What leaves
 
@@ -245,7 +250,10 @@ class Flows:
         tab = self.open("sound", path="media")
         self.call("tab.activate", window=self.window, tab=tab)
         self.click(tab, "#play")
-        self.because(tab, "Tab is playing audio", "on-screen")
+        # On screen wins over audio in the archive rules. Wait for the
+        # actual audio signal in the background before advancing the clock.
+        self.call("tab.activate", window=self.window, tab=self.root)
+        self.because(tab, "Tab is playing audio")
         self.keeps(tab, "Tab is playing audio")
         self.eval(tab, "document.getElementById('player').pause(); 0")
         self.because(tab, "Tab has recently played audio")
@@ -254,25 +262,38 @@ class Flows:
         self.advance(13)
         self.gone(tab)
 
-    def capture(self, js, *reasons):
-        tab = self.open("capture")
+    def capture(self, js, kind, *, display=False):
+        # MediaDevices requires a secure context. The fixture server binds
+        # to loopback, but an HTTP fixture.test origin is not trustworthy.
+        url = f"{self.fixtures.loopback_origin}/p/capture"
+        tab = self.call("tab.open", window=self.window, url=url, foreground=True)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
+        assert self.eval(tab, "isSecureContext && !!navigator.mediaDevices")
         self.button(tab, js + ".then(s => { window.stream = s; })")
         wait_until(lambda: self.eval(tab, "Boolean(window.stream)"), timeout=10, what="capture")
-        self.keeps(tab, *reasons)
+        # A live MediaStreamTrack registers kWebRTC. Archive checks this
+        # before Chromium's discard reasons, so all three report "call".
+        def track():
+            return self.eval(tab, """stream.getTracks().map(t =>
+                [t.kind, t.readyState, !!t.getSettings().displaySurface])""")
+
+        assert track() == [[kind, "live", display]], track()
+        self.keeps(tab, "call")
+        assert track() == [[kind, "live", display]], track()
         self.eval(tab, "stream.getTracks().forEach(t => t.stop()); 0")
+        assert self.eval(tab, "stream.getTracks().every(t => t.readyState === 'ended')")
         time.sleep(1)
         self.advance(13)
         self.gone(tab)
 
     def camera(self):
-        self.capture("navigator.mediaDevices.getUserMedia({video: true})", "Tab is capturing video")
+        self.capture("navigator.mediaDevices.getUserMedia({video: true})", "video")
 
     def microphone(self):
-        self.capture("navigator.mediaDevices.getUserMedia({audio: true})", "Tab is capturing audio")
+        self.capture("navigator.mediaDevices.getUserMedia({audio: true})", "audio")
 
     def screen(self):
-        self.capture("navigator.mediaDevices.getDisplayMedia({video: true})", "capture",
-                     "Tab is currently capturing a display", "Tab is currently capturing a window")
+        self.capture("navigator.mediaDevices.getDisplayMedia({video: true})", "video", display=True)
 
     def web_call(self):
         tab = self.open("call")
@@ -314,11 +335,12 @@ class Flows:
         assert tab in self.tabs(), "a loading tab left"
 
     def form(self):
-        tab = self.open("form")
-        self.eval(tab, "document.body.insertAdjacentHTML('afterbegin', '<input id=field>'); 0")
-        self.call("tab.activate", window=self.window, tab=tab)
-        self.click(tab, "#field")
-        self.call("input.type", window=self.window, text="half a sentence", surface="page")
+        tab = self.open("form", foreground=True)
+        self.click(tab, "#draft")
+        wait_until(lambda: self.eval(tab, "document.activeElement.id") == "draft",
+                   timeout=4, what="focused draft field")
+        self.call("input.type", window=self.window, text="half a sentence")
+        assert self.eval(tab, "document.querySelector('#draft').value") == "half a sentence"
         self.keeps(tab, "Tab has form interactions")
 
     def given_file(self):
@@ -330,6 +352,7 @@ class Flows:
         with self.devtools(self.fixtures.url("p/upload")) as page:
             element = page("Runtime.evaluate", expression="document.getElementById('file')")["result"]
             page("DOM.setFileInputFiles", files=[str(file)], objectId=element["objectId"])
+        assert self.eval(tab, "document.querySelector('#file').files[0].name") == file.name
         self.because(tab, "Tab has form interactions")
         self.keeps(tab, "Tab has form interactions")
         # The next document has nothing to send.
@@ -391,7 +414,9 @@ class Flows:
         self.gone(control)
         assert {left, right} <= self.tabs(), "a pane on screen left"
         assert self.call("archive.keeps", tab=right)["reason"] == "on-screen"
-        self.call("tab.activate", window=self.window, tab=self.root)
+        # The old root was in the background for 13 hours, like the control.
+        self.gone(self.root)
+        self.open("after-split", foreground=True)
         self.advance(13)
         self.gone(left)
         assert right not in self.tabs(), "half a split stayed"
@@ -463,6 +488,7 @@ class Flows:
         first, second, third = (self.open(name) for name in ("one", "two", "three"))
         self.call("tab.navigate", tab=second, url=self.fixtures.url("h/1"))
         self.browser.wait_for_load(second, expected_url=self.fixtures.url("h/1"))
+        self.call("tab.activate", window=self.window, tab=second)
         self.click(second, "#next")
         self.browser.wait_for_load(second, expected_url=self.fixtures.url("h/2"))
         before = self.order()
@@ -519,8 +545,10 @@ class Flows:
         self.advance(13)
         self.gone(tab)
         self.call("input.key", window=self.window, chord="Accel+Shift+T")
-        self.browser.wait_for_load(active_tab_id(self.browser, self.window),
-                                   expected_url=self.fixtures.url("p/stale"))
+        reopened = wait_until(lambda: (t := active_tab_id(self.browser, self.window))
+                             and t != self.root and t, timeout=5, what="reopened tab selected")
+        self.browser.wait_for_load(reopened, expected_url=self.fixtures.url("p/stale"))
+        assert not self.rows(text="stale"), "the reopened tab stayed in the Archive"
 
     def restored_then_closed(self):
         """A restored tab has one entry, and that shows its last page."""
@@ -629,7 +657,11 @@ class Flows:
         self.call("library.toggle", window=self.window, tab="history")
         url = self.fixtures.url("p/forget")
         lib_click(self.browser, self.window, f'.history-row[data-url="{url}"] .history-forget-btn')
-        lib_click(self.browser, self.window, "#confirm-ok")
+        # Only Forget Site asks for confirmation. Verify the single URL
+        # disappeared from history as well as from the Archive.
+        wait_until(lambda: all(row["url"] != url for row in self.call(
+            "library.history_items", window=self.window, closed_tabs=False)),
+            timeout=6, what="forgotten URL removed from History")
         wait_until(lambda: not self.rows(text="forget"), timeout=10, what="entry follows the history")
         assert self.rows(text="remember"), "deleting one page deleted the others"
 

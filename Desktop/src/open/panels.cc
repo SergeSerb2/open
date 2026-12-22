@@ -97,6 +97,8 @@
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/universal_optout/prefs.h"
+#include "components/viz/common/frame_sinks/copy_output_request.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/download_manager.h"
@@ -108,6 +110,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/archive.h"
@@ -131,7 +134,10 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/compositor/layer.h"
+#include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/widget/widget_observer.h"
@@ -173,6 +179,18 @@ constexpr Label kPanes[] = {
     {"links", "Links"},       {"search", "Search"},
     {"language", "Language"}, {"shortcuts", "Shortcuts"},
     {"agents", "Agents"},     {"advanced", "Advanced"}};
+// A copy of what `layer` shows, without the part in `skipped`.
+std::unique_ptr<ui::Layer> CopyLayers(ui::Layer* layer,
+                                      const ui::Layer* skipped) {
+  auto copy = layer->Mirror();
+  for (ui::Layer* child : layer->children()) {
+    // The new parent owns it (LayerTreeOwner).
+    if (child != skipped)
+      copy->Add(CopyLayers(child, skipped).release());
+  }
+  return copy;
+}
+
 constexpr auto kWelcome =
     std::to_array<Label>({{"splash", "Welcome to Open"},
                           {"import", "Make yourself at home"},
@@ -3785,6 +3803,13 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
     Update();
     return;
   }
+  if (!settled_)
+    Settle();
+  Leave();
+}
+
+void Panel::Settle() {
+  settled_ = true;
   auto* browser = window();
   auto* strip = browser->GetTabStripModel();
   auto* starter = strip->GetActiveTab();
@@ -3833,7 +3858,62 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
   }
   if (starter && !starter->IsPinned() && !ZenSidebarAdded())
     (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
-  Leave();
+}
+
+void Panel::Land(LandCallback callback) {
+  if (section_ != "finish" || settled_)
+    return std::move(callback).Run(std::nullopt);
+  landing_ = mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback),
+                                                         std::nullopt);
+  Settle();
+  if (zen_result_) {
+    if (const auto* space =
+            WindowSpaces::From(window()).Find(zen_result_->space))
+      ActivateSpace(window(), *space);
+  }
+  // The sidebar and the page get their final size below the setup.
+  owner()->InvalidateLayout();
+#if BUILDFLAG(IS_MAC)
+  owner()->GetWidget()->LayoutRootViewIfNecessary();
+  RaiseNativeView(web_contents());
+#endif
+  // The balloon carries the picture into view after about four seconds. The
+  // sidebar has this time to draw the new tabs.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&Panel::Portray, weak_.GetWeakPtr()),
+      base::Milliseconds(1500));
+}
+
+void Panel::Portray() {
+  auto* window_layer = GetWidget()->GetLayer();
+  portrait_ =
+      std::make_unique<ui::LayerTreeOwner>(CopyLayers(window_layer, layer()));
+  // A request draws a hidden layer for its own picture only.
+  portrait_->root()->SetVisible(false);
+  window_layer->Add(portrait_->root());
+  portrait_->root()->RequestCopyOfOutput(
+      std::make_unique<viz::CopyOutputRequest>(
+          viz::CopyOutputRequest::ResultFormat::RGBA,
+          viz::CopyOutputRequest::ResultDestination::kSystemMemory,
+          base::BindOnce(&Panel::Portrayed, weak_.GetWeakPtr())));
+}
+
+void Panel::Portrayed(std::unique_ptr<viz::CopyOutputResult> result) {
+  portrait_.reset();
+  auto access = result->ScopedAccessSkBitmap();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(
+          [](const SkBitmap& bitmap) -> std::optional<std::string> {
+            if (!bitmap.readyToDraw())
+              return std::nullopt;
+            auto bytes = gfx::PNGCodec::FastEncodeBGRASkBitmap(bitmap, true);
+            if (!bytes)
+              return std::nullopt;
+            return "data:image/png;base64," + base::Base64Encode(*bytes);
+          },
+          access.GetOutScopedBitmap()),
+      std::move(landing_));
 }
 
 void Panel::Back() {
@@ -3900,7 +3980,7 @@ void Panels::MaybeWelcome() {
   prefs->SetBoolean(kSeen, true);
   if (command->HasSwitch("headless") && !command->HasSwitch("automation-socket"))
     return;
-  owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1200, 720)));
+  owner_->GetWidget()->SetBounds(Centered(owner_, gfx::Size(1440, 900)));
   Show("welcome");
 }
 

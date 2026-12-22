@@ -78,7 +78,7 @@ class Reveal:
         self.call = browser.call
         self.out = out
         self.window, self.space, _ = bootstrap_start(browser, fixtures)
-        self.url = fixtures.url("p/reveal")
+        self.url = f"{fixtures.loopback_origin}/p/reveal"
         self.tab = self.call("tab.open", window=self.window, space=self.space,
                              url=self.url, foreground=True)["tab"]
         browser.wait_for_load(self.tab, expected_url=self.url)
@@ -135,6 +135,8 @@ class Reveal:
 
         # A second key press during the reveal turns the sidebar around.
         self.key(SHOW)
+        wait_until(lambda: away < self.reveal()["card_offset"] < 0,
+                   interval=.005, timeout=2, what="first motion before reversal")
         self.key(SHOW)
         self.until("hidden")
         turned = [f["card"] for f in same_offset(self.frames())]
@@ -209,6 +211,10 @@ class Reveal:
             self.key(SHOW)
             self.until("hidden")
         same_offset(self.frames())
+        # page.eval only addresses a visible sidebar. The listener has run
+        # throughout the hides and this final reveal.
+        self.key(SHOW)
+        self.until("shown")
         assert self.sidebar("window.__seen") == 0
         self.sidebar("document.dispatchEvent(new Event('visibilitychange')); true")
         if self.sidebar("window.__seen") != 1:
@@ -318,6 +324,7 @@ class Reveal:
 
     # A bubble below the header holds the sidebar open until it closes.
     def bubble(self):
+        assert self.page("isSecureContext && !!navigator.geolocation")
         self.compact()
         self.key(SHOW)
         self.until("shown")
@@ -370,8 +377,8 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-            extra_args=["--headless", "--screen-info={3200x2000}"] +
-                       (["--force-prefers-reduced-motion"] if name == "reduced" else []),
+            extra_args=[] if name == "bubble" else ["--headless", "--screen-info={3200x2000}"],
+            omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
         try:
             browser.launch()

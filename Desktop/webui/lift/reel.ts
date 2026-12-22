@@ -12,7 +12,7 @@ export const FULL_ROOM: Eye = {at: [.35, 2.6, 1.75], look: [-1.3, 16, 4.6], up: 
 const TUNNEL: Eye = {at: [.7, 2.3, .8], look: [-2.4, 7.4, 9.4], up: [0, 0, 1], tall: .62};
 
 export function between(a: Eye, b: Eye, t: number): Eye {
-  return {at: blend(a.at, b.at, t), look: blend(a.look, b.look, t), up: blend(a.up, b.up, t) as Vec, tall: mix(a.tall, b.tall, t)};
+  return {at: blend(a.at, b.at, t), look: blend(a.look, b.look, t), up: blend(a.up, b.up, t), tall: mix(a.tall, b.tall, t)};
 }
 
 export function opening(t: number): {weather: Partial<Weather>, eye: Eye} {
@@ -79,7 +79,7 @@ export function arrival(t: number, square: Eye): {weather: Partial<Weather>, eye
 // change, the burner fires, and the sail becomes the window.
 export const PLAY = 11.4, BURN = 21.6, LANDED = BURN + 15.2;
 export const MORNING = STRIPES;
-export const EVENING = ['#0f8f8c', '#fff3dc', '#5a48b8', '#fff3dc', '#0f8f8c', '#ffb52b', '#fff3dc', '#5a48b8'];
+export {EVENING} from './tokens.js';
 
 export function journey(t: number, square: Eye) {
   return t < BURN ? opening(t) : arrival(t - BURN, square);

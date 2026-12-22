@@ -38,7 +38,6 @@
 #include "services/network/public/mojom/early_hints.mojom.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "third_party/blink/public/common/loader/url_loader_throttle.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "url/gurl.h"
@@ -80,6 +79,19 @@ void Block(ClientRemote client) {
   mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
       ->OnComplete(
           network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
+}
+
+// `from` answered with a redirect to `change.url`. On the same site this belongs
+// to the request that went there, and only a No stops it. To another site it is
+// a new request, and `from` sends it.
+Verdict CheckRedirect(Control* control,
+                      const url::Origin& from,
+                      Change& change) {
+  if (from != url::Origin::Create(change.url)) {
+    change.from = from;
+    return control ? control->Check(change) : Verdict::kBlock;
+  }
+  return control && control->Refuses(change) ? Verdict::kBlock : Verdict::kPass;
 }
 
 // Follows a request that can change something while its action runs. A redirect
@@ -127,12 +139,10 @@ class Redirects : public network::mojom::URLLoaderClient {
                          network::mojom::URLResponseHeadPtr head) override {
     const auto from = url::Origin::Create(change_.url);
     change_.url = info.new_url;
-    if (net::HttpUtil::IsMethodSafe(info.new_method) ||
-        from == url::Origin::Create(info.new_url)) {
+    if (net::HttpUtil::IsMethodSafe(info.new_method)) {
       return client_->OnReceiveRedirect(info, std::move(head));
     }
-    const Verdict verdict =
-        control_ ? control_->Check(change_) : Verdict::kBlock;
+    const Verdict verdict = CheckRedirect(control_.get(), from, change_);
     auto next = base::BindOnce(&Redirects::OnAnswer, weak_.GetWeakPtr(), info,
                                std::move(head));
     if (verdict == Verdict::kAsk) {
@@ -234,7 +244,8 @@ class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
           .url = request.url,
           .from = request.request_initiator.value_or(origin_),
           .ping = IsType(request, Type::kPing) ||
-                  IsType(request, Type::kCspReport)};
+                  IsType(request, Type::kCspReport) ||
+                  request.is_fetch_later_api};
       const auto [control, verdict] = Judge(change);
       if (verdict == Verdict::kBlock) {
         return Block(std::move(client));
@@ -308,24 +319,27 @@ class HoldingThrottle : public content::NavigationThrottle {
  private:
   ThrottleCheckResult Check(bool redirected) {
     auto* handle = navigation_handle();
-    const GURL last = std::exchange(url_, handle->GetURL());
-    // A redirect can turn it into a GET. On the same site it goes on.
-    if (!handle->IsPost() ||
-        (redirected &&
-         url::Origin::Create(last) == url::Origin::Create(url_))) {
-      return PROCEED;
+    const auto last = url::Origin::Create(change_.url);
+    change_.url = handle->GetURL();
+    change_.caused = redirected;
+    if (!handle->IsPost()) {
+      return PROCEED;  // A redirect can turn it into a GET.
     }
-    const Change change{.url = url_,
-                        .from = handle->GetInitiatorOrigin().value_or(
-                            url::Origin::Create(url_)),
-                        .caused = redirected};
-    switch (control_ ? control_->Check(change) : Verdict::kBlock) {
+    Verdict verdict = Verdict::kBlock;
+    if (redirected) {
+      verdict = CheckRedirect(control_.get(), last, change_);
+    } else if (control_) {
+      change_.from = handle->GetInitiatorOrigin().value_or(
+          url::Origin::Create(change_.url));
+      verdict = control_->Check(change_);
+    }
+    switch (verdict) {
       case Verdict::kPass:
         return PROCEED;
       case Verdict::kBlock:
         return CANCEL_AND_IGNORE;
       case Verdict::kAsk:
-        control_->Ask(change, base::BindOnce(&HoldingThrottle::OnAnswer,
+        control_->Ask(change_, base::BindOnce(&HoldingThrottle::OnAnswer,
                                              weak_.GetWeakPtr()));
         return DEFER;
     }
@@ -340,18 +354,8 @@ class HoldingThrottle : public content::NavigationThrottle {
   }
 
   const base::WeakPtr<Control> control_;
-  GURL url_;
+  Change change_;
   base::WeakPtrFactory<HoldingThrottle> weak_{this};
-};
-
-// The browser itself sends a fetchLater(), often after its page is gone.
-class LaterThrottle : public blink::URLLoaderThrottle {
- public:
-  void WillStartRequest(network::ResourceRequest* request, bool*) override {
-    if (request->is_fetch_later_api && KindOf(*request)) {
-      delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
-    }
-  }
 };
 
 // The control of the tab that wants a new connection for messages. Nobody can
@@ -412,18 +416,6 @@ void RestartWorkers(content::BrowserContext* context) {
           workers->StopAllServiceWorkersForStorageKey(key);
         }
       });
-}
-
-std::unique_ptr<blink::URLLoaderThrottle> MaybeStopFetchLater(
-    content::BrowserContext* context,
-    content::FrameTreeNodeId frame) {
-  auto* contents = content::WebContents::FromFrameTreeNodeId(frame);
-  auto* control = contents ? Control::FromWebContents(contents) : nullptr;
-  // Without a tab, nobody knows any more whose request it is.
-  if (contents ? control && control->held() : HasActors(context)) {
-    return std::make_unique<LaterThrottle>();
-  }
-  return nullptr;
 }
 
 bool ChecksConnections(content::RenderFrameHost* frame) {

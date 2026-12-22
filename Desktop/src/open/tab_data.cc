@@ -1453,17 +1453,25 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
 }
 
 OpenTabData::~OpenTabData() {
-  const std::string id = id_.AsLowercaseString();
   Index().erase({profile_, id_});
-  for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (auto* spaces = WindowSpaces::MaybeFrom(window)) {
-      if (spaces->placeholder_tab() == id) {
-        spaces->ClearPlaceholder(window);
-      } else if (spaces->synced()) {
-        spaces->NotifyChanged();
-      }
-    }
-  }
+  // The strip still has this tab, now without its data. Listeners read whole
+  // strips, so tell them when the tab is gone. A strip that is empty by then
+  // belongs to a window that closes.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](const std::string& id) {
+            for (auto* window : GetAllBrowserWindowInterfaces()) {
+              auto* spaces = WindowSpaces::MaybeFrom(window);
+              if (!spaces || window->GetTabStripModel()->empty())
+                continue;
+              if (spaces->placeholder_tab() == id)
+                spaces->ClearPlaceholder(window);
+              else if (spaces->synced())
+                spaces->NotifyChanged();
+            }
+          },
+          id_.AsLowercaseString()));
 }
 
 OpenTabData& OpenTabData::From(tabs::TabInterface* tab) {

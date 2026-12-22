@@ -64,6 +64,7 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 #include "ui/views/animation/bounds_animator.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
@@ -388,15 +389,22 @@ bool MoveToNewWindow(const Drag& drag, const gfx::Point& point) {
   return true;
 }
 
+gfx::Size PictureSize(int width, int height) {
+  return gfx::Size(std::clamp(width, 32, 400), std::clamp(height, 32, 400));
+}
+
+float PictureScale(BrowserView* view) {
+  return display::Screen::Get()
+      ->GetDisplayNearestWindow(view->GetWidget()->GetNativeWindow())
+      .device_scale_factor();
+}
+
 // The dragged row for the system drag. The page draws its own one.
 gfx::ImageSkia Picture(BrowserView* view,
                        const Drag& drag,
                        const gfx::Size& size) {
-  auto* widget = view->GetWidget();
   const bool dark = IsDarkTheme(view->GetNativeTheme());
-  const float scale = display::Screen::Get()
-                          ->GetDisplayNearestWindow(widget->GetNativeWindow())
-                          .device_scale_factor();
+  const float scale = PictureScale(view);
   gfx::Canvas canvas(size, scale, /*is_opaque=*/false);
   cc::PaintFlags flags;
   flags.setAntiAlias(true);
@@ -539,8 +547,7 @@ mojom::DragEnd RunDrag(BrowserView* view,
   std::optional<SplitPlace> place;
   {
     const auto areas = CoverPages(drag, &place);
-    const gfx::Size size(std::clamp(picture.width, 32, 400),
-                         std::clamp(picture.height, 32, 400));
+    const auto size = PictureSize(picture.width, picture.height);
     const gfx::Vector2d pointer(std::clamp(picture.grab_x, 0, size.width()),
                                 std::clamp(picture.grab_y, 0, size.height()));
     widget->RunDragDropLoop(
@@ -684,6 +691,18 @@ std::string OpenAt(Window* window,
 }
 
 }  // namespace
+
+SkBitmap TabDragPictureForTesting(BrowserView* view,
+                                  const std::string& id,
+                                  int width,
+                                  int height) {
+  Drag drag{.ids = {id}, .source = view->browser()->GetWeakPtr()};
+  if (TabsOf(drag).empty())
+    return {};
+  return Picture(view, drag, PictureSize(width, height))
+      .GetRepresentation(PictureScale(view))
+      .GetBitmap();
+}
 
 std::unique_ptr<views::Widget> ShowPlace(views::View* pane) {
   gfx::Rect bounds = pane->GetBoundsInScreen();

@@ -79,7 +79,7 @@ class Session {
   void OnLine(std::string line);
   void Next();
   void Respond(int id, State result);
-  void Cancel(int id, bool pressed);
+  void Cancel(int id);
   bool Runs(int id) const { return busy_ && command_ == id; }
   void Hello(const Dict& args, Reply reply);
   void Welcome(std::string key, Reply reply);

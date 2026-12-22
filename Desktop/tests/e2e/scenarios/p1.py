@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import plistlib
 import sqlite3
 import sys
 import tempfile
@@ -2586,8 +2587,13 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         ctx.assert_eq(st1["stage"], "splash", "first launch starts with the introduction")
     if st1["stage"] == "splash":
         if ctx.is_open():
-            ctx.assert_true(panel_read(b, w1, "welcome", "!!document.querySelector('.dawn .sun')"),
-                            "splash artwork rendered")
+            # The question is on the display first.
+            ctx.assert_true(wait_until(lambda: panel_read(b, w1, "welcome", "!!document.querySelector('.scene canvas, .scene img')"),
+                                       timeout=5.0, interval=0.1, what="the balloon"),
+                            "the balloon or its still picture is behind the first question")
+            ctx.assert_true(panel_read(b, w1, "welcome",
+                                       "Array.from(document.fonts).some(f => f.family.includes('Dela Gothic One') && f.status === 'loaded')"),
+                            "the headings have their own font")
             panel_click(b, w1, "welcome", ".primary")
         else:
             b.call("welcome.advance", window=w1)
@@ -2648,15 +2654,14 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
         if page == "colors":
             ctx.assert_true(panel_read(b, w1, "welcome",
                             "!!document.querySelector('.steps[aria-label]')"), "setup progress rendered")
-            click('[aria-label="Sky"]')
+            click('input[value="#5ca4e0"]')
             # Native input dispatch can return before the renderer handles the click.
-            wait_until(lambda: panel_read(b, w1, "welcome", """document.querySelector(
-                '[aria-label="Sky"]').ariaPressed === 'true' && getComputedStyle(document.querySelector(
-                '.space-preview')).getPropertyValue('--space-color').trim() === '#556aac'"""),
-                       what="chosen color reaches the preview")
+            wait_until(lambda: panel_read(b, w1, "welcome",
+                       """document.querySelector('input[value="#5ca4e0"]').checked"""),
+                       what="the picker shows the chosen color")
             state = wait_until(lambda: st if (st := b.call("welcome.state", window=w1)).get("user_color")
-                               == 0x556AAC else None, what="theme service applied color")
-            ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [85, 106, 172],
+                               == 0x5CA4E0 else None, what="theme service applied color")
+            ctx.assert_eq(json.loads(state["space_theme"])["gradientColors"][0]["c"], [92, 164, 224],
                           "Space stores the chosen color")
         if page == "search":
             provider = panel_read(b, w1, "welcome", """document.querySelector(
@@ -2670,25 +2675,21 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             wait_until(lambda: panel_read(b, w1, "welcome",
                        """document.querySelector('.choice[data-id="2"]').ariaPressed === 'true'"""),
                        what="Essential selected before Skip")
-            ctx.assert_eq(panel_read(b, w1, "welcome", "document.querySelectorAll('.mini-pins span').length"),
-                          1, "preview adds the chosen Essential")
-            skipped = change("aside button:nth-last-child(2)", page)
+            skipped = change(".pass", page)
             ctx.assert_eq(skipped["page_id"], "default-browser", "Skip advances past Essentials")
-            change("aside button:first-child", "default-browser")
+            change(".back", "default-browser")
             ctx.assert_eq(panel_read(b, w1, "welcome",
                           "document.querySelectorAll('.essentials [aria-pressed=true]').length"),
                           0, "Skip clears the previous selection")
             for index in (0, 1):
                 click(f'.choice[data-id="{index}"]')
         if page == "finish":
-            ctx.assert_eq(panel_read(b, w1, "welcome", "document.querySelectorAll('.mini-pins span').length"),
-                          2, "final preview reflects changes after Back")
             click(".primary")
-            # The final click destroys the panel and its Mojo channel. Observe
-            # completion through the browser before asking for the closed state.
+            # The window gets ready below the balloon, which flies for 15 seconds.
             wait_until(lambda: len(b.call("sidebar.tree", window=w1)["essentials"]) == 2,
                        what="selected Essentials created")
-            cur = b.call("welcome.state", window=w1)
+            cur = wait_until(lambda: None if (st := b.call("welcome.state", window=w1))["active"] else st,
+                             timeout=30.0, what="the balloon lands and the setup closes")
             continue
         cur = change(".primary", page)
         if page == "search":
@@ -2700,7 +2701,7 @@ def p1_15_welcome_onboarding_flow(b: Any, fx: FixtureServer, ctx: ScenarioContex
             click('[data-id="allow"]')
             allowed = change(".primary", "block-ads")
             ctx.assert_eq(allowed["ads_blocked"], False, "allow applied in the browser")
-            change("aside button:first-child", "essentials")
+            change(".back", "essentials")
             click('[data-id="block"]')
             cur = change(".primary", "block-ads")
             ctx.assert_eq(cur["ads_blocked"], True, "blocking enabled in the browser")
@@ -3607,27 +3608,39 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
                             what="license opened in browser tab")
         b.wait_for_load(opened, expected_url="chrome://credits/")
         ctx.assert_true(b.call("about.state")["rendered"], "link preserved dialog")
-        update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
-            const state = document.querySelector('main').dataset.page;
-            const update = document.querySelector('.update');
-            if (!state || update?.dataset.state !== state || !update.textContent) return null;
-            return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
-        })()"""), timeout=12, what="platform updater returned a visible state")
+        # About B5 hides the row when there is no updater. Decide from
+        # the build itself so a missing row on a packaged app still fails.
+        packaged = True
         if sys.platform == "darwin":
-            labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
-                      "ready": "Update ready", "blocked": "Updates blocked by policy",
-                      "failed": "Update failed", "available": "Update available",
-                      "applying": "Applying update…"}
-            if update[0] == "downloading":
-                ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
-                                "updater shows download progress", actual=update)
-            else:
-                ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
-            if update[0] == "failed":
-                ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+            info = b.binary_path.parent.parent / "Info.plist"
+            packaged = "SUPublicEDKey" in plistlib.loads(info.read_bytes())
+        if not packaged:
+            ctx.assert_eq(panel_read(b, w1, "about", """[
+                document.querySelector('main').dataset.page,
+                document.querySelectorAll('.update').length]"""),
+                ["", 0], "unpackaged Mac build shows no update status or action")
         else:
-            ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
-                          "installed update reaches About through the platform updater")
+            update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
+                const state = document.querySelector('main').dataset.page;
+                const update = document.querySelector('.update');
+                if (!state || update?.dataset.state !== state || !update.textContent) return null;
+                return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
+            })()"""), timeout=12, what="platform updater returned a visible state")
+            if sys.platform == "darwin":
+                labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
+                          "ready": "Update ready", "blocked": "Updates blocked by policy",
+                          "failed": "Update failed", "available": "Update available",
+                          "applying": "Applying update…"}
+                if update[0] == "downloading":
+                    ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
+                                    "updater shows download progress", actual=update)
+                else:
+                    ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
+                if update[0] == "failed":
+                    ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+            else:
+                ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
+                              "installed update reaches About through the platform updater")
 
     ctx.step("after_4")
     cl = b.call("about.close")

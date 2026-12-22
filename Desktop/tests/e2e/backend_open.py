@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -486,10 +485,9 @@ class OpenBackend:
             self._event_client.close()
             self._event_client = None
         if self._proc is not None:
-            if sys.platform == "win32":
-                self._proc.kill()
-            else:
-                os.kill(self._proc.pid, signal.SIGKILL)
+            # In crash flows poll() may already have reaped this child.
+            # Popen.kill() checks that the process is still ours.
+            self._proc.kill()
             self._proc.wait(timeout=15.0)
             self._proc = None
 

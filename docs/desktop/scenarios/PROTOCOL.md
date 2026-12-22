@@ -264,6 +264,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | Command | Args | Result |
 | --- | --- | --- |
 | `capture.window` | `window, path` | Writes a PNG of the whole window at its backing scale. Returns `{path, scale, layout}` (layout as `ui.layout`) |
+| `capture.tab_drag` | `window, tab, path` | Writes the native drag image of a visible tab row as a PNG. Uses the row's current size and the window's display scale. Does not start a system drag. |
 
 ### 7.8 Session durability
 

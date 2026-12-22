@@ -21,6 +21,9 @@ bool ValidSpace(const std::string& name,
                 const std::optional<std::string>& icon);
 using Panes = std::vector<tabs::TabInterface*>;
 Panes SidebarTabs(BrowserWindowInterface* window);
+// The same from a SidebarItems() list, which takes time to make.
+Panes SidebarTabs(BrowserWindowInterface* window,
+                  const std::vector<std::string>& items);
 // The IDs of the sidebar's tabs and folders, from top to bottom. The strips own
 // the order. With `strip_wins` false, the saved order overrides them.
 std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
@@ -28,8 +31,11 @@ std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
 // Saves the current order. Call before a tab changes strips, because its new
 // strip position does not say where it was.
 void SettleOrder(BrowserWindowInterface* window);
-// Moves the tabs of every strip into this order.
-void ApplyOrder(BrowserWindowInterface* window, std::vector<std::string> order);
+// Moves the tabs of every strip into this order. The others keep still when
+// only the `moved` tabs have a new place.
+void ApplyOrder(BrowserWindowInterface* window,
+                std::vector<std::string> order,
+                const Panes& moved = {});
 
 // For each container, or for all when the Spaces share them.
 inline constexpr size_t kEssentialsLimit = 12;
@@ -94,7 +100,8 @@ struct SpaceShortcutModifiers {
 SpaceShortcutModifiers GetSpaceShortcutModifiers();
 // The tab that a switch to `space` selects, or null for an empty Space.
 tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
-                                const Space& space);
+                                const Space& space,
+                                const Panes& tabs);
 void CycleSpace(BrowserWindowInterface* window, bool next);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
@@ -123,6 +130,9 @@ struct PinnedItem {
 };
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
+std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
+                                    const std::string& space,
+                                    const std::vector<std::string>& items);
 void ResetPin(tabs::TabInterface* tab, bool unload);
 
 // A tab of a deleted container does not load until the user agrees to open it

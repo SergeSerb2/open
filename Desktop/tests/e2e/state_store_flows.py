@@ -22,6 +22,9 @@ from scenarios.p1 import active_tab_id, lib_element, set_click
 from sync_flows import ControlFailure, new_id, record, remove, snapshot
 
 LOG_TO_STDERR = "--enable-logging=stderr"
+# Chromium's ProcessSingletonNotificationCallback rejects a second
+# launch if either process is headless. These flows open a second profile.
+MULTI_PROFILE = {"first_document", "loading", "profiles", "copied_store"}
 
 
 def outline(nodes):
@@ -34,6 +37,12 @@ def outline(nodes):
         else:
             result.append(node["tab"]["id"])
     return result
+
+
+def large_space_names(count):
+    # ValidSpace accepts up to 400 UTF-8 bytes per name. Use enough
+    # distinct, valid names to cross the session record limits.
+    return [f"{index:03} " + "x" * 396 for index in range(count)]
 
 
 def rewrite_session(path, change):
@@ -204,7 +213,7 @@ class Flows:
         before = {w["id"] for w in self.call("window.list")}
         subprocess.run([self.browser.binary_path, f"--user-data-dir={self.browser.profile_dir}",
                         "--profile-directory=Profile 1", "--no-first-run",
-                        "--no-default-browser-check", *self.browser.extra_args],
+                        "--no-default-browser-check", "--use-mock-keychain", *self.browser.extra_args],
                        timeout=30, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return wait_until(lambda: next((w["id"] for w in self.call("window.list")
                                         if w["id"] not in before), None),
@@ -1089,8 +1098,8 @@ class Flows:
         self.fault("slow-next-batch", 100)
         welcome("advance")
         wait_until(lambda: self.state()["state"] == "adding" and
-                   len(self.shape()["pages"]) == 10 and self.state()["committed"] == self.state()["dirty"],
-                   what="first ten pins")
+                   len(self.shape()["pages"]) == 5 and self.state()["committed"] == self.state()["dirty"],
+                   what="first five pins")
         [split] = json.loads(self.store.read_text())["splits"]
         a, b = split["tabs"]
         assert self.call("tab.get", tab=a)["split"] is None
@@ -1164,8 +1173,8 @@ class Flows:
         """R3.6. A mismatched window piece must not make a local pin shared."""
         shared = self.fill()
         local = self.call("window.new", synced=False)["window"]
-        for i in range(16):
-            space = self.call("space.create", window=local, name=str(i) + "x" * 3000)["space"]
+        for name in large_space_names(128):  # 50 KiB, more than one 32 KiB piece.
+            space = self.call("space.create", window=local, name=name)["space"]
         pin = self.page("local", window=local, space=space, foreground=True)
         self.call("tab.set_kind", tab=pin, kind="pinned")
         wait_durable(self.browser, [pin, self.root])
@@ -1237,8 +1246,8 @@ class Flows:
         """Findings 12 and 25: a large unsynced sidebar survives a crash and Recently Closed."""
         shape = self.fill()
         window = self.call("window.new", synced=self.negative)["window"]
-        # Chromium drops a value over 64 KB.
-        names = [f"{index:02} " + "x" * 3000 for index in range(25)]
+        # 75 KiB of names. Chromium drops a single value over 64 KiB.
+        names = large_space_names(192)
         for name in names:
             space = self.call("space.create", window=window, name=name)["space"]
         page = self.page("alone", space=space, window=window, foreground=True)
@@ -1406,7 +1415,8 @@ def main():
             fixtures = FixtureServer()
             browser = OpenBackend(
                 args.open_binary, fixture_origin=fixtures.origin, log_dir=args.out_dir / label,
-                extra_args=["--headless", "--screen-info={3200x2000}", LOG_TO_STDERR],
+                extra_args=[LOG_TO_STDERR] if name in MULTI_PROFILE else
+                           ["--headless", "--screen-info={3200x2000}", LOG_TO_STDERR],
             )
             try:
                 browser.launch()
