@@ -2069,6 +2069,15 @@ void LayoutOverlays(BrowserView* view) {
       surface->SetBoundsRect(view->GetLocalBounds());
       surface->Position();
     }
+#if BUILDFLAG(IS_MAC)
+    if (auto* little = host->panels.Find("little")) {
+      // The Back button is fixed to the leading edge of this WebUI.
+      little->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      auto bounds = view->GetLocalBounds();
+      bounds.Inset(gfx::Insets::TLBR(0, CaptionWidth(view), 0, 0));
+      little->SetBoundsRect(bounds);
+    }
+#endif
     host->reveal.Layout();
     host->SyncZOrder();
   }

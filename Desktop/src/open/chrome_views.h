@@ -29,6 +29,10 @@ class View;
 
 namespace open_desktop {
 
+inline constexpr int kToggleButtonId = 819530;
+inline constexpr int kBackButtonId = 819531;
+inline constexpr int kForwardButtonId = 819532;
+inline constexpr int kReloadButtonId = 819533;
 inline constexpr int kSiteButtonId = 819515;
 inline constexpr int kDeveloperMarkId = 819516;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);

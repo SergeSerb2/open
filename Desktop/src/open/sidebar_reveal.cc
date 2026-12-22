@@ -230,6 +230,9 @@ void SidebarReveal::Layout() {
 }
 
 void SidebarReveal::Apply() {
+#if BUILDFLAG(IS_MAC)
+  PositionWindowButtons();
+#endif
   // BrowserView destroys the header's layer when it takes the header back from
   // immersive fullscreen.
   if (auto* header = view_->top_container(); !header->layer()) {

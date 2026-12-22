@@ -8,6 +8,7 @@ a case that must fail, so a check that sees nothing cannot pass.
 """
 
 import argparse
+import sys
 import tempfile
 import time
 import traceback
@@ -114,6 +115,67 @@ class Reveal:
     def click_page(self, selector):
         self.call("input.click", window=self.window,
                   target={"surface": "page", "tab": self.tab, "selector": selector})
+
+    def window_buttons(self):
+        layout = lambda: self.call("ui.layout", window=self.window)
+
+        def check(hidden=False, fullscreen=False, menu=None, right=False):
+            frame = layout()
+            regions = frame["regions"]
+            buttons = frame["buttons"]
+            assert len(buttons) == 3, frame
+            assert frame["fullscreen"] == fullscreen, frame
+            assert all(b["visible"] == (not hidden and not fullscreen)
+                       for b in buttons), frame
+            if hidden:
+                assert not regions["sidebar"]["visible"], frame
+                return
+            if menu is not None:
+                assert regions["menu"]["visible"] == menu, frame
+            controls = [regions[k] for k in ("toggle", "back", "forward", "reload")]
+            assert all(c["visible"] and c["width"] >= 16 for c in controls), frame
+            if regions["menu"]["visible"]:
+                controls.insert(0, regions["menu"])
+            assert all(a["x"] + a["width"] <= b["x"]
+                       for a, b in zip(controls, controls[1:])), frame
+            if fullscreen:
+                return
+            for b in buttons:
+                assert b["width"] > 0 and b["height"] > 0 and b["x"] >= 0, frame
+                for c in controls:
+                    assert b["x"] + b["width"] <= c["x"], frame
+                    assert abs(b["y"] + b["height"]/2 - c["y"] - c["height"]/2) <= 1, frame
+                if right:
+                    assert b["y"] + b["height"] <= regions["content"]["y"], frame
+            assert controls[-1]["x"] + controls[-1]["width"] <= regions["sidebar"]["x"] + regions["sidebar"]["width"], frame
+
+        check()
+        self.call("sidebar.minimum_width", window=self.window)
+        wait_until(lambda: layout()["regions"]["sidebar"]["width"] <= 169,
+                   what="Mac minimum sidebar width")
+        check(menu=False)
+        for right in (False, True):
+            self.call("pref.set", name="sidebar.on_right", value=right)
+            wait_until(lambda: (layout()["regions"]["sidebar"]["x"] > 100) == right,
+                       what="sidebar side")
+            check(menu=right, right=right)
+            self.compact()
+            check(hidden=True)
+            self.key(SHOW)
+            self.until("shown")
+            check(right=right)
+            self.key(SHOW)
+            self.until("hidden")
+            check(hidden=True)
+            self.key(COMPACT)
+            self.until("docked")
+        self.call("pref.set", name="sidebar.on_right", value=False)
+        for full in (True, False):
+            self.key("Ctrl+Accel+F")
+            wait_until(lambda: layout()["fullscreen"] == full and
+                       layout()["regions"]["menu"]["visible"] == full,
+                       timeout=10, what="fullscreen transition")
+            check(fullscreen=full, menu=full)
 
     # Acceptance 1.
     def offsets(self):
@@ -362,6 +424,10 @@ FLOWS = {"offsets": Reveal.offsets, "right": Reveal.right,
          "bubble": Reveal.bubble, "reduced": Reveal.reduced}
 
 
+if sys.platform == "darwin":
+    FLOWS["window_buttons"] = Reveal.window_buttons
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-binary", required=True, type=Path)
@@ -377,7 +443,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-            extra_args=[] if name == "bubble" else ["--headless", "--screen-info={3200x2000}"],
+            extra_args=[] if name in ("bubble", "window_buttons") else ["--headless", "--screen-info={3200x2000}"],
             omit_args=() if name == "reduced" else ("--force-prefers-reduced-motion",),
         )
         try:
