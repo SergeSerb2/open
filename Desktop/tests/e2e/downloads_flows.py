@@ -6,6 +6,7 @@ Run downloads_flows.py --open-binary /path/to/chrome [flow ...].
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
@@ -357,11 +358,17 @@ class Flows:
             js=READ_LIBRARY_JS,
         )
 
-    def start_download(self, file_path: str, name: str, window=None):
+    def start_download(self, file_path: str, name: str, window=None, *, private_files=None):
         win = self.window if window is None else window
         url = self.dl.trigger_url(file_path, name)
         tab = self.call("tab.open", window=win, url=url)["tab"]
         self.browser.wait_for_load(tab, expected_url=url)
+        if private_files is not None:
+            # Chromium always asks Private windows where to save. Choose the
+            # test folder for this fixture page before the real link click.
+            page = private_files.enter_context(self.browser.devtools(url))
+            page("Page.setDownloadBehavior", behavior="allow",
+                 downloadPath=str(self.browser.profile_dir / "TestDownloads"))
         self.call(
             "input.click",
             window=win,
@@ -1150,8 +1157,11 @@ class Flows:
         private = self.open_private()
         priv_gate = self.dl.gate("privfile")
         norm_gate = self.dl.gate("normfile")
-        try:
-            self.start_download("/slow/privfile", "privfile.bin", window=private)
+        with ExitStack() as files:
+            files.callback(self.call, "window.close", window=private)
+            files.callback(norm_gate.release_all)
+            files.callback(priv_gate.release_all)
+            self.start_download("/slow/privfile", "privfile.bin", window=private, private_files=files)
             wait_until(lambda: priv_gate.started.is_set(), timeout=10, what="Private download started")
 
             wait_until(
@@ -1163,6 +1173,8 @@ class Flows:
             assert normal_state["ring"] is None and normal_state["badge"] is None, normal_state
 
             priv_gate.release_all()
+            saved = self.browser.profile_dir / "TestDownloads" / "privfile.bin"
+            wait_until(saved.is_file, timeout=10, what="Private download saved in the test folder")
             wait_until(
                 lambda: (s := self.read_library(private))
                 and s["ring"] is None
@@ -1208,10 +1220,6 @@ class Flows:
                 what="normal done dot cleared",
             )
             self.close_library(self.window)
-        finally:
-            priv_gate.release_all()
-            norm_gate.release_all()
-            self.call("window.close", window=private)
 
     def check_restored_history_download_resumed(self):
         """Item 5: restored resumable downloads stay silent on restart until resumed."""
@@ -1327,6 +1335,8 @@ def main() -> int:
             if name in windowed_flows
             else ["--headless", "--screen-info={1600x1000}"]
         )
+        if name == "private_window_isolation":
+            extra_args.append("--remote-debugging-port=0")
         browser = OpenBackend(
             args.open_binary,
             extra_args=extra_args,
