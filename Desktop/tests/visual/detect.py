@@ -10,6 +10,16 @@ A clip fails on:
   vanish   the page's magenta frame disappears while the step has it before and after
   reverse  an edge of the page or window moves back against its own direction
   lag      the page's edge trails the window's edge by more than 8 points
+  band     the settled page ends more than 8 points inside the pane it belongs to
+  plate    a Peek covers its whole rectangle without growing to it
+  snap     something that must move is at its end after fewer than 3 positions between
+
+The last three need to know what the step is for, so they run only where the journey
+says so in `Journey.expect`: `fills`, `grows`, `shrinks` and `moves`.
+
+In a step that must grow, shrink or move, two pages pass over each other. A flicker or
+a flash of up to 2 frames can then be the passing content. Such an event is marked
+`passing`: it does not fail the step, but the step cannot pass without a look at it.
 
 A clip with none of these passes only if the capture saw enough to say so: no two
 captured frames in the moving part may be more than 2 refreshes (17 ms at 120 Hz)
@@ -31,6 +41,7 @@ import numpy as np
 TILE = 4
 AWAY, BACK = 16, 5  # Tile color distance that counts as changed, and as returned.
 RETURN_MS = 130
+MIN_POSITIONS = 3  # Positions between start and end that make a movement.
 MIN_TILES = 40  # 640 px: a caret or a one-pixel line is smaller.
 FLASH_TILES = 500
 LZ4 = 0x100
@@ -129,9 +140,58 @@ def edges(picture: np.ndarray) -> dict[str, float] | None:
     return {k: float(v) for k, v in out.items()}
 
 
+def ring_lines(picture: np.ndarray) -> tuple[int, ...]:
+    """Places of the upright and level parts of all undimmed page frames, in captured pixels."""
+    p = picture.astype(np.int16)
+    ring = (p[:, :, 0] > 190) & (p[:, :, 2] > 190) & (p[:, :, 1] < 110)
+    out = []
+    for offset, sums in ((0, ring.sum(0)), (100000, ring.sum(1))):
+        on = np.concatenate(([False], sums > 60, [False]))
+        out += [int(v) + offset for v in np.flatnonzero(on[1:] & ~on[:-1])]
+    return tuple(out)
+
+
+def pixels(clip, rect: list[float]) -> tuple[int, int, int, int]:
+    """Left, top, right and bottom of a rectangle given in points of the captured region."""
+    x, y, w, h = (v * clip.scale for v in rect)
+    return round(x), round(y), round(x + w), round(y + h)
+
+
+def bands(clip, picture: np.ndarray, fills: list[dict]) -> list[dict]:
+    """Sides of a pane that the settled page does not reach."""
+    p = picture.astype(np.int16)
+    ring = (p[:, :, 0] > 190) & (p[:, :, 2] > 190) & (p[:, :, 1] < 110)
+    near, out = round(8 * clip.scale), []
+    for fill in fills:
+        x0, y0, x1, y1 = pixels(clip, fill["rect"])
+        inside = ring[max(0, y0): y1, max(0, x0): x1]
+        # Lines of pixels from each side inward, as columns of one array.
+        looks = {"left": inside.T, "right": inside.T[::-1], "top": inside, "bottom": inside[::-1]}
+        for side in fill["sides"]:
+            look = looks[side]
+            if look[:near + 1].any(axis=0).mean() < 0.8:
+                lit = np.flatnonzero(look.mean(axis=1) > 0.5)
+                out.append({"kind": "band", "side": side, "points": round(float(lit[0]) / clip.scale, 1) if len(lit) else None})
+    return out
+
+
+def behind(clip, t: np.ndarray, rect: list[float]) -> np.ndarray:
+    """Main color of the page behind a Peek, from a strip that stays free to the left of it."""
+    x0, y0, _, y1 = (v // TILE for v in pixels(clip, rect))
+    reach = round(70 * clip.scale) // TILE, round(30 * clip.scale) // TILE  # Outside the shadow.
+    return np.median(t[y0:y1, x0 - reach[0]: x0 - reach[1]].reshape(-1, 3), axis=0)
+
+
+def covered(clip, t: np.ndarray, rect: list[float]) -> float:
+    """Part of a Peek's final rectangle that does not show the page behind it."""
+    x0, y0, x1, y1 = (v // TILE for v in pixels(clip, rect))
+    return float((np.abs(t[y0:y1, x0:x1].astype(np.int16) - behind(clip, t, rect)).max(axis=2) > 14).mean())
+
+
 def judge(path: Path) -> dict:
     clip = Clip(path)
-    counts, times, small, lines, events = [], [], [], [], []
+    counts, times, small, lines, places, events = [], [], [], [], [], []
+    ends, last = [s["sent"] for s in clip.steps["steps"][1:]] + [clip.steps["ended"]], {}
     recent: deque = deque()  # (n, ns, picture, tiles, changed tiles)
     for n, (count, ns, picture) in enumerate(clip.frames()):
         t = tiles(picture)
@@ -140,6 +200,9 @@ def judge(path: Path) -> dict:
         times.append(ns)
         small.append(t)
         lines.append(edges(picture) if changed.any() or not lines else lines[-1])
+        places.append(ring_lines(picture) if changed.any() or not places else places[-1])
+        if step_at := [i for i, end in enumerate(ends) if ns < end]:
+            last[step_at[0]] = picture
         recent.append([n, ns, picture, t, changed])
         while ns - recent[1][1] > RETURN_MS * 1e6 if len(recent) > 1 else False:
             recent.popleft()
@@ -175,7 +238,7 @@ def judge(path: Path) -> dict:
     found = []
     for i, step in enumerate(steps):
         end = steps[i + 1]["sent"] if i + 1 < len(steps) else clip.steps["ended"]
-        found.append(judge_step(clip, step, end, counts, times, small, lines, events))
+        found.append(judge_step(clip, step, end, counts, times, small, lines, places, last.get(i), events))
     if clip.steps.get("intruders"):  # Not a picture of the browser alone.
         for s in found:
             s["verdict"] = "INCONCLUSIVE"
@@ -206,7 +269,7 @@ def whole_shape(t: np.ndarray, seed: np.ndarray) -> tuple[float, float, int]:
     return centers[label][0] * TILE, centers[label][1] * TILE, int(stats[label][4])
 
 
-def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
+def judge_step(clip, step, end, counts, times, small, lines, places, settled, events) -> dict:
     inside = np.flatnonzero((times >= step["sent"]) & (times < end))
     out = {"name": step["name"], "events": [], "verdict": "INCONCLUSIVE"}
     if len(inside) < 2:
@@ -215,6 +278,9 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
     before, after = small[a], small[z]
     moving = [n for n in inside if n > 0 and (distance(small[n], small[n - 1]) > 2).sum() >= 12]
     out |= {"first_frame": int(a), "last_frame": int(z)}
+    expect = step.get("expect", {})
+    peek = expect.get("grows") or expect.get("shrinks")
+    passing = bool(peek or expect.get("moves"))
     if not moving:
         return out | {"note": "nothing changed on screen"}
     first, last = moving[0], moving[-1]
@@ -237,6 +303,8 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
     for n in range(first, last + 1):
         t = small[n].astype(np.int16)
         strange = ((t < low) | (t > high)).any(axis=2)
+        if peek:  # The page behind a Peek dims to a color that neither picture has here.
+            strange &= np.abs(t - behind(clip, small[n], peek)).max(axis=2) > 14
         hit = None
         if strange.sum() >= FLASH_TILES:
             # A flat area has almost no local change of color.
@@ -283,7 +351,8 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
         toward = np.sign(total) if abs(total) >= 4 else np.sign(x[np.argmax(abs(x - x[0]))] - x[0])
         s = x * toward
         back = np.maximum.accumulate(s) - s
-        if back.max() >= 6:
+        # In a step that moves pages, these edges belong to different pages in turn.
+        if back.max() >= 6 and not (passing and name.startswith("page")):
             n = int(back.argmax())
             found.append({"kind": "reverse", "edge": name, "frame": at[n][0], "until": at[n][0], "points": float(back.max())})
     for page, window in (("page_right", "window_right"), ("page_bottom", "window_bottom")):
@@ -296,9 +365,49 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
             worst = max(late, key=lambda v: v[1])
             found.append({"kind": "lag", "edge": page, "frame": worst[0], "until": worst[0], "points": round(worst[1], 1),
                           "frames": len(late)})
+
+    # What the journey says that this step must do.
+    for e in bands(clip, settled, expect.get("fills", [])):
+        found.append(e | {"frame": int(z), "until": int(z)})
+    if peek:
+        part = np.array([covered(clip, small[n], peek) for n in range(a, z + 1)])
+        if abs(part[-1] - part[0]) < 0.3:
+            return out | {"note": "the Peek did not open or close"}
+        part = (part - part[0]) / (part[-1] - part[0])
+        out |= movement(found, "plate" if "grows" in expect else "snap", a, (part > 0.1) & (part < 0.9), part >= 0.9, counts)
+        back = np.maximum.accumulate(part) - part
+        if back.max() > 0.1:
+            n = a + int(back.argmax())
+            found.append({"kind": "reverse", "edge": "peek", "frame": n, "until": n, "part": round(float(back.max()), 2)})
+    if expect.get("moves"):
+        same = lambda p, q: len(p) == len(q) and all(abs(u - v) <= 2 for u, v in zip(p, q))
+        track = places[a: z + 1]
+        between = np.array([not same(p, track[0]) and not same(p, track[-1]) for p in track])
+        there = np.array([same(p, track[-1]) for p in track])
+        if there[0]:
+            found.append({"kind": "snap", "frame": int(first), "until": int(first), "positions": 0})
+        else:
+            new = np.array([n == 0 or not same(track[n], track[n - 1]) for n in range(len(track))])
+            out |= movement(found, "snap", a, between & new, there, counts)
     out["events"] = [e | {k: int(v) for k, v in e.items() if isinstance(v, np.integer)} for e in sorted(found, key=lambda e: e["frame"])]
-    out["verdict"] = "FAIL" if found else "PASS" if out["longest_gap_refreshes"] <= 2 else "INCONCLUSIVE"
+    if passing:
+        for e in out["events"]:
+            e["passing"] = e["kind"] == "flicker" or (e["kind"] == "flash" and e["until"] - e["frame"] < 2)
+    sure = [e for e in out["events"] if not e.get("passing")]
+    out["verdict"] = "FAIL" if sure else "PASS" if out["longest_gap_refreshes"] <= 2 and not found else "INCONCLUSIVE"
     return out
+
+
+def movement(found: list, kind: str, a: int, between: np.ndarray, there: np.ndarray, counts) -> dict:
+    """Count the pictures between start and end, and report a change without enough of them."""
+    end = int(np.flatnonzero(there)[0]) if there.any() else len(there) - 1
+    positions = int(between[:end].sum())
+    if positions < MIN_POSITIONS:
+        start = int(np.flatnonzero(between[:end])[0]) if positions else end
+        # A longer capture gap here can hide the movement: the step is then INCONCLUSIVE.
+        if np.diff(counts[a + max(0, start - 1): a + end + 1]).max(initial=0) <= 2:
+            found.append({"kind": kind, "frame": a + start, "until": a + end, "positions": positions})
+    return {"positions": positions}
 
 
 def line(result: dict) -> str:
@@ -309,9 +418,11 @@ def line(result: dict) -> str:
     for s in result["steps"]:
         kinds: dict[str, int] = {}
         for e in s["events"]:
-            kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+            kind = e["kind"] + ("?" if e.get("passing") else "")
+            kinds[kind] = kinds.get(kind, 0) + 1
         text.append(f"    {s['name']:16} {s['verdict']:12} first {s.get('input_to_first_ms', '-')} last {s.get('input_to_last_ms', '-')} ms"
-                    f" blind {s.get('blind_ms', '-')} {kinds or ''} {s.get('note', '')}")
+                    f" blind {s.get('blind_ms', '-')}" + (f" positions {s['positions']}" if "positions" in s else "")
+                    + f" {kinds or ''} {s.get('note', '')}")
     return "\n".join(text)
 
 
