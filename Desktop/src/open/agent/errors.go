@@ -11,10 +11,16 @@ type fault struct {
 
 func (f fault) Error() string { return f.code }
 
-var errPage = fault{code: "page_unavailable"}
+var (
+	errPage      = fault{code: "page_unavailable"}
+	errFolder    = fault{code: "unsafe_folder"}
+	errTimeout   = fault{code: "timeout"}
+	errCancelled = fault{code: "cancelled"} // Nobody reads the result of this call.
+)
 
 var nextStep = map[string]string{
-	"allowed_now":         "The person allowed the earlier step, and it is done. This call did nothing more. Do not repeat the earlier step.",
+	"allowed_now":         "The earlier step is done now. This call did nothing more. Do not repeat the earlier step.",
+	"asked_too_often":     "This step made the page send too many different requests, so Open stopped it. Tell the person, and let them do it.",
 	"blocked_url":         "Only http and https addresses without a user name can open.",
 	"browser_unavailable": "The browser stopped. Start again with open.",
 	"covered":             "Another element is on top. Close the dialog or banner, then try again.",
@@ -53,7 +59,8 @@ var nextStep = map[string]string{
 	"space_locked":        "Your Space is locked. Ask the person to unlock it.",
 	"stale_ref":           "That control changed or is gone. Use a new ref from the page.",
 	"stopped":             "The person stopped this agent, or Open closed. Do not continue until they ask you to.",
-	"timeout":             "The browser did not answer in time. Try again.",
+	"timeout":             "The browser did not answer in time. A page can still be loading, and the step can still have happened. Read the page before you repeat it.",
+	"unsafe_folder":       "Other users of this computer can open the folder of the connection. Ask the person to check it: ~/.open-agent or OPEN_AGENT_DIR.",
 	"unsupported_page":    "Only http and https pages can be read.",
 	"use_download":        "This link downloads a file. Click it with how: save.",
 	"use_select":          "This is a list. Use fill with the option's label.",

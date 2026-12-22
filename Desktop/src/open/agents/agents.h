@@ -30,7 +30,7 @@ inline constexpr char kAgentsPref[] = "open.agents";
 
 void Register(ChromeBrowserMainParts& parts);
 
-// True while an agent can act in this page. False after the person took over.
+// True while an agent holds this page. False after the person took over.
 bool Controls(content::WebContents* contents);
 
 // True for every page that an agent holds, also while the person has it.

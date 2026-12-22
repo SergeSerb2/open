@@ -90,11 +90,15 @@ func (s *shell) run(a []string) (object, error) {
 			return nil, err
 		}
 		s.first = nil
-		return object{"origin": origin(str(state, "url"))}, nil
+		result := object{"origin": origin(str(state, "url"))}
+		if state["loading"] == true {
+			result["loading"] = true
+		}
+		return result, nil
 	case count > 0 && s.agent.tab == "":
 		return nil, fault{code: "open_first"}
 	case name == "read" && (count == 1 || count == 2 && offset(a[1]) == nil), name == "changes" && count == 1:
-		o, err := s.agent.plain(s.agent.tab, false)
+		o, err := s.agent.plain(s.agent.tab)
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +117,8 @@ func (s *shell) run(a []string) (object, error) {
 	case name == "snapshot" && (count == 1 || count == 2 && offset(a[1]) == nil):
 		return s.agent.controls(after)
 	case name == "wait" && count == 2 && a[1] != "" && len(a[1]) <= 512:
-		return object{"ok": true}, s.agent.until(s.agent.tab, a[1], "", 5*time.Second)
+		_, err := s.agent.until(s.agent.tab, a[1], "", 5*time.Second, false)
+		return object{"ok": true}, err
 	case name == "press" && count == 2:
 		act, args["key"] = "key", a[1]
 	case name == "click" && count == 2:

@@ -11,6 +11,7 @@
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/picture_in_picture/scoped_picture_in_picture_occlusion_observation.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+#include "content/public/browser/browser_thread.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/models/dialog_model.h"
 #include "ui/base/models/dialog_model_field.h"
@@ -35,11 +36,17 @@ class NativePrompt : public Prompt, public PictureInPictureOcclusionObserver {
     open_ = this;
   }
   ~NativePrompt() override {
+    Close();
+  }
+
+  void Close() override {
     if (open_ == this) {
       open_ = nullptr;
     }
     weak_.InvalidateWeakPtrs();
-    if (widget_) {
+    limit_.Stop();
+    // After an answer the dialog closes by itself.
+    if (std::exchange(model_, nullptr) && widget_) {
       widget_->Close();
     }
   }
@@ -168,6 +175,11 @@ std::unique_ptr<Prompt> Prompt::Show(BrowserWindowInterface* window,
   auto prompt = std::make_unique<NativePrompt>(std::move(answer));
   prompt->Show(window, question);
   return prompt;
+}
+
+void Prompt::End(std::unique_ptr<Prompt> prompt) {
+  prompt->Close();
+  content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(prompt));
 }
 
 base::Value Prompt::Read() {

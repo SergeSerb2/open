@@ -135,11 +135,15 @@ std::string CleanText(std::string_view text, size_t max) {
     if (!space && !u_isgraph(c.get())) {
       continue;
     }
+    // Quotation marks around this text belong to Open.
+    const bool quote =
+        u_hasBinaryProperty(c.get(), UCHAR_QUOTATION_MARK) && c.get() != 0x2019;
     if (length == max) {
       return clean + "…";
     }
     if (!space || (!clean.empty() && clean.back() != ' ')) {
-      base::WriteUnicodeCharacter(space ? ' ' : c.get(), &clean);
+      base::WriteUnicodeCharacter(space ? ' ' : quote ? '\'' : c.get(),
+                                  &clean);
       ++length;
     }
   }

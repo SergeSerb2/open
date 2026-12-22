@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace open_desktop::agents {
 
@@ -47,6 +49,8 @@ class Page : public content::DevToolsAgentHostClient,
   void Run(const std::string& command, const Dict& args, Reply reply);
   // Ends the running command with this code.
   void Fail(std::string code);
+  // The agent's button or key is down, or what it caused is not settled.
+  bool pressing() const { return pressing_; }
 
  private:
   using Next = base::OnceCallback<void(Dict)>;
@@ -63,7 +67,7 @@ class Page : public content::DevToolsAgentHostClient,
     std::string session, id, url, origin, parent;
   };
   struct Target {
-    std::string session, object;
+    std::string session, object, frame;
   };
   struct Button {
     bool right = false;
@@ -75,9 +79,22 @@ class Page : public content::DevToolsAgentHostClient,
     std::string ask, done;       // "click “Send”" and "clicked “Send”"
     std::vector<std::string> about;  // Lines for the question.
     std::string reason;          // Empty: no question is necessary.
-    bool clear = false;          // The name says what the control does.
-    bool field = false;          // It only fills a field.
+    bool ordinary = false;       // Proven to be harmless. See Deed.
+    bool deletes = false;
+    url::Origin site;
+    std::optional<url::Origin> to;  // Null: nobody knows where the form goes.
     bool operator==(const Step&) const = default;
+    // The same control still does the same. Text around it can change.
+    bool IsSame(const Step& other) const {
+      return ask == other.ask && reason == other.reason &&
+             ordinary == other.ordinary && deletes == other.deletes &&
+             site == other.site && to == other.to;
+    }
+  };
+  // The event that ends a press.
+  struct Held {
+    std::string session, method;
+    Dict event;
   };
 
   // content::DevToolsAgentHostClient:
@@ -102,6 +119,7 @@ class Page : public content::DevToolsAgentHostClient,
 
   void Attach();
   void Prepare(const std::string& session);
+  void OnPrepared(std::string session, Dict);
   void Handle(Dict message);
   void HandleEvent(std::string_view method,
                    const std::string& session,
@@ -115,6 +133,7 @@ class Page : public content::DevToolsAgentHostClient,
             Dict params,
             Next next,
             std::string error = "page_unavailable");
+  void StartTimeout();
   void Start(std::string command, Dict args);
   void Finish(Dict result);
   void Done(Dict);
@@ -128,6 +147,22 @@ class Page : public content::DevToolsAgentHostClient,
   auto Then(Method method, Args&&... args) {
     return base::BindOnce(method, running_.GetWeakPtr(),
                           std::forward<Args>(args)...);
+  }
+  // The same for a small step without a name: [](Page* page, ...) { ... }.
+  // Do not give a WeakPtr to a lambda. That does not cancel it.
+  template <typename Step, typename... Args>
+    requires(std::is_class_v<Step>)
+  auto Then(Step step, Args&&... args) {
+    return Bind(step, +step, std::forward<Args>(args)...);
+  }
+  template <typename Step, typename... All, typename... Args>
+  auto Bind(Step step, void (*)(Page*, All...), Args&&... args) {
+    return base::BindOnce(&Page::Do<Step, All...>, running_.GetWeakPtr(),
+                          step, std::forward<Args>(args)...);
+  }
+  template <typename Step, typename... All>
+  void Do(Step step, All... args) {
+    step(this, std::move(args)...);
   }
 
   void ListFrames(base::OnceClosure next);
@@ -154,17 +189,30 @@ class Page : public content::DevToolsAgentHostClient,
               Next next);
 
   void OnNode(Dict args, Dict result);
+  void CoverSecrets(size_t index);
   void Shoot(Dict metrics);
   void Click(Button button, Target control);
   void Aim(Button button, Target control, Dict quads);
   void Point(Button button, Target control, gfx::PointF at);
   void OnPointed(Button button, Target control, gfx::PointF at, Dict over);
-  // Reads the control and opens the window for its requests.
+  // Begins an action that asks nothing by itself: the pointer comes, or text.
   void Watch(std::string_view done, Target control, base::OnceClosure next);
+  void Inspect(const Target& on,
+               std::string command,
+               base::Value argument,
+               Next next);
+  void InspectTop(std::string session, Next next, Dict facts, Dict top);
+  url::Origin OriginOf(const std::string& frame) const;
   Step Judge(std::string_view ask,
              std::string_view done,
              const Dict& facts,
-             bool enter) const;
+             bool enter,
+             const Target& on) const;
+  Deed DeedOf(const Step& step, bool allowed) const;
+  Deed Scrolled() const;
+  // Opens the window for the requests of an action. False: the command ended,
+  // because the tab is not the agent's any more.
+  bool Begin(Deed deed, base::TimeDelta window = base::Seconds(5));
   // Continues with `next`, or asks the person first. After an answer it runs
   // `again`, because the page can be different then.
   void Decide(Step step, base::OnceClosure next, base::OnceClosure again);
@@ -175,7 +223,15 @@ class Page : public content::DevToolsAgentHostClient,
   void OnAnswer(base::OnceCallback<void(Answer)> next, Answer answer);
   void ClosePrompt();
   Control& control() const { return Control::For(web_contents()); }
-  void Press(Button button, std::string session, gfx::PointF at, int step);
+  Control* FindControl() const {
+    return web_contents() ? Control::FromWebContents(web_contents()) : nullptr;
+  }
+  void Press(Button button,
+             Target control,
+             gfx::PointF at,
+             Step step,
+             int count);
+  void Pressed();
   void Mouse(const std::string& session,
              std::string_view type,
              gfx::PointF at,
@@ -185,10 +241,16 @@ class Page : public content::DevToolsAgentHostClient,
   void Type(std::string text, Target control);
   void Focus(std::string text, Target control);
   void Insert(std::string text, std::string session, Dict);
-  void Key(const std::string& session, std::string name, int modifiers);
-  void FindFocus(std::string name, int modifiers);
-  void OnFocus(std::string name, int modifiers, Dict facts);
-  void FindFocusAgain(std::string name, int modifiers);
+  void PressKey(std::string name, int modifiers);
+  void FindFocus(std::string name, base::OnceCallback<void(Step)> next);
+  void OnFocus(std::string name,
+               Target document,
+               base::OnceCallback<void(Step)> next,
+               Dict facts);
+  void Key(const std::string& session,
+           std::string name,
+           int modifiers,
+           std::optional<Step> step);
   void Scroll(Dict args);
   void Wheel(std::string to, Target over, Dict quads, Dict metrics);
   void SaveFile(Target link);
@@ -198,7 +260,8 @@ class Page : public content::DevToolsAgentHostClient,
   void SetFiles(const std::vector<ui::SelectedFileInfo>& files);
   void ListTools();
   void CallTool(std::string id, base::Value input);
-  void StartTool(std::string id, base::Value input);
+  std::string GrantFor(const Dict& tool) const;
+  void StartTool(Dict tool, base::Value input);
 
   scoped_refptr<content::DevToolsAgentHost> host_;
   // The page first, then its frames in other processes.
@@ -207,11 +270,19 @@ class Page : public content::DevToolsAgentHostClient,
   std::map<std::string, int> numbers_;  // Frame to its current document.
   std::map<std::string, Dict> tools_;
   std::map<int, Call> calls_;
+  std::map<std::string, int> preparing_;  // Open setup calls of each session.
+  base::OnceClosure prepared_;
 
   Reply reply_;
   bool dialog_ = false;    // The person has to answer the page's dialog.
   bool pressing_ = false;  // A press can close the page.
+  std::optional<Held> held_;
+  bool acted_ = false;  // The command began an action.
+  int asked_ = 0;
   bool mark_ = false;
+  bool shooting_ = false;
+  std::vector<std::string> secrets_;  // Fields that a picture must not show.
+  std::vector<Target> covered_;
   base::OnceClosure loaded_;
   std::vector<Frame> frames_;
   base::ListValue output_;

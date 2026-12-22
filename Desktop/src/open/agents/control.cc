@@ -1,11 +1,13 @@
 #include "open/agents/control.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/elide_url.h"
@@ -21,6 +23,9 @@
 namespace open_desktop::agents {
 namespace {
 
+// More questions make people say yes without reading.
+constexpr int kMaxQuestions = 3;
+
 std::vector<Control*>& Controls() {
   static base::NoDestructor<std::vector<Control*>> controls;
   return *controls;
@@ -31,14 +36,8 @@ std::string Address(const Change& change) {
   GURL::Replacements plain;
   plain.ClearQuery();
   plain.ClearRef();
-  return base::StrCat(
-      {change.method, " ", change.url.ReplaceComponents(plain).spec()});
-}
-
-// What one answer covers. Permission to send is no permission to delete.
-std::string Scope(const Change& change) {
-  return base::StrCat({change.method == "DELETE" ? "delete " : "send ",
-                       url::Origin::Create(change.url).Serialize()});
+  return base::StrCat({change.kind == Kind::kDelete ? "delete " : "send ",
+                       change.url.ReplaceComponents(plain).spec()});
 }
 
 void Later(base::OnceClosure task) {
@@ -47,6 +46,10 @@ void Later(base::OnceClosure task) {
 
 }  // namespace
 
+Deed::Deed() = default;
+Deed::Deed(Deed&&) = default;
+Deed& Deed::operator=(Deed&&) = default;
+Deed::~Deed() = default;
 Action::Action() = default;
 Action::~Action() = default;
 
@@ -61,6 +64,8 @@ Control::Control(content::WebContents* contents)
 
 Control::~Control() {
   std::erase(Controls(), this);
+  // Nothing stays behind that waits for an answer.
+  Drop("no_answer");
 }
 
 Control& Control::For(content::WebContents* contents) {
@@ -68,26 +73,49 @@ Control& Control::For(content::WebContents* contents) {
   return *FromWebContents(contents);
 }
 
-Control* Control::ForWorker(content::BrowserContext* context,
-                            const url::Origin& origin) {
+std::pair<Control*, Verdict> Control::CheckWorker(
+    content::BrowserContext* context,
+    const url::Origin& worker,
+    const Change& change) {
   // A worker from a data address has no site. Then every tab can be its owner.
-  const auto& site = origin.GetTupleOrPrecursorTupleIfOpaque();
-  Control* found = nullptr;
+  const auto& site = worker.GetTupleOrPrecursorTupleIfOpaque();
+  const auto now = base::TimeTicks::Now();
+  std::pair<Control*, Verdict> strictest(nullptr, Verdict::kPass);
+  std::set<const Action*> seen;
   for (Control* control : Controls()) {
-    if (control->held() &&
+    const Action* action = control->action_.get();
+    if (control->held() && now <= action->until &&
         control->web_contents()->GetBrowserContext() == context &&
-        (!site.IsValid() || control->action_->sites.contains(site)) &&
-        (!found || found->action_->until < control->action_->until)) {
-      found = control;
+        (!site.IsValid() || action->sites.contains(site)) &&
+        seen.insert(action).second) {
+      const Verdict verdict = control->Check(change);
+      if (!strictest.first || verdict > strictest.second) {
+        strictest = {control, verdict};
+      }
     }
   }
-  return found;
+  return strictest;
+}
+
+void Control::Sweep() {
+  for (Control* control : Controls()) {
+    std::erase_if(control->waiting_, [](const Waiting& item) {
+      return item.done.IsCancelled();
+    });
+    if (control->prompt_ &&
+        std::ranges::none_of(control->waiting_, &Waiting::shown)) {
+      control->ClosePrompt();
+      control->AskNext();
+    } else if (control->waiting_.empty()) {
+      control->RunNext();
+    }
+  }
 }
 
 void Control::RefuseAll(const std::string& agent) {
   for (Control* control : Controls()) {
     if (control->agent_ == agent) {
-      control->Refuse("stopped");
+      control->Refuse("stopped");  // Runs no code of others. See Drop().
     }
   }
 }
@@ -109,43 +137,47 @@ void Control::Continue() {
   }
 }
 
+bool Control::Busy(const Session& session) const {
+  return asking() || (running_ && session_ && session_.get() != &session);
+}
+
+void Control::SetRunning(bool running) {
+  running_ = running;
+  if (!running) {
+    RunNext();
+  }
+}
+
+bool Control::AsksFor(const Session& session) const {
+  return asking() && action_->session.get() == &session;
+}
+
 // --- Actions ---
 
-void Control::Begin(std::string what,
-                    bool clear,
-                    bool approved,
-                    base::TimeDelta window) {
-  action_->what = std::move(what);
-  action_->clear = clear;
-  action_->approved = approved;
-  action_->refused = false;
-  action_->field = false;
-  action_->allowed.clear();
+void Control::Begin(Deed deed, base::TimeDelta window) {
+  if (!deed.approvals.empty()) {
+    action_->typed.clear();  // The person has read it.
+  }
+  action_->deed = std::move(deed);
+  action_->over = false;
+  action_->questions = 0;
+  action_->session = session_;
   action_->sites.clear();
   action_->until = base::TimeTicks::Now() + window;
   web_contents()->ForEachRenderFrameHost(
       [this](content::RenderFrameHost* frame) { AddSite(frame); });
-  if (approved) {
-    action_->typed.clear();
-  }
-}
-
-void Control::BeginField(std::string what, bool clear) {
-  std::set<std::string> allowed;
-  if (action_->field && !action_->refused &&
-      base::TimeTicks::Now() <= action_->until) {
-    allowed = std::move(action_->allowed);
-    std::erase_if(allowed, [](const std::string& scope) {
-      return scope.starts_with("delete ");
-    });
-  }
-  Begin(std::move(what), clear, /*approved=*/false);
-  action_->field = true;
-  action_->allowed = std::move(allowed);
 }
 
 void Control::Extend() {
   action_->until = base::TimeTicks::Now() + base::Seconds(5);
+}
+
+void Control::EndAction(bool mute) {
+  action_->deed.approvals.clear();
+  if (mute) {
+    action_->over = true;
+    Drop("cancelled");
+  }
 }
 
 void Control::AddTyped(std::string text) {
@@ -170,35 +202,72 @@ void Control::AddSite(content::RenderFrameHost* frame) {
 
 // --- Requests ---
 
-bool Control::MustAsk(const Change& change) const {
+Verdict Control::Check(const Change& change) {
   if (!held()) {
-    return false;
+    return Verdict::kPass;
   }
-  if (action_->refused) {
-    return true;
+  Action& action = *action_;
+  if (action.over) {
+    return Verdict::kBlock;
   }
-  const bool recent = base::TimeTicks::Now() <= action_->until;
-  if (recent &&
-      (action_->approved || action_->allowed.contains(Scope(change)))) {
-    return false;
+  const bool recent =
+      change.caused || base::TimeTicks::Now() <= action.until;
+  if (recent && !change.ping) {
+    const auto to = url::Origin::Create(change.url);
+    const auto approval =
+        std::ranges::find_if(action.deed.approvals, [&](const Approval& item) {
+          return item.uses > 0 && item.kind == change.kind &&
+                 item.from == change.from && item.to == to;
+        });
+    if (approval != action.deed.approvals.end()) {
+      --approval->uses;
+      return Verdict::kPass;
+    }
   }
   if (refused_.contains(Address(change))) {
-    return true;
+    if (recent && !change.ping) {
+      Tell("refused");
+    }
+    return Verdict::kBlock;
   }
-  return recent && !(action_->clear && change.method != "DELETE" &&
-                     !change.from.opaque() && session_ &&
-                     session_->Allows(change.from.Serialize()));
+  if (!recent || (IsOrdinary(change) && action.session &&
+                  action.session->Allows(change.from.Serialize()))) {
+    return Verdict::kPass;
+  }
+  if (change.ping) {
+    return Verdict::kBlock;  // Not worth a question.
+  }
+  if (action.questions >= kMaxQuestions) {
+    Tell("asked_too_often");
+    return Verdict::kBlock;
+  }
+  return Verdict::kAsk;
+}
+
+bool Control::IsOrdinary(const Change& change) const {
+  return action_->deed.ordinary && change.kind == Kind::kSend &&
+         !change.from.opaque() && change.from == action_->deed.site &&
+         change.from == url::Origin::Create(change.url);
+}
+
+void Control::Tell(std::string code) {
+  if (action_->session) {
+    action_->session->SetRefusal(std::move(code));
+  }
 }
 
 void Control::Ask(Change change, base::OnceCallback<void(bool)> done) {
-  if (action_->refused) {
-    return std::move(done).Run(false);  // The person said no to this action.
+  waiting_.push_back({.change = std::move(change), .done = std::move(done)});
+  if (action_->session) {
+    action_->session->ShowWaiting();
   }
-  waiting_.push_back({std::move(change), std::move(done)});
-  if (session_) {
-    session_->ShowWaiting();
-  }
-  if (!queued_ && !prompt_) {
+  AskNext();
+}
+
+void Control::AskNext() {
+  if (waiting_.empty()) {
+    RunNext();
+  } else if (!queued_ && !prompt_) {
     queued_ = true;
     Enqueue(base::BindOnce(&Control::ShowQuestion, weak_.GetWeakPtr()));
   }
@@ -213,19 +282,39 @@ void Control::ShowQuestion(base::ScopedClosureRunner turn) {
   if (!tab || !tab->GetBrowserWindowInterface()) {
     return Refuse("no_answer");
   }
-  const Change& change = waiting_.front().change;
-  const bool deletes = change.method == "DELETE";
-  const std::string from = SiteName(change.from);
+  ++action_->questions;
+  // The answer covers what the question shows: requests of one kind from one
+  // site to one other, or one DELETE.
+  const Change first = waiting_.front().change;
+  const auto to = url::Origin::Create(first.url);
+  const bool deletes = first.kind == Kind::kDelete;
+  int count = 0;
+  for (auto& item : waiting_) {
+    item.shown = item.change.kind == first.kind &&
+                 item.change.from == first.from &&
+                 url::Origin::Create(item.change.url) == to &&
+                 !(deletes && count);
+    count += item.shown;
+  }
+  const std::string from = SiteName(first.from);
   Question question;
   question.title = base::StrCat(
       {"Let “", name_, "” ", deletes ? "delete something on " : "send data to ",
-       SiteName(url::Origin::Create(change.url)), "?"});
-  question.text.push_back(base::StrCat(
-      {"The agent ", action_->what, " on ", from, ". The page now wants to ",
-       deletes ? "delete" : "send or change",
-       " something. It waits for your answer."}));
+       SiteName(to), "?"});
+  question.text.push_back(
+      base::StrCat({"The agent ", action_->deed.what, ". Then a page of ", from,
+                    " wanted to ", deletes ? "delete" : "send or change",
+                    " something. It waits for your answer."}));
+  question.text.push_back(
+      count == 1
+          ? base::StrCat({"Your answer is for one request: ",
+                          Quote(base::StrCat({SiteName(to),
+                                              first.url.path()}))})
+          : base::StrCat({"Your answer is for the ",
+                          base::NumberToString(count),
+                          " requests that wait now."}));
   std::ranges::move(TypedText(), std::back_inserter(question.text));
-  if (action_->clear && !deletes && !change.from.opaque() && session_) {
+  if (IsOrdinary(first) && action_->session) {
     question.remember = base::StrCat(
         {"Allow ordinary requests on ", from, " for this session"});
   }
@@ -235,70 +324,71 @@ void Control::ShowQuestion(base::ScopedClosureRunner turn) {
 }
 
 void Control::OnAnswer(Answer answer) {
-  // The dialog can be on the stack.
-  content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(prompt_));
-  turn_.RunAndReset();
+  ClosePrompt();
   if (!answer.allowed) {
     return Refuse(answer.given ? "refused" : "no_answer");
   }
-  const Change shown = waiting_.front().change;
-  if (answer.remember && session_) {
-    session_->Allow(shown.from.Serialize());
-  }
-  action_->allowed.insert(Scope(shown));
-  refused_.erase(Address(shown));
-  // The page continues only now.
-  Extend();
-  std::deque<Waiting> left;
-  for (auto& item : std::exchange(waiting_, {})) {
-    if (MustAsk(item.change)) {
-      left.push_back(std::move(item));
-    } else {
-      std::move(item.done).Run(true);
+  std::deque<Waiting> items = std::exchange(waiting_, {});
+  if (answer.remember && action_->session) {
+    const auto shown = std::ranges::find_if(items, &Waiting::shown);
+    if (shown != items.end()) {
+      action_->session->Allow(shown->change.from.Serialize());
     }
   }
-  waiting_ = std::move(left);
-  if (!waiting_.empty()) {
-    queued_ = true;
-    return Enqueue(base::BindOnce(&Control::ShowQuestion, weak_.GetWeakPtr()));
+  // The page continues only now.
+  Extend();
+  for (auto& item : items) {
+    const Verdict verdict =
+        item.shown ? Verdict::kPass : Check(item.change);
+    if (verdict == Verdict::kAsk) {
+      waiting_.push_back(std::move(item));
+    } else {
+      Later(base::BindOnce(std::move(item.done), verdict == Verdict::kPass));
+    }
   }
-  for (auto& next : std::exchange(next_, {})) {
-    Later(std::move(next));
-  }
+  AskNext();
 }
 
 void Control::Refuse(std::string code) {
-  if (!waiting_.empty()) {
-    action_->refused = true;
+  action_->over = true;
+  action_->deed.approvals.clear();
+  if (code == "refused") {
     for (const auto& item : waiting_) {
-      refused_.insert(Address(item.change));
+      if (item.shown) {
+        refused_.insert(Address(item.change));
+      }
     }
   }
   Drop(std::move(code));
 }
 
 void Control::Drop(std::string code) {
-  if (prompt_) {
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(prompt_));
-    turn_.RunAndReset();
+  ClosePrompt();
+  if (!waiting_.empty()) {
+    Tell(std::move(code));
   }
-  if (waiting_.empty()) {
-    return;
-  }
-  if (session_) {
-    session_->SetRefusal(std::move(code));
-  }
+  // An answer can close this tab, so it runs later.
   for (auto& item : std::exchange(waiting_, {})) {
-    std::move(item.done).Run(false);
+    Later(base::BindOnce(std::move(item.done), false));
   }
-  for (auto& next : std::exchange(next_, {})) {
-    Later(std::move(next));
+  RunNext();
+}
+
+void Control::ClosePrompt() {
+  if (prompt_) {
+    Prompt::End(std::move(prompt_));
+    turn_.RunAndReset();
   }
 }
 
-void Control::WhenAnswered(base::OnceClosure next) {
+void Control::WhenFree(base::OnceClosure next) {
   next_.push_back(std::move(next));
+}
+
+void Control::RunNext() {
+  for (auto& next : std::exchange(next_, {})) {
+    Later(std::move(next));
+  }
 }
 
 // --- The tab ---
@@ -313,10 +403,10 @@ void Control::DidGetUserInteraction(const blink::WebInputEvent& event) {
        type != Type::kTouchStart)) {
     return;
   }
-  Refuse("paused");
+  Drop("paused");
   // What the page does from here is the person's doing.
-  action_->refused = false;
-  action_->until = base::TimeTicks();
+  action_ = base::MakeRefCounted<Action>();
+  refused_.clear();
   if (!InReach(web_contents())) {
     holder_ = Holder::kNobody;
     return;
@@ -334,8 +424,10 @@ void Control::DidStartNavigation(content::NavigationHandle* handle) {
 }
 
 void Control::ReadyToCommitNavigation(content::NavigationHandle* handle) {
-  // Page tools (WebMCP) are off for the person's own pages.
-  if (held() && !handle->IsSameDocument()) {
+  // Page tools (WebMCP) are off for the person's own pages, and for an agent
+  // that cannot use them.
+  if (held() && !handle->IsSameDocument() && session_ &&
+      session_->MayAct()) {
     handle->GetMutableRuntimeFeatureStateContext().SetWebMCPEnabled(true);
   }
 }
@@ -345,11 +437,19 @@ void Control::DidFinishNavigation(content::NavigationHandle* handle) {
     return;
   }
   AddSite(handle->GetRenderFrameHost());
+  if (handle->IsPost()) {
+    action_->deed.approvals.clear();  // The form that the person allowed.
+  }
   if (handle->IsInPrimaryMainFrame()) {
-    // The page that asked is gone, and its requests with it. Nobody said no to
-    // the next page.
+    // The page that asked is gone, and its requests with it.
     Drop("no_answer");
+    action_->deed.approvals.clear();
     action_->typed.clear();
+    if (!handle->IsRendererInitiated()) {
+      // The agent opened an address. That is not what the old page did.
+      action_ = base::MakeRefCounted<Action>();
+      refused_.clear();
+    }
   }
 }
 

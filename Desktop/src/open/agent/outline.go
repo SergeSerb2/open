@@ -17,6 +17,7 @@ type control struct {
 	identity   string
 	ref        string
 	place      string // The roles around it.
+	target     string // Stands for the address of a link.
 	text       string // How the page view shows it.
 	options    []string
 	fold       bool   // Not a control: a folded part of the page.
@@ -548,7 +549,7 @@ func (o *outline) list(role string, n object, nodes map[string]object) {
 func (o *outline) control(role string, n object) {
 	name := str(n, "name")
 	c := control{tab: o.tab, node: str(n, "node"), role: role, name: strings.Join(strings.Fields(name), " "), place: o.path,
-		identity: identity(n), shown: object{"role": role, "name": clip(name, 100)}}
+		target: str(n, "target"), identity: identity(n), shown: object{"role": role, "name": clip(name, 100)}}
 	if c.node == "" {
 		return
 	}
@@ -577,7 +578,7 @@ func (o *outline) control(role string, n object) {
 // An action needs the same control that the agent saw. The other states change
 // often and page.js checks them again.
 func identity(n object) string {
-	return fmt.Sprint(n["role"], "\x00", n["name"], "\x00", n["checked"], "\x00", n["pressed"])
+	return fmt.Sprint(n["role"], "\x00", n["name"], "\x00", n["checked"], "\x00", n["pressed"], "\x00", n["target"])
 }
 
 // The value and the states of a control in words.

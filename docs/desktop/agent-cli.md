@@ -26,13 +26,15 @@ browser use `open-agent --isolated --file /path/cv.pdf mcp`. A page can get
 only files that `--file` names. The option can repeat.
 
 Open asks on the first call. Settings > Agents changes the level or removes
-the agent. Open also asks before each step that can buy, send or delete
-something, and holds the page's request until the person answers:
+the agent. Open also asks when it sees that a step would buy, send or delete
+something, and holds the page's request until the person answers. The limits are
+in [spec/agents.md](spec/agents.md).
 
 | Code | Meaning for the agent |
 | --- | --- |
 | `waiting_for_person` | The question is still open. Ask the person to answer in Open, and stop until they say so |
 | `refused` | The person said no. Do not try it another way |
+| `asked_too_often` | One step made the page send too many different requests. The person must do it |
 | `no_answer` | Nobody answered in two minutes, or the page went away. It did not happen |
 | `allowed_now` | The person allowed the earlier step, and it is done. The text shows what it changed |
 
@@ -88,6 +90,23 @@ Rules that save tokens. Each cut says what is missing and how to get it.
   does not load it again, because that would lose what the agent did.
 - **Tools** that cannot work in a mode are not in the list.
 
+Time limits:
+
+- **`open`** waits up to 20 seconds. A page that still loads then comes with the
+  line `[Still loading.]`. If no page came, the result is `navigation_failed`
+  and the tab stays where it was. The address is always the one of the page that
+  came. After an action the limit is 10 seconds.
+- **`wait`** ends after 30 seconds, also when the page answers nobody. The time
+  of a question to the person does not count.
+- **A client can cancel a call** (`notifications/cancelled`). The call stops, and
+  the browser closes its question to the person. What already reached the page
+  is not undone.
+- **`timeout`** says that the step can still have happened. In connected mode the
+  next call first takes the answer to that step, so it does not run twice.
+
+One `fill` takes up to 100 fields. A text or a page tool's input takes up to
+64 KB.
+
 An error starts with a code, says what to do next, and shows what changed.
 
 ## Use the command line
@@ -112,7 +131,7 @@ one JSON line before the next command. It stops on the first error.
 
 | Command | Result |
 | --- | --- |
-| `["open",URL]` | Waits for the page. Returns only the final origin |
+| `["open",URL]` | Waits for the page. Returns only the final origin, and `"loading":true` if the page still loads after 20 seconds |
 | `["read"]`, `["read","4000"]` | `text`, and `next` when there is more. Pass `next` back as a string |
 | `["find",WORDS]` | Only the lines with these words, with references |
 | `["changes"]` | The first part, or `{"unchanged":true}` |

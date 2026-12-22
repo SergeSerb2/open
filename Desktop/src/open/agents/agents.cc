@@ -23,6 +23,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "open/agents/control.h"
+#include "open/agents/guard.h"
 #include "open/agents/link.h"
 #include "open/agents/session.h"
 #include "open/agents/store.h"
@@ -66,6 +67,21 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
       }
     }
     return all;
+  }
+
+  // Ends every connection of this agent, also one that still asks, and all that
+  // waits in its tabs.
+  void End(Profile* profile, const std::string& id) {
+    Control::RefuseAll(id);
+    std::vector<Session*> all;
+    for (const auto& session : sessions_) {
+      if (session->profile() == profile && session->id() == id) {
+        all.push_back(session.get());
+      }
+    }
+    for (Session* session : all) {
+      session->End();
+    }
   }
 
   void Enqueue(base::OnceCallback<void(base::ScopedClosureRunner)> ask) {
@@ -151,7 +167,7 @@ void Register(ChromeBrowserMainParts& parts) {
 
 bool Controls(content::WebContents* contents) {
   auto* control = contents ? Control::FromWebContents(contents) : nullptr;
-  return control && control->held() && InReach(contents);
+  return control && control->held();
 }
 
 bool InReach(content::WebContents* contents) {
@@ -289,20 +305,24 @@ bool SetLevel(Profile* profile,
   if (!entry || entry->blocked() || !parsed || *parsed > MostLevel()) {
     return false;
   }
+  const bool lower = *parsed < entry->level;
   entry->level = *parsed;
   Save(profile, *entry);
+  if (*parsed > Level::kRead) {
+    RestartWorkers(profile);
+  }
   if (*parsed == Level::kOff) {
+    Service::instance()->End(profile, id);
+  } else if (lower) {
     for (Session* session : Service::instance()->All(Known(profile, id))) {
-      session->End();
+      session->Lower();
     }
   }
   return true;
 }
 
 void Remove(Profile* profile, const std::string& id) {
-  for (Session* session : Service::instance()->All(Known(profile, id))) {
-    session->End();
-  }
+  Service::instance()->End(profile, id);
   Erase(profile, id);
 }
 

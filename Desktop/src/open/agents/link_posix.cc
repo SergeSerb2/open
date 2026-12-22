@@ -1,4 +1,6 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -135,8 +137,12 @@ class PosixLink : public Link {
 
 class PosixListener : public Listener {
  public:
-  PosixListener(base::ScopedFD fd, base::FilePath path, Accepted accepted)
-      : fd_(std::move(fd)),
+  PosixListener(base::ScopedFD lock,
+                base::ScopedFD fd,
+                base::FilePath path,
+                Accepted accepted)
+      : lock_(std::move(lock)),
+        fd_(std::move(fd)),
         path_(std::move(path)),
         accepted_(std::move(accepted)),
         watch_(Watcher::WatchReadable(
@@ -158,6 +164,7 @@ class PosixListener : public Listener {
     accepted_.Run(std::make_unique<PosixLink>(std::move(fd)));
   }
 
+  const base::ScopedFD lock_;
   base::ScopedFD fd_;
   const base::FilePath path_;
   const Accepted accepted_;
@@ -176,20 +183,30 @@ std::unique_ptr<Listener> Listener::Create(const base::FilePath& folder,
     LOG(ERROR) << "Agents are off. The socket path is too long: " << path;
     return nullptr;
   }
-  // Another user must not own the folder or swap the socket in it.
+  // Another user must not own the folder or swap the socket in it. All checks
+  // use the open folder, so a link cannot take its place between two of them.
   struct stat info;
   mkdir(folder.value().c_str(), 0700);
-  if (lstat(folder.value().c_str(), &info) != 0 || !S_ISDIR(info.st_mode) ||
-      info.st_uid != geteuid() || chmod(folder.value().c_str(), 0700) != 0) {
+  const base::ScopedFD directory(
+      HANDLE_EINTR(open(folder.value().c_str(),
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)));
+  if (!directory.is_valid() || fstat(directory.get(), &info) != 0 ||
+      info.st_uid != geteuid() || fchmod(directory.get(), 0700) != 0) {
     LOG(ERROR) << "Agents are off. This folder is not private: " << folder;
     return nullptr;
   }
-  auto* raw = reinterpret_cast<sockaddr*>(&address);
-  base::ScopedFD probe(socket(AF_UNIX, SOCK_STREAM, 0));
-  if (HANDLE_EINTR(connect(probe.get(), raw, sizeof(address))) == 0) {
-    LOG(WARNING) << "Another browser serves agents at " << path;
+  // Only the browser that holds the lock touches the socket. The system drops
+  // the lock when that browser ends, also after a crash.
+  base::ScopedFD lock(HANDLE_EINTR(openat(directory.get(), "lock",
+                                          O_RDWR | O_CREAT | O_NOFOLLOW |
+                                              O_CLOEXEC,
+                                          0600)));
+  if (!lock.is_valid() ||
+      HANDLE_EINTR(flock(lock.get(), LOCK_EX | LOCK_NB)) != 0) {
+    PLOG(WARNING) << "Another browser serves agents at " << path;
     return nullptr;
   }
+  auto* raw = reinterpret_cast<sockaddr*>(&address);
   unlink(path.value().c_str());  // A crash can leave it behind.
   base::ScopedFD fd(socket(AF_UNIX, SOCK_STREAM, 0));
   if (!fd.is_valid() || !base::SetNonBlocking(fd.get()) ||
@@ -199,7 +216,7 @@ std::unique_ptr<Listener> Listener::Create(const base::FilePath& folder,
     PLOG(ERROR) << "Agents are off. No socket at " << path;
     return nullptr;
   }
-  return std::make_unique<PosixListener>(std::move(fd), path,
+  return std::make_unique<PosixListener>(std::move(lock), std::move(fd), path,
                                          std::move(accepted));
 }
 

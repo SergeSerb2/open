@@ -22,7 +22,6 @@ namespace {
 using automation::PipeOperation;
 
 constexpr size_t kMaxInput = 1 << 20;
-constexpr int kMaxPrograms = 8;
 
 base::FilePath ProgramOf(HANDLE process) {
   std::array<wchar_t, MAX_PATH * 4> path;
@@ -148,12 +147,16 @@ class WinListener : public Listener {
 
  private:
   void Wait(base::win::ScopedHandle pipe) {
+    if (!pipe.is_valid()) {
+      return;  // Windows has no more. Connected agents continue.
+    }
     pipe_ = std::move(pipe);
     auto* op = accept_.Begin(
         pipe_.get(),
         base::BindOnce(&WinListener::Accept, base::Unretained(this)));
     if (!::ConnectNamedPipe(pipe_.get(), op) &&
-        ::GetLastError() == ERROR_PIPE_CONNECTED) {
+        ::GetLastError() != ERROR_IO_PENDING) {
+      // A program is there, or was there and left. Accept() finds out.
       ::SetEvent(op->hEvent);
     }
     accept_.Watch();
@@ -161,8 +164,9 @@ class WinListener : public Listener {
 
   void Accept(DWORD) {
     auto pipe = std::move(pipe_);
+    // agents.cc limits the connections.
     Wait(automation::CreateAutomationPipe(path_, /*first=*/false,
-                                          kMaxPrograms));
+                                          PIPE_UNLIMITED_INSTANCES));
     if (automation::IsCurrentUser(pipe.get())) {
       accepted_.Run(std::make_unique<WinLink>(std::move(pipe)));
     }
@@ -185,14 +189,14 @@ std::unique_ptr<Listener> Listener::Create(const base::FilePath& folder,
       {LR"(\\.\pipe\open-agent-)",
        base::ASCIIToWide(base::ToLowerASCII(
            base::HexEncode(base::span(hash).first<16>())))});
-  if (::WaitNamedPipeW(path.c_str(), 1) ||
-      ::GetLastError() != ERROR_FILE_NOT_FOUND) {
+  // Fails if another Open listens already.
+  auto pipe = automation::CreateAutomationPipe(path, /*first=*/true,
+                                               PIPE_UNLIMITED_INSTANCES);
+  if (!pipe.is_valid()) {
     return nullptr;
   }
-  return std::make_unique<WinListener>(
-      path,
-      automation::CreateAutomationPipe(path, /*first=*/true, kMaxPrograms),
-      std::move(accepted));
+  return std::make_unique<WinListener>(path, std::move(pipe),
+                                       std::move(accepted));
 }
 
 }  // namespace open_desktop::agents
