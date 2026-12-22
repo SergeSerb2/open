@@ -133,7 +133,8 @@ def main():
     if args.stage == "prepare":
         return
     proof_hash = hashlib.sha256()
-    for path in [KIT / f for f in ("args.gn", "compile.sh", "compare.sh", "guard.py", "clang_remote_wrapper",
+    for path in [KIT / f for f in ("args.gn", "compile.sh", "compare.sh", "guard.py",
+                                   "verify-remote.py", "clang_remote_wrapper",
                                    "rewrapper_mac.cfg", "setup-node.sh", "nativelink-worker.json5")]:
         proof_hash.update(path.read_bytes())
     proof_hash.update(subprocess.check_output(["git", "show", sha + ":Desktop/VERSIONS"]))

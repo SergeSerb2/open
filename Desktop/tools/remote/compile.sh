@@ -8,7 +8,10 @@ test "$OPEN_HEAVY_KIND" = exclusive
 unset SDKROOT CPATH LIBRARY_PATH
 export PATH="$PWD/climb/tsrs:$PWD/depot_tools:/opt/homebrew/bin:$PATH"
 export DEPOT_TOOLS_UPDATE=0 GOMAXPROCS=3 GOMEMLIMIT=4GiB
-export PYTHON_CPU_COUNT=2 RAYON_NUM_THREADS=2
+export RAYON_NUM_THREADS=2
+# Chromium 160's bundled Python 3.11 does not honor PYTHON_CPU_COUNT.
+# Both GRIT translation loading and output generation have their own pools.
+export GRIT_DISABLE_MULTIPROCESSING=1
 mkdir -p "$log"
 cd src
 cmp "$kit/args.gn" out/Open/args.gn
@@ -33,6 +36,9 @@ case "$mode" in
     third_party/ninja/ninja -C out/Open -t commands "${targets[@]}" > "$log/commands"
     if grep -Eq 'rustc_wrapper|\.[sS] ' "$log/commands"; then exit 1; fi
     printf '%s\n' "${targets[@]}" > "$log/objects"
+    # Exercise the exact generator which forked sixteen workers under
+    # a single Siso action slot. Keep it out of the compiler replay list.
+    targets+=(gen/ui/strings/grit/ax_strings.h)
     for obj in "${targets[@]}"; do rm -f "out/Open/$obj"; done
     ;;
   build) targets=(chrome) ;;
