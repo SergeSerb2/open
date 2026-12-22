@@ -504,6 +504,7 @@ class SiteView : public SiteBase,
     }
     if (action != "security" && action != "bookmark" &&
         action != "screenshot" && action != "manage" && action != "store" &&
+        action != "cookies" &&
         !(action == "settings" && url.SchemeIsHTTPOrHTTPS()) &&
         !(action == "reader" && reader_ &&
           chrome::IsCommandEnabled(browser, IDC_SHOW_READING_MODE)))
@@ -518,9 +519,11 @@ class SiteView : public SiteBase,
       chrome::ScreenshotCapture(browser);
     else if (action == "reader")
       chrome::ExecuteCommand(browser, IDC_SHOW_READING_MODE);
-    else if (action == "manage" || action == "store" || action == "settings") {
+    else if (action == "manage" || action == "store" || action == "cookies" ||
+             action == "settings") {
       const GURL dest(
-          action == "manage" ? "chrome://extensions/"
+          action == "manage"    ? "chrome://extensions/"
+          : action == "cookies" ? "chrome://settings/cookies"
           : action == "store"
               ? "https://chromewebstore.google.com/"
               : "chrome://settings/content/siteDetails?site=" +
@@ -851,6 +854,9 @@ base::DictValue SiteControlController::GetState() const {
       .Set("boost_enabled", boost_enabled)
       .Set("boosting", boosting)
       .Set("addons", std::move(addons))
+      .Set("blocks_third_party_cookies",
+           CookieSettingsFactory::GetForProfile(profile)
+               ->ShouldBlockThirdPartyCookies())
       .Set("permissions", std::move(permissions));
 }
 

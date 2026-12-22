@@ -73,9 +73,9 @@
      gfx::Point test_point(point);
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -1342,8 +1342,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-   if (layout_data_->tab_strip_type == TabStripType::kVertical &&
-       !is_fullscreen(layout_data_->window_state)) {
+@@ -1353,8 +1353,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+ 
+   if (is_open_layout) {
      const auto mode = open_desktop::GetFrameMode(views().browser_view);
 -    const bool compact = open_desktop::IsCompact(views().browser_view);
 -    const bool horizontal = mode.horizontal && !compact;
@@ -87,7 +87,7 @@
      constexpr int kGap = 8;
      constexpr int kPadding = 5;
      const int width = vertical_tab_strip_bounds.width();
-@@ -1357,39 +1360,26 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1368,39 +1371,26 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
        it->second.visibility = false;
      }
      auto& strip = layout.children.at(views().vertical_tab_strip_region_view);
@@ -138,26 +138,54 @@
 +                                        placement.over_page && !placement.card);
      top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
  
-     if (!horizontal_layout.has_side_panel()) {
-@@ -1399,10 +1389,15 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-       contents_layout.bounds = client;
-       // Mirror the insets as a pair. The split host supplies its own gutter.
-       const bool split = horizontal_layout.is_split_view;
--      const int border = compact ? 0 : views::Separator::kThickness;
-+      const int border =
-+          placement.over_page ? 0 : views::Separator::kThickness;
-+      // A strip that expands on hover covers the page and does not push it.
-       // On Mac the native sidebar width excludes its content separator.
--      const int sidebar = compact ? kGap
--          : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
-+      const int sidebar =
-+          placement.over_page
-+              ? kGap
-+              : horizontal_layout.vertical_tab_strip_width +
-+                    (BUILDFLAG(IS_MAC) && !split ? border : 0);
-       const int outer = split ? 0 : kGap + border;
-       const int y = split ? -views::Separator::kThickness : kGap;
-       contents_layout.bounds.Inset(gfx::Insets::TLBR(
+     auto& background = layout.children.at(views().main_background_region);
+@@ -1409,10 +1399,15 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     contents_layout.bounds = client;
+     // Mirror the insets as a pair. The split host supplies its own gutter.
+     const bool split = horizontal_layout.is_split_view;
+-    const int border = compact ? 0 : views::Separator::kThickness;
++    const int border =
++        placement.over_page ? 0 : views::Separator::kThickness;
++    // A strip that expands on hover covers the page and does not push it.
+     // On Mac the native sidebar width excludes its content separator.
+-    const int sidebar = compact ? kGap
+-        : width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
++    const int sidebar =
++        placement.over_page
++            ? kGap
++            : horizontal_layout.vertical_tab_strip_width +
++                  (BUILDFLAG(IS_MAC) && !split ? border : 0);
+     const int outer = split ? 0 : kGap + border;
+     const int y = split ? -views::Separator::kThickness : kGap;
+     contents_layout.bounds.Inset(gfx::Insets::TLBR(
+@@ -1435,7 +1430,8 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       // The panel draws an 8 DIP margin and its outline inside its own bounds.
+       // Let the margin cover the window margin of the page, but not a sidebar.
+       const bool next_to_sidebar =
+-          side_panel_leading != mode.right && !compact && !mode.little;
++          side_panel_leading != mode.right && !placement.over_page &&
++          !mode.little;
+       const int window_margin =
+           side_panel_leading ? page.x() : client.right() - page.right();
+       const int outset =
+@@ -1789,12 +1785,15 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       // Open's sidebar can be on either side. In compact mode it floats above
+       // the page and hides nothing.
+       const auto* strip = views().vertical_tab_strip_region_view.get();
++      const bool docked =
++          strip->GetVisible() &&
++          !open_desktop::GetSidebarPlacement(views().browser_view).over_page;
+       const gfx::Rect client = views().browser_view->GetLocalBounds();
+       const bool right = open_desktop::GetFrameMode(views().browser_view).right;
+       side_panel_start =
+-          strip->GetVisible() && !right ? strip->bounds().right() : client.x();
++          docked && !right ? strip->bounds().right() : client.x();
+       side_panel_end =
+-          strip->GetVisible() && right ? strip->x() : client.right();
++          docked && right ? strip->x() : client.right();
+     }
+ 
+     // Vertical tabstrip goes all the way to the top of the window if it is not
 --- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 @@ -233,6 +233,8 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(

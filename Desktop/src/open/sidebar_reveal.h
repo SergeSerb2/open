@@ -95,7 +95,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   void Slide(bool shown, Curve curve);
   void Finish();
   void Resolve();
-  void Relayout();
+  void Relayout(bool reflow);
   void Apply();
   void SyncInput();
   void Track();
@@ -119,6 +119,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   float from_ = 0;
   Curve curve_ = Curve::kReveal;
   std::optional<base::TimeTicks> start_;
+  bool reflowed_ = false;
   std::deque<base::DictValue> frames_;
 
   std::optional<gfx::Point> pointer_;

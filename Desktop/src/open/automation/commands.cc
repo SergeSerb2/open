@@ -3,6 +3,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
+#include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/pref_names.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/universal_optout/prefs.h"
 #include "open/automation/frame_activity.h"
@@ -51,7 +53,9 @@
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
@@ -90,6 +94,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
+#include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_type.h"
@@ -182,7 +187,8 @@ constexpr Command kCommands[] = {
     {"integrations.set_pill", "tab:s enabled:b"},
     {"perf.idle_state", "window:i"},
     {"security.defaults", ""},
-    {"ui.context_menu", "window:i tab:s? action:s?"},
+    {"ui.menu_bar", "window:i item:s"},
+    {"ui.context_menu", "window:i tab:s? action:s? id:s?"},
     {"dialog.list", "window:i?"},
     {"dialog.respond", "dialog:s button:s"},
     {"extensions.list", ""},
@@ -209,7 +215,7 @@ constexpr Command kCommands[] = {
     {"page.nonce.get", "tab:s"},
     {"page.eval", "target:d js:s"},
     {"input.key", "window:i chord:s repeat:i? surface:s?"},
-    {"input.type", "window:i text:s surface:s?"},
+    {"input.type", "window:i text:s surface:s? composition:b?"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
@@ -609,6 +615,8 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
+  add("infobar", view->infobar_container());
+  add("side_panel", view->side_panel());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
       views::View* container =
@@ -2228,6 +2236,17 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       prefs->SetBoolean(key, *value);
       return std::move(reply).Run(Success());
     }
+    if (name == "privacy.block_third_party_cookies") {
+      auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      prefs->SetInteger(
+          prefs::kCookieControlsMode,
+          static_cast<int>(
+              *value ? content_settings::CookieControlsMode::kBlockThirdParty
+                     : content_settings::CookieControlsMode::kIncognitoOnly));
+      return std::move(reply).Run(Success());
+    }
     if (name == "urlbar.behavior") {
       auto* value = args.FindString("value");
       if (!value || (*value != "default" && *value != "float" &&
@@ -2739,6 +2758,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             },
             std::move(reply)));
   }
+  if (cmd == "ui.menu_bar") {
+#if BUILDFLAG(IS_MAC)
+    return std::move(reply).Run(ChooseMenuBarItem(*args.FindString("item")));
+#else
+    return std::move(reply).Run(Error("not_implemented", cmd));
+#endif
+  }
   if (cmd == "ui.context_menu") {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (!view || !view->GetIsNormalType()) {
@@ -2750,8 +2776,27 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       CloseTabContextMenu(view);
       return std::move(reply).Run(Success(Value(Dict().Set("open", false))));
     }
+    // These two also cover the folder and Space menus that a right-click
+    // opens.
+    if (action == "read") {
+      auto items = ReadMenu(view);
+      auto state = Dict().Set("open", items.has_value());
+      if (items)
+        state.Set("items", std::move(*items));
+      return std::move(reply).Run(Success(Value(std::move(state))));
+    }
+    if (action == "choose") {
+      const auto* id = args.FindString("id");
+      if (!id)
+        return std::move(reply).Run(Error("invalid_args", "Missing id"));
+      if (!ChooseMenuItem(view, *id))
+        return std::move(reply).Run(
+            Error("not_visible", "No enabled menu item with this id"));
+      return std::move(reply).Run(Success());
+    }
     if (action != "open") {
-      return std::move(reply).Run(Error("invalid_args", "Expected open|close"));
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected open|read|choose|close"));
     }
     const auto* tab_id = args.FindString("tab");
     if (!tab_id) {
@@ -2811,20 +2856,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                  .Set("tab", tid)
                                  .Set("x", cx)
                                  .Set("y", cy);
-              auto items_box = std::make_shared<List>();
-              *items_box = OpenTabContextMenu(
-                  bview, tid, cx, cy,
-                  base::BindOnce(
-                      [](Reply reply, Dict result,
-                         std::shared_ptr<List> items, bool rendered) {
-                        if (!rendered) {
-                          return std::move(reply).Run(Error(
-                              "not_visible", "Context menu did not render"));
-                        }
-                        result.Set("items", std::move(*items));
-                        std::move(reply).Run(Success(Value(std::move(result))));
-                      },
-                      std::move(done), std::move(payload), items_box));
+              if (!OpenTabContextMenu(bview, tid, cx, cy)) {
+                return std::move(done).Run(
+                    Error("not_visible", "Context menu did not open"));
+              }
+              payload.Set("items", *ReadMenu(bview));
+              std::move(done).Run(Success(Value(std::move(payload))));
             },
             window->GetWeakPtr(), OpenTabData::Id(tab), wanted, sidebar_bounds,
             std::move(reply)),
@@ -2863,11 +2900,22 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!editor)
         return std::move(reply).Run(
             Error("not_visible", "No focused text input"));
+      if (args.FindBool("composition").value_or(false)) {
+        // Uncommitted text, as an input method shows it.
+        ui::CompositionText composition;
+        composition.text = base::UTF8ToUTF16(*args.FindString("text"));
+        composition.selection = gfx::Range(composition.text.size());
+        editor->SetCompositionText(composition);
+        return std::move(reply).Run(Success());
+      }
       editor->InsertText(
           base::UTF8ToUTF16(*args.FindString("text")),
           ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
       return std::move(reply).Run(Success());
     }
+    if (args.FindBool("composition").value_or(false))
+      return std::move(reply).Run(
+          Error("invalid_args", "Composition needs the address bar"));
     auto* focused = view->GetFocusManager()->GetFocusedView();
     auto* sidebar = VisibleSidebar(view);
     auto* page = view->GetActiveContentsWebView();

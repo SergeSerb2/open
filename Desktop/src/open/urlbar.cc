@@ -13,6 +13,8 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
@@ -30,6 +32,7 @@
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/ntp_tiles/custom_links_store.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
@@ -46,6 +49,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/url_util.h"
 
@@ -643,6 +647,7 @@ void Urlbar::Edit() {
   model_->value = base::UTF16ToUTF8(value);
   selected_.clear();
   select_default_ = true;
+  default_selected_ = false;
   if (model_->mode == Mode::kNone) {
     auto* client =
         owner()->GetLocationBarView()->GetOmniboxController()->client();
@@ -674,6 +679,8 @@ void Urlbar::SpacesChanged() {
     CloseUrlbar(owner(), UrlbarClose::kDiscard);
     return;
   }
+  // A result that a lock hides must not hand Enter to another destination.
+  default_selected_ = false;
   Refresh();
 }
 
@@ -749,17 +756,22 @@ void Urlbar::Refresh() {
     rows = std::move(suggestions);
   }
   model_->results = std::move(rows);
-  // A missing selection stays unselected until the next edit or explicit
-  // selection. Never submit a different destination at the old index.
+  // A missing choice of the user stays unselected until the next edit or
+  // explicit selection. Never submit a different destination at the old
+  // index. A later autocomplete pass can also replace the automatic default,
+  // which then moves to the new first result so that Enter still works.
   if (!selected_.empty() &&
       !std::ranges::contains(model_->results, selected_,
-                             &mojom::UrlbarResult::id))
+                             &mojom::UrlbarResult::id)) {
     selected_.clear();
+    select_default_ = default_selected_;
+  }
   if (select_default_ && !model_->results.empty() &&
       ((model_->mode == Mode::kCommands && field()->GetText().size() > 1) ||
        (model_->mode == Mode::kNone && !model_->value.empty()))) {
     selected_ = model_->results.front()->id;
     select_default_ = false;
+    default_selected_ = true;
   }
   Update();
 }
@@ -798,11 +810,26 @@ void Urlbar::FocusField(uint32_t start, uint32_t end) {
   field()->SetSelectionBounds(gfx::Range(start, end));
   Update();
 }
+void Urlbar::ShowEditMenu(int32_t x, int32_t y) {
+  // The visible input is a read-only copy. Only the native field can paste.
+  // An NSMenu runs its own loop, so leave the page's message first.
+  gfx::Point screen(x, y);
+  views::View::ConvertPointToScreen(this, &screen);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&Urlbar::RunEditMenu, weak_.GetWeakPtr(), screen));
+}
+void Urlbar::RunEditMenu(const gfx::Point& screen) {
+  field()->SetFocus(false);
+  owner()->GetLocationBarView()->omnibox_view()->ShowContextMenu(
+      screen, ui::mojom::MenuSourceType::kMouse);
+}
 void Urlbar::SelectResult(const std::string& id) {
   if (!std::ranges::contains(model_->results, id, &mojom::UrlbarResult::id))
     return;
   selected_ = id;
   select_default_ = false;
+  default_selected_ = false;
   Update();
 }
 void Urlbar::ClearSearchMode() {
@@ -991,7 +1018,13 @@ void Urlbar::Accept(const std::string& id, int mods) {
                       prefs->GetBoolean("open.urlbar.open_pinned_in_new_tab");
     const bool empty = active->GetURL() == chrome::kChromeUINewTabURL ||
                        active->GetURL() == chrome::kChromeUINewTabPageURL;
-    const bool create_tab = (newtab && !empty) || other_host;
+    // Alt+Enter, and Cmd+Enter on macOS, ask for a new tab.
+#if BUILDFLAG(IS_MAC)
+    const bool new_tab_key = mods & (Event::kAltKey | Event::kMetaKey);
+#else
+    const bool new_tab_key = mods & Event::kAltKey;
+#endif
+    const bool create_tab = ((newtab || new_tab_key) && !empty) || other_host;
     if (!CanOpen(browser, create_tab))
       return;
     NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);

@@ -25,7 +25,6 @@
     "sidebar/page.ts",
     "sidebar/panels.ts",
     "overlays/surface.ts",
-    "overlays/menu/main.ts",
     "overlays/site/main.ts",
     "overlays/toast/model.ts",
     "overlays/toast/render.ts",

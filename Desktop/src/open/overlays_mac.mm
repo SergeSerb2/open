@@ -129,30 +129,6 @@ void RaiseNativeView(content::WebContents* contents) {
   [superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
 }
 
-void StackNativeViews(const std::vector<content::WebContents*>& order) {
-  NSMutableArray<NSView*>* wanted = [NSMutableArray array];
-  for (auto* contents : order) {
-    NSView* view =
-        contents ? contents->GetNativeView().GetNativeNSView() : nil;
-    if (view.superview)
-      [wanted addObject:view];
-  }
-  if (!wanted.count)
-    return;
-  // Adding a view again resets its tracking areas, so leave a correct stack
-  // alone.
-  NSArray<NSView*>* views = wanted.firstObject.superview.subviews;
-  if (views.count >= wanted.count &&
-      [[views subarrayWithRange:NSMakeRange(views.count - wanted.count,
-                                            wanted.count)]
-          isEqualToArray:wanted]) {
-    return;
-  }
-  for (NSView* view in wanted) {
-    [view.superview addSubview:view positioned:NSWindowAbove relativeTo:nil];
-  }
-}
-
 base::ScopedClosureRunner ObserveMenuTracking(
     base::RepeatingCallback<void(bool)> callback) {
   NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
@@ -175,6 +151,43 @@ base::ScopedClosureRunner ObserveMenuTracking(
     [center removeObserver:opened];
     [center removeObserver:closed];
   }));
+}
+
+void OrderNativeViews(const std::vector<content::WebContents*>& front) {
+  NSMutableArray<NSView*>* raised = [NSMutableArray array];
+  for (auto* contents : front) {
+    NSView* view =
+        contents ? contents->GetNativeView().GetNativeNSView() : nil;
+    if (view.superview)
+      [raised addObject:view];
+  }
+  NSView* parent = raised.firstObject.superview;
+  NSMutableArray<NSView*>* order = [parent.subviews mutableCopy];
+  [order removeObjectsInArray:raised];
+  [order addObjectsFromArray:raised];
+  // This runs on each layout. Moving a view that is already in place would
+  // drop its hover state and first responder.
+  if (!parent || [order isEqualToArray:parent.subviews])
+    return;
+  [parent
+      sortSubviewsUsingFunction:[](__kindof NSView* a, __kindof NSView* b,
+                                   void* context) {
+        NSArray<NSView*>* wanted = (__bridge NSArray<NSView*>*)context;
+        const NSUInteger first = [wanted indexOfObjectIdenticalTo:a];
+        const NSUInteger second = [wanted indexOfObjectIdenticalTo:b];
+        return first < second   ? NSOrderedAscending
+               : first > second ? NSOrderedDescending
+                                : NSOrderedSame;
+      }
+                        context:(__bridge void*)order];
+}
+
+bool HasMarkedText(views::Widget* widget) {
+  // Pages and Views text fields both receive text through this protocol.
+  NSResponder* responder =
+      widget->GetNativeWindow().GetNativeNSWindow().firstResponder;
+  return [responder conformsToProtocol:@protocol(NSTextInputClient)] &&
+         [(id<NSTextInputClient>)responder hasMarkedText];
 }
 
 }  // namespace open_desktop

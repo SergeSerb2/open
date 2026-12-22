@@ -150,7 +150,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 
 ### Layout
 
-`ui.layout` returns `{"scale": 2.0, "client": {"width": 1440, "height": 900}, "regions": {NAME: {"x","y","width","height","visible"}}}`. Units are device-independent pixels from the top-left of the window's client area. Region names: `sidebar`, `essentials`, `space_switcher`, `urlbar`, `toolbar`, `content`, `glance`, `tab:<OpenTabId>` (row or tile), `pane:<OpenTabId>`. A region that does not exist is absent.
+`ui.layout` returns `{"scale": 2.0, "client": {"width": 1440, "height": 900}, "regions": {NAME: {"x","y","width","height","visible"}}}`. Units are device-independent pixels from the top-left of the window's client area. Region names: `sidebar`, `essentials`, `space_switcher`, `urlbar`, `toolbar`, `content`, `infobar` (the bars above the page), `side_panel` (with its own margins), `glance`, `tab:<OpenTabId>` (row or tile), `pane:<OpenTabId>`. A region that does not exist is absent.
 
 In Compact Mode the `sidebar` region has the final bounds of the sidebar, also while it is hidden or moves; `visible` is false while it is hidden. `sidebar.reveal` in `ui.state` gives the state of the motion. `holds` names each reason to stay open: `hover`, `user-show`, `popup`, `flash`, `renaming`, `dragging`, `empty-tab`, `editing`, `bubble`, `menu`. Offsets are the horizontal layer translations in DIP.
 
@@ -223,9 +223,10 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | Command | Args | Effect |
 | --- | --- | --- |
 | `input.key` | `window, chord, [repeat=1]` | Key down and up to the window's focused element |
-| `input.type` | `window, text` | Text input to the focused element |
+| `input.type` | `window, text, [composition]` | Text input to the focused element. With `composition: true` the text stays uncommitted, as an input method shows it (address bar only) |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
-| `ui.context_menu` | `window, [tab], [action="open"]` | Opens (`action: "open"`, requires `tab`) or closes (`action: "close"`) the tab context menu overlay for `tab`. Result: `{open, tab?, x?, y?, items?}` |
+| `ui.context_menu` | `window, [tab], [id], [action="open"]` | Works on the window's native context menu. `open` (requires `tab`) opens the tab's menu. `read` returns the open menu, which can also be a folder or Space menu from a right-click. `choose` (requires `id`) runs an enabled item and closes the menu. `close` closes it without a choice. Items are `{id, label, enabled, checked, submenu, items?}`. On macOS the automation build does not draw the menu, because the system's menu loop would stop the socket; `read` and `choose` use the same model. Result: `{open, tab?, x?, y?, items?}` |
+| `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action |
 | `command.run` | `window, action` | Runs the command bound to `action` (§9.1) through the command table. Use it only for commands that have no default key or button in P0 |
 
 **Chords.** `Mod+…+Key`. Modifiers: `Accel` (Cmd on macOS, Ctrl elsewhere), `Ctrl`, `Alt` (Option on macOS), `Shift`, `Meta`. Keys use DOM `KeyboardEvent.key` names: `W`, `1`, `Tab`, `Enter`, `Escape`, `ArrowLeft`, `` ` ``.
@@ -507,4 +508,5 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `integrations.google_calendar.enabled` | `true` | `zen.integrations.google-calendar.enabled` |
 | `integrations.google_calendar.prompted` | `false` | `zen.integrations.google-calendar.prompted` |
 | `privacy.global_privacy_control` | `true` | `privacy.globalprivacycontrol.enabled` |
+| `privacy.block_third_party_cookies` | `false` (private windows always block) | Open only: "Third-party cookies" at `chrome://settings/cookies` |
 | `welcome.seen` | `false` | `zen.welcome-screen.seen` |

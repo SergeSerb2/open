@@ -11,7 +11,7 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import ProtocolError, wait_until
+from protocol import ProtocolError, choose_menu, wait_until
 from scenarios.p0 import bootstrap_start, find_space
 
 
@@ -34,8 +34,7 @@ def exercise(browser, fixtures):
                  target={"surface": "sidebar", "selector": selector})
 
         click("[data-open=space-header]", "right")
-        click("[data-open=space-lock-menu] summary")
-        click(f"[data-open=space-lock-{action}]")
+        choose_menu(call, owner, f"space-lock-{action}")
 
     def lock_state():
         return call("ui.state", window=window)["space_lock"]

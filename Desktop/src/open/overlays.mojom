@@ -53,6 +53,8 @@ interface UrlbarHandler {
   PickResult(string id);
   SelectResult(string id);
   FocusField(uint32 start, uint32 end);
+  // Opens the native field's edit menu at a point in the page.
+  ShowEditMenu(int32 x, int32 y);
   ClearSearchMode();
   SearchSpaces();
   ClickNotification(uint32 revision, uint32 index);
@@ -160,29 +162,21 @@ interface PanelHandler {
   ReadMediaData(string path, uint32 max_dim) => (string? data_url);
 };
 
-enum MenuItemKind { kAction, kSubmenu, kSeparator };
+// The sidebar describes its menus. The browser shows them as native menus.
+enum MenuItemKind { kAction, kCheck, kRadio, kSubmenu, kSeparator };
 struct ContextMenuItem {
   string id;
   MenuItemKind kind;
   string label;
-  string? badge;
   bool enabled;
+  bool checked;
   array<ContextMenuItem> children;
 };
-struct ContextMenuModel {
-  int32 x;
-  int32 y;
-  array<ContextMenuItem> items;
-};
-interface ContextMenuPage {
-  Update(ContextMenuModel model);
-};
 interface ContextMenuHandler {
-  Observe(pending_remote<ContextMenuPage> page);
-  Rendered();
-  RunItem(string id);
-  Dismiss();
-  SetSolidRects(array<SolidRect> rects);
+  // Shows a menu at a point in the page. Returns the chosen item's id, or an
+  // empty string if the menu closed without a choice.
+  ShowMenu(array<ContextMenuItem> items, int32 x, int32 y) => (string id);
+  CloseMenu();
 };
 
 // The overlay and its editor share one pipe tied to the current document.

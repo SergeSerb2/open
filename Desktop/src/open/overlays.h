@@ -2,6 +2,8 @@
 #define OPEN_OVERLAYS_H_
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -19,6 +21,7 @@ class BrowserWindowInterface;
 namespace views {
 class View;
 class WebView;
+class Widget;
 }  // namespace views
 namespace content {
 class WebContents;
@@ -70,12 +73,15 @@ void ShowToast(BrowserView* view,
                std::string id,
                std::string message,
                std::string keys);
-base::ListValue OpenTabContextMenu(
-    BrowserView* view,
-    const std::string& tab_id,
-    int x,
-    int y,
-    base::OnceCallback<void(bool)> on_rendered = {});
+// Opens the tab's native menu at a point in `view`.
+bool OpenTabContextMenu(BrowserView* view,
+                        const std::string& tab_id,
+                        int x,
+                        int y);
+// The open context menu's items, or no value when none is open.
+std::optional<base::ListValue> ReadMenu(BrowserView* view);
+// Runs an enabled item of the open menu and closes it.
+bool ChooseMenuItem(BrowserView* view, const std::string& id);
 void CloseTabContextMenu(BrowserView* view);
 views::WebView* VisibleSidebar(BrowserView* view);
 bool ImplementsAction(std::string_view id);
@@ -93,11 +99,13 @@ void AfterShortcut(BrowserView* view, base::OnceCallback<void(bool)> done);
 bool HandleOverlayEvent(NSEvent* event);
 #endif
 void RaiseNativeView(content::WebContents* contents);
-// Puts the native views on top of their siblings in this order.
-void StackNativeViews(const std::vector<content::WebContents*>& order);
 // Runs when a menu other than the menu bar opens or closes in this app.
 base::ScopedClosureRunner ObserveMenuTracking(
     base::RepeatingCallback<void(bool)> callback);
+// Keeps the native views of `front` above their siblings, last on top.
+void OrderNativeViews(const std::vector<content::WebContents*>& front);
+// True while the focused text field shows uncommitted input method text.
+bool HasMarkedText(views::Widget* widget);
 #endif
 bool OverlayKey(BrowserView* view, const input::NativeWebKeyboardEvent& key);
 void OverlayPointer(BrowserView* view, gfx::Point point, bool pressed);

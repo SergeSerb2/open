@@ -27,17 +27,6 @@
 +  ISOLATED_WORLD_ID_OPEN_BOOST_PICKER,
    ISOLATED_WORLD_ID_OPEN_AUTOMATION,
  #endif
---- a/components/content_settings/core/browser/cookie_settings.cc
-+++ b/components/content_settings/core/browser/cookie_settings.cc
-@@ -78,7 +78,7 @@
-     user_prefs::PrefRegistrySyncable* registry) {
-   registry->RegisterIntegerPref(
-       prefs::kCookieControlsMode,
--      static_cast<int>(CookieControlsMode::kIncognitoOnly),
-+      static_cast<int>(CookieControlsMode::kBlockThirdParty),
-       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
- }
-
 --- a/chrome/browser/net/profile_network_context_service.cc
 +++ b/chrome/browser/net/profile_network_context_service.cc
 @@ -79,6 +79,7 @@

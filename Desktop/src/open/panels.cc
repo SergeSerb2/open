@@ -756,7 +756,8 @@ void Panel::CheckDefaultBrowser() {
 
 bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
   if ((kind_ == "about" && accelerator.key_code() == ui::VKEY_ESCAPE) ||
-      (kind_ == "settings" && accelerator.key_code() == ui::VKEY_W)) {
+      ((kind_ == "settings" || kind_ == "about") &&
+       accelerator.key_code() == ui::VKEY_W)) {
     Dismiss();
     return true;
   }
@@ -766,7 +767,7 @@ bool Panel::AcceleratorPressed(const ui::Accelerator& accelerator) {
 void Panel::Start() {
   if (kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE));
-  if (kind_ == "settings")
+  if (kind_ == "settings" || kind_ == "about")
     AddAccelerator(ui::Accelerator(ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR));
   if (kind_ == "library") {
     Load(GURL("chrome://open-sidebar/library.html"));

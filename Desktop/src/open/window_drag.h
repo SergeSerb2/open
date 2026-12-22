@@ -38,6 +38,7 @@ class WindowDrag : public content::RenderWidgetHost::InputEventObserver,
                           content::RenderWidgetHostObserver>
       host_{this};
   gfx::PointF origin_;
+  gfx::PointF press_point_;
   gfx::PointF end_;
   base::TimeTicks press_;
   bool tracking_ = false;

@@ -55,6 +55,9 @@ class SidebarOverlayDelegate {
   virtual void SidebarPageAttached() = 0;
   virtual void SetSidebarHold(mojom::SidebarHold hold, bool enabled) = 0;
   virtual void DismissSidebar() = 0;
+  virtual void BindMenu(
+      mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
+      content::WebContents* page) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;

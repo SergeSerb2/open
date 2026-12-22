@@ -10,11 +10,13 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <utility>
 
 #include "base/functional/bind.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "content/public/browser/web_contents.h"
@@ -165,8 +167,9 @@ void SidebarReveal::Slide(bool shown, Curve curve) {
   if (view_->IsFullscreen())
     return Finish();
   // A page that gains width gets it here, before the sidebar leaves.
+  reflowed_ = placement().over_page != before.over_page;
   if (from_hidden || placement() != before)
-    Relayout();
+    Relayout(reflowed_);
   if (from_hidden)
     offset_ = HiddenOffset();
   from_ = offset_;
@@ -197,13 +200,17 @@ void SidebarReveal::Finish() {
   Resolve();
   // A page that loses width loses it here, after the sidebar has arrived.
   if (placement() != before)
-    Relayout();
+    Relayout(placement().over_page != before.over_page);
   offset_ = phase_ == Phase::kHidden ? HiddenOffset() : 0;
   Apply();
   SyncInput();
 }
 
-void SidebarReveal::Relayout() {
+void SidebarReveal::Relayout(bool reflow) {
+  // The page moves and changes its size. The browser's frame waits for the
+  // page's new frame, so the old picture never shows at the new place.
+  if (reflow)
+    view_->multi_contents_view()->SyncNextResize();
   strip()->InvalidateLayout();
   strip()->SchedulePaint();
   view_->InvalidateLayout();
@@ -267,6 +274,9 @@ void SidebarReveal::SyncInput() {
 }
 
 void SidebarReveal::OnAnimationStep(base::TimeTicks timestamp) {
+  // The slide starts after the frame that waits for the page.
+  if (std::exchange(reflowed_, false))
+    return;
   if (!start_)
     start_ = timestamp;
   const base::TimeDelta length =

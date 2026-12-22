@@ -1,118 +1,278 @@
+--- a/chrome/browser/ui/views/frame/contents_web_view.cc
++++ b/chrome/browser/ui/views/frame/contents_web_view.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ 
++#include <utility>
++
+ #include "base/debug/dump_without_crashing.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -137,6 +139,21 @@ bool ContentsWebView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+   return true;
+ }
+ 
++void ContentsWebView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
++  if (previous_bounds.size() != size()) {
++    // The animation above sets its own deadline.
++    const bool sync = std::exchange(sync_next_resize_, false);
++    if (!is_animating_bounds_ || sync) {
++      auto* const page =
++          web_contents() ? web_contents()->GetRenderWidgetHostView() : nullptr;
++      if (page) {
++        page->SetShouldUseDefaultDeadlineOnResize(sync);
++      }
++    }
++  }
++  views::WebView::OnBoundsChanged(previous_bounds);
++}
++
+ void ContentsWebView::OnVisibleBoundsChanged() {
+   // If we are animating, the status bubble is hidden and avoid reposition the
+   // bubble as an optimization since it's expensive on some platform.
+--- a/chrome/browser/ui/views/frame/contents_web_view.h
++++ b/chrome/browser/ui/views/frame/contents_web_view.h
+@@ -47,11 +47,17 @@ class ContentsWebView : public views::WebView,
+ 
+   void SetIsAnimatingBounds(bool is_animating, bool is_origin_changing);
+ 
++  // The next resize also moves the page. The browser's frame then waits a few
++  // refreshes for the page's new frame, so that the old picture never shows at
++  // the new place.
++  void SyncNextResize() { sync_next_resize_ = true; }
++
+   // Update the blocked state based on the tab's modal dialog status.
+   void UpdateIsBlockedByModal();
+ 
+   // WebView overrides:
+   bool GetNeedsNotificationWhenVisibleBoundsChange() const override;
++  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+   void OnVisibleBoundsChanged() override;
+   void OnThemeChanged() override;
+   void RenderViewReady() override;
+@@ -81,6 +87,7 @@ class ContentsWebView : public views::WebView,
+ 
+   bool background_visible_ = true;
+   bool is_animating_bounds_ = false;
++  bool sync_next_resize_ = false;
+   const bool use_default_deadline_when_animating_;
+ 
+   std::unique_ptr<ui::LayerTreeOwner> cloned_layer_tree_;
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-@@ -1297,10 +1297,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-                                 content_right - content_left,
-                                 params.visual_client_area.height()));
- 
-+  // Open's frame gives the contents their bounds and their target below.
-+  const bool open_frame =
-+      layout_data_->tab_strip_type == TabStripType::kVertical &&
-+      !is_fullscreen(layout_data_->window_state);
-+  const bool open_contents = open_frame && !horizontal_layout.has_side_panel();
-+  // A sidebar that collapses or expands reflows the page once on every
-+  // platform. The side panel keeps the platform's own animation type.
-+  const bool single_reflow =
-+      browser_animations::GetPanelAnimationType() ==
-+      browser_animations::PanelAnimationType::kClipAndSingleReflow;
-+
-   // Maybe expand and clip the web contents to avoid issues during animation.
--  if (browser_animations::GetPanelAnimationType() ==
--      browser_animations::PanelAnimationType::kClipAndSingleReflow) {
+@@ -1310,9 +1310,12 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+   const bool single_reflow =
+       browser_animations::GetPanelAnimationType() ==
+       browser_animations::PanelAnimationType::kClipAndSingleReflow;
+-  // Open sets its own target below while a side panel moves.
+-  if (single_reflow && !(is_open_layout && side_panel_is_animating)) {
 -    if (clip_content_for_animation) {
-+  if (!open_contents) {
++  // Open sets its own target below. A sidebar that collapses or expands
++  // reflows the page once on every platform. A side panel outside Open's
++  // layout keeps the platform's own animation type.
++  if (!is_open_layout) {
 +    if (clip_content_for_animation &&
 +        (single_reflow || !side_panel_is_animating)) {
        // Vertical span is whatever it is, minus any shadow overlay insets.
        unclipped_contents_region.set_y(contents_layout.bounds.y());
        unclipped_contents_region.set_height(contents_layout.bounds.height());
-@@ -1339,8 +1350,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-     }
-   }
- 
--  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
--      !is_fullscreen(layout_data_->window_state)) {
-+  if (open_frame) {
-     const auto mode = open_desktop::GetFrameMode(views().browser_view);
-     // SidebarReveal moves the strip and the header with one layer transform.
-     // This layout gives both their final place, also while they are hidden.
-@@ -1382,29 +1392,46 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-                                         placement.over_page && !placement.card);
-     top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
- 
--    if (!horizontal_layout.has_side_panel()) {
-+    if (open_contents) {
-       auto& background = layout.children.at(views().main_background_region);
-       background.bounds = client;
-       background.visibility = true;
+@@ -1396,37 +1399,48 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     auto& background = layout.children.at(views().main_background_region);
+     background.bounds = client;
+     background.visibility = true;
+-    contents_layout.bounds = client;
+     // Mirror the insets as a pair. The split host supplies its own gutter.
+     const bool split = horizontal_layout.is_split_view;
+     const int border =
+         placement.over_page ? 0 : views::Separator::kThickness;
+-    // A strip that expands on hover covers the page and does not push it.
+-    // On Mac the native sidebar width excludes its content separator.
+-    const int sidebar =
+-        placement.over_page
+-            ? kGap
+-            : horizontal_layout.vertical_tab_strip_width +
+-                  (BUILDFLAG(IS_MAC) && !split ? border : 0);
+     const int outer = split ? 0 : kGap + border;
+     const int y = split ? -views::Separator::kThickness : kGap;
+-    contents_layout.bounds.Inset(gfx::Insets::TLBR(
+-        y, mode.right ? outer : sidebar, kGap, mode.right ? sidebar : outer));
+-    if (horizontal)
+-      contents_layout.bounds.Inset(
+-          gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
+-    if (mode.little) {
 -      contents_layout.bounds = client;
-       // Mirror the insets as a pair. The split host supplies its own gutter.
-       const bool split = horizontal_layout.is_split_view;
-       const int border =
-           placement.over_page ? 0 : views::Separator::kThickness;
--      // A strip that expands on hover covers the page and does not push it.
--      // On Mac the native sidebar width excludes its content separator.
--      const int sidebar =
--          placement.over_page
--              ? kGap
--              : horizontal_layout.vertical_tab_strip_width +
--                    (BUILDFLAG(IS_MAC) && !split ? border : 0);
-       const int outer = split ? 0 : kGap + border;
-       const int y = split ? -views::Separator::kThickness : kGap;
--      contents_layout.bounds.Inset(gfx::Insets::TLBR(
--          y, mode.right ? outer : sidebar, kGap, mode.right ? sidebar : outer));
--      if (horizontal)
--        contents_layout.bounds.Inset(
--            gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
-+      // The page bounds next to a docked strip of `strip_width`.
-+      const auto page_bounds = [&](int strip_width) {
-+        // On Mac the native sidebar width excludes its content separator.
-+        const int sidebar =
-+            placement.over_page
-+                ? kGap
-+                : strip_width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
-+        gfx::Rect bounds = client;
-+        bounds.Inset(gfx::Insets::TLBR(y, mode.right ? outer : sidebar, kGap,
-+                                       mode.right ? sidebar : outer));
-+        if (horizontal)
-+          bounds.Inset(gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
-+        const int drawer_offset = mode.library_width + kGap - sidebar;
-+        if (mode.library_width > 0 && drawer_offset > 0)
-+          bounds.Offset(mode.right ? -drawer_offset : drawer_offset, 0);
-+        return bounds;
-+      };
-+      // A strip that expands on hover covers the page and does not push it.
-+      const int strip_width = horizontal_layout.vertical_tab_strip_width;
-+      contents_layout.bounds = page_bounds(strip_width);
-+      // The page has its wide size from the first to the last frame of a
-+      // collapse or an expansion. The sidebar's edge only moves the clip.
-+      std::optional<MultiContentsView::TargetContentBounds> target;
-+      if (vertical_tab_strip_animation.is_expanding_or_collapsing() &&
-+          !placement.over_page && !mode.little) {
-+        const gfx::Rect wide = page_bounds(
-+            std::min(strip_width, tabs::kVerticalTabStripCollapsedWidth));
-+        target.emplace(wide.size(), wide.InsetsFrom(contents_layout.bounds));
+-      contents_layout.bounds.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
+-      // The tabbed layout requires the contents host to stay visible.
+-      if (mode.urlbar_only)
+-        contents_layout.bounds.set_y(client.bottom());
+-    }
++    const auto sidebar_inset = [&](int strip_width) {
++      // On Mac the native sidebar width excludes its content separator.
++      return placement.over_page
++                 ? kGap
++                 : strip_width + (BUILDFLAG(IS_MAC) && !split ? border : 0);
++    };
++    struct PageFrame {
++      // The page rectangle with and without the room of a side panel.
++      gfx::Rect page;
++      gfx::Rect contents;
++      gfx::Rect panel;
++      gfx::Rect final_panel;
++    };
++    // The page beside a docked strip of `strip_width`.
++    const auto page_frame = [&](int strip_width) {
++      const int sidebar = sidebar_inset(strip_width);
++      PageFrame frame;
++      gfx::Rect& page = frame.page;
++      page = client;
++      page.Inset(gfx::Insets::TLBR(y, mode.right ? outer : sidebar, kGap,
++                                   mode.right ? sidebar : outer));
++      if (horizontal)
++        page.Inset(gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
++      if (mode.little) {
++        page = client;
++        page.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
++        // The tabbed layout requires the contents host to stay visible.
++        if (mode.urlbar_only)
++          page.set_y(client.bottom());
 +      }
-+      views().multi_contents_view->SetTargetContentBounds(target);
-       if (mode.little) {
-         contents_layout.bounds = client;
-         contents_layout.bounds.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
-@@ -1412,13 +1439,6 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
-         if (mode.urlbar_only)
-           contents_layout.bounds.set_y(client.bottom());
++      frame.contents = page;
++      if (!horizontal_layout.has_side_panel())
++        return frame;
+ 
+-    // Carve an open side panel out of the page rectangle, so that the page
+-    // keeps its top, bottom and other side.
+-    if (horizontal_layout.has_side_panel()) {
+-      const gfx::Rect page = contents_layout.bounds;
++      // Carve an open side panel out of the page rectangle, so that the page
++      // keeps its top, bottom and other side.
+       // The panel draws an 8 DIP margin and its outline inside its own bounds.
+       // Let the margin cover the window margin of the page, but not a sidebar.
+       const bool next_to_sidebar =
+@@ -1443,44 +1457,75 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       const int panel_width = horizontal_layout.side_panel_width;
+       const int visible_width =
+           base::ClampFloor(panel_width * side_panel_reveal_amount);
+-      gfx::Rect panel(0, panel_top, panel_width,
+-                      page.bottom() + kGap - panel_top);
+-      gfx::Rect final_panel = panel;
++      gfx::Rect& panel = frame.panel;
++      gfx::Rect& final_panel = frame.final_panel;
++      panel = gfx::Rect(0, panel_top, panel_width,
++                        page.bottom() + kGap - panel_top);
++      final_panel = panel;
+       if (side_panel_leading) {
+         final_panel.set_x(page.x() - outset);
+         panel.set_x(final_panel.x() - (panel_width - visible_width));
+         const int left = std::clamp(panel.right(), page.x(), page.right());
+-        contents_layout.bounds.SetHorizontalBounds(left, page.right());
++        frame.contents.SetHorizontalBounds(left, page.right());
+       } else {
+         final_panel.set_x(page.right() + outset - panel_width);
+         panel.set_x(page.right() + outset - visible_width);
+         const int right = std::clamp(panel.x() + (split ? kSplitRight : 0),
+                                      page.x(), page.right());
+-        contents_layout.bounds.SetHorizontalBounds(page.x(), right);
++        frame.contents.SetHorizontalBounds(page.x(), right);
        }
--      if (mode.library_width > 0 && !mode.little) {
--        const int drawer_offset = mode.library_width + kGap - sidebar;
--        if (drawer_offset > 0) {
--          contents_layout.bounds.Offset(
--              mode.right ? -drawer_offset : drawer_offset, 0);
--        }
+-      layout.children.at(views().side_panel).bounds = panel;
++      return frame;
++    };
++
++    // An open Library pushes the page away from the sidebar.
++    const auto library_offset = [&](int strip_width) {
++      const int offset =
++          mode.library_width > 0 && !mode.little
++              ? std::max(0, mode.library_width + kGap -
++                                sidebar_inset(strip_width))
++              : 0;
++      return mode.right ? -offset : offset;
++    };
++
++    // A strip that expands on hover covers the page and does not push it.
++    const int strip_width = horizontal_layout.vertical_tab_strip_width;
++    const PageFrame frame = page_frame(strip_width);
++    contents_layout.bounds = frame.contents;
++    contents_layout.bounds.Offset(library_offset(strip_width), 0);
++    // The page keeps its largest size from the first to the last frame of a
++    // motion that changes its width. The moving edge only moves the clip.
++    std::optional<gfx::Rect> target;
++    if (vertical_tab_strip_animation.is_expanding_or_collapsing() &&
++        !placement.over_page && !mode.little) {
++      const int narrow =
++          std::min(strip_width, tabs::kVerticalTabStripCollapsedWidth);
++      const PageFrame wide = page_frame(narrow);
++      target = single_reflow && side_panel_is_animating ? wide.page
++                                                        : wide.contents;
++      target->Offset(library_offset(narrow), 0);
++    } else if (single_reflow && side_panel_is_animating) {
++      target = frame.page;
++      target->Offset(library_offset(strip_width), 0);
++    }
++    if (target) {
++      views().multi_contents_view->SetTargetContentBounds(
++          MultiContentsView::TargetContentBounds(
++              target->size(), target->InsetsFrom(contents_layout.bounds)));
++    } else {
++      views().multi_contents_view->SetTargetContentBounds(std::nullopt);
++    }
++    if (horizontal_layout.has_side_panel()) {
++      auto& panel = layout.children.at(views().side_panel).bounds;
++      panel = frame.panel;
++      panel.Offset(library_offset(strip_width), 0);
+       if (auto it = layout.children.find(views().side_panel_animation_content);
+           it != layout.children.end()) {
+         it->second.bounds =
+-            views().side_panel->GetContentAnimationBounds(final_panel);
 -      }
-       if (infobar_visible) {
-         auto& banner = layout.children.at(views().infobar_container).bounds;
-         banner.set_origin(contents_layout.bounds.origin());
+-      unclipped_contents_region = page;
+-      if (single_reflow && side_panel_is_animating) {
+-        views().multi_contents_view->SetTargetContentBounds(
+-            MultiContentsView::TargetContentBounds(
+-                page.size(), page.InsetsFrom(contents_layout.bounds)));
++            views().side_panel->GetContentAnimationBounds(frame.final_panel);
+       }
++      unclipped_contents_region = frame.page;
+     }
+ 
+-    if (mode.library_width > 0 && !mode.little) {
+-      const int drawer_offset = mode.library_width + kGap - sidebar;
+-      if (drawer_offset > 0) {
+-        const int offset = mode.right ? -drawer_offset : drawer_offset;
+-        contents_layout.bounds.Offset(offset, 0);
+-        if (horizontal_layout.has_side_panel())
+-          layout.children.at(views().side_panel).bounds.Offset(offset, 0);
+-      }
+-    }
+     if (infobar_visible) {
+       auto& banner = layout.children.at(views().infobar_container).bounds;
+       banner.set_origin(contents_layout.bounds.origin());
 --- a/chrome/browser/ui/views/frame/multi_contents_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
-@@ -624,7 +624,8 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -411,11 +411,21 @@ void MultiContentsView::SetTargetContentBounds(
+   if (target_content_bounds_ == target_content_bounds) {
+     return;
+   }
++  // The page changes its size and its origin where a target starts or ends.
++  if (target_content_bounds_.has_value() != target_content_bounds.has_value()) {
++    SyncNextResize();
++  }
+   target_content_bounds_ = target_content_bounds;
+ 
+   InvalidateLayout(/*avoid_propagate_during_layout=*/true);
+ }
+ 
++void MultiContentsView::SyncNextResize() {
++  for (auto& contents_container_view : contents_container_views_) {
++    contents_container_view->contents_view()->SyncNextResize();
++  }
++}
++
+ void MultiContentsView::SetIsAnimatingContent(bool is_animating,
+                                               bool is_origin_changing) {
+   for (auto& contents_container_view : contents_container_views_) {
+@@ -624,7 +634,8 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
      return;
    }
  
@@ -122,7 +282,7 @@
      const auto outsets = -target_content_bounds_->clipped_area.ToOutsets();
      GetActiveContentsContainerView()->SetTargetContentBounds(outsets);
      GetInactiveContentsContainerView()->SetTargetContentBounds(std::nullopt);
-@@ -675,6 +676,20 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -675,6 +686,20 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
  
    first->SetTargetContentBounds(first_outsets);
    second->SetTargetContentBounds(second_outsets);
@@ -143,3 +303,14 @@
  }
  
  void MultiContentsView::UpdateTopSeparatorLayer(
+--- a/chrome/browser/ui/views/frame/multi_contents_view.h
++++ b/chrome/browser/ui/views/frame/multi_contents_view.h
+@@ -161,6 +161,8 @@ class MultiContentsView
+ 
+     bool operator==(const TargetContentBounds&) const = default;
+   };
++  // See ContentsWebView::SyncNextResize().
++  void SyncNextResize();
+   void SetTargetContentBounds(
+       std::optional<TargetContentBounds> target_content_bounds);
+ 

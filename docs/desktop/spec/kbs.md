@@ -25,6 +25,17 @@ B12. Looking up a shortcut label for display (e.g., command palette rows) → `g
 | `zen.keyboard.shortcuts.override-page-shortcuts` | `true` | Enables Zen's website-shortcut conflict policy (`zen` / `website` / `ask` double-press override) (`prefs/zen/static.yaml:18-22`, `src/zen/kbs/ZenBlockedShortcuts.cpp:62,139`). |
 | `zen.keyboard.shortcuts.version` | *(legacy, cleared on migration)* | Cleared once `zen-keyboard-shortcuts.json` is migrated to `customKeys.json` (`src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:35,605,645`). |
 
+## Open dispatch order
+
+Open Desktop decides each key-down in this order (`Host::Key` in `Desktop/src/open/overlays.cc`).
+
+1. **Composition text.** While the focused field shows uncommitted input method text, the key goes to the input method. No shortcut runs.
+2. **Text field.** If a text field has focus, in a page, the address bar or another surface, it gets the text-editing chords of the platform first (`IsTextEditingChord` in `shortcuts.cc`). On macOS these include every `Option` character chord, so `Option+Shift+L` types a character in a field and toggles the Library elsewhere.
+3. **Locked set.** Close Tab, Close Window, New Tab, New Window, New Private Window, Quit and Focus Address Bar run at once. They do not wait for a page.
+4. **Policy.** All other shortcuts use the conflict policy in the tables below. A page that does not answer in 5 seconds loses its claim: the shortcut runs, and so do the shortcuts that waited behind it.
+
+An open address bar does not block shortcuts. A shortcut other than New Tab or Focus Address Bar closes it first, then runs. The `Alt+F` application menu exists on Windows and Linux only, because `Option+F` types a character on macOS.
+
 ## Shortcuts
 
 ### Zen-defined shortcuts (`#zenKeyset` and dialogs)
@@ -82,8 +93,8 @@ B12. Looking up a shortcut label for display (e.g., command palette rows) → `g
 | Close Tab (`key_close`, `reserved="true"`) | `Cmd+W` | `Ctrl+W` | `zen` (locked) | `src/browser/base/content/browser-sets-inc-xhtml.patch:14`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:56` |
 | Close Window (`key_closeWindow`, `reserved="true"`) | `Cmd+Shift+W` | `Ctrl+Shift+W` | `zen` (locked) | `src/browser/base/content/browser-sets-inc-xhtml.patch:15`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:57` |
 | Reopen Closed Tab/Window (`key_restoreLastClosedTabOrWindowOrSession`) | `Cmd+Shift+T` | `Ctrl+Shift+T` | `zen` | `src/browser/base/content/browser-sets-inc-xhtml.patch:54`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:58` |
-| Back (`goBackKb` / `goBackKb2`) | `Cmd+Left` / `Cmd+[` | `Alt+Left` | `zen` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:59,61` |
-| Forward (`goForwardKb` / `goForwardKb2`) | `Cmd+Right` / `Cmd+]` | `Alt+Right` | `zen` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:60,62` |
+| Back (`goBackKb` / `goBackKb2`) | `Cmd+Left` / `Cmd+[` | `Alt+Left` | `zen`; Open uses `website` for `Cmd+Left` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:59,61` |
+| Forward (`goForwardKb` / `goForwardKb2`) | `Cmd+Right` / `Cmd+]` | `Alt+Right` | `zen`; Open uses `website` for `Cmd+Right` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:60,62` |
 | Focus Address Bar (`focusURLBar` / `focusURLBar2`) | `Cmd+L` | `Ctrl+L` / `Alt+D` | `zen` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:63-64` |
 | Minimize Window (`key_minimizeWindow`) | `Cmd+M` | *(platform)* | `zen` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:65` |
 | Hide App (`key_hideThisAppCmdMac`) | `Cmd+H` | *(macOS only)* | `zen` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:66` |
@@ -105,7 +116,7 @@ B12. Looking up a shortcut label for display (e.g., command palette rows) → `g
 | Show All Bookmarks (`manBookmarkKb`) | `Cmd+Shift+O` | `Ctrl+Shift+O` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:24` |
 | Bookmarks Toolbar (`viewBookmarksToolbarKb`) | `Cmd+Shift+B` | `Ctrl+Shift+B` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:27-29` |
 | Add-ons / Extensions (`key_openAddons`) | `Cmd+Shift+A` | `Ctrl+Shift+A` (Win) / `Ctrl+Shift+F` (Linux) | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:8` (`addons-shortcut-2`; Firefox `browserSets.ftl:53` picks F on Linux; verified in Zen 1.26b on Linux) |
-| Web Search (`key_search` / `key_search2`) | `Cmd+K` / `Cmd+Option+F` | `Ctrl+K` / `Ctrl+E` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:93-94` |
+| Web Search (`key_search` / `key_search2`) | `Cmd+K` / `Cmd+Option+F` | `Ctrl+K` / `Ctrl+E` | `website`; macOS `Cmd+K` is Focus Address Bar and `locked` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:93-94` |
 | Page Info (`key_viewInfo`) | `Cmd+I` | `Ctrl+I` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:95` |
 | View Page Source (`key_viewSource`) | `Cmd+U` | `Ctrl+U` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:96` |
 | Print (`printKb`) | `Cmd+P` | `Ctrl+P` | `website` | `src/browser/base/content/browser-sets-inc-xhtml.patch:13`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:97` |

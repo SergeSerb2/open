@@ -13,11 +13,13 @@ import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
 import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space} from '../sidebar.mojom-webui.js';
 import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
+import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
 
 const sidebar = Sidebar.getRemote();
 const page = new SidebarPageCallbackRouter();
 const root = document.querySelector('aside')!;
-const menu = document.querySelector<HTMLElement>('#tab-menu')!;
+let menus: ContextMenuHandlerRemote|null = null;
 const editor = document.querySelector<HTMLDialogElement>('#space-editor')!;
 const name = editor.querySelector<HTMLInputElement>('[name=name]')!;
 const icon = editor.querySelector<HTMLInputElement>('[name=icon]')!;
@@ -373,7 +375,7 @@ page.showSidebar.addListener(model => {
     return !!old?.locked !== space.locked || !!old?.lockEnabled !== space.lockEnabled;
   });
   if (changed) {
-    if (menu.matches(':popover-open')) menu.hidePopover();
+    menus?.closeMenu();
     document.getElementById('tab-label-input')?.blur();
     for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
       dialog.close();
@@ -481,9 +483,9 @@ editor.addEventListener('close', () => {
     sidebar.createSpace(name.value.trim(), icon.value.trim() || null);
   }
 });
-// Tabs, the menu and New Tab own their action through click (urlbar B28).
+// Tabs and New Tab own their action through click (urlbar B28).
 document.addEventListener('mousedown', e => {
-  if (!(e.target as Element).closest('[role=tab], #tab-menu, #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
+  if (!(e.target as Element).closest('[role=tab], #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
     sidebar.dismissUrlbar();
   }
 });
@@ -522,147 +524,95 @@ root.addEventListener('contextmenu', e => {
   showMenu(e.target as Element, e.clientX, e.clientY);
 });
 
-function showMenu(target: Element, x: number, y: number) {
+// The browser shows these items as a native menu and returns the chosen id.
+async function showMenu(target: Element, x: number, y: number) {
   const tab = target.closest<HTMLElement>('[role=tab]');
+  if (tab) {
+    sidebar.openTabMenu(tab.dataset['id']!, Math.round(x), Math.round(y));
+    return;
+  }
   const folderId = target.closest('[data-open=folder-label]')
     ?.closest<HTMLElement>('[data-open=folder]')?.dataset['id'];
-  menu.replaceChildren();
-  function action(label: string, run: () => void, attrs: Record<string, string> = {}) {
-    const button = document.createElement('button');
-    button.textContent = label;
-    for (const [key, value] of Object.entries(attrs)) {
-      button.setAttribute(key, value);
-    }
-    button.onclick = () => {
-      menu.hidePopover();
-      run();
-    };
-    menu.append(button);
-    return button;
+  const runs = new Map<string, () => void>();
+  function item(kind: MenuItemKind, id: string, label: string,
+                rest: Partial<ContextMenuItem> = {}): ContextMenuItem {
+    return {kind, id, label, enabled: true, checked: false, children: [], ...rest};
   }
-  function separator() {
-    menu.append(document.createElement('hr'));
+  function action(id: string, label: string, run: () => void,
+                  rest: Partial<ContextMenuItem> = {}) {
+    runs.set(id, run);
+    return item(MenuItemKind.kAction, id, label, rest);
   }
-  function submenu(title: string, name: string, open = false): HTMLElement {
-    const details = document.createElement('details');
-    details.dataset['open'] = name;
-    details.open = open;
-    const summary = document.createElement('summary');
-    summary.textContent = title;
-    details.append(summary);
-    menu.append(details);
-    return details;
-  }
-  function subAction(parent: HTMLElement, label: string, run: () => void,
-                     attrs: Record<string, string> = {}) {
-    const button = document.createElement('button');
-    button.textContent = label;
-    for (const [key, value] of Object.entries(attrs)) {
-      button.setAttribute(key, value);
-    }
-    button.onclick = () => {
-      menu.hidePopover();
-      run();
-    };
-    parent.append(button);
-    return button;
-  }
+  const submenu = (id: string, label: string, children: ContextMenuItem[]) =>
+      item(MenuItemKind.kSubmenu, id, label, {children});
+  const separator = () => item(MenuItemKind.kSeparator, '', '');
   function create(tabs: string[], parent: string|null) {
     const label = parent ? 'New Subfolder' : 'New Folder';
     editFolder(label, parent ? 'Subfolder' : label,
         value => sidebar.createFolder(tabs, value, parent));
   }
-  if (tab) {
-    sidebar.openTabMenu(tab.dataset['id']!, Math.round(x), Math.round(y));
-    return;
-  } else if (folderId) {
+  const items: ContextMenuItem[] = [];
+  if (folderId) {
     const {folder, level} = folders.find(entry => entry.folder.id === folderId)!;
     const live = folder.liveFolder ?? null;
     if (live) {
-      const status = document.createElement('button');
-      status.disabled = true;
-      status.dataset['open'] = 'lf-status';
-      status.textContent = live.error
-        ? liveFolderErrorLabel(live.error)
-        : `Last fetch: ${timeAgo(live.lastFetchedMs)}`;
-      menu.append(status);
-
-      action('Refresh', () => sidebar.refreshLiveFolder(folder.id),
-             {'data-open': 'lf-refresh'});
-
-      const intervalMenu = submenu('Fetch Interval', 'lf-interval-menu');
+      // One radio submenu. `update` receives the picked value.
+      const radio = (id: string, label: string, name: string, current: number,
+                     options: ReadonlyArray<readonly [string, number]>,
+                     update: (value: number) => void) =>
+          submenu(id, label, options.map(([text, value]) => {
+            runs.set(`${name}:${value}`, () => update(value));
+            return item(MenuItemKind.kRadio, `${name}:${value}`, text,
+                        {checked: value === current});
+          }));
       const MINUTE_MS = 60 * 1000;
       const HOUR_MS = 60 * MINUTE_MS;
-      const intervals: ReadonlyArray<readonly [string, number]> = [
-        ['15 minutes', 15 * MINUTE_MS],
-        ['30 minutes', 30 * MINUTE_MS],
-        ['1 hour', 1 * HOUR_MS],
-        ['2 hours', 2 * HOUR_MS],
-        ['4 hours', 4 * HOUR_MS],
-        ['8 hours', 8 * HOUR_MS],
-      ];
-      for (const [label, ms] of intervals) {
-        subAction(intervalMenu, label,
-            () => sidebar.updateLiveFolder(folder.id, null, ms, -1, -1), {
-              'data-open': 'lf-interval',
-              'data-value': String(ms),
-              'role': 'menuitemradio',
-              'aria-checked': String(live.intervalMs === ms),
-            });
-      }
-
+      const DAY_MS = 24 * HOUR_MS;
+      items.push(
+          item(MenuItemKind.kAction, 'lf-status', live.error ?
+              liveFolderErrorLabel(live.error) :
+              `Last fetch: ${timeAgo(live.lastFetchedMs)}`, {enabled: false}),
+          action('lf-refresh', 'Refresh', () => sidebar.refreshLiveFolder(folder.id)),
+          radio('lf-interval-menu', 'Fetch Interval', 'lf-interval', live.intervalMs, [
+            ['15 minutes', 15 * MINUTE_MS],
+            ['30 minutes', 30 * MINUTE_MS],
+            ['1 hour', 1 * HOUR_MS],
+            ['2 hours', 2 * HOUR_MS],
+            ['4 hours', 4 * HOUR_MS],
+            ['8 hours', 8 * HOUR_MS],
+          ], ms => sidebar.updateLiveFolder(folder.id, null, ms, -1, -1)));
       if (live.type === 'rss') {
-        separator();
-        action('Feed URL', () => editLiveFolderUrl('Feed URL', live.url,
-            value => sidebar.updateLiveFolder(folder.id, value, -1, -1, -1)),
-            {'data-open': 'lf-edit-url'});
-
-        const limitMenu = submenu('Item Limit', 'lf-limit-menu');
-        for (const limit of [5, 10, 25, 50]) {
-          subAction(limitMenu, `${limit} items`,
-              () => sidebar.updateLiveFolder(folder.id, null, -1, limit, -1), {
-                'data-open': 'lf-max-items',
-                'data-value': String(limit),
-                'role': 'menuitemradio',
-                'aria-checked': String(live.maxItems === limit),
-              });
-        }
-
-        const rangeMenu = submenu('Time Range', 'lf-range-menu');
-        const DAY_MS = 24 * HOUR_MS;
-        const ranges: ReadonlyArray<readonly [string, number]> = [
-          ['All time', 0],
-          ['Last hour', 1 * HOUR_MS],
-          ['Last 6 hours', 6 * HOUR_MS],
-          ['Last 12 hours', 12 * HOUR_MS],
-          ['Last 24 hours', 24 * HOUR_MS],
-          ['Last 3 days', 3 * DAY_MS],
-        ];
-        for (const [label, ms] of ranges) {
-          subAction(rangeMenu, label,
-              () => sidebar.updateLiveFolder(folder.id, null, -1, -1, ms), {
-                'data-open': 'lf-time-range',
-                'data-value': String(ms),
-                'role': 'menuitemradio',
-                'aria-checked': String(live.timeRangeMs === ms),
-              });
-        }
+        items.push(
+            separator(),
+            action('lf-edit-url', 'Feed URL', () => editLiveFolderUrl('Feed URL', live.url,
+                value => sidebar.updateLiveFolder(folder.id, value, -1, -1, -1))),
+            radio('lf-limit-menu', 'Item Limit', 'lf-max-items', live.maxItems,
+                [5, 10, 25, 50].map(limit => [`${limit} items`, limit] as const),
+                limit => sidebar.updateLiveFolder(folder.id, null, -1, limit, -1)),
+            radio('lf-range-menu', 'Time Range', 'lf-time-range', live.timeRangeMs, [
+              ['All time', 0],
+              ['Last hour', 1 * HOUR_MS],
+              ['Last 6 hours', 6 * HOUR_MS],
+              ['Last 12 hours', 12 * HOUR_MS],
+              ['Last 24 hours', 24 * HOUR_MS],
+              ['Last 3 days', 3 * DAY_MS],
+            ], ms => sidebar.updateLiveFolder(folder.id, null, -1, -1, ms)));
       }
-      separator();
+      items.push(separator());
     }
-    action('Rename Folder', () => editFolder('Rename Folder', folder.name,
-        value => sidebar.renameFolder(folder.id, value)),
-        {'data-open': 'folder-menu-rename'});
-    action('Unload All Tabs', () => sidebar.unloadFolder(folder.id),
-        {'data-open': 'folder-menu-unload'});
+    items.push(
+        action('folder-menu-rename', 'Rename Folder',
+            () => editFolder('Rename Folder', folder.name,
+                value => sidebar.renameFolder(folder.id, value))),
+        action('folder-menu-unload', 'Unload All Tabs',
+            () => sidebar.unloadFolder(folder.id)));
     if (!live && level < 4) {
-      action('New Subfolder', () => create([], folder.id),
-          {'data-open': 'folder-menu-subfolder'});
+      items.push(action('folder-menu-subfolder', 'New Subfolder',
+          () => create([], folder.id)));
     }
     if (live) {
-      separator();
-      action('Delete Folder', () => sidebar.deleteFolder(folder.id),
-          {'data-open': 'folder-menu-delete'});
+      items.push(separator(), action('folder-menu-delete', 'Delete Folder',
+          () => sidebar.deleteFolder(folder.id)));
     }
   } else if (foldersAvailable) {
     const button = target.closest<HTMLElement>('[data-open=space-button]');
@@ -670,42 +620,49 @@ function showMenu(target: Element, x: number, y: number) {
     const space = spaces.find(entry => entry.id === id);
     if (!space) return;
     if (lockSupported) {
-      if (id === activeSpace) action('Rename Space', () => sidebar.openSpaceMenu(id));
-      const lock = submenu('Lock Space', 'space-lock-menu');
-      subAction(lock, 'Hides this space until you confirm it’s you', () => {}).disabled = true;
-      subAction(lock, 'Lock This Space', () => sidebar.toggleSpaceLock(id), {
-        'data-open': 'space-lock-toggle',
-        'role': 'menuitemcheckbox',
-        'aria-checked': String(space.lockEnabled),
-      }).disabled = authPending;
-      if (canLock) {
-        subAction(lock, 'Lock Now', () => sidebar.lockSpacesNow(),
-                  {'data-open': 'space-lock-now'});
+      if (id === activeSpace) {
+        items.push(action('space-rename', 'Rename Space', () => sidebar.openSpaceMenu(id)));
       }
-      separator();
+      runs.set('space-lock-toggle', () => sidebar.toggleSpaceLock(id));
+      const lock = [
+        item(MenuItemKind.kAction, 'space-lock-note',
+            'Hides this space until you confirm it’s you', {enabled: false}),
+        item(MenuItemKind.kCheck, 'space-lock-toggle', 'Lock This Space',
+            {enabled: !authPending, checked: space.lockEnabled}),
+      ];
+      if (canLock) {
+        lock.push(action('space-lock-now', 'Lock Now', () => sidebar.lockSpacesNow()));
+      }
+      items.push(submenu('space-lock-menu', 'Lock Space', lock), separator());
     }
     if (id === activeSpace && !space.locked) {
-      action('New Folder', () => create([], null), {'data-open': 'menu-new-folder'});
-      const liveMenu = submenu('Live Folder', 'menu-live-folder', true);
-      subAction(liveMenu, 'RSS Feed', () => editLiveFolderUrl('RSS Feed', '',
-          value => {
-            void sidebar.createLiveFolder('rss', value, '');
-          }), {'data-open': 'menu-new-rss-live-folder'});
-      separator();
-      action('Unload All Other Spaces', () => sidebar.unloadOtherSpaces());
+      items.push(
+          action('menu-new-folder', 'New Folder', () => create([], null)),
+          submenu('menu-live-folder', 'Live Folder', [
+            action('menu-new-rss-live-folder', 'RSS Feed',
+                () => editLiveFolderUrl('RSS Feed', '', value => {
+                  void sidebar.createLiveFolder('rss', value, '');
+                })),
+          ]),
+          separator(),
+          action('unload-other-spaces', 'Unload All Other Spaces',
+              () => sidebar.unloadOtherSpaces()));
     }
     if (id === activeSpace) {
-      action('Share Space as File…', exportSpace).disabled = space.locked;
+      items.push(action('space-share', 'Share Space as File…', exportSpace,
+          {enabled: !space.locked}));
     }
-    action('Import Space…', () => importFile('space'));
-    action('Import Bookmarks…', () => importFile('bookmarks'));
-    action('Import from Arc', () => importFile('arc'));
+    items.push(
+        action('import-space', 'Import Space…', () => importFile('space')),
+        action('import-bookmarks', 'Import Bookmarks…', () => importFile('bookmarks')),
+        action('import-arc', 'Import from Arc', () => importFile('arc')));
   } else {
     return;
   }
-  menu.showPopover();
-  menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
-  menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+  // The window's overlay host exists by the time a menu opens.
+  menus ??= ContextMenuHandler.getRemote();
+  const {id} = await menus.showMenu(items, Math.round(x), Math.round(y));
+  runs.get(id)?.();
 }
 
 const theme = matchMedia('(prefers-color-scheme: dark)');

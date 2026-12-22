@@ -52,6 +52,13 @@ std::optional<Binding> FindEffectiveShortcut(Profile* profile,
 bool IsShortcutCustomized(Profile* profile, std::string_view action);
 bool IsAddressBarAccelerator(int code, int modifiers);
 
+// True for chords that edit or navigate text on this platform. The focused
+// text field gets these before any browser shortcut.
+bool IsTextEditingChord(int code, int modifiers);
+
+// True for shortcuts that run at once and never wait for a page.
+bool RunsBeforePage(const Binding& binding);
+
 // A reset restores every default, including alternate chords. Settings keeps
 // this edit only until the next shortcut change or the user's decision.
 struct ShortcutEdit {
