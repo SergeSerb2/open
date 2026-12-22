@@ -1,0 +1,77 @@
+--- a/chrome/browser/ui/views/frame/contents_container_outline.h
++++ b/chrome/browser/ui/views/frame/contents_container_outline.h
+@@ -46,6 +46,7 @@ class ContentsContainerOutline : public views::View,
+ 
+   // views::View
+   void OnPaint(gfx::Canvas* canvas) override;
++  void OnThemeChanged() override;
+ 
+   // views::ViewObserver:
+   void OnViewBoundsChanged(views::View* observed_view) override;
+--- a/chrome/browser/ui/views/frame/contents_container_outline.cc
++++ b/chrome/browser/ui/views/frame/contents_container_outline.cc
+@@ -133,7 +133,7 @@ void ContentsContainerOutline::OnPaint(gfx::Canvas* canvas) {
+   constexpr float kStroke = 2.0f;
+   flags.setStrokeWidth(kStroke);
+   flags.setColor(open_desktop::SplitActiveOutlineColor(
+-      open_desktop::IsDarkTheme(GetNativeTheme())));
++      open_desktop::IsDarkTheme(this)));
+   flags.setStyle(cc::PaintFlags::kStroke_Style);
+   flags.setAntiAlias(true);
+ 
+@@ -144,6 +144,11 @@ void ContentsContainerOutline::OnPaint(gfx::Canvas* canvas) {
+   canvas->DrawRoundRect(local_bounds, r, flags);
+ }
+ 
++void ContentsContainerOutline::OnThemeChanged() {
++  views::View::OnThemeChanged();
++  SchedulePaint();
++}
++
+ void ContentsContainerOutline::OnViewBoundsChanged(views::View* observed_view) {
+   CHECK(observed_view == mini_toolbar_.get());
+   if (mini_toolbar_->size() != mini_toolbar_clip_size_) {
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -63,7 +63,7 @@ void MultiContentsBackgroundView::UpdateSolidLayerColor() {
+                             base::Unretained(this)));
+   }
+   const SkColor color = open_desktop::FrameColor(
+-      window, open_desktop::IsDarkTheme(GetNativeTheme()));
++      window, open_desktop::IsDarkTheme(this));
+   layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
+ }
+ 
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -1565,7 +1565,7 @@ void LocationBarView::RefreshBackground() {
+           browser_, base::BindRepeating(&LocationBarView::RefreshBackground,
+                                         base::Unretained(this)));
+     }
+-    const bool dark = open_desktop::IsDarkTheme(GetNativeTheme());
++    const bool dark = open_desktop::IsDarkTheme(this);
+     const bool floating = open_desktop::IsFloatingUrlbarOpen(browser_);
+     const bool hovered = open_hovered_ && !floating;
+     background_color_ = open_desktop::UrlbarPillColor(browser_, dark, hovered);
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -780,7 +780,7 @@ void OmniboxViewViews::OnPaint(gfx::Canvas* canvas) {
+             base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
+         text->SetColor(
+             open_desktop::QuietInkColor(
+-                open_desktop::IsDarkTheme(GetNativeTheme())));
++                open_desktop::IsDarkTheme(this)));
+         text->SetElideBehavior(gfx::FADE_TAIL);
+         // Keep the scheme and host visible. With left alignment FADE_TAIL
+         // applies a gradient only to the trailing edge, also during Peek.
+--- a/components/new_or_sad_tab_strings.grdp
++++ b/components/new_or_sad_tab_strings.grdp
+@@ -117,7 +117,7 @@
+       </message>
+       <message name="IDS_NEW_INCOGNITO_TAB_TITLE"
+                desc="Title of the new incognito tab page, not to be confused with the action of opening a new incognito tab.">
+-        New Incognito Tab
++        New Private Tab
+       </message>
+       <message name="IDS_NEW_ISOLATED_TAB_TITLE"
+                desc="Title of the new isolated tab page, not to be confused with the action of opening a new isolated tab.">

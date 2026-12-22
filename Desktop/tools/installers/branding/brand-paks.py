@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -11,6 +12,31 @@ PRODUCT = b"Open Desktop"
 CREDITS = {"IDS_ABOUT_VERSION_COPYRIGHT", "IDS_ABOUT_VERSION_COMPANY_NAME",
            "IDS_VERSION_UI_LICENSE", "IDS_ABOUT_TERMS_OF_SERVICE",
            "IDS_SETTINGS_GLIC_INLINE_CUE_MENU_PREVIEW_TEXT"}
+# Non-English locales inflect or compound their words for Incognito (for
+# example "Inkognitofenster", "シークレット", "navigation privée"), so only
+# English locale packs are rewritten mechanically to "Private".
+PRIVATE_RULES = (
+    (re.compile(r"You['’]ve gone Incognito"), "Private browsing"),
+    (re.compile(r"You['’]re Incognito"), "Private"),
+    (re.compile(r"Going Incognito"), "Private browsing"),
+    (re.compile(r"\ban Incognito\b"), "a Private"),
+    (re.compile(r"\b(?=[A-Za-z]*&[A-Za-z]*\b)I&?n&?c&?o&?g&?n&?i&?t&?o\b"), "&Private"),
+    (re.compile(r"&Incognito\b"), "&Private"),
+    (re.compile(r"\bIncognito\b"), "Private"),
+    (re.compile(r"\bincognito\b"), "private"),
+)
+
+
+def is_english_pack(path):
+    name = path.parent.name[:-6] if path.parent.name.endswith(".lproj") else path.stem
+    return (name == "en" or name.startswith(("en-", "en_"))) and not name.startswith(("en-XA", "en_XA"))
+
+
+def replace_incognito(raw):
+    text = raw.decode("utf-8")
+    for pattern, replacement in PRIVATE_RULES:
+        text = pattern.sub(replacement, text)
+    return text.encode("utf-8")
 
 
 def write_pack(grit, path, pack):
@@ -30,13 +56,18 @@ def brand_locales(grit, maps, stage):
     reference = grit.ReadDataPack(str(english)).resources
     info = Path(str(english) + ".info").read_text(encoding="utf-8")
     names = {}
+    synonyms = set()
     for line in info.splitlines():
         name, number, _ = line.split(",", 2)
-        if name not in CREDITS and b"Chromium" in reference.get(int(number), b""):
-            names[name] = int(number)
+        key = int(number)
+        if name not in CREDITS and b"Chromium" in reference.get(key, b""):
+            names[name] = key
+        if "_SYNONYMS_" in name:
+            synonyms.add(key)
 
     paths = sorted((stage / "locales").glob("*.pak")) + sorted(stage.glob("*.lproj/locale.pak"))
     count = 0
+    private_count = 0
     for path in paths:
         pack = grit.ReadDataPack(str(path))
         strings = pack.resources
@@ -54,11 +85,26 @@ def brand_locales(grit, maps, stage):
             if key in strings and b"Chromium" in strings[key]:
                 strings[key] = strings[key].replace(b"Chromium", PRODUCT)
                 changed = True
+        if is_english_pack(path):
+            rewrote = False
+            for key, value in list(strings.items()):
+                if key in synonyms or b"incognito" not in value.lower().replace(b"&", b""):
+                    continue
+                updated = replace_incognito(value)
+                if b"incognito" in updated.lower().replace(b"&", b""):
+                    raise ValueError(f"Unreplaced Incognito text in {path} (id={key})")
+                strings[key] = updated
+                rewrote = True
+                changed = True
+            if rewrote:
+                private_count += 1
         if changed:
             write_pack(grit, path, pack)
     if not count:
         raise ValueError("No base locale packs found")
-    print(f"Branded {count} locales")
+    if not private_count:
+        raise ValueError("No English locale packs rewritten for Private wording")
+    print(f"Branded {count} locales ({private_count} English packs rewritten to Private)")
 
 
 def brand_logos(grit, maps, path):

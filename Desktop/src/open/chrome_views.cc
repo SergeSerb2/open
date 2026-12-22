@@ -56,6 +56,7 @@
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/animation/animation.h"
@@ -72,7 +73,6 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/shadow_value.h"
 #include "ui/gfx/skia_paint_util.h"
-#include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
@@ -86,6 +86,7 @@
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
 namespace open_desktop {
@@ -336,9 +337,14 @@ class IconButton : public views::Button {
     }
   }
 
+  void OnThemeChanged() override {
+    views::Button::OnThemeChanged();
+    SchedulePaint();
+  }
+
   void PaintButtonContents(gfx::Canvas* canvas) override {
     const SkColor fg = custom_color_.value_or(
-        QuietInkColor(IsDarkTheme(GetNativeTheme())));
+        QuietInkColor(IsDarkTheme(this)));
     if (GetEnabled() &&
         (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED)) {
       cc::PaintFlags bg;
@@ -412,8 +418,10 @@ class FrameBackground : public views::Background {
           window, base::BindRepeating(&views::View::SchedulePaint,
                                       base::Unretained(view)));
     }
-    canvas->DrawColor(FrameColor(window, IsDarkTheme(view->GetNativeTheme())));
+    canvas->DrawColor(FrameColor(window, IsDarkTheme(view)));
   }
+
+  void OnViewThemeChanged(views::View* view) override { view->SchedulePaint(); }
 
  protected:
   raw_ptr<BrowserView> browser_view_;
@@ -456,7 +464,7 @@ class SidebarCard : public views::View {
                         SkColorSetARGB(0x3d, 0x00, 0x00, 0x00), 3.f, 8.f);
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
-    flags.setColor(WindowBgColor(IsDarkTheme(GetNativeTheme())));
+    flags.setColor(WindowBgColor(IsDarkTheme(this)));
     canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, flags);
     gfx::RectF border(card);
     border.Inset(.5f);
@@ -479,7 +487,7 @@ class WindowFrameBackground : public FrameBackground {
 
   void Paint(gfx::Canvas* canvas, views::View* view) const override {
     FrameBackground::Paint(canvas, view);
-    const bool dark = IsDarkTheme(view->GetNativeTheme());
+    const bool dark = IsDarkTheme(view);
 
     auto* multi = browser_view_->multi_contents_view();
     if (!multi || !multi->GetVisible() || !UsesSidebarLayout(browser_view_))
@@ -544,7 +552,7 @@ class UrlbarTrailingControls : public views::View {
 
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
-    const SkColor color = QuietInkColor(IsDarkTheme(GetNativeTheme()));
+    const SkColor color = QuietInkColor(IsDarkTheme(this));
     copy_button_->SetIconColor(color);
     site_button_->SetIconColor(color);
   }
@@ -1155,7 +1163,7 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     close_->SetVisible(is_in_split_);
     SizeTools();
 
-    const bool dark_theme = IsDarkTheme(GetNativeTheme());
+    const bool dark_theme = IsDarkTheme(this);
     SkColor bg = ThemeColor(space_theme::kSail, dark_theme);
     if (auto theme = contents->GetThemeColor();
         theme && SkColorGetA(*theme) == 0xff) {
@@ -1236,9 +1244,10 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
 BEGIN_METADATA(SplitPaneHeader)
 END_METADATA
 
-bool IsDarkTheme(const ui::NativeTheme* theme) {
-  return theme &&
-         theme->preferred_color_scheme() == ui::NativeTheme::PreferredColorScheme::kDark;
+bool IsDarkTheme(const views::View* view) {
+  const auto* widget = view ? view->GetWidget() : nullptr;
+  return widget &&
+         widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
 }
 
 SkColor ThemeColor(const space_theme::Role& role, bool dark, double strength) {

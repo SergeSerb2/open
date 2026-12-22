@@ -20,9 +20,6 @@ class RoundedCornersF;
 namespace content {
 class WebContents;
 }
-namespace ui {
-class NativeTheme;
-}
 namespace views {
 class Background;
 class View;
@@ -39,7 +36,7 @@ inline constexpr int kDeveloperMarkId = 819516;
 bool IsPaneSiteButton(BrowserView* owner, gfx::Point point);
 inline constexpr int kSplitPaneHeaderHeight = 34;
 
-bool IsDarkTheme(const ui::NativeTheme* theme);
+bool IsDarkTheme(const views::View* view);
 SkColor ThemeColor(const space_theme::Role& role,
                    bool dark,
                    double strength = 1);
