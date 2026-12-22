@@ -1,0 +1,185 @@
+--- a/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
+@@ -91,6 +91,7 @@
+   views::BubbleBorder::Arrow arrow =
+       extensions_container_views_ ? extensions_container_views_->GetPopupArrow()
+                                   : views::BubbleBorder::TOP_RIGHT;
++  extensions_container_views_->SetNextPopupByUser(by_user);
+   ExtensionPopup::ShowPopup(
+       browser_, std::move(host),
+       extensions_container_views_->GetReferenceButtonForPopup(model_->GetId()),
+--- a/chrome/browser/ui/views/extensions/extensions_container_views.h
++++ b/chrome/browser/ui/views/extensions/extensions_container_views.h
+@@ -90,6 +90,10 @@
+   virtual views::BubbleAnchor GetReferenceButtonForPopup(
+       const extensions::ExtensionId& action_id) = 0;
+ 
++  // Records whether the popup about to open was triggered by direct user
++  // interaction (as opposed to an API call such as chrome.action.openPopup).
++  virtual void SetNextPopupByUser(bool by_user) {}
++
+   // Returns an anchor to the extensions button (puzzle piece). It can fall back
+   // to an anchor to the parent window; this allows a Widget to be created with
+   // this anchor and later re-anchored (e.g. via ShowWidgetForExtension()) to
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h
+@@ -214,6 +214,7 @@
+   views::FocusManager* GetFocusManagerForAccelerator() override;
+   views::BubbleAnchor GetReferenceButtonForPopup(
+       const extensions::ExtensionId& action_id) override;
++  void SetNextPopupByUser(bool by_user) override;
+   views::BubbleAnchor GetExtensionsButtonAnchor() override;
+   views::BubbleBorder::Arrow GetPopupArrow() const override;
+ 
+@@ -360,6 +361,7 @@
+   void MaybeShowIPH();
+ 
+   bool in_sidebar_row_mode_ = false;
++  bool next_popup_by_user_ = true;
+   gfx::SlideAnimation sidebar_row_animation_{this};
+ 
+   // Tracks the previously active web contents to differentiate tab switches
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -530,7 +530,7 @@
+ 
+   if (popped_out_action_.has_value() &&
+       popped_out_action_.value() == extension_id) {
+-    return true;
++    return model_->IsActionPinned(extension_id);
+   }
+ 
+   if (extension_with_open_context_menu_id_.has_value() &&
+@@ -623,9 +623,20 @@
+   // Revisit how to handle that, likely the Widget should Close on removal which
+   // would remove the AnchoredWidget entry.
+   views::View* const anchor_view = GetViewForId(iter->extension_id);
++  views::View* fallback = GetExtensionsButton();
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    if (BrowserView* const browser_view =
++            BrowserView::GetBrowserViewForBrowser(browser_)) {
++      if (views::View* site =
++              open_desktop::GetSiteButtonAnchorView(browser_view)) {
++        fallback = site;
++      }
++    }
++  }
+   widget->widget_delegate()->AsBubbleDialogDelegate()->SetAnchorView(
+-      anchor_view && anchor_view->GetVisible() ? anchor_view
+-                                               : GetExtensionsButton());
++      anchor_view && anchor_view->IsDrawn() && !anchor_view->size().IsEmpty()
++          ? anchor_view
++          : fallback);
+   widget->Show();
+ }
+ 
+@@ -658,6 +669,12 @@
+   CHECK((popup_owner_ != nullptr) ^ (popup_owner != nullptr),
+         base::NotFatalUntil::M162);
+   popup_owner_ = popup_owner;
++  if (BrowserView* const browser_view =
++          BrowserView::GetBrowserViewForBrowser(browser_)) {
++    open_desktop::PinPopover(browser_view,
++                             open_desktop::PopoverOwner::kExtensionPopup,
++                             popup_owner != nullptr);
++  }
+ 
+   // Container should become visible if |popup_owner_| and may lose visibility
+   // if not |popup_owner_|. Visibility must be maintained during layout
+@@ -675,6 +692,16 @@
+   // TODO(pbos): Highlight popout differently.
+   CHECK(!popped_out_action_.has_value(), base::NotFatalUntil::M162);
+   popped_out_action_ = action_id;
++  if (IsSidebarRowMode() || IsNarrowRailMode() ||
++      !model_->IsActionPinned(action_id)) {
++    if (GetVisible()) {
++      GetAnimatingLayoutManager()->PostOrQueueAction(std::move(closure));
++    } else {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, std::move(closure));
++    }
++    return;
++  }
+   UpdateIconVisibility(action_id);
+   GetAnimatingLayoutManager()->PostOrQueueAction(std::move(closure));
+   UpdateContainerVisibility();
+@@ -1458,18 +1485,56 @@
+   return GetFocusManager();
+ }
+ 
++void ExtensionsToolbarDesktop::SetNextPopupByUser(bool by_user) {
++  next_popup_by_user_ = by_user;
++}
++
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetReferenceButtonForPopup(
+     const extensions::ExtensionId& action_id) {
++  const bool by_user = std::exchange(next_popup_by_user_, true);
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (!by_user || !model_->IsActionPinned(action_id) || IsNarrowRailMode()) {
++    if (views::View* site =
++            open_desktop::GetSiteButtonAnchorView(browser_view)) {
++      return views::BubbleAnchor(site);
++    }
++  }
+   ToolbarActionView* view = GetViewForId(action_id);
++  if (IsSidebarRowMode()) {
++    if (view && model_->IsActionPinned(action_id) && view->IsDrawn() &&
++        !view->size().IsEmpty()) {
++      return views::BubbleAnchor(view);
++    }
++    if (views::View* site =
++            open_desktop::GetSiteButtonAnchorView(browser_view)) {
++      return views::BubbleAnchor(site);
++    }
++  }
+   return view ? view->GetReferenceButtonForPopup()
+               : GetExtensionsButtonAnchor();
+ }
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetExtensionsButtonAnchor() {
++  if (IsSidebarRowMode() || IsNarrowRailMode()) {
++    if (BrowserView* const browser_view =
++            BrowserView::GetBrowserViewForBrowser(browser_)) {
++      if (views::View* site =
++              open_desktop::GetSiteButtonAnchorView(browser_view)) {
++        return views::BubbleAnchor(site);
++      }
++    }
++  }
+   return views::BubbleAnchor(GetExtensionsButton());
+ }
+ 
+ views::BubbleBorder::Arrow ExtensionsToolbarDesktop::GetPopupArrow() const {
++  BrowserView* const browser_view =
++      BrowserView::GetBrowserViewForBrowser(browser_);
++  if (browser_view && IsSidebarRowMode() &&
++      !open_desktop::GetFrameMode(browser_view).right) {
++    return views::BubbleBorder::TOP_LEFT;
++  }
+   return views::BubbleBorder::TOP_RIGHT;
+ }
+ 
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+@@ -372,13 +372,13 @@
+ void ToolbarActionView::OnPopupShown(bool by_user) {
+   // If this was through direct user action, we press the menu button.
+   if (by_user) {
+-    // GetReferenceButtonForPopup returns either |this| or
+-    // delegate_->GetOverflowReferenceView() which is a BrowserAppMenuButton.
+-    // This cast is safe because both will have a MenuButtonController.
+-    views::MenuButtonController* reference_view_controller =
+-        static_cast<views::MenuButtonController*>(
+-            GetReferenceButtonForPopupInternal()->button_controller());
+-    pressed_lock_ = reference_view_controller->TakeLock();
++    views::Button* reference = GetReferenceButtonForPopupInternal();
++    if (reference && reference->IsDrawn() && !reference->size().IsEmpty()) {
++      views::MenuButtonController* reference_view_controller =
++          static_cast<views::MenuButtonController*>(
++              reference->button_controller());
++      pressed_lock_ = reference_view_controller->TakeLock();
++    }
+   }
+ }
+ 

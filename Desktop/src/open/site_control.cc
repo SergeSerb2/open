@@ -46,9 +46,11 @@
 #include "chrome/browser/ui/read_anything/read_anything_entry_point_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
+#include "chrome/browser/ui/views/extensions/extensions_container_views.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/content_settings/core/browser/cookie_settings.h"
@@ -68,6 +70,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_capability_type.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_util.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
@@ -496,6 +499,18 @@ class SiteView : public SiteBase,
           ToolbarActionViewModel::InvocationSource::kToolbarButton);
       return;
     }
+    if (action == "extension-menu") {
+      auto* provider = owner()->toolbar_button_provider();
+      auto* container_views =
+          provider ? provider->GetExtensionsContainerViews() : nullptr;
+      auto* container = ExtensionsContainer::From(*browser);
+      if (!container_views || !container || !container->GetActionForId(id))
+        return Reject(action);
+      const std::string ext_id = id;
+      Dismiss();
+      container_views->ShowContextMenuAsFallback(ext_id);
+      return;
+    }
     if (action == "share" && url.SchemeIsHTTPOrHTTPS()) {
 #if BUILDFLAG(IS_MAC)
       auto* view = Page()->GetRenderWidgetHostView();
@@ -798,6 +813,10 @@ base::DictValue SiteControlController::GetState() const {
           extensions::Manifest::IsUnpackedLocation(extension->location());
       if (!extension->is_extension() ||
           (!unpacked && !extension->from_webstore())) {
+        continue;
+      }
+      if (profile->IsOffTheRecord() &&
+          !extensions::util::IsIncognitoEnabled(extension->id(), profile)) {
         continue;
       }
       auto* container = ExtensionsContainer::From(*window_);

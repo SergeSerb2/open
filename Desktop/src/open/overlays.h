@@ -50,6 +50,7 @@ struct FrameMode {
   int library_width = 0;
   // The start page has the whole page area. It is no card and has no gap.
   bool start_page = false;
+  bool rail = false;
 #if BUILDFLAG(IS_MAC)
   bool little_back = false;
   int little_actions = 0;
@@ -70,8 +71,17 @@ base::ListValue WindowButtonFrames(views::Widget* widget);
 #endif
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
-enum class PopoverOwner { kAppMenu, kSiteControl, kProtectedMedia, kSpaceColor };
+enum class PopoverOwner {
+  kAppMenu,
+  kSiteControl,
+  kProtectedMedia,
+  kSpaceColor,
+  kExtensionPopup,
+};
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned);
+int SidebarExtensionRowHeight(views::View* view);
+void InvalidateSidebarHeader(BrowserView* view);
+views::View* GetSiteButtonAnchorView(BrowserView* view);
 class FloatingView;
 void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay);
 void InstallOverlays(BrowserView* view);

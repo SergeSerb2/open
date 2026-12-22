@@ -77,6 +77,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
 #include "open/basics.h"
+#include "open/chrome_views.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -2390,6 +2391,32 @@ void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   host->SyncPopupHold();
 }
 
+int SidebarExtensionRowHeight(views::View* view) {
+  auto* host = Get(view);
+  if (!host || !host->view_ || !host->view_->toolbar())
+    return 0;
+  return host->view_->toolbar()->GetSidebarExtensionRowHeight();
+}
+
+void InvalidateSidebarHeader(BrowserView* view) {
+  if (!view)
+    return;
+  if (auto* strip = view->vertical_tab_strip_region_view_for_testing())
+    strip->InvalidateLayout();
+  if (auto* toolbar = view->toolbar())
+    toolbar->InvalidateLayout();
+  view->InvalidateLayout();
+}
+
+views::View* GetSiteButtonAnchorView(BrowserView* view) {
+  auto* bar = view ? view->GetLocationBarView() : nullptr;
+  if (!bar)
+    return nullptr;
+  if (auto* button = bar->GetViewByID(kSiteButtonId))
+    return button;
+  return bar;
+}
+
 FrameMode GetFrameMode(views::View* view) {
   auto* host = Get(view);
   if (!host)
@@ -2410,7 +2437,8 @@ FrameMode GetFrameMode(views::View* view) {
                  library_width,
                  tab && !tab->IsSplit() && !library_width &&
                      !(side_panel && side_panel->GetVisible()) &&
-                     ShowsStartPage(host->window(), tab->GetContents())};
+                     ShowsStartPage(host->window(), tab->GetContents()),
+                 !expanded};
 #if BUILDFLAG(IS_MAC)
   if (auto* little = host->panels.Find("little")) {
     mode.little_back = little->little_back();

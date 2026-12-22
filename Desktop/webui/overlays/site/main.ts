@@ -83,6 +83,10 @@ function render(model: SiteModel) {
   grid.id = 'extensions';
   for (const addon of state.addons) {
     const tile = button('addon-' + addon.id, addon.name, action('extension', addon.id));
+    tile.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      handler.action('extension-menu', addon.id);
+    });
     tile.disabled = !addon.enabled;
     if (addon.icon) {
       const img = node('img');
