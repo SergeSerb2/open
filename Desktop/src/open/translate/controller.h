@@ -72,6 +72,7 @@ class TranslateController
   void ShowBar();
 
   mojom::TranslateState state() const { return state_; }
+  bool bar_open() const { return bar_open_; }
   const std::string& detected_language() const { return detected_lang_; }
   const std::string& source_language() const { return source_lang_; }
   const std::string& target_language() const { return target_lang_; }
@@ -132,7 +133,7 @@ class TranslateController
   void ObserveTranslateDriver();
   void ResetForNavigation();
   void CancelActiveWork();
-  void RequestPlan(bool auto_proceed);
+  void RequestPlan(bool auto_proceed, bool user_initiated);
   void OnPairPlanned(uint64_t plan_token,
                      bool auto_proceed,
                      PairPlan plan,

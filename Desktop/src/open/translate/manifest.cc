@@ -17,6 +17,7 @@ namespace open_desktop::translate {
 namespace {
 
 constexpr size_t kEd25519SignatureBytes = 64;
+constexpr uint64_t kMaxManifestSerial = (1ULL << 53) - 1;
 
 bool IsValidLangCode(std::string_view code) {
   if (code.size() < 2 || code.size() > 3) {
@@ -46,8 +47,9 @@ bool DecodeSignature(std::string_view raw,
   return true;
 }
 
-std::optional<uint64_t> ReadBoundedUint64(const base::DictValue& dict,
-                                          std::string_view key) {
+std::optional<uint64_t> ReadPositiveInt(const base::DictValue& dict,
+                                        std::string_view key,
+                                        uint64_t max_value) {
   const base::Value* val = dict.Find(key);
   if (!val) {
     return std::nullopt;
@@ -60,7 +62,7 @@ std::optional<uint64_t> ReadBoundedUint64(const base::DictValue& dict,
   } else {
     return std::nullopt;
   }
-  if (number <= 0.0 || number > static_cast<double>(kMaxModelFileBytes)) {
+  if (number <= 0.0 || number > static_cast<double>(max_value)) {
     return std::nullopt;
   }
   const uint64_t parsed = static_cast<uint64_t>(number);
@@ -68,6 +70,11 @@ std::optional<uint64_t> ReadBoundedUint64(const base::DictValue& dict,
     return std::nullopt;
   }
   return parsed;
+}
+
+std::optional<uint64_t> ReadBoundedUint64(const base::DictValue& dict,
+                                          std::string_view key) {
+  return ReadPositiveInt(dict, key, kMaxModelFileBytes);
 }
 
 bool ParseManifestFile(const base::DictValue& dict,
@@ -184,7 +191,8 @@ bool VerifyAndParseManifest(std::string_view manifest_bytes,
                             const TranslateConfig& config,
                             Manifest* out,
                             bool* signature_failed,
-                            std::string* error) {
+                            std::string* error,
+                            uint64_t min_serial) {
   if (signature_failed) {
     *signature_failed = false;
   }
@@ -237,8 +245,27 @@ bool VerifyAndParseManifest(std::string_view manifest_bytes,
     return false;
   }
 
+  const std::optional<uint64_t> serial =
+      ReadPositiveInt(*root, "serial", kMaxManifestSerial);
+  if (!serial) {
+    if (error) {
+      *error = "Translation manifest is missing a valid serial number.";
+    }
+    return false;
+  }
+  if (*serial < min_serial) {
+    if (signature_failed) {
+      *signature_failed = true;
+    }
+    if (error) {
+      *error = "Translation manifest is older than the cached list.";
+    }
+    return false;
+  }
+
   Manifest parsed;
   parsed.schema_version = *schema;
+  parsed.serial = *serial;
 
   if (const base::ListValue* langs = root->FindList("languages")) {
     for (const base::Value& entry : *langs) {

@@ -47,6 +47,7 @@
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/translate/controller.h"
+#include "open/translate/engine_host.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
@@ -414,6 +415,8 @@ void InitializeSiteFeatures(BrowserWindowInterface* window) {
 
 void MaybeAddSpaceRoutingThrottle(
     content::NavigationThrottleRegistry& registry) {
+  open_desktop::translate::TranslateEngineHost::MaybeAddNavigationThrottle(
+      registry);
   auto& handle = registry.GetNavigationHandle();
   if (!handle.IsInPrimaryMainFrame() || handle.IsSameDocument()) {
     return;

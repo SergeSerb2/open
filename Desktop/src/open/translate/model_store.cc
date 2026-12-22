@@ -12,7 +12,9 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
-#include "base/path_service.h"
+#include "base/no_destructor.h"
+#include "base/strings/string_util.h"
+#include "base/synchronization/lock.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -23,6 +25,7 @@
 #include "crypto/hash.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "net/base/load_flags.h"
+#include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/translate/config.h"
 #include "open/translate/prefs.h"
@@ -38,15 +41,19 @@ namespace {
 
 constexpr size_t kMaxManifestBytes = 2 * 1024 * 1024;
 constexpr size_t kMaxSignatureBytes = 512;
+constexpr base::TimeDelta kManifestRefreshInterval = base::Days(7);
+
 constexpr char kTranslationsDir[] = "Translations";
 constexpr char kModelsSubdir[] = "models";
 constexpr char kTempSubdir[] = "tmp";
+constexpr char kPrivatePrefix[] = "private-";
 constexpr char kMetaFileName[] = "meta.json";
 constexpr char kModelFileName[] = "model.bin";
 constexpr char kLexFileName[] = "lex.bin";
 constexpr char kVocabFileName[] = "vocab.spm";
 constexpr char kManifestCacheFile[] = "manifest.json";
 constexpr char kManifestSigCacheFile[] = "manifest.json.sig";
+constexpr char kManifestMetaCacheFile[] = "manifest_meta.json";
 
 constexpr net::NetworkTrafficAnnotationTag kTranslateDownloadAnnotation =
     net::DefineNetworkTrafficAnnotation("open_translate_model_download", R"(
@@ -69,6 +76,60 @@ constexpr net::NetworkTrafficAnnotationTag kTranslateDownloadAnnotation =
           setting: "Controlled by open.translate.enabled preference."
           policy_exception_justification: "Not implemented."
         })");
+
+struct ActivePrivateDirs {
+  base::Lock lock;
+  std::set<std::string> names;
+};
+
+ActivePrivateDirs& GetActivePrivateDirs() {
+  static base::NoDestructor<ActivePrivateDirs> instance;
+  return *instance;
+}
+
+void RegisterActivePrivateDir(const std::string& name) {
+  if (name.empty()) {
+    return;
+  }
+  auto& active = GetActivePrivateDirs();
+  base::AutoLock guard(active.lock);
+  active.names.insert(name);
+}
+
+void UnregisterActivePrivateDir(const std::string& name) {
+  if (name.empty()) {
+    return;
+  }
+  auto& active = GetActivePrivateDirs();
+  base::AutoLock guard(active.lock);
+  active.names.erase(name);
+}
+
+std::set<std::string> SnapshotActivePrivateDirs() {
+  auto& active = GetActivePrivateDirs();
+  base::AutoLock guard(active.lock);
+  return active.names;
+}
+
+void DeleteLeftoverPrivateDirsOnPool(const base::FilePath& regular_root) {
+  if (regular_root.empty() || !base::DirectoryExists(regular_root)) {
+    return;
+  }
+  const std::set<std::string> live = SnapshotActivePrivateDirs();
+  base::FileEnumerator enumerator(regular_root, /*recursive=*/false,
+                                  base::FileEnumerator::DIRECTORIES);
+  for (base::FilePath dir = enumerator.Next(); !dir.empty();
+       dir = enumerator.Next()) {
+    const std::string name = dir.BaseName().AsUTF8Unsafe();
+    if (!base::StartsWith(name, kPrivatePrefix, base::CompareCase::SENSITIVE)) {
+      continue;
+    }
+    if (live.contains(name)) {
+      continue;
+    }
+    base::DeletePathRecursively(dir);
+  }
+}
 
 std::unique_ptr<network::ResourceRequest> CreateAnonymousRequest(
     const GURL& url) {
@@ -159,8 +220,8 @@ std::optional<StoredModelMeta> ReadMetaFile(const base::FilePath& version_dir) {
   meta.gemm_precision =
       (precision && !precision->empty()) ? *precision : "int8shiftAlphaAll";
   if (last_used_ms) {
-    meta.last_used =
-        base::Time::FromMillisecondsSinceUnixEpoch(static_cast<int64_t>(*last_used_ms));
+    meta.last_used = base::Time::FromMillisecondsSinceUnixEpoch(
+        static_cast<int64_t>(*last_used_ms));
   }
   if (!ParseStoredFileMeta(dict->FindDict("model"), kModelFileName,
                            &meta.model) ||
@@ -255,37 +316,40 @@ std::vector<bool> CheckLegsInstalledOnPool(
   return installed;
 }
 
-std::optional<Manifest> LoadCachedManifestOnPool(
-    const base::FilePath& root,
-    const TranslateConfig& config) {
-  if (root.empty() || !config.valid) {
-    return std::nullopt;
+base::Time ReadCachedManifestTime(const base::FilePath& root) {
+  std::string meta_json;
+  if (base::ReadFileToStringWithMaxSize(
+          root.AppendASCII(kManifestMetaCacheFile), &meta_json, 4096)) {
+    if (auto dict =
+            base::JSONReader::ReadDict(meta_json, base::JSON_PARSE_RFC)) {
+      if (auto ms = dict->FindDouble("fetched_at_ms")) {
+        return base::Time::FromMillisecondsSinceUnixEpoch(
+            static_cast<int64_t>(*ms));
+      }
+    }
   }
-  std::string body;
-  std::string sig;
-  if (!base::ReadFileToStringWithMaxSize(
-          root.AppendASCII(kManifestCacheFile), &body, kMaxManifestBytes) ||
-      !base::ReadFileToStringWithMaxSize(
-          root.AppendASCII(kManifestSigCacheFile), &sig, kMaxSignatureBytes)) {
-    return std::nullopt;
+  base::File::Info info;
+  if (base::GetFileInfo(root.AppendASCII(kManifestCacheFile), &info)) {
+    return info.last_modified;
   }
-  Manifest parsed;
-  bool sig_failed = false;
-  std::string err;
-  if (!VerifyAndParseManifest(body, sig, config, &parsed, &sig_failed, &err)) {
-    return std::nullopt;
-  }
-  return parsed;
+  return base::Time();
 }
 
 void SaveCachedManifestOnPool(const base::FilePath& root,
                               const std::string& body,
-                              const std::string& sig) {
+                              const std::string& sig,
+                              base::Time fetched_at) {
   if (root.empty() || !base::CreateDirectory(root)) {
     return;
   }
   base::WriteFile(root.AppendASCII(kManifestCacheFile), body);
   base::WriteFile(root.AppendASCII(kManifestSigCacheFile), sig);
+  base::DictValue meta;
+  meta.Set("fetched_at_ms",
+           static_cast<double>(fetched_at.InMillisecondsSinceUnixEpoch()));
+  if (auto json = base::WriteJson(meta)) {
+    base::WriteFile(root.AppendASCII(kManifestMetaCacheFile), *json);
+  }
 }
 
 bool VerifyDecompressAndWriteOne(const base::FilePath& gz_path,
@@ -401,8 +465,7 @@ void EnforceDiskQuotaOnPool(const base::FilePath& root,
     if (protected_pairs.contains(item.pair)) {
       continue;
     }
-    base::DeletePathRecursively(
-        PairVersionDir(root, item.pair, item.version));
+    base::DeletePathRecursively(PairVersionDir(root, item.pair, item.version));
     total_bytes =
         (total_bytes > item.disk_bytes) ? (total_bytes - item.disk_bytes) : 0;
   }
@@ -419,7 +482,6 @@ InstallOutcome VerifyAndInstallLegOnPool(
     const std::map<std::string, base::FilePath>& temp_files,
     uint64_t quota_bytes,
     const std::set<std::string>& protected_pairs) {
-  // Always delete temporary compressed files when leaving this function.
   auto cleanup_temps = [&temp_files]() {
     for (const auto& [_, path] : temp_files) {
       if (!path.empty()) {
@@ -501,7 +563,6 @@ InstallOutcome VerifyAndInstallLegOnPool(
                         "Failed to finalize model installation.");
   }
 
-  // Remove older versions of the same pair.
   base::FileEnumerator old_enum(pair_dir, /*recursive=*/false,
                                 base::FileEnumerator::DIRECTORIES);
   for (base::FilePath entry = old_enum.Next(); !entry.empty();
@@ -589,7 +650,8 @@ mojom::TranslateModelBuffersPtr ReadInstalledModelOnPool(
                                   base::FileEnumerator::DIRECTORIES);
     for (base::FilePath ver_dir = ver_enum.Next(); !ver_dir.empty();
          ver_dir = ver_enum.Next()) {
-      if (auto bufs = ReadVerifiedModelFromDir(ver_dir, std::nullopt, writable)) {
+      if (auto bufs =
+              ReadVerifiedModelFromDir(ver_dir, std::nullopt, writable)) {
         return bufs;
       }
     }
@@ -656,22 +718,30 @@ TranslateModelStore::ActiveDownload::~ActiveDownload() {
 }
 
 TranslateModelStore::TranslateModelStore(Profile* profile) : profile_(profile) {
-  if (profile_) {
-    if (!profile_->IsOffTheRecord()) {
-      regular_root_ = profile_->GetPath().AppendASCII(kTranslationsDir);
-    } else {
-      base::FilePath temp_base;
-      if (base::PathService::Get(base::DIR_TEMP, &temp_base)) {
-        otr_root_ = temp_base.AppendASCII(
-            "open-translate-otr-" +
-            base::Uuid::GenerateRandomV4().AsLowercaseString());
-      }
-    }
+  if (!profile_) {
+    return;
+  }
+  if (!profile_->IsOffTheRecord()) {
+    regular_root_ = profile_->GetPath().AppendASCII(kTranslationsDir);
+    // Clean up any leftover private-* folders from crashed Private windows.
+    base::ThreadPool::PostTask(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(&DeleteLeftoverPrivateDirsOnPool, regular_root_));
+  } else if (Profile* original = profile_->GetOriginalProfile()) {
+    otr_dir_name_ =
+        kPrivatePrefix + base::Uuid::GenerateRandomV4().AsLowercaseString();
+    otr_root_ = original->GetPath()
+                    .AppendASCII(kTranslationsDir)
+                    .AppendASCII(otr_dir_name_);
+    RegisterActivePrivateDir(otr_dir_name_);
   }
 }
 
 TranslateModelStore::~TranslateModelStore() {
   active_downloads_.clear();
+  if (!otr_dir_name_.empty()) {
+    UnregisterActivePrivateDir(otr_dir_name_);
+  }
   if (!otr_root_.empty()) {
     base::FilePath temp_path = std::move(otr_root_);
     base::ThreadPool::PostTask(
@@ -701,22 +771,42 @@ base::FilePath TranslateModelStore::ReadOnlyOriginalRoot() const {
   return original->GetPath().AppendASCII(kTranslationsDir);
 }
 
+bool TranslateModelStore::IsManifestStale() const {
+  if (!manifest_) {
+    return true;
+  }
+  if (manifest_fetched_at_.is_null()) {
+    return true;
+  }
+  return (base::Time::Now() - manifest_fetched_at_) >= kManifestRefreshInterval;
+}
+
+uint64_t TranslateModelStore::CachedManifestSerialForTesting() const {
+  return manifest_ ? manifest_->serial : 0;
+}
+
+std::string TranslateModelStore::LastManifestErrorForTesting() const {
+  return last_manifest_error_;
+}
+
 void TranslateModelStore::PlanPair(
     std::string_view source_lang,
     std::string_view target_lang,
     base::OnceCallback<void(PairPlan,
                             mojom::TranslateErrorCode,
-                            std::string)> callback) {
+                            std::string)> callback,
+    bool user_initiated) {
   if (!IsFeatureAvailable()) {
     std::move(callback).Run(PairPlan{},
                             mojom::TranslateErrorCode::kFeatureDisabled,
                             "Translation is not configured.");
     return;
   }
-  EnsureManifest(base::BindOnce(
-      &TranslateModelStore::ContinuePlanPair, weak_factory_.GetWeakPtr(),
-      std::string(source_lang), std::string(target_lang),
-      std::move(callback)));
+  EnsureManifest(user_initiated,
+                 base::BindOnce(&TranslateModelStore::ContinuePlanPair,
+                                weak_factory_.GetWeakPtr(),
+                                std::string(source_lang),
+                                std::string(target_lang), std::move(callback)));
 }
 
 uint64_t TranslateModelStore::DownloadLegs(
@@ -734,6 +824,12 @@ uint64_t TranslateModelStore::DownloadLegs(
     std::move(on_done).Run(mojom::TranslateErrorCode::kUnsupportedPair,
                            "Translation model list is not ready.");
     return id;
+  }
+
+  // Trigger a background manifest refresh if the cached list is >7 days old
+  // while continuing with the current valid list.
+  if (IsManifestStale()) {
+    MaybeStartBackgroundRefresh();
   }
 
   auto dl = std::make_unique<ActiveDownload>();
@@ -764,64 +860,6 @@ uint64_t TranslateModelStore::DownloadLegs(
       base::BindOnce(&TranslateModelStore::StartDownloadAfterInstallCheck,
                      weak_factory_.GetWeakPtr(), id, std::move(leg_models)));
   return id;
-}
-
-void TranslateModelStore::StartDownloadAfterInstallCheck(
-    uint64_t download_id,
-    std::vector<ManifestModel> leg_models,
-    std::vector<bool> leg_installed) {
-  auto it = active_downloads_.find(download_id);
-  if (it == active_downloads_.end()) {
-    return;
-  }
-  ActiveDownload* dl = it->second.get();
-  const TranslateConfig config = GetConfig();
-  if (!config.valid) {
-    FinishDownload(download_id, mojom::TranslateErrorCode::kFeatureDisabled,
-                   "Translation is not configured.");
-    return;
-  }
-
-  uint64_t required_disk_bytes = 0;
-  for (size_t i = 0; i < leg_models.size(); ++i) {
-    if (i < leg_installed.size() && leg_installed[i]) {
-      continue;
-    }
-    const ManifestModel& model = leg_models[i];
-    required_disk_bytes += model.total_uncompressed_bytes();
-    dl->total_compressed_bytes += model.total_compressed_bytes();
-
-    auto push_job = [&](const char* kind, const ManifestFile& file) {
-      FileDownloadJob job;
-      job.pair = model.pair;
-      job.version = model.version;
-      job.gemm_precision = model.gemm_precision;
-      job.kind = kind;
-      job.spec = file;
-      job.url = ResolveManifestFileUrl(config.model_base_url, file.path);
-      dl->jobs.push_back(std::move(job));
-    };
-    push_job("model", model.model);
-    push_job("lex", model.lex);
-    push_job("vocab", model.vocab);
-  }
-
-  if (dl->jobs.empty()) {
-    FinishDownload(download_id, mojom::TranslateErrorCode::kNone,
-                   std::string());
-    return;
-  }
-
-  const uint64_t quota_bytes =
-      static_cast<uint64_t>(GetDiskQuotaMb(profile_)) * 1024ULL * 1024ULL;
-  if (required_disk_bytes > quota_bytes) {
-    FinishDownload(
-        download_id, mojom::TranslateErrorCode::kDiskQuotaExceeded,
-        "Translation storage limit is too small for this language pack.");
-    return;
-  }
-
-  StartNextDownloadJob(download_id);
 }
 
 void TranslateModelStore::CancelDownload(uint64_t download_id) {
@@ -884,16 +922,21 @@ void TranslateModelStore::ListInstalled(
       std::move(callback));
 }
 
-void TranslateModelStore::EnsureManifest(ManifestCallback callback) {
+void TranslateModelStore::EnsureManifest(bool user_initiated,
+                                         ManifestCallback callback) {
   if (manifest_) {
+    if (user_initiated && IsManifestStale()) {
+      MaybeStartBackgroundRefresh();
+    }
     std::move(callback).Run(mojom::TranslateErrorCode::kNone, std::string());
     return;
   }
-  manifest_waiters_.push_back(std::move(callback));
-  if (fetching_manifest_) {
+
+  manifest_waiters_.push_back({user_initiated, std::move(callback)});
+  if (loading_initial_manifest_) {
     return;
   }
-  fetching_manifest_ = true;
+  loading_initial_manifest_ = true;
 
   const TranslateConfig config = GetConfig();
   if (!config.valid) {
@@ -902,41 +945,129 @@ void TranslateModelStore::EnsureManifest(ManifestCallback callback) {
     return;
   }
 
-  const base::FilePath cache_root =
-      IsOffTheRecord() ? ReadOnlyOriginalRoot() : regular_root_;
-  if (!cache_root.empty()) {
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&LoadCachedManifestOnPool, cache_root, config),
-        base::BindOnce(&TranslateModelStore::OnDiskManifestChecked,
-                       weak_factory_.GetWeakPtr()));
-  } else {
-    FetchRemoteManifest();
+  if (!checked_disk_manifest_) {
+    const base::FilePath cache_root =
+        IsOffTheRecord() ? ReadOnlyOriginalRoot() : regular_root_;
+    if (!cache_root.empty()) {
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(
+              [](const base::FilePath& root, const TranslateConfig& cfg)
+                  -> std::optional<CachedManifestData> {
+                std::string body;
+                std::string sig;
+                if (!base::ReadFileToStringWithMaxSize(
+                        root.AppendASCII(kManifestCacheFile), &body,
+                        kMaxManifestBytes) ||
+                    !base::ReadFileToStringWithMaxSize(
+                        root.AppendASCII(kManifestSigCacheFile), &sig,
+                        kMaxSignatureBytes)) {
+                  return std::nullopt;
+                }
+                Manifest parsed;
+                bool sig_failed = false;
+                std::string err;
+                if (!VerifyAndParseManifest(body, sig, cfg, &parsed,
+                                            &sig_failed, &err,
+                                            /*min_serial=*/1)) {
+                  return std::nullopt;
+                }
+                CachedManifestData data;
+                data.manifest = std::move(parsed);
+                data.fetched_at = ReadCachedManifestTime(root);
+                return data;
+              },
+              cache_root, config),
+          base::BindOnce(&TranslateModelStore::OnDiskManifestChecked,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
+    checked_disk_manifest_ = true;
   }
-}
 
-void TranslateModelStore::OnDiskManifestChecked(
-    std::optional<Manifest> cached) {
-  if (cached) {
-    manifest_ = std::move(*cached);
+  // No cached manifest on disk. Fetch remotely only if at least one waiter
+  // came from a user-initiated action (bar opened, download, or "always").
+  const bool any_user_initiated =
+      std::any_of(manifest_waiters_.begin(), manifest_waiters_.end(),
+                  [](const ManifestWaiter& w) { return w.user_initiated; });
+  if (!any_user_initiated) {
     FinishManifestWaiters(mojom::TranslateErrorCode::kNone, std::string());
     return;
   }
-  FetchRemoteManifest();
+  FetchRemoteManifest(/*is_background_refresh=*/false, ManifestCallback());
 }
 
-void TranslateModelStore::FetchRemoteManifest() {
+void TranslateModelStore::OnDiskManifestChecked(
+    std::optional<CachedManifestData> cached) {
+  checked_disk_manifest_ = true;
+  const bool any_user_initiated =
+      std::any_of(manifest_waiters_.begin(), manifest_waiters_.end(),
+                  [](const ManifestWaiter& w) { return w.user_initiated; });
+  if (cached) {
+    manifest_ = std::move(cached->manifest);
+    manifest_fetched_at_ = cached->fetched_at;
+    FinishManifestWaiters(mojom::TranslateErrorCode::kNone, std::string());
+    if (any_user_initiated && IsManifestStale()) {
+      MaybeStartBackgroundRefresh();
+    }
+    return;
+  }
+  if (!any_user_initiated) {
+    FinishManifestWaiters(mojom::TranslateErrorCode::kNone, std::string());
+    return;
+  }
+  FetchRemoteManifest(/*is_background_refresh=*/false, ManifestCallback());
+}
+
+void TranslateModelStore::MaybeStartBackgroundRefresh() {
+  if (refreshing_manifest_ || !manifest_) {
+    return;
+  }
+  refreshing_manifest_ = true;
+  FetchRemoteManifest(
+      /*is_background_refresh=*/true,
+      base::BindOnce(&TranslateModelStore::OnBackgroundRefreshDone,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void TranslateModelStore::OnBackgroundRefreshDone(
+    mojom::TranslateErrorCode error,
+    std::string detail) {
+  refreshing_manifest_ = false;
+  if (error != mojom::TranslateErrorCode::kNone) {
+    last_manifest_error_ = std::move(detail);
+  } else {
+    last_manifest_error_.clear();
+  }
+}
+
+void TranslateModelStore::FetchRemoteManifest(bool is_background_refresh,
+                                              ManifestCallback refresh_done) {
   const TranslateConfig config = GetConfig();
   if (!config.valid || !g_browser_process ||
       !g_browser_process->shared_url_loader_factory()) {
-    FinishManifestWaiters(mojom::TranslateErrorCode::kOfflineOrNetwork,
-                          "Unable to fetch translation model list.");
+    const std::string err = "Unable to fetch translation model list.";
+    if (is_background_refresh) {
+      if (refresh_done) {
+        std::move(refresh_done)
+            .Run(mojom::TranslateErrorCode::kOfflineOrNetwork, err);
+      }
+    } else {
+      FinishManifestWaiters(mojom::TranslateErrorCode::kOfflineOrNetwork, err);
+    }
     return;
   }
   const GURL manifest_url = JoinBaseUrl(config.model_base_url, "manifest.json");
   if (!manifest_url.is_valid()) {
-    FinishManifestWaiters(mojom::TranslateErrorCode::kFeatureDisabled,
-                          "Invalid translation model server address.");
+    const std::string err = "Invalid translation model server address.";
+    if (is_background_refresh) {
+      if (refresh_done) {
+        std::move(refresh_done)
+            .Run(mojom::TranslateErrorCode::kFeatureDisabled, err);
+      }
+    } else {
+      FinishManifestWaiters(mojom::TranslateErrorCode::kFeatureDisabled, err);
+    }
     return;
   }
 
@@ -946,24 +1077,41 @@ void TranslateModelStore::FetchRemoteManifest() {
   raw_loader->DownloadToString(
       g_browser_process->shared_url_loader_factory().get(),
       base::BindOnce(&TranslateModelStore::OnManifestBodyFetched,
-                     weak_factory_.GetWeakPtr(), std::move(loader)),
+                     weak_factory_.GetWeakPtr(), std::move(loader),
+                     is_background_refresh, std::move(refresh_done)),
       kMaxManifestBytes);
 }
 
 void TranslateModelStore::OnManifestBodyFetched(
     std::unique_ptr<network::SimpleURLLoader> loader,
+    bool is_background_refresh,
+    ManifestCallback refresh_done,
     std::optional<std::string> body) {
   if (!body || body->empty()) {
-    FinishManifestWaiters(mojom::TranslateErrorCode::kOfflineOrNetwork,
-                          "Could not download translation model list.");
+    const std::string err = "Could not download translation model list.";
+    if (is_background_refresh) {
+      if (refresh_done) {
+        std::move(refresh_done)
+            .Run(mojom::TranslateErrorCode::kOfflineOrNetwork, err);
+      }
+    } else {
+      FinishManifestWaiters(mojom::TranslateErrorCode::kOfflineOrNetwork, err);
+    }
     return;
   }
   const TranslateConfig config = GetConfig();
   const GURL sig_url = JoinBaseUrl(config.model_base_url, "manifest.json.sig");
   if (!config.valid || !sig_url.is_valid() || !g_browser_process ||
       !g_browser_process->shared_url_loader_factory()) {
-    FinishManifestWaiters(mojom::TranslateErrorCode::kFeatureDisabled,
-                          "Translation model server is not configured.");
+    const std::string err = "Translation model server is not configured.";
+    if (is_background_refresh) {
+      if (refresh_done) {
+        std::move(refresh_done)
+            .Run(mojom::TranslateErrorCode::kFeatureDisabled, err);
+      }
+    } else {
+      FinishManifestWaiters(mojom::TranslateErrorCode::kFeatureDisabled, err);
+    }
     return;
   }
 
@@ -974,52 +1122,80 @@ void TranslateModelStore::OnManifestBodyFetched(
       g_browser_process->shared_url_loader_factory().get(),
       base::BindOnce(&TranslateModelStore::OnManifestSigFetched,
                      weak_factory_.GetWeakPtr(), std::move(sig_loader),
+                     is_background_refresh, std::move(refresh_done),
                      std::move(*body)),
       kMaxSignatureBytes);
 }
 
 void TranslateModelStore::OnManifestSigFetched(
     std::unique_ptr<network::SimpleURLLoader> loader,
+    bool is_background_refresh,
+    ManifestCallback refresh_done,
     std::string manifest_body,
     std::optional<std::string> sig_body) {
+  auto report_result = [&](mojom::TranslateErrorCode code,
+                           const std::string& msg) {
+    if (code != mojom::TranslateErrorCode::kNone) {
+      last_manifest_error_ = msg;
+    } else {
+      last_manifest_error_.clear();
+    }
+    if (is_background_refresh) {
+      if (refresh_done) {
+        std::move(refresh_done).Run(code, msg);
+      }
+    } else {
+      FinishManifestWaiters(code, msg);
+    }
+  };
+
   if (!sig_body || sig_body->empty()) {
-    FinishManifestWaiters(mojom::TranslateErrorCode::kSignatureInvalid,
-                          "Could not download translation manifest signature.");
+    report_result(mojom::TranslateErrorCode::kSignatureInvalid,
+                  "Could not download translation manifest signature.");
     return;
   }
+
   const TranslateConfig config = GetConfig();
+  const uint64_t min_serial = manifest_ ? manifest_->serial : 1;
   Manifest parsed;
   bool sig_failed = false;
   std::string err;
   if (!VerifyAndParseManifest(manifest_body, *sig_body, config, &parsed,
-                              &sig_failed, &err)) {
-    FinishManifestWaiters(sig_failed
-                              ? mojom::TranslateErrorCode::kSignatureInvalid
-                              : mojom::TranslateErrorCode::kUnknown,
-                          err);
+                              &sig_failed, &err, min_serial)) {
+    report_result(sig_failed ? mojom::TranslateErrorCode::kSignatureInvalid
+                             : mojom::TranslateErrorCode::kUnknown,
+                  err);
     return;
   }
+
   manifest_ = std::move(parsed);
+  manifest_fetched_at_ = base::Time::Now();
 
   // Cache verified manifest on disk for regular profiles only.
   if (!IsOffTheRecord() && !regular_root_.empty()) {
     base::ThreadPool::PostTask(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
         base::BindOnce(&SaveCachedManifestOnPool, regular_root_,
-                       std::move(manifest_body), std::move(*sig_body)));
+                       std::move(manifest_body), std::move(*sig_body),
+                       manifest_fetched_at_));
   }
 
-  FinishManifestWaiters(mojom::TranslateErrorCode::kNone, std::string());
+  report_result(mojom::TranslateErrorCode::kNone, std::string());
 }
 
 void TranslateModelStore::FinishManifestWaiters(
     mojom::TranslateErrorCode error,
     const std::string& detail) {
-  fetching_manifest_ = false;
+  loading_initial_manifest_ = false;
+  if (error != mojom::TranslateErrorCode::kNone) {
+    last_manifest_error_ = detail;
+  }
   auto waiters = std::move(manifest_waiters_);
   manifest_waiters_.clear();
-  for (auto& cb : waiters) {
-    std::move(cb).Run(error, detail);
+  for (auto& waiter : waiters) {
+    if (waiter.callback) {
+      std::move(waiter.callback).Run(error, detail);
+    }
   }
 }
 
@@ -1031,9 +1207,16 @@ void TranslateModelStore::ContinuePlanPair(
                             std::string)> callback,
     mojom::TranslateErrorCode manifest_error,
     std::string manifest_detail) {
-  if (manifest_error != mojom::TranslateErrorCode::kNone || !manifest_) {
+  if (manifest_error != mojom::TranslateErrorCode::kNone) {
     std::move(callback).Run(PairPlan{}, manifest_error,
                             std::move(manifest_detail));
+    return;
+  }
+  if (!manifest_) {
+    // Passive page detection without a cached manifest: stay quiet with zero
+    // network requests until the person opens the bar or triggers translate.
+    std::move(callback).Run(PairPlan{}, mojom::TranslateErrorCode::kNone,
+                            std::string());
     return;
   }
 
@@ -1115,6 +1298,70 @@ void TranslateModelStore::OnInstalledCheckForPlan(
                           std::string());
 }
 
+void TranslateModelStore::StartDownloadAfterInstallCheck(
+    uint64_t download_id,
+    std::vector<ManifestModel> leg_models,
+    std::vector<bool> leg_installed) {
+  auto it = active_downloads_.find(download_id);
+  if (it == active_downloads_.end()) {
+    return;
+  }
+  ActiveDownload* dl = it->second.get();
+  const TranslateConfig config = GetConfig();
+  if (!config.valid) {
+    FinishDownload(download_id, mojom::TranslateErrorCode::kFeatureDisabled,
+                   "Translation is not configured.");
+    return;
+  }
+
+  dl->jobs.clear();
+  dl->current_job_index = 0;
+  dl->total_compressed_bytes = 0;
+  dl->completed_compressed_bytes = 0;
+  dl->leg_temp_files.clear();
+
+  uint64_t required_disk_bytes = 0;
+  for (size_t i = 0; i < leg_models.size(); ++i) {
+    if (i < leg_installed.size() && leg_installed[i]) {
+      continue;
+    }
+    const ManifestModel& model = leg_models[i];
+    required_disk_bytes += model.total_uncompressed_bytes();
+    dl->total_compressed_bytes += model.total_compressed_bytes();
+
+    auto push_job = [&](const char* kind, const ManifestFile& file) {
+      FileDownloadJob job;
+      job.pair = model.pair;
+      job.version = model.version;
+      job.gemm_precision = model.gemm_precision;
+      job.kind = kind;
+      job.spec = file;
+      job.url = ResolveManifestFileUrl(config.model_base_url, file.path);
+      dl->jobs.push_back(std::move(job));
+    };
+    push_job("model", model.model);
+    push_job("lex", model.lex);
+    push_job("vocab", model.vocab);
+  }
+
+  if (dl->jobs.empty()) {
+    FinishDownload(download_id, mojom::TranslateErrorCode::kNone,
+                   std::string());
+    return;
+  }
+
+  const uint64_t quota_bytes =
+      static_cast<uint64_t>(GetDiskQuotaMb(profile_)) * 1024ULL * 1024ULL;
+  if (required_disk_bytes > quota_bytes) {
+    FinishDownload(
+        download_id, mojom::TranslateErrorCode::kDiskQuotaExceeded,
+        "Translation storage limit is too small for this language pack.");
+    return;
+  }
+
+  StartNextDownloadJob(download_id);
+}
+
 void TranslateModelStore::StartNextDownloadJob(uint64_t download_id) {
   auto it = active_downloads_.find(download_id);
   if (it == active_downloads_.end()) {
@@ -1179,9 +1426,33 @@ void TranslateModelStore::OnFileDownloaded(uint64_t download_id,
     return;
   }
   ActiveDownload* dl = it->second.get();
+  int http_status = 0;
+  if (dl->loader && dl->loader->ResponseInfo() &&
+      dl->loader->ResponseInfo()->headers) {
+    http_status = dl->loader->ResponseInfo()->headers->response_code();
+  }
   dl->loader.reset();
 
   if (temp_path.empty()) {
+    // On HTTP 404 for a model file, refresh the signed manifest once (if not
+    // already refreshed for this download) so updated model paths/versions work.
+    if (http_status == 404 && !dl->refreshed_after_404) {
+      dl->refreshed_after_404 = true;
+      for (const auto& [_, path] : dl->leg_temp_files) {
+        if (!path.empty()) {
+          base::ThreadPool::PostTask(
+              FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+              base::BindOnce([](base::FilePath p) { base::DeleteFile(p); },
+                             path));
+        }
+      }
+      dl->leg_temp_files.clear();
+      FetchRemoteManifest(
+          /*is_background_refresh=*/true,
+          base::BindOnce(&TranslateModelStore::OnManifestRefreshedAfter404,
+                         weak_factory_.GetWeakPtr(), download_id));
+      return;
+    }
     FinishDownload(download_id, mojom::TranslateErrorCode::kOfflineOrNetwork,
                    "Model download failed.");
     return;
@@ -1196,12 +1467,11 @@ void TranslateModelStore::OnFileDownloaded(uint64_t download_id,
   dl->leg_temp_files.emplace(job.kind, std::move(temp_path));
   ++dl->current_job_index;
 
-  // All 3 files for one leg downloaded: verify both SHA-256 hashes,
-  // decompress, and atomically move into place before moving to the next leg.
   if (dl->leg_temp_files.size() == 3) {
     const std::string pair = job.pair;
-    auto model_it = manifest_ ? manifest_->models.find(pair)
-                              : std::map<std::string, ManifestModel>::iterator();
+    auto model_it = manifest_
+                        ? manifest_->models.find(pair)
+                        : std::map<std::string, ManifestModel>::iterator();
     if (!manifest_ || model_it == manifest_->models.end()) {
       FinishDownload(download_id, mojom::TranslateErrorCode::kUnknown,
                      "Model manifest changed during download.");
@@ -1238,6 +1508,40 @@ void TranslateModelStore::OnFileDownloaded(uint64_t download_id,
   }
 
   StartNextDownloadJob(download_id);
+}
+
+void TranslateModelStore::OnManifestRefreshedAfter404(
+    uint64_t download_id,
+    mojom::TranslateErrorCode error,
+    std::string detail) {
+  auto it = active_downloads_.find(download_id);
+  if (it == active_downloads_.end()) {
+    return;
+  }
+  if (error != mojom::TranslateErrorCode::kNone || !manifest_) {
+    FinishDownload(download_id, error, std::move(detail));
+    return;
+  }
+  ActiveDownload* dl = it->second.get();
+  std::vector<ManifestModel> leg_models;
+  leg_models.reserve(dl->legs.size());
+  for (const std::string& pair : dl->legs) {
+    auto model_it = manifest_->models.find(pair);
+    if (model_it == manifest_->models.end()) {
+      FinishDownload(download_id, mojom::TranslateErrorCode::kUnsupportedPair,
+                     "Language pack is no longer listed in the model list.");
+      return;
+    }
+    leg_models.push_back(model_it->second);
+  }
+  const base::FilePath primary = WritableRoot();
+  const base::FilePath fallback = ReadOnlyOriginalRoot();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&CheckLegsInstalledOnPool, primary, fallback, leg_models),
+      base::BindOnce(&TranslateModelStore::StartDownloadAfterInstallCheck,
+                     weak_factory_.GetWeakPtr(), download_id,
+                     std::move(leg_models)));
 }
 
 void TranslateModelStore::OnLegVerifiedAndInstalled(

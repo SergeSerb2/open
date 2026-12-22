@@ -164,7 +164,7 @@ void TranslateController::ShowBar() {
   }
   NotifyBar();
   if (state_ == mojom::TranslateState::kOffered) {
-    RequestPlan(/*auto_proceed=*/false);
+    RequestPlan(/*auto_proceed=*/false, /*user_initiated=*/true);
   }
 }
 
@@ -257,7 +257,7 @@ void TranslateController::OnLanguageDetermined(
     for (Observer& observer : observers_) {
       observer.OnTranslateBarRequested(web_contents());
     }
-    RequestPlan(/*auto_proceed=*/true);
+    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
     return;
   }
 
@@ -266,7 +266,7 @@ void TranslateController::OnLanguageDetermined(
     error_code_ = mojom::TranslateErrorCode::kNone;
     error_message_.clear();
     NotifyBar();
-    RequestPlan(/*auto_proceed=*/false);
+    RequestPlan(/*auto_proceed=*/false, /*user_initiated=*/false);
   }
 }
 
@@ -366,13 +366,13 @@ void TranslateController::SelectLanguages(const std::string& source_lang,
     if (page_side_) {
       page_side_->Revert();
     }
-    RequestPlan(/*auto_proceed=*/true);
+    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
   } else {
     CancelActiveWork();
     state_ = mojom::TranslateState::kOffered;
     error_code_ = mojom::TranslateErrorCode::kNone;
     error_message_.clear();
-    RequestPlan(/*auto_proceed=*/false);
+    RequestPlan(/*auto_proceed=*/false, /*user_initiated=*/true);
   }
 }
 
@@ -394,7 +394,7 @@ void TranslateController::Translate() {
     ConfirmDownload();
     return;
   }
-  RequestPlan(/*auto_proceed=*/true);
+  RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
 }
 
 void TranslateController::ConfirmDownload() {
@@ -444,7 +444,7 @@ void TranslateController::Retry() {
   }
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
-  RequestPlan(/*auto_proceed=*/true);
+  RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
 }
 
 void TranslateController::SetAlwaysTranslateLanguage(bool enabled) {
@@ -576,7 +576,7 @@ void TranslateController::CancelActiveWork() {
   ++session_id_;
 }
 
-void TranslateController::RequestPlan(bool auto_proceed) {
+void TranslateController::RequestPlan(bool auto_proceed, bool user_initiated) {
   auto* store = GetModelBackend(GetProfile());
   if (!store) {
     Fail(mojom::TranslateErrorCode::kFeatureDisabled,
@@ -587,7 +587,8 @@ void TranslateController::RequestPlan(bool auto_proceed) {
   store->PlanPair(
       source_lang_, target_lang_,
       base::BindOnce(&TranslateController::OnPairPlanned,
-                     weak_factory_.GetWeakPtr(), token, auto_proceed));
+                     weak_factory_.GetWeakPtr(), token, auto_proceed),
+      user_initiated);
 }
 
 void TranslateController::OnPairPlanned(uint64_t token,

@@ -58,6 +58,7 @@ struct Manifest {
   ~Manifest();
 
   int schema_version = 0;
+  uint64_t serial = 0;
   std::vector<ManifestLanguage> languages;
   std::map<std::string, ManifestModel> models;
 };
@@ -73,14 +74,16 @@ GURL ResolveManifestFileUrl(const GURL& base_url,
                             std::string_view relative_path);
 
 // Verifies the Ed25519 signature over the exact raw `manifest_bytes` against
-// `config.manifest_public_key` and parses & validates all fields.
+// `config.manifest_public_key`, checks that `serial >= min_serial`, and parses
+// & validates all fields.
 // `raw_signature` may be 64 raw bytes or base64-encoded 64 bytes.
 bool VerifyAndParseManifest(std::string_view manifest_bytes,
                             std::string_view raw_signature,
                             const TranslateConfig& config,
                             Manifest* out,
                             bool* signature_failed,
-                            std::string* error);
+                            std::string* error,
+                            uint64_t min_serial = 0);
 
 }  // namespace open_desktop::translate
 
