@@ -79,6 +79,7 @@
 #include "open/floating_view.h"
 #include "open/overlays.h"
 #include "open/panels.h"
+#include "open/tab_data.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -172,6 +173,11 @@ bool Local(const GURL& url) {
 }
 
 bool OffersDeveloperMode(Profile* profile, content::WebContents* contents) {
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  auto* win = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  auto* spaces = win ? WindowSpaces::MaybeFrom(win) : nullptr;
+  if (spaces && spaces->little())
+    return false;
   const auto& url = contents->GetLastCommittedURL();
   return url.SchemeIsHTTPOrHTTPS() &&
          DevToolsWindow::AllowDevToolsFor(profile, contents) &&

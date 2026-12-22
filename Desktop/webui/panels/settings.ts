@@ -65,6 +65,7 @@ interface SettingsPrefs {
   loading_indicator: boolean;
   gpc_enabled: boolean;
   protected_media_enabled: boolean;
+  auto_pip: boolean;
   recommended_perf: boolean;
   hw_accel_enabled: boolean;
   app_locale: string;
@@ -1435,6 +1436,13 @@ function buildPanesOnce(): void {
     });
     mediaRow.lastElementChild!.before(retry);
     behCard.appendChild(mediaRow);
+    const autoPipRow = makeToggleRow(
+        'auto-pip',
+        'Open videos in Picture in Picture when you leave the tab',
+        '',
+        'auto_pip');
+    autoPipRow.id = 'row-auto-pip';
+    behCard.appendChild(autoPipRow);
     pane.appendChild(behCard);
 
     const perfCard = el('div', 'card');

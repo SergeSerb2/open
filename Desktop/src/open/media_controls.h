@@ -28,6 +28,7 @@ namespace open_desktop::media_controls {
 
 inline constexpr char kMediaControlsEnabledPref[] =
     "open.media.controls_enabled";
+inline constexpr char kAutoPipEnabledPref[] = "open.media.auto_pip";
 
 struct CardSnapshot {
   CardSnapshot();

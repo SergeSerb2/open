@@ -257,6 +257,13 @@ export class ArchiveView {
     this.clearMenu.hidden = true;
   }
 
+  deleteSelected(): boolean {
+    if (this.selected.size === 0)
+      return false;
+    void this.run('archive.delete', {ids: [...this.selected]});
+    return true;
+  }
+
   private async fetch(offset: number): Promise<Page> {
     const reply = await runCommand(this.handler, 'archive.query', {
       text: this.search.value,
@@ -500,10 +507,10 @@ export class ArchiveView {
       this.focused = index;
     });
     main.addEventListener('click', event => {
-      if (event.shiftKey || this.selected.size > 0)
+      if (event.shiftKey || event.metaKey || event.ctrlKey)
         void this.pick(index, event.shiftKey);
       else
-        void this.restore([row.id], !(event.metaKey || event.ctrlKey), event.clientX, event.clientY);
+        void this.restore([row.id], true, event.clientX, event.clientY);
     });
     main.addEventListener('auxclick', event => {
       if (event.button === 1)
@@ -550,14 +557,19 @@ export class ArchiveView {
     cancel.setAttribute('aria-label', 'Clear the selection');
     cancel.append(svgIcon('close', 13));
     cancel.addEventListener('click', () => this.select([]));
+    const summary = el('span', 'selection-summary archive-selected');
+    const del = button('Delete', 'danger-btn selection-delete-btn', () => {
+      void this.run('archive.delete', {ids});
+    });
+    summary.append(
+        el('span', 'selection-count', `${count.toLocaleString()} selected`),
+        el('span', 'selection-sep', ' · '),
+        del);
     const actions = el('div', 'archive-bar-actions');
     actions.append(
-        button('Delete', '', () => this.remove(ids)),
         button('Restore', 'primary-btn',
             event => void this.restore(ids, false, event.clientX, event.clientY)));
-    this.bar.append(
-        cancel, el('span', 'archive-selected', `${count.toLocaleString()} selected`),
-        actions);
+    this.bar.append(cancel, summary, actions);
   }
 
   private select(ids: string[]): void {
@@ -638,7 +650,10 @@ export class ArchiveView {
       void this.pick(this.focused, event.shiftKey);
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
-      this.remove(this.selected.size > 0 ? [...this.selected] : [row.id]);
+      if (this.selected.size > 0)
+        void this.run('archive.delete', {ids: [...this.selected]});
+      else
+        this.remove([row.id]);
     }
   }
 

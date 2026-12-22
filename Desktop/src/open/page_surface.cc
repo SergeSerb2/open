@@ -15,6 +15,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/little_window.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/tab_actions.h"
@@ -22,6 +23,7 @@
 #include "open/urlbar.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "ui/base/base_window.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "url/origin.h"
 
@@ -233,10 +235,23 @@ bool PageSurface::ImportAndClose() {
         return false;
     }
   }
+  const bool from_little = WindowSpaces::From(source).little();
   // Activating a standalone split can destroy the preview synchronously.
-  if (target && ImportShare(target, document)) {
+  std::string created_space;
+  if (target && ImportShare(target, document, &created_space)) {
     ShowToast(BrowserView::GetBrowserViewForBrowser(target), "share-imported",
               "Import complete");
+    if (from_little && !created_space.empty()) {
+      if (const auto* space = WindowSpaces::From(target).Find(created_space)) {
+        ActivateSpace(target, *space);
+      }
+      if (target->GetWindow()->IsMinimized())
+        target->GetWindow()->Restore();
+      target->GetWindow()->Activate();
+      CancelLittleCaller(source);
+      source->GetWindow()->Close();
+      return true;
+    }
     if (target == source && only_tab && strip->GetActiveTab() == tab)
       ShowStart(source);
     strip->CloseTab(handle, CLOSE_NONE);

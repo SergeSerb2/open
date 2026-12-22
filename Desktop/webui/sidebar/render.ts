@@ -54,6 +54,8 @@ const kLibraryPaths = [
 ];
 const kCheckPath = "M3.25 8.5 6.5 11.75 12.75 4.75";
 const kDoneCheckMs = 900;
+const kFolderHoverShowMs = 400;
+const kFolderHoverHideMs = 200;
 
 function createDownloadRing(): SVGSVGElement {
   const svg = document.createElementNS(kSvgNs, "svg");
@@ -262,6 +264,16 @@ function liveFolderErrorTooltip(error: string): string {
 
 function descendantTabs(items: readonly Item[]): Tab[] {
   return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
+}
+
+function findFolder(items: readonly Item[], id: string): Folder | null {
+  for (const item of items) {
+    if (item.kind !== "folder") continue;
+    if (item.id === id) return item;
+    const nested = findFolder(item.items, id);
+    if (nested) return nested;
+  }
+  return null;
 }
 
 // A Space without an icon shows the first letter of its name.
@@ -479,7 +491,13 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   const noticeText = el("span", "store-notice-text");
   notice.append(noticeText);
 
-  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus);
+  const folderPreview = el("aside", "folder-preview", {
+    role: "region",
+    "aria-label": "Folder tabs",
+    hidden: "",
+  });
+
+  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus, folderPreview);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -620,6 +638,142 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     layoutEssentials: () => layoutEssentials(shownPages),
   }, actions);
 
+  let folderHoverShowTimer: number | undefined;
+  let folderHoverHideTimer: number | undefined;
+  let previewFolderId = "";
+
+  function isDragging(): boolean {
+    return drag.active || document.documentElement.hasAttribute("dragging-tab");
+  }
+
+  function hideFolderPreview(): void {
+    window.clearTimeout(folderHoverShowTimer);
+    window.clearTimeout(folderHoverHideTimer);
+    folderHoverShowTimer = undefined;
+    folderHoverHideTimer = undefined;
+    previewFolderId = "";
+    folderPreview.hidden = true;
+    folderPreview.replaceChildren();
+  }
+
+  function scheduleHideFolderPreview(): void {
+    window.clearTimeout(folderHoverHideTimer);
+    if (!previewFolderId) {
+      return;
+    }
+    folderHoverHideTimer = window.setTimeout(() => {
+      folderHoverHideTimer = undefined;
+      hideFolderPreview();
+    }, kFolderHoverHideMs);
+  }
+
+  function showFolderPreview(folderId: string): void {
+    if (isDragging() || !current) {
+      hideFolderPreview();
+      return;
+    }
+    const folder = findFolder(current.pinned, folderId);
+    const folderEl = folderRows.get(folderId);
+    if (!folder || !folder.collapsed || !folderEl || !folderEl.isConnected ||
+        folderEl.closest('[data-open="space-page"][inert]')) {
+      hideFolderPreview();
+      return;
+    }
+    const tabs = descendantTabs(folder.items);
+    if (tabs.length === 0) {
+      hideFolderPreview();
+      return;
+    }
+    previewFolderId = folderId;
+    folderPreview.dataset["folderId"] = folderId;
+    const nodes = tabs.map(tab => {
+      const item = el("button", "folder-preview-item", {
+        type: "button",
+        "data-id": tab.id,
+      });
+      toggle(item, "selected", tab.active);
+      const icon = el("span", "folder-preview-icon");
+      setIcon(icon, tab.favicon);
+      const title = el("span", "folder-preview-title");
+      title.textContent = tab.title;
+      item.append(icon, title);
+      item.addEventListener("click", event => {
+        event.stopPropagation();
+        hideFolderPreview();
+        actions.activate(tab.id, event.altKey);
+      });
+      return item;
+    });
+    folderPreview.replaceChildren(...nodes);
+    folderPreview.hidden = false;
+    const label = find(folderEl, "folder-label");
+    const anchor = label.getBoundingClientRect();
+    const host = sidebar.getBoundingClientRect();
+    const height = folderPreview.offsetHeight;
+    const below = anchor.bottom - host.top + 4;
+    const top = below + height <= host.height - 8
+      ? below
+      : Math.max(8, anchor.top - host.top - height - 4);
+    folderPreview.style.top = `${Math.round(top)}px`;
+  }
+
+  folderPreview.addEventListener("pointerenter", () => {
+    window.clearTimeout(folderHoverHideTimer);
+    folderHoverHideTimer = undefined;
+  });
+  folderPreview.addEventListener("pointerleave", () => {
+    scheduleHideFolderPreview();
+  });
+  sidebar.addEventListener("pointerover", event => {
+    const label = (event.target as Element).closest<HTMLElement>('[data-open="folder-label"]');
+    if (!label || label.contains(event.relatedTarget as Node | null) || event.buttons || isDragging()) {
+      return;
+    }
+    const folderEl = label.closest<HTMLElement>('[data-open="folder"]');
+    if (!folderEl || !folderEl.hasAttribute("collapsed") ||
+        folderEl.closest('[data-open="space-page"][inert]')) {
+      return;
+    }
+    const folderId = folderEl.dataset["id"];
+    if (!folderId) {
+      return;
+    }
+    window.clearTimeout(folderHoverHideTimer);
+    folderHoverHideTimer = undefined;
+    if (previewFolderId === folderId) {
+      return;
+    }
+    window.clearTimeout(folderHoverShowTimer);
+    folderHoverShowTimer = window.setTimeout(() => {
+      folderHoverShowTimer = undefined;
+      showFolderPreview(folderId);
+    }, kFolderHoverShowMs);
+  });
+  sidebar.addEventListener("pointerout", event => {
+    const label = (event.target as Element).closest<HTMLElement>('[data-open="folder-label"]');
+    if (!label || label.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    window.clearTimeout(folderHoverShowTimer);
+    folderHoverShowTimer = undefined;
+    const next = event.relatedTarget as Node | null;
+    if (next && folderPreview.contains(next)) {
+      return;
+    }
+    scheduleHideFolderPreview();
+  });
+  sidebar.addEventListener("pointerdown", event => {
+    if (!(event.target as Element).closest('[data-open="folder-preview"]')) {
+      hideFolderPreview();
+    }
+  }, true);
+  sidebar.addEventListener("dragstart", hideFolderPreview, true);
+  sidebar.addEventListener("scroll", event => {
+    if (previewFolderId && !folderPreview.contains(event.target as Node)) {
+      hideFolderPreview();
+    }
+  }, true);
+
   // Every action is a button (the folder label is role="button"); a click
   // elsewhere on a tab row activates the tab.
   sidebar.addEventListener("click", event => {
@@ -640,7 +794,10 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
         }
         return actions.unloadFolder(folderId);
       }
-      case "folder-label": return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
+      case "folder-label": {
+        hideFolderPreview();
+        return actions.toggleFolder(button.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
+      }
       case "new-tab": return actions.newTab();
       case "clear-tabs": return actions.closeUnpinned();
       case "space-unlock": return actions.requestSpaceUnlock?.();
@@ -664,17 +821,28 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     }
   });
 
-  // Enter or Space activates a focused tab or toggles a folder.
+  // Enter or Space activates a focused tab or toggles a folder;
+  // Right arrow opens a collapsed folder.
   sidebar.addEventListener("keydown", event => {
+    const target = event.target as HTMLElement;
+    if (event.key === "ArrowRight" && target.matches('[data-open="folder-label"]')) {
+      const folder = target.closest<HTMLElement>('[data-open="folder"]');
+      if (folder?.hasAttribute("collapsed")) {
+        event.preventDefault();
+        hideFolderPreview();
+        actions.toggleFolder(folder.dataset["id"]!);
+      }
+      return;
+    }
     if (event.key !== "Enter" && event.key !== " ") {
       return;
     }
-    const target = event.target as HTMLElement;
     if (target.matches('[data-open="tab"]')) {
       event.preventDefault();
       actions.activate(target.dataset["id"]!);
     } else if (target.matches('[data-open="folder-label"]')) {
       event.preventDefault();
+      hideFolderPreview();
       actions.toggleFolder(target.closest<HTMLElement>('[data-open="folder"]')!.dataset["id"]!);
     }
   });
@@ -1000,6 +1168,13 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     }
     if (switched || recounted) {
       layoutSwitcher();
+    }
+    if (previewFolderId) {
+      if (switched || isDragging()) {
+        hideFolderPreview();
+      } else {
+        showFolderPreview(previewFolderId);
+      }
     }
   }
 

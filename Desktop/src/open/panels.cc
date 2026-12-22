@@ -141,6 +141,7 @@
 #include "open/content_card.h"
 #include "open/basics.h"
 #include "open/little_window.h"
+#include "open/media_controls.h"
 #include "open/news.h"
 #include "open/overlays.h"
 #include "open/pages.h"
@@ -329,6 +330,9 @@ constexpr Setting kSettings[] = {
      "open.view.enable_loading_indicator"},
     {"advanced", "gpc", "Send Global Privacy Control signal"},
     {"advanced", "protected-media", "Play protected media"},
+    {"advanced", "auto-pip",
+     "Open videos in Picture in Picture when you leave the tab",
+     media_controls::kAutoPipEnabledPref},
     {"advanced", "recommended", "Use recommended performance settings",
      kRecommended},
     {"advanced", "hardware", "Use hardware acceleration when available",
@@ -1046,6 +1050,8 @@ void Panel::Start() {
     QueryHistory();
     if (section_ == "media")
       ScanMedia();
+    else if (section_ == "downloads" && download_manager_)
+      download_manager_->CheckForHistoryFilesRemoval();
   } else if (kind_ == "settings") {
     Load(GURL("chrome://open-sidebar/settings.html"));
     update_changes_ = updates::Observe(
@@ -1145,6 +1151,8 @@ void Panel::SelectSection(const std::string& section) {
       QueryHistory();
     } else if (section_ == "media") {
       ScanMedia();
+    } else if (section_ == "downloads" && download_manager_) {
+      download_manager_->CheckForHistoryFilesRemoval();
     }
   }
   Update();
@@ -1167,6 +1175,8 @@ void Panel::ShowSectionTemporarily(const std::string& section) {
     QueryHistory();
   } else if (section_ == "media") {
     ScanMedia();
+  } else if (section_ == "downloads" && download_manager_) {
+    download_manager_->CheckForHistoryFilesRemoval();
   }
   Update();
 }
@@ -1933,6 +1943,7 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean(universal_optout::prefs::kUniversalOptOutEnabled));
   auto media_module = protected_media::ReadModule();
   p.Set("protected_media_enabled", *media_module.FindBool("enabled"));
+  p.Set("auto_pip", prefs()->GetBoolean(media_controls::kAutoPipEnabledPref));
   payload.Set("protected_media", std::move(media_module));
   p.Set("recommended_perf", prefs()->GetBoolean(kRecommended));
   auto* local = g_browser_process->local_state();
@@ -2729,6 +2740,47 @@ void Panel::HandleLibraryCommand(const std::string& action,
     return;
   }
 
+  if (action == "history.forget_many") {
+    const auto* items = data.FindList("items");
+    if (!items || items->empty())
+      return std::move(callback).Run(JsonError("invalid-args"));
+    std::vector<GURL> urls;
+    std::set<std::string> removed_urls;
+    bool removed_closed = false;
+    for (const auto& entry : *items) {
+      if (!entry.is_dict())
+        continue;
+      const auto& d = entry.GetDict();
+      if (d.FindBool("closed").value_or(false)) {
+        if (auto cid = d.FindInt("closed_id"); cid && restore_) {
+          const auto id = SessionID::FromSerializedValue(*cid);
+          if (auto* archive = Archive::For(profile_))
+            archive->ForgetClosedEntry(id);
+          restore_->RemoveEntryById(id);
+          removed_closed = true;
+        }
+      } else if (const auto* url = d.FindString("url"); url && !url->empty()) {
+        urls.emplace_back(*url);
+        removed_urls.insert(*url);
+      }
+    }
+    if (!urls.empty()) {
+      if (auto* service = HistoryServiceFactory::GetForProfile(
+              profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+        service->DeleteURLs(urls);
+        std::erase_if(history_rows_, [&](const HistoryRow& r) {
+          return !r.is_closed && removed_urls.contains(r.url);
+        });
+        Update();
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&Panel::QueryHistory, weak_.GetWeakPtr()));
+      }
+    } else if (removed_closed) {
+      QueryHistory();
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
   if (action == "history.forget") {
     const auto* url = data.FindString("url");
     if (!url || url->empty())
@@ -2887,6 +2939,19 @@ void Panel::HandleLibraryCommand(const std::string& action,
       for (download::DownloadItem* item : all) {
         if (item->GetState() != download::DownloadItem::IN_PROGRESS)
           item->Remove();
+      }
+      Update();
+      return std::move(callback).Run(JsonOk());
+    }
+    if (action == "downloads.remove_many") {
+      const auto* guids = data.FindList("guids");
+      if (!guids || guids->empty())
+        return std::move(callback).Run(JsonError("invalid-args"));
+      for (const auto& val : *guids) {
+        if (const auto* g = val.GetIfString()) {
+          if (auto* item = download_manager_->GetDownloadByGuid(*g))
+            item->Remove();
+        }
       }
       Update();
       return std::move(callback).Run(JsonOk());
@@ -3416,6 +3481,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
                           val->GetBool());
     } else if (*key == "protected_media_enabled" && val->is_bool()) {
       protected_media::SetEnabled(val->GetBool());
+    } else if (*key == "auto_pip" && val->is_bool()) {
+      prefs()->SetBoolean(media_controls::kAutoPipEnabledPref, val->GetBool());
     } else if (*key == "recommended_perf" && val->is_bool()) {
       SetRecommended(val->GetBool());
     } else if (*key == "hw_accel_enabled" && val->is_bool()) {

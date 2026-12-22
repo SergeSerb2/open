@@ -1357,7 +1357,9 @@ class SplitPaneHeader : public views::View,
   void Refresh() {
     auto* contents = web_contents();
     auto* profile = browser_view_->GetProfile();
-    developer_ = contents && site_control::DeveloperMode(profile, contents);
+    auto* spaces = WindowSpaces::MaybeFrom(browser_view_->browser());
+    developer_ = contents && !(spaces && spaces->little()) &&
+                 site_control::DeveloperMode(profile, contents);
     if (!developer_)
       ClosePortrait();
     bool visible = contents && (is_in_split_ || developer_);

@@ -1,0 +1,309 @@
+--- a/chrome/browser/picture_in_picture/BUILD.gn
++++ b/chrome/browser/picture_in_picture/BUILD.gn
+@@ -112,6 +112,7 @@
+     "//components/content_settings/browser",
+     "//components/content_settings/core/browser",
+     "//components/permissions",
++    "//components/prefs",
+     "//components/safe_browsing/core/browser/db:v5_get_hash_protocol_manager",
+     "//components/tabs:public",
+     "//content/public/browser",
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+@@ -26,6 +26,7 @@
+ #include "components/content_settings/browser/page_specific_content_settings.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/permissions/permission_decision_auto_blocker.h"
++#include "components/prefs/pref_service.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/media_session.h"
+ #include "content/public/browser/media_session_service.h"
+@@ -168,5 +169,6 @@
+ void AutoPictureInPictureTabHelper::PrimaryPageChanged(content::Page& page) {
+   has_ever_registered_for_auto_picture_in_picture_ = false;
++  audible_playback_start_time_.reset();
+   // On navigation, forget any 'allow once' state.
+ #if !BUILDFLAG(IS_ANDROID)
+   auto_pip_setting_helper_.reset();
+@@ -457,6 +459,14 @@
+       media_session_observer_receiver_.BindNewPipeAndPassRemote());
+ }
+ 
++void AutoPictureInPictureTabHelper::OnAudioStateChanged(bool audible) {
++  UpdateAudiblePlaybackStartTime();
++}
++
++void AutoPictureInPictureTabHelper::DidUpdateAudioMutingState(bool muted) {
++  UpdateAudiblePlaybackStartTime();
++}
++
+ void AutoPictureInPictureTabHelper::OnTabActivatedChanged(
+     bool is_tab_activated) {
+   // Don't enter or exit autopip if we're somehow still occluded. Note that this
+@@ -471,6 +481,8 @@
+ 
+   if (is_tab_activated) {
+     OnTabBecameActive();
++    audible_playback_start_time_.reset();
++    UpdateAudiblePlaybackStartTime();
+   } else {
+     auto* active_contents = tab_observer_helper_->GetActiveWebContents();
+     if (auto* active_tab_helper =
+@@ -487,6 +499,11 @@
+ 
+     MaybeEnterAutoPictureInPicture();
+     MaybeScheduleAsyncTasks();
++    if (!is_in_picture_in_picture_ &&
++        !AreAutoPictureInPicturePreconditionsMet() &&
++        !safe_browsing_checker_client_) {
++      audible_playback_start_time_.reset();
++    }
+   }
+ }
+ 
+@@ -579,6 +596,7 @@
+     return;
+   }
+   is_playing_ = is_playing;
++  UpdateAudiblePlaybackStartTime();
+ 
+   // Watch time tracking is only relevant if we are currently in Auto PiP.
+   if (!is_in_auto_picture_in_picture_) {
+@@ -617,12 +635,14 @@
+     }
+   }
+   MaybeStartOrStopObservers();
++  UpdateAudiblePlaybackStartTime();
+ }
+ 
+ void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {
+   if (!IsEligibleForAutoPictureInPicture(
+           /*should_record_blocking_metrics=*/true)) {
+-    if (!IsUsingCameraOrMicrophone() && !has_safe_url_) {
++    if (!IsUsingCameraOrMicrophone() && IsSafeBrowsingEnabledForTab() &&
++        !has_safe_url_) {
+       // This is a media playback case, but we have not checked for URL safety
+       // yet. Do not report info changed, as an async check will be triggered
+       // which will call this function again.
+@@ -652,6 +672,7 @@
+   if (is_in_picture_in_picture_ ||
+       !(content::MediaSession::GetIfExists(web_contents())) ||
+       blocked_due_to_content_setting_ || IsUsingCameraOrMicrophone() ||
++      !IsSafeBrowsingEnabledForTab() || !HasPlayedWithSoundLongEnough() ||
+       IsEligibleForAutoPictureInPicture(
+           /*should_record_blocking_metrics=*/false)) {
+     return;
+@@ -733,6 +754,12 @@
+     return false;
+   }
+ 
++  Profile* profile =
++      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++  if (profile && profile->IsOffTheRecord()) {
++    return false;
++  }
++
+   if (!GetPrimaryMainRoutedFrame()) {
+     return false;
+   }
+@@ -741,14 +768,25 @@
+     return false;
+   }
+ 
+-  // Only https:// or file:// may autopip.
++  // Allow web pages and local files to auto-PiP.
+   const GURL url = web_contents()->GetLastCommittedURL();
+-  if (!url.SchemeIs(url::kHttpsScheme) && !url.SchemeIsFile()) {
++  if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile()) {
+     return false;
+   }
+ 
+-  // The tab must either have playback or be using camera/microphone to autopip.
+-  if (!MeetsVideoPlaybackConditions() && !IsUsingCameraOrMicrophone()) {
+-    return false;
++  // Video calls using the camera or microphone are handled by the site itself,
++  // never by browser-initiated auto-PiP.
++  if (IsUsingCameraOrMicrophone()) {
++    if (CanEnterBrowserInitiatedAutoPictureInPicture()) {
++      return false;
++    }
++  } else {
++    if (profile && profile->GetPrefs() &&
++        !profile->GetPrefs()->GetBoolean("open.media.auto_pip")) {
++      return false;
++    }
++    if (!MeetsVideoPlaybackConditions()) {
++      return false;
++    }
+   }
+ 
+@@ -800,10 +839,39 @@
+ }
+ 
+ bool AutoPictureInPictureTabHelper::MeetsVideoPlaybackConditions() const {
+-  return has_audio_focus_ && is_playing_ && WasRecentlyAudible() &&
+-         has_safe_url_ && MeetsMediaEngagementConditions() &&
++  return has_audio_focus_ && is_playing_ && web_contents() &&
++         !web_contents()->IsAudioMuted() && WasRecentlyAudible() &&
++         HasPlayedWithSoundLongEnough() && !IsUsingCameraOrMicrophone() &&
++         (!IsSafeBrowsingEnabledForTab() || has_safe_url_) &&
+          !web_contents()->IsBeingVisiblyCaptured();
+ }
+ 
++void AutoPictureInPictureTabHelper::UpdateAudiblePlaybackStartTime() {
++  const bool audible_playing = is_playing_ && web_contents() &&
++                               !web_contents()->IsAudioMuted() &&
++                               web_contents()->IsCurrentlyAudible();
++  if (!audible_playing) {
++    audible_playback_start_time_.reset();
++    return;
++  }
++  if (!audible_playback_start_time_ && tab_observer_helper_->IsTabActivated()) {
++    audible_playback_start_time_ = clock_->NowTicks();
++  }
++}
++
++bool AutoPictureInPictureTabHelper::HasPlayedWithSoundLongEnough() const {
++  return audible_playback_start_time_.has_value() &&
++         (clock_->NowTicks() - *audible_playback_start_time_) >=
++             kMinAudiblePlaybackDuration;
++}
++
++bool AutoPictureInPictureTabHelper::IsSafeBrowsingEnabledForTab() const {
++  auto* profile =
++      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++  auto* prefs = profile ? profile->GetPrefs() : nullptr;
++  return prefs && prefs->FindPreference("safebrowsing.enabled") &&
++         prefs->GetBoolean("safebrowsing.enabled");
++}
++
+ bool AutoPictureInPictureTabHelper::IsUsingCameraOrMicrophone() const {
+ #if BUILDFLAG(IS_ANDROID)
+@@ -955,11 +1020,7 @@
+   // registered a MediaSession `enterpictureinpicture` action handler). This is
+   // in line with the current requirement of only allowing auto picture in
+   // picture from the top frame.
+-  if ((base::FeatureList::IsEnabled(
+-           blink::features::kBrowserInitiatedAutomaticPictureInPicture) ||
+-       base::FeatureList::IsEnabled(
+-           media::kBrowserInitiatedAutomaticPictureInPictureDryRun)) &&
+-      rfh == nullptr) {
++  if (rfh == nullptr) {
+     rfh = web_contents()->GetPrimaryMainFrame();
+   }
+ 
+@@ -1071,6 +1132,12 @@
+     return nullptr;
+   }
+ 
++  // No permission bubble for a page that is already playing with sound.
++  if (auto_pip_trigger_reason_ !=
++      media::PictureInPictureEventsInfo::AutoPipReason::kVideoConferencing) {
++    return nullptr;
++  }
++
+   // If we don't have a setting helper associated with this session (site) yet,
+   // then create one.
+   EnsureAutoPipSettingHelper();
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -92,6 +92,8 @@
+   void PrimaryPageChanged(content::Page& page) override;
+   void MediaPictureInPictureChanged(bool is_in_picture_in_picture) override;
+   void MediaSessionCreated(content::MediaSession* media_session) override;
++  void OnAudioStateChanged(bool audible) override;
++  void DidUpdateAudioMutingState(bool muted) override;
+ 
+   // Called by `tab_observer_helper_` when the tab changes between
+   // activated and unactivated.
+@@ -317,6 +319,12 @@
+   std::optional<content::RenderFrameHost*> GetPrimaryMainRoutedFrame() const;
+ 
+   // Returns true if the media session can enter browser initiated automatic
++  // Helpers for audible video playback duration and Safe Browsing gating.
++  static constexpr base::TimeDelta kMinAudiblePlaybackDuration =
++      base::Seconds(3);
++  void UpdateAudiblePlaybackStartTime();
++  bool HasPlayedWithSoundLongEnough() const;
++  bool IsSafeBrowsingEnabledForTab() const;
+   // picture-in-picture.
+   bool CanEnterBrowserInitiatedAutoPictureInPicture() const;
+ 
+@@ -450,6 +458,9 @@
+   // Set to the current time when the media starts playing.
+   std::optional<base::TimeTicks> playing_start_time_;
+ 
++  // Set when audible, unmuted playback starts in the active tab.
++  std::optional<base::TimeTicks> audible_playback_start_time_;
++
+   // The total accumulated playback time in picture in picture.
+   std::optional<base::TimeDelta> current_pip_playback_time_;
+ 
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2358,6 +2358,7 @@
+   registry->RegisterDictionaryPref("open.boosts");
+   registry->RegisterDictionaryPref("open.live_folders");
+   registry->RegisterBooleanPref("open.media.controls_enabled", true);
++  registry->RegisterBooleanPref("open.media.auto_pip", true);
+   registry->RegisterBooleanPref("open.migration.bookmarks_as_pinned_folders", true);
+   registry->RegisterIntegerPref("open.migration.bookmarks_max_tabs", 250);
+   registry->RegisterStringPref("open.share.base_url", "");
+--- a/content/browser/media/session/media_session_impl.cc
++++ b/content/browser/media/session/media_session_impl.cc
+@@ -74,7 +74,7 @@
+ // Blink checks this constraint by ensuring that the video's actual layout size
+ // (with CSS transforms and zoom applied) is greater than or equal to both
+ // dimensions of this constraint (i.e. width >= 100 AND height >= 100).
+-constexpr gfx::Size kBrowserAutoPipMinSize(100, 100);
++constexpr gfx::Size kBrowserAutoPipMinSize(200, 120);
+ 
+ const double kUnduckedVolumeMultiplier = 1.0;
+ 
+@@ -2428,7 +2428,14 @@
+     return;
+   }
+ 
+-  ukm::SourceId source_id = GetRoutedFrame()->GetPageUkmSourceId();
++  RenderFrameHost* rfh = GetRoutedFrame();
++  if (!rfh) {
++    rfh = web_contents()->GetPrimaryMainFrame();
++  }
++  if (!rfh) {
++    return;
++  }
++  ukm::SourceId source_id = rfh->GetPageUkmSourceId();
+   if (source_id == ukm::kInvalidSourceId) {
+     return;
+   }
+@@ -2455,25 +2459,17 @@
+   // initiated automatic picture-in-picture.
+   CHECK_EQ(normal_players_.size(), 1u);
+ 
+-  if (base::FeatureList::IsEnabled(
+-          blink::features::kBrowserInitiatedAutomaticPictureInPicture)) {
+-    auto& first = normal_players_.begin()->first;
+-    first.observer->OnEnterPictureInPicture(first.player_id,
+-                                            kBrowserAutoPipMinSize);
+-    RecordBrowserInitiatedAutomaticPictureInPictureUkm(false);
+-  } else {
+-    RecordBrowserInitiatedAutomaticPictureInPictureUkm(true);
+-  }
++  auto& first = normal_players_.begin()->first;
++  first.observer->OnEnterPictureInPicture(first.player_id,
++                                          kBrowserAutoPipMinSize);
++  RecordBrowserInitiatedAutomaticPictureInPictureUkm(false);
+ 
+   uma_helper_.RecordEnterPictureInPicture(
+       MediaSessionUmaHelper::EnterPictureInPictureType::kDefaultAutomatic);
+ }
+ 
+ bool MediaSessionImpl::IsBrowserInitiatedPictureInPictureEnabled() const {
+-  return base::FeatureList::IsEnabled(
+-             blink::features::kBrowserInitiatedAutomaticPictureInPicture) ||
+-         base::FeatureList::IsEnabled(
+-             media::kBrowserInitiatedAutomaticPictureInPictureDryRun);
++  return true;
+ }
+ 
+ void MediaSessionImpl::NotifyPlayerOfAutoPictureInPictureInfo(

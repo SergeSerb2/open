@@ -891,7 +891,8 @@ base::DictValue MediaControlsController::GetState() const {
                      .Set("muted", card.muted)
                      .Set("visible", card.visible)
                      .Set("index", card.index)
-                     .Set("sharing", card.sharing));
+                     .Set("sharing", card.sharing)
+                     .Set("in_pip", card.in_pip));
   }
   return base::DictValue()
       .Set("bar_visible", bar_visible)

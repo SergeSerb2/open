@@ -248,7 +248,9 @@ Dict SerializeSpace(Window* window, const std::string& id) {
                          .Set("items", std::move(items)));
 }
 
-bool ImportShare(Window* window, const Dict& document) {
+bool ImportShare(Window* window,
+                 const Dict& document,
+                 std::string* created_space) {
   if (!SidebarRefusal(window).empty() || !ValidateShare(document) ||
       !FitsImportBudget(document))
     return false;
@@ -259,6 +261,8 @@ bool ImportShare(Window* window, const Dict& document) {
     base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
     auto id =
         spaces.Create(window, name.empty() ? "Space" : name, std::nullopt);
+    if (created_space)
+      *created_space = id;
     auto* space = spaces.Find(id);
     if (auto* theme = d.FindDict("theme")) {
       space->theme_json = base::WriteJson(*theme).value();

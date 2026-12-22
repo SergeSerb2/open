@@ -89,6 +89,7 @@ const state = globalThis.state = {
     loading_indicator: true,
     gpc_enabled: true,
     protected_media_enabled: true,
+    auto_pip: true,
     recommended_perf: true,
     hw_accel_enabled: true,
     app_locale: 'en',
