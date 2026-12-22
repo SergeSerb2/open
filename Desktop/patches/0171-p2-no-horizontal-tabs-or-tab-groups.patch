@@ -1,3 +1,15 @@
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -1212,9 +1212,6 @@
+ 
+   // Process "New Tab to the Right" / "New Tab Below" items.
+   updateMenuState(IDC_NEW_TAB_TO_RIGHT, enabled);
+-
+-  // Process "Close Tabs to the Right" / "Close Tabs Below" items.
+-  updateMenuState(IDC_WINDOW_CLOSE_TABS_TO_RIGHT, enabled);
+ }
+ 
+ // Called when shutting down or logging out.
 --- a/chrome/browser/resources/bookmarks/command_manager.ts
 +++ b/chrome/browser/resources/bookmarks/command_manager.ts
 @@ -809,7 +809,6 @@
