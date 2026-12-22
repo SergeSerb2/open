@@ -1337,8 +1337,15 @@ document.addEventListener('mousedown', (ev) => {
 }, true);
 
 document.addEventListener('keydown', (ev) => {
-  if (!recordingAction)
+  if (!recordingAction) {
+    if (currentModel?.platform === 'mac' && ev.key === 'Escape' &&
+        !ev.isComposing && !ev.defaultPrevented && !document.querySelector('dialog[open]') &&
+        !(ev.target === filterInput && filterInput.value)) {
+      ev.preventDefault();
+      handler.dismiss();
+    }
     return;
+  }
   const active = document.activeElement as HTMLElement | null;
   if (!active || !active.classList.contains('shortcut-keycap') ||
       active.dataset['action'] !== recordingAction) {
@@ -2085,6 +2092,10 @@ page.update.addListener((model: PanelModel) => {
   if (model.section !== 'shortcuts' && recordingAction)
     recordingAction = '';
   currentModel = model;
+  if (model.platform === 'mac') {
+    settingsCloseBtn.hidden = true;
+    settingsSidebar.style.setProperty('--titlebar-height', model.titlebarHeight + 'px');
+  }
   currentPayload = JSON.parse(model.payload || '{}') as SettingsPayload;
   buildPanesOnce();
   renderSidebar();

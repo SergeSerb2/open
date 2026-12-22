@@ -384,6 +384,16 @@ class Flows:
         assert not self.gone(peek), "the page closed while Undo was on offer"
         wait_until(lambda: self.gone(peek) and not self.undo_offers(), timeout=4, what="Undo ended")
 
+    def check_new_peek_ends_undo(self):
+        """The buttons of a new Peek are where the Undo message was."""
+        root, (old,) = self.stack(1)
+        self.key("Escape")
+        wait_until(lambda: self.undo_offers() == [old], timeout=3, what="Undo offered")
+        self.click(root, "#same", "Shift")
+        wait_until(lambda: (g := self.state()["glance"]) and g["tab"] != old, timeout=3, what="a new Peek")
+        wait_until(lambda: not self.undo_offers(), timeout=1, what="the message makes room")
+        wait_until(lambda: self.gone(old), timeout=6, what="the old Peek closed")
+
     def check_undo_source_closed(self):
         root, (peek,) = self.stack(1)
         self.key("Escape")

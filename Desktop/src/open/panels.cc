@@ -137,6 +137,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
@@ -1903,6 +1904,8 @@ mojom::PanelModelPtr Panel::Model() {
   model->kind = kind_;
 #if BUILDFLAG(IS_MAC)
   model->platform = "mac";
+  if (kind_ == "settings" || kind_ == "about")
+    model->titlebar_height = DialogTitlebarHeight(GetWidget());
 #elif BUILDFLAG(IS_WIN)
   model->platform = "windows";
 #else
@@ -2097,6 +2100,23 @@ mojom::PanelModelPtr Panel::Model() {
 }
 
 void Panel::OnRevealed() {
+#if BUILDFLAG(IS_MAC)
+  // OverlaySurface has the first WebUI frame. Wait for the widget to
+  // composite it at full opacity before exposing the native window.
+  if (kind_ == "settings" || kind_ == "about") {
+    auto* widget = GetWidget();
+    if (!widget || widget->IsClosed() || !widget->GetCompositor())
+      return;
+    widget->GetCompositor()->RequestSuccessfulPresentationTimeForNextFrame(
+        base::BindOnce(
+            [](base::WeakPtr<views::Widget> dialog,
+               const viz::FrameTimingDetails&) {
+              if (dialog && !dialog->IsClosed())
+                dialog->SetOpacity(1.f);
+            },
+            widget->GetWeakPtr()));
+  }
+#endif
   for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
   awaiting_reveal_.clear();
@@ -2171,7 +2191,8 @@ void Panel::Command(const std::string& action,
     HandleLibraryCommand(action, data, std::move(callback));
     return;
   }
-  if (kind_ == "settings") {
+  if (kind_ == "settings" ||
+      (BUILDFLAG(IS_MAC) && kind_ == "about" && action == "settings.start_drag")) {
     HandleSettingsCommand(action, data, std::move(callback));
     return;
   }
@@ -3391,8 +3412,10 @@ void Panel::HandleSettingsCommand(const std::string& action,
   }
 
   if (action == "settings.open_about") {
-    if (auto* target = DialogTarget(profile_))
-      GetPanels(target)->Show("about");
+    if (auto* target = DialogTarget(profile_)) {
+      if (auto* panels = GetPanels(target))
+        panels->Show("about");
+    }
     return std::move(callback).Run(JsonOk());
   }
 
@@ -3465,7 +3488,8 @@ void Panel::Activate(const std::string& id) {
         if (!target)
           return;
         if (id == "about") {
-          GetPanels(target)->Show("about");
+          if (auto* panels = GetPanels(target))
+            panels->Show("about");
         } else if (id == "little") {
           auto* tab = target->GetTabStripModel()->GetActiveTab();
           OpenLittleWindow(profile, GURL(), OpenTabData::From(tab).container());
@@ -3960,7 +3984,7 @@ void Panel::Dismiss() {
 Panel* FindDialog(Profile* profile, const std::string& kind) {
   auto& widget = Dialogs::For(profile).WidgetFor(kind);
   return widget && !widget->IsClosed()
-             ? static_cast<Panel*>(widget->GetContentsView())
+             ? static_cast<Panel*>(widget->GetClientContentsView())
              : nullptr;
 }
 
@@ -4020,6 +4044,9 @@ Panel* Panels::Show(const std::string& kind) {
     site->Close();
   if (kind == "settings" || kind == "about") {
     if (auto* dialog = FindDialog(owner_->browser()->GetProfile(), kind)) {
+#if BUILDFLAG(IS_MAC)
+      dialog->GetWidget()->MoveToActiveFullscreenSpace();
+#endif
       dialog->GetWidget()->Activate();
       return dialog;
     }
@@ -4027,7 +4054,9 @@ Panel* Panels::Show(const std::string& kind) {
     auto& dialogs = Dialogs::For(profile);
     auto& widget = dialogs.WidgetFor(kind);
     auto& delegate = dialogs.DelegateFor(kind);
-    dialogs.SettingsSaver().reset();
+    if (kind == "settings" || !BUILDFLAG(IS_MAC))
+      dialogs.SettingsSaver().reset();
+    widget.reset();  // Release the closed widget before its delegate.
     delegate = std::make_unique<views::WidgetDelegate>();
     delegate->SetCanResize(false);
     delegate->SetCanMaximize(false);
@@ -4036,19 +4065,29 @@ Panel* Panels::Show(const std::string& kind) {
     widget = std::make_unique<views::Widget>();
     views::Widget::InitParams params(
         views::Widget::InitParams::CLIENT_OWNS_WIDGET,
-        views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+        BUILDFLAG(IS_MAC) ? views::Widget::InitParams::TYPE_WINDOW
+                          : views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
     params.delegate = delegate.get();
     params.name = kind == "settings" ? "Settings" : "About Open Desktop";
+#if BUILDFLAG(IS_MAC)
+    auto* anchor_view = owner_.get();
+#else
     auto* regular = RegularWindow(profile);
     auto* anchor_view =
         regular ? BrowserView::GetBrowserViewForBrowser(regular) : owner_.get();
+#endif
     const gfx::Size size =
         kind == "settings" ? gfx::Size(760, 780) : gfx::Size(280, 398);
     gfx::Rect bounds = Centered(anchor_view, size);
     if (kind == "settings") {
       int saved_x = profile->GetPrefs()->GetInteger(kSettingsWinX);
       int saved_y = profile->GetPrefs()->GetInteger(kSettingsWinY);
-      if (saved_x >= 0 && saved_y >= 0) {
+      // A display to the left or above the primary has negative coordinates.
+      const bool saved = BUILDFLAG(IS_MAC)
+                             ? profile->GetPrefs()->HasPrefPath(kSettingsWinX) &&
+                                   profile->GetPrefs()->HasPrefPath(kSettingsWinY)
+                             : saved_x >= 0 && saved_y >= 0;
+      if (saved) {
         auto work = display::Screen::Get()
                         ->GetDisplayNearestWindow(
                             anchor_view->GetWidget()->GetNativeWindow())
@@ -4058,10 +4097,24 @@ Panel* Panels::Show(const std::string& kind) {
         bounds = candidate;
       }
     }
+#if BUILDFLAG(IS_MAC)
+    // A titled Widget owns a NonClientView. Supply its client before Init.
+    delegate->SetCanMinimize(false);
+    delegate->SetCanFullscreen(false);
+    auto* panel = delegate->SetContentsView(
+        std::make_unique<Panel>(profile, nullptr, kind));
+    params.native_widget = CreateMacDialogWidget(widget.get());
+    params.bounds = bounds;
+    widget->Init(std::move(params));
+    widget->SetCanAppearInExistingFullscreenSpaces(true);
+    // Keep the renderer drawing while the WebUI is concealed.
+    widget->SetOpacity(1.f / 1024);
+#else
     widget->Init(std::move(params));
     widget->SetBounds(bounds);
     auto* panel = widget->SetContentsView(
         std::make_unique<Panel>(profile, nullptr, kind));
+#endif
     if (kind == "settings") {
       dialogs.SettingsSaver() =
           std::make_unique<DialogBoundsSaver>(profile, widget.get());

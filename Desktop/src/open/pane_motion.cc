@@ -25,6 +25,7 @@
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
+#include "ui/gfx/geometry/insets_f.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/transform.h"
@@ -400,6 +401,7 @@ void PaneMotion::Capture() {
     seen.tab = OpenTabData::Id(tab);
     seen.bounds = view->bounds();
     seen.look = LookOf(view);
+    seen.header = page == view ? 0 : page->y();
     seen.dimmed = dimmed;
     seen.peek = !dimmed && OpenTabData::From(tab).parent();
     if (const auto* origin = PeekOrigin::Of(tab->GetContents())) {
@@ -754,8 +756,14 @@ void PaneMotion::Start() {
         before.rect = Scaled(gfx::RectF(bounds), contents_->GetLocalBounds(),
                              before.scale);
       }
-      if (before != rest)
-        Add(view, before, rest).tab = tab;
+      // The page stays where it is on screen when its header comes or goes, and
+      // moves to its new place with the pane.
+      const float header = page->view()->y() - seen->header;
+      Look start = before;
+      if (!seen->dimmed && header < 0)
+        start.rect.Inset(gfx::InsetsF::TLBR(-header, 0, 0, 0));
+      if (start != rest)
+        Add(view, start, rest).tab = tab;
       // The new page is already at its final size. Carry the old surface
       // over it until the clip fits, then dissolve the last few pixels.
       if (!seen->dimmed && !seen->peek &&
@@ -763,6 +771,9 @@ void PaneMotion::Start() {
            before.rect.height() > bounds.height())) {
         Look gone = reduced ? before : rest;
         gone.opacity = 0.f;
+        // The picture slides down with the page and uncovers the new header.
+        if (header > 0)
+          gone.rect.Inset(gfx::InsetsF::TLBR(header, 0, 0, 0));
         auto& picture = Add(AddGhost(*seen, true), before, gone);
         picture.ghost = true;
         picture.fade_start = .8;
