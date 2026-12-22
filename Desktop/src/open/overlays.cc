@@ -1470,6 +1470,10 @@ class Host : public views::View,
     service->Display(NotificationHandler::Type::TRANSIENT, notification,
                      nullptr);
   }
+  bool IsDeveloperMode(content::WebContents* contents) override {
+    return contents &&
+           site_control::DeveloperMode(window()->GetProfile(), contents);
+  }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }
   void ToggleLibrary(const std::string& section,

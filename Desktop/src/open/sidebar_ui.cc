@@ -160,6 +160,17 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
     row->sublabel = live_folders::GetItemSublabel(window->GetProfile(),
                                                   *data.live_folder_item_id());
   }
+  if (!row->sublabel.has_value()) {
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
+        delegate && delegate->IsDeveloperMode(contents)) {
+      std::string host(contents->GetLastCommittedURL().host());
+      if (base::StartsWith(host, "www.", base::CompareCase::INSENSITIVE_ASCII))
+        host.erase(0, 4);
+      if (!host.empty())
+        row->sublabel = std::move(host);
+    }
+  }
   if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
     const bool pin_favicon = !pin.favicon_url().is_empty();
@@ -327,6 +338,8 @@ class SidebarUI::Handler
                         on_pref);
     pref_registrar_.Add("open.integrations.github.enabled", on_pref);
     pref_registrar_.Add("open.integrations.github.prompted", on_pref);
+    pref_registrar_.Add("open.developer_mode", on_pref);
+    pref_registrar_.Add("open.developer_mode_unlocked", on_pref);
     SendModel();
     // An edit waits for the complete sidebar, and the order of edits stays.
     if (Loading()) {
