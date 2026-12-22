@@ -444,6 +444,13 @@ class OpenBackend:
                         {"arg": "name", "value": args.get("name")},
                     ) from pe
                 raise
+        if cmd in ("device_sync.project", "device_sync.apply") and "profile" not in args:
+            # The profile that a caller without one means is the one in front.
+            store = wait_until(lambda: (s := self._client.call("sidebar.store"))["settled"] and s,
+                               what="sidebar loaded")
+            result = self._client.call(cmd, _timeout=_timeout, profile=store["id"], **args)
+            assert result.pop("profile") == store["id"]
+            return result
         result = self._client.call(cmd, _timeout=_timeout, **args)
         if cmd in ("tab.get", "sidebar.tree", "ui.state", "ui.layout") and result.get("missing"):
             return PartialRead(cmd, result, result["missing"])

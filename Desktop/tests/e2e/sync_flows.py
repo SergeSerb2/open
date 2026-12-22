@@ -743,7 +743,8 @@ class Flows:
         for window in (self.window, peer):
             assert find_folder_in_tree(self.tree(window), nested)
             assert {a, b}.issubset(self.ids(window))
-        self.apply(remove(nested if self.negative else folder))
+        # The other device knew every descendant. One it did not know would stay.
+        self.apply(remove(nested if self.negative else folder), uploaded=snapshot(before))
         for window in (self.window, peer):
             self.target(
                 set(self.ids(window)) & {a, b},
