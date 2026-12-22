@@ -260,7 +260,4 @@ page.readRendered.addListener(async () => {
   }
   return {rendered, anchorPosition};
 });
-page.flush.addListener(async () => {
-  await handler.sync();
-});
 handler.observe(page.$.bindNewPipeAndPassRemote());

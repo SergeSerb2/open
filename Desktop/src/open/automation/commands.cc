@@ -77,7 +77,6 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents.h"
-#include "third_party/blink/public/common/input/web_input_event.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "open/agents/agents.h"
@@ -103,6 +102,7 @@
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/tab_drag.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -1675,126 +1675,89 @@ Panel* FindPanelBySurface(Window* window, const std::string& kind) {
   return nullptr;
 }
 
-// Tracks input events of one type forwarded to a RenderWidgetHost and invokes
-// `done` once every forwarded event has been acknowledged (or the host closes).
-class InputAckWaiter : public content::RenderWidgetHost::InputEventObserver,
-                       public content::RenderWidgetHostObserver {
+// Holds a reply until the page has handled the input that the command sent, or
+// until the page is gone. The next command then finds the result of the input.
+class InputAck : public content::RenderWidgetHost::InputEventObserver,
+                 public content::RenderWidgetHostObserver {
  public:
-  InputAckWaiter(content::RenderWidgetHost* host,
-                 blink::WebInputEvent::Type type)
-      : host_(host), type_(type) {
+  // Call before sending the input. Counts events of `type` only: a move can be
+  // merged into another one and then gets no answer of its own.
+  static Reply Hold(content::RenderFrameHost* frame,
+                    blink::WebInputEvent::Type type,
+                    Reply reply) {
+    return base::BindOnce(
+        [](std::unique_ptr<InputAck> ack, Dict result) {
+          ack->result_ = std::move(result);
+          ack.release()->Check();
+        },
+        std::make_unique<InputAck>(frame->GetRenderWidgetHost(), type,
+                                   std::move(reply)));
+  }
+
+  InputAck(content::RenderWidgetHost* host,
+           blink::WebInputEvent::Type type,
+           Reply reply)
+      : host_(host), type_(type), reply_(std::move(reply)) {
+    host_->AddInputEventObserver(this);
+    host_->AddObserver(this);
+  }
+  ~InputAck() override {
     if (host_) {
-      host_->AddInputEventObserver(this);
-      host_->AddObserver(this);
+      host_->RemoveInputEventObserver(this);
+      host_->RemoveObserver(this);
     }
   }
 
-  ~InputAckWaiter() override { Detach(); }
-
-  void Wait(base::OnceClosure done) {
-    if (!host_ || pending_ <= 0) {
-      Detach();
-      delete this;
-      std::move(done).Run();
-      return;
-    }
-    done_ = std::move(done);
-  }
-
+ private:
   void OnInputEvent(const content::RenderWidgetHost&,
                     const blink::WebInputEvent& event,
                     InputEventSource) override {
-    if (event.GetType() == type_)
-      ++pending_;
+    pending_ += event.GetType() == type_;
   }
-
   void OnInputEventAck(const content::RenderWidgetHost&,
                        blink::mojom::InputEventResultSource,
                        blink::mojom::InputEventResultState,
                        const blink::WebInputEvent& event) override {
-    if (event.GetType() != type_)
-      return;
-    if (pending_ > 0)
-      --pending_;
-    if (pending_ == 0 && done_)
-      Finish();
+    pending_ -= event.GetType() == type_;
+    Check();
   }
-
   void RenderWidgetHostDestroyed(content::RenderWidgetHost*) override {
+    host_->RemoveInputEventObserver(this);
+    host_->RemoveObserver(this);
     host_ = nullptr;
-    if (done_)
-      Finish();
+    pending_ = 0;
+    Check();
   }
 
- private:
-  void Detach() {
-    if (host_) {
-      host_->RemoveInputEventObserver(this);
-      host_->RemoveObserver(this);
-      host_ = nullptr;
-    }
-  }
-
-  void Finish() {
-    Detach();
-    auto callback = std::move(done_);
-    delete this;
-    std::move(callback).Run();
+  // Deletes this when nothing is left to wait for.
+  void Check() {
+    if (!result_ || pending_)
+      return;
+    std::unique_ptr<InputAck> self(this);
+    std::move(reply_).Run(std::move(*result_));
   }
 
   raw_ptr<content::RenderWidgetHost> host_;
   const blink::WebInputEvent::Type type_;
   int pending_ = 0;
-  base::OnceClosure done_;
+  std::optional<Dict> result_;
+  Reply reply_;
 };
 
-views::WebView* FocusedWebView(Window* window) {
-  auto* view = BrowserView::GetBrowserViewForBrowser(window);
-  if (!view)
-    return nullptr;
+views::WebView* FocusedWebView(BrowserView* view) {
+  auto* window = view->browser();
   auto* focused = view->GetFocusManager()->GetFocusedView();
-  auto* sidebar = VisibleSidebar(view);
-  auto* page = view->GetActiveContentsWebView();
   auto* ctrl = site_control::SiteControlController::From(window);
-  auto* site = ctrl ? ctrl->overlay() : nullptr;
   auto* panels = GetPanels(window);
-  auto* overlay = panels ? panels->overlay() : nullptr;
-  if (overlay && overlay->Contains(focused))
-    return overlay;
-  if (site && site->Contains(focused))
-    return site;
-  if (sidebar && sidebar->Contains(focused))
-    return sidebar;
-  if (page && page->Contains(focused))
-    return page;
+  for (views::WebView* web :
+       {static_cast<views::WebView*>(panels ? panels->overlay() : nullptr),
+        static_cast<views::WebView*>(ctrl ? ctrl->overlay() : nullptr),
+        static_cast<views::WebView*>(VisibleSidebar(view)),
+        static_cast<views::WebView*>(view->GetActiveContentsWebView())}) {
+    if (web && web->Contains(focused))
+      return web;
+  }
   return nullptr;
-}
-
-// The input may close the panel. Wait for the renderer to acknowledge the
-// forwarded input event and for any Mojo handler calls sent by its listener
-// to run in the browser before replying.
-void ReplyAfterPanelInput(base::WeakPtr<Window> window,
-                          std::string kind,
-                          std::unique_ptr<InputAckWaiter> waiter,
-                          Reply reply,
-                          Dict result) {
-  auto finish = base::BindOnce(
-      [](base::WeakPtr<Window> win, std::string surface, Reply done, Dict res) {
-        auto* current = FindPanelBySurface(win.get(), surface);
-        if (!current || !current->web_contents() ||
-            !Live(current->web_contents()))
-          return std::move(done).Run(std::move(res));
-        current->FlushHandler(base::BindOnce(
-            [](Reply final_done, Dict final_res) {
-              std::move(final_done).Run(std::move(final_res));
-            },
-            std::move(done), std::move(res)));
-      },
-      std::move(window), std::move(kind), std::move(reply), std::move(result));
-  if (waiter)
-    waiter.release()->Wait(std::move(finish));
-  else
-    std::move(finish).Run();
 }
 
 void ClickPanelSelectorAt(base::WeakPtr<Window> window,
@@ -1835,23 +1798,13 @@ void ClickPanelSelectorAt(base::WeakPtr<Window> window,
       panel->GetWidget()->Activate();
     panel->RequestFocus();
   }
-  if (kind == "settings") {
-    // This click can close the widget. Its WebContents can outlive the
-    // window without servicing another script. Acknowledge native dispatch
-    // here, as for page clicks. The caller observes the resulting UI state.
-    return std::move(reply).Run(
-        SendClickNative(panel->GetWidget()->GetNativeWindow(), point, args));
-  }
-  auto waiter = std::make_unique<InputAckWaiter>(
-      panel->web_contents()
-          ? panel->web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost()
-          : nullptr,
-      blink::WebInputEvent::Type::kMouseUp);
-  auto result = SendClick(window.get(), point, args);
-  if (!result.FindBool("ok").value())
-    return std::move(reply).Run(std::move(result));
-  ReplyAfterPanelInput(std::move(window), std::move(kind), std::move(waiter),
-                       std::move(reply), std::move(result));
+  reply = InputAck::Hold(panel->web_contents()->GetPrimaryMainFrame(),
+                         blink::WebInputEvent::Type::kMouseUp,
+                         std::move(reply));
+  std::move(reply).Run(
+      kind == "settings"
+          ? SendClickNative(panel->GetWidget()->GetNativeWindow(), point, args)
+          : SendClick(window.get(), point, args));
 }
 
 void ClickPanelSelector(Window* window,
@@ -3180,16 +3133,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           return std::move(reply).Run(Error("not_visible", "Settings closed"));
         dialog->GetWidget()->Activate();
         dialog->RequestFocus();
-        auto waiter = std::make_unique<InputAckWaiter>(
-            dialog->web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost(),
-            blink::WebInputEvent::Type::kRawKeyDown);
-        auto result =
-            SendKeyNative(dialog->GetWidget()->GetNativeWindow(), args);
-        if (!result.FindBool("ok").value())
-          return std::move(reply).Run(std::move(result));
-        return ReplyAfterPanelInput(window->GetWeakPtr(), "settings",
-                                    std::move(waiter), std::move(reply),
-                                    std::move(result));
+        reply = InputAck::Hold(dialog->web_contents()->GetPrimaryMainFrame(),
+                               blink::WebInputEvent::Type::kRawKeyDown,
+                               std::move(reply));
+        return std::move(reply).Run(
+            SendKeyNative(dialog->GetWidget()->GetNativeWindow(), args));
       }
       if (*surface == "library") {
         auto* panels = GetPanels(window);
@@ -3198,15 +3146,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
             !Live(lib->web_contents()))
           return std::move(reply).Run(Error("not_visible", "Library closed"));
         lib->RequestFocus();
-        auto waiter = std::make_unique<InputAckWaiter>(
-            lib->web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost(),
-            blink::WebInputEvent::Type::kRawKeyDown);
-        auto result = SendKey(window, args);
-        if (!result.FindBool("ok").value())
-          return std::move(reply).Run(std::move(result));
-        return ReplyAfterPanelInput(window->GetWeakPtr(), "library",
-                                    std::move(waiter), std::move(reply),
-                                    std::move(result));
+        reply = InputAck::Hold(lib->web_contents()->GetPrimaryMainFrame(),
+                               blink::WebInputEvent::Type::kRawKeyDown,
+                               std::move(reply));
+        return std::move(reply).Run(SendKey(window, args));
       }
       return std::move(reply).Run(
           Error("invalid_args", "Unsupported input.key surface"));
@@ -3238,23 +3181,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           SendKeyNative(modal->GetNativeWindow(), args));
     }
 #endif
-    auto* view = BrowserView::GetBrowserViewForBrowser(window);
-    auto* focused_web = FocusedWebView(window);
-    const bool sync_web =
-        focused_web && focused_web->web_contents() &&
-        (focused_web != view->GetActiveContentsWebView() ||
-         focused_web->web_contents()->IsFocusedElementEditable());
-    base::WeakPtr<content::WebContents> focused_contents =
-        sync_web ? focused_web->web_contents()->GetWeakPtr() : nullptr;
-    content::RenderWidgetHost* key_host = nullptr;
-    if (focused_contents) {
-      auto* initial_frame = focused_contents->GetFocusedFrame();
-      if (!initial_frame)
-        initial_frame = focused_contents->GetPrimaryMainFrame();
-      key_host = initial_frame ? initial_frame->GetRenderWidgetHost() : nullptr;
+    // The page gets a key first and can leave it to the menu bar: Select All
+    // reaches a text field only after that. Text that follows must wait.
+    if (auto* web =
+            FocusedWebView(BrowserView::GetBrowserViewForBrowser(window));
+        web && web->web_contents() &&
+        web->web_contents()->IsFocusedElementEditable()) {
+      reply = InputAck::Hold(web->web_contents()->GetFocusedFrame(),
+                             blink::WebInputEvent::Type::kRawKeyDown,
+                             std::move(reply));
     }
-    auto waiter = std::make_unique<InputAckWaiter>(
-        key_host, blink::WebInputEvent::Type::kRawKeyDown);
     auto weak = window->GetWeakPtr();
     auto result = SendKey(window, args);
     if (!weak || !result.FindBool("ok").value())
@@ -3262,43 +3198,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return AfterShortcut(
         BrowserView::GetBrowserViewForBrowser(window),
         base::BindOnce(
-            [](base::WeakPtr<Window> win,
-               std::unique_ptr<InputAckWaiter> key_waiter,
-               base::WeakPtr<content::WebContents> web_contents, Reply done,
-               bool ok) {
-              if (!ok)
-                return std::move(done).Run(
-                    Error("timeout", "No shortcut acknowledgement"));
-              auto after_ack = base::BindOnce(
-                  [](base::WeakPtr<Window> target_win,
-                     base::WeakPtr<content::WebContents> web,
-                     Reply final_done) {
-                    auto* current_web =
-                        target_win ? FocusedWebView(target_win.get()) : nullptr;
-                    if (!web || !Live(web.get()) || !current_web ||
-                        current_web->web_contents() != web.get())
-                      return std::move(final_done).Run(Success());
-                    auto* target_frame = web->GetFocusedFrame();
-                    if (!target_frame)
-                      target_frame = web->GetPrimaryMainFrame();
-                    if (!target_frame || !target_frame->IsRenderFrameLive())
-                      return std::move(final_done).Run(Success());
-                    target_frame->ExecuteJavaScriptInIsolatedWorld(
-                        u"true",
-                        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-                            base::BindOnce(
-                                [](Reply cb, Value) {
-                                  std::move(cb).Run(Success());
-                                },
-                                std::move(final_done)),
-                            Value()),
-                        ISOLATED_WORLD_ID_OPEN_AUTOMATION);
-                  },
-                  std::move(win), std::move(web_contents), std::move(done));
-              key_waiter.release()->Wait(std::move(after_ack));
+            [](Reply reply, bool ok) {
+              std::move(reply).Run(
+                  ok ? Success()
+                     : Error("timeout", "No shortcut acknowledgement"));
             },
-            window->GetWeakPtr(), std::move(waiter),
-            std::move(focused_contents), std::move(reply)));
+            std::move(reply)));
   }
   if (cmd == "ui.menu_bar") {
 #if BUILDFLAG(IS_MAC)
@@ -3458,18 +3363,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (args.FindBool("composition").value_or(false))
       return std::move(reply).Run(
           Error("invalid_args", "Composition needs the address bar"));
-    auto* focused = view->GetFocusManager()->GetFocusedView();
-    auto* sidebar = VisibleSidebar(view);
-    auto* page = view->GetActiveContentsWebView();
-    auto* ctrl = site_control::SiteControlController::From(window);
-    auto* panel = ctrl ? ctrl->overlay() : nullptr;
-    auto* panels = GetPanels(window);
-    auto* overlay = panels ? panels->overlay() : nullptr;
-    auto* web = overlay && overlay->Contains(focused)   ? overlay
-                : panel && panel->Contains(focused)     ? panel
-                : sidebar && sidebar->Contains(focused) ? sidebar
-                : page->Contains(focused)               ? page
-                                                        : nullptr;
+    auto* web = FocusedWebView(view);
     if (web ? !web->web_contents() ||
                   !web->web_contents()->IsFocusedElementEditable()
             : view->GetWidget()->GetInputMethod()->GetTextInputType() ==
