@@ -298,7 +298,8 @@ export class ArchiveView {
     if (question !== this.question)
       return;
     page.rows.forEach((row, i) => this.rows.set(offset + i, row));
-    this.draw(true);
+    this.drawn = '';
+    this.draw();
   }
 
   private drawFilters(): void {
@@ -376,12 +377,18 @@ export class ArchiveView {
   }
 
   private drawn = '';
+  // The rows and days in the page. A scroll keeps those that stay in view.
+  private readonly lines = new Map<number, HTMLElement>();
+  private readonly days = new Map<number, HTMLElement>();
 
   private draw(force = false): void {
     const last = this.blocks.at(-1);
     this.canvas.style.height = `${last ? last.top + HEADING + last.count * ROW : 0}px`;
-    if (!last)
+    if (!last) {
+      this.lines.clear();
+      this.days.clear();
       return this.canvas.replaceChildren();
+    }
     const from = Math.max(0, this.indexAt(this.list.scrollTop) - 8);
     const to = Math.min(
         this.page.total - 1, this.indexAt(this.list.scrollTop + this.list.clientHeight) + 8);
@@ -390,34 +397,62 @@ export class ArchiveView {
       return;
     this.drawn = key;
     const focused = this.canvas.contains(document.activeElement);
+    if (force) {
+      this.lines.clear();
+      this.days.clear();
+      this.canvas.replaceChildren();
+    }
+    for (const [index, line] of this.lines) {
+      if (index < from || index > to || line.dataset['id'] === undefined) {
+        line.remove();
+        this.lines.delete(index);
+      }
+    }
 
     const search = words(this.search.value);
-    const nodes: HTMLElement[] = [];
     for (const block of this.blocks) {
-      if (block.first > to || block.first + block.count <= from)
-        continue;
-      const node = el('div', 'archive-day');
-      node.style.top = `${block.top}px`;
-      node.style.height = `${HEADING + block.count * ROW}px`;
-      const heading = el('div', 'group-heading archive-heading', block.label);
-      heading.setAttribute('role', 'heading');
-      heading.setAttribute('aria-level', '3');
-      node.append(heading);
       const end = Math.min(to, block.first + block.count - 1);
-      for (let i = Math.max(from, block.first); i <= end; ++i) {
+      const start = Math.max(from, block.first);
+      let day = this.days.get(block.first);
+      if (start > end) {
+        day?.remove();
+        this.days.delete(block.first);
+        continue;
+      }
+      if (!day) {
+        day = this.drawDay(block);
+        const next = Math.min(...[...this.days.keys()].filter(first => first > block.first));
+        this.canvas.insertBefore(day, this.days.get(next) ?? null);
+        this.days.set(block.first, day);
+      }
+      // Backwards, so each row can go before the one that follows it.
+      for (let i = end; i >= start; --i) {
+        if (this.lines.has(i))
+          continue;
         const row = this.rows.get(i);
         if (!row)
           void this.load(Math.floor(i / PAGE) * PAGE);
-        const line = row ? this.drawRow(row, i, search) : el('div', 'list-row archive-row archive-row-loading');
+        const line = row ? this.drawRow(row, i, search) :
+                           el('div', 'list-row archive-row archive-row-loading');
         line.style.top = `${HEADING + (i - block.first) * ROW}px`;
-        node.append(line);
+        this.lines.set(i, line);
+        day.insertBefore(line, i < end ? this.lines.get(i + 1)! : null);
       }
-      nodes.push(node);
     }
-    this.canvas.replaceChildren(...nodes);
     this.canvas.dataset['selecting'] = String(this.selected.size > 0);
     if (focused)
       this.rowElement(this.focused)?.querySelector<HTMLElement>('.row-main')?.focus({preventScroll: true});
+  }
+
+  private drawDay(block: {label: string; top: number; count: number}): HTMLElement {
+    const node = el('div', 'archive-day');
+    node.style.top = `${block.top}px`;
+    node.style.height = `${HEADING + block.count * ROW}px`;
+    const heading = el('div', 'group-heading archive-heading', block.label);
+    heading.setAttribute('role', 'heading');
+    heading.setAttribute('aria-level', '3');
+    node.append(heading);
+    return node;
   }
 
   private drawRow(row: Row, index: number, search: string[]): HTMLElement {
