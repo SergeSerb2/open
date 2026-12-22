@@ -269,6 +269,14 @@ class Glance(Journey):
         self.open(b)
         rest(1.2)
         self.shown(b)
+        yield "close-page"  # The page is gone at once here. The picture of it must hold.
+        b.close_page(b.ui()["glance"]["tab"])
+        rest(1.0)
+        self.expect = {"shrinks": self.frame}
+        yield "open-last"
+        self.open(b)
+        rest(1.2)
+        self.shown(b)
         yield "expand"
         b.run("glance-expand")
         rest(1.2)
