@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import plistlib
 import sqlite3
 import sys
 import tempfile
@@ -3607,27 +3608,39 @@ def p1_23_about_dialog_singleton_and_copy(b: Any, fx: FixtureServer, ctx: Scenar
                             what="license opened in browser tab")
         b.wait_for_load(opened, expected_url="chrome://credits/")
         ctx.assert_true(b.call("about.state")["rendered"], "link preserved dialog")
-        update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
-            const state = document.querySelector('main').dataset.page;
-            const update = document.querySelector('.update');
-            if (!state || update?.dataset.state !== state || !update.textContent) return null;
-            return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
-        })()"""), timeout=12, what="platform updater returned a visible state")
+        # About B5 hides the row when there is no updater. Decide from
+        # the build itself so a missing row on a packaged app still fails.
+        packaged = True
         if sys.platform == "darwin":
-            labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
-                      "ready": "Update ready", "blocked": "Updates blocked by policy",
-                      "failed": "Update failed", "available": "Update available",
-                      "applying": "Applying update…"}
-            if update[0] == "downloading":
-                ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
-                                "updater shows download progress", actual=update)
-            else:
-                ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
-            if update[0] == "failed":
-                ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+            info = b.binary_path.parent.parent / "Info.plist"
+            packaged = "SUPublicEDKey" in plistlib.loads(info.read_bytes())
+        if not packaged:
+            ctx.assert_eq(panel_read(b, w1, "about", """[
+                document.querySelector('main').dataset.page,
+                document.querySelectorAll('.update').length]"""),
+                ["", 0], "unpackaged Mac build shows no update status or action")
         else:
-            ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
-                          "installed update reaches About through the platform updater")
+            update = wait_until(lambda: panel_read(b, w1, "about", """(() => {
+                const state = document.querySelector('main').dataset.page;
+                const update = document.querySelector('.update');
+                if (!state || update?.dataset.state !== state || !update.textContent) return null;
+                return [state, update.firstChild.textContent, update.querySelector('button')?.textContent ?? ''];
+            })()"""), timeout=12, what="platform updater returned a visible state")
+            if sys.platform == "darwin":
+                labels = {"checking": "Checking for updates…", "up-to-date": "Open Desktop is up to date",
+                          "ready": "Update ready", "blocked": "Updates blocked by policy",
+                          "failed": "Update failed", "available": "Update available",
+                          "applying": "Applying update…"}
+                if update[0] == "downloading":
+                    ctx.assert_true(update[1].startswith("Downloading update · ") and update[1].endswith("%"),
+                                    "updater shows download progress", actual=update)
+                else:
+                    ctx.assert_eq(update[1], labels[update[0]], "platform updater status text")
+                if update[0] == "failed":
+                    ctx.assert_eq(update[2], "Try again", "failed Mac check offers retry")
+            else:
+                ctx.assert_eq(update, ["ready", "Update ready", "Restart to update"],
+                              "installed update reaches About through the platform updater")
 
     ctx.step("after_4")
     cl = b.call("about.close")
