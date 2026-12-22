@@ -377,12 +377,15 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
             window, space, tab = bootstrap_start(browser, fixtures)
             extension = call("extensions.load_unpacked", path=temp)["id"]
             time.sleep(1)  # The worker sets the click behavior.
+            other = "none"  # The second pane, once there is a split.
 
             def layout():
                 regions = call("ui.layout", window=window)["regions"]
                 page, bar = regions["content"], regions["infobar"]
                 assert bar["visible"], "This flow needs a visible bar"
-                assert (bar["x"], bar["width"]) == (page["x"], page["width"]), (bar, page)
+                # The split host adds 7 DIP right of its panes.
+                gutter = 7 if any(key.startswith("pane:" + other) for key in regions) else 0
+                assert (bar["x"], bar["width"]) == (page["x"], page["width"] - gutter), (bar, page)
                 return page, regions.get("side_panel", {"visible": False})
 
             def settled():
@@ -431,6 +434,28 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
             call("split.create", tabs=[tab, other], layout="vsep")
             call("tab.activate", window=window, tab=tab)
             compare("split", split=True)
+
+            # A wide saved panel in a narrow window. Beside the sidebar it must
+            # shrink. The Compact Mode sidebar floats and takes no width.
+            wide = 640
+            browser.quit()
+            path = browser.profile_dir / "Default" / "Preferences"
+            prefs = json.loads(path.read_text())
+            prefs.setdefault("side_panel", {}).setdefault("id_to_width", {})["kExtension"] = wide
+            path.write_text(json.dumps(prefs))
+            browser.extra_args.append("--window-size=1000,700")
+            browser.relaunch()
+            other = "none"
+            window = call("window.list")[0]["id"]
+            tab = call("tab.open", window=window, url=url)["tab"]
+            browser.wait_for_load(tab, expected_url=url)
+            time.sleep(1)  # The worker sets the click behavior.
+            page, panel = toggle(True)
+            assert panel["width"] < wide, (page, panel)
+            call("command.run", window=window, action="compact-mode-toggle")
+            wait_until(lambda: call("ui.state", window=window)["compact"]["enabled"], what="Compact Mode")
+            page, panel = settled()
+            assert panel["width"] == wide, (page, panel)
 
 
 def main():
