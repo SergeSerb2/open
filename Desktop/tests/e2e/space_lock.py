@@ -94,6 +94,7 @@ def exercise(client, mode):
         return
 
     assert len(spaces()) == 1 and not state()["enabled"], "Use a fresh, disposable profile"
+    profile = call("sidebar.store", window=window)["id"]
     home = current()["active_space"]
     if mode == "sync-essential":
         shared = call("tab.open", window=window, url="data:text/html,shared")["tab"]
@@ -164,7 +165,7 @@ def exercise(client, mode):
             "tabId": shared, "workspaceUuid": home, "url": "https://example.test/shared",
             "title": "shared", "pinned": True, "essential": False,
         }}}
-        result = call("device_sync.apply", records=[change], uploaded=prior)
+        result = call("device_sync.apply", profile=profile, records=[change], uploaded=prior)
         assert result["failed"] == [shared] and result["uploaded"] == prior, result
         original = call("tab.get", tab=shared)
         assert original["kind"] == "essential" and original["space"] is None, original
@@ -194,7 +195,7 @@ def exercise(client, mode):
         "tabId": tab, "workspaceUuid": home, "url": "https://example.test/locked",
         "title": "remote", "pinned": True, "essential": False,
     }}}
-    applied = call("device_sync.apply", records=[update], uploaded=prior)
+    applied = call("device_sync.apply", profile=profile, records=[update], uploaded=prior)
     assert applied["failed"] == [tab] and applied["uploaded"] == prior, applied
     concealed()
     for command, args in [

@@ -686,7 +686,8 @@ class AgentFlows(Flows):
             wait_until(lambda: self.site.sent() == 1, what="the form of the person's page")
             self.site.seen.clear()
             tab = self.person_opens("/post", space=self.space)
-            browser.call("input.click", window=self.window, target={"tab": tab, "selector": "form button"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", "tab": tab, "selector": "form button"})
             wait_until(lambda: self.site.sent() == 1, what="the person's form")
             self.no_prompt()
 
@@ -694,11 +695,12 @@ class AgentFlows(Flows):
         """One `fill` with `submit` costs the person one question, at the submit, with the form's destination."""
         with self.start("agent-fill") as browser:
             agent = self.agent(level="interact")
+            destination = "The form goes to: " + self.site.url("", host="alt.test")
             for button in ("cancel", "accept"):
                 self.visit(agent, "/form")
                 values = (("City", "Oslo"), ("Street", "Main"), ("Subscribe to news", "true"), ("Task", "Delete draft"))
                 agent.send("fill", fields=[{"ref": agent.ref(name), "value": value} for name, value in values], submit=agent.ref("Next"))
-                self.decide(button, "click “Next”", "The form goes to: alt.test", "City", "Oslo")
+                self.decide(button, "click “Next”", destination, "City", "Oslo")
                 text, error = agent.result()
                 self.no_prompt()
                 assert error == (button == "cancel"), text
@@ -713,7 +715,7 @@ class AgentFlows(Flows):
                 agent.send("fill", fields=[{"ref": agent.ref(name), "value": "x"} for name in ("City", "Street")], submit=agent.ref("Next"))
                 for _ in range(1 if remember else 2):
                     self.decide("accept", "send data to", "fixture.test", remember=remember)
-                self.decide("cancel", "The form goes to: alt.test")
+                self.decide("cancel", destination)
                 assert agent.result()[1] and self.site.seen.count("POST /check") == 2, self.site.seen
 
     def check_names(self):
@@ -782,7 +784,8 @@ class AgentFlows(Flows):
             # Control: the person takes over, and the page is theirs again.
             browser.call("space.activate", window=self.window, space=self.space_named("Agent One")["id"])
             browser.call("tab.activate", window=self.window, tab=tab["tab"])
-            browser.call("input.click", window=self.window, target={**tab, "selector": "#o"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", **tab, "selector": "#o"})
             browser.call("page.eval", target=tab, js="send(); true")
             wait_until(lambda: self.site.sent() == 1, what="the person's request")
             self.press_sidebar("agent-continue")
@@ -1327,7 +1330,8 @@ class AgentFlows(Flows):
             button = agent.ref("Press")
             agent.call("click", ref=button)
             assert "clicked" in agent.call("read", after=0), "The agent's own click must not count as the person's"
-            browser.call("input.click", window=self.window, target={"tab": tab, "selector": "h1"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", "tab": tab, "selector": "h1"})
             wait_until(lambda: "You have control" in self.sidebar("document.body.textContent"), what="take-over")
             agent.fail("paused", "click", ref=button)
             agent.fail("paused", "read")

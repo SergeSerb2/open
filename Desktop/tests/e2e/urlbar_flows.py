@@ -518,8 +518,9 @@ class Flows(BrowserFlows):
         assert (bar["search_mode"], bar["search_site"], bar["query"]) == ("site", "Wikipedia", ""), bar
         self.type("Zebra & crossing")
         row = self.results(lambda r: r[0]["title"] == "Zebra & crossing", "site search row")[0]
-        assert row["selected"] and "wikipedia.org/" in row["url"], row
-        assert "Zebra+%26+crossing" in row["url"], row
+        # SiteSearchUrl escapes spaces as %20 and the literal ampersand as %26.
+        assert row["selected"], row
+        assert row["url"] == "https://en.wikipedia.org/w/index.php?search=Zebra%20%26%20crossing", row
         # Backspace on an empty query leaves the site and gives the text back.
         self.key("Accel+A")
         self.key("Backspace")

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -22,6 +23,9 @@
 class BrowserWindowInterface;
 namespace content {
 class WebContents;
+}
+namespace tabs {
+class TabInterface;
 }
 namespace ui {
 class Layer;
@@ -66,8 +70,8 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   void Propose(views::ProposedLayout& layout) const;
   // The final layout is applied: start to move, or stay on it.
   void LaidOut(std::vector<Pane> panes);
-  // Where the page of this tab was laid out when it was last on screen.
-  std::optional<gfx::Rect> PageBounds(const std::string& tab) const;
+  // Where the tab of this page view was laid out when it was last on screen.
+  std::optional<gfx::Rect> PageBounds(const views::View* page) const;
 
  private:
   // A rectangle of the page area and what it shows: a page at `scale`, from the
@@ -127,6 +131,9 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   // The panes that move got another tab or another place.
   bool Superseded() const;
   void UpdatePeekViews();
+  // Capture before a page on screen leaves: its tab still has its data then, and
+  // its renderer, which draws the picture, still runs.
+  void WatchPages();
   void Remove(views::ViewTracker& view);
   Look At(const Item& item, double progress) const;
   Look LookOf(const views::View* view) const;
@@ -141,7 +148,11 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   Item& Add(views::View* view, Look from, Look to);
   views::View* AddGhost(Seen& seen, bool above);
   views::View* Foreground() const;
+  // The tab of a page view. A closed tab has left the window and lost its data,
+  // but its page stays in the view until the browser view shows the next one.
+  tabs::TabInterface* TabOf(const views::View* page) const;
   std::string TabIn(const Pane& pane) const;
+  std::optional<gfx::Rect> PageBounds(const std::string& tab) const;
   std::string TabIn(const views::View* container) const;
 
   base::WeakPtr<BrowserWindowInterface> window_;
@@ -160,6 +171,9 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   // Final bounds from the last proposed layout, and the bounds held instead.
   mutable std::map<const views::View*, gfx::Rect> final_;
   mutable std::map<const views::View*, gfx::Rect> held_;
+
+  // The pages on screen, after the last layout.
+  std::vector<base::CallbackListSubscription> leaving_;
 
   std::vector<Item> items_;
   gfx::Tween::Type curve_ = gfx::Tween::LINEAR;

@@ -865,6 +865,8 @@ document.documentElement.dataset.gpc = String(Boolean(navigator.globalPrivacyCon
         self.base_url = f"http://fixture.test:{self.port}/"
         self.origin = f"http://fixture.test:{self.port}"
         self.alt_origin = f"http://alt.test:{self.port}"
+        # Secure-context APIs are available over HTTP on loopback.
+        self.loopback_origin = f"http://127.0.0.1:{self.port}"
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
 

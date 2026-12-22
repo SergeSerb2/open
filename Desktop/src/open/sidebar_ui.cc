@@ -395,7 +395,10 @@ class SidebarUI::Handler
       }
       model->spaces.push_back(std::move(entry));
     }
-    for (auto* tab : SidebarTabs(window_.get())) {
+    // Every section below reads this one list.
+    const auto items = SidebarItems(window_.get());
+    const auto tabs = SidebarTabs(window_.get(), items);
+    for (auto* tab : tabs) {
       auto& data = OpenTabData::From(tab);
       const bool concealed =
           data.space() == spaces().active() && data.Locked(spaces());
@@ -414,10 +417,10 @@ class SidebarUI::Handler
       }
     }
     for (const auto& item :
-         PinnedItems(window_.get(), model->active_space_id)) {
+         PinnedItems(window_.get(), model->active_space_id, items)) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
-    for (auto* tab : SidebarTabs(window_.get())) {
+    for (auto* tab : tabs) {
       if (tab->GetBrowserWindowInterface() == window_.get() &&
           CalendarAnchor(tab) && OpenTabData::From(tab).Visible(spaces())) {
         if (panel.FindBool("prompted").value())
@@ -462,7 +465,7 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
-    SendSpaces();
+    SendSpaces(items, tabs);
     page_->ShowSidebar(std::move(model));
   }
 
@@ -473,11 +476,12 @@ class SidebarUI::Handler
 
   // Sends the pages that changed since the last call. Rows of a locked Space
   // stay concealed (MakeRow, MakeItem).
-  void SendSpaces() {
+  void SendSpaces(const std::vector<std::string>& items,
+                  const Panes& all_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
-    for (auto* tab : SidebarTabs(window_.get())) {
+    for (auto* tab : all_tabs) {
       const auto& data = OpenTabData::From(tab);
       if (data.kind() == TabKind::kEssential) {
         // An Essential can outlive its container's last Space.
@@ -507,9 +511,9 @@ class SidebarUI::Handler
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
         page->pinned.emplace();
-        for (const auto& item : PinnedItems(window_.get(), space.id))
+        for (const auto& item : PinnedItems(window_.get(), space.id, items))
           page->pinned->push_back(MakeItem(window_.get(), item));
-        auto* tab = TabToResume(window_.get(), space);
+        auto* tab = TabToResume(window_.get(), space, all_tabs);
         if (tab && !spaces().Locked(space.id))
           page->resume_tab = OpenTabData::Id(tab);
       }

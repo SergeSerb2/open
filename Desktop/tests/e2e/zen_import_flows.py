@@ -133,9 +133,12 @@ class Flows:
         new = set(after["pages"]) - set(before["pages"])
         awake = [t for t in new if t != shown and self.call("tab.get", tab=t)["loaded"]]
         assert awake == [], awake
-        wait_until(lambda: len(self.bookmarks()) >= found["bookmarks"]["count"], what="bookmarks")
-        assert result["added"]["history"] <= len(self.history())
+        # Chromium batches profile writes. Quit flushes both databases
+        # before we check the on-disk state and restart the same profile.
+        assert result["added"]["bookmarks"] == found["bookmarks"]["count"]
         self.browser.quit()
+        assert len(self.bookmarks()) >= found["bookmarks"]["count"]
+        assert result["added"]["history"] <= len(self.history())
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
         wait_until(lambda: self.tree() == after, timeout=30, what="same sidebar after a restart")
@@ -230,21 +233,26 @@ class Flows:
 
     def check_parts(self):
         before = self.tree()
-        self.run("sidebar", "history")
+        found, result = self.run("sidebar", "history")
         assert self.tree() == before, "the sidebar was not chosen"
-        try:
-            wait_until(lambda: self.bookmarks(), timeout=5, what="bookmarks")
-        except Exception as error:
-            raise ControlFailure("no bookmarks") from error
+        self.browser.quit()
+        if not self.bookmarks():
+            raise ControlFailure("no bookmarks")
+        assert len(self.bookmarks()) == result["added"]["bookmarks"] == found["bookmarks"]["count"]
 
     def check_damaged(self):
         """A file that cannot be read changes nothing."""
         before = self.tree()
         if not self.negative:
-            shutil.rmtree(self.source / "zen-sessions-backup")
-            for name in ("zen-sessions.jsonlz4", "places.sqlite"):
+            # ReadSidebar also recovers from Firefox's window session.
+            # Leave no readable copy in this damaged-profile case.
+            for folder in ("zen-sessions-backup", "sessionstore-backups"):
+                if (self.source / folder).is_dir():
+                    shutil.rmtree(self.source / folder)
+            for name in ("zen-sessions.jsonlz4", "sessionstore.jsonlz4", "places.sqlite"):
                 path = self.source / name
-                path.write_bytes(path.read_bytes()[:40] + b"\xff" * 400)
+                if path.exists():
+                    path.write_bytes(path.read_bytes()[:40] + b"\xff" * 400)
         state = self.review()
         self.target((state["message"], state["payload"].get("stage")),
                     ("Could not read this profile. Nothing was imported.", None), "message")

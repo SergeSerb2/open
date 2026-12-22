@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -287,9 +288,16 @@ PaneMotion* PaneMotion::From(const views::View* contents) {
       const_cast<views::View*>(contents)->GetViewByID(kPaneMotionId));
 }
 
+tabs::TabInterface* PaneMotion::TabOf(const views::View* page) const {
+  auto* contents = static_cast<const views::WebView*>(page)->web_contents();
+  const auto* strip = window_ ? window_->GetTabStripModel() : nullptr;
+  const int index = strip && contents ? strip->GetIndexOfWebContents(contents)
+                                      : TabStripModel::kNoTab;
+  return index == TabStripModel::kNoTab ? nullptr : strip->GetTabAtIndex(index);
+}
+
 std::string PaneMotion::TabIn(const Pane& pane) const {
-  auto* page = pane.page->web_contents();
-  auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+  auto* tab = TabOf(pane.page);
   return tab ? OpenTabData::Id(tab) : std::string();
 }
 
@@ -365,9 +373,8 @@ void PaneMotion::Capture() {
   captured_size_ = contents_->size();
   seen_.clear();
 
-  auto remember = [&](views::View* view, content::WebContents* page,
-                      bool dimmed) {
-    auto* tab = page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+  auto remember = [&](views::View* view, const views::View* page, bool dimmed) {
+    auto* tab = TabOf(page);
     if (!tab)
       return;
     EnsureLayer(view);
@@ -377,7 +384,7 @@ void PaneMotion::Capture() {
     seen.look = LookOf(view);
     seen.dimmed = dimmed;
     seen.peek = !dimmed && OpenTabData::From(tab).parent();
-    if (const auto* origin = PeekOrigin::Of(page)) {
+    if (const auto* origin = PeekOrigin::Of(tab->GetContents())) {
       seen.source = origin->source;
       seen.link = origin->link;
     }
@@ -386,18 +393,15 @@ void PaneMotion::Capture() {
   };
   for (const auto& [container, page] : panes_) {
     auto* view = container->view();
-    if (view && view->GetVisible() && page->view()) {
-      remember(view, static_cast<views::WebView*>(page->view())->web_contents(),
-               false);
-    }
+    if (view && view->GetVisible() && page->view())
+      remember(view, page->view(), false);
   }
   if (auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
     const Look now = LookOf(backdrop);
     // Outside a movement the backdrop rests at its reduced size.
     for (views::View* child : backdrop->children()) {
       const size_t count = seen_.size();
-      remember(child, static_cast<views::WebView*>(child)->web_contents(),
-               true);
+      remember(child, child, true);
       if (seen_.size() == count)
         continue;
       auto& seen = seen_.back();
@@ -480,6 +484,11 @@ void PaneMotion::Propose(views::ProposedLayout& layout) const {
   }
 }
 
+std::optional<gfx::Rect> PaneMotion::PageBounds(const views::View* page) const {
+  auto* tab = TabOf(page);
+  return tab ? PageBounds(OpenTabData::Id(tab)) : std::nullopt;
+}
+
 std::optional<gfx::Rect> PaneMotion::PageBounds(const std::string& tab) const {
   const auto it = pages_.find(tab);
   if (it == pages_.end() || it->second.second != contents_->size())
@@ -502,6 +511,7 @@ void PaneMotion::LaidOut(std::vector<Pane> panes) {
     }
   }
   UpdatePeekViews();
+  WatchPages();
   if (captured_) {
     const bool start = window_ && (Fresh() || !held_.empty()) && GetWidget() &&
                        GetWidget()->IsVisible();
@@ -525,6 +535,26 @@ void PaneMotion::LaidOut(std::vector<Pane> panes) {
       if (auto* origin = PeekOrigin::Of(page))
         origin->fresh = false;
     }
+  }
+}
+
+void PaneMotion::WatchPages() {
+  leaving_.clear();
+  auto watch = [this](const views::View* page) {
+    if (auto* tab = TabOf(page)) {
+      leaving_.push_back(tab->RegisterWillDetach(base::BindRepeating(
+          [](PaneMotion* motion, tabs::TabInterface*,
+             tabs::TabInterface::DetachReason) { motion->Capture(); },
+          base::Unretained(this))));
+    }
+  };
+  for (const auto& [container, page] : panes_) {
+    if (container->view() && container->view()->GetVisible() && page->view())
+      watch(page->view());
+  }
+  if (const auto* backdrop = contents_->GetViewByID(kPeekBackdropId)) {
+    for (const views::View* child : backdrop->children())
+      watch(child);
   }
 }
 
@@ -741,9 +771,7 @@ void PaneMotion::Start() {
                     BackdropScale(), kBackdropOpacity};
     std::optional<Look> before;
     for (views::View* child : backdrop->children()) {
-      auto* page = static_cast<views::WebView*>(child)->web_contents();
-      auto* tab =
-          page ? tabs::TabInterface::MaybeGetFromContents(page) : nullptr;
+      auto* tab = TabOf(child);
       if (!tab)
         continue;
       present.push_back(OpenTabData::Id(tab));

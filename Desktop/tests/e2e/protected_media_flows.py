@@ -382,7 +382,8 @@ class ProtectedMediaFlows(Flows):
                 before = {item["id"] for item in browser.call("window.list")}
                 opener.eval("document.body.innerHTML = '<button id=\"b\">open</button>';"
                             "document.querySelector('#b').onclick = async () => {" + script + "}; true")
-                browser.call("input.click", window=window, target={"tab": opener.tab, "selector": "#b"})
+                browser.call("input.click", window=window,
+                             target={"surface": "page", "tab": opener.tab, "selector": "#b"})
                 return wait_until(lambda: [item for item in browser.call("window.list")
                                            if item["id"] not in before and item["active_tab"]],
                                   what="small window")[0]
