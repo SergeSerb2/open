@@ -67,7 +67,7 @@ class SidebarOverlayDelegate {
   // See tab_drag.h.
   virtual void DragOut(std::vector<std::string> ids,
                        mojom::DragPicturePtr picture,
-                       base::OnceCallback<void(bool)> done) = 0;
+                       base::OnceCallback<void(mojom::DragEnd)> done) = 0;
   virtual mojom::DragOfferPtr CurrentDrag() = 0;
   virtual std::string OpenDropped(const MoveTarget& target) = 0;
   virtual void BindMenu(

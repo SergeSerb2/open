@@ -194,6 +194,10 @@ interface SidebarPage {
 // Page states that keep the Compact Mode sidebar open.
 enum SidebarHold { kPopup, kRenaming, kDragging };
 
+// How a system drag ended. The reply can overtake the drop event, which comes
+// on another pipe, so kDropped tells the page to wait for that event.
+enum DragEnd { kBack, kMoved, kDropped };
+
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
   Observe(pending_remote<SidebarPage> page);
@@ -212,7 +216,7 @@ interface Sidebar {
   OpenDropped(MoveTarget target) => (string? error);
   // The pointer left the sidebar with these items: a system drag takes over.
   // Replies at its end.
-  DragOut(array<string> ids, DragPicture picture) => (bool canceled);
+  DragOut(array<string> ids, DragPicture picture) => (DragEnd end);
   // Null without a drag of tabs, or when this window cannot take it.
   GetDrag() => (DragOffer? offer);
   NewTab();

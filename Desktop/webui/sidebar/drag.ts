@@ -344,13 +344,13 @@ export class TabDrag {
     this.retarget(null);
     session.card = null;
     card!.outer.remove();
-    const canceled = await this.actions.dragOut!(session.ids, {
+    const end = await this.actions.dragOut!(session.ids, {
       x: event.clientX, y: event.clientY, grabX: card!.grabX, grabY: card!.grabY, width: card!.width, height: card!.height,
     });
-    if (this.session !== session || session.phase === "dropping") {
+    if (this.session !== session || session.phase === "dropping" || end === "dropped") {
       return;
     }
-    if (canceled) {
+    if (end === "back") {
       this.cancel();
     } else {
       // The model shows the result, wherever the tabs went.

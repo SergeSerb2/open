@@ -12,7 +12,7 @@ import type {Folder, Item, LiveFolderState, MediaCard, MoveTarget, SidebarAction
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
 import type {Item as WireItem, MediaCard as WireMediaCard, MoveTarget as WireMoveTarget, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
-import {Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import {DragEnd, Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
 import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
 
@@ -200,7 +200,10 @@ const actions: SidebarActions = {
   close: id => sidebar.close(id),
   moveItems: async (ids, target) => (await sidebar.moveItems([...ids], place(target))).error,
   openDropped: async target => (await sidebar.openDropped(place(target))).error,
-  dragOut: async (ids, picture) => (await sidebar.dragOut([...ids], picture)).canceled,
+  dragOut: async (ids, picture) => {
+    const { end } = await sidebar.dragOut([...ids], picture);
+    return end === DragEnd.kDropped ? "dropped" : end === DragEnd.kMoved ? "moved" : "back";
+  },
   dragOffer: async () => (await sidebar.getDrag()).offer,
   newTab: () => sidebar.newTab(),
   closeUnpinned: () => sidebar.closeUnpinned(),

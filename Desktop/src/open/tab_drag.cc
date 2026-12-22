@@ -486,11 +486,26 @@ bool Escaped(views::Widget* widget) {
 #endif
 }
 
-// Returns true when the items moved.
-bool RunDrag(BrowserView* view,
+// Takes the drops that the sidebar pages of this profile got, and says where
+// the last one was: on the page of `view` or on another one.
+std::optional<mojom::DragEnd> TakePageDrop(BrowserView* view) {
+  std::optional<mojom::DragEnd> end;
+  for (Window* window : GetAllBrowserWindowInterfaces()) {
+    auto* other = BrowserView::GetBrowserViewForBrowser(window);
+    auto* sidebar = other && window->GetProfile() == view->GetProfile()
+                        ? VisibleSidebar(other)
+                        : nullptr;
+    if (sidebar && SidebarDrop::Take(sidebar->GetWebContents()))
+      end = other == view ? mojom::DragEnd::kDropped : mojom::DragEnd::kMoved;
+  }
+  return end;
+}
+
+mojom::DragEnd RunDrag(BrowserView* view,
              const Drag& drag,
              const mojom::DragPicture& picture) {
   views::ViewTracker tracker(view);
+  TakePageDrop(view);
   auto* widget = view->GetWidget();
   ReleaseMouse(VisibleSidebar(view)->GetWebContents(),
                gfx::PointF(picture.x, picture.y));
@@ -512,25 +527,16 @@ bool RunDrag(BrowserView* view,
     }
   }
   if (!tracker.view())
-    return true;
-  if (place)
-    return Split(drag, *place);
-  if (Escaped(widget))
-    return false;
-  auto* screen = display::Screen::Get();
-  const gfx::Point point = screen->GetCursorScreenPoint();
-  auto over = screen->GetWindowAtScreenPoint(point);
-  if (!over)
-    return MoveToNewWindow(drag, point);
-  // The sidebar page under the pointer moves the items itself.
-  auto* over_widget = views::Widget::GetWidgetForNativeWindow(over);
-  auto* other = over_widget
-                    ? BrowserView::GetBrowserViewForNativeWindow(
-                          over_widget->GetPrimaryWindowWidget()
-                              ->GetNativeWindow())
-                    : nullptr;
-  return other && other != view && VisibleSidebar(other) &&
-         VisibleSidebar(other)->GetBoundsInScreen().Contains(point);
+    return mojom::DragEnd::kMoved;
+  if (auto end = TakePageDrop(view))
+    return *end;
+  const gfx::Point point = display::Screen::Get()->GetCursorScreenPoint();
+  const bool moved =
+      place ? Split(drag, *place)
+            : !Escaped(widget) &&
+                  !display::Screen::Get()->GetWindowAtScreenPoint(point) &&
+                  MoveToNewWindow(drag, point);
+  return moved ? mojom::DragEnd::kMoved : mojom::DragEnd::kBack;
 }
 
 }  // namespace
@@ -548,7 +554,7 @@ std::unique_ptr<views::Widget> ShowPlace(views::View* pane) {
 void DragOut(BrowserView* view,
              std::vector<std::string> ids,
              mojom::DragPicturePtr picture,
-             base::OnceCallback<void(bool)> done) {
+             base::OnceCallback<void(mojom::DragEnd)> done) {
   auto* window = view->browser();
   const bool folder =
       ids.size() == 1 && WindowSpaces::From(window).FindFolder(ids.front());
@@ -557,22 +563,22 @@ void DragOut(BrowserView* view,
             .source = window->GetWeakPtr(),
             .profile = window->GetProfile()};
   if (current || !VisibleSidebar(view) || (!folder && TabsOf(drag).empty()))
-    return std::move(done).Run(true);
+    return std::move(done).Run(mojom::DragEnd::kBack);
   // The loop runs until the end of the drag, so not inside the page's message.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(
           [](Drag drag, mojom::DragPicturePtr picture,
-             base::OnceCallback<void(bool)> done) {
+             base::OnceCallback<void(mojom::DragEnd)> done) {
             auto* view = drag.source ? BrowserView::GetBrowserViewForBrowser(
                                            drag.source.get())
                                      : nullptr;
             if (current || !view || !VisibleSidebar(view))
-              return std::move(done).Run(true);
+              return std::move(done).Run(mojom::DragEnd::kBack);
             current = &drag;
-            const bool moved = RunDrag(view, drag, *picture);
+            const auto end = RunDrag(view, drag, *picture);
             current = nullptr;
-            std::move(done).Run(!moved);
+            std::move(done).Run(end);
           },
           std::move(drag), std::move(picture), std::move(done)));
 }

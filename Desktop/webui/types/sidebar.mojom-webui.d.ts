@@ -188,6 +188,12 @@ export class SidebarPageCallbackRouter {
   };
 }
 
+export enum DragEnd {
+  kBack = 0,
+  kMoved = 1,
+  kDropped = 2,
+}
+
 export enum SidebarHold {
   kPopup = 0,
   kRenaming = 1,
@@ -210,7 +216,7 @@ export interface SidebarRemote {
     target: MoveTarget,
   ): Promise<{ error: string | null }>;
   openDropped(target: MoveTarget): Promise<{ error: string | null }>;
-  dragOut(ids: string[], picture: DragPicture): Promise<{ canceled: boolean }>;
+  dragOut(ids: string[], picture: DragPicture): Promise<{ end: DragEnd }>;
   getDrag(): Promise<{ offer: DragOffer | null }>;
   newTab(): void;
   dismissUrlbar(): void;

@@ -192,8 +192,9 @@ export interface SidebarActions {
   // reads them from its own copy of the drop.
   openDropped(target: MoveTarget, data: DataTransfer): Promise<string | null>;
   // mojom Sidebar.DragOut: the pointer left the sidebar, and the browser takes
-  // the drag over. Resolves at its end, to true when the user canceled it.
-  dragOut?(ids: readonly string[], picture: DragPicture): Promise<boolean>;
+  // the drag over. Resolves at its end: the items stay, they moved, or they
+  // fell on this page. The event of that drop can still be on its way.
+  dragOut?(ids: readonly string[], picture: DragPicture): Promise<"back" | "moved" | "dropped">;
   // mojom Sidebar.GetDrag: null when this window cannot take the drag.
   dragOffer?(): Promise<DragOffer | null>;
   newTab(): void;

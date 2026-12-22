@@ -828,7 +828,7 @@ class SidebarUI::Handler
       return Find(id) || FindFolder(id);
     };
     if (!delegate || ids.empty() || !std::ranges::all_of(ids, known))
-      return std::move(done).Run(true);
+      return std::move(done).Run(mojom::DragEnd::kBack);
     delegate->DragOut(ids, std::move(picture), std::move(done));
   }
 

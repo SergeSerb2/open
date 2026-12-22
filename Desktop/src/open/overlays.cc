@@ -1269,7 +1269,7 @@ class Host : public views::View,
   }
   void DragOut(std::vector<std::string> ids,
                mojom::DragPicturePtr picture,
-               base::OnceCallback<void(bool)> done) override {
+               base::OnceCallback<void(mojom::DragEnd)> done) override {
     open_desktop::DragOut(view_, std::move(ids), std::move(picture),
                           std::move(done));
   }

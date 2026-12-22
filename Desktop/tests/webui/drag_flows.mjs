@@ -404,7 +404,21 @@ const flows = {
     await sleep(250);
     assert(await page.evaluate(`$('drag-slot').hasAttribute('shown')`));
     await page.send('Input.dispatchDragEvent', {type: 'drop', x, y, data});
-    await page.evaluate('endDrag(false)');
+    await page.evaluate('endDrag("dropped")');
+    await page.rest();
+    assert.deepEqual((await only(page)).ids, ['tab-3']);
+    assert.deepEqual(await page.evaluate('clean()'), kClean);
+  },
+  // The reply and the drop come on two pipes, so the reply can be first.
+  async hand_over_reply_first(page) {
+    await page.evaluate(`demo.actions.dragOut = () => new Promise(resolve => window.endDrag = resolve)`);
+    await lift(page, 'Tab 3', [240, 600]);
+    const data = {items: [{mimeType: 'application/x-open-tabs', data: ''}], dragOperationsMask: 16};
+    const [x, y] = await page.point('Tab 7');
+    for (const type of ['dragEnter', 'dragOver']) await page.send('Input.dispatchDragEvent', {type, x, y, data});
+    await page.evaluate('endDrag("dropped")');
+    await sleep(100);
+    await page.send('Input.dispatchDragEvent', {type: 'drop', x, y, data});
     await page.rest();
     assert.deepEqual((await only(page)).ids, ['tab-3']);
     assert.deepEqual(await page.evaluate('clean()'), kClean);
@@ -413,7 +427,7 @@ const flows = {
     const before = await state(page);
     await page.evaluate(`demo.actions.dragOut = () => new Promise(resolve => window.endDrag = resolve)`);
     await lift(page, 'Tab 3', [240, 600]);
-    await page.evaluate('endDrag(true)');
+    await page.evaluate('endDrag("back")');
     await page.rest();
     await page.release();
     assert.deepEqual(await state(page), before);
@@ -427,7 +441,7 @@ const flows = {
     await page.move(width - 186 - 40, 600);
     await sleep(80);
     assert.equal(await page.evaluate('out'), 1);
-    await page.evaluate('endDrag(true)');
+    await page.evaluate('endDrag("back")');
     await page.rest();
     await page.release();
     await lift(page, 'Tab 3', await page.point('Pin 2'));

@@ -23,12 +23,11 @@ struct MoveTarget;
 // page, over the web pages and in other windows. See
 // docs/desktop/spec/tab-drag.md.
 
-// Runs a system drag of these tabs, or of one folder, to its end. `done` gets
-// true when the items did not move.
+// Runs a system drag of these tabs, or of one folder, to its end.
 void DragOut(BrowserView* view,
              std::vector<std::string> ids,
              mojom::DragPicturePtr picture,
-             base::OnceCallback<void(bool)> done);
+             base::OnceCallback<void(mojom::DragEnd)> done);
 
 // The items of that drag, when this window can take them.
 mojom::DragOfferPtr CurrentDrag(BrowserView* view);
