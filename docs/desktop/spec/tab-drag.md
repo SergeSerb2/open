@@ -40,7 +40,8 @@ The browser holds the dragged IDs. The drag data has only a marker, so a web pag
 - The Essentials limit, containers, folder depth and Live Folders are native rules. The page offers the gap and the browser can refuse it.
 - Linux: X11 does not report the mouse button after a drag, so Escape outside all windows cannot be told from a drop, and it makes a window. Wayland does not report where a drop outside all windows ends. Both NOT VERIFIED.
 - macOS centers the picture of a system drag on the pointer. Patch 0136 puts it where the row was, and stops the picture from sliding back.
-- The native part is type-checked but not built. The flows that need the real mouse are listed in `Desktop/tests/e2e/drag_flows.py`.
+- Windows and Linux can find the target page after the drag loop ends. The reply would then call a drop on the sidebar canceled. NOT VERIFIED there; on macOS the drop comes first.
+- The native part is not built yet. The flows that need the real mouse are listed in `Desktop/tests/e2e/drag_flows.py`.
 
 ## Code
 

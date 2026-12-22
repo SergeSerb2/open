@@ -27,6 +27,7 @@
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -38,6 +39,7 @@
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "net/base/filename_util.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/clipboard/custom_data_helper.h"
 #include "ui/base/clipboard/file_info.h"
@@ -133,8 +135,11 @@ class DropArea : public views::View {
  public:
   using Accepts = base::RepeatingCallback<bool(tabs::TabInterface*)>;
 
-  DropArea(BrowserView* view, Accepts accepts)
-      : view_(view), accepts_(std::move(accepts)) {
+  // `dropped` outlives this view, whose window can close during the drag.
+  DropArea(BrowserView* view,
+           Accepts accepts,
+           std::optional<SplitPlace>* dropped)
+      : view_(view), accepts_(std::move(accepts)), dropped_(dropped) {
     // The window server sends no events to a window that is fully clear.
     SetBackground(views::CreateSolidBackground(SkColorSetA(SK_ColorBLACK, 8)));
     preview_ = AddChildView(std::make_unique<Preview>());
@@ -144,8 +149,6 @@ class DropArea : public views::View {
         gfx::Animation::PrefersReducedMotion() ? base::TimeDelta()
                                                : kPreviewMotion);
   }
-
-  const std::optional<SplitPlace>& dropped() const { return dropped_; }
 
   // views::View:
   bool GetDropFormats(int* formats,
@@ -167,7 +170,7 @@ class DropArea : public views::View {
   DropCallback GetDropCallback(const ui::DropTargetEvent& event) override {
     Aim(event.location());
     // The tabs move after the drag, when no drag code is on the stack.
-    dropped_ = place_;
+    *dropped_ = place_;
     return base::BindOnce(
         [](bool takes, const ui::DropTargetEvent&, DragOperation& operation,
            std::unique_ptr<ui::LayerTreeOwner>) {
@@ -194,7 +197,7 @@ class DropArea : public views::View {
           static_cast<double>(point.x() - bounds.x()) / bounds.width();
       const double y =
           static_cast<double>(point.y() - bounds.y()) / bounds.height();
-      const auto [near, side] =
+      const auto [distance, side] =
           std::min({std::pair(x, Side::kLeft), std::pair(1 - x, Side::kRight),
                     std::pair(y, Side::kTop), std::pair(1 - y, Side::kBottom)});
       const bool across = side == Side::kLeft || side == Side::kRight;
@@ -232,7 +235,7 @@ class DropArea : public views::View {
   const Accepts accepts_;
   raw_ptr<views::View> preview_ = nullptr;
   std::optional<SplitPlace> place_;
-  std::optional<SplitPlace> dropped_;
+  const raw_ptr<std::optional<SplitPlace>> dropped_;
   views::BoundsAnimator animator_{this};
 };
 
@@ -322,6 +325,15 @@ bool Split(const Drag& drag, const SplitPlace& place) {
 bool MoveToNewWindow(const Drag& drag, const gfx::Point& point) {
   const auto tabs = TabsOf(drag);
   if (tabs.empty() || !drag.source)
+    return false;
+  // A window of its own that loses all its tabs would only close and reopen.
+  const auto rows = SidebarTabs(drag.source.get());
+  if (!WindowSpaces::From(drag.source.get()).synced() &&
+      std::ranges::all_of(rows, [&](auto* row) {
+        return std::ranges::any_of(tabs, [&](auto* tab) {
+          return std::ranges::contains(PanesOf(tab), row);
+        });
+      }))
     return false;
   gfx::Rect bounds = BrowserView::GetBrowserViewForBrowser(drag.source.get())
                          ->GetWidget()
@@ -437,13 +449,10 @@ gfx::Rect PageArea(BrowserView* view) {
   return area;
 }
 
-struct AreaWidget {
-  std::unique_ptr<views::Widget> widget;
-  raw_ptr<DropArea, DisableDanglingPtrDetection> area;
-};
-
-std::vector<AreaWidget> CoverPages(const Drag& drag) {
-  std::vector<AreaWidget> areas;
+std::vector<std::unique_ptr<views::Widget>> CoverPages(
+    const Drag& drag,
+    std::optional<SplitPlace>* dropped) {
+  std::vector<std::unique_ptr<views::Widget>> areas;
   for (Window* window : GetAllBrowserWindowInterfaces()) {
     auto* view = BrowserView::GetBrowserViewForBrowser(window);
     if (window->GetProfile() != drag.profile || !view ||
@@ -456,10 +465,10 @@ std::vector<AreaWidget> CoverPages(const Drag& drag) {
       continue;
     auto widget = CreatePopup(view->GetWidget()->GetNativeView(), bounds,
                               /*accepts_events=*/true);
-    auto* area = widget->SetContentsView(std::make_unique<DropArea>(
-        view, base::BindRepeating(&CanSplit, drag)));
+    widget->SetContentsView(std::make_unique<DropArea>(
+        view, base::BindRepeating(&CanSplit, drag), dropped));
     widget->ShowInactive();
-    areas.push_back({std::move(widget), area});
+    areas.push_back(std::move(widget));
   }
   return areas;
 }
@@ -511,7 +520,7 @@ mojom::DragEnd RunDrag(BrowserView* view,
                gfx::PointF(picture.x, picture.y));
   std::optional<SplitPlace> place;
   {
-    auto areas = CoverPages(drag);
+    const auto areas = CoverPages(drag, &place);
     const gfx::Size size(std::clamp(static_cast<int>(picture.width), 32, 400),
                          std::clamp(static_cast<int>(picture.height), 32, 400));
     const gfx::Vector2d pointer(
@@ -519,12 +528,9 @@ mojom::DragEnd RunDrag(BrowserView* view,
         std::clamp(static_cast<int>(picture.grab_y), 0, size.height()));
     widget->RunDragDropLoop(
         nullptr, DragData(Picture(view, drag, size), pointer),
-        widget->GetRootView()->GetBoundsInScreen().CenterPoint(),
+        display::Screen::Get()->GetCursorScreenPoint() -
+            widget->GetWindowBoundsInScreen().OffsetFromOrigin(),
         ui::DragDropTypes::DRAG_MOVE, ui::mojom::DragEventSource::kMouse);
-    for (const auto& [area_widget, area] : areas) {
-      if (area->dropped())
-        place = area->dropped();
-    }
   }
   if (!tracker.view())
     return mojom::DragEnd::kMoved;
@@ -614,7 +620,7 @@ std::string OpenDropped(BrowserView* view, const MoveTarget& target) {
   std::vector<GURL> urls;
   if (!drop->filenames.empty()) {
     for (const auto& file : drop->filenames)
-      urls.push_back(ui::FilePathToFileURL(file.path));
+      urls.push_back(net::FilePathToFileURL(file.path));
   } else if (!drop->url_infos.empty()) {
     for (const auto& link : drop->url_infos)
       urls.push_back(link.url);

@@ -1011,7 +1011,7 @@ namespace {
 
 // True for a tab of a window that has its own Spaces. Tabs of a private window
 // are in another profile.
-bool CanTake(BrowserWindowInterface* window, const tabs::TabInterface* tab) {
+bool CanTake(BrowserWindowInterface* window, tabs::TabInterface* tab) {
   auto* source = tab->GetBrowserWindowInterface();
   const auto& data = OpenTabData::From(tab);
   return source->GetProfile() == window->GetProfile() &&
