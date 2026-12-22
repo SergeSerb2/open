@@ -63,6 +63,7 @@ export class Lift {
     twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
+  awake = false;  // true when all inside the balloon is ready
 
   private gl: WebGL2RenderingContext;
   private device: Device;
@@ -162,11 +163,6 @@ export class Lift {
     }
   }
 
-  // False while the cloth still stands in its first shape.
-  get awake(): boolean {
-    return this.cloth.awake;
-  }
-
   private *pieces(): Generator<void, void> {
     const {canvas, device} = this;
     this.cloth.wake();
@@ -181,6 +177,8 @@ export class Lift {
     }
     // Draws the empty words once.
     this.shown = this.shown || -.001;
+    yield;
+    this.awake = true;
     yield;
     const away = yield* build(device, this.quad, WIDE * canvas.height / canvas.width);
     away.step(this.touching(1), this.weather, 0);
