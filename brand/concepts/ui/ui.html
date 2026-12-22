@@ -1,0 +1,105 @@
+<!doctype html><meta charset="utf-8"><title>Browser plate</title>
+<!-- The browser window that each world turns into. Invented sites only. ?w=1..5&part=full|side|page -->
+<style>
+@font-face{font-family:UI;src:url(fonts/InstrumentSans.ttf);font-weight:400 700}
+@font-face{font-family:D1;src:url(fonts/Gloock.ttf)}
+@font-face{font-family:D2;src:url(fonts/BarlowSC-SemiBold.ttf)}
+@font-face{font-family:D3;src:url(fonts/DelaGothicOne.ttf)}
+@font-face{font-family:D4;src:url(fonts/Caprasimo.ttf)}
+@font-face{font-family:D5;src:url(fonts/BigShouldersStencil.ttf);font-weight:100 900}
+@font-face{font-family:Read;src:url(fonts/Newsreader.ttf);font-weight:200 800}
+*{box-sizing:border-box;margin:0}
+html,body{background:transparent;overflow:hidden}
+body{width:1440px;height:900px;font:500 14px/1 UI;color:var(--ink);-webkit-font-smoothing:antialiased}
+.win{width:1440px;height:900px;background:var(--space);border-radius:20px;display:flex;padding:9px}
+.side{width:276px;padding:9px 12px 8px 8px;display:flex;flex-direction:column;gap:3px}
+.top{display:flex;align-items:center;gap:8px;height:26px;padding:0 6px;margin-bottom:9px}
+.top i{width:12px;height:12px;border-radius:9px;background:var(--ink);opacity:.22}
+.top svg{width:17px;height:17px;opacity:.7}.top b{flex:1}
+.url{height:38px;border-radius:12px;background:var(--tile);display:flex;align-items:center;padding:0 13px;gap:9px;margin-bottom:10px;font-weight:500}
+.url s{width:7px;height:7px;border-radius:9px;background:var(--accent)}
+.ess{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:14px}
+.ess div{height:46px;border-radius:13px;background:var(--tile);display:grid;place-items:center}
+.ess svg{width:21px;height:21px}
+.name{font:600 13px UI;padding:6px 10px 8px;display:flex;align-items:center;gap:8px}
+.name u{width:9px;height:9px;border-radius:9px;background:var(--accent)}
+.row{height:37px;border-radius:12px;display:flex;align-items:center;gap:11px;padding:0 11px;white-space:nowrap}
+.row svg{width:17px;height:17px;flex:none}.row.in{margin-left:19px}
+.row.on{background:var(--sel);box-shadow:0 1px 2px #0002;color:var(--selink,var(--ink))}
+.row small{margin-left:auto;font:500 12px UI;opacity:.6}
+hr{border:0;height:1.5px;background:var(--ink);opacity:.13;margin:9px 10px}
+.foot{margin-top:auto;display:flex;align-items:center;gap:15px;padding:8px 10px 4px}
+.foot span{width:9px;height:9px;border-radius:9px;background:var(--ink);opacity:.28}
+.foot span.me{width:24px;opacity:1;background:var(--accent)}
+.foot em{margin-left:auto;font:500 12.5px UI;opacity:.75;display:flex;gap:7px;align-items:center}
+.foot em:before{content:"";width:7px;height:7px;border-radius:9px;background:var(--agent,#3aa35b)}
+.page{flex:1;border-radius:13px;background:var(--page);color:var(--pink);position:relative;overflow:hidden}
+.page h1{font-weight:400;font-family:var(--d);letter-spacing:-.015em}
+.page p{font:400 18px/1.5 Read}
+.nav{display:flex;gap:30px;padding:26px 44px;font:600 13.5px UI;align-items:center}.nav b{margin-right:auto;font:400 20px var(--d)}
+/* 1: the hero is a hole, so the live world stays visible */
+.w1{--space:#2453c9;--ink:#fffaf0;--tile:#ffffff24;--sel:#fff8ea;--selink:#17307a;--accent:#ffa21f;--page:#fbf7ee;--pink:#1c2338;--d:D1}
+.w1 .page{background:none}.w1 .hero{height:560px;padding:84px 44px 0;display:flex;align-items:flex-start;position:relative;color:#fff}
+.w1 .body{background:var(--page);height:330px;padding:34px 44px;display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:44px;align-content:start}
+.w1 .legs{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,1fr);margin-top:-8px;border-top:1.5px solid #1c2338}.w1 .legs div{padding:12px 12px 0 0;font:500 13px/1.3 UI;color:#1c2338}.w1 .legs b{display:block;font:400 40px/1.1 D1;padding-bottom:2px}
+.w1 h1{font-size:104px;line-height:.92;padding-bottom:32px;text-shadow:0 2px 24px #0b1a4455}
+.w1 .nav{position:absolute;left:0;right:0;top:0;color:#fff}
+/* 2 */
+.w2{--space:#e5482d;--ink:#fff6ec;--tile:#ffffff2b;--sel:#fffdf6;--selink:#8e2412;--accent:#ffd36b;--page:#fbfaf5;--pink:#241c18;--d:D2}
+.w2 h1{font-size:128px;line-height:.86;letter-spacing:-.03em;padding:22px 44px 26px;text-transform:uppercase}
+.w2 .cols{display:grid;grid-template-columns:1fr 1fr 1fr;gap:34px;padding:0 44px}
+.w2 .roll{margin:12px 44px 30px;height:270px;border-top:2px solid var(--pink);border-bottom:2px solid var(--pink);position:relative}
+.w2 .roll i{position:absolute;width:13px;height:13px;border-radius:9px;background:#e5482d}
+.w2 .roll u{position:absolute;left:0;right:0;height:1px;background:#241c1822}
+/* 3 */
+.w3{--space:#ffb52b;--ink:#3b1c0c;--tile:#ffffff59;--sel:#fff;--accent:#e23b2e;--page:#fffdf7;--pink:#24211c;--d:D3}
+.w3 h1{font-size:124px;line-height:.98;padding:16px 44px 10px;letter-spacing:-.03em}
+.w3 .wind{display:flex;gap:14px;padding:22px 44px;align-items:flex-end;height:330px}
+.w3 .wind div{flex:1;border-radius:9px 9px 0 0;color:#fff;font:600 14px UI;padding:12px}
+.w3 .cols{display:grid;grid-template-columns:1fr 1fr;gap:44px;padding:24px 44px}
+/* 4 */
+.w4{--space:#1f5fc4;--ink:#fffbe9;--tile:#ffffff26;--sel:#ffc531;--selink:#4a2503;--accent:#ffc531;--page:#fffef9;--pink:#3a2010;--d:D4}
+.w4 h1{font-size:150px;line-height:.88;padding:34px 44px 24px;letter-spacing:-.03em}
+.w4 .cols{display:grid;grid-template-columns:1fr 1.35fr;gap:56px;padding:14px 44px}
+.w4 ol{padding:0;list-style:none;font:400 22px/1.42 Read}.w4 li{padding:13px 0;border-top:2px solid #3a201022;display:flex;gap:20px}
+.w4 li b{font:400 30px/1 D4;color:#e8930c;width:26px}
+.w4 ul{list-style:none;padding:0;font:500 17px/2.15 UI}
+/* 5 */
+.w5{--space:#c9452c;--ink:#fff3e2;--tile:#ffffff24;--sel:#fff3e2;--selink:#6d1c0d;--accent:#ffcf5c;--page:#f7f0e2;--pink:#1b1512;--d:D5}
+.w5 h1{font:800 172px/.84 D5;padding:20px 44px 22px;text-transform:uppercase;letter-spacing:-.005em}
+.w5 .cols{display:grid;grid-template-columns:1.25fr 1fr;gap:44px;padding:4px 44px}.w5 .cols div.b{height:300px;border-radius:10px;background:#1b1512 url(mess.jpg) center/cover}
+.part-side .page,.part-page .side{visibility:hidden}
+.part-side .win,.part-page .win{background:none}
+</style><body><script>
+const q=new URLSearchParams(location.search),w=q.get('w')||'1',part=q.get('part')||'full';
+document.body.className='w'+w+' part-'+part;
+const S=(d,o='')=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" ${o}>${d}</svg>`;
+const F=d=>S(d,'fill="currentColor" stroke="none"');
+const I={wave:S('<path d="M2 9c4-5 6 5 10 0s6 5 10 0M2 17c4-5 6 5 10 0s6 5 10 0"/>'),leaf:F('<path d="M4 20C3 9 10 3 21 3c0 11-6 18-17 17z"/>'),
+half:F('<path d="M12 3a9 9 0 0 0 0 18z"/><path d="M15 3.6v16.8a9 9 0 0 0 0-16.8z" opacity=".5"/>'),tri:F('<path d="M12 3l10 18H2z"/>'),
+steps:F('<path d="M3 21v-6h6V9h6V3h6v18z"/>'),key:S('<circle cx="8" cy="8" r="5"/><path d="M12 12l9 9M17 17l3-3"/>'),
+house:F('<path d="M12 2l10 9v11h-7v-7H9v7H2V11z"/>'),note:S('<path d="M9 19V4l11-2v15"/><circle cx="6" cy="19" r="3"/><circle cx="17" cy="17" r="3"/>'),
+drop:F('<path d="M12 2c4 6 7 9 7 13a7 7 0 0 1-14 0c0-4 3-7 7-13z"/>'),grid:F('<path d="M3 3h8v8H3zM13 13h8v8h-8zM13 3h8v8h-8z"/>'),
+boat:F('<path d="M12 2v12H4zM14 5l6 9h-6zM2 16h20l-4 6H6z"/>'),book:S('<path d="M12 6c-3-3-6-3-10-2v15c4-1 7-1 10 2 3-3 6-3 10-2V4c-4-1-7-1-10 2zM12 6v15"/>'),
+eye:S('<path d="M2 12c5-8 15-8 20 0-5 8-15 8-20 0z"/><circle cx="12" cy="12" r="3"/>'),bolt:F('<path d="M14 2L4 14h7l-1 8 10-12h-7z"/>'),
+fold:F('<path d="M2 5h8l2 3h10v12H2z"/>'),plus:S('<path d="M12 4v16M4 12h16"/>'),bar:S('<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M9 4v16"/>'),l:S('<path d="M15 5l-7 7 7 7"/>'),r:S('<path d="M9 5l7 7-7 7"/>')};
+const N={1:['Weekend','saltroad.example','The Salt Road',['Ferry times','Tide table','Cabin, 2 nights'],['The Salt Road','Rain radar','Walking boots']],
+2:['Workshop','pinandcomb.example','Small Machines',['Spring steel','Gear ratios','Cylinder No. 4'],['Small Machines','Lathe manual','Tuning a comb']],
+3:['Morning','sixam.example','Wind at Six',['Launch field','Cloud base','Crew list'],['Wind at Six','Fabric samples','Knots']],
+4:['Kitchen','goodegg.example','Eggs, properly',['Market list','Bread, day 2','Table for six'],['Eggs, properly','Pan care','Jam, no pectin']],
+5:['Home','quiet.example','Nothing is on fire',['Reading list','Rent and bills','Call Mum'],['Nothing is on fire','Bus 14','That one recipe']]}[w];
+const rows=[['wave',N[3][0]],['half',N[3][1]],['house',N[3][2]]],today=[['book',N[4][0],1],['drop',N[4][1]],['steps',N[4][2]]];
+const side=`<div class="side"><div class="top"><i></i><i></i><i></i><b></b>${I.bar}${I.l}${I.r}</div>
+<div class="url"><s></s>${N[1]}</div><div class="ess">${['leaf','note','tri','boat','eye','grid','key','bolt'].map(x=>`<div>${I[x]}</div>`).join('')}</div>
+<div class="name"><u></u>${N[0]}</div><div class="row">${I.wave}${N[3][0]}</div><div class="row">${I.fold}Plans<small>3</small></div><div class="row in">${I.half}${N[3][1]}</div><div class="row in">${I.house}${N[3][2]}</div>
+<hr><div class="row" style="opacity:.75">${I.plus}New Tab</div>${today.map(r=>`<div class="row${r[2]?' on':''}">${I[r[0]]}${r[1]}</div>`).join('')}
+<div class="foot"><span class="me"></span><span></span><span></span><em>Agent at work</em></div></div>`;
+const nav=(b,...x)=>`<div class="nav"><b>${b}</b>${x.map(t=>`<span>${t}</span>`).join('')}</div>`;
+let seed=7;const R=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const P={1:()=>nav('Salt Road','Routes','Huts','Weather','Journal')+`<div class="hero"><h1>Walk out until<br>the road is sky</h1></div><div class="body"><p>For six weeks after the rains, the flats hold one finger of water. You do not cross them. You walk on the weather.</p><p>Start before five. The guide is a line of cairns, and after the ninth there is only the horizon to follow.</p><p>Carry two litres. Leave the shoes at the last door. Someone will have moved them closer when you come back.</p><div class="legs"><div><b>4 km</b>First cairn</div><div><b>9 km</b>The dry boat</div><div><b>15 km</b>Hut with no door</div><div><b>22 km</b>Ninth cairn</div><div><b>31 km</b>Sky</div></div></div>`,
+2:()=>nav('Pin & Comb','Movements','Tunes','Repairs')+`<h1>Small machines<br>that remember</h1><div class="roll">${Array.from({length:9},(_,i)=>`<u style="top:${24+i*28}px"></u>`).join('')}${Array.from({length:44},(_,i)=>`<i style="left:${1+i*2.24}%;top:${18+Math.floor(4.4+4.2*Math.sin(i*.52)*Math.cos(i*.21))*28}px"></i>`).join('')}</div><div class="cols"><p>A pin is a note that waits. The cylinder turns once a minute and the pin arrives on time, every time, for a century.</p><p>The comb is cut from a single plate of steel. Each tooth is filed by ear until it stops arguing with its neighbour.</p><p>Move the cylinder by the width of a hair and the same comb plays another tune. Nothing else has to change.</p></div>`,
+3:()=>nav('Six A.M.','Today','Fields','Pilots')+`<h1>Wind at six:<br>almost none</h1><div class="wind">${[[62,'5:00','#e23b2e'],[38,'5:30','#ff7a1a'],[26,'6:00','#ffb52b'],[31,'6:30','#1fa67a'],[55,'7:00','#1488c9'],[100,'8:00','#24408f']].map(b=>`<div style="height:${b[0]}%;background:${b[2]}">${b[1]}</div>`).join('')}</div><div class="cols"><p>Launch before the sun has warmed the south slope. After eight the valley starts to breathe, and you go where it goes.</p><p>Fourteen balloons are on the list. The farmer at the east field asks for quiet, and for one bottle of something good.</p></div>`,
+4:()=>nav('The Good Egg','Breakfast','Pans','Letters')+`<h1>Eggs,<br>properly</h1><div class="cols"><ul>${['2 eggs, room temperature','1 knob of butter, too much','Flaky salt','Yesterday’s bread','Somebody to eat with'].map(x=>`<li style="display:block">${x}</li>`).join('')}</ul><ol><li><b>1</b>Low heat. Lower than you think. Wait for the butter to go quiet.</li><li><b>2</b>Crack on a flat surface, never on the edge.</li><li><b>3</b>Let the white set. Do not touch it. It knows.</li></ol></div>`,
+5:()=>nav('Quiet','Today','Later')+`<h1>Nothing<br>is on fire</h1><div class="cols"><div class="b"></div><div><p style="font-size:23px;margin-bottom:18px">You had 214 tabs open. Eleven of them mattered. Those are on the left now.</p><p style="font-size:23px">The rest are in the Library, asleep. Nobody is waiting for you in there.</p></div></div>`}[w]();
+document.body.innerHTML=`<div class="win">${side}<div class="page">${P}</div></div>`;
+</script>
