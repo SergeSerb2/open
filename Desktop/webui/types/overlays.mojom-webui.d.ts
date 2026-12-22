@@ -192,11 +192,16 @@ export interface PanelModel {
 
 export interface PanelPageRemote {}
 
+export interface PanelRendered {
+  rendered: boolean;
+  anchorPosition: string;
+}
+
 export class PanelPageCallbackRouter {
   $: { bindNewPipeAndPassRemote(): PanelPageRemote };
   update: { addListener(cb: (model: PanelModel) => void): number };
   readRendered: {
-    addListener(cb: () => { rendered: boolean; anchorPosition: string }): number;
+    addListener(cb: () => PanelRendered | Promise<PanelRendered>): number;
   };
   flush: {
     addListener(cb: () => Promise<void> | void): number;
@@ -216,6 +221,7 @@ export interface PanelHandlerRemote {
   advance(essentials: number[]): void;
   back(): void;
   sync(): Promise<void>;
+  land(): Promise<{image: string|null}>;
   command(action: string, payload: string): Promise<{ result: string }>;
   readMediaData(path: string, maxDim: number): Promise<{ dataUrl: string | null }>;
 }

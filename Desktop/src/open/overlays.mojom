@@ -188,6 +188,9 @@ interface PanelHandler {
   Advance(array<uint32> essentials);
   Back();
   Sync() => ();
+  // Puts everything in its place below the setup, which stays on top, and
+  // replies with a picture of the window. Advance() then closes the setup.
+  Land() => (string? image);
   Command(string action, string payload) => (string result);
   ReadMediaData(string path, uint32 max_dim) => (string? data_url);
 };

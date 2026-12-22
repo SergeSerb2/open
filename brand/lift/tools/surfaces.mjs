@@ -7,55 +7,18 @@
 //       [--only a,b]    surfaces whose name starts with a or b
 //       [--jobs N]      pages at the same time (4)
 //       [--build DIR]   only write the served files; --built DIR uses them
-import {execFileSync} from 'node:child_process';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {openPage, sleep} from '../../../Desktop/tests/webui/browser.mjs';
+import {build} from '../../../Desktop/tests/webui/build.mjs';
 import {surfaces} from './surfaces-data.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, value) => args.includes(name) ? args[args.indexOf(name) + 1] : value;
 const out = resolve(args[0]);
 const only = option('--only', '').split(',');
-
-// The layout of the packaged pages, with a pipe that only records calls.
-function build(web, root) {
-  cpSync(web, join(root, 'src'), {recursive: true});
-  execFileSync('npx', ['-y', 'tsrs', '-p', join(root, 'src/tsconfig.json'), '--noEmit', 'false', '--outDir', join(root, 'js')],
-               {stdio: 'inherit'});
-  for (const from of ['js/panels', 'js/sidebar', 'src/panels', 'src/sidebar']) {
-    for (const file of readdirSync(join(root, from)).filter(name => /\.(js|css|html|png)$/.test(name))) {
-      cpSync(join(root, from, file), join(root, file));
-      if (from.endsWith('sidebar')) cpSync(join(root, from, file), join(root, 'sidebar', file));
-    }
-  }
-  cpSync(join(root, 'src/overlays'), join(root, 'overlays'), {recursive: true});
-  cpSync(join(root, 'js/overlays'), join(root, 'overlays'), {recursive: true});
-  for (const name of ['overlays', 'sidebar']) {
-    const types = readFileSync(join(root, `src/types/${name}.mojom-webui.d.ts`), 'utf8');
-    const lines = ["const {listen, remote} = await import('/pipe.js');"];
-    for (const [, id, body] of types.matchAll(/export enum (\w+) \{([^}]*)\}/g)) {
-      lines.push(`export const ${id} = {${body.replaceAll('=', ':')}};`);
-    }
-    for (const [, id] of types.matchAll(/export class (\w+)/g)) {
-      lines.push(/Router$/.test(id) ? `export class ${id} { constructor() { return listen; } }`
-                                    : `export class ${id} { static getRemote() { return remote; } }`);
-    }
-    writeFileSync(join(root, name + '.mojom-webui.js'), lines.join('\n'));
-  }
-  writeFileSync(join(root, 'pipe.js'), `
-const on = {};
-window.send = (name, ...values) => on[name].forEach(cb => cb(...values));
-window.replies = {};
-export const listen = new Proxy({}, {get: (_, name) => name === '$' ? {bindNewPipeAndPassRemote: () => ({})}
-    : {addListener: cb => (on[name] ??= []).push(cb)}});
-export const remote = new Proxy({}, {get: (_, name) => async (...values) =>
-    name === 'command' ? {result: JSON.stringify(window.replies[values[0]] ?? {})}
-    : window.replies[name] ?? {accepted: true, dataUrl: null, id: ''}});
-`);
-}
 
 // Every visible text: its color, and the box that it covers.
 const texts = `(() => {
