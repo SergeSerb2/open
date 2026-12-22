@@ -677,6 +677,108 @@ class Flows(BrowserFlows):
         rows = self.results(lambda r: r[0]["selected"], "new query")
         assert [r["title"] for r in rows[:2]] != kept, rows
 
+    def check_fast_enter(self):
+        """Enter and Escape act on the typed text while the results still load."""
+        for n in range(8):
+            url = self.fixtures.url(f"p/fast{n}")
+            self.key("Accel+L")
+            self.type(url)
+            self.key("Enter")
+            self.browser.wait_for_load(self.root, expected_url=url)
+            assert not self.bar()["open"] and self.state()["content"]["tab"] == self.root
+        # A bar that opens while the last one fades takes its place in front.
+        for chord, newtab in (("Accel+L", False), ("Accel+T", True)):
+            self.key("Accel+L")
+            self.key("Escape")
+            self.key(chord)
+            self.type("again")
+            time.sleep(0.3)
+            self.click_popup("[data-open=urlbar-input]")
+            bar = self.bar()
+            assert bar["open"] and bar["newtab"] == newtab and bar["query"] == "again", bar
+            assert self.rendered("document.querySelector('[data-open=urlbar-input]').value") == "again"
+            self.key("Escape")
+        # Negative control: Escape opens nothing, also when the results arrive.
+        self.key("Accel+L")
+        self.type(self.fixtures.url("p/never"))
+        self.key("Escape")
+        time.sleep(0.5)
+        assert not self.bar()["open"] and self.call("tab.get", tab=self.root)["url"] == url
+
+    def check_tab_closes(self):
+        """The bar ends with its tab while the results still load."""
+        for n in range(5):
+            tab = self.page(f"closing{n}")
+            self.key("Accel+L")
+            self.type("closing")
+            assert self.bar()["open"]
+            self.call("tab.close", tab=tab)
+            wait_until(lambda: not self.bar()["open"], timeout=4, what="closed bar")
+            assert self.state()["content"]["tab"] != tab
+        # The last tab of a window takes the bar of that window with it.
+        peer = self.call("window.new", synced=False)["window"]
+        self.call("input.key", window=peer, chord="Accel+L")
+        self.call("input.type", window=peer, text="closing")
+        assert self.call("ui.state", window=peer)["urlbar"]["open"]
+        self.call("tab.close", tab=self.call("ui.state", window=peer)["content"]["tab"])
+        wait_until(lambda: peer not in [w["id"] for w in self.call("window.list")]
+                   or not self.call("ui.state", window=peer)["urlbar"]["open"],
+                   timeout=5, what="end of the other bar")
+        # Negative control: a tab that is not shown leaves the bar open.
+        behind = self.page("behind")
+        self.activate(self.root)
+        self.query("closing")
+        self.call("tab.close", tab=behind)
+        time.sleep(0.5)
+        assert self.bar()["open"] and self.bar()["query"] == "closing", self.bar()
+
+    def check_window_closes(self):
+        """A window closes with its bar open while the results still load."""
+        self.page("survivor")
+        for n in range(6):
+            peer = self.call("window.new", synced=n % 2 == 0)["window"]
+            self.call("input.key", window=peer, chord="Accel+T" if n % 3 else "Accel+L")
+            self.call("input.type", window=peer, text="survivor")
+            assert self.call("ui.state", window=peer)["urlbar"]["open"]
+            self.call("window.close", window=peer)
+            wait_until(lambda: peer not in [w["id"] for w in self.call("window.list")],
+                       timeout=5, what="closed window")
+        # The bar of the other window still works.
+        self.activate(self.root)
+        assert any("survivor" in (r["url"] or "") for r in self.query("survivor"))
+
+    def check_delete_row(self):
+        """Shift+Delete removes the row on the screen, and only that row."""
+        gone, kept = self.fixtures.url("p/forget"), self.fixtures.url("p/remember")
+        for url in (gone, kept):
+            tab = self.visit(url)
+            self.activate(self.root)
+            self.call("tab.close", tab=tab)
+        typed = gone.removeprefix("http://")[:-3]
+        self.key("Accel+T")
+        for letter in typed:
+            self.type(letter)
+        wait_until(lambda: self.bar()["text"].endswith("/p/forget"), timeout=5, what="completion")
+        rows = self.bar()["results"]
+        assert rows[0]["selected"] and rows[0]["url"] == gone, rows
+        self.key("Shift+Delete")
+        # The completed address goes with its row and does not come back.
+        for _ in range(2):
+            bar = self.bar()
+            assert bar["open"] and bar["text"] == bar["query"] == typed, bar
+            assert gone not in [r["url"] for r in bar["results"]], bar
+            time.sleep(0.5)
+        # Negative control: "Current Page" is not a history row.
+        self.key("Escape")
+        tab = self.page("remember")
+        self.key("Accel+L")
+        self.results(lambda r: r[0]["hint"] == "Current Page" and r[0]["selected"], "current page row")
+        self.key("Shift+Delete")
+        self.key("Escape")
+        self.activate(self.root)
+        self.call("tab.close", tab=tab)
+        assert kept in [r["url"] for r in self.query("p/remember")]
+
     def check_connected_actions(self):
         self.page("actions")
 
