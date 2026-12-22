@@ -134,7 +134,7 @@ def verify(cli, origin, tmp):
         data = ''.join(json.dumps(cmd) + '\n' for cmd in (["open", origin + path], *commands))
         lines = invoke("--isolated", "run", data=data, code=code).splitlines()
         check(len(lines) == len(commands) + 1 and json.loads(lines[0]) == {"origin": origin},
-              f"unexpected replies for {path}")
+              f"unexpected replies for {path}: {lines}")
         return [json.loads(line) for line in lines[1:]]
 
     # The emoji straddles the first boundary. The line break before "tail" is

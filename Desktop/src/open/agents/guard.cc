@@ -6,7 +6,9 @@
 #include <tuple>
 #include <utility>
 
+#include "base/containers/unique_ptr_adapters.h"
 #include "base/functional/bind.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/self_deleting.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
@@ -181,8 +183,7 @@ class Redirects : public network::mojom::URLLoaderClient {
 };
 
 // Stands between a page or worker and the network. It decides when a request
-// comes, because a person can take over between two of them. Each request that
-// waits is only the two ends of its pipes. Nothing else can start it.
+// comes, because a person can take over between two of them.
 class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
  public:
   static void Add(content::BrowserContext* context,
@@ -214,8 +215,61 @@ class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
   }
 
  private:
+  // A request that waits: the two ends of its pipes. Nothing else can start it.
+  // It goes when its page gives up, or with the factory. A frame can share the
+  // factory of its parent.
+  class Held {
+   public:
+    Held(HoldingFactory& factory,
+         LoaderReceiver loader,
+         int32_t id,
+         uint32_t options,
+         const network::ResourceRequest& request,
+         ClientRemote client,
+         const net::MutableNetworkTrafficAnnotationTag& annotation)
+        : factory_(factory),
+          loader_(std::move(loader)),
+          id_(id),
+          options_(options),
+          request_(request),
+          client_(std::move(client)),
+          annotation_(annotation) {
+      client_.set_disconnect_handler(
+          base::BindOnce(&HoldingFactory::Drop, base::Unretained(&factory),
+                         base::Unretained(this)));
+    }
+
+    base::WeakPtr<Held> GetWeakPtr() { return weak_.GetWeakPtr(); }
+
+    void OnAnswer(bool allowed) {
+      if (allowed) {
+        factory_->target_->CreateLoaderAndStart(std::move(loader_), id_,
+                                                options_, request_,
+                                                client_.Unbind(), annotation_);
+      } else {
+        Block(client_.Unbind());
+      }
+      factory_->held_.erase(factory_->held_.find(this));  // Deletes this.
+    }
+
+   private:
+    const raw_ref<HoldingFactory> factory_;
+    LoaderReceiver loader_;
+    const int32_t id_;
+    const uint32_t options_;
+    const network::ResourceRequest request_;
+    mojo::Remote<network::mojom::URLLoaderClient> client_;
+    const net::MutableNetworkTrafficAnnotationTag annotation_;
+    base::WeakPtrFactory<Held> weak_{this};
+  };
+
   ~HoldingFactory() override {
-    weak_.InvalidateWeakPtrs();
+    held_.clear();
+    Control::Sweep();
+  }
+
+  void Drop(Held* held) {
+    held_.erase(held_.find(held));
     Control::Sweep();
   }
 
@@ -254,26 +308,13 @@ class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
         client = Redirects::Watch(*control, change, std::move(client));
       }
       if (verdict == Verdict::kAsk) {
-        return control->Ask(
-            change, base::BindOnce(&HoldingFactory::OnAnswer,
-                                   weak_.GetWeakPtr(), std::move(loader), id,
-                                   options, request, std::move(client),
-                                   annotation));
+        auto held = std::make_unique<Held>(*this, std::move(loader), id, options,
+                                           request, std::move(client),
+                                           annotation);
+        auto answer = base::BindOnce(&Held::OnAnswer, held->GetWeakPtr());
+        held_.insert(std::move(held));
+        return control->Ask(change, std::move(answer));
       }
-    }
-    target_->CreateLoaderAndStart(std::move(loader), id, options, request,
-                                  std::move(client), annotation);
-  }
-
-  void OnAnswer(LoaderReceiver loader,
-                int32_t id,
-                uint32_t options,
-                network::ResourceRequest request,
-                ClientRemote client,
-                net::MutableNetworkTrafficAnnotationTag annotation,
-                bool allowed) {
-    if (!allowed) {
-      return Block(std::move(client));
     }
     target_->CreateLoaderAndStart(std::move(loader), id, options, request,
                                   std::move(client), annotation);
@@ -284,7 +325,7 @@ class HoldingFactory : public network::SelfDeletingURLLoaderFactory {
   const base::WeakPtr<content::WebContents> contents_;
   const bool in_tab_;
   const url::Origin origin_;
-  base::WeakPtrFactory<HoldingFactory> weak_{this};
+  std::set<std::unique_ptr<Held>, base::UniquePtrComparator> held_;
 };
 
 content::WebContents* InitiatorOf(content::NavigationHandle& handle) {

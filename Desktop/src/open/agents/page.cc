@@ -1205,7 +1205,9 @@ void Page::Watch(std::string_view done,
 url::Origin Page::OriginOf(const std::string& frame) const {
   url::Origin origin;
   web_contents()->ForEachRenderFrameHost([&](content::RenderFrameHost* host) {
-    if (host->GetDevToolsFrameToken().ToString() == frame) {
+    // The page before this one can live on with the same token.
+    if (host->IsActive() &&
+        host->GetDevToolsFrameToken().ToString() == frame) {
       origin = host->GetLastCommittedOrigin();
     }
   });

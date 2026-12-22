@@ -40,6 +40,7 @@ type agent struct {
 	menus   map[[32]byte]bool // Folded parts that the agent saw, without their text.
 	site    []string          // Every page tool that was listed. "p1" is the first.
 	job     job               // The running call.
+	no      string            // The person's No that came during this call.
 }
 
 // What the agent saw last in one tab.
@@ -81,8 +82,11 @@ func (a *agent) do(command string, args object) (object, error) {
 		}
 	}
 	f, _ := err.(fault)
-	if f.code == "no_tab" {
+	switch f.code {
+	case "no_tab":
 		a.forget(str(args, "tab"))
+	case "refused", "no_answer", "asked_too_often":
+		a.no = f.code
 	}
 	if f.code == "stopped" || f.code == "browser_unavailable" {
 		// The next call starts again, with no tab and no reference.
@@ -120,6 +124,13 @@ func (a *agent) unseen() {
 // Runs one tool. Every argument was checked against the schema in mcp.go. The
 // text is for a model. A picture is the only other result.
 func (a *agent) run(tool string, args object) (text, picture string, err error) {
+	// The browser says it only once, to any request. No step can swallow it.
+	a.no = ""
+	defer func() {
+		if f, _ := err.(fault); a.no != "" && f.code != a.no {
+			text, picture, err = "", "", fault{code: a.no, page: text + f.page}
+		}
+	}()
 	if c, ok := a.backend.(*connected); ok {
 		done, err := c.resume(a.job)
 		f, _ := err.(fault)
@@ -300,6 +311,9 @@ func (a *agent) open(tab string, args object) (string, error) {
 		}
 	}
 	state, err := a.visit(tab, args)
+	if f, _ := err.(fault); f.code == "no_tab" && str(args, "tab") == "" {
+		state, err = a.visit("", args) // The tab of the last step is closed.
+	}
 	if err != nil {
 		return "", err
 	}

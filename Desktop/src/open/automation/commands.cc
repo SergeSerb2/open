@@ -27,6 +27,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/string_escape.h"
 #include "base/memory/raw_ptr.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -777,8 +778,8 @@ void Layout(Window* window, Reply reply) {
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
 #if BUILDFLAG(IS_MAC)
-  reply_layout.Set("buttons", WindowButtonFrames(view))
-      .Set("fullscreen", view->IsFullscreen());
+  reply_layout.Set("buttons", WindowButtonFrames(view));
+  reply_layout.Set("fullscreen", view->IsFullscreen());
 #endif
   auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
@@ -852,8 +853,10 @@ void CaptureTabDrag(base::WeakPtr<Window> owner,
   const auto* row = layout.FindDictByDottedPath("result.regions.tab:" + id);
   if (!view || !row || !row->FindBool("visible").value_or(false))
     return std::move(reply).Run(Error("not_visible", "No visible tab row"));
+  // Layout reports CSS pixels as doubles. Match dragOut's rounding.
   SkBitmap picture = TabDragPictureForTesting(
-      view, id, row->FindInt("width").value(), row->FindInt("height").value());
+      view, id, base::ClampRound(row->FindDouble("width").value()),
+      base::ClampRound(row->FindDouble("height").value()));
   if (picture.drawsNothing())
     return std::move(reply).Run(Error("not_visible", "No drag picture"));
   base::ThreadPool::PostTaskAndReplyWithResult(
