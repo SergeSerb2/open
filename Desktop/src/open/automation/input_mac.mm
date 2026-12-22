@@ -2,6 +2,8 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <array>
+
 #include "base/command_line.h"
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
@@ -308,16 +310,58 @@ base::DictValue SendClick(BrowserWindowInterface* window,
 }
 
 base::DictValue ChooseMenuBarItem(std::string_view item) {
+  // Limit the socket to known commands. Window and history menus can also
+  // contain titles of open or recently visited pages.
+  struct Command {
+    std::string_view name;
+    int tag;
+  };
+  static constexpr auto commands = std::to_array<Command>({
+      {"new-tab", IDC_NEW_TAB},
+      {"copy-link", IDC_COPY_URL},
+      {"send-tab", IDC_SEND_TAB_TO_SELF},
+      {"qr-code", IDC_QRCODE_GENERATOR},
+      {"create-shortcut", IDC_CREATE_SHORTCUT},
+      {"translate", IDC_SHOW_TRANSLATE},
+      {"reading-mode", IDC_SHOW_READING_MODE},
+      {"web-store", IDC_EXTENSIONS_SUBMENU_VISIT_CHROME_WEB_STORE},
+      {"passwords", IDC_SHOW_PASSWORD_MANAGER},
+      {"payments", IDC_SHOW_PAYMENT_METHODS},
+      {"contact-info", IDC_SHOW_CONTACT_INFO},
+      {"performance", IDC_PERFORMANCE},
+  });
   const bool settings = item == "settings";
-  if (!settings && item != "new-tab")
-    return Error("invalid_args", "Expected new-tab|settings");
+  const bool list = item == "list";
+  int tag = 0;
+  for (const auto& command : commands) {
+    if (command.name == item)
+      tag = command.tag;
+  }
+  if (!list && !settings && !tag)
+    return Error("invalid_args", "Unknown menu bar item");
+  base::ListValue entries;
   for (NSMenuItem* top in NSApp.mainMenu.itemArray) {
+    if (list)
+      [top.submenu update];
     for (NSMenuItem* entry in top.submenu.itemArray) {
+      if (list) {
+        for (const auto& command : commands) {
+          if (entry.tag == command.tag) {
+            entries.Append(base::DictValue()
+                               .Set("item", std::string(command.name))
+                               .Set("menu", base::SysNSStringToUTF8(top.title))
+                               .Set("title", base::SysNSStringToUTF8(entry.title))
+                               .Set("enabled", !!entry.enabled)
+                               .Set("hidden", !!entry.hidden));
+          }
+        }
+        continue;
+      }
       if (settings ? entry.action == @selector(showPreferences:)
-                   : entry.tag == IDC_NEW_TAB) {
+                   : entry.tag == tag) {
         // Validates the item, then uses its real target and action.
         [top.submenu update];
-        if (!entry.enabled)
+        if (entry.hidden || !entry.enabled)
           return Error("not_visible", "The menu bar item is disabled");
         [top.submenu
             performActionForItemAtIndex:[top.submenu indexOfItem:entry]];
@@ -325,6 +369,8 @@ base::DictValue ChooseMenuBarItem(std::string_view item) {
       }
     }
   }
+  if (list)
+    return Success(base::Value(std::move(entries)));
   return Error("not_visible", "No such menu bar item");
 }
 
