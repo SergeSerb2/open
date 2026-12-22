@@ -1,0 +1,39 @@
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -9,6 +9,7 @@
+ #include "open/automation/server.h"
+ #include "open/protected_media.h"
+ #include "open/translate/engine_host.h"
++#include "open/translate/model_store.h"
+ #endif
+ 
+ #include <memory>
+@@ -896,6 +897,7 @@
+   open_desktop::automation::Register(*main_parts);
+   open_desktop::agents::Register(*main_parts);
+   open_desktop::translate::RegisterEngineBackend();
++  open_desktop::translate::RegisterModelBackend();
+ #endif
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1115,6 +1115,10 @@
+       "//open/translate/prefs.h",
+       "//open/translate/engine_host.cc",
+       "//open/translate/engine_host.h",
++      "//open/translate/manifest.cc",
++      "//open/translate/manifest.h",
++      "//open/translate/model_store.cc",
++      "//open/translate/model_store.h",
+     ]
+   }
+ 
+@@ -1586,6 +1590,7 @@
+       "//open/translate:mojom",
+       "//open/translate:engine_ui",
+       "//open/webui/translate_engine:resources",
++      "//third_party/zlib/google:compression_utils",
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
+       "//chrome/browser/ui/extensions",
