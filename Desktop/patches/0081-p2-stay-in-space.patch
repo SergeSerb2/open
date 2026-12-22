@@ -1,6 +1,19 @@
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -4693,13 +4693,16 @@
+@@ -1735,6 +1735,12 @@
+   return SetTabPinnedImpl(index, pinned);
+ }
+ 
++void TabStripModel::SetSplitPinned(const split_tabs::SplitTabId& split_id,
++                                   bool pinned) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  SetSplitPinnedImpl(contents_data_->GetSplitTabCollection(split_id), pinned);
++}
++
+ int TabStripModel::SetTabPinned(tabs::TabHandle tab, bool pinned) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+   const int index = GetIndexOfTab(tab);
+@@ -4693,13 +4699,16 @@
  // A newly synced window can already be in a locked Space. The first
  // insertion must select a real tab, even when ADD_ACTIVE is absent.
  void TabStripModel::EnsureSpaceLockTabIfEmpty() {
@@ -20,7 +33,7 @@
  }
  
  int TabStripModel::InsertTabAtImpl(
-@@ -4843,6 +4846,18 @@
+@@ -4843,6 +4852,18 @@
      return;
    }
  
@@ -39,7 +52,7 @@
    const bool closing_all = static_cast<int>(filtered_items.size()) == count();
    base::WeakPtr<TabStripModel> ref = weak_factory_.GetWeakPtr();
    if (closing_all) {
-@@ -6824,7 +6839,8 @@
+@@ -6824,7 +6845,8 @@
          return false;
        }
        const auto& data = open_desktop::OpenTabData::From(GetTabAtIndex(index));
@@ -51,7 +64,16 @@
        return !focused_group.has_value() ||
 --- a/chrome/browser/ui/tabs/tab_strip_model.h
 +++ b/chrome/browser/ui/tabs/tab_strip_model.h
-@@ -1228,6 +1228,8 @@
+@@ -534,6 +534,8 @@
+   // of the tabstrip).)
+   int SetTabPinned(int index, bool pinned);
+   int SetTabPinned(tabs::TabHandle tab, bool pinned);
++  // Changes the pinned state of a whole split and keeps it one split.
++  void SetSplitPinned(const split_tabs::SplitTabId& split_id, bool pinned);
+ 
+   // Returns true if the tab at `index` is pinned.
+   // See description above class for details on pinned tabs.
+@@ -1228,6 +1230,8 @@
    bool IsNewTabAtEndOfTabStrip(content::WebContents* contents) const;
  
    void EnsureSpaceLockTabIfEmpty();

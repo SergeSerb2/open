@@ -647,8 +647,8 @@ Dict Page::Trim(const Dict& node, int document) const {
   out.Set("children", Items(node, "childIds").Clone());
   out.Set("ignored", node.FindBool("ignored").value_or(false));
   static constexpr std::string_view kKept[] = {
-      "checked", "disabled", "editable", "expanded", "focusable",
-      "level",   "pressed",  "required", "selected"};
+      "busy",      "checked", "disabled", "editable", "expanded", "focusable",
+      "invalid",   "level",   "pressed",  "readonly", "required", "selected"};
   for (const auto& item : Items(node, "properties")) {
     const std::string name = Text(item.GetDict(), "name");
     const auto* value = Child(item.GetDict(), "value").Find("value");

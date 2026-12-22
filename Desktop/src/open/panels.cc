@@ -65,6 +65,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -3800,11 +3801,13 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
-    auto* history = HistoryServiceFactory::GetForProfile(
-        profile_, ServiceAccessType::EXPLICIT_ACCESS);
-    history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
-                     ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
-                     history::VisitResponseCodeCategory::kNot404, false);
+    // Null if the history database cannot open. The Essential still counts.
+    if (auto* history = HistoryServiceFactory::GetForProfile(
+            profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+      history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
+                       ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
+                       history::VisitResponseCodeCategory::kNot404, false);
+    }
     content::WebContents::CreateParams params(browser->GetProfile());
     params.initially_hidden = true;
     params.desired_renderer_state =

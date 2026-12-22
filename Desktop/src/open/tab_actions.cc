@@ -11,7 +11,6 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
@@ -33,8 +32,7 @@
 #include "content/public/browser/restore_type.h"
 #include "content/public/browser/web_contents.h"
 #include "open/archive.h"
-#include "content/public/browser/web_contents_observer.h"
-#include "open/peek.h"
+#include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
 #include "ui/base/base_window.h"
@@ -69,24 +67,6 @@ void SwitchAway(tabs::TabInterface* tab, const Panes& leaving = {}) {
   } else {
     chrome::NewTab(window, NewTabTypes::kNewTabCommand);
   }
-}
-
-void CloseHandle(tabs::TabHandle handle) {
-  if (auto* tab = handle.Get()) {
-    auto* window = tab->GetBrowserWindowInterface();
-    if (auto* host = PeekUndoHost::Get(window))
-      host->HidePeekUndo(OpenTabData::Id(tab));
-    window->GetTabStripModel()->CloseTab(handle, CLOSE_NONE);
-  }
-}
-
-// Closes the stack from below, so that the page on screen goes last.
-void ClosePeeks(tabs::TabInterface* source) {
-  std::vector<tabs::TabHandle> handles;
-  for (auto* peek : OpenTabData::From(source).peeks())
-    handles.push_back(peek->GetHandle());
-  for (auto handle : handles)
-    CloseHandle(handle);
 }
 
 // The windows that share the sidebar of `window`, itself included, in a fixed
@@ -272,7 +252,7 @@ void ActivateInWindow(BrowserWindowInterface* window,
       data.Locked(WindowSpaces::From(window)))
     return;
   if (source != window) {
-    CloseDismissedPeeks(source);
+    PeekStack::CloseDismissed(source);
     auto* from = source->GetTabStripModel();
     auto* to = window->GetTabStripModel();
     auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
@@ -313,7 +293,7 @@ void ActivateInWindow(BrowserWindowInterface* window,
       source_spaces.EnsureBlank(source, /*select=*/true);
     }
     for (auto* preview : previews) {
-      OpenTabData::From(preview).Detach();
+      PeekStack::Release(preview);
     }
     const int index =
         WindowSpaces::From(window).ConstrainIndex(*to, tab, to->count());
@@ -330,7 +310,7 @@ void ActivateInWindow(BrowserWindowInterface* window,
     for (size_t i = 0; i < previews.size(); ++i) {
       auto detached = from->DetachTabForInsertion(previews[i]->GetHandle());
       to->InsertDetachedTabAt(to->count(), std::move(detached), 0);
-      OpenTabData::From(previews[i]).Attach(owners[i], previews[i]);
+      PeekStack::Push(owners[i], previews[i]);
     }
     if (exchange) {
       const bool pin = exchange->IsPinned();
@@ -351,18 +331,9 @@ void ActivateInWindow(BrowserWindowInterface* window,
 
 void ReturnTabs(BrowserWindowInterface* window, bool transfer) {
   auto& spaces = WindowSpaces::From(window);
-  auto* strip = window->GetTabStripModel();
-  std::vector<tabs::TabHandle> previews;
-  for (auto* tab : *strip) {
-    if (OpenTabData::From(tab).parent()) {
-      previews.push_back(tab->GetHandle());
-    }
-  }
   // Window close has passed its beforeunload checks. Remove transient
   // previews before session and recently-closed window snapshots are made.
-  for (auto handle : previews) {
-    strip->CloseTab(handle, CLOSE_NONE);
-  }
+  PeekStack::CloseAll(window);
   if (!transfer)
     return;
   auto peers = spaces.Peers(window);
@@ -565,65 +536,6 @@ void RemovePane(tabs::TabInterface* tab) {
 
 namespace {
 
-// Waits for a page that asks its own questions before it closes. Undo is on
-// offer only after the page has really closed.
-class PeekClosing : public content::WebContentsObserver {
- public:
-  PeekClosing(content::WebContents* page, tabs::TabInterface* copy)
-      : content::WebContentsObserver(page),
-        copy_(copy->GetHandle()),
-        window_(copy->GetBrowserWindowInterface()->GetWeakPtr()) {}
-
- private:
-  void WebContentsDestroyed() override {
-    if (auto* copy = copy_.Get(); copy && window_) {
-      if (auto* host = PeekUndoHost::Get(window_.get()))
-        host->ShowPeekUndo(OpenTabData::Id(copy));
-    }
-    delete this;
-  }
-  void BeforeUnloadDialogCancelled() override {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&CloseHandle, copy_));
-    delete this;
-  }
-
-  tabs::TabHandle copy_;
-  base::WeakPtr<BrowserWindowInterface> window_;
-};
-
-void DismissPeek(tabs::TabInterface* preview) {
-  auto* window = preview->GetBrowserWindowInterface();
-  auto* strip = window->GetTabStripModel();
-  auto* parent = OpenTabData::From(preview).parent();
-  auto* page = preview->GetContents();
-  if (page->NeedToFireBeforeUnload()) {
-    // This page has a say in its closing, so it cannot wait out of sight.
-    // Undo loads its history again.
-    auto copy = page->Clone();
-    if (const auto* origin = PeekOrigin::Of(page))
-      PeekOrigin::Set(copy.get(), origin->source, origin->link);
-    const auto handle = preview->GetHandle();
-    const int index = strip->InsertWebContentsAt(
-        strip->count(), std::move(copy), AddTabTypes::ADD_NONE);
-    auto* stand_in = strip->GetTabAtIndex(index);
-    auto& data = OpenTabData::From(stand_in);
-    data.Attach(parent, stand_in);
-    data.Dismiss(base::BindOnce(&CloseHandle, stand_in->GetHandle()));
-    new PeekClosing(page, stand_in);
-    strip->CloseTab(handle, CLOSE_USER_GESTURE);
-    return;
-  }
-  if (auto* origin = PeekOrigin::Of(page))
-    origin->muted = page->IsAudioMuted();
-  page->SetAudioMuted(true);
-  OpenTabData::From(preview).Dismiss(
-      base::BindOnce(&CloseHandle, preview->GetHandle()));
-  ActivateTab(parent);
-  if (auto* host = PeekUndoHost::Get(window))
-    host->ShowPeekUndo(OpenTabData::Id(preview));
-}
-
 // An Essential belongs to every Space and stays in its place. Its page joins
 // the split as a normal tab of this Space.
 tabs::TabInterface* CopyToSpace(tabs::TabInterface* essential) {
@@ -633,85 +545,67 @@ tabs::TabInterface* CopyToSpace(tabs::TabInterface* essential) {
       AddTabTypes::ADD_NONE));
 }
 
-}  // namespace
-
-void CloseDismissedPeeks(BrowserWindowInterface* window) {
-  std::vector<tabs::TabHandle> dismissed;
-  for (auto* tab : *window->GetTabStripModel()) {
-    if (OpenTabData::From(tab).dismissed())
-      dismissed.push_back(tab->GetHandle());
-  }
-  for (auto handle : dismissed)
-    CloseHandle(handle);
+// Takes a Peek out of its stack, into the Space and the folder of its source.
+void MoveToSource(tabs::TabInterface* peek) {
+  auto& data = OpenTabData::From(peek);
+  const auto& source = OpenTabData::From(data.parent());
+  auto& spaces = WindowSpaces::From(peek->GetBrowserWindowInterface());
+  PeekStack::Release(peek);
+  data.Move(peek, source.kind() == TabKind::kEssential ? spaces.active()
+                                                       : source.space());
+  if (source.folder())
+    MoveTabToFolder(peek, spaces.FindFolder(*source.folder()));
 }
 
-bool UndoPeek(BrowserWindowInterface* window, const std::string& id) {
-  auto* tab = OpenTabData::Find(window->GetProfile(), id);
-  if (!tab || tab->GetBrowserWindowInterface() != window)
-    return false;
-  auto& data = OpenTabData::From(tab);
-  auto* parent = data.parent();
-  if (!data.dismissed() || !parent)
-    return false;
-  if (auto* origin = PeekOrigin::Of(tab->GetContents())) {
-    tab->GetContents()->SetAudioMuted(origin->muted);
-    origin->fresh = true;
-  }
-  data.Attach(parent, tab);
-  tab->GetContents()->GetController().LoadIfNecessary();
-  ActivateTab(tab);
-  return true;
+}  // namespace
+
+void ExpandPeek(tabs::TabInterface* peek) {
+  auto* window = peek->GetBrowserWindowInterface();
+  auto* strip = window->GetTabStripModel();
+  auto* source = OpenTabData::From(peek).parent();
+  MoveToSource(peek);
+  const auto panes = source->IsSplit() ? SplitPanes(source) : Panes{source};
+  const int from = strip->GetIndexOfTab(peek);
+  const int last = strip->GetIndexOfTab(panes.back());
+  const int to = last + (from > last);
+  if (from != to && source->IsPinned() == peek->IsPinned())
+    strip->MoveWebContentsAt(from, to, peek->IsActivated());
+  if (peek->IsActivated())
+    peek->GetContents()->Focus();
 }
 
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
-  auto* strip = window->GetTabStripModel();
-  auto* preview = strip->GetActiveTab();
-  auto* parent = preview ? OpenTabData::From(preview).parent() : nullptr;
-  if (!parent) {
+  auto* peek = window->GetTabStripModel()->GetActiveTab();
+  auto* source = peek ? OpenTabData::From(peek).parent() : nullptr;
+  if (!source) {
     return false;
   }
   if (command == GlanceCommand::kClose) {
-    DismissPeek(preview);
+    PeekStack::Dismiss(peek);
     return true;
   }
-  auto& spaces = WindowSpaces::From(window);
-  const bool split = command == GlanceCommand::kSplit;
-  if (split && parent->IsSplit() && SplitPanes(parent).size() == 4) {
-    spaces.ShowSplitLimit();
+  if (command == GlanceCommand::kExpand) {
+    ExpandPeek(peek);
+    return true;
+  }
+  if (source->IsSplit() && SplitPanes(source).size() == 4) {
+    WindowSpaces::From(window).ShowSplitLimit();
     return false;
   }
-  OpenTabData::From(preview).Detach();
-  OpenTabData::From(preview).Move(preview, spaces.active());
-  if (split && OpenTabData::From(parent).kind() == TabKind::kEssential) {
-    CreateSplit({CopyToSpace(parent), preview}, "vsep");
-    return true;
-  }
-  auto panes = parent->IsSplit() ? SplitPanes(parent) : Panes{parent};
-  const auto& owner = OpenTabData::From(parent);
-  if (owner.folder()) {
-    MoveTabToFolder(preview, spaces.FindFolder(*owner.folder()));
-  } else if (parent->IsPinned() && split) {
-    SetTabKind(preview, TabKind::kPinned);
-  }
-  if (split) {
-    // The source page is on screen again. The Peeks between it and the new
-    // pane have no place there.
-    std::vector<tabs::TabHandle> below;
-    for (auto* peek : owner.peeks())
-      below.push_back(peek->GetHandle());
-    panes.push_back(preview);
-    CreateSplit(std::move(panes), "vsep");
-    for (auto handle : below)
-      CloseHandle(handle);
+  MoveToSource(peek);
+  Panes panes;
+  if (OpenTabData::From(source).kind() == TabKind::kEssential) {
+    panes = {CopyToSpace(source)};
   } else {
-    const int from = strip->GetIndexOfTab(preview);
-    const int last = strip->GetIndexOfTab(panes.back());
-    const int to = last + (from > last);
-    if (from != to && parent->IsPinned() == preview->IsPinned()) {
-      strip->MoveWebContentsAt(from, to, true);
-    }
-    preview->GetContents()->Focus();
+    panes = source->IsSplit() ? SplitPanes(source) : Panes{source};
+    if (source->IsPinned() && !OpenTabData::From(source).folder())
+      SetTabKind(peek, TabKind::kPinned);
   }
+  panes.push_back(peek);
+  CreateSplit(std::move(panes), "vsep");
+  // The source page is on screen again. The rest of its stack has no place
+  // there.
+  PeekStack::Close(source);
   return true;
 }
 
@@ -744,7 +638,7 @@ void ActivateTab(tabs::TabInterface* tab) {
       data.Locked(WindowSpaces::From(tab->GetBrowserWindowInterface())))
     return;
   // Activating it again starts no load that could ask.
-  if (data.MissingContainer() && tab->IsActivated())
+  if (data.MissingContainer(tab) && tab->IsActivated())
     HoldMissingContainer(tab);
   if (auto* preview = OpenTabData::From(tab).glance()) {
     tab = preview;
@@ -1238,7 +1132,7 @@ std::string MoveItems(BrowserWindowInterface* window,
       if (data.folder().value_or("") != target.folder)
         data.SetFolder(tab, parent);
     }
-    for (auto* preview : data.peeks()) {
+    for (auto* preview : PeekStack::All(tab)) {
       if (leaves)
         OpenTabData::From(preview).Move(preview, target.space);
     }
@@ -1254,17 +1148,14 @@ std::string MoveItems(BrowserWindowInterface* window,
       strip->SetTabPinned(tab->GetHandle(), pin);
       continue;
     }
-    // Pinning a single pane would dissolve the split. Move it as one when all
-    // its panes have their new kind.
-    const auto panes = SplitPanes(tab);
-    if (std::ranges::all_of(panes, [&](auto* pane) {
+    // Pinning a single pane would dissolve the split, and MoveSplitTo() keeps
+    // the state of the split beside it. Change it as one when all its panes
+    // have their new kind. ApplyOrder() moves it.
+    if (std::ranges::all_of(SplitPanes(tab), [&](auto* pane) {
           return OpenTabData::From(pane).kind() == target.section;
         })) {
       auto arranging = WindowSpaces::From(owner).BeginArrange();
-      const int size = static_cast<int>(panes.size());
-      strip->MoveSplitTo(*tab->GetSplit(),
-                         strip->IndexOfFirstNonPinnedTab() - (pin ? 0 : size),
-                         pin, std::nullopt);
+      strip->SetSplitPinned(*tab->GetSplit(), pin);
     }
   }
   ApplyOrder(window, std::move(order));
@@ -1374,7 +1265,7 @@ void UnloadTab(tabs::TabInterface* tab) {
     return;
   }
   for (auto* target : targets) {
-    ClosePeeks(target);
+    PeekStack::Close(target);
   }
   const bool visible = std::ranges::any_of(
       targets, [](auto* t) { return t->IsActivated() || t->IsVisible(); });
@@ -1464,7 +1355,7 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
   const auto& data = OpenTabData::From(tab);
   if (!data.pinned_entry() || data.Locked(WindowSpaces::From(window)))
     return;
-  ClosePeeks(tab);
+  PeekStack::Close(tab);
   auto* old = tab->GetContents();
   if (unload && tab->IsActivated()) {
     SwitchAway(tab);
@@ -1505,9 +1396,22 @@ void ResetPin(tabs::TabInterface* tab, bool unload) {
 }
 
 void HoldMissingContainer(tabs::TabInterface* tab) {
+  auto& data = OpenTabData::From(tab);
+  if (auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
+      HasContainer(profile, data.container())) {
+    // The container came back, for example with a sync. A page cannot change
+    // its cookie jar, so give the tab a page that has the right one.
+    auto replacement = CopyTabHistory(tab);
+    tab->GetBrowserWindowInterface()->GetTabStripModel()->DiscardWebContents(
+        tab->GetContents(), std::move(replacement));
+    if (auto* service = SessionServiceFactory::GetForProfileIfExisting(profile))
+      service->TabRestored(tab->GetContents(), tab->IsPinned());
+    if (tab->IsActivated())
+      tab->GetContents()->GetController().LoadIfNecessary();
+    return;
+  }
   // The next activation tries again.
   tab->GetContents()->GetController().SetNeedsReload();
-  auto& data = OpenTabData::From(tab);
   if (!tab->IsActivated() || std::exchange(data.asking_container, true))
     return;
   chrome::ShowQuestionMessageBoxAsync(

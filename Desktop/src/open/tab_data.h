@@ -247,12 +247,17 @@ class WindowSpaces {
                      int moving_count = 1) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
-  std::string Serialize(BrowserWindowInterface* window) const;
-  void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  // The session record. See WriteWindowRecord() in sidebar_store.h.
+  std::map<std::string, std::string> Serialize(
+      BrowserWindowInterface* window) const;
+  // Without a good record, the window keeps the sidebar that it has.
+  void BeginRestore(BrowserWindowInterface* window,
+                    const std::map<std::string, std::string>& extra_data);
   // For a recently closed window, before its tabs return.
-  void Reopen(BrowserWindowInterface* window, const std::string& data);
+  void Reopen(BrowserWindowInterface* window,
+              const std::map<std::string, std::string>& extra_data);
   // False for the session record of a window with its own sidebar.
-  static bool Synced(const std::string& data);
+  static bool Synced(const std::map<std::string, std::string>& extra_data);
   void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
   const Folder* FindFolder(const std::string& id) const;
@@ -306,7 +311,8 @@ class WindowSpaces {
   uint32_t revision_ = 0;
   void PostDiscardUnusedBlank(BrowserWindowInterface* window);
   Folder* FindMutableFolder(const std::string& id);
-  void Restore(BrowserWindowInterface* window, const std::string& data);
+  void Restore(BrowserWindowInterface* window,
+               const std::map<std::string, std::string>& extra_data);
   void SaveFolders(BrowserWindowInterface* window);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
@@ -322,10 +328,11 @@ class WindowSpaces {
   ui::ScopedUnownedUserData<WindowSpaces> registration_;
 };
 
-// The last link that the user pressed in a page.
+// The last input of the user in a page, seen as the use of a link.
 struct LinkPress {
   // A left click that has not opened anything yet.
   bool pending = false;
+  // Of the last click or key.
   int modifiers = 0;
   // From the top left corner of the page. Empty when it is not known.
   gfx::Rect link;
@@ -347,10 +354,12 @@ class OpenTabData {
   static tabs::TabInterface* Find(const std::string& id);
   // For a tab whose record belongs to another tab of its profile.
   void TakeNewId(tabs::TabInterface* tab);
+  // Does nothing without a good record. The tab is then a new normal one.
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
-  // Empty selects default storage. A deleted Container returns nullopt so
-  // restore also drops the sessionStorage namespace from its old partition.
+  // Empty selects default storage. A deleted or unknown Container returns
+  // nullopt so restore also drops the sessionStorage namespace from its old
+  // partition.
   static std::optional<std::string> RestoredContainer(
       Profile* profile,
       const std::string& data);
@@ -387,16 +396,14 @@ class OpenTabData {
     return live_folder_item_id_;
   }
   const auto& pinned_entry() const { return pinned_entry_; }
-  // The source tab of a Peek, on every level of its stack.
+  // The source tab of a Peek, on every level of its stack and also while the
+  // Peek waits for Undo. Only `PeekStack` changes a stack.
   tabs::TabInterface* parent() const { return parent_.get(); }
   // The open Peeks of a source tab, from the bottom to the top.
   std::vector<tabs::TabInterface*> peeks() const;
   tabs::TabInterface* glance() const;
-  void Attach(tabs::TabInterface* parent, tabs::TabInterface* preview);
-  void Detach();
-  // Leave the stack and keep the page for Undo until `expired` runs.
-  void Dismiss(base::OnceClosure expired);
-  bool dismissed() const { return dismissal_.IsRunning(); }
+  // A closed Peek that waits for Undo, out of sight.
+  bool dismissed() const { return peek_state_ == PeekState::kDismissed; }
   LinkPress TakeLinkPress();
   bool grid() const { return grid_; }
   bool single_left() const { return single_left_; }
@@ -417,8 +424,9 @@ class OpenTabData {
                      const std::string& container,
                      const std::string& icon);
   // The container was deleted, but this tab still belongs to it. The tab must
-  // not load before the user moves it out.
-  bool MissingContainer() const;
+  // not load before the user moves it out. A container that comes back does not
+  // change the storage of the page that the tab got without it.
+  bool MissingContainer(tabs::TabInterface* tab) const;
   // The question about it is open.
   bool asking_container = false;
   void LeaveContainer(tabs::TabInterface* tab);
@@ -426,6 +434,8 @@ class OpenTabData {
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
   bool Changed(const tabs::TabInterface* tab) const;
+  // True for a restored or stored tab that has not loaded yet.
+  bool pending_restore() const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
@@ -435,13 +445,24 @@ class OpenTabData {
                            std::optional<std::string> item_id);
 
  private:
+  friend class PeekStack;
+  enum class PeekState {
+    kOpen,
+    // The page asks the user before it closes. It is still on screen.
+    kAsking,
+    kDismissed,
+  };
+
   void Save(tabs::TabInterface* tab);
   void OnPinned(tabs::TabInterface* tab, bool pinned);
 
   class Interaction;
   std::unique_ptr<Interaction> interaction_;
   base::WeakPtr<tabs::TabInterface> parent_;
+  // Every Peek of this tab, in every state.
   std::vector<base::WeakPtr<tabs::TabInterface>> peeks_;
+  PeekState peek_state_ = PeekState::kOpen;
+  // The Undo offer of a dismissed Peek.
   base::OneShotTimer dismissal_;
   bool single_left_ = false;
   bool grid_ = false;
