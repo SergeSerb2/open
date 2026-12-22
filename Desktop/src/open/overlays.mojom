@@ -83,7 +83,6 @@ interface UrlbarHandler {
   ShowEditMenu(int32 x, int32 y);
   SearchSite();
   ClearSearchMode();
-  ShowInfo();
   ClickNotification(uint32 revision, uint32 index);
   Dismiss();
   SetSolidRects(array<SolidRect> rects);

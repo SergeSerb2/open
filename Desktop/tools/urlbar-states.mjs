@@ -133,8 +133,7 @@ const kStates = {
   'offline': () => model('docs', [
     search('docs'), row(Kind.history, 'std::ranges - docs', 'docs.rs/ranges/latest'),
     row(Kind.bookmark, 'Git - Reference', 'git-scm.com/docs')]),
-  'message': () => model('git', [
-    search('git'), row(Kind.history, 'GitHub', 'github.com'), search('git worktree')], {
+  'first-time': () => model('', tabs(), {
     notification: {revision: 1, title: 'About these results',
                    description: 'They come from your open tabs, history, bookmarks and search engine.',
                    buttons: ['Search Settings', 'Done']}}),
@@ -385,7 +384,7 @@ async function stress(host, url) {
     await page.load(url);
     const low = {};
     for (const accent of kStress) {
-      for (const name of ['mixed', 'completion', 'site-search', 'message', 'no-match']) {
+      for (const name of ['mixed', 'completion', 'site-search', 'first-time', 'no-match']) {
         await page.update({...kStates[name](), accent});
         for (const [role, ratio] of Object.entries(await page.run(kContrast))) {
           if (ratio < (low[role]?.[0] ?? 99)) low[role] = [ratio, accent || 'default'];
@@ -476,11 +475,21 @@ async function behavior(host, url) {
   await sleep(50);
   const at = async name => page.run(`(r => [r.x + r.width / 2, r.y + r.height / 2])(document.querySelector('[data-open=${name}]').getBoundingClientRect())`);
   const hint = await click(...await at('urlbar-site-hint'));
-  const info = await click(...await at('urlbar-info'));
   await page.update(kStates['site-search']());
   const chip = await click(...await at('urlbar-lead'));
-  check('hint, info and mode buttons', hint.some(c => c[0] === 'searchSite') &&
-      info.some(c => c[0] === 'showInfo') && chip.some(c => c[0] === 'clearSearchMode'), {hint, info, chip});
+  check('hint and mode buttons', hint.some(c => c[0] === 'searchSite') &&
+      chip.some(c => c[0] === 'clearSearchMode'), {hint, chip});
+
+  // Only the Tab hint may stand at the right of the field.
+  const right = `Array.from(document.querySelector('[data-open=urlbar-field]').parentElement.children)
+      .filter(n => n.checkVisibility() && n.getBoundingClientRect().left >= document.querySelector('[data-open=urlbar-field]').getBoundingClientRect().right - 1)
+      .map(n => n.dataset.open).join()`;
+  const beside = [];
+  for (const name of ['empty-tabs', 'current-page', 'site-search', 'first-time', 'completion']) {
+    await page.update(kStates[name]());
+    beside.push(await page.run(right));
+  }
+  check('the right side is empty, except for the Tab hint', beside.join('|') === '||||urlbar-site-hint', beside);
 
   await page.run('log = undefined; ' + kRecord);
   const closed = await page.run('(at => (send("close"), at))(performance.now())');
@@ -507,7 +516,8 @@ async function behavior(host, url) {
   await page.size(560, 360);
   await page.load(url);
   await page.run(`(${kBackdrop})('#3b82c4', false)`);
-  await page.update({...kStates['scrolled'](), accent: '#3b82c4'});
+  const {notification} = kStates['first-time']();
+  await page.update({...kStates['scrolled'](), notification, accent: '#3b82c4'});
   await sleep(300);
   await page.shot(join(out, 'small-window.png'));
   const fit = await page.run(`(() => { const b = document.querySelector('[data-open=urlbar]').getBoundingClientRect(), r = document.querySelector('[data-open=urlbar-row][selected]').getBoundingClientRect();

@@ -50,7 +50,8 @@
   /* The height that the panel is centered for: the input and eight rows. The
      top stays put while the results change. */
   --top: max(40px, (100vh - 432px) / 2);
-  --list-max: calc(100vh - var(--top) - 64px - 40px);
+  /* The page sets --note to the height of the message. */
+  --list-max: calc(100vh - var(--top) - 64px - 40px - var(--note, 0px));
 
   position: fixed;
   top: var(--top);
@@ -293,22 +294,6 @@
   font: inherit;
   font-size: 12px;
   line-height: 20px;
-}
-
-[data-open='urlbar-info'] {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-inline-start: 8px;
-  border-radius: 8px;
-  color: var(--muted);
-
-  &:hover {
-    background: var(--fill);
-    color: var(--ink);
-  }
 }
 
 /* --- Results ------------------------------------------------------------ */

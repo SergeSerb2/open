@@ -75,7 +75,6 @@ export interface UrlbarHandlerRemote {
   showEditMenu(x: number, y: number): void;
   searchSite(): void;
   clearSearchMode(): void;
-  showInfo(): void;
   clickNotification(revision: number, index: number): void;
   dismiss(): void;
   setSolidRects(rects: SolidRect[]): void;

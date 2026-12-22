@@ -905,6 +905,15 @@ function buildPanesOnce(): void {
     });
     defRow.append(defText, defSel);
     defCard.appendChild(defRow);
+    // The command bar says this once.
+    const barRow = el('div', 'setting-row');
+    barRow.id = 'search-results-info';
+    barRow.dataset['searchText'] = 'command bar results open tabs history bookmarks';
+    const barText = el('div', 'row-text');
+    barText.appendChild(el('span', 'row-label', 'Command bar results'));
+    barText.appendChild(el('span', 'row-desc', 'They come from your open tabs, history, bookmarks and search engine.'));
+    barRow.appendChild(barText);
+    defCard.appendChild(barRow);
     pane.appendChild(defCard);
 
     const engCard = el('div', 'card');

@@ -713,10 +713,31 @@ class Flows(BrowserFlows):
         assert abs(box[0] - box[1]) <= 1 and box[2] >= 40, box
         self.key("Escape")
 
+    def note(self):
+        return self.rendered("(n => n && !n.hidden ? n.textContent : '')("
+                             "document.querySelector('[data-open=urlbar-notification]'))")
+
+    def check_explained(self):
+        self.page("explained")
+        self.query("explained")
+        assert "About these results" in self.note(), self.note()
+        self.click_popup("[data-open=urlbar-notification-buttons] button:last-child")
+        wait_until(lambda: not self.note(), timeout=4, what="message dismissed")
+        assert self.bar()["open"] and self.bar()["query"] == "explained"
+        # Negative control: the same results do not bring it back.
+        self.query("explained")
+        assert self.note() == ""
+        self.key("Escape")
+        self.call("settings.open", pane="search")
+        wait_until(lambda: self.call("settings.rendered", selector="#search-results-info"),
+                   timeout=5, what="results text in Settings")
+        self.call("settings.close")
+
     def check_notification(self):
         self.query("notification")
         self.call("urlbar.notify", window=self.window, title="Pin this tab?", description="Keep this page",
                   buttons=[{"label": "Pin", "action": "pin-tab"}])
+        wait_until(lambda: "Pin this tab?" in self.note(), timeout=4, what="notification")
         self.click_popup("[data-open=urlbar-notification-buttons] button")
         wait_until(lambda: self.call("tab.get", tab=self.root)["kind"] == "pinned", timeout=4,
                    what="notification command")
@@ -742,6 +763,9 @@ class Flows(BrowserFlows):
         self.page("privatetitle")
         self.activate(self.root)
         assert self.sidebar("page privatetitle") == []
+        # A Private window cannot remember the first-time message.
+        self.query("privatetitle")
+        assert self.note() == ""
 
     def check_pinned(self):
         tab = self.page("pin")

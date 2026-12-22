@@ -59,7 +59,9 @@ chord switches it. A click on the address pill keeps the small native edit.
 | Cmd+Return (Ctrl+Return) | Opens it in a background tab and keeps the bar. |
 | Option+Return (Alt+Return) | Opens it in a new tab. |
 | Shift+Delete | Removes the selected history entry, if the engine allows it. |
-| Cmd+I (Ctrl+I) | Says where the results come from. |
+
+The first time a profile sees results, a message below them says where they come
+from. It does not come back. Settings > Search keeps the text.
 
 `@tabs`, `@history` and `@bookmarks` followed by a space search only that source.
 

@@ -49,7 +49,6 @@ const kGlyphs = {
   code: 'M5.25 4.5L1.75 8l3.5 3.5M10.75 4.5L14.25 8l-3.5 3.5',
   clock: 'M8 13.75a5.75 5.75 0 1 0 0-11.5 5.75 5.75 0 0 0 0 11.5ZM8 4.75V8l2.25 1.5',
   offline: 'M2.5 6.5A8 8 0 0 1 5 4.95M13.5 6.5a8 8 0 0 0-5-2.25M4.75 9a4.8 4.8 0 0 1 2-1.15M8 12h.01M2.75 2.25l10.5 11.5',
-  info: 'M8 13.75a5.75 5.75 0 1 0 0-11.5 5.75 5.75 0 0 0 0 11.5ZM8 7.5v3.25M8 5.25h.01',
   enter: 'M12.75 3.75v3c0 1.1-.9 2-2 2h-7M6.5 5.75l-3 3 3 3',
 } as const;
 export type Glyph = keyof typeof kGlyphs;
@@ -152,8 +151,6 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
   const field = el('div', 'urlbar-field', input, mirror);
   const siteName = document.createElement('span');
   const site = el('button', 'urlbar-site-hint', siteName, el('kbd', 'urlbar-key', 'Tab'));
-  const info = el('button', 'urlbar-info', glyph('info'));
-  info.setAttribute('aria-label', 'About these results');
 
   const fill = el('div', 'urlbar-selection');
   const list = el('div', 'urlbar-results', fill);
@@ -169,8 +166,8 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
   note.setAttribute('role', 'status');
 
   const bar = el('section', 'urlbar',
-      el('div', 'urlbar-input-container', lead, field, site, info), view, note);
-  for (const button of [lead, site, info]) {
+      el('div', 'urlbar-input-container', lead, field, site), view, note);
+  for (const button of [lead, site]) {
     button.type = 'button';
     button.tabIndex = -1;
   }
@@ -186,7 +183,6 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
     }
   });
   site.addEventListener('click', () => handler.searchSite());
-  info.addEventListener('click', () => handler.showInfo());
   // Mouse capture can end outside the input, so listen on the document. This
   // also gives the keyboard back to the native field after any click.
   document.addEventListener('mouseup', () =>
@@ -310,9 +306,13 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
 
   function renderNote() {
     const {notification} = model;
+    const revision = String(notification?.revision ?? '');
+    if (note.dataset['revision'] === revision) {
+      return;
+    }
+    note.dataset['revision'] = revision;
     note.hidden = !notification;
-    if (notification && note.dataset['revision'] !== String(notification.revision)) {
-      note.dataset['revision'] = String(notification.revision);
+    if (notification) {
       noteTitle.textContent = notification.title;
       noteText.textContent = notification.description;
       noteButtons.replaceChildren(...notification.buttons.map(label => {
@@ -323,6 +323,8 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
         return button;
       }));
     }
+    // In a short window the list gives its space to the message.
+    bar.style.setProperty('--note', `${note.offsetHeight}px`);
   }
 
   function render(next: UrlbarModel) {
@@ -332,8 +334,8 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
       host.append(bar);
     }
     renderInput();
-    renderResults();
     renderNote();
+    renderResults();
   }
   for (const type of ['online', 'offline']) {
     window.addEventListener(type, () => render(model));

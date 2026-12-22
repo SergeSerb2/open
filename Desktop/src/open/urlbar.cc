@@ -83,6 +83,7 @@ constexpr int kBackgroundKey = Event::kMetaKey;
 #else
 constexpr int kBackgroundKey = Event::kControlKey;
 #endif
+constexpr char kExplained[] = "open.urlbar.explained_results";
 constexpr base::TimeDelta kExit = base::Milliseconds(80);
 constexpr size_t kMaxRows = 8;
 // Late results only fill the rows below these.
@@ -1279,6 +1280,7 @@ void Urlbar::Refresh() {
     select_first_ = false;
   }
   Complete();
+  ExplainOnce();
   Update();
 }
 
@@ -1474,15 +1476,23 @@ bool Urlbar::DeleteSelected() {
   return true;
 }
 
-void Urlbar::ShowInfo() {
+void Urlbar::ExplainOnce() {
+  auto* profile = window()->GetProfile();
+  // A Private window cannot remember that it showed this.
+  if (model_->results.empty() || profile->IsOffTheRecord() ||
+      profile->GetPrefs()->GetBoolean(kExplained))
+    return;
+  profile->GetPrefs()->SetBoolean(kExplained, true);
   std::vector<Button> buttons;
-  buttons.push_back(
-      {"Search Settings", base::BindOnce(
-                              [](BrowserView* owner) {
-                                CloseUrlbar(owner, UrlbarClose::kDismiss);
-                                RunAction(owner->browser(), "key_preferences");
-                              },
-                              owner())});
+  buttons.push_back({"Search Settings", base::BindOnce(
+                                            [](BrowserView* owner) {
+                                              CloseUrlbar(
+                                                  owner, UrlbarClose::kDismiss);
+                                              GetPanels(owner->browser())
+                                                  ->Show("settings")
+                                                  ->SelectSection("search");
+                                            },
+                                            owner())});
   buttons.push_back({"Done", base::DoNothing()});
   ShowNotification("About these results",
                    "They come from your open tabs, history, bookmarks and "
@@ -1546,10 +1556,6 @@ bool Urlbar::Key(int code, int mods) {
   if (!mods && code == ui::VKEY_BACK && model_->mode != Mode::kNone &&
       typed_.empty()) {
     ClearSearchMode();
-    return true;
-  }
-  if (mods == kBackgroundKey && code == ui::VKEY_I) {
-    ShowInfo();
     return true;
   }
   if (mods == Event::kShiftKey && code == ui::VKEY_DELETE && DeleteSelected())

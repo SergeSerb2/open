@@ -68,6 +68,8 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   // Starts the results for `typed_`. The first pass is synchronous.
   void Search(bool complete);
   void Refresh();
+  // Says where results come from, the first time this profile sees some.
+  void ExplainOnce();
   Rows BuildRows();
   // The autocomplete matches that the current mode shows.
   Rows Suggestions();
@@ -87,7 +89,6 @@ class Urlbar : public UrlbarBase, public AutocompleteController::Observer {
   void RunEditMenu(const gfx::Point& screen);
   void SearchSite() override;
   void ClearSearchMode() override;
-  void ShowInfo() override;
   void ClickNotification(uint32_t revision, uint32_t index) override;
 
   mojom::UrlbarModelPtr model_ = mojom::UrlbarModel::New();
