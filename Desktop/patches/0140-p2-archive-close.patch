@@ -28,6 +28,27 @@
        ":browser_commands",
        ":browser_init_state",
        ":browser_live_tab_context",
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/unload_controller.h"
++#include "open/archive.h"
+ #include "open/sidebar_store.h"
+ #include "open/tab_actions.h"
+ 
+@@ -226,7 +227,9 @@
+ 
+   const auto* spaces = open_desktop::WindowSpaces::MaybeFrom(browser_);
+   if (tab_restore_service && notify_restore_service &&
+-      !(spaces && spaces->little())) {
++      !(spaces && spaces->little()) &&
++      !(browser_type == BrowserWindowInterface::Type::TYPE_NORMAL &&
++        open_desktop::Archive::ReturnsAtNextLaunch(browser_->GetProfile()))) {
+     tab_restore_service->BrowserClosing(BrowserLiveTabContext::From(browser_));
+   }
+ 
 --- a/chrome/browser/browsing_data/BUILD.gn
 +++ b/chrome/browser/browsing_data/BUILD.gn
 @@ -99,6 +99,7 @@
