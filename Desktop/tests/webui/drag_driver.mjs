@@ -51,6 +51,13 @@ export async function openDrag(query = '', options = {}) {
       await page.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key, code, modifiers, windowsVirtualKeyCode});
       await page.send('Input.dispatchKeyEvent', {type: 'keyUp', key, code, modifiers, windowsVirtualKeyCode});
     },
-    rest: () => sleep(420),
+    // The end of a drop. A busy host draws late, so the wait is for the page; a
+    // card that stays after 3 s is left for the check.
+    rest: async () => {
+      await sleep(420);
+      for (let i = 0; i < 26 && await page.evaluate(`!!document.querySelector('[data-open=drag-card], [dragged]')`); i++) {
+        await sleep(100);
+      }
+    },
   });
 }
