@@ -157,6 +157,8 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 
 `ui.layout` returns `{"scale": 2.0, "client": {"width": 1440, "height": 900}, "regions": {NAME: {"x","y","width","height","visible"}}}`. Units are device-independent pixels from the top-left of the window's client area. Region names: `sidebar`, `essentials`, `space_switcher`, `urlbar`, `toolbar`, `content`, `infobar` (the bars above the page), `side_panel` (with its own margins), `glance`, `tab:<OpenTabId>` (row or tile), `pane:<OpenTabId>`. A region that does not exist is absent.
 
+On Mac, `ui.layout` also reports the native `buttons`, `fullscreen`, `toolbar_in_window`, `anchors_in_window` and `screen`. The screen data includes `native_fullscreen`, `transitioning`, `screen_height`, `safe_top`, `window_top` and `reveal_inset` in points for distances. The `sidebar_body` region starts below a sidebar header.
+
 In Compact Mode the `sidebar` region has the final bounds of the sidebar, also while it is hidden or moves; `visible` is false while it is hidden. `sidebar.reveal` in `ui.state` gives the state of the motion. `holds` names each reason to stay open: `hover`, `user-show`, `popup`, `flash`, `renaming`, `dragging`, `empty-tab`, `editing`, `bubble`, `menu`. Offsets are the horizontal layer translations in DIP.
 
 `ui.reveal_frames` returns the offsets that the browser applied on each compositor frame of a motion since the last call, at most 600: `{"frames": [{"time_ms": 1234.5, "header": -120.5, "card": -120.5, "moving": true}]}`. The last frame of a motion has `moving: false`. These are applied offsets, not a proof that the display showed the frame.
@@ -234,6 +236,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | --- | --- | --- |
 | `input.key` | `window, chord, [repeat=1]` | Key down and up to the window's focused element |
 | `input.type` | `window, text, [composition]` | Text input to the focused element. With `composition: true` the text stays uncommitted, as an input method shows it (address bar only) |
+| `input.sidebar_move` | `window, x, y` | Mac only. Pass a client point in DIP to the native sidebar mouse-move handler inside this window |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
 | `ui.context_menu` | `window, [tab], [id], [action="open"]` | Works on the window's native context menu. `open` (requires `tab`) opens the tab's menu. `read` returns the open menu, which can also be a folder or Space menu from a right-click. `choose` (requires `id`) runs an enabled item and closes the menu. `close` closes it without a choice. Items are `{id, label, enabled, checked, submenu, items?}`. On macOS the automation build does not draw the menu, because the system's menu loop would stop the socket; `read` and `choose` use the same model. Result: `{open, tab?, x?, y?, items?}` |
 | `ui.menu_bar` | `window, item` | macOS only. Chooses `new-tab` or `settings` in the menu bar through the item's real target and action. A disabled item gives `not_visible` |

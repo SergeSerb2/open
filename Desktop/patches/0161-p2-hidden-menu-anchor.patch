@@ -1,0 +1,33 @@
+--- a/chrome/browser/ui/views/frame/app_menu_button.cc
++++ b/chrome/browser/ui/views/frame/app_menu_button.cc
+@@ -21,7 +21,6 @@
+ #include "chrome/browser/ui/views/app_menu/action_app_menu.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/frame/app_menu_button_observer.h"
+-#include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -53,14 +52,14 @@
+   if (IsDrawn()) {
+     return views::BubbleAnchor(this);
+   }
+-  // The app menu button is always present but might be non-visible or offscreen
+-  // in certain cases (e.g. content-fullscreen). In this case, use the fallback
+-  // anchor instead.
+-  auto* const elements = BrowserElementsViews::From(this);
+-  CHECK(elements);
+-  auto* const element = elements->GetElement(kFallbackPopupAnchorElementId);
+-  CHECK(element);
+-  return views::BubbleAnchor(element);
++  // The button is hidden in a narrow sidebar and in content fullscreen. Use the
++  // nearest view that is drawn. An element would exist only in a window that is
++  // already shown, and startup asks before that.
++  views::View* anchor = this;
++  while (!anchor->IsDrawn() && anchor->parent()) {
++    anchor = anchor->parent();
++  }
++  return views::BubbleAnchor(anchor);
+ }
+ 
+ bool AppMenuButton::IsDrawn() const {

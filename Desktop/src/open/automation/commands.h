@@ -9,6 +9,7 @@
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/native_ui_types.h"
 
+class BrowserView;
 class BrowserWindowInterface;
 namespace views {
 class WebView;
@@ -47,6 +48,9 @@ base::DictValue SendClickNative(gfx::NativeWindow native,
                                 gfx::Point point,
                                 const base::DictValue& args);
 #if BUILDFLAG(IS_MAC)
+base::DictValue MacScreenGeometry(BrowserView* view);
+// Send a window-local move through the sidebar's native event handler.
+base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point);
 // Chooses "new-tab" or "settings" in the application's menu bar.
 base::DictValue ChooseMenuBarItem(std::string_view item);
 #endif
