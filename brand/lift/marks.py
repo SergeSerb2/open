@@ -210,8 +210,9 @@ def mono(key, n, size=None, ink='currentColor'):
     b = 16 if n <= 20 else 32 if n <= 40 else 1024
     c = b/2
     if key == 'gores':
-        R, r, w, g, sy, sr = {16: (7.5, 6.9, 4.2, 1, 3, 4.6), 32: (15, 13.8, 8.2, 1.7, 5.6, 9), 1024: (470, 440, 252, 44, 170, 290)}[b]
-        body = P(gore(c, c, R, R, w, -1, r) + gore(c, c, R, R, w, 1, r) + split_sun(c, c, r-g*1.8, w-g, c+sy, sr), ink)
+        # The sun grows out of the foot. With a gap around it, it became a dot in a ring at 16 px and a slit eye above.
+        R, r, w, sy, sr = {16: (7.5, 6.7, 4.4, 6, 5.2), 32: (15, 13.6, 9, 12, 10.4), 1024: (470, 430, 285, 370, 330)}[b]
+        body = P(gore(c, c, R, R, w, -1, r) + gore(c, c, R, R, w, 1, r), ink) + P(split_sun(c, c, r+.02*b, w+.012*b, c+sy, sr), ink)
     elif key == 'wayout':
         R, r, sy, sr = {16: (7.5, 5.4, 5, 5.2), 32: (15, 10.6, 9.5, 10), 1024: (470, 336, 280, 300)}[b]
         body = P(f'M{f(c-R)} {f(c)}a{f(R)} {f(R)} 0 1 1 {f(2*R)} 0a{f(R)} {f(R)} 0 1 1 {f(-2*R)} 0z' + above(c, c, r, c+sy, sr), ink, 'fill-rule="evenodd"')

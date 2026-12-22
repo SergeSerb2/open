@@ -12,7 +12,7 @@ We made 80 rough marks (`sketches/`, 30 of them in the first round) and kept thr
 |---|---|---|---|
 | Idea | A letter. The O is two pieces of balloon cloth. The seam opens and the sun comes up. | A place. You are inside the balloon and look at the round way out. | A moment. The wind takes a flap of cloth and the sun is behind it. |
 | Why it stays | It is the O, the opening, the sun and the balloon in one shape. | It is the first picture of the setup. | It is not a ring. It has no close neighbor in our search. |
-| Weak point | It is a round O for a browser. A quick eye can connect it with a known red O. | A sunrise in a circle is common. At 16 px only a ring stays. | It has no letter. At 64 px it can look like a map. |
+| Weak point | It is a round O for a browser. A quick eye can connect it with a known red O. Orange around blue is also the color pair of another known browser. | A sunrise in a circle is common. At 16 px only a ring stays. | It has no letter. At 64 px it can look like a map. |
 
 What we cut, and why:
 
@@ -21,6 +21,7 @@ What we cut, and why:
 - Rings with a dot, straight rays, full color wheels, an O with a gap at the right.
 - An oval opening in Two Gores: too near a known browser. The opening is now pointed.
 - Two Gores on blue: it got lost between the many blue icons of a Dock. The tile is now flame, and the sky is in the opening.
+- A gap around the sun in the one-color Two Gores: at 16 px it was a ring with a dot, and larger it was a slit eye. The sun now grows out of the foot.
 - Shiny gradients: they looked cheap. The cloth is now flat facets.
 
 ### Similar marks
@@ -29,7 +30,7 @@ We compared the one-color marks, pixel by pixel, with 3,478 marks of the simple-
 
 | Mark | Closest | Note |
 |---|---|---|
-| Two Gores | 0.85, plain round discs. Opera 0.67, Safari 0.70, Chrome 0.78 | The idea "O with a rising sun" is also in the 2008 Obama campaign logo. |
+| Two Gores | 0.89, Laravel Horizon. Firefox 0.84, Opera 0.73, Chrome 0.66, Safari 0.62. All of these are round discs; the pointed opening is the difference. | The idea "O with a rising sun" is also in the 2008 Obama campaign logo. |
 | Way Out | 0.92, Laravel Horizon. A generic "sunrise" icon 0.83 | Nearly the same picture in one color. The campaign logo is close too. |
 | Flyaway | 0.67, LottieFiles | No close neighbor. |
 
@@ -61,7 +62,7 @@ The roles and values are in `tokens.py`. `Desktop/webui/sidebar/tokens-lift.css`
 | Seam | The line between pinned and today tabs is a row of stitches. | A seam is where two cloths meet. |
 | Active tab | A piece of sail (light), or a lighter cloth (dark). | It is the brightest thing in the sidebar. |
 | Focus ring | 2 px, sky. At least 3.5:1 on each surface in the table. | It is the only blue line. |
-| Space light | One warm glow, 300 ms, when a Space opens. | The burner lights the balloon for a moment. In dark mode it is 16 % strong, so quiet text stays above 4.5:1. |
+| Space light | One warm glow, 300 ms, when a Space opens. | The burner lights the balloon for a moment. In dark mode it is a weak, deep flame. Quiet text stays at 4.5:1 or more on the cloth and on a hovered row. |
 | Download lift | The icon rises 4 px and settles in 360 ms. | **Not wired.** The browser does not send `finished` yet. |
 
 Nothing repeats, and nothing is longer than 400 ms. `prefers-reduced-motion` stops both motions.

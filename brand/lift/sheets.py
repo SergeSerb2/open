@@ -81,7 +81,7 @@ def places(k, dark):
 TEXT = {
     'gores': ('Two Gores', 'The letter O is two pieces of balloon cloth. The seam between them opens, and the sun comes up in the gap.',
               'It is a letter first: a round O with a thick left and right side, like a poster typeface. The opening is the counter of the O. The sun fills the foot of the opening, so it is a sunrise and not a pupil.',
-              'It is a round O for a browser. One well-known browser also has a round O, in red with an oval counter. The pointed seam, the cream cloth and the sun make the difference, but a quick eye can connect the two.'),
+              'It is a round O for a browser. One well-known browser also has a round O, in red with an oval counter. The pointed seam, the cream cloth and the sun make the difference, but a quick eye can connect the two. Orange around blue is also the color pair of another known browser.'),
     'wayout': ('Way Out', 'You are inside the balloon. The tile is the cloth, and a hemmed round opening shows the morning.',
                'It is a place first. It is the same picture as the first minute of the setup: gores that run to a bright round opening. The hem is the O.',
                'A sunrise in a circle is a common idea. In one color it is nearly the same as the mark of a known developer tool. At 16 px the cloth is gone and only a ring stays.'),
