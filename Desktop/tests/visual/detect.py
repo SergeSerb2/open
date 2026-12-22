@@ -13,6 +13,7 @@ A clip fails on:
   band     the settled page ends more than 8 points inside the pane it belongs to
   white    a blank white area in a growing Peek on the colored fixture
   plate    a Peek covers its whole rectangle without growing to it
+  backdrop the page behind a closing Peek returns to full contrast in one step
   snap     something that must move is at its end after fewer than 3 positions between
 
 The last three need to know what the step is for, so they run only where the journey
@@ -391,6 +392,16 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
     if peek:
         part = (part - part[0]) / (part[-1] - part[0])
         out |= movement(found, "plate" if "grows" in expect else "snap", a, (part > 0.1) & (part < 0.9), part >= 0.9, counts)
+        if "shrinks" in expect:
+            # Sample the source beyond the card. Its dimming must unwind even
+            # when window.close() destroyed the preview's renderer.
+            colors = np.array([behind(clip, t, peek) for t in small[a:z + 1]])
+            delta = colors[-1] - colors[0]
+            if np.linalg.norm(delta) > 15:
+                tone = (colors - colors[0]) @ delta / (delta @ delta)
+                intermediate = (tone > 0.1) & (tone < 0.9)
+                result = movement(found, "backdrop", a, intermediate, tone >= 0.9, counts)
+                out["backdrop_positions"] = result["positions"]
         back = np.maximum.accumulate(part) - part
         if back.max() > 0.1:
             n = a + int(back.argmax())

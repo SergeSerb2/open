@@ -479,11 +479,14 @@ bool PaneMotion::Superseded() const {
 }
 
 void PaneMotion::Propose(views::ProposedLayout& layout) const {
-  final_.clear();
   if (layout.host_size != contents_->size())
     return;
+  // Views can reuse a proposal made while the WebViews were empty.
+  final_.clear();
   for (const auto& child : layout.child_layouts) {
-    if (child.visible && !TabIn(child.child_view).empty())
+    if (child.visible && std::ranges::any_of(panes_, [&](const auto& pane) {
+          return pane.first->view() == child.child_view;
+        }))
       final_[child.child_view] = child.bounds;
   }
   // A held page belongs to one movement, and to the size at which it began.
@@ -522,6 +525,17 @@ std::optional<gfx::Rect> PaneMotion::PageBounds(const std::string& tab) const {
 }
 
 void PaneMotion::LaidOut(std::vector<Pane> panes) {
+  // OnActiveTabChanged lays out once after HideGlance invalidates the host
+  // and clears its WebViews, then again with the new page attached. Only
+  // the latter has a destination for the captured page and its backdrop.
+  if (captured_ && window_) {
+    auto* active = window_->GetTabStripModel()->GetActiveTab();
+    if (active && std::ranges::none_of(panes, [&](const Pane& pane) {
+          return pane.container->GetVisible() &&
+                 pane.page->web_contents() == active->GetContents();
+        }))
+      return;
+  }
   panes_.clear();
   std::erase_if(pages_, [this](const auto& entry) {
     return !window_ || !OpenTabData::Find(window_->GetProfile(), entry.first);
@@ -598,11 +612,8 @@ views::View* PaneMotion::Foreground() const {
 
 void PaneMotion::UpdatePeekViews() {
   auto* foreground = Foreground();
-  if (!foreground) {
-    Remove(plate_);
-    plate_tab_.clear();
+  if (!foreground)
     return;
-  }
   auto place = [&](views::View* view, bool above) {
     const size_t from = contents_->GetIndexOf(view).value();
     const size_t at = contents_->GetIndexOf(foreground).value();
@@ -722,10 +733,17 @@ views::View* PaneMotion::AddGhost(Seen& seen, bool above) {
   }
   auto* view = contents_->AddChildViewAt(std::move(ghost), index);
   view->SetBoundsRect(seen.bounds);
+  // A close during loading takes the painted cover back to the link too.
+  if (seen.peek && plate_ && plate_tab_ == seen.tab) {
+    auto* cover = view->AddChildView(contents_->RemoveChildViewT(plate_.view()));
+    plate_.SetView(nullptr);
+    cover->SetBoundsRect(view->GetLocalBounds());
+  }
   return view;
 }
 
 void PaneMotion::Start() {
+  const Look shadow_start = shadow_ ? LookOf(shadow_.view()) : Look();
   // The pictures of the movement before this one are in `seen_`.
   for (auto& item : items_) {
     auto* view = item.view->view();
@@ -869,6 +887,10 @@ void PaneMotion::Start() {
     item.link = seen.link;
   }
 
+  if (!Foreground()) {
+    Remove(plate_);
+    plate_tab_.clear();
+  }
   if (!survives) {
     Finish();
     return;
@@ -904,7 +926,7 @@ void PaneMotion::Start() {
       }
     }
   } else if (shadow_) {
-    Look here{gfx::RectF(shadow_.view()->bounds()), 1.f, 1.f};
+    Look here = shadow_start;
     Look gone = here;
     if (closing && !reduced) {
       gone = around(closing->second);
@@ -988,8 +1010,11 @@ void PaneMotion::Finish() {
     if (container->view() && container->view()->layer())
       container->view()->layer()->SetRoundedCornerRadius({});
   }
-  if (!Foreground())
+  if (!Foreground()) {
     Remove(shadow_);
+    Remove(plate_);
+    plate_tab_.clear();
+  }
 }
 
 BEGIN_METADATA(PaneMotion)
