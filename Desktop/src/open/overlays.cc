@@ -2217,6 +2217,10 @@ Urlbar* FloatingUrlbar(BrowserView* view) {
   auto* host = view ? Get(view) : nullptr;
   return host ? host->bar() : nullptr;
 }
+views::WebView* FloatingToasts(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  return host ? host->toasts() : nullptr;
+}
 bool IsFloatingUrlbarOpen(Window* window) {
   auto* view = BrowserView::GetBrowserViewForBrowser(window);
   auto* host = view ? Get(view) : nullptr;

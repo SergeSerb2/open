@@ -4,6 +4,18 @@ Source dirs: `src/zen/little-window/`, `src/zen/common/ZenPreloadedScripts.js`, 
 
 Note: Zen's UI calls this feature "Little Zen"; in Open Desktop all user-visible text uses **Little Open** per `docs/desktop/GLOSSARY.md` and `docs/desktop/GOAL.md`.
 
+## Open Desktop: differences
+
+The rest of this file describes Zen. By decision 24, Open differs as follows.
+
+| Subject | Open |
+| --- | --- |
+| An open URL | A URL that is already open in the same Profile and container is shown where it is: first in a Little window, then in a tab. It is not loaded again. Tabs in locked Spaces do not count. |
+| Without a URL | The address field opens at 490 x 66, 20 points from the top right corner of the screen's work area. The global shortcut follows the chord of `new-little-window`. |
+| With a page | 1185 x 832 by default, at least 360 x 240, and the last size after that. The window grows left and down from the field. |
+| Profile | The window can move its page to another Profile. It asks first, because the page can look different there. |
+| Not yet | Automatic archiving. |
+
 ## Behaviors
 
 B1. Opening Little Open with a URL (via external app link by default, `Cmd+Option+N` / `Alt+L` followed by navigation, or `Cmd+Option+Click` / `Ctrl+Alt+Click` on a link) → opens an unsynced chrome window (`zen-little-window="true"`, `_zenStartupSyncFlag = "unsynced"`, `persist="none"`) sized to the last remembered size (`1200 × 800` default, minimum `400 × 300`, stored in XULStore), centered on the mouse pointer clamped to the pointer display's available bounds (or screen center if `atPointer` is `false`), and inheriting the opener's container (`userContextId`). (`src/zen/little-window/ZenLittleWindow.sys.mjs:19-70`, `src/zen/little-window/ZenLittleWindow.sys.mjs:106-229`, `src/zen/common/ZenPreloadedScripts.js:35-46`)

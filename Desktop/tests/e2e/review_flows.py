@@ -1,4 +1,4 @@
-"""Headless macOS socket regressions for Glance, split view, folders and extensions.
+"""Headless macOS socket regressions for Peek, split view, folders and extensions.
 
 Run with review_flows.py --open-binary /path/to/Chromium [flow ...].
 Each flow owns a fresh temporary profile and loopback fixture server.
@@ -52,7 +52,7 @@ class Flows:
             target={"surface": "page", "tab": parent, "selector": "#g"},
             modifiers=["Shift"],
         )
-        shown = wait_until(lambda: self.state()["glance"], timeout=4, what="Glance opened")
+        shown = wait_until(lambda: self.state()["glance"], timeout=4, what="Peek opened")
         assert shown["parent"] == parent
         child = shown["tab"]
         self.browser.wait_for_load(child, expected_url=self.fixtures.url("p/glance-target"))
@@ -113,8 +113,7 @@ class Flows:
     def check_escape(self):
         child = self.preview(self.root)
         self.call("page.eval", target={"tab": child}, js="document.querySelector('#draft').focus(); true")
-        self.call("input.key", window=self.window, chord="Escape")
-        wait_until(lambda: self.state()["glance"]["confirming"], timeout=3, what="Escape confirmation")
+        # One Escape closes a Peek, also from a text field. Undo is in peek_flows.py.
         self.call("input.key", window=self.window, chord="Escape")
         wait_until(lambda: not self.state()["glance"], timeout=3, what="Escape dismissal")
         assert self.state()["content"]["tab"] == self.root
@@ -123,7 +122,7 @@ class Flows:
         parent = self.page("persist")
         child = self.preview(parent)
         wait_durable(self.browser, [parent], timeout=10)
-        # Typed tabs enter at the start of the normal section. Glance stays
+        # Typed tabs enter at the start of the normal section. A Peek stays
         # out of the sidebar, and quitting must preserve the visible order.
         before = flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
         assert [t["id"] for t in before] == [parent, self.root], before
