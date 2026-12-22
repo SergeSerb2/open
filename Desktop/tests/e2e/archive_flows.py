@@ -582,13 +582,23 @@ class Flows:
         settings = self.call("tab.open", window=self.window, url="chrome://settings/", foreground=True)["tab"]
         self.browser.wait_for_load(settings, expected_url="chrome://settings/")
         with self.browser.devtools("chrome://settings/") as page:
-            page("Runtime.evaluate", expression="chrome.send('clearBrowsingData', "
-                                                "['e2e', ['browser.clear_data.browsing_history'], 4])")
+            # Follow the Settings dialog's initialization and wait for the
+            # callback before navigating away from the WebUI.
+            result = page("Runtime.evaluate", awaitPromise=True, expression="""
+                (async () => {
+                  const {sendWithPromise} = await import('chrome://resources/js/cr.js');
+                  await sendWithPromise('initializeClearBrowsingData');
+                  await sendWithPromise('clearBrowsingData', ['browser.clear_data.browsing_history'], 4);
+                })()
+            """)
+            assert "exceptionDetails" not in result, result
         wait_until(lambda: not self.rows(text="clearme"), timeout=15, what="Clear Data")
         fill("wipeme")
         self.call("archive.clear", window=self.window)
         assert not self.rows(text="wipeme"), "Clear Archive left an entry"
-        self.browser.quit()
+        # On headless Mac the remote debugging server keeps the process
+        # alive after app.quit. Ask that server to close the browser.
+        self.browser.quit(via_devtools=sys.platform == "darwin")
         found = set(re.findall(rb"(?:clear|wipe)me", self.database().read_bytes()))
         assert not found, f"the file still has {found}"
         with contextlib.closing(sqlite3.connect(self.database())) as db:

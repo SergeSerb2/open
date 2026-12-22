@@ -468,10 +468,14 @@ class OpenBackend:
             return PartialRead(cmd, result, result["missing"])
         return result
 
-    def quit(self) -> None:
+    def quit(self, *, via_devtools: bool = False) -> None:
         if self._client is not None:
             try:
-                self._client.call("app.quit")
+                if via_devtools:
+                    with self.devtools() as browser:
+                        browser("Browser.close")
+                else:
+                    self._client.call("app.quit")
             finally:
                 self._client.close()
                 self._client = None
@@ -525,12 +529,15 @@ class OpenBackend:
         return wait_until(_check, timeout=timeout, interval=0.1, what=f"tab {tab} load ({expected_url})")
 
     @contextlib.contextmanager
-    def devtools(self, url: str):
-        """Yields a function that calls a DevTools method of the page at url."""
-        port, _ = (self.profile_dir / "DevToolsActivePort").read_text().split("\n", 1)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as reply:
-            target = next(t for t in json.load(reply) if t["url"] == url)
-        address = urlsplit(target["webSocketDebuggerUrl"])
+    def devtools(self, url: str | None = None):
+        """Connect to this test browser or a fixture page in it."""
+        port, browser_path = (self.profile_dir / "DevToolsActivePort").read_text().splitlines()
+        if url is None:
+            address = urlsplit(f"ws://127.0.0.1:{port}{browser_path}")
+        else:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as reply:
+                target = next(t for t in json.load(reply) if t["url"] == url)
+            address = urlsplit(target["webSocketDebuggerUrl"])
         with socket.create_connection((address.hostname, address.port), timeout=10) as link:
             key = base64.b64encode(os.urandom(16)).decode()
             link.sendall(f"GET {address.path} HTTP/1.1\r\nHost: {address.netloc}\r\nUpgrade: websocket\r\n"
