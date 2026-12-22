@@ -1,0 +1,70 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1046,6 +1046,19 @@
+ 
+   if (is_mac || is_linux || is_win) {
+     sources += [
++      "//open/agents/agents.cc",
++      "//open/agents/agents.h",
++      "//open/agents/control.cc",
++      "//open/agents/control.h",
++      "//open/agents/link.h",
++      "//open/agents/page.cc",
++      "//open/agents/page.h",
++      "//open/agents/prompt.cc",
++      "//open/agents/prompt.h",
++      "//open/agents/session.cc",
++      "//open/agents/session.h",
++      "//open/agents/store.cc",
++      "//open/agents/store.h",
+       "//open/chrome_views.cc",
+       "//open/chrome_views.h",
+       "//open/space_theme.h",
+@@ -1096,6 +1109,11 @@
+       "//open/automation/server.cc",
+       "//open/automation/server.h",
+     ]
++    if (is_win) {
++      sources += [ "//open/agents/link_win.cc" ]
++    } else {
++      sources += [ "//open/agents/link_posix.cc" ]
++    }
+     if (is_mac) {
+       sources += [
+         "//open/automation/input_mac.mm",
+@@ -1531,6 +1549,7 @@
+ 
+   if (is_mac || is_linux || is_win) {
+     deps += [
++      "//open/agents:page_script",
+       "//open:menu_bar_header",
+       "//open:surfaces",
+       "//open:tab_actions",
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -14,6 +14,7 @@
+ #include <tuple>
+ #include <utility>
+ 
++#include "open/agents/agents.h"
+ #include "base/base_switches.h"
+ #include "base/check.h"
+ #include "base/command_line.h"
+@@ -890,6 +891,7 @@
+ 
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   open_desktop::automation::Register(*main_parts);
++  open_desktop::agents::Register(*main_parts);
+ #endif
+   main_parts->AddParts(
+       std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2318,6 +2318,7 @@
+   RegisterSessionServiceLogProfilePrefs(registry);
+   registry->RegisterDictionaryPref("open.folders");
+   registry->RegisterDictionaryPref("open.containers");
++  registry->RegisterDictionaryPref("open.agents");
+   registry->RegisterBooleanPref("open.strip_on_share", true);
+   registry->RegisterBooleanPref("open.compact", false);
+   registry->RegisterBooleanPref("open.compact.flash", false);

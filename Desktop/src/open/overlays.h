@@ -47,7 +47,7 @@ struct FrameMode {
 FrameMode GetFrameMode(views::View* view);
 class Panels;
 Panels* GetPanels(BrowserWindowInterface* window);
-enum class PopoverOwner { kAppMenu, kSiteControl };
+enum class PopoverOwner { kAppMenu, kSiteControl, kProtectedMedia };
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned);
 class FloatingView;
 void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay);
@@ -68,6 +68,7 @@ SidebarPlacement GetSidebarPlacement(views::View* view);
 bool FloatingEdit(BrowserWindowInterface* window);
 class Urlbar;
 Urlbar* FloatingUrlbar(BrowserView* view);
+views::WebView* FloatingToasts(BrowserView* view);
 bool IsFloatingUrlbarOpen(BrowserWindowInterface* window);
 void ShowToast(BrowserView* view,
                std::string id,

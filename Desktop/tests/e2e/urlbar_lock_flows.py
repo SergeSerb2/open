@@ -65,7 +65,7 @@ def exercise(client):
             view = call("page.eval", target={"surface": "urlbar", "window": window}, js="""({
                 query: document.querySelector('[data-open=urlbar-input]')?.value,
                 titles: Array.from(document.querySelectorAll('[data-open=urlbar-title]'), e => e.textContent),
-                paths: Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-badge]'),
+                paths: Array.from(document.querySelectorAll('[kind=folder] [data-open=urlbar-detail]'),
                                   e => e.textContent)
             })""")
             rows = bar["results"]
@@ -76,6 +76,9 @@ def exercise(client):
         return wait_until(ready, timeout=10, what=f"rendered results for {text!r}")
 
     def query(text):
+        # In an open bar the same chord closes it.
+        if state()["urlbar"]["open"]:
+            key("Escape")
         key("Accel+L")
         call("input.type", window=window, text=text)
         return results(text)

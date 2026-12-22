@@ -8,18 +8,37 @@ struct SolidRect {
   float height;
 };
 
-enum ResultKind { kHistory, kBookmark, kSearch, kSwitchTab, kAction, kSpace, kTopSite, kExtension, kFolder };
-enum SearchMode { kNone, kCommands, kSpaces };
+enum ResultKind {
+  kHistory,
+  kBookmark,
+  kSearch,
+  // The page that the active tab shows.
+  kPage,
+  kSwitchTab,
+  kSwitchSplit,
+  kAction,
+  kSpace,
+  kExtension,
+  kFolder,
+  // A search word such as @tabs. Enter opens its search mode.
+  kSearchWord,
+};
+enum SearchMode { kNone, kCommands, kSite, kTabs, kHistory, kBookmarks };
 struct UrlbarResult {
   string id;
   ResultKind kind;
   string title;
+  // Muted text after the title.
+  string detail;
+  // Says what Enter does when it is not plain navigation.
+  string hint;
   string? url;
   string? tab_id;
   string? shortcut;
-  string? badge;
-  string? icon;
-  string? favicon;
+  // One icon per pane of a split view. Empty shows the glyph of the kind.
+  array<string> favicons;
+  // A Space's color as #rrggbb, or empty.
+  string accent;
   bool selected;
 };
 struct UrlbarNotification {
@@ -30,33 +49,40 @@ struct UrlbarNotification {
 };
 struct UrlbarModel {
   UrlbarNotification? notification;
-  SolidRect? anchor;
-  bool single_toolbar;
-  bool acrylic;
-  bool show_spaces;
   bool newtab;
+  // The active Space's color as #rrggbb, or empty.
+  string accent;
+  // The text of the native field, with an inline completion if there is one.
   string value;
   uint32 start;
   uint32 end;
   SearchMode mode;
+  // The site or extension that kSite searches.
+  string site;
+  string site_favicon;
+  // The site that Tab would search, or empty.
+  string tab_site;
   array<UrlbarResult> results;
 };
 
 interface UrlbarPage {
   Update(UrlbarModel model);
+  // Plays the exit. The browser removes the page right after it.
+  Close();
 };
 
 // The Views omnibox owns editing, mode keys, selection and submission.
 // A page can pick only a current browser-supplied match.
 interface UrlbarHandler {
   Observe(pending_remote<UrlbarPage> page);
-  PickResult(string id);
+  // `background` opens a page in a new background tab and keeps the bar open.
+  PickResult(string id, bool background);
   SelectResult(string id);
   FocusField(uint32 start, uint32 end);
   // Opens the native field's edit menu at a point in the page.
   ShowEditMenu(int32 x, int32 y);
+  SearchSite();
   ClearSearchMode();
-  SearchSpaces();
   ClickNotification(uint32 revision, uint32 index);
   Dismiss();
   SetSolidRects(array<SolidRect> rects);
@@ -73,6 +99,7 @@ struct ToastItem {
   uint32 timeout_ms;
   uint32 revision;
   ToastPhase phase;
+  bool can_undo;
 };
 interface ToastPage {
   Update(array<ToastItem> toasts);
@@ -81,6 +108,7 @@ interface ToastHandler {
   Observe(pending_remote<ToastPage> page);
   SetHovered(string id, bool hovered);
   DismissComplete(string id, uint32 revision);
+  Undo(string id);
   SetSolidRects(array<SolidRect> rects);
 };
 

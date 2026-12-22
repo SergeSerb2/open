@@ -7,7 +7,16 @@ import sys
 
 mode = sys.argv[1]
 app, framework, artwork = map(Path, sys.argv[2:5])
-product, identifier, version = sys.argv[5:]
+product, identifier, version, build, feed, update_key = sys.argv[5:]
+updates = {
+    "SUFeedURL": feed,
+    "SUPublicEDKey": update_key,
+    "SUEnableAutomaticChecks": True,
+    "SUScheduledCheckInterval": 4 * 60 * 60,
+    "SUEnableSystemProfiling": False,
+    "SURequireSignedFeed": True,
+    "SUVerifyUpdateBeforeExtraction": True,
+} if feed else {}
 privacy = {
     "NSAudioCaptureUsageDescription": "Share system audio with a site when you share your screen.",
     "NSBluetoothAlwaysUsageDescription": "Connect a site to a Bluetooth device you choose.",
@@ -35,7 +44,8 @@ def brand(contents):
         if key in info:
             info[key] = info[key].replace("Chromium", product)
     if contents == app / "Contents":
-        info.update(CrProductDirName=product, OpenDesktopVersion=version, **privacy)
+        info.update(CrProductDirName=product, OpenDesktopVersion=version, CFBundleVersion=build,
+                    **privacy, **updates)
         # Keep browser and document handling. The compiled direct-launch scheme
         # belongs to Chromium and must not route its links to this app.
         info["CFBundleURLTypes"] = [entry for entry in info["CFBundleURLTypes"]
@@ -70,6 +80,11 @@ def verify():
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     if info["CFBundleIdentifier"] != identifier or info["CrProductDirName"] != product:
         sys.exit("Wrong bundle or profile identity")
+    if info["CFBundleVersion"] != build or {k: v for k, v in info.items() if k.startswith("SU")} != updates:
+        sys.exit("Wrong build number or update settings")
+    sparkle = framework / "Frameworks/Sparkle.framework"
+    if sparkle.exists() != bool(updates) or (updates and (sparkle / "Versions/Current").readlink() != Path("B")):
+        sys.exit("Sparkle does not match the update settings")
     icons = 0
     for file in app.rglob("Info.plist"):
         data = plistlib.loads(file.read_bytes())

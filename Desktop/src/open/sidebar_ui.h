@@ -29,6 +29,10 @@ class OverlayPipe : public base::SupportsUserData::Data {
   static void Attach(content::WebContents* contents, Interface* handler) {
     contents->SetUserData(&key_, std::make_unique<OverlayPipe>(handler));
   }
+  // Drops the pipe while the page finishes an exit animation.
+  static void Detach(content::WebContents* contents) {
+    contents->RemoveUserData(&key_);
+  }
   static void Bind(content::WebContents* contents,
                    mojo::PendingReceiver<Interface> receiver) {
     if (auto* pipe = static_cast<OverlayPipe*>(contents->GetUserData(&key_))) {
@@ -101,13 +105,9 @@ class OverlayUI : public ui::MojoWebUIController, public mojom::Glance {
   explicit OverlayUI(content::WebUI* web_ui);
   ~OverlayUI() override;
   void BindInterface(mojo::PendingReceiver<mojom::Glance> receiver);
-  void Observe(mojo::PendingRemote<mojom::GlancePage> page) override;
   void Run(mojom::GlanceAction action) override;
 
  private:
-  void UpdateConfirmation();
-  base::CallbackListSubscription changes_;
-  mojo::Remote<mojom::GlancePage> page_;
   mojo::Receiver<mojom::Glance> receiver_{this};
   WEB_UI_CONTROLLER_TYPE_DECL();
 };

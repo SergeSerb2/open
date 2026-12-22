@@ -646,7 +646,10 @@ def p1_04_little_window_urlbar_only(b: Any, fx: FixtureServer, ctx: ScenarioCont
     ctx.assert_eq(st2["urlbar_only"], True, "Little Open without URL starts urlbar-only")
     check_rendered(ctx, st2)
     ctx.assert_eq(st2["sidebar_visible"], False, "sidebar hidden")
-    ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
+    if ctx.is_open():  # Open's field has its own size.
+        ctx.assert_eq((st2["width"], st2["height"]), (490, 66), "size of the address field window")
+    else:
+        ctx.ref("urlbar_only_width", st2["width"], compare_tol=40.0)
 
     ctx.step("after_3")
     b.call("input.key", window=wl, chord="Escape")
@@ -3043,9 +3046,9 @@ def p1_16_settings_singleton_and_filter(b: Any, fx: FixtureServer, ctx: Scenario
         b.call("input.key", window=w1, chord="Accel+T")
         b.call("input.key", window=w1, chord="Tab")
         b.call("input.type", window=w1, text="open library")
-        expected = "Cmd+Shift+Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
+        expected = "⇧⌘Y" if sys.platform == "darwin" else "Ctrl+Shift+Y"
         wait_until(lambda: b.call("page.eval", target={"surface": "urlbar", "window": w1},
-                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-shortcut]')?.textContent""")
+                                  js="""document.querySelector('[data-open=urlbar-row][data-id="library"] [data-open=urlbar-action]')?.textContent""")
                    == expected, what="command palette shows the rebound Library shortcut")
         b.call("input.key", window=w1, chord="Escape")
         for chord in address_keys:

@@ -6,7 +6,7 @@
 //          -> the five reference captures (.re/zen-capture/<state>.png):
 //             same rows, same order, same titles. Titles that contain the
 //             reference product's name use "Ben" (same advance width).
-//   ?state=essentials-selected | folders | spaces
+//   ?state=essentials-selected | peek | folders | spaces
 //          -> source-ported states with no capture.
 //   ?state=pager
 //          -> 12 Spaces with themes, 200 tabs in "Research", a locked Space
@@ -20,7 +20,7 @@ import type { Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, 
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "folders", "spaces", "pager"],
+  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -48,6 +48,7 @@ interface TabOptions {
   favicon?: string;
   unloaded?: boolean;
   changedUrl?: Tab["changedUrl"];
+  peek?: Tab["peek"];
   multiselected?: boolean;
   audible?: boolean;
 }
@@ -61,13 +62,14 @@ function tab(title: string, options: TabOptions = {}): Tab {
     favicon: options.favicon ?? null,
     unloaded: options.unloaded ?? false,
     changedUrl: options.changedUrl ?? null,
+    peek: options.peek ?? null,
     multiselected: options.multiselected ?? false,
     audible: options.audible ?? false,
   };
 }
 
 interface SpaceData {
-  readonly space: Space;
+  space: Space;
   readonly theme?: SpaceTheme;
   // Key in Fixture.containers; without one the Space shows the shared
   // Essentials.
@@ -116,7 +118,8 @@ function manySpaces(): Fixture {
     const tabs = Array.from({ length: count }, (_, i) =>
       tab(`${name} tab ${i + 1}`, { favicon: i % 2 ? kIconGreen : kIconOrange, unloaded: i % 3 === 2 }));
     return {
-      space: { id: name.toLowerCase(), name, icon: icons[index]!, locked: name === "Vault" },
+      space: { id: name.toLowerCase(), name, icon: icons[index]!, locked: name === "Vault",
+        agent: name === "Travel" ? { name: "Claude Code", paused: false } : null },
       // "Home" has the default theme.
       ...(index ? { theme: kThemes[index - 1]! } : {}),
       ...(name === "Client" || name === "Lab" ? { container: "client" } : {}),
@@ -126,7 +129,7 @@ function manySpaces(): Fixture {
     };
   });
   const travel = spaces[2]!;
-  travel.tabs = travel.tabs.map(item => ({ ...item, active: item.id === travel.resume }));
+  travel.tabs = travel.tabs.map((item, index) => ({ ...item, active: item.id === travel.resume, agent: index === 0 }));
   return {
     essentials: Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`, { favicon: kIconBlue })),
     containers: { client: [tab("Client mail", { favicon: kIconOrange }), tab("Client chat", { favicon: kIconGreen })] },
@@ -144,6 +147,15 @@ const kFixtures: Record<State, () => Fixture> = {
     oneSpace(
       [tab(kSplitRight, { changedUrl: { favicon: null, title: kWork } }), tab(kHome, { active: true }), tab(kGlance)],
       [tab(kSplitLeft), tab(kNotes)],
+    ),
+  peek: () =>
+    oneSpace(
+      [
+        tab(kWork, { favicon: kIconGreen, active: true, peek: { favicon: kIconOrange, title: kNotes } }),
+        tab(kHome, { peek: { favicon: null, title: kNotes } }),
+      ],
+      [tab(kNotes)],
+      [tab("Mail", { favicon: kIconBlue, peek: { favicon: kIconGreen, title: kNotes } }), tab("Calendar", { favicon: kIconGreen })],
     ),
   hover: () => ({ ...oneSpace([], [tab(kNotes), tab(kHome, { active: true })]), hover: kNotes }),
   "essentials-selected": () =>
@@ -309,7 +321,15 @@ function color(id: string): string {
   return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
 }
 
+function updateAgent(id: string, agent: Space["agent"]): void {
+  const data = fixture.spaces.find(item => item.space.id === id)!;
+  data.space = { ...data.space, agent };
+  update();
+}
+
 export const actions: SidebarActions = {
+  stopAgent: id => updateAgent(id, null),
+  continueAgent: id => updateAgent(id, { ...activeSpace().space.agent!, paused: false }),
   activate(id) {
     for (const item of everyTab()) {
       updateTab(item.id, current => ({ ...current, active: current.id === id, unloaded: current.id === id ? false : current.unloaded, multiselected: false }));

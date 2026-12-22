@@ -1615,6 +1615,8 @@ def p0_16_glance_open_hide_expand(b: Any, fx: FixtureServer, ctx: ScenarioContex
 
     if ctx.negative:
         b.call("pref.set", name="glance.activation_modifiers", value="alt")
+        if ctx.is_open():  # Shift+click has its own switch in Open.
+            b.call("pref.set", name="peek.shift_click", value=False)
 
     ctx.step("step_1")
     t = b.call("tab.open", window=w1, url=fx.url("glance-src"), space=s1, foreground=True)["tab"]
@@ -2095,23 +2097,24 @@ def p0_23_command_bar_spaces(b: Any, fx: FixtureServer, ctx: ScenarioContext) ->
     w1, s1, l0 = bootstrap_start(b, fx)
 
     ctx.step("step_1")
-    s2 = b.call("space.create", window=w1, name="Work")["space"]
+    s2 = b.call("space.create", window=w1, name="Garden" if ctx.negative else "Work")["space"]
 
     ctx.step("after_2")
     b.call("input.key", window=w1, chord="Accel+T")
-    text = "Work" if ctx.negative else "` Work"
-    b.call("input.type", window=w1, text=text)
+    b.call("input.type", window=w1, text="Work")
     time.sleep(0.4)
-    ui2 = b.call("ui.state", window=w1)
-    ctx.assert_eq(ui2["urlbar"]["search_mode"], "spaces", "search_mode is spaces")
-    ctx.assert_eq(ui2["urlbar"]["query"].strip(), "Work", "query is 'Work' without token")
-    results = ui2["urlbar"]["results"]
-    ctx.assert_non_empty(results, "space search results non-empty")
-    ctx.assert_true(all(r["type"] == "space" for r in results), "every result has type space", actual=results)
-    ctx.assert_eq(results[0]["space"], s2, "first result space == S2")
+    urlbar = b.call("ui.state", window=w1)["urlbar"]
+    ctx.assert_eq(urlbar["search_mode"], None, "no search mode")
+    ctx.assert_eq(urlbar["query"], "Work", "query is 'Work'")
+    spaces = [r["space"] for r in urlbar["results"] if r["type"] == "space"]
+    ctx.assert_eq(spaces, [s2], "S2 is a normal result")
 
     ctx.step("after_3")
-    b.call("input.key", window=w1, chord="ArrowDown")
+    for _ in urlbar["results"]:
+        rows = b.call("ui.state", window=w1)["urlbar"]["results"]
+        if next(r for r in rows if r["selected"])["space"] == s2:
+            break
+        b.call("input.key", window=w1, chord="ArrowDown")
     b.call("input.key", window=w1, chord="Enter")
     wait_until(
         lambda: b.call("sidebar.tree", window=w1)["active_space"] == s2,

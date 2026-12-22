@@ -1,0 +1,78 @@
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -67,6 +67,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "content/public/browser/web_contents.h"
++#include "open/sidebar_store.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/crostini/crostini_util.h"
+@@ -153,6 +154,10 @@
+     exit_type_service->AddCrashAckCallback(base::BindOnce(
+         &SessionService::SetSavingEnabled, weak_factory_.GetWeakPtr(), true));
+   }
++  if (auto* store = open_desktop::SidebarStore::For(profile);
++      store && store->NeedsLastSession()) {
++    HoldLastSession(true);
++  }
+ }
+ 
+ SessionService::~SessionService() {
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -1054,6 +1054,17 @@
+ }
+ 
+ void SessionServiceBase::SetSavingEnabled(bool enabled) {
++  saving_allowed_ = enabled;
++  UpdateSavingEnabled();
++}
++
++void SessionServiceBase::HoldLastSession(bool hold) {
++  last_session_held_ = hold;
++  UpdateSavingEnabled();
++}
++
++void SessionServiceBase::UpdateSavingEnabled() {
++  const bool enabled = saving_allowed_ && !last_session_held_;
+   if (is_saving_enabled_ == enabled) {
+     return;
+   }
+@@ -1065,7 +1076,8 @@
+     // commands the previous session is going to be lost on exit).
+     CHECK(!did_save_commands_at_least_once_, base::NotFatalUntil::M163);
+     command_storage_manager()->ClearPendingCommands();
+-  } else {
++  } else if (!ProfileBrowserCollection::GetForProfile(profile())->IsEmpty()) {
++    // Without a window, a reset would replace the last session with nothing.
+     ScheduleResetCommands();
+   }
+ }
+--- a/chrome/browser/sessions/session_service_base.h
++++ b/chrome/browser/sessions/session_service_base.h
+@@ -75,6 +75,11 @@
+ 
+   Profile* profile() const { return profile_; }
+ 
++  // Keeps the last session on disk while Open still needs it. No command is
++  // saved until the hold ends, then the open windows are recorded in full. A
++  // hold can only start before the first command is saved.
++  void HoldLastSession(bool hold);
++
+   bool is_saving_enabled() const { return is_saving_enabled_; }
+ 
+   // Sets whether the window is visible on all workspaces or not.
+@@ -396,7 +401,12 @@
+   // emitted a metric since the last rebuild.
+   base::flat_set<SessionID> untracked_windows_recorded_;
+ 
++  void UpdateSavingEnabled();
++
+   bool is_saving_enabled_ = true;
++  // The two reasons to save nothing are independent of each other.
++  bool saving_allowed_ = true;
++  bool last_session_held_ = false;
+ 
+   bool did_save_commands_at_least_once_ = false;
+ 
