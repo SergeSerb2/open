@@ -7,7 +7,8 @@
 // test. A drop is one moveItems() call. The rows keep their gap until the model
 // with the new order arrives.
 
-import { Glide, kMotion, ListLayout, TileLayout, type Gap, type Into, type Tile } from "./drag-layout.js";
+import { Glide, kMotion, ListLayout, TileLayout } from "./drag-layout.js";
+import type { Gap, Into, Tile } from "./drag-layout.js";
 import type { DragOffer, Item, MoveTarget, SidebarActions, SidebarModel } from "./model.js";
 
 const kSlop = 5;
@@ -311,7 +312,7 @@ export class TabDrag {
     const card = new Card(shown, ids.length, press.x - rect.left, press.y - rect.top, rect.width, rect.height);
     this.begin({
       phase: "inside", ids, lead, folder: label, split: split !== null, card, section: row.closest('[data-open="tab-list"]') ? "normal" : "pinned",
-      title: ids.length > 1 ? `${ids.length} tabs` : label ? row.querySelector('[data-open="folder-name"]')!.textContent! : row.getAttribute("aria-label")!,
+      title: ids.length > 1 ? `${ids.length} tabs` : label ? row.querySelector('[data-open="folder-name"]')!.textContent : row.getAttribute("aria-label")!,
       startX: press.x, x: event.clientX, y: event.clientY, grabY: press.y - rect.top,
     });
     // Capture sends the events of the whole screen here. The click that
@@ -784,7 +785,7 @@ export class TabDrag {
     if (focused) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      void this.step(!up, (row.matches('[role="tab"]') ? row : row.parentElement!).dataset["id"]!);
+      void this.step(!up, (row.matches('[role="tab"]') ? row : row.parentElement!).dataset["id"]);
     } else if (event.key.startsWith("Page") && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
       event.preventDefault();
       void this.step(!up);
