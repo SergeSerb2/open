@@ -92,6 +92,8 @@ class SidebarUI : public ui::MojoWebUIController {
   static void AllowMenus(content::WebContents* contents,
                          BrowserWindowInterface* window);
   void RevealFolder(const std::string& id);
+  // Opens the dialog that creates a Space.
+  void NewSpace();
   void SetImplicitHover(bool hovered);
   void SetPresentation(bool card, bool concealed);
   void BeginTabEdit(const std::string& id, bool new_folder);

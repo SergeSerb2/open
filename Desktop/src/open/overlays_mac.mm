@@ -8,8 +8,6 @@
 #include "open/little_window.h"
 
 #import <AppKit/AppKit.h>
-#import <QuartzCore/QuartzCore.h>
-#import <objc/runtime.h>
 
 #include "base/functional/bind.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -87,29 +85,6 @@ bool HandleOverlayEvent(NSEvent* event) {
                  event.type == NSEventTypeLeftMouseDown ||
                      event.type == NSEventTypeRightMouseDown);
   return false;
-}
-
-// The native material lives inside the transparent WebContents and follows
-// its measured menu. AppKit composites the rest of the browser underneath.
-void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
-  NSView* web = contents->GetNativeView().GetNativeNSView();
-  NSVisualEffectView* material =
-      objc_getAssociatedObject(web, @selector(material));
-  if (!material) {
-    material = [[NSVisualEffectView alloc] init];
-    material.material = NSVisualEffectMaterialMenu;
-    material.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-    material.state = NSVisualEffectStateActive;
-    material.wantsLayer = YES;
-    material.layer.cornerRadius = 12;
-    material.layer.masksToBounds = YES;
-    [web addSubview:material positioned:NSWindowBelow relativeTo:nil];
-    objc_setAssociatedObject(web, @selector(material), material,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  }
-  const auto y =
-      web.isFlipped ? bounds.y() : NSHeight(web.bounds) - bounds.bottom();
-  material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
 }
 
 void RaiseNativeView(content::WebContents* contents) {

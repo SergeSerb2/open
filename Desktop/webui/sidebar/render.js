@@ -177,6 +177,10 @@ function liveFolderErrorTooltip(error) {
 function descendantTabs(items) {
     return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
 }
+// A Space without an icon shows the first letter of its name.
+function spaceIcon(space) {
+    return space.icon ?? [...space.name.trim()][0]?.toUpperCase() ?? "";
+}
 function createSpaceButton(id) {
     const button = el("button", "space-button", { "data-id": id });
     button.append(el("span", "space-button-icon"));
@@ -184,13 +188,12 @@ function createSpaceButton(id) {
 }
 function updateSpaceButton(button, space, active) {
     toggle(button, "active", active);
-    toggle(button, "no-icon", space.icon === null);
     toggle(button, "locked", !!space.locked);
     toggle(button, "agent", !!space.agent);
     setAttr(button, "aria-label", space.name + (space.locked ? ", locked" : "") +
         (space.agent ? `, ${space.agent.name} works here` : ""));
     setAttr(button, "aria-pressed", String(active));
-    setText(button.firstElementChild, space.icon ?? "");
+    setText(button.firstElementChild, spaceIcon(space));
 }
 // Firefox fades a tab label only when it overflows (textoverflow); a Space
 // list gets its scrollbar and end space only when it overflows. Reads come
@@ -669,8 +672,7 @@ export function mountSidebar(sidebar, actions) {
                 : active && model.authPending ? "Waiting for verification…" : "This Space is locked");
             toggle(view.unlock, "disabled", active && !!model.authPending);
             setText(view.name, space.name);
-            setText(view.icon, space.icon ?? "");
-            toggle(view.icon, "no-icon", space.icon === null);
+            setText(view.icon, spaceIcon(space));
             setTheme(view.space, page.theme);
         });
         setTheme(mediaControls.element, activePage.theme);

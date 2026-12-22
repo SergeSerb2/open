@@ -119,11 +119,13 @@
 #include "open/peek.h"
 #include "open/protected_media.h"
 #include "open/shortcuts.h"
+#include "open/space_colors.h"
 #include "open/space_routing.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/updates.h"
+#include "open/urlbar.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -2094,10 +2096,6 @@ void Panel::ReadRendered(RenderReply reply) {
     page_->ReadRendered(std::move(read));
 }
 
-#if BUILDFLAG(IS_MAC)
-void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds);
-#endif
-
 void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
   if (kind_ == "library") {
     const int w =
@@ -2112,10 +2110,6 @@ void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {
 #if BUILDFLAG(IS_MAC)
   if (kind_ == "little" || kind_ == "app-menu")
     RaiseNativeView(web_contents());
-  if (kind_ == "app-menu" && !rects.empty()) {
-    const auto& r = *rects.front();
-    SetMenuMaterial(web_contents(), gfx::RectF(r.x, r.y, r.width, r.height));
-  }
 #endif
 }
 
@@ -2672,7 +2666,7 @@ void Panel::HandleLibraryCommand(const std::string& action,
         !IsLibrarySection(profile_, "spaces"))
       return std::move(callback).Run(JsonError("no-browser"));
     auto& spaces = WindowSpaces::From(browser);
-    if (action == "spaces.create" || action == "spaces.rename" ||
+    if (action == "spaces.new" || action == "spaces.rename" ||
         action == "spaces.remove" || action == "spaces.move_tab" ||
         action == "spaces.reorder") {
       if (auto reason = SidebarRefusal(browser); !reason.empty())
@@ -2693,18 +2687,14 @@ void Panel::HandleLibraryCommand(const std::string& action,
         weak->Dismiss();
       return;
     }
-    if (action == "spaces.create") {
-      const auto* name = data.FindString("name");
-      const auto* icon = data.FindString("icon");
-      std::string label = name ? *name : "New Space";
-      std::optional<std::string> opt_icon =
-          icon && !icon->empty() ? std::optional<std::string>(*icon)
-                                 : std::nullopt;
-      if (!ValidSpace(label, opt_icon) || profile_->IsOffTheRecord())
-        return std::move(callback).Run(JsonError("invalid-space"));
-      std::string id = spaces.Create(browser, std::move(label), opt_icon);
-      Update();
-      return std::move(callback).Run(JsonOk(Dict().Set("id", id)));
+    if (action == "spaces.new") {
+      auto* view = BrowserView::GetBrowserViewForBrowser(browser);
+      auto weak = weak_.GetWeakPtr();
+      std::move(callback).Run(JsonOk());
+      if (weak)
+        weak->Dismiss();
+      Urlbar::Run(view, "new-space");
+      return;
     }
     if (action == "spaces.rename") {
       const auto* id = data.FindString("id");
@@ -3546,22 +3536,11 @@ void Panel::Activate(const std::string& id) {
       unsigned rgb;
       if (id.size() != 6 || !base::HexStringToUInt(id, &rgb))
         return;
-      auto color = SkColorSetA(rgb, 255);
-      ThemeServiceFactory::GetForProfile(profile)->SetUserColor(color);
+      ThemeServiceFactory::GetForProfile(profile)->SetUserColor(
+          SkColorSetA(rgb, 255));
       auto& spaces = WindowSpaces::From(browser);
       auto* space = spaces.Find(spaces.active());
-      auto channels = base::ListValue()
-                          .Append(int(SkColorGetR(color)))
-                          .Append(int(SkColorGetG(color)))
-                          .Append(int(SkColorGetB(color)));
-      auto primary = base::DictValue()
-                         .Set("isPrimary", true)
-                         .Set("c", std::move(channels));
-      space->theme_json =
-          base::WriteJson(base::DictValue().Set(
-                              "gradientColors",
-                              base::ListValue().Append(std::move(primary))))
-              .value();
+      space->theme_json = SpaceTheme(rgb);
       if (SidebarRefusal(browser).empty())
         spaces.UpdateSpace(browser, *space);
       accent_ = "#" + id;

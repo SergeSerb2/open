@@ -57,7 +57,6 @@
 #include "ui/base/dragdrop/os_exchange_data_provider.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
-#include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/display/screen.h"
@@ -113,7 +112,8 @@ class Preview : public views::View {
   // views::View:
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
-    const SkColor color = GetColorProvider()->GetColor(ui::kColorSysPrimary);
+    const SkColor color =
+        ThemeColor(space_theme::kSky, IsDarkTheme(GetNativeTheme()));
     SetBackground(views::CreateRoundedRectBackground(SkColorSetA(color, 0x40),
                                                      kPreviewRadius));
     SetBorder(views::CreateRoundedRectBorder(2, kPreviewRadius, color));
@@ -400,7 +400,7 @@ gfx::ImageSkia Picture(BrowserView* view,
   gfx::Canvas canvas(size, scale, /*is_opaque=*/false);
   cc::PaintFlags flags;
   flags.setAntiAlias(true);
-  flags.setColor(dark ? SkColorSetRGB(58, 58, 60) : SK_ColorWHITE);
+  flags.setColor(ThemeColor(space_theme::kSail, dark));
   canvas.DrawRoundRect(gfx::Rect(size), kPreviewRadius, flags);
 
   gfx::Rect text(size);
@@ -433,8 +433,7 @@ gfx::ImageSkia Picture(BrowserView* view,
     }
   }
   canvas.DrawStringRect(title, gfx::FontList(),
-                        dark ? SK_ColorWHITE : SkColorSetRGB(0x15, 0x14, 0x1a),
-                        text);
+                        ThemeColor(space_theme::kInk, dark), text);
   return gfx::ImageSkia::CreateFromBitmap(canvas.GetBitmap(), scale);
 }
 

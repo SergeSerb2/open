@@ -16,7 +16,8 @@ column can be compared with the reference captures.
 
 | File | License | Purpose |
 | --- | --- | --- |
-| `tokens.css` | MPL-2.0 | `--open-*` tokens: Zen's theme formulas (`light-dark()`, `color-mix()`), renamed from `--zen-*`. |
+| `tokens.css` | MPL-2.0 | `--open-*` tokens for every page of the browser. Colors and materials are ours (`brand/lift/README.md`); shape, layout and motion come from Zen. |
+| `cloths.ts` | Open | The eight named colors of a new Space, and their picker. |
 | `sidebar.css` | MPL-2.0 | Layout and components, ported rule by rule. Each block names its Zen source rule. |
 | `folder-icon.ts` | MPL-2.0 | The folder icon (back sheet, front sheet, dots). |
 | `model.ts` | Open | The snapshot the browser sends (`SidebarModel`) and the actions the sidebar sends back (`SidebarActions`). |
@@ -147,7 +148,8 @@ captures; compact-mode, glance, space-switch and split-view have no kit
 view.) Each one copies a reference capture: the same rows, the same order
 and the same titles as the kit, with "Ben" in place of the reference
 product's name. Three more states are ported from source and have no capture:
-`essentials-selected`, `folders` and `spaces`. Clicks change the fixture and
+`essentials-selected`, `folders` and `spaces`. `cloths` shows five Spaces with
+our colors. The captures have Zen's colors, so compare shapes only. Clicks change the fixture and
 render again: activate, close (button or middle click), New Tab, Clear, reset
 pin, pinned unload, folder toggle and Space switch.
 
