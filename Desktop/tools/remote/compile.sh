@@ -16,6 +16,12 @@ export GRIT_DISABLE_MULTIPROCESSING=1
 mkdir -p "$log"
 cd src
 cmp "$kit/args.gn" out/Open/args.gn
+if [[ -f "$kit/shared-m5" ]]; then
+  cmp "$kit/shared.py" out/Open/open-link.py
+  grep -Fq 'open-link.py link' out/Open/toolchain.ninja
+  find out/Open -name '*.ninja' -type f -print0 |
+    xargs -0 awk '/^[[:space:]]+pool[[:space:]]*=/ {print FILENAME; exit 1}'
+fi
 # Siso creates a separate semaphore per Ninja pool, capped by local_jobs.
 # Mac GN declares action, apple_bundle and link. The other three slots
 # are default, console and scanner. Reject rules which would route local

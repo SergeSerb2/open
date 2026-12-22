@@ -50,7 +50,7 @@ def checkout_source(directory, cache):
             p.wait()
 
 
-def wait_before_wave(limit):
+def wait_before_wave(directory, shared):
     # Avoid paying for idle workers before the M5 can start. guard.py
     # repeats this check after the exclusive ticket has been granted.
     while True:
@@ -60,7 +60,12 @@ def wait_before_wave(limit):
         load, free, pressure = map(float, stats.split())
         if free < 45 * 2**30:
             raise SystemExit("M5 below 45 GiB")
-        if pressure < 2 and load < limit:
+        if shared:
+            memory = int(mac(f"/opt/homebrew/bin/python3 {directory}/kit/shared.py free"))
+            print("memory free", memory, "percent", flush=True)
+            if pressure == 1 and load < 16 and memory >= 45:
+                return
+        elif pressure < 2 and load < 12:
             return
         print("waiting before wave", pressure, load, flush=True)
         time.sleep(30)
@@ -134,6 +139,10 @@ def main():
     parser.add_argument("--bootstrap", action="store_true", help="populate --cache on a fresh sandbox")
     parser.add_argument("--budget-start", type=int, help="initial boat creditUsedSeconds for this task")
     parser.add_argument("--workers", type=int, choices=range(1, 12), default=10)
+    parser.add_argument("--shared-m5", action="store_true",
+                        help="use two local slots and gate the Mac framework link on free memory")
+    parser.add_argument("--local-reference", type=Path,
+                        help="SHA-256 manifest from a previous local comparison on this M5")
     parser.add_argument("--m1", action="store_true", help="copy and verify the app on m1-dev")
     parser.add_argument("--flows", action="store_true",
                         help="check tab close and restart, sidebar state and Archive on the M5")
@@ -158,6 +167,15 @@ def main():
          "Desktop/tests/e2e"]))
     mac(f"tar -xf - -C {directory}/kit", input=subprocess.check_output(
         ["tar", "-C", KIT, "--exclude=__pycache__", "-cf", "-", "."]))
+    if args.shared_m5:
+        mac(f"touch {directory}/kit/shared-m5")
+    if args.local_reference:
+        manifest = args.local_reference.read_text()
+        lines = manifest.splitlines()
+        if len(lines) != 4 or not all(re.fullmatch(
+                r"[0-9a-f]{64}  obj/third_party/angle/\w+/\w+\.o", line) for line in lines):
+            parser.error("expected four local ANGLE object hashes")
+        mac(f"cat > {directory}/kit/local.sha256", input=manifest.encode())
     baseline = args.budget_start
     if baseline is None and (args.bootstrap or args.stage != "prepare"):
         baseline = json.loads(boat("billing"))["limits"]["creditUsedSeconds"]
@@ -174,11 +192,13 @@ def main():
     if args.stage == "prepare":
         return
     if args.stage == "owned":
-        wait_before_wave(12)
+        wait_before_wave(directory, args.shared_m5)
         with wave(args.workers, 2 * 3600, args.cache, baseline):
             ticket("compile", directory, "owned", f"{directory}/owned")
         return
     proof_hash = hashlib.sha256()
+    if args.shared_m5:
+        proof_hash.update((KIT / "shared.py").read_bytes())
     for path in [KIT / f for f in ("args.gn", "compile.sh", "compare.sh", "guard.py",
                                    "verify-remote.py", "clang_remote_wrapper",
                                    "rewrapper_mac.cfg", "setup-node.sh", "nativelink-worker.json5")]:
@@ -186,13 +206,13 @@ def main():
     proof_hash.update(subprocess.check_output(["git", "show", sha + ":Desktop/VERSIONS"]))
     proof = "climb/proven-" + proof_hash.hexdigest()
     if args.stage == "proof" or mac(f"test -f {proof} && echo yes || echo no") != "yes":
-        wait_before_wave(12)
+        wait_before_wave(directory, args.shared_m5)
         with wave(1, 3600, args.cache, baseline):
             ticket("compile", directory, "proof", f"{directory}/proof")
         ticket("compare", directory, f"{directory}/proof")
         mac(f"echo {directory} > {proof}")
     if args.stage == "build":
-        wait_before_wave(12)
+        wait_before_wave(directory, args.shared_m5)
         with wave(args.workers, 4 * 3600, args.cache, baseline):
             ticket("compile", directory, "build", f"{directory}/build")
     failures = []
@@ -205,7 +225,7 @@ def main():
     if args.m1:
         copy_to_m1(directory)
     if args.incrementals:
-        wait_before_wave(12)
+        wait_before_wave(directory, args.shared_m5)
         with wave(1, 3600, args.cache, baseline):
             for kind in ("cpp", "webui"):
                 ticket("incremental", directory, kind, f"{directory}/{kind}")
