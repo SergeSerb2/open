@@ -248,7 +248,7 @@ function importChoices(model: PanelModel, content: HTMLElement) {
     content.append(group);
   }
   if (model.message || model.busy) {
-    const status = element('p', model.busy ? 'Reading profiles…' : model.message);
+    const status = element('p', model.busy ? 'Reading profiles…' : model.message, 'note');
     status.role = 'status';
     content.append(status);
   }
@@ -471,9 +471,17 @@ function welcome(model: PanelModel, previous?: string) {
   const stages = {
     found: 'This is what we found. Choose what to import.',
     progress: 'Keep this window open until the import ends.',
-    result: 'Imported tabs load when you open them.',
+    result: transfer?.failed?.length ? 'To try again, open Settings and choose Import.' :
+        transfer?.added?.tabs || transfer?.added?.pins ? 'Imported tabs load when you open them.' :
+                                                         'The import is complete.',
   };
-  side.append(back, ...(transfer?.only ? [] : [progress]), heading,
+  if (transfer?.only) {
+    // The empty row keeps the heading in place.
+    progress.replaceChildren();
+    progress.role = 'none';
+    progress.ariaLabel = null;
+  }
+  side.append(back, progress, heading,
               element('p', transfer?.stage ? stages[transfer.stage] :
                           transfer?.only   ? 'Choose the browser to import from.' :
                                              descriptions[model.section]));

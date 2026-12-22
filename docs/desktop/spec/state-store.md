@@ -15,6 +15,8 @@ Containers stay in the profile prefs. `TabStripModel` is the only owner of live 
 
 **Damaged file.** It becomes `Open Sidebar.damaged-<time>`, the last good copy is used, and the event is logged as an error. If both copies are damaged, both are kept, the event is logged, and the sidebar starts empty. The old session is not used as a substitute.
 
+**Imports.** `SidebarStore::Add()` adds the rows of an import to the current snapshot in one write, and shows the new Spaces and folders. The tabs follow in short tasks. No snapshot is written until `FinishAdd()`, because it would drop the pins that are not live yet. If the import stops, or the browser ends, the store inserts the missing pins, as it does at start. Normal tabs that were not inserted are not in the store: import again to add them.
+
 **Write moments.**
 
 - 250 ms after a change (coalesced).
