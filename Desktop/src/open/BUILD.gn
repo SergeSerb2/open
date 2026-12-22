@@ -43,7 +43,7 @@ source_set("ui") {
 # Cocoa code that calls them.
 source_set("menu_bar_header") {
   public = [ "menu_bar.h" ]
-  public_deps = [ "//ui/gfx" ]
+  public_deps = [ "//ui/gfx:native_ui_types" ]
 }
 
 source_set("surfaces") {

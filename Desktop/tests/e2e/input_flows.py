@@ -360,6 +360,7 @@ class Flows(UrlbarFlows):
 
     def check_menu_bar_popup(self):
         if not MAC:
+            print("menu_bar_popup: macOS only, nothing checked")
             return
         tab = self.page("opener")
         before = {w["id"] for w in self.call("window.list")}
@@ -369,9 +370,11 @@ class Flows(UrlbarFlows):
         self.click(tab, "#b")
 
         def opened():
-            return [w["id"] for w in self.call("window.list") if w["id"] not in before]
+            return [w for w in self.call("window.list") if w["id"] not in before]
 
-        popup = wait_until(opened, timeout=8, what="popup window")[0]
+        window = wait_until(opened, timeout=8, what="popup window")[0]
+        assert window["kind"] == "popup", window
+        popup = window["id"]
         tabs = len(flatten_tree_tabs(self.tree()))
         self.call("window.focus", window=popup)
         self.call("ui.menu_bar", window=popup, item="new-tab")
@@ -385,7 +388,7 @@ class Flows(UrlbarFlows):
 
     def check_menu_bar_locked(self):
         if not MAC or not self.state()["space_lock"]["supported"]:
-            print("menu_bar_locked: no Space Lock in this build, nothing checked")
+            print("menu_bar_locked: needs macOS and Space Lock, nothing checked")
             return
         self.page("home")
         # Negative control: the item runs while the Space is unlocked.
