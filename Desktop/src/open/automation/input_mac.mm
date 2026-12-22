@@ -11,6 +11,7 @@
 #import "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "open/overlays.h"
@@ -20,6 +21,7 @@
 #include "ui/base/base_window.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 
@@ -307,6 +309,45 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   return DispatchMacClick(
       window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), point, args,
       true);
+}
+
+base::DictValue MacScreenGeometry(BrowserView* view) {
+  NSWindow* window = view->GetNativeWindow().GetNativeNSWindow();
+  NSScreen* screen = window.screen;
+  auto* host = views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(
+      view->GetNativeWindow());
+  auto* bridge = host ? host->GetInProcessNSWindowBridge() : nullptr;
+  return base::DictValue()
+      .Set("transitioning", bridge && bridge->in_fullscreen_transition())
+      .Set("window_top", NSMaxY(screen.frame) - NSMaxY(window.frame))
+      .Set("safe_top", screen.safeAreaInsets.top)
+      .Set("screen_height", NSHeight(screen.frame))
+      .Set("reveal_inset", FullscreenTopInset(view))
+      .Set("native_fullscreen",
+           (window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+}
+
+base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view ? view->browser_widget() : nullptr;
+  if (!widget || widget->IsClosed())
+    return Error("no_such_window", "Window closed");
+  NSWindow* native = widget->GetNativeWindow().GetNativeNSWindow();
+  NSView* content = native.contentView;
+  const NSPoint local = NSMakePoint(
+      point.x(),
+      content.isFlipped ? point.y() : NSHeight(content.bounds) - point.y());
+  HandleOverlayEvent([NSEvent
+      mouseEventWithType:NSEventTypeMouseMoved
+                location:[content convertPoint:local toView:nil]
+           modifierFlags:0
+               timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:native.windowNumber
+                 context:nil
+             eventNumber:0
+              clickCount:0
+                pressure:0]);
+  return Success();
 }
 
 base::DictValue ChooseMenuBarItem(std::string_view item) {

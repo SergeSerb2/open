@@ -45,8 +45,12 @@ struct FrameMode {
   int library_width = 0;
 };
 FrameMode GetFrameMode(views::View* view);
+// A Mac browser fullscreen window keeps its sidebar. Content fullscreen
+// never participates in sidebar layout or edge tracking.
+bool UsesSidebarLayout(BrowserView* view);
 #if BUILDFLAG(IS_MAC)
 int CaptionWidth(BrowserView* view);
+int FullscreenTopInset(views::View* view);
 base::ListValue WindowButtonFrames(BrowserView* view);
 #endif
 class Panels;

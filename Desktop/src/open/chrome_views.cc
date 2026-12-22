@@ -479,7 +479,7 @@ class WindowFrameBackground : public FrameBackground {
     const bool dark = IsDarkTheme(view->GetNativeTheme());
 
     auto* multi = browser_view_->multi_contents_view();
-    if (!multi || !multi->GetVisible() || browser_view_->IsFullscreen())
+    if (!multi || !multi->GetVisible() || !UsesSidebarLayout(browser_view_))
       return;
 
     const SkColor shadow = SkColorSetARGB(0x3d, 0x00, 0x00, 0x00);
@@ -856,6 +856,14 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     SetVisible(false);
   }
 
+#if BUILDFLAG(IS_MAC)
+  void DidToggleFullscreenModeForTab(bool, bool) override {
+    auto* widget = browser_view_->browser_widget();
+    if (widget && !widget->IsClosed())
+      Refresh();
+  }
+#endif
+
   void OnBoundsChanged(const gfx::Rect&) override { SizeTools(); }
 
   void OnPaintBackground(gfx::Canvas* canvas) override {
@@ -1120,7 +1128,11 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     developer_ = contents && site_control::DeveloperMode(profile, contents);
     if (!developer_)
       ClosePortrait();
-    SetVisible(contents && (is_in_split_ || developer_));
+    bool visible = contents && (is_in_split_ || developer_);
+#if BUILDFLAG(IS_MAC)
+    visible = visible && !contents->IsFullscreen();
+#endif
+    SetVisible(visible);
     if (!GetVisible())
       return;
     SetPreferredSize(
