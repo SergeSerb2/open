@@ -67,6 +67,7 @@
 #include "open/menu_bar.h"
 #include "open/panels.h"
 #include "open/peek.h"
+#include "open/peek_stack.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/surfaces.h"
@@ -98,7 +99,6 @@
 #if defined(USE_AURA)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
-#include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
@@ -863,9 +863,7 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
     // shortcut handling is suspended this fails, and the next window activation
     // tries again.
     const auto binding = FindEffectiveShortcut(profile, "new-little-window");
-    const ui::Accelerator key(
-        binding ? static_cast<ui::KeyboardCode>(binding->code) : ui::VKEY_UNKNOWN,
-        ui::WebEventModifiersToEventFlags(binding ? binding->modifiers : 0));
+    const ui::Accelerator key = binding ? binding->Key() : ui::Accelerator();
     if (registered_ && key != key_) {
       listener->UnregisterAccelerators(this);
       registered_ = false;
@@ -1379,7 +1377,7 @@ class Host : public views::View,
         base::BindOnce(
             [](base::WeakPtr<BrowserWindowInterface> window, std::string tab) {
               if (window)
-                UndoPeek(window.get(), tab);
+                PeekStack::Undo(window.get(), tab);
             },
             window()->GetWeakPtr(), tab));
   }

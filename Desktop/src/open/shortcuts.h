@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/types/expected.h"
+#include "ui/base/accelerators/accelerator.h"
 
 class Profile;
 
@@ -42,6 +43,8 @@ struct Binding {
   bool locked;
   int command;
   std::string Chord(bool display = false) const;
+  // `modifiers` has Blink's bits. Views uses other values.
+  ui::Accelerator Key() const;
 };
 
 std::span<const Binding> RegisteredShortcuts();

@@ -134,6 +134,7 @@ source_set("sidebar_file") {
 
 source_set("tab_data") {
   sources = [
+    "peek_stack.h",
     "sidebar_store.h",
     "space_lock.h",
     "tab_data.cc",
@@ -184,6 +185,7 @@ source_set("tab_actions") {
     "device_sync.h",
     "peek.cc",
     "peek.h",
+    "peek_stack.cc",
     "share.cc",
     "share.h",
     "shortcuts.cc",

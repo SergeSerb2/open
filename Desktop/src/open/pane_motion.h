@@ -100,6 +100,7 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
     Item& operator=(Item&&);
     ~Item();
     std::unique_ptr<views::ViewTracker> view;
+    // Of a pane or a ghost.
     std::string tab;
     Look from;
     Look to;
@@ -122,10 +123,11 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
 
   bool Fresh() const;
   void Start();
-  void Finish(bool in_layout = false);
+  void Finish();
+  // The panes that move got another tab or another place.
+  bool Superseded() const;
   void UpdatePeekViews();
-  template <typename T>
-  void Remove(raw_ptr<T>& view);
+  void Remove(views::ViewTracker& view);
   Look At(const Item& item, double progress) const;
   Look LookOf(const views::View* view) const;
   static void Show(views::View* view, const Look& look);
@@ -140,6 +142,7 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   views::View* AddGhost(Seen& seen, bool above);
   views::View* Foreground() const;
   std::string TabIn(const Pane& pane) const;
+  std::string TabIn(const views::View* container) const;
 
   base::WeakPtr<BrowserWindowInterface> window_;
   raw_ptr<views::View> contents_;
@@ -161,8 +164,9 @@ class PaneMotion : public views::View, public views::AnimationDelegateViews {
   std::vector<Item> items_;
   gfx::Tween::Type curve_ = gfx::Tween::LINEAR;
   gfx::LinearAnimation animation_;
-  raw_ptr<Shadow> shadow_ = nullptr;
-  raw_ptr<Plate> plate_ = nullptr;
+  // The page area owns these, and can destroy them first.
+  views::ViewTracker shadow_;
+  views::ViewTracker plate_;
   std::string plate_tab_;
 };
 
