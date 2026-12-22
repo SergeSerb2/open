@@ -1054,6 +1054,18 @@ class Flows:
             timeout=15,
             what="31 completed downloads and Review/Delete buttons shown in Library",
         )
+        # A completed row shows the icon that the system gives this file.
+        wait_until(
+            lambda: self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js="""[...document.querySelectorAll(
+                          ".download-row[data-state='complete'] .dl-file img")]
+                      .some(i => i.complete && i.naturalWidth >= 32)""",
+            ),
+            timeout=10,
+            what="a file icon in a completed Library row",
+        )
         # Library must offer no Keep button anywhere.
         has_keep = self.call(
             "page.eval",

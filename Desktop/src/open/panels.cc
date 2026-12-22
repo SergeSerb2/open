@@ -1698,6 +1698,12 @@ std::string Panel::BuildLibraryPayload() const {
                  download::DownloadItem::InsecureDownloadStatus::BLOCK);
         d.Set("needs_answer", needs_answer);
         d.Set("file_group", FileGroupForName(filename));
+        if (const base::FilePath& path = item->GetTargetFilePath();
+            !path.empty()) {
+          d.Set("icon_url",
+                "chrome://fileicon/?iconsize=normal&scale=2x&path=" +
+                    base::EscapeQueryParamValue(path.AsUTF8Unsafe(), false));
+        }
         items.Append(std::move(d));
       }
     }

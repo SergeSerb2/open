@@ -60,6 +60,7 @@ interface DownloadEntry {
   can_resume: boolean;
   needs_answer?: boolean;
   file_group: string;
+  icon_url?: string;
 }
 
 interface MediaItem {
@@ -963,8 +964,18 @@ function updateDownloadsView(): void {
         !item.needs_answer) {
       row.appendChild(makeProgressRing(item.percent));
     } else {
-      const iconWrap = el('div', 'dl-ring');
-      iconWrap.appendChild(svgIcon('downloads', 18));
+      const iconWrap = el('div', 'dl-file');
+      const glyph = svgIcon('downloads', 18);
+      if (item.icon_url) {
+        const fileIcon = el('img', '');
+        fileIcon.alt = '';
+        fileIcon.draggable = false;
+        fileIcon.addEventListener('error', () => fileIcon.replaceWith(glyph));
+        fileIcon.src = item.icon_url;
+        iconWrap.appendChild(fileIcon);
+      } else {
+        iconWrap.appendChild(glyph);
+      }
       row.appendChild(iconWrap);
     }
 
