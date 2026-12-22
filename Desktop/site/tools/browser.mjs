@@ -35,7 +35,7 @@ export async function launch(url, {x = 0, y = 33, width = 1440, height = 900, he
   const child = spawn(process.env.CHROME, [
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-sync',
     '--disable-component-update', '--disable-background-networking', '--password-store=basic', '--use-mock-keychain',
-    '--disable-search-engine-choice-screen', '--test-type', ...(headless ? ['--headless=new'] : []),
+    '--disable-search-engine-choice-screen', '--disable-infobars', '--test-type', ...(headless ? ['--headless=new'] : []),
     ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
     `--window-position=${x},${y}`, `--window-size=${width},${height}`, ...flags, headless ? url : `--app=${url}`], {stdio: 'ignore'});
   const file = join(profile, 'DevToolsActivePort');

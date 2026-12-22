@@ -1,5 +1,5 @@
 // Rides through the page in a real window with real wheel events, and measures every frame:
-// CHROME=... node tools/ride.mjs <dist> [width] [height]
+// CHROME=... node tools/ride.mjs <dist> [width] [height] [scale]
 // Run it on a Mac with a free screen: a headless or a busy computer proves nothing about speed.
 import {execSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
@@ -48,12 +48,16 @@ const load = () => execSync('uptime').toString().replace(/.*averages?: /, '').tr
 const ease = f => f * f * f * (f * (f * 6 - 15) + 10);
 
 // The seconds the ride rests at each stop, and the seconds to the next one.
-export const REST = [2.6, 3.4, 1.3, 1.3, 1.4, 1.5, 1.2, 1.1, 1.3, 3], WAY = [1.7, 3.6, 1.9, 1.9, 1.7, 1.7, 1.9, 1.9, 2.4];
+export const REST = [4.7, 3.4, 1.2, 1.2, 1.3, 1.4, 1.2, 1, 1.2, 2.8], WAY = [1.7, 3.6, 1.9, 1.9, 1.7, 1.7, 1.9, 1.9, 2.4];
 
-export async function ride(dist, {width = 1440, height = 900, begin = async () => {}, end = async () => {}} = {}) {
+export async function ride(dist, {width = 1440, height = 900, scale = 1, begin = async () => {}, end = async () => {}} = {}) {
   const server = await serve(dist), before = load();
-  const browser = await launch('about:blank', {x: 30, y: 38, width, height: height + 32, headless: false, flags: ['--mute-audio']}), {page, js} = browser;
+  const browser = await launch(`http://127.0.0.1:${server.port}/robots.txt`, {x: 30, y: 38, width: Math.round(width * scale), height: Math.round(height * scale) + 32, headless: false, flags: ['--mute-audio']}), {page, js} = browser;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: PROBE});
+  // A page larger than the screen is made smaller to fit into the window.
+  if (scale < 1) {
+    await page.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 0, mobile: false, scale});
+  }
   await page.send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
   while (!await js('document.documentElement.classList.contains("ready")').catch(() => false)) {
     await wait(50);
@@ -83,12 +87,9 @@ export async function ride(dist, {width = 1440, height = 900, begin = async () =
       page.send('Input.dispatchMouseEvent', {type: 'mouseWheel', x: width * .5, y: height * .3, deltaX: 0, deltaY: step});
     }
     // At the Spaces the visitor tries another color set, and goes back.
-    const turn = [marks[2][0] + .5, marks[2][0] + 1.9][dyed];
+    const turn = [marks[2][0] + .3, marks[2][0] + 2][dyed];
     if (cloths && t > turn) {
-      const [x, y] = await js(`(() => { const b = document.querySelectorAll('.cloths label')[${[1, 0][dyed++]}].getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        page.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
-      }
+      js(`document.querySelectorAll('.cloths input')[${[1, 0][dyed++]}].click()`);
     }
     await wait(6);
   }
@@ -103,8 +104,8 @@ export async function ride(dist, {width = 1440, height = 900, begin = async () =
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [dist, width, height] = process.argv.slice(2);
-  for (const [name, value] of Object.entries(await ride(dist, {width: +(width ?? 1440), height: +(height ?? 900)}))) {
+  const [dist, width, height, scale] = process.argv.slice(2);
+  for (const [name, value] of Object.entries(await ride(dist, {width: +(width ?? 1440), height: +(height ?? 900), scale: +(scale ?? 1)}))) {
     console.log(name.padEnd(8), JSON.stringify(value));
   }
 }
