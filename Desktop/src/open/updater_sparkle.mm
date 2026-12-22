@@ -2,10 +2,16 @@
 
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <Sparkle/Sparkle.h>
+#include <membership.h>
+#include <signal.h>
+#include <sys/acl.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <uuid/uuid.h>
 
 namespace {
 
@@ -70,14 +76,62 @@ BOOL IsIntact(NSURL* app) {
   return intact;
 }
 
+// Locks the installed app: nothing can move, swap or delete it. Sparkle's
+// installer swaps the app as soon as the app has gone, whatever the reason. So
+// the app stays locked while an installer can hold an update that did not pass
+// our check. macOS enforces the lock, so it also holds after a crash or a
+// shutdown. It is the entry "everyone deny delete" on the app's folder, which
+// macOS itself uses for the standard folders of a home folder.
+BOOL SetLocked(BOOL locked) {
+  constexpr gid_t kEveryone = 12;
+  uuid_t everyone;
+  if (mbr_gid_to_uuid(kEveryone, everyone) != 0) {
+    return NO;
+  }
+  const char* app = NSBundle.mainBundle.bundlePath.fileSystemRepresentation;
+  acl_t acl = acl_get_file(app, ACL_TYPE_EXTENDED) ?: acl_init(1);
+  acl_entry_t entry = nullptr;
+  acl_entry_t lock = nullptr;
+  for (int next = ACL_FIRST_ENTRY; !lock && acl_get_entry(acl, next, &entry) == 0;
+       next = ACL_NEXT_ENTRY) {
+    acl_tag_t tag;
+    acl_permset_mask_t permissions;
+    void* who = acl_get_qualifier(entry);
+    if (who && uuid_compare(static_cast<const unsigned char*>(who), everyone) == 0 &&
+        acl_get_tag_type(entry, &tag) == 0 && tag == ACL_EXTENDED_DENY &&
+        acl_get_permset_mask_np(entry, &permissions) == 0 &&
+        permissions == ACL_DELETE) {
+      lock = entry;
+    }
+    acl_free(who);
+  }
+  BOOL done = YES;
+  if (locked && !lock) {
+    done = acl_create_entry_np(&acl, &lock, ACL_FIRST_ENTRY) == 0 &&
+           acl_set_tag_type(lock, ACL_EXTENDED_DENY) == 0 &&
+           acl_set_qualifier(lock, everyone) == 0 &&
+           acl_set_permset_mask_np(lock, ACL_DELETE) == 0 &&
+           acl_set_file(app, ACL_TYPE_EXTENDED, acl) == 0;
+  } else if (!locked && lock) {
+    done = acl_delete_entry(acl, lock) == 0 &&
+           acl_set_file(app, ACL_TYPE_EXTENDED, acl) == 0;
+  }
+  acl_free(acl);
+  return done;
+}
+
+NSURL* SparkleCache(NSString* folder) {
+  return [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+                                               inDomains:NSUserDomainMask].firstObject
+      URLByAppendingPathComponent:
+          [NSString stringWithFormat:@"%@/org.sparkle-project.Sparkle/%@",
+                                     NSBundle.mainBundle.bundleIdentifier, folder]];
+}
+
 // Sparkle's installer keeps the unpacked app in its own cache until it swaps.
 NSURL* StagedApp() {
   NSFileManager* files = NSFileManager.defaultManager;
-  NSURL* root = [[files URLsForDirectory:NSCachesDirectory
-                               inDomains:NSUserDomainMask].firstObject
-      URLByAppendingPathComponent:
-          [NSString stringWithFormat:@"%@/org.sparkle-project.Sparkle/Installation",
-                                     NSBundle.mainBundle.bundleIdentifier]];
+  NSURL* root = SparkleCache(@"Installation");
   NSURL* newest = nil;
   NSDate* newest_date = nil;
   auto children = ^(NSURL* folder) {
@@ -117,11 +171,30 @@ BOOL IsStagedIntact(NSString* build) {
          IsIntact(app);
 }
 
-BOOL CanReplaceApp() {
-  NSString* app = NSBundle.mainBundle.bundlePath;
+// Sparkle's installer is a launchd job. It ends here and now, also if it hangs.
+void KillInstaller() {
+  NSString* label = [NSBundle.mainBundle.bundleIdentifier
+      stringByAppendingString:@"-sparkle-updater"];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  NSDictionary* job = CFBridgingRelease(
+      SMJobCopyDictionary(kSMDomainUserLaunchd, (__bridge CFStringRef)label));
+#pragma clang diagnostic pop
+  if (const pid_t installer = [job[@"PID"] intValue]; installer > 0) {
+    kill(installer, SIGKILL);
+  }
+}
+
+// Only the owner can lock the app, and Sparkle would ask anybody else for an
+// administrator's password.
+BOOL CanReplace(NSURL* url) {
+  NSString* app = url.path;
   struct statfs volume;
+  struct stat info;
   if (statfs(app.fileSystemRepresentation, &volume) != 0 ||
       (volume.f_flags & MNT_RDONLY) ||
+      stat(app.fileSystemRepresentation, &info) != 0 ||
+      info.st_uid != geteuid() ||
       [app containsString:@"/AppTranslocation/"]) {
     return NO;
   }
@@ -159,6 +232,7 @@ BOOL IsOffline(NSError* error) {
   uint64_t _expected;
   uint64_t _received;
   SUAppcastItem* _item;
+  NSDate* _readySince;
   // Sparkle waits for one answer at a time.
   void (^_answer)(SPUUserUpdateChoice);
 }
@@ -198,9 +272,7 @@ BOOL IsOffline(NSError* error) {
 }
 
 - (NSDate*)readySince {
-  return _phase == OpenUpdatePhaseReady
-             ? [NSUserDefaults.standardUserDefaults dictionaryForKey:kReady][@"since"]
-             : nil;
+  return _phase == OpenUpdatePhaseReady ? _readySince : nil;
 }
 
 - (NSDate*)lastSuccess {
@@ -243,9 +315,14 @@ BOOL IsOffline(NSError* error) {
   if (![app objectForInfoDictionaryKey:@"SUPublicEDKey"] || ![sparkle load]) {
     return;
   }
-  if (!CanReplaceApp()) {
+  if (!CanReplace(app.bundleURL)) {
     self.phase = OpenUpdatePhaseNeedsMove;
     return;
+  }
+  // An installer of an earlier run can still be at work. It must not swap the
+  // app under this process. Only a check that finds no installer unlocks.
+  if (StagedApp()) {
+    SetLocked(YES);
   }
   SPUUpdater* updater =
       [[NSClassFromString(@"SPUUpdater") alloc] initWithHostBundle:app
@@ -318,37 +395,39 @@ BOOL IsOffline(NSError* error) {
                                           forKey:kRejected];
   NSLog(@"Refused update %@: its signature is not intact or not ours",
         _item.versionString);
+  // The app stays locked. Sparkle cancels its installer, but not at once.
   [self answer:SPUUserUpdateChoiceSkip];
   self.phase = OpenUpdatePhaseFailed;
 }
 
-// Runs the main run loop until `done`. Sparkle answers on the main queue.
-- (void)waitUntil:(BOOL (^)(void))done {
-  NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:10];
-  while (!done() && limit.timeIntervalSinceNow > 0) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
-  }
-}
-
 - (BOOL)prepareForExitWithRelaunch:(BOOL)relaunch {
+  // Without an answer to give, no update passed the check, and the app is
+  // locked if there is an installer.
   if (!_answer || _phase == OpenUpdatePhaseAvailable) {
     return NO;
   }
   // The update can wait for days in a cache folder that other programs clean.
+  SetLocked(YES);
   if (!IsStagedIntact(_item.versionString)) {
     [self refuse];
-    [self waitUntil:^{
-      return (BOOL)!self->_updater.sessionInProgress;
-    }];
     return NO;
   }
+  SetLocked(NO);
   if (!relaunch) {
     return NO;  // The installer waits for the exit and then swaps.
   }
   [self answer:SPUUserUpdateChoiceInstall];
-  [self waitUntil:^{
-    return self->_handedOver;
-  }];
+  // Sparkle answers on the main queue.
+  NSDate* limit = [NSDate dateWithTimeIntervalSinceNow:10];
+  while (!_handedOver && _updater.sessionInProgress && limit.timeIntervalSinceNow > 0) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+  }
+  if (!_handedOver) {
+    // The caller starts the app. A late installer must not swap it, and must
+    // not ask the new process to quit.
+    SetLocked(YES);
+    KillInstaller();
+  }
   return _handedOver;
 }
 
@@ -362,62 +441,70 @@ BOOL IsOffline(NSError* error) {
 }
 
 - (NSURL*)copyToApplications {
-  NSFileManager* files = NSFileManager.defaultManager;
-  NSURL* source = NSBundle.mainBundle.bundleURL;
   for (NSNumber* domain in @[ @(NSLocalDomainMask), @(NSUserDomainMask) ]) {
-    NSURL* folder = [files URLForDirectory:NSApplicationDirectory
-                                  inDomain:(NSSearchPathDomainMask)domain.unsignedLongValue
-                         appropriateForURL:nil
-                                    create:YES
-                                     error:nil];
+    NSURL* folder = [NSFileManager.defaultManager
+          URLForDirectory:NSApplicationDirectory
+                 inDomain:(NSSearchPathDomainMask)domain.unsignedLongValue
+        appropriateForURL:nil
+                   create:YES
+                    error:nil];
     if (!folder || access(folder.fileSystemRepresentation, W_OK) != 0) {
       continue;
     }
-    NSURL* target = [folder URLByAppendingPathComponent:source.lastPathComponent];
-    if ([files fileExistsAtPath:target.path]) {
-      // Use our app if it is there and not older. Never touch another app.
-      if (!IsIntact(target)) {
-        return nil;
-      }
-      if (BuildAt(target).longLongValue >= Build(NSBundle.mainBundle).longLongValue) {
-        return target;
-      }
+    if (NSURL* app = [self copyToFolder:folder]) {
+      return app;
     }
-    NSURL* temporary = [files URLForDirectory:NSItemReplacementDirectory
-                                     inDomain:NSUserDomainMask
-                            appropriateForURL:target
-                                       create:YES
-                                        error:nil];
-    NSURL* copy = [temporary URLByAppendingPathComponent:source.lastPathComponent];
-    BOOL moved = temporary && [files copyItemAtURL:source toURL:copy error:nil] &&
-                 IsIntact(copy);
-    if (moved) {
-      // The person already opened this verified app. The copy keeps the
-      // download mark, and with it macOS would run the copy from a random path.
-      removexattr(copy.fileSystemRepresentation, "com.apple.quarantine",
-                  XATTR_NOFOLLOW);
-      for (NSURL* item in [files enumeratorAtURL:copy
-                      includingPropertiesForKeys:nil
-                                         options:0
-                                    errorHandler:nil]) {
-        removexattr(item.fileSystemRepresentation, "com.apple.quarantine",
-                    XATTR_NOFOLLOW);
-      }
-      moved = [files fileExistsAtPath:target.path]
-                  ? [files replaceItemAtURL:target
-                              withItemAtURL:copy
-                             backupItemName:nil
-                                    options:0
-                           resultingItemURL:nil
-                                      error:nil]
-                  : [files moveItemAtURL:copy toURL:target error:nil];
-    }
-    if (temporary) {
-      [files removeItemAtURL:temporary error:nil];
-    }
-    return moved ? target : nil;
   }
   return nil;
+}
+
+- (NSURL*)copyToFolder:(NSURL*)folder {
+  NSFileManager* files = NSFileManager.defaultManager;
+  NSURL* source = NSBundle.mainBundle.bundleURL;
+  NSURL* target = [folder URLByAppendingPathComponent:source.lastPathComponent];
+  if ([files fileExistsAtPath:target.path]) {
+    // Use our app if it can update there and is not older. Never touch another
+    // app.
+    if (!CanReplace(target) || !IsIntact(target)) {
+      return nil;
+    }
+    if (BuildAt(target).longLongValue >= Build(NSBundle.mainBundle).longLongValue) {
+      return target;
+    }
+  }
+  NSURL* temporary = [files URLForDirectory:NSItemReplacementDirectory
+                                   inDomain:NSUserDomainMask
+                          appropriateForURL:target
+                                     create:YES
+                                      error:nil];
+  NSURL* copy = [temporary URLByAppendingPathComponent:source.lastPathComponent];
+  BOOL moved = temporary && [files copyItemAtURL:source toURL:copy error:nil] &&
+               IsIntact(copy);
+  if (moved) {
+    // The person already opened this verified app. The copy keeps the
+    // download mark, and with it macOS would run the copy from a random path.
+    removexattr(copy.fileSystemRepresentation, "com.apple.quarantine",
+                XATTR_NOFOLLOW);
+    for (NSURL* item in [files enumeratorAtURL:copy
+                    includingPropertiesForKeys:nil
+                                       options:0
+                                  errorHandler:nil]) {
+      removexattr(item.fileSystemRepresentation, "com.apple.quarantine",
+                  XATTR_NOFOLLOW);
+    }
+    moved = [files fileExistsAtPath:target.path]
+                ? [files replaceItemAtURL:target
+                            withItemAtURL:copy
+                           backupItemName:nil
+                                  options:0
+                         resultingItemURL:nil
+                                    error:nil]
+                : [files moveItemAtURL:copy toURL:target error:nil];
+  }
+  if (temporary) {
+    [files removeItemAtURL:temporary error:nil];
+  }
+  return moved ? target : nil;
 }
 
 #pragma mark SPUUpdaterDelegate
@@ -425,6 +512,22 @@ BOOL IsOffline(NSError* error) {
 - (BOOL)updater:(SPUUpdater*)updater
     shouldDownloadReleaseNotesForUpdate:(SUAppcastItem*)item {
   return NO;
+}
+
+// Sparkle loads the feed only when no installer runs.
+- (void)updater:(SPUUpdater*)updater didFinishLoadingAppcast:(SUAppcast*)appcast {
+  [NSFileManager.defaultManager removeItemAtURL:SparkleCache(@"Installation")
+                                          error:nil];
+  SetLocked(NO);
+}
+
+// Sparkle starts its installer right after this.
+- (void)updater:(SPUUpdater*)updater willExtractUpdate:(SUAppcastItem*)item {
+  if (!SetLocked(YES)) {
+    // No lock, no installer: it needs the archive.
+    [NSFileManager.defaultManager removeItemAtURL:SparkleCache(@"PersistentDownloads")
+                                            error:nil];
+  }
 }
 
 - (void)updater:(SPUUpdater*)updater
@@ -468,8 +571,10 @@ BOOL IsOffline(NSError* error) {
   _item = item;
   _answer = [reply copy];
   if (state.stage == SPUUserUpdateStageInstalling) {
-    // An installer of an earlier run still waits for the exit.
-    [self verifyThenWait];
+    // An installer of an earlier run. Its app has gone, so it would swap the app
+    // under this process. The lock makes it give up.
+    self.phase = OpenUpdatePhaseFailed;
+    [self answer:SPUUserUpdateChoiceDismiss];
   } else if (item.informationOnlyUpdate ||
              (!_asked && [item.versionString
                              isEqualToString:[NSUserDefaults.standardUserDefaults
@@ -531,25 +636,36 @@ BOOL IsOffline(NSError* error) {
 - (void)verifyThenWait {
   self.phase = OpenUpdatePhasePreparing;
   NSString* build = _item.versionString;
+  void (^reply)(SPUUserUpdateChoice) = _answer;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     const BOOL intact = IsStagedIntact(build);
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (!self->_answer) {
-        return;
+      if (self->_answer != reply) {
+        return;  // This update has ended.
       }
-      if (!intact) {
+      if (intact) {
+        [self becomeReady:build];
+      } else {
         [self refuse];
-        return;
       }
-      NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-      [defaults setObject:NSDate.date forKey:kLastSuccess];
-      if (![[defaults dictionaryForKey:kReady][@"build"] isEqual:build]) {
-        [defaults setObject:@{@"build" : build, @"since" : NSDate.date}
-                     forKey:kReady];
-      }
-      self.phase = OpenUpdatePhaseReady;
     });
   });
+}
+
+- (void)becomeReady:(NSString*)build {
+  NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+  [defaults setObject:NSDate.date forKey:kLastSuccess];
+  // The same update can get ready again after a restart. Its date stays.
+  NSDictionary* before = [defaults dictionaryForKey:kReady];
+  NSDate* since = before[@"since"];
+  if ([before[@"build"] isEqual:build] && [since isKindOfClass:NSDate.class]) {
+    _readySince = since;
+  } else {
+    _readySince = NSDate.date;
+    [defaults setObject:@{@"build" : build, @"since" : _readySince} forKey:kReady];
+  }
+  SetLocked(NO);
+  self.phase = OpenUpdatePhaseReady;
 }
 
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)terminated

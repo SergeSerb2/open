@@ -5,6 +5,7 @@ class BrowserWindowInterface;
 namespace open_desktop {
 // Optional id -> digest snapshot of acknowledged uploads. Compare with the
 // live strip in the same pass so apply never races a delayed session save.
+// A tombstone for an archived tab has `archived`, its ArchiveReason.
 base::DictValue ProjectSidebar(BrowserWindowInterface* window,
                                const base::DictValue* uploaded);
 // Return an updated snapshot when supplied, acknowledging only handled IDs.

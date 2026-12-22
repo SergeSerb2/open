@@ -1,0 +1,44 @@
+--- a/third_party/blink/renderer/core/html/forms/file_input_type.cc
++++ b/third_party/blink/renderer/core/html/forms/file_input_type.cc
+@@ -46,6 +46,7 @@
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/file_metadata.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/instrumentation/resource_coordinator/document_resource_coordinator.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/text/platform_locale.h"
+@@ -464,6 +465,11 @@
+   bool force = force_change_event_;
+   force_change_event_ = false;
+ 
++  // The browser protects a tab that a person gave a file, as after typing.
++  if (files && files->length()) {
++    if (auto* rc = GetElement().GetDocument().GetResourceCoordinator())
++      rc->SetHadFormInteraction();
++  }
+   if (SetFiles(files) || force) {
+     // This call may cause destruction of this instance.
+     // input instance is safe since it is ref-counted.
+--- a/third_party/blink/renderer/core/page/drag_controller.cc
++++ b/third_party/blink/renderer/core/page/drag_controller.cc
+@@ -84,6 +84,7 @@
+ #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/instrumentation/resource_coordinator/document_resource_coordinator.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+@@ -289,6 +290,11 @@
+       mojom::blink::UserActivationNotificationType::kInteraction);
+   if ((drag_destination_action_ & kDragDestinationActionDHTML) &&
+       document_is_handling_drag_) {
++    // As in FileInputType::SetFilesAndDispatchEvents().
++    if (drag_data.ContainsFiles() && document_under_mouse_) {
++      if (auto* rc = document_under_mouse_->GetResourceCoordinator())
++        rc->SetHadFormInteraction();
++    }
+     bool prevented_default = false;
+     if (drag_data.ForceDefaultAction()) {
+       // Tell the document that the drag has left the building.
