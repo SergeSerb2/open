@@ -9,6 +9,7 @@ A clip fails on:
            before the step nor the one after it
   vanish   the page's magenta frame disappears while the step has it before and after
   reverse  an edge of the page or window moves back against its own direction
+  edge-slip a split divider drag displaces or clips the fixed outer page border
   lag      the page's edge trails the window's edge by more than 8 points
   band     the settled page ends more than 8 points inside the pane it belongs to
   white    a blank white area in a growing Peek on the colored fixture
@@ -353,6 +354,19 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         if gone:
             found.append({"kind": "vanish", "frame": gone[0], "until": gone[-1], "frames": len(gone),
                           "ms": round((times[min(gone[-1] + 1, len(times) - 1)] - times[gone[0]]) / 1e6, 1)})
+    divider = clip.steps["journey"] == "split-view" and step["name"].startswith("resize-")
+    if divider:
+        # A clipped outer border makes the divider look like the right edge.
+        # Track the actual border, including its disappearance for one refresh.
+        outer = max((x for x in places[a] if x < 100000), default=None)
+        if outer is None:
+            out["note"] = "no right border before the drag"
+        else:
+            for n in range(a + 1, z + 1):
+                if not any(abs(x - outer) <= clip.scale for x in places[n]):
+                    found.append({"kind": "edge-slip", "frame": n, "until": n,
+                                  "box": [int(outer - 8 * clip.scale), 0, int(16 * clip.scale), clip.h]})
+                    break
     out["edges"] = {}
     for name in ("page_left", "page_right", "page_top", "page_bottom", "window_left", "window_right", "window_bottom"):
         at = [(a + n, e[name]) for n, e in enumerate(track) if name in e]
@@ -368,7 +382,7 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         s = x * toward
         back = np.maximum.accumulate(s) - s
         # In a step that moves pages, these edges belong to different pages in turn.
-        if back.max() >= 6 and not (passing and name.startswith("page")):
+        if back.max() >= 6 and not (passing and name.startswith("page")) and not (divider and name == "page_right"):
             n = int(back.argmax())
             found.append({"kind": "reverse", "edge": name, "frame": at[n][0], "until": at[n][0], "points": float(back.max())})
     for page, window in (("page_right", "window_right"), ("page_bottom", "window_bottom")):

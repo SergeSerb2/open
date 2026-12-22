@@ -41,7 +41,15 @@
  #include "open/surfaces.h"
  
  #include <algorithm>
-@@ -625,6 +626,15 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -384,4 +385,7 @@ void MultiContentsView::UpdateSplitVisualData(
+   visual_data_ = visual_data;
+   resize_area_->SetLayout(visual_data.split_layout());
++  // The trailing page moves as it resizes. Present the new bounds with the
++  // matching renderer frame, also during a live divider drag.
++  sync_next_resize_ = true;
+   InvalidateLayout();
+ }
+@@ -625,6 +629,15 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
    return layouts;
  }
  
