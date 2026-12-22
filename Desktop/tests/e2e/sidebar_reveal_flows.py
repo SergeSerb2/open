@@ -83,7 +83,7 @@ class Reveal:
         self.tab = self.call("tab.open", window=self.window, space=self.space,
                              url=self.url, foreground=True)["tab"]
         browser.wait_for_load(self.tab, expected_url=self.url)
-        self.page("document.documentElement.style.background = 'rgb(200, 30, 140)';"
+        self.page("document.body.style.background = 'rgb(200, 30, 140)';"
                   "document.body.replaceChildren(); true")
 
     def page(self, js):

@@ -48,7 +48,7 @@ class Flows(peek_flows.Flows):
     def painted(self, color):
         tab = self.source(path="p/plain")
         self.call("page.eval", target={"tab": tab},
-                  js=f"document.documentElement.style.background = 'rgb{color}'; 0")
+                  js=f"document.body.innerHTML = ''; document.body.style.background = 'rgb{color}'; 0")
         return tab
 
     def check_shown(self):
@@ -74,16 +74,13 @@ class Flows(peek_flows.Flows):
         self.shows(tabs[2])
 
     def check_peek(self):
-        """A Peek closes, and a source page closes together with its Peek."""
-        source = self.source()
-        self.click(source, "#cross")
-        self.close(self.peek(source, self.other + "/p/alt"))
-        self.shows(source)
-        self.click(source, "#cross")
-        peek = self.peek(source, self.other + "/p/alt")
-        self.call("tab.close", tab=source)
-        wait_until(lambda: self.gone(source) and self.gone(peek), timeout=5, what="both tabs left")
-        assert not self.state()["glance"], self.state()
+        """A source page closes together with the Peek on it and one that waits for Undo."""
+        root, [low, top] = self.stack(2)
+        self.call("tab.close", tab=top)
+        wait_until(lambda: self.undo_offers() == [top], timeout=3, what="Undo offered")
+        self.call("tab.close", tab=root)
+        wait_until(lambda: all(map(self.gone, (root, low, top))), timeout=3, what="all three left")
+        assert not self.state()["glance"] and not self.undo_offers(), self.state()
 
     def check_picture(self):
         """The page that closes is still visible while it leaves."""
@@ -111,6 +108,15 @@ class Flows(peek_flows.Flows):
             assert after < .005, f"the closed page stays on screen: {after:.3f}"
             self.close(stays)
         assert moving >= 2, f"only {moving} captures in {folder} show the page while it leaves"
+
+    def check_library(self):
+        """The Library looks at the tabs again when one of them closes."""
+        for section in ("spaces", "history", "archive"):
+            tab, below = self.source("pinned", path="p/below"), self.source(path="p/library")
+            self.call("library.toggle", window=self.window, tab=section)
+            self.close(below)
+            self.close(tab)
+            self.call("library.toggle", window=self.window, tab=section)
 
     def check_quit(self):
         """The last window closes, with pages of the browser itself in it, and saves."""
