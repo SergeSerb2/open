@@ -64,7 +64,7 @@ body {
   & > [action="reload"] { --center-x: 166px; }
 }
 
-/* URL field: bar y 40.5-78.5, field inset 1px, x 7-179. */
+/* Align the painted pill with the space page and its tab backgrounds. */
 [data-demo="urlbar-row"] {
   display: flex;
   align-items: center;
@@ -75,13 +75,13 @@ body {
   position: relative;
   flex: 1;
   height: 38px;
-  margin: 0 1px;
+  margin-inline: calc(2 * var(--open-tab-margin)) var(--open-tab-margin);
   font-size: 14px;
 
   &::before {
     content: "";
     position: absolute;
-    inset: 1px;
+    inset: 1px 0;
     border-radius: var(--open-radius-item);
     background: var(--open-element-bg);
   }

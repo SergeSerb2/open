@@ -116,10 +116,31 @@ class Reveal:
         self.call("input.click", window=self.window,
                   target={"surface": "page", "tab": self.tab, "selector": selector})
 
+    def edges(self):
+        pin = self.call("tab.open", window=self.window, space=self.space,
+                        url=self.url + "?essential", foreground=False)["tab"]
+        self.call("tab.set_kind", tab=pin, kind="essential")
+        wait_until(lambda: self.sidebar("!!document.querySelector('[essential] [data-open=tab-background]')"),
+                   what="Essential tile")
+        regions = self.call("ui.layout", window=self.window)["regions"]
+        pill = regions["urlbar"]
+        edges = self.sidebar("""(() => {
+          const backgrounds = selector => Array.from(document.querySelectorAll(
+            selector + ' > [data-open=tab-background]')).filter(el =>
+              el.checkVisibility() && !el.closest('[inert]')).map(el => el.getBoundingClientRect());
+          const tiles = backgrounds('[data-open=tab][essential]');
+          const rows = backgrounds('[data-open=tab-list] > [data-open=tab][selected]');
+          return [[tiles[0].left, tiles.at(-1).right], [rows[0].left, rows[0].right]];
+        })()""")
+        for left, right in edges:
+            start = regions["sidebar"]["x"]
+            assert abs(left + start - pill["x"]) < 1, (edges, pill)
+            assert abs(right + start - pill["x"] - pill["width"]) < 1, (edges, pill)
+
     def window_buttons(self):
         layout = lambda: self.call("ui.layout", window=self.window)
 
-        def check(hidden=False, fullscreen=False, menu=None, right=False):
+        def check(hidden=False, fullscreen=False, menu=None, right=False, horizontal=False):
             frame = layout()
             regions = frame["regions"]
             buttons = frame["buttons"]
@@ -145,11 +166,24 @@ class Reveal:
                 for c in controls:
                     assert b["x"] + b["width"] <= c["x"], frame
                     assert abs(b["y"] + b["height"]/2 - c["y"] - c["height"]/2) <= 1, frame
-                if right:
+                if right or horizontal:
                     assert b["y"] + b["height"] <= regions["content"]["y"], frame
-            assert controls[-1]["x"] + controls[-1]["width"] <= regions["sidebar"]["x"] + regions["sidebar"]["width"], frame
+            if not horizontal:
+                strip = regions["sidebar"]
+                assert strip["x"] <= controls[0]["x"], frame
+                assert controls[-1]["x"] + controls[-1]["width"] <= strip["x"] + strip["width"], frame
 
         check()
+        for mode in ("multiple", "collapsed", "single"):
+            self.call("settings.open", pane="appearance")
+            self.call("settings.select_layout", layout=mode)
+            self.call("settings.close")
+            def settled():
+                regions = layout()["regions"]
+                return ((regions["sidebar"]["width"] < 100) == (mode == "collapsed")
+                        and (regions["toolbar"]["width"] > regions["sidebar"]["width"]) == (mode != "single"))
+            wait_until(settled, what=mode + " toolbar")
+            check(horizontal=mode != "single")
         self.call("sidebar.minimum_width", window=self.window)
         wait_until(lambda: layout()["regions"]["sidebar"]["width"] <= 169,
                    what="Mac minimum sidebar width")
@@ -418,7 +452,7 @@ class Reveal:
         must_fail(same_offset, frames)
 
 
-FLOWS = {"offsets": Reveal.offsets, "right": Reveal.right,
+FLOWS = {"edges": Reveal.edges, "offsets": Reveal.offsets, "right": Reveal.right,
          "fill": Reveal.fill, "visibility": Reveal.visibility,
          "clicks": Reveal.clicks, "scroll": Reveal.scroll, "reflow": Reveal.reflow,
          "bubble": Reveal.bubble, "reduced": Reveal.reduced}
