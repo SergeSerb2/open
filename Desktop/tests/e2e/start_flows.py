@@ -2,6 +2,7 @@
 
 Run start_flows.py --open-binary /path/to/chrome [--out-dir DIR] [flow ...].
 
+On macOS, typing, accent and menu_bar need a real window.
 The flow `accent` needs macOS with a keyboard layout that has the dead key
 Option+E. The first keys of a real input method are a test by hand, see
 docs/desktop/spec/start.md.
@@ -22,6 +23,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from pages_flows import BASICS, Pages
 from protocol import ProtocolError, choose_menu, wait_until
+from scenarios.p0 import wait_durable
 from scenarios.p1 import panel_click, set_click, set_element
 
 NEW_TAB = "chrome://newtab/"
@@ -117,6 +119,8 @@ def places(s):
     # Chromium's new tab page. It has a row in the sidebar.
     fresh = s.call("tab.open", window=w, url=NEW_TAB, foreground=True)["tab"]
     s.shown(w, "new tab page")
+    # The line can appear while the new tab is still a pending navigation.
+    s.browser.wait_for_load(fresh, expected_url=NEW_TAB)
     row = s.call("tab.get", tab=fresh)
     assert row["url"] == NEW_TAB and row["title"] == "New Tab", row
     s.call("tab.navigate", tab=fresh, url=s.fixtures.url("p/two"))
@@ -169,7 +173,7 @@ def extension(s):
 
 
 def keys(s):
-    """The first key opens the address bar and arrives there once."""
+    """Nonprinting keys, paste and the start button use a private clipboard."""
     w = s.launch()
     s.shown(w, "start")
     for chord in ("Space", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Escape", "Backspace",
@@ -178,16 +182,6 @@ def keys(s):
         time.sleep(.2)
         assert not s.bar(w)["open"], f"{chord} opened the address bar"
         assert s.start(w)["focused"], f"{chord} took the keyboard away"
-    for chord, text in (("H", "h"), ("Shift+J", "J"), ("7", "7")):
-        s.key(w, chord)
-        wait_until(lambda: s.bar(w)["open"], timeout=4, what=f"address bar after {chord}")
-        s.key(w, "K")
-        wait_until(lambda: len(s.bar(w)["query"]) > 1, timeout=4, what="the second key")
-        time.sleep(.2)
-        assert s.bar(w)["query"] == text + "k", (chord, s.bar(w)["query"])
-        s.key(w, "Escape")
-        wait_until(lambda: not s.bar(w)["open"], timeout=4, what="closed address bar")
-        assert s.start(w)["focused"], "the keyboard does not come back"
 
     # Paste. Headless mode has a clipboard of its own.
     s.key(w, "Accel+L")
@@ -217,6 +211,22 @@ def keys(s):
     s.key(w, "H")
     time.sleep(.3)
     assert not s.bar(w)["open"], "a letter in a page opened the address bar"
+
+
+def typing(s):
+    """The native field receives both characters exactly once."""
+    w = s.launch()
+    s.shown(w, "start")
+    for chord, text in (("H", "h"), ("Shift+J", "J"), ("7", "7")):
+        s.key(w, chord)
+        wait_until(lambda: s.bar(w)["open"], timeout=4, what=f"address bar after {chord}")
+        s.key(w, "K")
+        wait_until(lambda: len(s.bar(w)["query"]) > 1, timeout=4, what="the second key")
+        time.sleep(.2)
+        assert s.bar(w)["query"] == text + "k", (chord, s.bar(w)["query"])
+        s.key(w, "Escape")
+        wait_until(lambda: not s.bar(w)["open"], timeout=4, what="closed address bar")
+        assert s.start(w)["focused"], "the keyboard does not come back"
 
 
 def accent(s):
@@ -254,7 +264,10 @@ def colors(s):
     plain = s.call("space.create", window=w, name="Plain")["space"]
     s.open(w, "p/plain", space=plain)
     [basics] = s.tabs(BASICS)
+    # Setup pins Basics. Closing a pin can unload it and keep its row.
+    s.call("tab.set_kind", tab=basics["id"], kind="normal")
     s.call("tab.close", tab=basics["id"])
+    wait_until(lambda: not s.tabs(BASICS), what="Basics tab closed")
     second = s.call("space.create", window=w, name="Empty")["space"]
     seen = {}
     for scheme in ("light", "dark"):
@@ -318,14 +331,19 @@ def crash_bubble(s):
     w = s.window
     s.shown(w, "start without the last pages")
     assert not s.state()["bubbles"], s.state()["bubbles"]
-    s.open(w, "p/one")
-    s.open(w, "p/two")
-    time.sleep(4)  # Chromium writes the session 2.5 s after a change.
+    tabs = [s.open(w, "p/one"), s.open(w, "p/two")]
+    wait_durable(s.browser, tabs)
+    # Preferences and the session file are written independently. Killing
+    # before the marker reaches disk looks like the previous clean exit.
+    prefs = s.browser.profile_dir / "Default" / "Preferences"
+    wait_until(lambda: json.loads(prefs.read_text())["profile"].get("exit_type") == "Crashed",
+               timeout=20, what="unclean exit marker on disk")
     s.browser.kill()
     s.browser.relaunch()
     w = s.window
     assert s.shown(w, "start after a crash")["blank"]
     wait_until(lambda: len(s.state()["bubbles"]) == 1, timeout=8, what="the bubble")
+    time.sleep(.8)  # Views rejects clicks within the double-click interval after showing a bubble.
     s.call("input.click", window=w, target={"surface": "bubble"})
     wait_until(lambda: (tab := s.selected(w)) and s.call("tab.get", tab=tab)["url"] == s.fixtures.url("p/two"),
                timeout=8, what="the last page")
@@ -354,13 +372,6 @@ def commands(s):
     """What needs a page is off on the start page, in every place."""
     w = s.launch()
     s.shown(w, "start")
-    menu = {"duplicate-tab", "bookmark", "print", "reload", "zoom-in"}
-
-    def enabled():
-        entries = s.call("ui.menu_bar", window=w, item="list")
-        found = {row["item"]: row["enabled"] for row in entries if row["item"] in menu}
-        assert found.keys() == menu, found
-        return {item for item, on in found.items() if on}
 
     def offered(text):
         s.key(w, "Accel+T")
@@ -381,19 +392,42 @@ def commands(s):
             raise AssertionError(f"{action} ran on the start page")
     assert "duplicate-tab" not in offered("duplicate current tab")
     assert "key_reload" not in offered("reload tab")
-    if sys.platform == "darwin":
-        assert not enabled(), enabled()
     assert not s.tabs() and s.start(w)["line"]
 
     # Positive control: the same checks with a page.
     s.open(w, "p/one")
     assert "duplicate-tab" in offered("duplicate current tab")
     assert "key_reload" in offered("reload tab")
-    if sys.platform == "darwin":
-        assert enabled() == menu, menu - enabled()
     s.call("command.run", window=w, action="copy-url")
     s.call("command.run", window=w, action="duplicate-tab")
     wait_until(lambda: len(s.tabs()) == 2, timeout=6, what="the copy of the page")
+
+
+def menu_bar(s):
+    """The Mac menu bar validates commands against the active window."""
+    if sys.platform != "darwin":
+        print("menu_bar: macOS only", flush=True)
+        return
+    w = s.launch()
+    s.shown(w, "start")
+    menu = {"duplicate-tab", "bookmark", "print", "reload", "zoom-in"}
+
+    def enabled():
+        entries = s.call("ui.menu_bar", window=w, item="list")
+        found = {row["item"]: row["enabled"] for row in entries if row["item"] in menu}
+        assert found.keys() == menu, found
+        return {item for item, on in found.items() if on}
+
+    assert not enabled(), enabled()
+    s.open(w, "p/one")
+    assert enabled() == menu, menu - enabled()
+    home = s.call("sidebar.tree", window=w)["active_space"]
+    empty = s.call("space.create", window=w, name="Empty")["space"]
+    s.call("space.activate", window=w, space=empty)
+    s.shown(w, "empty Space")
+    assert not enabled(), enabled()
+    s.call("space.activate", window=w, space=home)
+    assert enabled() == menu, menu - enabled()
 
 
 def extension_tabs(s):
@@ -474,8 +508,8 @@ def move_only_tab(s):
 
 
 FLOWS = {flow.__name__: flow for flow in (
-    places, private, extension, keys, accent, colors, first_frames, crash_bubble, quit_on_start, commands,
-    extension_tabs, accessible, move_only_tab)}
+    places, private, extension, keys, typing, accent, colors, first_frames, crash_bubble, quit_on_start, commands,
+    menu_bar, extension_tabs, accessible, move_only_tab)}
 
 
 def main():
@@ -491,8 +525,11 @@ def main():
         fixtures = FixtureServer()
         out = args.out_dir / name
         out.mkdir(parents=True, exist_ok=True)
+        # AppKit needs a key window for typing and native menu validation.
+        # Keep the clipboard checks in their own headless browser.
+        live = sys.platform == "darwin" and name in ("typing", "accent", "menu_bar")
         browser = OpenBackend(args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
-                              extra_args=["--headless", "--screen-info={1600x1000}"])
+                              extra_args=[] if live else ["--headless", "--screen-info={1600x1000}"])
         try:
             FLOWS[name](Start(browser, fixtures, out))
             print(name, "PASS", flush=True)

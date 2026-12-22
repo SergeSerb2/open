@@ -1030,6 +1030,8 @@ def p1_07_boosts_live_css_and_domain_scope(b: Any, fx: FixtureServer, ctx: Scena
         site_click(b, w1, t, "#boost-share")
         ctx.assert_eq(site_element(b, w1, "#transfer-submit")["text"], "Copy Boost",
                       "share form exposes a local transfer")
+        # The captured page moves the submit button when the preview appears.
+        site_element(b, w1, "#transfer canvas:not([hidden])")
         site_click(b, w1, t, "#transfer-submit")
         copied = wait_until(lambda: b.call("site_control.copied_boost", window=w1, id=active),
                             timeout=5, interval=.08, what="Boost JSON on the clipboard")

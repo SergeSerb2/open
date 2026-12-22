@@ -13,6 +13,17 @@ from backend_open import OpenBackend, OpenSocketClient
 from fixtures_server import FixtureServer
 from protocol import choose_menu, wait_until
 from scenarios.p0 import NEXT_SPACE_CHORD, bootstrap_start, find_space, flatten_tree_tabs, wait_durable
+from scenarios.p1 import set_click
+
+
+def enable_last_tab_per_space(browser, window):
+    """A session restores the rows by default. Remembering each selection is opt-in."""
+    call = browser.call
+    call("settings.open", pane="general")
+    set_click(browser, window, "#pref-continue-left-off")
+    wait_until(lambda: call("settings.rendered", selector="#pref-continue-left-off")["checked"],
+               what="Select the last active tab in each Space is on")
+    call("settings.close")
 
 
 def open_first(browser, fixtures, window):
@@ -146,6 +157,7 @@ def restore_locked_selection(browser, window, essential, protected, private):
 def exercise(browser, fixtures):
     call = browser.call
     window, home, root = bootstrap_start(browser, fixtures)
+    enable_last_tab_per_space(browser, window)
     marker = call("page.nonce.set", tab=root)
     container = call("container.create", name="Work")["container"]
     work = call("space.create", window=window, name="Work", container=container)["space"]
