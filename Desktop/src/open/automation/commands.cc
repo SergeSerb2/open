@@ -98,6 +98,7 @@
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "open/tab_drag.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
@@ -227,6 +228,7 @@ constexpr Command kCommands[] = {
     {"folder.set_collapsed", "folder:s collapsed:b"},
     {"container.create", "name:s"},
     {"capture.window", "window:i path:s"},
+    {"capture.tab_drag", "window:i tab:s path:s"},
     {"session.restore", "window:i"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
@@ -814,6 +816,35 @@ bool WriteSnapshotPng(base::FilePath path, SkBitmap bitmap) {
     return false;
   }
   return base::WriteFile(path, *png);
+}
+
+void CaptureTabDrag(base::WeakPtr<Window> owner,
+                    std::string id,
+                    std::string path,
+                    Reply reply,
+                    Dict layout) {
+  if (!layout.FindBool("ok").value())
+    return std::move(reply).Run(std::move(layout));
+  if (!owner || !FindTab(owner.get(), id))
+    return std::move(reply).Run(Error("no_such_tab", "Tab closed"));
+  auto* view = BrowserView::GetBrowserViewForBrowser(owner.get());
+  const auto* row = layout.FindDictByDottedPath("result.regions.tab:" + id);
+  if (!view || !row || !row->FindBool("visible").value_or(false))
+    return std::move(reply).Run(Error("not_visible", "No visible tab row"));
+  SkBitmap picture = TabDragPictureForTesting(
+      view, id, row->FindInt("width").value(), row->FindInt("height").value());
+  if (picture.drawsNothing())
+    return std::move(reply).Run(Error("not_visible", "No drag picture"));
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce(&WriteSnapshotPng, base::FilePath::FromUTF8Unsafe(path),
+                     std::move(picture)),
+      base::BindOnce(
+          [](Reply done, bool wrote) {
+            std::move(done).Run(wrote ? Success()
+                                      : Error("internal", "Failed to write PNG"));
+          },
+          std::move(reply)));
 }
 
 void CaptureLayout(base::WeakPtr<Window> owner,
@@ -2816,6 +2847,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.layout") {
     return Layout(window, std::move(reply));
+  }
+  if (cmd == "capture.tab_drag") {
+    return Layout(window,
+                  base::BindOnce(&CaptureTabDrag, window->GetWeakPtr(),
+                                 *args.FindString("tab"), *args.FindString("path"),
+                                 std::move(reply)));
   }
   if (cmd == "capture.window") {
     return Layout(window,
