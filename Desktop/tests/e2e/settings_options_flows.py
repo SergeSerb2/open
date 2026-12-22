@@ -90,7 +90,7 @@ class Flows:
         # Item 10: AllowFileSelectionDialogs=false locks the download folder Change button.
         self.browser.quit()
         local = self.read_local_state()
-        local.setdefault("selectfile", {})["allow_file_selection_dialogs"] = False
+        local.setdefault("select_file_dialogs", {})["allowed"] = False
         self.write_local_state(local)
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
