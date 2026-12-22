@@ -114,6 +114,10 @@
 #include "open/tab_drag.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/accessibility/ax_enum_util.h"
+#include "ui/accessibility/ax_node_data.h"
+#include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -129,6 +133,8 @@
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
@@ -208,6 +214,7 @@ constexpr Command kCommands[] = {
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
+    {"ui.accessible", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
     {"migration.import_arc_sidebar", "window:i sidebar_json:d profile_id:s?"},
@@ -729,6 +736,29 @@ Dict Tree(Window* window) {
       .Set("active_space", model.active())
       .Set("spaces", std::move(spaces))
       .Set("essentials", std::move(essentials));
+}
+
+// What the system gives to a screen reader, from `native` down.
+Dict AccessibleTree(gfx::NativeViewAccessible native) {
+  Dict tree;
+  auto* node = ui::AXPlatformNode::FromNativeViewAccessible(native);
+  if (!node)
+    return tree;
+  auto* delegate = node->GetDelegate();
+  const auto& data = delegate->GetData();
+  tree.Set("role", ui::ToString(data.role));
+  for (const auto& [key, attribute] :
+       {std::pair("name", ax::mojom::StringAttribute::kName),
+        std::pair("description", ax::mojom::StringAttribute::kDescription),
+        std::pair("keys", ax::mojom::StringAttribute::kKeyShortcuts)}) {
+    if (data.HasStringAttribute(attribute))
+      tree.Set(key, data.GetStringAttribute(attribute));
+  }
+  List children;
+  for (size_t i = 0; i < delegate->GetChildCount(); ++i)
+    children.Append(AccessibleTree(delegate->ChildAtIndex(i)));
+  tree.Set("children", std::move(children));
+  return tree;
 }
 
 gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
@@ -1523,6 +1553,21 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "No start page"));
     return std::move(reply).Run(
         SendClick(window, ClientBounds(view, line).CenterPoint(), args));
+  } else if (surface == "bubble") {
+    // The default button of a native bubble.
+    for (views::Widget* owned : views::Widget::GetAllOwnedWidgets(
+             view->GetWidget()->GetNativeView())) {
+      auto* bubble = owned->IsVisible() && owned->widget_delegate()
+                         ? owned->widget_delegate()->AsBubbleDialogDelegate()
+                         : nullptr;
+      if (!bubble || !bubble->GetOkButton())
+        continue;
+      auto bounds = bubble->GetOkButton()->GetBoundsInScreen();
+      bounds.Offset(-owned->GetClientAreaBoundsInScreen().OffsetFromOrigin());
+      return std::move(reply).Run(SendClickNative(owned->GetNativeWindow(),
+                                                  bounds.CenterPoint(), args));
+    }
+    return std::move(reply).Run(Error("not_visible", "No bubble"));
   } else if (surface == "little-close") {
     auto* close = view->GetViewByID(kLittleCloseId);
     if (!close || !close->IsDrawn())
@@ -3051,6 +3096,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
+  }
+  if (cmd == "ui.accessible") {
+    auto* root = BrowserView::GetBrowserViewForBrowser(window)
+                     ->GetWidget()
+                     ->GetRootView();
+    return std::move(reply).Run(
+        Success(Value(AccessibleTree(root->GetNativeViewAccessible()))));
   }
   if (cmd == "tab.open") {
     return std::move(reply).Run(OpenTab(window, args));

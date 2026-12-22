@@ -25,8 +25,10 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_url_handler.h"
@@ -114,6 +116,15 @@ bool IsNewTab(const GURL& url) {
           url.host() == chrome::kChromeUINewTabPageThirdPartyHost);
 }
 
+// A policy can set about:blank too. That page is not ours.
+bool PolicySetsNewTab(content::BrowserContext* context) {
+  return !context->IsOffTheRecord() &&
+         !Profile::FromBrowserContext(context)
+              ->GetPrefs()
+              ->GetString(prefs::kNewTabPageLocationOverride)
+              .empty();
+}
+
 // The entry of a tab that has our new tab page and no other page yet. The tab
 // keeps it until the next page commits.
 content::NavigationEntry* NewTabEntry(content::WebContents* contents) {
@@ -122,7 +133,8 @@ content::NavigationEntry* NewTabEntry(content::WebContents* contents) {
   if (!entry || entry->IsInitialEntry())
     entry = controller.GetPendingEntry();
   return entry && entry->GetURL().IsAboutBlank() &&
-                 IsNewTab(entry->GetVirtualURL())
+                 IsNewTab(entry->GetVirtualURL()) &&
+                 !PolicySetsNewTab(contents->GetBrowserContext())
              ? entry
              : nullptr;
 }
@@ -363,7 +375,7 @@ class StartPage : public views::View, public content::WebContentsObserver {
       keys.Append(base::UTF16ToUTF8(key));
     const auto* focus = GetFocusManager();
     const gfx::Rect line = line_->GetBoundsInScreen();
-    const gfx::Point window = browser_view_->GetBoundsInScreen().origin();
+    const gfx::Point origin = browser_view_->GetBoundsInScreen().origin();
     return base::DictValue()
         .Set("shown", GetVisible())
         .Set("line", has_line())
@@ -371,10 +383,15 @@ class StartPage : public views::View, public content::WebContentsObserver {
         .Set("focused", focus && Contains(focus->GetFocusedView()))
         .Set("keys", std::move(keys))
         .Set("private_note", GetVisible() && private_note_ != nullptr)
+        .Set("blank", std::ranges::any_of(
+                          *window()->GetTabStripModel(),
+                          [](tabs::TabInterface* tab) {
+                            return OpenTabData::IsLockTab(tab->GetContents());
+                          }))
         .Set("line_center",
              base::DictValue()
-                 .Set("x", line.CenterPoint().x() - window.x())
-                 .Set("y", line.CenterPoint().y() - window.y()));
+                 .Set("x", line.CenterPoint().x() - origin.x())
+                 .Set("y", line.CenterPoint().y() - origin.y()));
   }
 
   // views::View:
@@ -434,6 +451,11 @@ class StartPage : public views::View, public content::WebContentsObserver {
                               content::RenderFrameHost*) override {
     Update();
   }
+  void RenderFrameDeleted(content::RenderFrameHost*) override {
+    // A closing tab has no features left.
+    if (!web_contents()->IsBeingDestroyed())
+      Update();
+  }
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
     Update();
   }
@@ -480,6 +502,9 @@ class StartPage : public views::View, public content::WebContentsObserver {
           pane()->RequestFocus();
         SetVisible(false);
       }
+      // The pane has another accessible object now.
+      pane()->NotifyAccessibilityEventDeprecated(
+          ax::mojom::Event::kChildrenChanged, true);
       // The page has a gap and a shadow around it, and this has none.
       browser_view_->InvalidateLayout();
       browser_view_->SchedulePaint();
@@ -608,7 +633,7 @@ bool OwnsNewTab(Profile* profile) {
   GURL url(chrome::kChromeUINewTabURL);
   content::BrowserURLHandler::GetInstance()->RewriteURLIfNecessary(&url,
                                                                    profile);
-  return url.IsAboutBlank();
+  return url.IsAboutBlank() && !PolicySetsNewTab(profile);
 }
 
 bool ShowsStartPage(BrowserWindowInterface* window,
@@ -625,11 +650,15 @@ void SetStartPageContents(views::View* page, content::WebContents* contents) {
   static_cast<StartPage*>(page)->SetContents(contents);
 }
 
-bool FocusStartPage(content::WebContents* contents) {
+bool HasStartPage(content::WebContents* contents) {
   auto* page = static_cast<StartPage*>(ShownBy(contents));
-  if (!page || !page->has_line())
+  return page && page->has_line();
+}
+
+bool FocusStartPage(content::WebContents* contents) {
+  if (!HasStartPage(contents))
     return false;
-  page->RequestFocus();
+  ShownBy(contents)->RequestFocus();
   return true;
 }
 

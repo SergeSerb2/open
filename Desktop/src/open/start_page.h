@@ -41,6 +41,8 @@ std::unique_ptr<views::View> CreateStartPage(BrowserView* browser_view);
 // Call after the pane's WebView has new contents.
 void SetStartPageContents(views::View* page, content::WebContents* contents);
 
+// True if a pane shows the start page of `contents` now.
+bool HasStartPage(content::WebContents* contents);
 // Focuses the start page that `contents` shows. False if it shows none.
 bool FocusStartPage(content::WebContents* contents);
 // True if the start page of the active pane has the keyboard.

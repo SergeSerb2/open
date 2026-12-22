@@ -30,6 +30,269 @@
    // Handler to rewrite chrome://newtab for InstantExtended.
    handler->AddHandlerPair(&search::HandleNewTabURLRewrite,
                            &search::HandleNewTabURLReverseRewrite);
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -675,6 +675,9 @@
+ 
+       content::WebContents* web_contents =
+           window_controller->GetWebContentsAt(i);
++      if (web_contents && open_desktop::OpenTabData::IsLockTab(web_contents)) {
++        continue;
++      }
+       std::optional<ExtensionTabUtil::ScrubTabBehavior> scrub_tab_behavior =
+           MatchesTab(web_contents, url_patterns, title_pattern);
+       if (!scrub_tab_behavior) {
+@@ -1389,7 +1392,9 @@
+   std::set<::tabs::TabHandle> tabs;
+   for (int index : tab_indices) {
+     // Make sure the index is in range.
+-    if (index < 0 || index >= tab_list->GetTabCount()) {
++    if (index < 0 || index >= tab_list->GetTabCount() ||
++        open_desktop::OpenTabData::IsLockTab(
++            tab_list->GetTab(index)->GetContents())) {
+       return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+           kTabIndexNotFoundError, base::NumberToString(index))));
+     }
+@@ -1742,7 +1747,8 @@
+   // current selection, plus or minus the updated tab.
+   std::set<::tabs::TabHandle> selected_tabs;
+   for (::tabs::TabInterface* tab : tab_list.GetAllTabs()) {
+-    if (tab->IsSelected()) {
++    if (tab->IsSelected() &&
++        !open_desktop::OpenTabData::IsLockTab(tab->GetContents())) {
+       selected_tabs.insert(tab->GetHandle());
+     }
+   }
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#include "open/tab_data.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -313,6 +314,9 @@
+     std::set<std::string> changed_property_names) {
+   CHECK(!changed_property_names.empty(), base::NotFatalUntil::M161);
+   CHECK(contents, base::NotFatalUntil::M161);
++  if (open_desktop::OpenTabData::IsLockTab(contents)) {
++    return;
++  }
+ 
+   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+ 
+@@ -432,6 +436,10 @@
+   // Adding a tab shifts the tabs after it by one; the tabs before it keep
+   // their indices.
+   UpdateTabIndices(tab_list, index + 1);
++  // The blank of a Space is not a tab of the user. No event names it.
++  if (open_desktop::OpenTabData::IsLockTab(contents)) {
++    return;
++  }
+ 
+   // Check if we've ever seen this tab.
+   TabEntry* tab_entry = GetTabEntry(*contents);
+@@ -482,6 +490,9 @@
+                                          tabs::TabInterface* tab) {
+   content::WebContents* tab_contents = tab->GetContents();
+   CHECK(tab_contents);
++  if (open_desktop::OpenTabData::IsLockTab(tab_contents)) {
++    return;
++  }
+ 
+   auto args = base::MakeRefCounted<EventArgs>();
+   int tab_id = ExtensionTabUtil::GetTabId(tab_contents);
+@@ -525,6 +536,9 @@
+   const TabEntry* removed_entry = GetTabEntry(*web_contents);
+   UpdateTabIndices(tab_list,
+                    removed_entry ? removed_entry->last_known_index() : 0);
++  if (open_desktop::OpenTabData::IsLockTab(web_contents)) {
++    return;
++  }
+ 
+   if (TabRemoveReasonUtils::WillDeleteTab(removed_reason)) {
+     DispatchTabRemovedEvent(*web_contents, tab_list.IsClosingAllTabs());
+@@ -551,6 +565,9 @@
+   // Moving a tab shifts every tab between its old and new positions; the
+   // tabs before both keep their indices.
+   UpdateTabIndices(tab_list, std::min(from_index, to_index));
++  if (open_desktop::OpenTabData::IsLockTab(web_contents)) {
++    return;
++  }
+ 
+   auto args = base::MakeRefCounted<EventArgs>();
+   args->data.Append(ExtensionTabUtil::GetTabId(web_contents));
+@@ -585,6 +602,9 @@
+   for (tabs::TabInterface* tab : highlighted_tabs) {
+     content::WebContents* web_contents = tab->GetContents();
+     CHECK(web_contents);
++    if (open_desktop::OpenTabData::IsLockTab(web_contents)) {
++      continue;
++    }
+ 
+     // All the tabs should be in the same window, so just grab the window ID and
+     // browser context from the first.
+@@ -597,6 +617,9 @@
+     int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+     highlight_info.tab_ids.push_back(tab_id);
+   }
++  if (highlight_info.tab_ids.empty()) {
++    return;
++  }
+   CHECK(profile);
+ 
+   auto args = base::MakeRefCounted<EventArgs>(
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
++#include "open/tab_data.h"
+ 
+ #include <optional>
+ #include <string>
+@@ -168,7 +169,11 @@
+ content::WebContents* BrowserExtensionWindowController::GetActiveTab() const {
+   // In some situations, especially tests, there may not be an active tab.
+   tabs::TabInterface* active_tab = tab_list_->GetActiveTab();
+-  return active_tab ? active_tab->GetContents() : nullptr;
++  content::WebContents* contents =
++      active_tab ? active_tab->GetContents() : nullptr;
++  // The blank of a Space is not a tab of the user.
++  return contents && !open_desktop::OpenTabData::IsLockTab(contents) ? contents
++                                                                     : nullptr;
+ }
+ 
+ int BrowserExtensionWindowController::GetTabCount() const {
+@@ -262,6 +267,9 @@
+       continue;
+     }
+     content::WebContents* web_contents = tab->GetContents();
++    if (open_desktop::OpenTabData::IsLockTab(web_contents)) {
++      continue;
++    }
+ 
+ #if BUILDFLAG(IS_ANDROID)
+     // TODO(http://crbug.com/453008083): Remove feature flags
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/extension_tab_util.h"
++#include "open/tab_data.h"
+ 
+ #include <stddef.h>
+ 
+@@ -142,6 +143,9 @@
+   if (browser && !ExtensionTabUtil::BrowserSupportsTabs(browser)) {
+     return -1;
+   }
++  if (open_desktop::OpenTabData::IsLockTab(&web_contents)) {
++    return -1;
++  }
+   return sessions::SessionTabHelper::IdForTab(&web_contents).id();
+ }
+ 
+@@ -664,6 +668,9 @@
+       WebContents* target_contents = window->GetWebContentsAt(i);
+       if (sessions::SessionTabHelper::IdForTab(target_contents).id() ==
+           tab_id) {
++        if (open_desktop::OpenTabData::IsLockTab(target_contents)) {
++          return false;
++        }
+         if (out_window) {
+           *out_window = window;
+         }
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -6,6 +6,7 @@
+ #include "open/crash_loop.h"
+ #include "open/sidebar_file.h"
+ #include "open/sidebar_store.h"
++#include "open/tab_actions.h"
+ #include "open/tab_data.h"
+ #include "base/json/json_reader.h"
+ 
+@@ -602,15 +603,11 @@
+       browser = waap::CreateBrowserWindowAndRecordCreationSource(
+           BrowserWindowCreateParams(profile_, false),
+           waap::NewWindowCreationSource::kSessionRestoreFallback);
+-      if (startup_tabs_.empty() ||
+-          (startup_tabs_.size() == 1 && whats_new::IsEnabled() &&
+-           startup_tabs_[0].url == whats_new::GetWebUIStartupURL())) {
+-        // No tab browsers were created and no URLs were supplied on the command
+-        // line, or only the What's New page is specified at startup and may or
+-        // may not add a tab. Open the new tab page.
+-        startup_tabs_.emplace_back(chrome::ChromeUINewTabURLAsGURL());
+-      }
+       AppendURLsToBrowser(browser, startup_tabs_);
++      if (browser->GetTabStripModel()->empty()) {
++        // The session had no tabs, and nothing else opened one.
++        open_desktop::ShowStart(browser);
++      }
+       browser->GetWindow()->Show();
+     }
+ 
+@@ -972,6 +969,9 @@
+       bool close_active_tab = clobber_existing_tab_ && is_first_window &&
+                               is_normal_window && active_tab &&
+                               browser == browser_ && !window->tabs.empty();
++      // The restored session can need the blank of the start page itself.
++      const bool closes_blank =
++          close_active_tab && open_desktop::OpenTabData::IsLockTab(active_tab);
+       if (close_active_tab) {
+         --initial_tab_count;
+       }
+@@ -1041,7 +1041,9 @@
+ 
+       // 10. Close the tab that was active in the window prior to session
+       //    restore, if needed.
+-      if (close_active_tab) {
++      if (closes_blank) {
++        spaces.DiscardUnusedBlank(browser);
++      } else if (close_active_tab) {
+         chrome::CloseWebContents(browser, active_tab, true);
+       }
+ 
+@@ -1819,9 +1821,13 @@
+   browser = nullptr;
+ #endif
+ 
++  const bool only_start_page =
++      browser && browser->GetTabStripModel()->count() == 1 &&
++      open_desktop::OpenTabData::IsLockTab(
++          browser->GetTabStripModel()->GetWebContentsAt(0));
+   SessionRestore::BehaviorBitmask behavior =
+       SessionRestore::RESTORE_BROWSER |
+-      (browser && HasSingleNewTabPage(browser)
++      (browser && (only_start_page || HasSingleNewTabPage(browser))
+            ? SessionRestore::CLOBBER_CURRENT_TAB
+            : 0);
+ 
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_command_controller.h"
++#include "open/tab_actions.h"
+ 
+ #include <algorithm>
+ #include <string>
+@@ -523,7 +524,8 @@
+ }
+ 
+ bool BrowserCommandController::IsCommandEnabled(int id) const {
+-  return command_updater_->IsCommandEnabled(id);
++  return command_updater_->IsCommandEnabled(id) &&
++         !open_desktop::LacksPageFor(browser_, id);
+ }
+ 
+ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
 @@ -1044,7 +1044,7 @@
@@ -126,7 +389,7 @@
  
  #include <utility>
  
-@@ -54,6 +55,10 @@
+@@ -54,6 +55,17 @@
  
  ContentsWebView::~ContentsWebView() = default;
  
@@ -134,10 +397,17 @@
 +  start_page_ = AddChildView(std::move(page));
 +}
 +
++gfx::NativeViewAccessible ContentsWebView::GetNativeViewAccessible() {
++  // WebView gives the document. The start page covers it, and is a child view.
++  return start_page_ && start_page_->GetVisible()
++             ? views::View::GetNativeViewAccessible()
++             : views::WebView::GetNativeViewAccessible();
++}
++
  StatusBubbleViews* ContentsWebView::GetStatusBubble() const {
    if (status_bubble_) {
      return status_bubble_.get();
-@@ -152,6 +157,9 @@
+@@ -152,6 +164,9 @@
      }
    }
    views::WebView::OnBoundsChanged(previous_bounds);
@@ -147,7 +417,7 @@
  }
  
  void ContentsWebView::OnVisibleBoundsChanged() {
-@@ -175,6 +183,9 @@
+@@ -175,6 +190,9 @@
  
  void ContentsWebView::SetWebContents(content::WebContents* web_contents) {
    views::WebView::SetWebContents(web_contents);
@@ -168,7 +438,15 @@
    StatusBubbleViews* GetStatusBubble() const;
    WebContentsCloseHandler* GetWebContentsCloseHandler() const;
  
-@@ -82,6 +84,8 @@
+@@ -63,6 +65,7 @@
+   void RenderViewReady() override;
+   void OnLetterboxingChanged() override;
+   void SetWebContents(content::WebContents* web_contents) override;
++  gfx::NativeViewAccessible GetNativeViewAccessible() override;
+ 
+   // content::WebContentsObserver overrides:
+   // Overridden to track physical interactions (mouse/touch) on the WebContents.
+@@ -82,6 +85,8 @@
  
   private:
    void UpdateBackgroundColor();
@@ -255,11 +533,11 @@
  
  bool ChromeWebContentsViewDelegateViewsMac::Focus() {
 -  return GetFocusHelper()->Focus();
-+  // WebContentsViewMac asks only for the start page. Dialogs and the sad tab
-+  // keep Chromium's behavior.
-+  return web_contents_->GetOuterWebContents()
-+             ? GetFocusHelper()->Focus()
-+             : open_desktop::FocusStartPage(web_contents_);
++  // WebContentsViewMac asks here only since Open has the start page. All other
++  // pages keep Chromium's behavior there.
++  return (web_contents_->GetOuterWebContents() ||
++          open_desktop::HasStartPage(web_contents_)) &&
++         GetFocusHelper()->Focus();
  }
  
  bool ChromeWebContentsViewDelegateViewsMac::TakeFocus(bool reverse) {
@@ -273,17 +551,15 @@
  
  #include "base/memory/ptr_util.h"
  #include "chrome/browser/ui/browser_element_identifiers.h"
-@@ -41,6 +42,10 @@
- ChromeWebContentsViewFocusHelper::~ChromeWebContentsViewFocusHelper() = default;
+@@ -79,7 +80,7 @@
+     return true;
+   }
  
- bool ChromeWebContentsViewFocusHelper::Focus() {
-+  if (open_desktop::FocusStartPage(&GetWebContents())) {
-+    return true;
-+  }
-+
-   tabs::TabInterface* tab =
-       tabs::TabInterface::MaybeGetFromContents(&GetWebContents());
-   SadTabHelper* sad_tab_helper = tab ? SadTabHelper::From(tab) : nullptr;
+-  return false;
++  return open_desktop::FocusStartPage(&GetWebContents());
+ }
+ 
+ bool ChromeWebContentsViewFocusHelper::TakeFocus(bool reverse) {
 --- a/content/browser/web_contents/web_contents_view_mac.mm
 +++ b/content/browser/web_contents/web_contents_view_mac.mm
 @@ -298,8 +298,11 @@

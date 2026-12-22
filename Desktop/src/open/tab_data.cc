@@ -1085,6 +1085,8 @@ ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
                            const ExtraData& extra_data) {
+  // The start page that a restore replaces is not a part of the session.
+  empty_selection_ = false;
   const auto record = ReadWindowRecord(extra_data);
   if (!record.has_value()) {
     if (record.error() == NoRecord::kMalformed) {

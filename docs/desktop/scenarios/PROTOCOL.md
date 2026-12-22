@@ -145,7 +145,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
                           "tab": "OpenTabId|null", "action": "…|null", "space": "SpaceId|null"}]},
   "content": {"tab": "OpenTabId", "live": true},
   "start_page": {"shown": false, "line": false, "fills_window": false, "focused": false, "keys": ["⌘", "L"],
-                 "private_note": false, "line_center": {"x": 0, "y": 0}},
+                 "private_note": false, "blank": false, "line_center": {"x": 0, "y": 0}},
   "split": {"id": "SplitId", "layout": "vsep", "panes": [{"tab": "OpenTabId", "active": true}]},
   "glance": {"tab": "OpenTabId", "parent": "OpenTabId", "parent_interactive": false, "depth": 1},
   "focus": {"area": "page|urlbar|sidebar|glance|popup|none", "tab": "OpenTabId|null"},
@@ -155,7 +155,7 @@ Order is the order the sidebar shows. `visible` is false for a tab hidden inside
 
 `urlbar.query` is what the user typed; `urlbar.text` adds an inline completion. `tab_site` is the site that Tab would search. `split` and `glance` are `null` when not shown. `content.live` is false when the window shows a placeholder preview for a tab whose live page is in another window (window sync).
 
-`start_page` (Open only) is the page that the window draws in the active pane when nothing is open there. `line` is false in Little Open, which shows only the cloth. `fills_window` is false in a split and beside a side panel or the Library. `line_center` is in window coordinates.
+`start_page` (Open only) is the page that the window draws in the active pane when nothing is open there. `line` is false in Little Open, which shows only the cloth. `fills_window` is false in a split and beside a side panel or the Library. `blank` says that the window has a tab without a page, which holds an empty or locked Space. `line_center` is in window coordinates.
 
 ### Layout
 
@@ -203,6 +203,7 @@ None of these change page or browser state.
 | `tab.get` | `tab, [window], [history=false]` | `Tab` |
 | `ui.state` | `window` | UI state (§6) |
 | `ui.layout` | `window` | Layout (§6) |
+| `ui.accessible` | `window` | Open only. The window as a screen reader gets it: `{role, [name], [description], [keys], children}` |
 | `ui.reveal_frames` | `window` | Sidebar motion (§6). Clears the list |
 | `shortcuts.list` | — | `[{action, chords: ["Accel+S"], conflict: "browser|website|ask", locked}]` for every registered default and custom shortcut |
 | `extensions.list` | — | `[{id, name, version, enabled, source: "store|unpacked", has_action}]` |
@@ -243,7 +244,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `input.sidebar_move` | `window, x, y` | Mac only. Pass a client point in DIP to the native sidebar mouse-move handler inside this window |
 | `input.click` | `window, target, [modifiers=[]], [button="left"], [count=1]` | Mouse down and up at the target's center. Result: `{x, y}` used |
 | `ui.context_menu` | `window, [tab], [id], [action="open"]` | Works on the window's native context menu. `open` (requires `tab`) opens the tab's menu. `read` returns the open menu, which can also be a folder or Space menu from a right-click. `choose` (requires `id`) runs an enabled item and closes the menu. `close` closes it without a choice. Items are `{id, label, enabled, checked, submenu, items?}`. On macOS the automation build does not draw the menu, because the system's menu loop would stop the socket; `read` and `choose` use the same model. Result: `{open, tab?, x?, y?, items?}` |
-| `ui.menu_bar` | `window, item` | macOS only. Use `list` to read the menu, title, enabled and hidden state of the fixed browser commands. Choose a returned item ID or `settings` through its real target and action. They include `basics` and `news`. Tab commands include `search-tabs`, `new-tab-to-right`, `pin-tab` and `move-tab-to-window`. When two labels share a command ID, use the visible entry. A hidden or disabled item gives `not_visible`. |
+| `ui.menu_bar` | `window, item` | macOS only. Use `list` to read the menu, title, enabled and hidden state of the fixed browser commands. Choose a returned item ID or `settings` through its real target and action. They include `basics` and `news`. Tab commands include `search-tabs`, `new-tab-to-right`, `pin-tab` and `move-tab-to-window`. Page commands include `reload`, `find`, `print`, `duplicate-tab`, `bookmark`, `zoom-in`, `view-source` and `dev-tools`. When two labels share a command ID, use the visible entry. A hidden or disabled item gives `not_visible`. |
 | `ui.app_menu` | `window, item` | Opens the native "…" menu and chooses `basics` or `news` there. An item that is off or not in the menu gives `not_visible` |
 | `command.run` | `window, action` | Runs the command bound to `action` (§9.1) through the command table. Use it only for commands that have no default key or button in P0 |
 
@@ -257,6 +258,7 @@ In-process input is how scenarios check bindings and UI handlers without OS inje
 | `{surface: "pane", tab}` | The tab's content pane (split or single) |
 | `{surface: "page", tab, selector}` | The first element matching the CSS selector in the tab's page |
 | `{surface: "toast", tab, selector}` | Open only. An element of the toasts; `tab` is the active tab |
+| `{surface: "bubble"}` | Open only. The default button of the native bubble in `window` |
 | `{surface: "start", [tab]}` | Open only. The line of the start page |
 
 Open only: without `tab` the target is in the selected tab. A window with an empty Space has no tab with an ID.

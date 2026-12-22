@@ -1388,7 +1388,7 @@ class TopRowControls : public views::View {
       forward_->SetEnabled(contents &&
                            contents->GetController().CanGoForward());
 #endif
-      reload_->SetEnabled(contents != nullptr);
+      reload_->SetEnabled(contents && !LacksPageFor(browser_, IDC_RELOAD));
     }
     DeprecatedLayoutImmediately();
     SchedulePaint();

@@ -555,11 +555,11 @@ void RunTabMenuItem(BrowserView* browser_view,
           created_strip->GetIndexOfTab(unused) != TabStripModel::kNoTab &&
           !OpenTabData::From(unused).lock_tab())
         created_strip->CloseTab(blank, CLOSE_NONE);
-      // A window with no other tab has nothing to go back to.
-      auto* source_strip = browser->GetTabStripModel();
-      if (source_strip->count() == 1 &&
-          OpenTabData::From(source_strip->GetActiveTab()).lock_tab())
-        ShowStart(browser);
+      // The window that had the tab can be another one than the window of the
+      // menu. With no other tab it has nothing to go back to.
+      if (owner_strip->count() == 1 &&
+          OpenTabData::From(owner_strip->GetActiveTab()).lock_tab())
+        ShowStart(owner_win);
     }
   } else if (id.starts_with("move-space:")) {
     if (auto* space = owner_spaces.Find(id.substr(11))) {
@@ -1013,21 +1013,15 @@ class Host : public views::View,
     event->StopPropagation();
     std::ignore = GetWidget()->GetInputMethod()->DispatchKeyEvent(&again);
 #elif BUILDFLAG(IS_WIN)
-    // Windows gives the character of this key to the field. Only an input
-    // method for these languages must see the key itself.
+    // Windows gives the character of this key to the field. An input method
+    // for these languages can no longer have it, and its bare letter would be
+    // wrong. The field then starts empty.
     const auto language = PRIMARYLANGID(
         LOWORD(reinterpret_cast<uintptr_t>(::GetKeyboardLayout(0))));
-    if (event->IsControlDown() ||
-        (language != LANG_CHINESE && language != LANG_JAPANESE &&
-         language != LANG_KOREAN))
-      return;
-    event->StopPropagation();
-    INPUT again = {};
-    again.type = INPUT_KEYBOARD;
-    again.ki.wVk = static_cast<WORD>(event->key_code());
-    again.ki.wScan = static_cast<WORD>(
-        ::MapVirtualKey(again.ki.wVk, MAPVK_VK_TO_VSC));
-    ::SendInput(1, &again, sizeof(again));
+    if (!event->IsControlDown() &&
+        (language == LANG_CHINESE || language == LANG_JAPANESE ||
+         language == LANG_KOREAN))
+      event->StopPropagation();
 #endif
   }
   void OnMouseEvent(ui::MouseEvent* event) override {

@@ -3,6 +3,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <utility>
@@ -12,6 +13,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
@@ -654,6 +656,50 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   // there.
   PeekStack::Close(source);
   return true;
+}
+
+bool LacksPageFor(BrowserWindowInterface* window, int command) {
+  static constexpr auto kPageCommands = std::to_array<int>(
+      {IDC_BACK,
+       IDC_FORWARD,
+       IDC_RELOAD,
+       IDC_RELOAD_BYPASSING_CACHE,
+       IDC_RELOAD_CLEARING_CACHE,
+       IDC_STOP,
+       IDC_DUPLICATE_TAB,
+       IDC_MOVE_TAB_TO_NEW_WINDOW,
+       IDC_WINDOW_PIN_TAB,
+       IDC_WINDOW_MUTE_SITE,
+       IDC_BOOKMARK_THIS_TAB,
+       IDC_READING_LIST_MENU_ADD_TAB,
+       IDC_SHOW_READING_MODE,
+       IDC_SHOW_TRANSLATE,
+       IDC_FIND,
+       IDC_FIND_NEXT,
+       IDC_FIND_PREVIOUS,
+       IDC_PRINT,
+       IDC_BASIC_PRINT,
+       IDC_SAVE_PAGE,
+       IDC_ZOOM_PLUS,
+       IDC_ZOOM_NORMAL,
+       IDC_ZOOM_MINUS,
+       IDC_COPY_URL,
+       IDC_EMAIL_PAGE_LOCATION,
+       IDC_QRCODE_GENERATOR,
+       IDC_ROUTE_MEDIA,
+       IDC_SEND_TAB_TO_SELF,
+       IDC_SHARING_HUB,
+       IDC_SHARING_HUB_SCREENSHOT,
+       IDC_CREATE_SHORTCUT,
+       IDC_INSTALL_PWA,
+       IDC_VIEW_SOURCE,
+       IDC_DEV_TOOLS,
+       IDC_DEV_TOOLS_CONSOLE,
+       IDC_DEV_TOOLS_INSPECT,
+       IDC_DEV_TOOLS_TOGGLE});
+  const auto* contents = window->GetTabStripModel()->GetActiveWebContents();
+  return contents && OpenTabData::IsLockTab(contents) &&
+         std::ranges::contains(kPageCommands, command);
 }
 
 std::string SplitWithNewTab(Panes panes, std::string_view layout) {

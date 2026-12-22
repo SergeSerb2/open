@@ -80,6 +80,9 @@ void ReturnTabs(BrowserWindowInterface* window, bool transfer);
 Panes SplitPanes(tabs::TabInterface* tab);
 std::string SplitLayout(tabs::TabInterface* tab);
 bool CanStartNativeSplit(BrowserWindowInterface* window);
+// True if `command` acts on a page and the active tab is the blank of a Space.
+// The menus, the shortcuts and the address bar all ask this.
+bool LacksPageFor(BrowserWindowInterface* window, int command);
 std::string CreateSplit(
     Panes panes,
     std::string_view layout,

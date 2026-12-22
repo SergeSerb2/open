@@ -21,8 +21,8 @@ from PIL import Image
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from pages_flows import BASICS, Pages
-from protocol import ProtocolError, wait_until
-from scenarios.p1 import panel_click
+from protocol import ProtocolError, choose_menu, wait_until
+from scenarios.p1 import panel_click, set_click, set_element
 
 NEW_TAB = "chrome://newtab/"
 
@@ -304,7 +304,176 @@ def first_frames(s):
     assert max(light) > .3, light
 
 
-FLOWS = {flow.__name__: flow for flow in (places, private, extension, keys, accent, colors, first_frames)}
+def crash_bubble(s):
+    """Restore in the bubble after a crash brings the pages back on screen."""
+    w = s.launch()
+    s.call("settings.open", pane="general")
+    assert set_element(s.browser, "#pref-restore-session")["checked"]
+    set_click(s.browser, w, "#pref-restore-session")
+    wait_until(lambda: not set_element(s.browser, "#pref-restore-session")["checked"], timeout=5, what="the setting")
+    s.call("settings.close")
+    # The setting is on disk after a clean end.
+    s.browser.quit()
+    s.browser.relaunch()
+    w = s.window
+    s.shown(w, "start without the last pages")
+    assert not s.state()["bubbles"], s.state()["bubbles"]
+    s.open(w, "p/one")
+    s.open(w, "p/two")
+    time.sleep(4)  # Chromium writes the session 2.5 s after a change.
+    s.browser.kill()
+    s.browser.relaunch()
+    w = s.window
+    assert s.shown(w, "start after a crash")["blank"]
+    wait_until(lambda: len(s.state()["bubbles"]) == 1, timeout=8, what="the bubble")
+    s.call("input.click", window=w, target={"surface": "bubble"})
+    tab = wait_until(lambda: s.selected(w), timeout=8, what="a restored tab")
+    assert s.call("tab.get", tab=tab)["url"] == s.fixtures.url("p/two")
+    wait_until(lambda: not s.start(w)["shown"], timeout=5, what="the page in place of the start page")
+    wait_until(lambda: not s.start(w)["blank"], timeout=5, what="the end of the blank")
+    assert {t["url"] for t in s.tabs()} >= {s.fixtures.url("p/one"), s.fixtures.url("p/two")}, s.tabs()
+    assert len(s.call("window.list")) == 1
+
+
+def quit_on_start(s):
+    """Only start pages at the end, and the next start has one, in the same Space."""
+    w = s.launch()
+    s.shown(w, "start")
+    empty = s.call("space.create", window=w, name="Empty")["space"]
+    s.call("space.activate", window=w, space=empty)
+    s.shown(w, "empty Space")
+    s.browser.quit()
+    s.browser.relaunch()
+    w = s.window
+    s.shown(w, "next start")
+    assert not s.tabs() and s.selected(w) is None, s.tabs()
+    assert s.call("sidebar.tree", window=w)["active_space"] == empty
+
+
+def commands(s):
+    """What needs a page is off on the start page, in every place."""
+    w = s.launch()
+    s.shown(w, "start")
+    menu = {"duplicate-tab", "bookmark", "find", "print", "reload", "zoom-in", "view-source", "dev-tools"}
+
+    def enabled():
+        entries = s.call("ui.menu_bar", window=w, item="list")["items"]
+        found = {row["item"]: row["enabled"] for row in entries if row["item"] in menu}
+        assert found.keys() == menu, found
+        return {item for item, on in found.items() if on}
+
+    def offered(text):
+        s.key(w, "Accel+L")
+        s.call("input.type", window=w, text=text)
+        bar = wait_until(lambda: (b := s.bar(w))["query"] == text and b["complete"] and b, timeout=6, what="results")
+        s.key(w, "Escape")
+        wait_until(lambda: not s.bar(w)["open"], timeout=4, what="closed address bar")
+        return {row.get("action") for row in bar["results"]}
+
+    for action in ("key_reload", "key_find", "key_savePage", "duplicate-tab", "copy-url", "copy-url-markdown"):
+        try:
+            s.call("command.run", window=w, action=action)
+        except ProtocolError as error:
+            assert error.code == "rejected", error
+        else:
+            raise AssertionError(f"{action} ran on the start page")
+    assert "duplicate-tab" not in offered("duplicate current tab")
+    assert "key_reload" not in offered("reload tab")
+    if sys.platform == "darwin":
+        assert not enabled(), enabled()
+    assert not s.tabs() and s.start(w)["line"]
+
+    # Positive control: the same checks with a page.
+    s.open(w, "p/one")
+    assert "duplicate-tab" in offered("duplicate current tab")
+    assert "key_reload" in offered("reload tab")
+    if sys.platform == "darwin":
+        assert enabled() == menu, menu - enabled()
+    s.call("command.run", window=w, action="copy-url")
+    s.call("command.run", window=w, action="duplicate-tab")
+    wait_until(lambda: len(s.tabs()) == 2, timeout=6, what="the copy of the page")
+
+
+def extension_tabs(s):
+    """An extension sees the pages and never the blank."""
+    w = s.launch()
+    s.shown(w, "start")
+    s.call("extensions.load_unpacked", path=str(s.fixtures.prepare_test_extension()))
+    s.fixtures.wait_for_ext(timeout=20)
+    ask = s.fixtures.ext_query
+    home = s.call("sidebar.tree", window=w)["active_space"]
+    s.open(w, "p/one")
+    [page] = ask({"q": "tabs"})
+    empty = s.call("space.create", window=w, name="Empty")["space"]
+    ask({"q": "events"})
+    s.call("space.activate", window=w, space=empty)
+    assert s.shown(w, "empty Space")["blank"]
+    assert [tab["id"] for tab in ask({"q": "tabs"})] == [page["id"]]
+    assert [[tab["id"] for tab in window["tabs"]] for window in ask({"q": "windows"})] == [[page["id"]]]
+    assert ask({"q": "active", "windowId": page["windowId"]}) == []
+    # The IDs of tabs and windows count up together.
+    near_ids = list(range(max(1, page["id"] - 30), page["id"] + 30))
+    assert ask({"q": "valid", "ids": near_ids}) == [page["id"]]
+    s.call("space.activate", window=w, space=home)
+    wait_until(lambda: not s.start(w)["blank"], timeout=5, what="the end of the blank")
+    events = s.fixtures.wait_for_ext_events(1)
+    assert {event["tabId"] for event in events} == {page["id"]}, events
+    assert ask({"q": "active", "windowId": page["windowId"]})[0]["id"] == page["id"]
+
+
+def accessible(s):
+    """A screen reader finds the line and the private note in every place."""
+    def nodes(node):
+        yield node
+        for child in node.get("children", []):
+            yield from nodes(child)
+
+    def groups(window):
+        return [node for node in nodes(s.call("ui.accessible", window=window)) if node.get("name") == "Start page"]
+
+    def check(window, what):
+        s.shown(window, what)
+        [group] = groups(window)
+        assert group["role"] == "group" and group["description"] == "Type to go anywhere", (what, group)
+        [line] = [node for node in nodes(group) if node["role"] == "button"]
+        assert line["name"] == "Type to go anywhere" and line["keys"], (what, line)
+        return {node.get("name") for node in nodes(group)}
+
+    note = "History and cookies from Private windows are gone once you close them all."
+    w = s.launch()
+    assert note not in check(w, "empty Space")
+    page = s.open(w, "p/one")
+    assert not groups(w), "a page still has the start page for a screen reader"
+    half = s.call("tab.open", window=w, url=NEW_TAB, foreground=True)["tab"]
+    check(w, "new tab page")
+    s.call("split.create", tabs=[page, half], layout="vsep")
+    s.call("tab.activate", window=w, tab=half)
+    check(w, "split half")
+    s.call("command.run", window=w, action="key_privatebrowsing")
+    window = wait_until(lambda: {row["id"] for row in s.call("window.list")} - {w}, timeout=8,
+                        what="Private window").pop()
+    assert note in check(window, "Private window")
+
+
+def move_only_tab(s):
+    """The only tab of another window moves to a new window from this sidebar."""
+    w = s.launch()
+    page = s.open(w, "p/one")
+    peer = s.call("window.new", synced=True)["window"]
+    s.shown(peer, "second window")
+    far = s.open(peer, "p/far")
+    s.call("ui.context_menu", window=w, tab=far)
+    choose_menu(s.call, w, "move-new-window")
+    created = wait_until(lambda: {row["id"] for row in s.call("window.list")} - {w, peer}, timeout=8,
+                         what="new window").pop()
+    wait_until(lambda: s.selected(created) == far, timeout=6, what="the tab in the new window")
+    s.shown(peer, "the window that had the tab")
+    assert s.selected(w) == page and not s.start(w)["shown"], "the window of the menu lost its page"
+
+
+FLOWS = {flow.__name__: flow for flow in (
+    places, private, extension, keys, accent, colors, first_frames, crash_bubble, quit_on_start, commands,
+    extension_tabs, accessible, move_only_tab)}
 
 
 def main():
