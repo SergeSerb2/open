@@ -388,7 +388,7 @@ class NativeMenu : public ui::SimpleMenuModel::Delegate {
         model->AddSeparator(ui::NORMAL_SEPARATOR);
         continue;
       }
-      const int command = entries_.size();
+      const int command = static_cast<int>(entries_.size());
       entries_.push_back({item->id, item->label, item->checked});
       const auto label =
           ui::EscapeMenuLabelAmpersands(base::UTF8ToUTF16(item->label));

@@ -116,7 +116,7 @@ An open address bar does not block shortcuts. A shortcut other than New Tab or F
 | Show All Bookmarks (`manBookmarkKb`) | `Cmd+Shift+O` | `Ctrl+Shift+O` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:24` |
 | Bookmarks Toolbar (`viewBookmarksToolbarKb`) | `Cmd+Shift+B` | `Ctrl+Shift+B` | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:27-29` |
 | Add-ons / Extensions (`key_openAddons`) | `Cmd+Shift+A` | `Ctrl+Shift+A` (Win) / `Ctrl+Shift+F` (Linux) | `ask` | `src/browser/base/content/browser-sets-inc-xhtml.patch:8` (`addons-shortcut-2`; Firefox `browserSets.ftl:53` picks F on Linux; verified in Zen 1.26b on Linux) |
-| Web Search (`key_search` / `key_search2`) | `Cmd+K` / `Cmd+Option+F` | `Ctrl+K` / `Ctrl+E` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:93-94` |
+| Web Search (`key_search` / `key_search2`) | `Cmd+K` / `Cmd+Option+F` | `Ctrl+K` / `Ctrl+E` | `website`; macOS `Cmd+K` is Focus Address Bar and `locked` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:93-94` |
 | Page Info (`key_viewInfo`) | `Cmd+I` | `Ctrl+I` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:95` |
 | View Page Source (`key_viewSource`) | `Cmd+U` | `Ctrl+U` | `website` | `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:96` |
 | Print (`printKb`) | `Cmd+P` | `Ctrl+P` | `website` | `src/browser/base/content/browser-sets-inc-xhtml.patch:13`, `src/zen/kbs/ZenKeyboardShortcuts.sys.mjs:97` |

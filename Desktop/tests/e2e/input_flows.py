@@ -12,7 +12,7 @@ import time
 import traceback
 from pathlib import Path
 
-from backend_open import OpenBackend, OpenSocketClient
+from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import ProtocolError, choose_menu, read_menu, wait_until
 from scenarios.p0 import find_folder_in_tree, flatten_tree_tabs, follow_link
@@ -157,35 +157,36 @@ class Flows(UrlbarFlows):
         # Outlast the "press again to override" offer of the blocked shortcut.
         time.sleep(3.2)
 
-        def press(chord, results):
-            client = OpenSocketClient.connect(self.browser.socket_path, timeout=30.0)
-            try:
-                client.call("input.key", window=self.window, chord=chord)
-                results.append(chord)
-            except Exception as error:
-                results.append(error)
-            finally:
-                client.close()
-
         self.eval(tab, "setTimeout(() => { const end = Date.now() + 9000; while (Date.now() < end); }, 50); true")
         time.sleep(0.3)
         results = []
-        waiting = [threading.Thread(target=press, args=(chord, results)) for chord in ("Accel+S", "Accel+Shift+C")]
-        for thread in waiting:
-            thread.start()
-            time.sleep(0.2)
-        assert self.state()["compact"]["enabled"] == compact, "the page was not hung"
-        # The locked set does not wait behind them.
+
+        # The server takes two connections and answers one request at a time on
+        # each. The harness holds both, so this waits on its event connection.
+        def press():
+            try:
+                results.append(self.browser._event_client.call("input.key", window=self.window, chord="Accel+S"))
+            except Exception as error:
+                results.append(error)
+
+        waiting = threading.Thread(target=press)
+        waiting.start()
+        time.sleep(0.3)
+        assert not results, f"the page was not hung: {results}"
+        assert self.state()["compact"]["enabled"] == compact
+        # The locked set does not wait behind it.
         start = time.monotonic()
         self.key("Accel+T")
         assert self.bar()["open"] and time.monotonic() - start < 2, self.bar()
         self.key("Escape")
         assert not self.bar()["open"]
-        for thread in waiting:
-            thread.join(20)
-        assert sorted(map(str, results)) == ["Accel+S", "Accel+Shift+C"], results
+        # This one waits behind the first and must run after it.
+        self.key("Accel+Shift+C")
+        toasts = self.state()["toasts"]
+        waiting.join(20)
+        assert results and not isinstance(results[0], Exception), results
         assert self.state()["compact"]["enabled"] != compact, "the waiting shortcut was dropped"
-        assert "copy-url" in [t["kind"] for t in self.state()["toasts"]], self.state()["toasts"]
+        assert "copy-url" in [t["kind"] for t in toasts], toasts
 
     def check_option_f(self):
         tab, _ = self.form()
