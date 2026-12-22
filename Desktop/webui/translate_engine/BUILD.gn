@@ -20,8 +20,14 @@ build_webui("build") {
     "main.ts",
     "worker.ts",
   ]
-  mojo_files = [ "$root_gen_dir/open/translate/translate.mojom-webui.ts" ]
-  mojo_files_deps = [ "//open/translate:mojom_ts__generator" ]
+  mojo_files = [
+    "$root_gen_dir/open/overlays.mojom-webui.ts",
+    "$root_gen_dir/open/translate/translate.mojom-webui.ts",
+  ]
+  mojo_files_deps = [
+    "//open:mojom_ts__generator",
+    "//open/translate:mojom_ts__generator",
+  ]
   ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]
   extra_grdp_deps = [ ":vendor_grdp" ]
   extra_grdp_files = [ "$target_gen_dir/vendor.grdp" ]
