@@ -1,6 +1,8 @@
 // What the page does beyond its text: the flight, the rope, the cloths, sound.
 
 import type {Sound} from '../../webui/lift/sound.js';
+import {DYE, EVENING, STRIPES} from '../../webui/lift/tokens.js';
+import {cloths} from '../../webui/sidebar/cloths.js';
 import type {Stage} from './stage.js';
 
 declare const SAIL: Record<'tabs'|'split'|'peek'|'compact'|'land', string>;
@@ -10,10 +12,10 @@ const canvas = $<HTMLCanvasElement>('#scene'), sections = [...document.querySele
 const words = sections.map(section => section.querySelector<HTMLElement>('.words')), links = [...document.querySelectorAll<HTMLAnchorElement>('.rope a')];
 
 const CLOTHS: Record<string, string[]> = {
-  Morning: ['#1488c9', '#ffb52b', '#fff3dc', '#2a4aa0', '#e23b2e', '#1fa67a', '#fff3dc', '#ff6a1f'],
-  Evening: ['#0f8f8c', '#fff3dc', '#5a48b8', '#fff3dc', '#0f8f8c', '#ffb52b', '#fff3dc', '#5a48b8'],
-  Orchard: ['#c8d64a', '#fff3dc', '#2f7d4f', '#f26b5b', '#fff3dc', '#2f7d4f', '#ffd98a', '#f26b5b'],
-  Harbor: ['#0d3b66', '#fff3dc', '#5fb3ce', '#fff3dc', '#e4572e', '#fff3dc', '#5fb3ce', '#0d3b66'],
+  Morning: STRIPES,
+  Evening: EVENING,
+  Orchard: [cloths.Meadow, DYE.cream, DYE.sun, DYE.red, DYE.cream, cloths.Meadow, DYE.sun, DYE.red],
+  Harbor: [DYE.navy, DYE.cream, cloths.Sky, DYE.cream, DYE.orange, DYE.cream, cloths.Sky, DYE.navy],
 };
 
 const climb = $<HTMLElement>('.climb');
@@ -78,7 +80,7 @@ function grounded() {
 }
 
 function controls(live: Stage) {
-  const cloths = $<HTMLElement>('.cloths');
+  const picker = $<HTMLElement>('.cloths');
   for (const [name, colors] of Object.entries(CLOTHS)) {
     const label = document.createElement('label'), input = document.createElement('input');
     input.type = 'radio';
@@ -94,9 +96,9 @@ function controls(live: Stage) {
       stripe.style.background = color;
       return stripe;
     }));
-    cloths.append(label);
+    picker.append(label);
   }
-  cloths.hidden = false;
+  picker.hidden = false;
   $<HTMLElement>('.tools').hidden = false;
 
   const motion = $<HTMLButtonElement>('#motion');

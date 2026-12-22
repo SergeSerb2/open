@@ -3,7 +3,7 @@
   "build": {
     "builder": "DOCKERFILE",
     "dockerfilePath": "Desktop/site/server/Dockerfile",
-    "watchPatterns": ["Desktop/site/**", "Desktop/webui/lift/**"]
+    "watchPatterns": ["Desktop/site/**", "Desktop/webui/lift/**", "Desktop/webui/sidebar/cloths.ts", "Desktop/webui/sidebar/tokens.css", "Desktop/webui/welcome/**"]
   },
   "deploy": {
     "healthcheckPath": "/",

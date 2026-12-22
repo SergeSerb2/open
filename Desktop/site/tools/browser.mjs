@@ -7,6 +7,16 @@ import {join} from 'node:path';
 
 export const wait = ms => new Promise(done => setTimeout(done, ms));
 
+// A test that fails or is stopped must not leave its browsers behind.
+const running = new Map(), MOST = 6;
+process.on('exit', () => running.forEach((profile, chrome) => {
+  chrome.kill('SIGKILL');
+  rmSync(profile, {recursive: true, force: true, maxRetries: 20, retryDelay: 50});
+}));
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => process.exit(1));
+}
+
 async function connect(url) {
   const socket = new WebSocket(url), waiting = new Map(), listeners = new Map();
   await new Promise(done => (socket.onopen = done));
@@ -31,13 +41,17 @@ async function connect(url) {
 }
 
 export async function launch(url, {x = 0, y = 33, width = 1440, height = 900, headless = true, flags = []} = {}) {
+  while (running.size >= MOST) {
+    await wait(50);
+  }
   const profile = mkdtempSync(join(tmpdir(), 'open-site-'));
   const child = spawn(process.env.CHROME, [
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-sync',
     '--disable-component-update', '--disable-background-networking', '--password-store=basic', '--use-mock-keychain',
-    '--disable-search-engine-choice-screen', '--disable-infobars', '--test-type', ...(headless ? ['--headless=new'] : []),
+    '--disable-search-engine-choice-screen', '--disable-infobars', '--test-type', '--allow-pre-commit-input', ...(headless ? ['--headless=new'] : []),
     ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
     `--window-position=${x},${y}`, `--window-size=${width},${height}`, ...flags, headless ? url : `--app=${url}`], {stdio: 'ignore'});
+  running.set(child, profile);
   const file = join(profile, 'DevToolsActivePort');
   while (!existsSync(file) || !readFileSync(file, 'utf8').includes('\n')) {
     await wait(50);
@@ -72,6 +86,7 @@ export async function launch(url, {x = 0, y = 33, width = 1440, height = 900, he
       const gone = new Promise(done => child.on('exit', done));
       browser.send('Browser.close').catch(() => {});
       await gone;
+      running.delete(child);
       rmSync(profile, {recursive: true, force: true});
     },
   };

@@ -2,6 +2,10 @@
 !Desktop/site
 !Desktop/webui/tsconfig.json
 !Desktop/webui/lift
+!Desktop/webui/sidebar/cloths.ts
+!Desktop/webui/sidebar/tokens.css
+!Desktop/webui/welcome/face.ts
+!Desktop/webui/welcome/dela-gothic-one-OFL.txt
 !brand/lift/mark/favicon.ico
 !Desktop/tools/installers/branding/mac
 Desktop/site/node_modules

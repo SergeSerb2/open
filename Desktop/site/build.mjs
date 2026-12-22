@@ -8,6 +8,8 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {brotliCompressSync, gzipSync} from 'node:zlib';
 import {build} from 'esbuild';
+import sharp from 'sharp';
+import {COLORS, shared} from './tools/shared.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const {values: options} = parseArgs({options: {content: {type: 'string', default: join(HERE, 'content')}, out: {type: 'string', default: join(HERE, 'dist')}}});
@@ -36,20 +38,28 @@ for (const release of releases) {
 
 // ---------------------------------------------------------------- files
 const hash = body => createHash('sha256').update(body).digest('hex').slice(0, 10);
-function asset(path) {
-  const file = path.startsWith('icon-') ? join(HERE, '../tools/installers/branding/mac', path.slice(5)) : join(HERE, 'assets', path);
-  const body = readFileSync(file), name = `${basename(path, extname(path))}-${hash(body)}${extname(path)}`;
+function asset(path, body = readFileSync(path.startsWith('icon-') ? join(HERE, '../tools/installers/branding/mac', path.slice(5)) : join(HERE, 'assets', path))) {
+  const name = `${basename(path, extname(path))}-${hash(body)}${extname(path)}`;
   mkdirSync(join(options.out, 'assets'), {recursive: true});
   writeFileSync(join(options.out, 'assets', name), body);
   return `/assets/${name}`;
 }
 
-const sail = Object.fromEntries(['tabs', 'split', 'peek', 'compact', 'land'].map(name => [name, asset(`windows/${name}.webp`)]));
+// The pictures of the window are slots: assets/windows/<name>.png, .jpg or .webp. A
+// PNG or JPEG goes before the WebP of the same name, and the build compresses it.
+const sail = {};
+for (const name of ['tabs', 'split', 'peek', 'compact', 'land']) {
+  const file = ['png', 'jpg', 'webp'].map(type => join(HERE, 'assets/windows', `${name}.${type}`)).find(existsSync) ?? fail(`assets/windows has no picture "${name}"`);
+  const {width, height} = await sharp(file).metadata();
+  width === 2048 && height === 1280 || fail(`${file} is ${width}x${height}, and a window picture is 2048x1280`);
+  sail[name] = asset(`windows/${name}.webp`, file.endsWith('.webp') ? readFileSync(file) : await sharp(file).webp({quality: 88, effort: 6}).toBuffer());
+}
+
 const result = await build({
   entryPoints: ['main.ts', 'style.css'].map(f => join(HERE, 'src', f)), outdir: join(options.out, 'assets'), entryNames: '[name]-[hash]',
   chunkNames: '[name]-[hash]', assetNames: '[name]-[hash]', bundle: true, splitting: true, format: 'esm', target: ['chrome120', 'safari17', 'firefox125'],
   minify: true, metafile: true, logLevel: 'warning', loader: {'.woff2': 'file', '.webp': 'file'}, publicPath: '/assets',
-  define: {SAIL: JSON.stringify(sail)},
+  define: {SAIL: JSON.stringify(sail)}, plugins: [shared],
 });
 const boot = await build({entryPoints: [join(HERE, 'src/boot.ts')], minify: true, write: false});
 const bootName = `/assets/boot-${hash(boot.outputFiles[0].contents)}.js`;
@@ -87,7 +97,7 @@ const parts = {
   footer: '<footer><p>This site sets no cookies and loads nothing from other companies.</p><p><a href="/">Start</a> <a href="/releases/">Releases</a> <a href="/releases/feed.xml">Feed</a></p></footer>',
   head: [
     site.preview ? '<meta name="robots" content="noindex, nofollow">' : '',
-    '<meta name="theme-color" content="#1c0d12">',
+    `<meta name="theme-color" content="${COLORS.ink}">`,
     `<link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="apple-touch-icon" href="${asset('icon-256.png')}">`,
     site.address ? `<meta property="og:title" content="Open, the browser with headroom"><meta property="og:image" content="${site.address}${asset('stills/tabs-wide.webp')}">` : '',
     `<link rel="preload" href="${font('dela-gothic-one')}" as="font" type="font/woff2" crossorigin><link rel="preload" href="${font('instrument-sans')}" as="font" type="font/woff2" crossorigin>`,
@@ -106,7 +116,7 @@ const still = name => {
   return existsSync(join(HERE, 'assets', wide)) ?
     `<picture class="still"><source media="(max-aspect-ratio: 9/10)" srcset="${asset(tall)}" width="900" height="1500"><img src="${asset(wide)}" width="1920" height="1200" loading="lazy" decoding="async" alt=""></picture>` : '';
 };
-const fill = html => html.replace(/\{\{([\w.-]+)(?::([\w./-]+))?\}\}/g, (all, name, value) => (name === 'asset' ? asset(value) : name === 'still' ? still(value) : parts[name] ?? fail(`unknown part ${all}`)));
+const fill = html => html.replace(/\{\{([\w.-]+)(?::([\w./-]+))?\}\}/g, (all, name, value) => (name === 'asset' ? asset(value) : name === 'window' ? sail[value] : name === 'still' ? still(value) : parts[name] ?? fail(`unknown part ${all}`)));
 
 writeFileSync(join(options.out, 'index.html'), fill(read('src/index.html')));
 writeFileSync(join(options.out, 'releases/index.html'), fill(read('src/releases.html')));

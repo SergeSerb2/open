@@ -8,6 +8,8 @@ COPY brand/lift/mark/favicon.ico brand/lift/mark/
 COPY Desktop/tools/installers/branding/mac Desktop/tools/installers/branding/mac
 COPY Desktop/webui/tsconfig.json Desktop/webui/
 COPY Desktop/webui/lift Desktop/webui/lift
+COPY Desktop/webui/sidebar/cloths.ts Desktop/webui/sidebar/tokens.css Desktop/webui/sidebar/
+COPY Desktop/webui/welcome/face.ts Desktop/webui/welcome/dela-gothic-one-OFL.txt Desktop/webui/welcome/
 COPY Desktop/site Desktop/site
 RUN node Desktop/site/build.mjs
 

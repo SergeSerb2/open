@@ -2,10 +2,12 @@
 // sample tabs. The row above the tabs and the pages are stand-ins, so every
 // picture made here is temporary until the real window is captured.
 
+import {DYE} from '../../webui/lift/tokens.js';
+import {cloths} from '../../webui/sidebar/cloths.js';
 import type {Item, SidebarActions, SidebarModel, SpaceTheme, Tab} from '../../webui/sidebar/model.js';
 import {mountSidebar} from '../../webui/sidebar/render.js';
 
-const RED = '#e23b2e', BLUE = '#1488c9', GREEN = '#1fa67a', NAVY = '#24408f', ORANGE = '#ff7a1a', YELLOW = '#ffb52b';
+const {red: RED, sky: BLUE, green: GREEN, navy: NAVY, orange: ORANGE, sun: YELLOW, cream: CREAM} = DYE;
 const DISC = 'circle cx="8" cy="8" r="7"', SQUARE = 'rect x="1" y="1" width="14" height="14" rx="4"', TENT = 'path d="M8 1 15 15H1Z"';
 const HALF = 'path d="M1 8a7 7 0 0 1 14 0Z"', LEAF = 'path d="M2 14C2 6 6 2 14 2c0 8-4 12-12 12Z"', BARS = 'path d="M2 6h4v8H2zM7 2h3v12H7zM11 8h3v6h-3z"';
 const icon = (color: string, shape: string) =>
@@ -17,10 +19,10 @@ const tab = (title: string, favicon: string, more: Partial<Tab> = {}): Tab => ({
 const folder = (name: string, items: Item[], collapsed = false): Item => ({kind: 'folder', id: `f${++count}`, name, collapsed, revealed: [], items});
 
 // Cloth colors as the browser makes them (Desktop/webui/sidebar/demo.ts).
-const SUN: SpaceTheme = {light: '#fde8bd', dark: '#3c301a', accentLight: '#f9b939', accentDark: '#f9b939'};
-const SKY: SpaceTheme = {light: '#d4e7f7', dark: '#233341', accentLight: '#5ca4e0', accentDark: '#5ca4e0'};
-const MEADOW: SpaceTheme = {light: '#cee1d4', dark: '#192f20', accentLight: '#2b7d44', accentDark: '#2b7d44'};
-const FLAME: SpaceTheme = {light: '#ffd5be', dark: '#502611', accentLight: '#ff5e0a', accentDark: '#ff5e0a'};
+const SUN: SpaceTheme = {light: '#fde8bd', dark: '#3c301a', accentLight: cloths.Sun, accentDark: cloths.Sun};
+const SKY: SpaceTheme = {light: '#d4e7f7', dark: '#233341', accentLight: cloths.Sky, accentDark: cloths.Sky};
+const MEADOW: SpaceTheme = {light: '#cee1d4', dark: '#192f20', accentLight: cloths.Meadow, accentDark: cloths.Meadow};
+const FLAME: SpaceTheme = {light: '#ffd5be', dark: '#502611', accentLight: cloths.Flame, accentDark: cloths.Flame};
 
 interface Shot {host: string, tabs: (active: string) => Tab[], pinned?: Item[], page: string, active: string}
 
@@ -45,14 +47,14 @@ const crew = `<nav><b>Crew list</b><span>Share</span></nav><h2>Who holds<br>the 
   .map(([who, job, done]) => `<li class="${done ? 'done' : ''}"><i></i><b>${who}</b><span>${job}</span></li>`).join('')}</ul>`;
 const article = `<nav><b>The Long Way</b><span>Trips</span><span>Letters</span></nav><h1>Three days<br>over the valley</h1>
 <div class="hills">${hills()}</div><div class="columns"><p>We came down beside <u>an inn with nine rooms</u> and one very calm dog. Nobody had planned it. That is the point of a balloon.</p><p>The second morning was colder. We ate bread on the grass and waited for the light to reach the river.</p></div>`;
-const inn = `<nav><b>Nine Rooms</b><span>Stay</span><span>Eat</span></nav><div class="house"><svg viewBox="0 0 520 250" preserveAspectRatio="xMidYMax slice"><path fill="#ffcf73" d="M0 0h520v250H0z"/><circle cx="402" cy="84" r="40" fill="#fff3dc"/><path fill="${GREEN}" d="M0 190c120-50 260-40 520-14v74H0z"/><path fill="${RED}" d="m120 108 92-58 92 58z"/><path fill="#fff3dc" d="M138 108h148v92H138z"/>${[0, 1, 2].map(i =>
+const inn = `<nav><b>Nine Rooms</b><span>Stay</span><span>Eat</span></nav><div class="house"><svg viewBox="0 0 520 250" preserveAspectRatio="xMidYMax slice"><path fill="#ffcf73" d="M0 0h520v250H0z"/><circle cx="402" cy="84" r="40" fill="${CREAM}"/><path fill="${GREEN}" d="M0 190c120-50 260-40 520-14v74H0z"/><path fill="${RED}" d="m120 108 92-58 92 58z"/><path fill="${CREAM}" d="M138 108h148v92H138z"/>${[0, 1, 2].map(i =>
   `<rect x="${156 + i * 42}" y="124" width="24" height="28" rx="3" fill="${NAVY}"/>`).join('')}<rect x="198" y="164" width="26" height="36" rx="3" fill="${ORANGE}"/></svg></div><h2>Sleep above<br>the river</h2><p>Nine rooms, one long table, breakfast from six. Balloons may land on the lower field. Please wave first.</p>`;
 const poster = `<nav><b>Fold &amp; Fly</b><span>Guides</span><span>Kits</span><span>About</span></nav><h1>How to fold<br>an envelope</h1><p class="lead">Two people, one long sheet, ten minutes.</p>
 ${crown()}`;
 
 // The top of a balloon that lies on the table: stripes that turn into one point.
 function crown() {
-  const colors = [NAVY, '#fff3dc', YELLOW, NAVY, '#fff3dc', GREEN, YELLOW, '#fff3dc', BLUE, YELLOW, '#fff3dc', NAVY];
+  const colors = [NAVY, CREAM, YELLOW, NAVY, CREAM, GREEN, YELLOW, CREAM, BLUE, YELLOW, CREAM, NAVY];
   const at = (angle: number, radius: number) => `${600 + Math.cos(angle) * radius * 1.12} ${560 - Math.sin(angle) * radius}`;
   const gore = (i: number) => {
     const a = i / 12 * Math.PI * 1.1 - .16, b = a + Math.PI * 1.1 / 12;
@@ -62,8 +64,8 @@ function crown() {
 }
 
 function hills() {
-  return `<svg viewBox="0 0 960 330" preserveAspectRatio="xMidYMid slice"><path fill="#8ec9e8" d="M0 0h960v330H0z"/><circle cx="770" cy="86" r="42" fill="#fff3dc"/><path fill="#5aa6c9" d="M0 190 170 90l130 80 150-110 190 130 130-70 190 110v100H0z"/><path fill="${GREEN}" d="M0 246c170-70 330 10 480-26s300-40 480 14v96H0z"/><path fill="#17805e" d="M0 292c240-40 420 26 620-10s250-10 340 4v44H0z"/>
-<g transform="translate(330 40)"><path fill="${RED}" d="M50 0C16 0 0 26 0 50c0 34 34 54 40 76h20c6-22 40-42 40-76C100 26 84 0 50 0z"/><path fill="#fff3dc" d="M50 0C34 8 28 30 28 50c0 34 14 54 16 76h12c2-22 16-42 16-76C72 30 66 8 50 0z"/><path fill="#9a5a2a" d="M41 136h18v15H41z"/></g></svg>`;
+  return `<svg viewBox="0 0 960 330" preserveAspectRatio="xMidYMid slice"><path fill="#8ec9e8" d="M0 0h960v330H0z"/><circle cx="770" cy="86" r="42" fill="${CREAM}"/><path fill="#5aa6c9" d="M0 190 170 90l130 80 150-110 190 130 130-70 190 110v100H0z"/><path fill="${GREEN}" d="M0 246c170-70 330 10 480-26s300-40 480 14v96H0z"/><path fill="#17805e" d="M0 292c240-40 420 26 620-10s250-10 340 4v44H0z"/>
+<g transform="translate(330 40)"><path fill="${RED}" d="M50 0C16 0 0 26 0 50c0 34 34 54 40 76h20c6-22 40-42 40-76C100 26 84 0 50 0z"/><path fill="${CREAM}" d="M50 0C34 8 28 30 28 50c0 34 14 54 16 76h12c2-22 16-42 16-76C72 30 66 8 50 0z"/><path fill="#9a5a2a" d="M41 136h18v15H41z"/></g></svg>`;
 }
 
 const loose = (active: string) => [

@@ -34,7 +34,7 @@
     <li><a href="#updates"><span>Updates</span></a></li>
     <li><a href="#download"><span>Download</span></a></li>
   </ol>
-  <div class="climb" aria-hidden="true"><svg viewBox="0 0 28 38"><path fill="#f4552b" d="M14 1C6.500 1 1 6.500 1 13.500 1 21 8.500 24 10 29h8c1.500-5 9-8 9-15.500C27 6.500 21.500 1 14 1z"/><path fill="#fff3dc" d="M9.500 2C5 7 5.500 21 12 29h3.500C11 20 9 8 15 1c-2 0-4 .4-5.500 1zM20.500 3c-3 6-3 18-3.500 26h1c1-5 6.500-9 7.500-14 .5-5-1.500-9.500-5-12z"/><path fill="#a8501c" d="M10 32h8l-1 5h-6z"/></svg></div>
+  <div class="climb" aria-hidden="true"><svg viewBox="0 0 28 38"><path class="hull" d="M14 1C6.500 1 1 6.500 1 13.500 1 21 8.500 24 10 29h8c1.500-5 9-8 9-15.500C27 6.500 21.500 1 14 1z"/><path class="stripe" d="M9.500 2C5 7 5.500 21 12 29h3.500C11 20 9 8 15 1c-2 0-4 .4-5.500 1zM20.500 3c-3 6-3 18-3.500 26h1c1-5 6.500-9 7.500-14 .5-5-1.500-9.500-5-12z"/><path class="basket" d="M10 32h8l-1 5h-6z"/></svg></div>
 </nav>
 
 <main>
@@ -115,7 +115,7 @@
 <section id="download" class="landing">
   {{still:download}}
   <div class="arrival">
-    <div class="window"><picture><source media="(min-width: 900px)" srcset="{{asset:windows/land.webp}}"><img src="{{asset:windows/tabs.webp}}" width="2048" height="1280" loading="lazy" alt="An Open window: Essentials, pins, a folder and tabs in the sidebar at the left, the page at the right."></picture></div>
+    <div class="window"><picture><source media="(min-width: 900px)" srcset="{{window:land}}"><img src="{{window:tabs}}" width="2048" height="1280" loading="lazy" alt="An Open window: Essentials, pins, a folder and tabs in the sidebar at the left, the page at the right."></picture></div>
     <div class="panel">
       <h2>Climb in.</h2>
       {{download.panel}}

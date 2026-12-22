@@ -2,7 +2,16 @@
   "name": "open-site",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22"},
-  "scripts": {"build": "node build.mjs", "start": "node build.mjs && node tools/serve.mjs dist 8080", "check": "node tools/check.mjs"},
-  "devDependencies": {"esbuild": "0.28.2"}
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && node tools/serve.mjs dist 8080",
+    "check": "node tools/check.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "sharp": "0.35.6"
+  }
 }
