@@ -775,7 +775,7 @@ async function run() {
               attempts++;
               await sleep(120);
               await apply(batch);
-              batch = await pull(350);
+              batch = await pull(1500);
             }
           } finally {
             await main('clearInterval(ticker)');
@@ -809,6 +809,19 @@ async function run() {
           assert.equal(await main('p.lastChild === tail'), true);
           assert.equal(await main('q.innerHTML'), 'Encore <b>un</b>');
           assert.equal(await main('r.textContent'), 'Une autre petite phrase');
+        });
+
+    await living('page_replaces_text_with_an_empty_gap',
+        '<p id="p">Bonjour <b>monde</b> entier</p><p id="q">Encore <b>un</b> mot</p>',
+        async ({main, next, apply, revert}) => {
+          const batch = await next();
+          await apply(batch, batch.pieces.map(piece =>
+              piece.text.includes('Bonjour') ? 'Hello <b i="0">world</b>' : 'One <b i="0">more</b>'));
+          assert.equal(await main("p.lastChild.data + q.lastChild.data"), '');
+          await main("p.replaceChildren('Nouveau'); q.innerHTML = ''");
+          await sleep(100);
+          await revert();
+          assert.equal(await main('p.innerHTML + "|" + q.innerHTML'), 'Nouveau|');
         });
 
     await living('live04_hover_keeps_translation', '<p id="p">Bonjour</p>',

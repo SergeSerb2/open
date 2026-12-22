@@ -1592,6 +1592,16 @@
 
       // normalize() also drops text we emptied. Put it back unless the
       // survivor already contains its words. Never reattach moved text.
+      // normalize() drops nothing else, so any other missing child means that
+      // the page changed this text itself.
+      if (!children.every(
+              child => parentNode(child) === parent || merged.has(child) ||
+                  (child instanceof Text && data(child) === ''))) {
+        continue;
+      }
+      if (!children.some(child => parentNode(child) === parent)) {
+        continue;
+      }
       let before: Node | null = null;
       for (let i = children.length - 1; i >= 0; --i) {
         const child = children[i]!;
