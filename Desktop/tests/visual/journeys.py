@@ -152,6 +152,47 @@ class TabDrag(Journey):
             raise NotDriven("dragging a tab row did not change the tab order")
 
 
+class Drag(Journey):
+    """Every drag that stays in the sidebar. Past its edge a system drag starts,
+    and that follows the real mouse, which the virtual pointer cannot move."""
+
+    limit = 40.0
+
+    def setup(self, b, url):
+        super().setup(b, url)
+        b.t += [b.tab(f"{url}/{name}") for name in "cde"]
+        extra = b.tab(f"{url}/f")
+        b.folder = b.call("folder.create", tabs=[extra], name="Folder")["folder"]
+        b.call("folder.set_collapsed", folder=b.folder, collapsed=True)
+        b.call("space.create", window=b.window, name="Second")
+        b.call("tab.activate", window=b.window, tab=b.t[0])
+        rest(1.0)
+
+    def carry(self, b, tab, *points):
+        x, y = b.center(f"tab:{tab}")
+        b.drag([(x, y), (x + 3, y + 12), *points], 350)
+        rest()
+
+    def steps(self, b, url):
+        rows = sorted((b.center(f"tab:{t}") for t in b.t), key=lambda p: p[1])
+        top, low = rows[0], rows[-1]
+        tabs = sorted(b.t, key=lambda t: b.center(f"tab:{t}")[1])
+        yield "down"
+        self.carry(b, tabs[0], (low[0], low[1] + 8))
+        yield "up"
+        self.carry(b, tabs[0], (top[0], top[1] - 8))
+        yield "there-and-back"
+        self.carry(b, tabs[1], low, top, (top[0], rows[1][1]))
+        yield "into-folder"
+        folder = b.center(f"folder:{b.folder}")
+        # The folder opens under a pointer that rests on it.
+        self.carry(b, tabs[2], folder, folder, folder, (folder[0], folder[1] + 34))
+        yield "next-space"
+        area = b.layout()["sidebar"]
+        edge = (area["x"] + area["width"] - 6, low[1])
+        self.carry(b, tabs[3], edge, edge, edge, edge, (low[0], top[1]))
+
+
 class Folder(Journey):
     def setup(self, b, url):
         super().setup(b, url)
@@ -321,7 +362,7 @@ class Control(Journey):
 ALL = {
     "launch": Launch, "sidebar-toggle": SidebarToggle, "compact-hover": CompactHover,
     "compact-key": CompactKey, "sidebar-resize": SidebarResize, "spaces": Spaces, "tabs": Tabs,
-    "tab-drag": TabDrag, "folder": Folder, "pinned-close": PinnedClose, "address-bar": AddressBar,
+    "tab-drag": TabDrag, "drag": Drag, "folder": Folder, "pinned-close": PinnedClose, "address-bar": AddressBar,
     "split-view": SplitView, "glance": Glance, "window-resize": WindowResize, "restore": Restore,
 }
 CONTROL = {"control": Control}

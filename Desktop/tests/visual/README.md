@@ -41,6 +41,7 @@ FAIL means that the picture shows a fault, not that Open is worse: compare with 
 ## Limits
 
 - `window-resize` sets the window frame at each refresh. It is not the system's live resize with a held mouse button.
+- `drag` stays in the sidebar. Past its edge the app starts a system drag, which follows the real mouse. The manual steps are in `Desktop/tests/e2e/drag_flows.py`.
 - Zen shows its drag feedback for `tab-drag`, but a Marionette drag does not finish the drop.
 - In `split-view` the page edges belong to two pages. When one border is clipped for a refresh, the detector reads the other page's edge and reports a `reverse` of hundreds of points. Look at the frame; the real effect is a few points.
 - The control step `bad-flash-1-frame` is not visible in Open's recording although no refresh was missed there; Zen shows it. One-refresh faults are found in Open in other journeys, but a PASS does not exclude one.

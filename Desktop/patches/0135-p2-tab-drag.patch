@@ -1,0 +1,47 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1075,6 +1075,8 @@ source_set("core") {
+       "//open/little_downloads.h",
+       "//open/sidebar_reveal.cc",
+       "//open/sidebar_reveal.h",
++      "//open/tab_drag.cc",
++      "//open/tab_drag.h",
+       "//open/protected_media.cc",
+       "//open/protected_media.h",
+       "//open/site_control.cc",
+@@ -1535,6 +1537,7 @@ source_set("core") {
+   if (is_mac || is_linux || is_win) {
+     deps += [
+       "//open:menu_bar_header",
++      "//open:sidebar_drop",
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",
+--- a/chrome/browser/ui/tab_contents/BUILD.gn
++++ b/chrome/browser/ui/tab_contents/BUILD.gn
+@@ -70,6 +70,7 @@ source_set("impl") {
+     "//content/public/common",
+     "//extensions/buildflags",
+     "//net",
++    "//open:sidebar_drop",
+     "//skia",
+     "//third_party/blink/public/common:headers",
+     "//ui/base",
+--- a/chrome/browser/ui/tab_contents/chrome_web_contents_view_handle_drop.cc
++++ b/chrome/browser/ui/tab_contents/chrome_web_contents_view_handle_drop.cc
+@@ -27,6 +27,7 @@
+ #include "content/public/browser/web_contents_view_delegate.h"
+ #include "content/public/common/drop_data.h"
+ #include "content/public/common/url_constants.h"
++#include "open/sidebar_drop.h"
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+ #include "ui/base/clipboard/file_info.h"
+@@ -247,6 +248,7 @@ void HandleOnPerformingDrop(
+     content::DropData drop_data,
+     content::WebContentsViewDelegate::DropCompletionCallback callback) {
+   CHECK(callback);
++  open_desktop::SidebarDrop::Keep(web_contents, drop_data);
+ 
+   content::WebContents* scan_target =
+       glic::GetGlicGuestWebContents(web_contents);

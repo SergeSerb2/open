@@ -9,10 +9,10 @@ Zen uses the system drag session from the first pixel. The system then owns the 
 | Part | Mechanism | Reason |
 | --- | --- | --- |
 | Inside the sidebar | Pointer events with capture, in the page | The row moves in the same frame as the pointer. The rows open a real gap. The page owns the 5 px threshold and Escape. HTML drag gives none of these. |
-| More than 16 px past the sidebar | `Widget::RunShellDrag`, started by the browser (`Sidebar.DragOut`) | The targets are other widgets, windows and displays. The system draws the picture above all of them at the display rate and knows which window is on top. This also works on Wayland, which gives no global coordinates. A script cannot start a system drag in the middle of a gesture, so the browser does it. |
+| More than 16 px past the sidebar | `Widget::RunDragDropLoop`, started by the browser (`Sidebar.DragOut`) | The targets are other widgets, windows and displays. The system draws the picture above all of them at the display rate and knows which window is on top. A script cannot start a system drag in the middle of a gesture, so the browser does it. |
 | Back in a sidebar, in another window, or links, text and files | `dragover` and `drop` events, into the same target code | One hit test and one gap for all inputs. |
 
-The browser holds the dragged IDs. The drag data has only a marker, so a web page learns nothing and cannot invent a tab drag. During the session, a transparent widget covers each page area of the profile. It shows the Split View preview and keeps the drag away from the web page.
+The browser holds the dragged IDs. The drag data has only a marker, so a web page learns nothing and cannot invent a tab drag. During the session, an almost clear widget covers each page area of the profile. It shows the Split View preview and keeps the drag away from the web page.
 
 ## Rules
 
@@ -29,13 +29,26 @@ The browser holds the dragged IDs. The drag data has only a marker, so a web pag
 
 ## Outside the sidebar
 
-- **Page area.** The nearest side within a quarter of the area shows the pane that the tab will take. The web page does not resize until the drop. A drop makes a Split View. The tab first moves next to the visible tab with `MoveItems`, because a split needs one section, Space and folder.
-- **Pane handle.** Drag the empty part of a pane header onto another pane to swap them.
-- **No Open window under the pointer.** The drop makes a new window there. Escape does not.
+- **Page area.** The preview fills the half of the pane under the pointer that is nearest to it. Zen takes a drop only within a quarter of the edge; here each point of the pane is a target. The web page does not resize until the drop. The tab first moves next to the tab of that pane with `MoveItems`, because a split needs one section, Space and folder. A split has four panes at most. Folders and Essentials take no part, and no preview shows.
+- **Pane handle.** Drag the empty part of a pane header onto another pane to swap them. A frame shows the pane that it will swap with.
+- **No Open window under the pointer.** The drop makes a new window with its own Spaces there, as in Zen. An Essential stays, and the new window opens its page again. Escape makes no window: the mouse button is still down when the drag ends. A folder does not make a window.
 - **Another window.** Synced windows share one sidebar, so the drop is one `MoveItems` call. From or to an unsynced window of the same profile, the browser moves the tab between the windows first. Another profile, or private to normal, is refused and shows no gap.
-- **Links, text and files.** The browser reads them from its own copy of the drop. The page sends only the position.
+- **Links, text and files.** The browser reads them from its own copy of the drop (`sidebar_drop.h`). The page sends only the position, so it cannot make up a drop and learns no file path. Text goes through the same rules as the command bar: an address or a search. `javascript:` and `data:` links do not open. The tabs open in the background.
 
 ## Limits
 
 - The Essentials limit, containers, folder depth and Live Folders are native rules. The page offers the gap and the browser can refuse it.
-- Wayland does not report where a drop outside all windows ends. The new window opens at the default place.
+- Linux: X11 does not report the mouse button after a drag, so Escape outside all windows cannot be told from a drop, and it makes a window. Wayland does not report where a drop outside all windows ends. Both NOT VERIFIED.
+- macOS centers the picture of a system drag on the pointer. Patch 0136 puts it where the row was, and stops the picture from sliding back.
+- The native part is type-checked but not built. The flows that need the real mouse are listed in `Desktop/tests/e2e/drag_flows.py`.
+
+## Code
+
+| Part | File |
+| --- | --- |
+| Page: gesture, hit test, gap | `Desktop/webui/sidebar/drag.ts`, `drag-layout.ts` |
+| System drag, preview, new window, dropped links | `Desktop/src/open/tab_drag.cc` |
+| Rules of a move, tabs from other windows | `MoveItems`, `CheckTarget`, `TakeTab` in `tab_actions.cc` |
+| Pane swap | `SplitPaneHeader` in `chrome_views.cc` |
+| Chromium | patches 0135 (build, drop hook), 0136 (drag picture on macOS), 0137 (move commands) |
+| Tests | `Desktop/tests/webui/drag_flows.mjs`, `drag_frames.mjs`; `Desktop/tests/e2e/drag_flows.py`; visual journey `drag` |
