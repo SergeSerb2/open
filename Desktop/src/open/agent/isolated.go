@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"math"
@@ -531,6 +532,10 @@ func trim(n axNode) object {
 			if value != nil && value != false && value != "false" || p.Name == "checked" || p.Name == "pressed" {
 				out[p.Name] = value
 			}
+		case "url":
+			// The agent does not see where a link leads, only that it changed.
+			hash := sha256.Sum256([]byte(fmt.Sprint(value)))
+			out["target"] = fmt.Sprintf("%x", hash[:8])
 		}
 	}
 	value := ""

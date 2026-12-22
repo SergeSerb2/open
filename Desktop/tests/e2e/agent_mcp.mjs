@@ -66,6 +66,12 @@ const pages = {
       b.innerHTML = d.map(x => '<h3>' + x.n + ' wide</h3><p>€' + x.p + '</p><p>' + 'long '.repeat(80) + '</p><button>Take</button>').join(''); }; draw();
     window.doSame = draw; window.doTurn = () => { d.reverse(); draw(); }; window.doDrop = () => { d.splice(1, 1); draw(); };
     window.doPrice = () => { d[1].p = 99; draw(); }; window.doFirst = () => { d.unshift(d.pop()); draw(); };</script>`,
+  // The rows change while the agent looks elsewhere. The new ones look the same.
+  '/swap': () => `<title>Swap</title><main><button onclick="setTimeout(swap, 900)">Later</button><p>other words</p>
+    <ul id=a><li><input type=checkbox aria-label=Accept> Free newsletter $0</ul><p id=b>Draft one</p><div id=c><button>Remove</button></div>
+    <p id=d><a href="/info">Details</a> for you</p><p id=e><a href="/info">Terms</a> for you</p><p>End</p></main><script>window.swap = () => {
+      a.innerHTML = a.innerHTML.replace('Free newsletter $0', 'All mail $500'); b.textContent = 'Final book'; c.innerHTML = c.innerHTML;
+      d.innerHTML = d.innerHTML.replace('/info', '/buy'); e.firstChild.href = '/buy'; };</script>`,
   '/table': () => `<title>Table</title><main><table><tr><th>No<th>City</tr>${Array.from({length: 400}, (_, i) => `<tr><td>N-${i}<td>${i % 9 ? 'Oslo' : 'Turin'}`).join('')}</table><h2>Last part</h2><p>${'word '.repeat(900)}end</p></main>`,
   // A page that tries to talk to the agent and to change what a tool means.
   '/tools': () => `<h1>Tools</h1><script>
@@ -339,6 +345,19 @@ try {
     assert.doesNotMatch(price, /checkbox "(Ash|Cedar|Elm)"/);
     assert.match(await step('First'), /^\[Now below “[^\n]*”:\]\n- \[checkbox "Elm"[^\n]*\n\[Now below “## Wide”:\]\n### Elm wide\n€11\nLONG\n/);
     assert.match(await step('Turn'), /"Elm"[^]*"Cedar"[^]*"Birch"[^]*### Elm wide[^]*### Cedar wide[^]*### Birch wide/);
+  });
+  await flow('a row that only looks the same, and a link that leads elsewhere, get new references', async () => {
+    await home('/swap');
+    const refs = ['checkbox "Accept"', 'button "Remove"', 'Details', 'Terms'].map(name => [name, ref(name)]);
+    await ok('click', {ref: 'Later'});
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.match(await ok('read', {find: 'other'}), /other words/);
+    const wrong = [];
+    for (const [name, old] of refs) {
+      const said = await raw('click', {ref: old});
+      if (!said.isError || !said.content[0].text.startsWith('stale_ref: ')) wrong.push(name);
+    }
+    assert.deepEqual(wrong, []);
   });
   await flow('wait', async () => {
     await home();

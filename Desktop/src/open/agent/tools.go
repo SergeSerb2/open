@@ -375,7 +375,7 @@ func (a *agent) look(tab string) (*outline, error) {
 func (a *agent) outline(tab string, tree object) *outline {
 	a.held[tab] = true
 	o := makeOutline(tab, tree, func(c control) string {
-		key := tab + "/" + c.node
+		key := tab + "/" + c.node + " " + c.target // Another address makes another link.
 		ref := a.nodes[key]
 		if ref == "" {
 			a.next++
