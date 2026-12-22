@@ -62,29 +62,6 @@ interface UrlbarHandler {
   SetSolidRects(array<SolidRect> rects);
 };
 
-enum Hold { kHover, kUserShow, kPopup, kFlash, kRenaming, kDragging, kEmptyTab };
-struct CompactOverlayModel {
-  uint32 width;
-  bool collapsed;
-  bool right;
-  bool single_toolbar;
-  array<Hold> holds;
-};
-
-// Compact uses the same window-bound Sidebar pipe as the docked strip.
-interface CompactOverlayPage {
-  Update(CompactOverlayModel model);
-};
-interface CompactOverlayHandler {
-  Observe(pending_remote<CompactOverlayPage> page);
-  SetHovered(bool hovered);
-  SetHold(Hold reason, bool enabled);
-  ToggleHeld();
-  Dismiss();
-  Hidden();
-  SetSolidRects(array<SolidRect> rects);
-};
-
 union ToastSegment {
   string text;
   string shortcut;

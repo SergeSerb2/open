@@ -8,9 +8,9 @@
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
-import {mountDrawer} from '../overlays/compact/main.js';
 import type {Folder, Item, LiveFolderState, MediaCard, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
 import {mountSidebar} from './render.js';
+import {watchHolds} from './reveal.js';
 import type {Item as WireItem, MediaCard as WireMediaCard, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
 import {Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
@@ -219,13 +219,11 @@ const actions: SidebarActions = {
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
 };
-// The window frame shows with the docked sidebar, not with the drawer.
-const compact = location.hash === '#compact';
-document.documentElement.toggleAttribute('docked', !compact);
-const render = compact ? mountDrawer(root, actions) : mountSidebar(root, {
+const render = mountSidebar(root, {
   ...actions,
   blendSpaces: (from, to, progress) => sidebar.blendSpaces(from, to, progress),
 });
+watchHolds(sidebar);
 
 let canRename = false;
 let calendarTabs: string[] = [];
@@ -500,14 +498,13 @@ page.getRowBounds.addListener(async () => {
       visible: !!width && !!height && mediaBar.checkVisibility(),
     });
   }
-  const card = root.closest<HTMLElement>('[data-open=compact-card]');
-  if (card) {
-    const {x, y, width, height} = card.getBoundingClientRect();
-    rows.push({id: 'sidebar', x, y, width, height, visible: card.checkVisibility()});
-  }
   return {rows};
 });
 page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover', hover));
+page.setPresentation.addListener((card, concealed) => {
+  document.documentElement.toggleAttribute('card', card);
+  document.documentElement.toggleAttribute('concealed', concealed);
+});
 page.editSpace.addListener(space => {
   editing = space;
   name.value = space?.name ?? '';

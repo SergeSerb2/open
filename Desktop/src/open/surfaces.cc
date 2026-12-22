@@ -11,6 +11,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -27,6 +28,7 @@
 #include "ui/gfx/skia_paint_util.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
+#include "ui/views/controls/webview/web_contents_set_background_color.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view_class_properties.h"
@@ -150,6 +152,11 @@ class Surface : public views::WebView {
   }
 
  private:
+  // The page's module scripts have run.
+  void DOMContentLoaded(content::RenderFrameHost* frame) override {
+    if (frame->IsInPrimaryMainFrame())
+      RevealSurface(this);
+  }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
     // Leave the observer notification before starting the replacement load.
@@ -286,14 +293,13 @@ class Overlay : public views::View, public views::ViewObserver {
 
     controls_ =
         AddChildView(std::make_unique<Surface>(window->GetProfile()));
-    controls_->SetPaintToLayer();
-    controls_->layer()->SetFillsBoundsOpaquely(false);
+    ConcealSurface(controls_);
     const bool limit = OpenTabData::From(owner).kind() == TabKind::kEssential ||
                        (owner->IsSplit() && SplitPanes(owner).size() == 4);
     const GURL url(limit ? "chrome://open-overlay/#limit"
                          : "chrome://open-overlay/");
     auto* web = controls_->GetWebContents(url);
-    web->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+    SetTransparentBackground(web);
     SidebarUI::Attach(web, window);
     controls_->LoadInitialURL(url);
     shadow_ = AddChildView(std::make_unique<GlanceShadow>(foreground));
@@ -392,6 +398,34 @@ void InstallSyncPreview(BrowserWindowInterface* window, views::View* contents) {
       std::make_unique<SyncPreview>(window, contents));
 }
 
+void SetTransparentBackground(content::WebContents* contents) {
+  views::WebContentsSetBackgroundColor::CreateForWebContentsWithColor(
+      contents, SK_ColorTRANSPARENT);
+  contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
+}
+
+void ConcealSurface(views::View* surface) {
+  if (!surface->layer()) {
+    surface->SetPaintToLayer();
+    surface->layer()->SetFillsBoundsOpaquely(false);
+  }
+  // Less than one color step. At zero, viz takes the frames for undrawn and
+  // slows the renderer down after three of them.
+  surface->layer()->SetOpacity(1.f / 1024);
+}
+
+void RevealSurface(views::WebView* surface) {
+  if (!surface->layer() || surface->layer()->opacity() == 1.f)
+    return;
+  surface->web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
+      base::BindOnce(
+          [](std::unique_ptr<views::ViewTracker> tracker, bool drawn) {
+            if (drawn && tracker->view())
+              tracker->view()->layer()->SetOpacity(1.f);
+          },
+          std::make_unique<views::ViewTracker>(surface)));
+}
+
 std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   auto sidebar = std::make_unique<Surface>(window->GetProfile());
   sidebar->SetID(kSidebarViewId);
@@ -399,7 +433,10 @@ std::unique_ptr<views::View> CreateSidebar(BrowserWindowInterface* window) {
   sidebar->SetPreferredSize(
       gfx::Size(tabs::kVerticalTabStripDefaultUncollapsedWidth, 40));
   const GURL url("chrome://open-sidebar/");
-  SidebarUI::Attach(sidebar->GetWebContents(url), window);
+  auto* web = sidebar->GetWebContents(url);
+  // The strip region behind the page paints the fill.
+  SetTransparentBackground(web);
+  SidebarUI::Attach(web, window);
   sidebar->LoadInitialURL(url);
   return sidebar;
 }
@@ -408,6 +445,13 @@ void SetSidebarHovered(views::View* region, bool hovered) {
   auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
   if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
     ui->SetImplicitHover(hovered);
+  }
+}
+
+void SetSidebarPresentation(views::View* region, bool card, bool concealed) {
+  auto* sidebar = static_cast<Surface*>(region->GetViewByID(kSidebarViewId));
+  if (auto* ui = SidebarUI::ForContents(sidebar->web_contents())) {
+    ui->SetPresentation(card, concealed);
   }
 }
 

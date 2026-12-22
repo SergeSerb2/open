@@ -166,6 +166,7 @@ constexpr Command kCommands[] = {
     {"window.close", "window:i"},
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
+    {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
@@ -603,13 +604,12 @@ void Layout(Window* window, Reply reply) {
                             "visible", child->IsDrawn() && !bounds.IsEmpty()));
     }
   };
-  // When compact is idle the real strip is hidden but remains laid out.
-  // A held drawer supplies its own sidebar and switcher bounds.
-  auto* sidebar = VisibleSidebar(view);
-  if (!sidebar || !IsCompact(view)) {
-    add("sidebar", view->vertical_tab_strip_region_view_for_testing());
-    sidebar = static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
-  }
+  // A hidden Compact Mode sidebar keeps its final bounds.
+  auto* sidebar =
+      static_cast<views::WebView*>(view->GetViewByID(kSidebarViewId));
+  const bool sidebar_visible = sidebar->IsDrawn() && VisibleSidebar(view);
+  add("sidebar", view->vertical_tab_strip_region_view_for_testing());
+  regions.FindDict("sidebar")->Set("visible", sidebar_visible);
   // The address toolbar is the row containing the native URL field.
   if (auto* field = view->GetLocationBarView())
     add("toolbar", field->parent());
@@ -634,8 +634,7 @@ void Layout(Window* window, Reply reply) {
                              .Set("width", client.width())
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
-  auto* ui =
-      sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+  auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
     reply_layout.Set("missing", List().Append("regions.tab:*"));
     std::move(reply).Run(Success(Value(std::move(reply_layout))));
@@ -653,7 +652,7 @@ void Layout(Window* window, Reply reply) {
             }
             for (const auto& row : *rows) {
               std::string_view id(row->id);
-              const bool named = id == "space_switcher" || id == "sidebar" ||
+              const bool named = id == "space_switcher" ||
                                  id == "media_controls" || id == "new_tab";
               const bool uuid_row =
                   (id.starts_with("tab:") || id.starts_with("folder:")) &&
@@ -679,7 +678,7 @@ void Layout(Window* window, Reply reply) {
             std::move(done).Run(Success(Value(std::move(layout))));
           },
           std::move(reply), std::move(reply_layout), sidebar_bounds,
-          sidebar->IsDrawn()),
+          sidebar_visible),
       Rows()));
 }
 
@@ -2529,6 +2528,11 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return Layout(window,
                   base::BindOnce(&CaptureLayout, window->GetWeakPtr(),
                                  *args.FindString("path"), std::move(reply)));
+  }
+  if (cmd == "ui.reveal_frames") {
+    auto* view = BrowserView::GetBrowserViewForBrowser(window);
+    return std::move(reply).Run(
+        Success(Value(Dict().Set("frames", TakeRevealFrames(view)))));
   }
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));

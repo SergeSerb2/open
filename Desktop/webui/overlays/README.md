@@ -1,20 +1,18 @@
 # Overlay WebUI front ends
 
-Front ends for three transparent on-demand Open Desktop overlay surfaces
+Front ends for two transparent on-demand Open Desktop overlay surfaces
 (`docs/desktop/ARCHITECTURE.md` §3):
 
 1. `urlbar/` — floating URL / command bar popup (opened on new tab `Ctrl/Cmd+T`,
    location focus `Ctrl/Cmd+L`, Commands search mode via `Tab`, and Spaces
    search mode via `` ` `` + Space; `P0-22`, `P0-23`).
-2. `compact/` — Compact Mode slide-in floating sidebar over the page (`P0-21`),
-   reusing `Desktop/webui/sidebar/` (`tokens.css`, `sidebar.css`, `render.ts`).
-3. `toast/` — corner toast notifications (copy URL, `P0-25` shortcut-blocked
+2. `toast/` — corner toast notifications (copy URL, `P0-25` shortcut-blocked
    with keycap badge, background-tab opened with action button, zoom, Space
    routing).
 
 Each overlay host sets `pointer-events: none` across the transparent viewport
 and `pointer-events: auto` only on solid surface boxes so pointer input outside
-solid regions passes through to the page. All three reuse `--open-*` design
+solid regions passes through to the page. Both reuse `--open-*` design
 tokens from `../sidebar/tokens.css` (read-only).
 
 ## Files and licenses
@@ -28,8 +26,6 @@ asset, or Nucleo icon is copied; all SVG glyphs are our own.
 | --- | --- | --- |
 | `urlbar/urlbar.css` | MPL-2.0 | Floating URL bar, search-mode pill, rows, badges, shortcuts, notification strip, search-mode glow (`zen-omnibox.css`, `zen-animations.css`, `zen-tokens.css`, `zen-buttons.css`, `schemes/*.inc.css`, `omni:…/urlbar/view-proton.css`). |
 | `urlbar/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Data model, DOM renderer with row reuse + keyboard navigation, standalone fixture demo. |
-| `compact/compact.css` | MPL-2.0 | Floating drawer geometry, opaque/acrylic backdrop card, 250 ms spring reveal and 150 ms ease hide (`zen-compact-mode.css`, `sidebar.inc.css`, `zen-tokens.css`, `ZenGradientGenerator.mjs`). |
-| `compact/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Compact Mode drawer wrapper around `../../sidebar/render.js`, hover/keep-hover state, demo. |
 | `toast/toast.css` | MPL-2.0 | Corner toast container, gradient pill, shortcut keycap badge, raised action button, enter/reuse/exit keyframes (`zen-popup.css`, `zen-buttons.css`, `zen-tokens.css`, `ZenToasts.mjs`). |
 | `toast/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Toast model, DOM renderer with in-place reuse pulse, standalone fixture demo. |
 
@@ -45,7 +41,9 @@ range back to Views. The page cannot supply a navigation destination.
 handler interfaces. BrowserView owns a host per normal window. Each surface
 gets a WebContents only when shown. Its receiver belongs to that WebContents.
 Opening the same URL in a tab does not grant access to the window. The page
-reports solid client rectangles after layout and during finite animations.
+reports solid client rectangles after layout and during finite animations. It
+reports none before its first model. The browser draws the surface from the
+frame that holds the first report, so a first paint is never visible.
 Views and AppKit hit-test the same clipped regions. The browser passes other
 points through to the underlying view.
 
@@ -67,13 +65,9 @@ have no corresponding Open surface yet and are omitted from search results.
 
 ### Compact Mode
 
-Cmd+S switches between the docked strip and Compact Mode. The profile stores
-the mode. The window retains the strip width and independent reveal reasons.
-Cmd+Option+S toggles a persistent hold for that window. Native edge motion
-starts hover tracking. The drawer reuses the live Sidebar model, commands,
-menus and editors at `chrome://open-sidebar/#compact`. Its extra Mojo pipe
-carries width, collapsed state and holds. `Hidden` releases the WebContents
-after the exit transition if no reason has since reopened it.
+Compact Mode has no surface of its own. The docked sidebar page also serves the
+floating card, and `SidebarReveal` in the browser process moves it
+(`docs/desktop/ARCHITECTURE.md` §3).
 
 ### Toasts
 
@@ -97,9 +91,6 @@ otherwise.
 
 | Surface | Animation | CSS implementation | Source / Measurement |
 | --- | --- | --- | --- |
-| Compact | Sidebar reveal | `translate` over `0.25s` using Zen's 101-stop `linear(...)` spring (peak `1.010904` at 73%) | **Measured** (`measure.json` `compact_mode_reveal`: 28 frames, 237.44 ms span, confirmed `CSSTransition` 250 ms 101-stop `linear(...)`) & source `sidebar.inc.css:167-269` |
-| Compact | Sidebar hide | `translate 0.15s ease, visibility 0.15s ease` | **Measured** (`measure.json` `compact_mode_hide`: 22 frames, 135.37 ms span, confirmed `CSSTransition` 150 ms `ease`) & source `sidebar.inc.css:78-80` |
-| Compact | Keep-hover leave delay | `150ms` timer before clearing hover | **Source** (`prefs/zen/compact-mode.yaml:20-21`, `ZenCompactMode.mjs:620-622`) |
 | Toast | Reuse pulse | `0.1s` `cubic-bezier(0, 0, 0.58, 1)` scale `1 -> 0.2`, then `0.5s` `--open-toast-spring` `linear(...)` scale `0.2 -> 1` (peak `1.0121`) | **Measured** (`measure.json` `toast_reuse`: 46 frames, 593.22 ms span; phase 1 `easeOut` rmse 0.00499, phase 2 normalized directly into `--open-toast-spring`, peak scale `1.01211`) |
 | Toast | Exit | `0.2s` `cubic-bezier(0, 0, 0.58, 1)` opacity `1 -> 0`, scale `1 -> 0.5` | **Measured** (`measure.json` `toast_hide`: 13 frames, 186.44 ms span, confirmed Motion default `easeOut` rmse 0.00695) & source `ZenToasts.mjs:87-92` |
 | Toast | Enter | `0.5s` `--open-toast-spring` scale `0 -> 1` | **Source** (`ZenToasts.mjs:64-68`, same `spring(bounce=0.2, 0.5s)` as measured reuse phase 2) |
@@ -112,9 +103,8 @@ otherwise.
 ## Build, capture, compare
 
 ```sh
-# Typecheck all three overlays
+# Typecheck both overlays
 npx -y tsrs --noEmit -p Desktop/webui/overlays/urlbar/tsconfig.json
-npx -y tsrs --noEmit -p Desktop/webui/overlays/compact/tsconfig.json
 npx -y tsrs --noEmit -p Desktop/webui/overlays/toast/tsconfig.json
 
 # Capture the 16 Zen 1.26b overlay reference states into .re/zen-capture/
@@ -140,8 +130,6 @@ at 1440×900, 2x scale. "Element" is the overlay's exact CSS bounding box;
 | `urlbar-commands-dark` | 1.71 | 1.03% | 2.18 | Results `0.83`; input row `2.69` because Zen's dark capture re-selected the saved query text. |
 | `urlbar-spaces` | 1.22 | 0.71% | 5.42 | Input row `0.97`, results `1.44` (headless Chrome lacks Zen's bundled `TwemojiMozilla.ttf` for `💼`). |
 | `urlbar-spaces-dark` | 1.63 | 1.12% | 2.13 | Results `0.80`; same saved-query highlight in dark input row (`2.56`). |
-| `compact-reveal` | 0.45 | 0.48% | 0.45 | WebUI body under URL field `0.22` (matches `sidebar/`'s `0.23`). Remaining diff is "Ben" vs "Zen" and own icons. |
-| `compact-reveal-dark` | 0.41 | 0.43% | 0.39 | WebUI body `0.20`; backdrop fill `rgb(23,23,26)` and 1 px inner hairline match to the pixel. |
 | `toast-copy` | 4.40 | 3.59% | 2.15 | Gradient pill matches; dense 14 px bold text inside a compact 180×42 box amplifies Gecko vs Blink glyph AA. |
 | `toast-copy-dark` | 4.60 | 3.53% | 2.19 | Same glyph AA halo; pill background diff is near zero. |
 | `toast-shortcut` | 4.92 | 4.16% | 2.49 | `P0-25` keycap badge (`Ctrl+Shift+D`) and inline text align with Zen. |

@@ -120,7 +120,7 @@ interface SettingsPayload {
 const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
 
-watchSurface('#settings-root', handler);
+watchSurface('#settings-root', handler, page.update);
 
 const filterInput = document.getElementById('settings-filter') as HTMLInputElement;
 const filterClearBtn = document.getElementById('settings-filter-clear') as HTMLButtonElement;

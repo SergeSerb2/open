@@ -154,6 +154,7 @@ export class SidebarPageCallbackRouter {
   $: { bindNewPipeAndPassRemote(): SidebarPageRemote };
   showSidebar: { addListener(cb: (model: SidebarModel) => void): number };
   setImplicitHover: { addListener(cb: (hovered: boolean) => void): number };
+  setPresentation: { addListener(cb: (card: boolean, concealed: boolean) => void): number };
   editSpace: { addListener(cb: (space: Space | null) => void): number };
   beginTabEdit: { addListener(cb: (id: string, newFolder: boolean) => void): number };
   editTab: {
@@ -169,9 +170,17 @@ export class SidebarPageCallbackRouter {
   };
 }
 
+export enum SidebarHold {
+  kPopup = 0,
+  kRenaming = 1,
+  kDragging = 2,
+}
+
 export interface SidebarRemote {
   observe(page: SidebarPageRemote): void;
   rendered(revision: number): void;
+  setHold(hold: SidebarHold, enabled: boolean): void;
+  dismiss(): void;
   activate(id: string): void;
   toggleSplit(id: string): void;
   close(id: string): void;

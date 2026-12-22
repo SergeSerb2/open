@@ -58,7 +58,7 @@ const selection = document.createElement('span');
 overlay.append(prefix, selection);
 input.replaceWith(field);
 field.append(input, overlay);
-watchSurface('[data-open=urlbar]', handler);
+watchSurface('[data-open=urlbar]', handler, page.update);
 page.update.addListener(model => {
   spaces.hidden = !model.showSpaces || model.mode !== SearchMode.kNone;
   bar.toggleAttribute('single-toolbar', model.singleToolbar);

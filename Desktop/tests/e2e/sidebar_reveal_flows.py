@@ -1,0 +1,391 @@
+"""Exercise the Compact Mode sidebar through the Open Desktop socket.
+
+Run sidebar_reveal_flows.py --open-binary /path/to/chrome [flow ...].
+
+`ui.reveal_frames` gives the offsets that the browser applied to the header and
+to the sidebar card on each compositor frame. Each flow also runs its check on
+a case that must fail, so a check that sees nothing cannot pass.
+"""
+
+import argparse
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+from PIL import Image
+
+from backend_open import OpenBackend
+from fixtures_server import FixtureServer
+from protocol import wait_until
+from scenarios.p0 import bootstrap_start
+from scenarios.p1 import panel_read
+
+SHOW = "Accel+Alt+S"
+COMPACT = "Accel+S"
+PAGE = (200, 30, 140)
+LIST = "document.querySelector('[data-open=space-page]:not([inert]) [data-open=space-scroll]')"
+
+
+def same_offset(frames):
+    """The header and the card move together. Returns the moving frames."""
+    moving = [f for f in frames if f["moving"]]
+    assert len(moving) >= 3, f"only {len(moving)} moving frames"
+    apart = [f for f in frames if f["header"] != f["card"]]
+    assert not apart, apart[:5]
+    return moving
+
+
+def must_fail(check, *args):
+    try:
+        check(*args)
+    except AssertionError:
+        return
+    raise RuntimeError(f"negative control passed: {check.__name__}")
+
+
+def bare_area(path):
+    """The share of opaque pixels that are pure white or pure black."""
+    image = Image.open(path).convert("RGBA")
+    bare = sum(count for count, (r, g, b, a) in image.getcolors(image.width * image.height)
+               if a == 255 and (r, g, b) in ((255, 255, 255), (0, 0, 0)))
+    return bare / (image.width * image.height)
+
+
+def page_edge(path):
+    """The first column, at two thirds of the height, that shows only the page."""
+    image = Image.open(path).convert("RGB")
+    y = image.height * 2 // 3
+    run = 0
+    for x in range(image.width):
+        run = run + 1 if image.getpixel((x, y)) == PAGE else 0
+        if run == 20:
+            return (x - 19) / image.width
+    return 1.0
+
+
+def page_share(path, left):
+    """The share of the window right of `left` that shows the page's own color."""
+    image = Image.open(path).convert("RGB")
+    image = image.crop((int(left * image.width) + 24, 0, image.width, image.height))
+    seen = dict((color, count) for count, color in image.getcolors(image.width * image.height))
+    return seen.get(PAGE, 0) / (image.width * image.height)
+
+
+class Reveal:
+    def __init__(self, browser, fixtures, out):
+        self.browser = browser
+        self.call = browser.call
+        self.out = out
+        self.window, self.space, _ = bootstrap_start(browser, fixtures)
+        self.url = fixtures.url("p/reveal")
+        self.tab = self.call("tab.open", window=self.window, space=self.space,
+                             url=self.url, foreground=True)["tab"]
+        browser.wait_for_load(self.tab, expected_url=self.url)
+        self.page("document.documentElement.style.background = 'rgb(200, 30, 140)';"
+                  "document.body.replaceChildren(); true")
+
+    def page(self, js):
+        return self.call("page.eval", target={"tab": self.tab}, js=js)
+
+    def sidebar(self, js):
+        return panel_read(self.browser, self.window, "sidebar", js)
+
+    def key(self, chord):
+        self.call("input.key", window=self.window, chord=chord)
+
+    def reveal(self):
+        return self.call("ui.state", window=self.window)["sidebar"]["reveal"]
+
+    def frames(self):
+        return self.call("ui.reveal_frames", window=self.window)["frames"]
+
+    def until(self, state):
+        wait_until(lambda: self.reveal()["state"] == state, interval=.02, timeout=5,
+                   what=f"sidebar {state}")
+        return self.reveal()
+
+    def compact(self):
+        self.key(COMPACT)
+        state = self.until("hidden")
+        assert not state["takes_input"], state
+        self.frames()
+
+    def click_page(self, selector):
+        self.call("input.click", window=self.window,
+                  target={"surface": "page", "tab": self.tab, "selector": selector})
+
+    # Acceptance 1.
+    def offsets(self):
+        self.compact()
+        away = self.reveal()["hidden_offset"]
+        assert away < 0, away
+
+        self.key(SHOW)
+        self.until("shown")
+        shown = self.frames()
+        same_offset(shown)
+        assert shown[-1]["card"] == 0, shown[-1]
+
+        self.key(SHOW)
+        self.until("hidden")
+        hidden = self.frames()
+        same_offset(hidden)
+        assert hidden[-1]["card"] == away, hidden[-1]
+
+        # A second key press during the reveal turns the sidebar around.
+        self.key(SHOW)
+        self.key(SHOW)
+        self.until("hidden")
+        turned = [f["card"] for f in same_offset(self.frames())]
+        peak = turned.index(max(turned))
+        assert away < turned[peak] < 0, f"the reveal ended before the turn: {turned}"
+        assert peak < len(turned) - 1, turned
+        steps = [abs(b - a) for a, b in zip(turned, turned[1:])]
+        assert max(steps) < abs(away) / 2, f"the sidebar jumped: {turned}"
+
+        shown[len(shown) // 2]["header"] += 1
+        must_fail(same_offset, shown)
+        must_fail(same_offset, [])
+
+    # The same motion, mirrored.
+    def right(self):
+        self.call("pref.set", name="sidebar.on_right", value=True)
+        self.compact()
+        away = self.reveal()["hidden_offset"]
+        assert away > 0, away
+        for state, end in (("shown", 0), ("hidden", away)):
+            self.key(SHOW)
+            self.until(state)
+            frames = self.frames()
+            same_offset(frames)
+            assert frames[-1]["card"] == end, frames[-1]
+
+    # Acceptance 2.
+    def fill(self):
+        folder = Path(tempfile.mkdtemp(dir=self.out))
+        shot = lambda name: str(folder / f"{name}.png")
+        take = lambda name: self.call("capture.window", window=self.window, path=shot(name))
+        self.compact()
+        take("hidden")
+        self.key(SHOW)
+        self.until("shown")
+        take("shown")
+        low, high = page_edge(shot("hidden")), page_edge(shot("shown"))
+        assert high - low > .05, (low, high)
+        limit = max(bare_area(shot("hidden")), bare_area(shot("shown"))) + .002
+
+        # A surface above the page can also hide it with the window's own color.
+        clear = page_share(shot("hidden"), high) - .002
+        between = 0
+        for i in range(24):
+            self.key(SHOW)
+            time.sleep(i % 12 * .015)
+            take(f"move-{i}")
+            edge = page_edge(shot(f"move-{i}"))
+            between += low + .01 < edge < high - .01
+            area = bare_area(shot(f"move-{i}"))
+            assert area <= limit, f"bare area {area:.4f} > {limit:.4f} in {shot(f'move-{i}')}"
+            share = page_share(shot(f"move-{i}"), high)
+            assert share >= clear, f"page {share:.4f} < {clear:.4f} in {shot(f'move-{i}')}"
+            self.until("hidden" if i % 2 == 0 else "shown")
+        assert between >= 3, f"only {between} captures show the sidebar in motion"
+
+        self.page("document.body.innerHTML = '<div style=\"position:fixed;right:0;top:0;"
+                  "width:200px;height:200px;background:#fff\"></div>'; true")
+        take("control")
+        if bare_area(shot("control")) <= limit or page_share(shot("control"), high) >= clear:
+            raise RuntimeError("negative control passed: a white area is not seen")
+
+    # Acceptance 3.
+    def visibility(self):
+        self.sidebar("window.__seen = 0; document.addEventListener('visibilitychange',"
+                     " () => ++window.__seen); true")
+        self.compact()
+        for _ in range(3):
+            self.key(SHOW)
+            self.until("shown")
+            assert self.sidebar("document.visibilityState") == "visible"
+            self.key(SHOW)
+            self.until("hidden")
+        same_offset(self.frames())
+        assert self.sidebar("window.__seen") == 0
+        self.sidebar("document.dispatchEvent(new Event('visibilitychange')); true")
+        if self.sidebar("window.__seen") != 1:
+            raise RuntimeError("negative control passed: the listener is not in place")
+
+    # Acceptance 4.
+    def clicks(self):
+        # One button below the rows, one at the height of the header, where a
+        # press must not start a window drag.
+        self.page("document.body.innerHTML = '<button id=low></button><button id=high></button>';"
+                  "for (const [id, top] of [['low', '66vh'], ['high', '12px']])"
+                  "  document.getElementById(id).style.cssText = "
+                  "    `position:fixed;left:90px;top:${top};width:24px;height:16px`;"
+                  "window.__clicks = [];"
+                  "addEventListener('click', e => window.__clicks.push(e.target.id)); true")
+        self.compact()
+        region = self.call("ui.layout", window=self.window)["regions"]["sidebar"]
+        for button in ("low", "high"):
+            self.click_page(f"#{button}")
+        wait_until(lambda: self.page("window.__clicks") == ["low", "high"],
+                   timeout=5, what="page clicks below the hidden sidebar")
+        point = self.call("input.click", window=self.window,
+                          target={"surface": "page", "tab": self.tab, "selector": "#low"})
+        assert region["x"] < point["x"] < region["x"] + region["width"], (point, region)
+        assert self.reveal()["state"] == "hidden", self.reveal()
+
+        self.key(SHOW)
+        assert self.until("shown")["takes_input"]
+        before = self.page("window.__clicks.length")
+        self.click_page("#low")
+        time.sleep(.3)
+        if self.page("window.__clicks.length") != before:
+            raise RuntimeError("negative control passed: the page got a click through the sidebar")
+
+        # The click above put the pointer in the sidebar, which holds it open.
+        assert "hover" in self.reveal()["holds"], self.reveal()
+        self.key(SHOW)
+        time.sleep(.4)
+        assert self.reveal()["state"] == "shown", self.reveal()
+        self.page("document.getElementById('low').style.left = '70vw'; true")
+        self.click_page("#low")
+        self.until("hidden")
+
+    # Acceptance 5.
+    def scroll(self):
+        for _ in range(40):
+            self.call("tab.open", window=self.window, space=self.space, url=self.url,
+                      foreground=False)
+        wait_until(lambda: self.sidebar(f"{LIST}.scrollHeight - {LIST}.clientHeight") > 300,
+                   timeout=10, what="a sidebar list that scrolls")
+        self.sidebar(f"window.__document = 1; {LIST}.scrollTop = 200; true")
+
+        def in_place():
+            top = self.sidebar(f"{LIST}.scrollTop")
+            assert top == 200, top
+
+        in_place()
+        self.compact()
+        self.key(SHOW)
+        self.until("shown")
+        in_place()
+        self.key(SHOW)
+        self.until("hidden")
+        self.key(SHOW)
+        self.until("shown")
+        same_offset(self.frames())
+        in_place()
+        assert self.sidebar("window.__document") == 1, "the sidebar page was loaded again"
+        self.sidebar(f"{LIST}.scrollTop = 160; true")
+        must_fail(in_place)
+
+    # The page changes its size once for each toggle and each collapse.
+    def reflow(self):
+        self.page("window.__widths = [innerWidth]; addEventListener('resize', () => {"
+                  "  if (innerWidth !== window.__widths.at(-1)) window.__widths.push(innerWidth);"
+                  "}); true")
+        changes = lambda: len(self.page("window.__widths")) - 1
+
+        def once(act, done):
+            before = changes()
+            act()
+            done()
+            time.sleep(.5)
+            assert changes() == before + 1, self.page("window.__widths")
+
+        def twice():
+            self.key(COMPACT)
+            self.until("hidden")
+            time.sleep(.3)
+            self.key(COMPACT)
+            self.until("docked")
+
+        once(lambda: self.key(COMPACT), lambda: self.until("hidden"))
+        same_offset(self.frames())
+        once(lambda: self.key(COMPACT), lambda: self.until("docked"))
+        same_offset(self.frames())
+        must_fail(once, twice, lambda: None)
+
+        self.call("settings.open", pane="appearance")
+        width = lambda: self.call("ui.layout", window=self.window)["regions"]["sidebar"]["width"]
+        full = width()
+        layout = lambda name: self.call("settings.select_layout", layout=name)
+        once(lambda: layout("collapsed"),
+             lambda: wait_until(lambda: width() < full, what="collapsed sidebar"))
+        once(lambda: layout("single"),
+             lambda: wait_until(lambda: width() == full, what="expanded sidebar"))
+
+    # A bubble below the header holds the sidebar open until it closes.
+    def bubble(self):
+        self.compact()
+        self.key(SHOW)
+        self.until("shown")
+        self.page("navigator.geolocation.getCurrentPosition(() => {}, () => {}); true")
+        wait_until(lambda: "bubble" in self.reveal()["holds"], timeout=10,
+                   what="a permission prompt that holds the sidebar")
+        self.key(SHOW)
+        time.sleep(.6)
+        assert self.reveal()["state"] == "shown", self.reveal()
+        self.call("tab.navigate", tab=self.tab, url=self.url + "-2")
+        self.until("hidden")
+        assert "bubble" not in self.reveal()["holds"], self.reveal()
+
+        # Without a bubble the same key hides the sidebar at once.
+        self.key(SHOW)
+        self.until("shown")
+        self.key(SHOW)
+        self.until("hidden")
+
+    # Run with --force-prefers-reduced-motion.
+    def reduced(self):
+        self.key(COMPACT)
+        self.until("hidden")
+        for state in ("shown", "hidden"):
+            self.key(SHOW)
+            self.until(state)
+        frames = self.frames()
+        assert not [f for f in frames if f["moving"]], frames[:5]
+        must_fail(same_offset, frames)
+
+
+FLOWS = {"offsets": Reveal.offsets, "right": Reveal.right,
+         "fill": Reveal.fill, "visibility": Reveal.visibility,
+         "clicks": Reveal.clicks, "scroll": Reveal.scroll, "reflow": Reveal.reflow,
+         "bubble": Reveal.bubble, "reduced": Reveal.reduced}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--open-binary", required=True, type=Path)
+    parser.add_argument("--out-dir", type=Path, default=Path(".re/sidebar-reveal-flows"))
+    parser.add_argument("flows", nargs="*", help=", ".join(FLOWS))
+    args = parser.parse_args()
+    if not __debug__ or set(args.flows) - FLOWS.keys():
+        parser.error("Enable assertions and select only named flows")
+    failed = False
+    for name in args.flows or FLOWS:
+        fixtures = FixtureServer()
+        out = args.out_dir / name
+        out.mkdir(parents=True, exist_ok=True)
+        browser = OpenBackend(
+            args.open_binary, fixture_origin=fixtures.origin, log_dir=out,
+            extra_args=["--headless", "--screen-info={3200x2000}"] +
+                       (["--force-prefers-reduced-motion"] if name == "reduced" else []),
+        )
+        try:
+            browser.launch()
+            FLOWS[name](Reveal(browser, fixtures, out))
+            print(name, "PASS", flush=True)
+        except Exception:
+            failed = True
+            print(name, "FAIL", flush=True)
+            traceback.print_exc()
+        finally:
+            browser.close()
+            fixtures.close()
+    raise SystemExit(int(failed))
+
+
+if __name__ == "__main__":
+    main()

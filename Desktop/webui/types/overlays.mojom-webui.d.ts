@@ -77,45 +77,6 @@ export class UrlbarHandler {
   static getRemote(): UrlbarHandlerRemote;
 }
 
-export enum Hold {
-  kHover = 0,
-  kUserShow = 1,
-  kPopup = 2,
-  kFlash = 3,
-  kRenaming = 4,
-  kDragging = 5,
-  kEmptyTab = 6,
-}
-
-export interface CompactOverlayModel {
-  width: number;
-  collapsed: boolean;
-  right: boolean;
-  singleToolbar: boolean;
-  holds: Hold[];
-}
-
-export interface CompactOverlayPageRemote {}
-
-export class CompactOverlayPageCallbackRouter {
-  $: { bindNewPipeAndPassRemote(): CompactOverlayPageRemote };
-  update: { addListener(cb: (model: CompactOverlayModel) => void): number };
-}
-
-export interface CompactOverlayHandlerRemote {
-  observe(page: CompactOverlayPageRemote): void;
-  setHovered(hovered: boolean): void;
-  setHold(reason: Hold, enabled: boolean): void;
-  toggleHeld(): void;
-  dismiss(): void;
-  hidden(): void;
-  setSolidRects(rects: SolidRect[]): void;
-}
-
-export class CompactOverlayHandler {
-  static getRemote(): CompactOverlayHandlerRemote;
-}
-
 export interface ToastSegment {
   text?: string;
   shortcut?: string;

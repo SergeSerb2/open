@@ -204,6 +204,12 @@ class SidebarUI::Handler
     }
   }
 
+  void SetPresentation(bool card, bool concealed) {
+    if (page_.is_bound()) {
+      page_->SetPresentation(card, concealed);
+    }
+  }
+
   void BeginTabEdit(const std::string& id, bool new_folder) {
     if (page_.is_bound())
       page_->BeginTabEdit(id, new_folder);
@@ -244,6 +250,9 @@ class SidebarUI::Handler
       return;
     }
     page_.Bind(std::move(page));
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+      delegate->SidebarPageAttached();
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
     if (auto* media =
@@ -788,6 +797,22 @@ class SidebarUI::Handler
     }
   }
 
+  void SetHold(mojom::SidebarHold hold, bool enabled) override {
+    if (window_) {
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+        delegate->SetSidebarHold(hold, enabled);
+    }
+  }
+
+  void Dismiss() override {
+    if (window_) {
+      if (auto* delegate =
+              SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
+        delegate->DismissSidebar();
+    }
+  }
+
   void CloseUnpinned() override {
     if (window_) {
       open_desktop::CloseUnpinned(window_.get());
@@ -1161,6 +1186,12 @@ void SidebarUI::SetImplicitHover(bool hovered) {
   }
 }
 
+void SidebarUI::SetPresentation(bool card, bool concealed) {
+  if (handler_) {
+    handler_->SetPresentation(card, concealed);
+  }
+}
+
 void SidebarUI::BeginTabEdit(const std::string& id, bool new_folder) {
   if (handler_)
     handler_->BeginTabEdit(id, new_folder);
@@ -1198,12 +1229,6 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::UrlbarHandler> receiver) {
   OverlayPipe<mojom::UrlbarHandler>::Bind(web_ui()->GetWebContents(),
                                           std::move(receiver));
-}
-
-void SidebarUI::BindInterface(
-    mojo::PendingReceiver<mojom::CompactOverlayHandler> receiver) {
-  OverlayPipe<mojom::CompactOverlayHandler>::Bind(web_ui()->GetWebContents(),
-                                                  std::move(receiver));
 }
 
 void SidebarUI::BindInterface(

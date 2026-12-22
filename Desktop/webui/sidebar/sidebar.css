@@ -96,7 +96,7 @@ svg[filled] {
   inset: 0;
   z-index: -1;
 
-  [data-open='compact-card'] & {
+  :root[card] & {
     display: none;
   }
 }
@@ -1201,13 +1201,18 @@ svg[filled] {
    a :has() here would restyle the page for every new tab title. */
 :root[docked] {
   height: 100%;
-  background: var(--open-window-bg);
+  /* The strip region paints the fill, docked or as the Compact Mode card. */
+  background: transparent;
 
   body {
     height: 100%;
     margin: 0;
     overflow: hidden;
   }
+}
+
+:root[concealed] :is(*, ::before, ::after) {
+  animation-play-state: paused !important;
 }
 
 #space-editor,

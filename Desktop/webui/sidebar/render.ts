@@ -370,8 +370,6 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
   // the pointer is anywhere in the sidebar.
-  sidebar.addEventListener("pointerenter", () => sidebar.setAttribute("implicit-hover", ""));
-  sidebar.addEventListener("pointerleave", () => sidebar.removeAttribute("implicit-hover"));
 
   // A snapshot can update the hovered row while the modifier is still down.
   let hoveredPin: HTMLElement | null = null;
@@ -505,9 +503,13 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
 
   const lists = (): HTMLElement[] => [...views.values()].map(view => view.scroll);
   let shownPages: readonly SpacePage[] = [];
+  // A sidebar that collapses, expands or is dragged changes width on every
+  // frame. Measure the labels once, when the width settles.
+  let settled: number | undefined;
   const resized = new ResizeObserver(() => {
+    clearTimeout(settled);
+    settled = setTimeout(() => markOverflow(tabRows.values(), lists()), 100);
     layoutEssentials(shownPages);
-    markOverflow(tabRows.values(), lists());
     for (const view of views.values()) {
       reveal(view, false);
     }
