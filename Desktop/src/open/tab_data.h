@@ -211,7 +211,9 @@ class WindowSpaces {
   void SelectEssentialIn(const Space& space) { active_ = space.id; }
   // Call before tabs close. When the last tab that shows in this Space goes and
   // the window has other tabs, the window stays in the Space without a tab.
-  void KeepSpace(BrowserWindowInterface* window,
+  // Returns true if the strip must first add the blank that shows this. Only
+  // the strip can, because it can be inside a guarded close.
+  bool KeepSpace(BrowserWindowInterface* window,
                  const std::vector<tabs::TabInterface*>& leaving);
   void EnsureBlank(BrowserWindowInterface* window, bool select);
   void DiscardUnusedBlank(BrowserWindowInterface* window);
@@ -229,6 +231,10 @@ class WindowSpaces {
   void Save(BrowserWindowInterface* window);
   std::string Serialize(BrowserWindowInterface* window) const;
   void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  // For a recently closed window, before its tabs return.
+  void Reopen(BrowserWindowInterface* window, const std::string& data);
+  // False for the session record of a window with its own sidebar.
+  static bool Synced(const std::string& data);
   void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
   const Folder* FindFolder(const std::string& id) const;
@@ -306,7 +312,13 @@ class OpenTabData {
   ~OpenTabData();
   static OpenTabData& From(tabs::TabInterface* tab);
   static const OpenTabData& From(const tabs::TabInterface* tab);
+  // Two profiles can have the same ID, for example after an import or a sync.
+  static tabs::TabInterface* Find(const Profile* profile,
+                                  const std::string& id);
+  // Null if tabs of two profiles have the ID.
   static tabs::TabInterface* Find(const std::string& id);
+  // For a tab whose record belongs to another tab of its profile.
+  void TakeNewId(tabs::TabInterface* tab);
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
   // Empty selects default storage. A deleted Container returns nullopt so
@@ -328,7 +340,8 @@ class OpenTabData {
   // Everything a new tab needs to be this tab.
   base::DictValue Record() const;
   // True when a tab with the ID of this session record is open.
-  static bool IsOpen(const std::map<std::string, std::string>& extra_data);
+  static bool IsOpen(const Profile* profile,
+                     const std::map<std::string, std::string>& extra_data);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
@@ -368,6 +381,12 @@ class OpenTabData {
                      const std::string& title,
                      const std::string& container,
                      const std::string& icon);
+  // The container was deleted, but this tab still belongs to it. The tab must
+  // not load before the user moves it out.
+  bool MissingContainer() const;
+  // The question about it is open.
+  bool asking_container = false;
+  void LeaveContainer(tabs::TabInterface* tab);
   const std::string& custom_title() const { return custom_title_; }
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
@@ -393,6 +412,7 @@ class OpenTabData {
   bool grid_ = false;
 
   bool lock_tab_ = false;
+  const raw_ptr<Profile> profile_;
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;

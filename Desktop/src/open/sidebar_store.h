@@ -4,8 +4,10 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/supports_user_data.h"
@@ -54,6 +56,20 @@ class SidebarStore : public base::SupportsUserData::Data,
  public:
   using SessionWindows = std::vector<std::unique_ptr<sessions::SessionWindow>>;
 
+  // Where the record of this profile comes from in this run.
+  enum class State {
+    // The file is not read yet.
+    kLoading,
+    // There is no file. The last session of an older build is not read yet.
+    kMigrating,
+    kReady,
+    // That session cannot be read. It stays on disk, and nothing is saved until
+    // a later read succeeds or the user accepts the sidebar as it is.
+    kFailed,
+    // The file is not ours to replace. See SidebarFile::Found.
+    kReadOnly,
+  };
+
   // Null for a private profile.
   static SidebarStore* For(Profile* profile);
 
@@ -63,16 +79,43 @@ class SidebarStore : public base::SupportsUserData::Data,
   // The sequence that joins the strips of all synced windows.
   std::vector<std::string> order;
 
+  State state() const { return state_; }
+  bool Settled() const;
+  // Runs `callback` once the windows show the record, or it cannot be loaded.
+  // Runs it at once if that is already so.
+  void WhenSettled(base::OnceClosure callback);
+  // Empty if the user can change the sidebar now. The reason is also in the
+  // sidebar until then.
+  std::string_view Refusal() const;
+  // What the sidebar tells the user about the record, or empty.
+  std::string_view Notice() const;
+  // Leaves kFailed. The windows as they are become the sidebar.
+  void Accept();
+  // True until the last session of an older build is no longer needed. Chromium
+  // replaces it with the first write of the new session.
+  bool NeedsLastSession() const;
+  // True once a good file is on disk. Until then the session records stay
+  // complete, so the next start can migrate them again.
+  bool durable() const;
+  // Identifies this sidebar in every run. Empty unless ready().
+  std::string id() const;
+  const std::optional<base::DictValue>& document() const;
+
   // Called once for each new normal window, before it has a tab.
   void Open(BrowserWindowInterface* window);
   void Changed();
   // True once the open windows hold every stored pin.
-  bool ready() const { return seeded_; }
+  bool ready() const { return state_ == State::kReady && seeded_; }
   // Called after a window can no longer refuse to close and before any of its
   // tabs move or close.
   void WindowClosing(BrowserWindowInterface* window);
+  // Pins of a container that no open window holds. The second call removes them
+  // or moves them out of the container.
+  int CountStoredPins(const std::string& container) const;
+  void ReleaseStoredPins(const std::string& container, bool keep);
   // Makes a saved session agree with the store before windows are restored.
-  void Reconcile(SessionWindows* windows);
+  // `complete` is false if a part of the session could not be read.
+  void Reconcile(SessionWindows* windows, bool complete);
   // Pins stay in the sidebar, so they are not recently closed tabs.
   static void DropPins(SessionWindows* windows);
 
@@ -80,22 +123,30 @@ class SidebarStore : public base::SupportsUserData::Data,
   void OnTabStripModelChanged(TabStripModel* strip,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override;
+  void OnSplitTabChanged(const SplitTabChange& change) override;
 
  private:
-  const std::optional<base::DictValue>& document() const;
+  void OnLoaded();
+  void RunSettled();
+  void SetState(State state);
+  void AskForLastSession();
+  void NotifyWindows();
   std::vector<BrowserWindowInterface*> Windows() const;
   void Update();
   bool Seed(BrowserWindowInterface* window);
+  void SeedSplits(const base::ListValue& rows);
   void Save(const std::vector<BrowserWindowInterface*>& windows);
   void ReadLastSession();
-  void Migrate(const SessionWindows& windows);
+  void Migrate(const SessionWindows& windows, bool complete);
 
   const raw_ptr<Profile> profile_;
+  State state_ = State::kLoading;
+  std::vector<base::OnceClosure> when_settled_;
   base::OneShotTimer timer_;
   // See ready(). Until then a snapshot would drop the pins that are missing.
   bool seeded_ = false;
   bool asked_ = false;
-  bool waiting_for_session_ = false;
+  bool has_window_ = false;
   base::WeakPtrFactory<SidebarStore> weak_{this};
 };
 
