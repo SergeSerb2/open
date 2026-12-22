@@ -262,7 +262,6 @@ class Toasts : public ToastBase {
       list.Append(std::move(toast));
     }
   }
-  void RunAction(const std::string& id) override { Press(id); }
 
  private:
   void Update() override {
