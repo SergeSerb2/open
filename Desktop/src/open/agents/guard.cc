@@ -81,6 +81,19 @@ void Block(ClientRemote client) {
           network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
 }
 
+// `from` answered with a redirect to `change.url`. On the same site this belongs
+// to the request that went there, and only a No stops it. To another site it is
+// a new request, and `from` sends it.
+Verdict CheckRedirect(Control* control,
+                      const url::Origin& from,
+                      Change& change) {
+  if (from != url::Origin::Create(change.url)) {
+    change.from = from;
+    return control ? control->Check(change) : Verdict::kBlock;
+  }
+  return control && control->Refuses(change) ? Verdict::kBlock : Verdict::kPass;
+}
+
 // Follows a request that can change something while its action runs. A redirect
 // to another site is a new request: 307 and 308 send the same data there.
 class Redirects : public network::mojom::URLLoaderClient {
@@ -126,12 +139,10 @@ class Redirects : public network::mojom::URLLoaderClient {
                          network::mojom::URLResponseHeadPtr head) override {
     const auto from = url::Origin::Create(change_.url);
     change_.url = info.new_url;
-    if (net::HttpUtil::IsMethodSafe(info.new_method) ||
-        from == url::Origin::Create(info.new_url)) {
+    if (net::HttpUtil::IsMethodSafe(info.new_method)) {
       return client_->OnReceiveRedirect(info, std::move(head));
     }
-    const Verdict verdict =
-        control_ ? control_->Check(change_) : Verdict::kBlock;
+    const Verdict verdict = CheckRedirect(control_.get(), from, change_);
     auto next = base::BindOnce(&Redirects::OnAnswer, weak_.GetWeakPtr(), info,
                                std::move(head));
     if (verdict == Verdict::kAsk) {
@@ -308,24 +319,27 @@ class HoldingThrottle : public content::NavigationThrottle {
  private:
   ThrottleCheckResult Check(bool redirected) {
     auto* handle = navigation_handle();
-    const GURL last = std::exchange(url_, handle->GetURL());
-    // A redirect can turn it into a GET. On the same site it goes on.
-    if (!handle->IsPost() ||
-        (redirected &&
-         url::Origin::Create(last) == url::Origin::Create(url_))) {
-      return PROCEED;
+    const auto last = url::Origin::Create(change_.url);
+    change_.url = handle->GetURL();
+    change_.caused = redirected;
+    if (!handle->IsPost()) {
+      return PROCEED;  // A redirect can turn it into a GET.
     }
-    const Change change{.url = url_,
-                        .from = handle->GetInitiatorOrigin().value_or(
-                            url::Origin::Create(url_)),
-                        .caused = redirected};
-    switch (control_ ? control_->Check(change) : Verdict::kBlock) {
+    Verdict verdict = Verdict::kBlock;
+    if (redirected) {
+      verdict = CheckRedirect(control_.get(), last, change_);
+    } else if (control_) {
+      change_.from = handle->GetInitiatorOrigin().value_or(
+          url::Origin::Create(change_.url));
+      verdict = control_->Check(change_);
+    }
+    switch (verdict) {
       case Verdict::kPass:
         return PROCEED;
       case Verdict::kBlock:
         return CANCEL_AND_IGNORE;
       case Verdict::kAsk:
-        control_->Ask(change, base::BindOnce(&HoldingThrottle::OnAnswer,
+        control_->Ask(change_, base::BindOnce(&HoldingThrottle::OnAnswer,
                                              weak_.GetWeakPtr()));
         return DEFER;
     }
@@ -340,7 +354,7 @@ class HoldingThrottle : public content::NavigationThrottle {
   }
 
   const base::WeakPtr<Control> control_;
-  GURL url_;
+  Change change_;
   base::WeakPtrFactory<HoldingThrottle> weak_{this};
 };
 
