@@ -36,7 +36,7 @@ struct OpenTabData {                      // the ONLY Open-owned per-tab state
 }  // namespace open
 ```
 
-- Profile store holds only records that are not tabs: Spaces, Folders (id, parent, name, icon, order, Live Folder source), themes. Window extra data (`"open.window"`) holds the active Space and the last tab per Space.
+- One profile store owns Spaces, Folders, Essentials, pins and their order ([spec/state-store.md](spec/state-store.md)). Window extra data (`"open.window"`) holds the active Space and the last tab per Space. Tab extra data (`"open.tab"`) of a pin holds its ID, Space and container only; the store holds the rest.
 - `OpenTabIndex` (id → `TabHandle`) is derived from strip observers. It is never saved and never authoritative.
 - **Every command takes an `OpenTabId`.** Sidebar rows, Essentials tiles, split panes, Glance targets and search results are views of a tab ID. Activation is `OpenTabIndex → TabHandle → ActivateTab`.
 - **Back history** is Chromium's `NavigationController`, saved continuously by `SessionService`. Raise the session history limit (stock keeps about 6 back entries) to match Zen. No private history codec.

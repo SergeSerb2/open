@@ -1,7 +1,9 @@
 #ifndef OPEN_TAB_ACTIONS_H_
 #define OPEN_TAB_ACTIONS_H_
 
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/types/expected.h"
@@ -19,6 +21,31 @@ bool ValidSpace(const std::string& name,
                 const std::optional<std::string>& icon);
 using Panes = std::vector<tabs::TabInterface*>;
 Panes SidebarTabs(BrowserWindowInterface* window);
+// The IDs of the sidebar's tabs and folders, from top to bottom. The strips own
+// the order. With `strip_wins` false, the saved order overrides them.
+std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
+                                      bool strip_wins = true);
+// Saves the current order. Call before a tab changes strips, because its new
+// strip position does not say where it was.
+void SettleOrder(BrowserWindowInterface* window);
+// Moves the tabs of every strip into this order.
+void ApplyOrder(BrowserWindowInterface* window, std::vector<std::string> order);
+
+struct MoveTarget {
+  TabKind section = TabKind::kNormal;
+  // Ignored for Essentials, which belong to no Space.
+  std::string space;
+  // Empty for the top level of the Space.
+  std::string folder;
+  // A tab or folder in the same place. Empty selects the default position.
+  std::string neighbor;
+  bool before = false;
+};
+// The one way to move tabs or a folder in the sidebar. Checks everything first
+// and returns why it cannot move them, or an empty string.
+std::string MoveItems(BrowserWindowInterface* window,
+                      const std::vector<std::string>& ids,
+                      const MoveTarget& target);
 void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);
@@ -56,11 +83,6 @@ bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
 bool MoveTab(tabs::TabInterface* tab, const Space& space);
-void MoveTabRelative(tabs::TabInterface* tab,
-                     const Space& space,
-                     tabs::TabInterface* anchor,
-                     bool before,
-                     const Folder* folder);
 base::expected<std::string, std::string_view> CreateFolder(
     BrowserWindowInterface* window,
     const std::vector<tabs::TabInterface*>& tabs,
@@ -70,6 +92,9 @@ bool MoveTabToFolder(tabs::TabInterface* tab, const Folder* folder);
 void UnloadTab(tabs::TabInterface* tab);
 void UnloadOtherSpaces(BrowserWindowInterface* window);
 void UnloadFolder(BrowserWindowInterface* window, const Folder& folder);
+
+// Moves a tab above or below everything else in its Space or folder.
+std::string MoveToEdge(tabs::TabInterface* tab, bool first);
 
 struct PinnedItem {
   raw_ptr<tabs::TabInterface> tab;

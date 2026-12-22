@@ -1,0 +1,188 @@
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -65,6 +65,7 @@
+   public_deps = [ ":profiles" ]
+ 
+   deps = [
++    "//open:sidebar_file",
+     ":profile",
+     ":profile_downloader",
+     ":profile_manager",
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -183,6 +183,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "open/sidebar_file.h"
+ #include "pdf/buildflags.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "services/data_decoder/public/cpp/data_decoder.h"
+@@ -482,6 +483,12 @@
+   DCHECK(!path.empty()) << "Using an empty path will attempt to write "
+                         << "profile files to the root directory!";
+ 
++  {
++    // The first window needs its Spaces and pins when it opens.
++    ScopedAllowBlockingForProfile allow_blocking;
++    open_desktop::SidebarFile::Attach(this, path);
++  }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // In ChromeOS Guest Mode, there can be only three profiles, main guest
+   // profile, otr guest profile and sign in profile, and only main and otr ,
+--- a/chrome/browser/sessions/chrome_tab_restore_service_client.cc
++++ b/chrome/browser/sessions/chrome_tab_restore_service_client.cc
+@@ -13,6 +13,7 @@
+ #include "components/sessions/core/session_id.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "open/sidebar_store.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ 
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+@@ -142,6 +143,7 @@
+          std::vector<std::unique_ptr<sessions::SessionWindow>> windows,
+          SessionID active_window_id, sessions::CommandStorageReadStatus status,
+          sessions::SessionReplayResult replay_result) {
++        open_desktop::SidebarStore::DropPins(&windows);
+         std::move(callback).Run(std::move(windows), active_window_id,
+                                 sessions::IsCommandStorageReadError(status));
+       },
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/sessions/session_restore.h"
++#include "open/sidebar_store.h"
+ #include "open/tab_data.h"
+ #include "base/json/json_reader.h"
+ 
+@@ -813,6 +814,9 @@
+       SessionRestore::StateCounts* counts) {
+     DVLOG(1) << "ProcessSessionWindows " << windows->size();
+ 
++    if (auto* store = open_desktop::SidebarStore::For(profile_)) {
++      store->Reconcile(windows);
++    }
+     PruneWindows(windows);
+ 
+     if (windows->empty()) {
+@@ -1111,6 +1115,13 @@
+       restorable.push_back(tab.get());
+     }
+     if (restorable.empty()) {
++      // The window showed no page of its own. Its sidebar is still complete.
++      if (browser->GetTabStripModel()->empty()) {
++        open_desktop::WindowSpaces::From(browser).EnsureBlank(browser,
++                                                              /*select=*/true);
++      }
++      did_show_browser = browser != browser_;
++      ShowBrowser(browser, browser->GetTabStripModel()->active_index());
+       return;
+     }
+     if (selection < 0) {
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -203,7 +203,11 @@
+   std::map<std::string, std::string> extra_data;
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
+ 
+-  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Serialize(tab->GetContents()));
++  extra_data.emplace(open_desktop::kTabKey, open_desktop::OpenTabData::Serialize(tab->GetContents(), /*closed=*/true));
++  if (open_desktop::OpenTabData::LeavesNoHistory(tab->GetContents())) {
++    // TabRestoreServiceHelper::BrowserClosing() skips these tabs.
++    extra_data.emplace("open.kept", "");
++  }
+   glic::PopulateGlicExtraData(tab, &extra_data);
+   if (auto* contextual_tasks_controller =
+           contextual_tasks::ContextualTasksPanelController::From(
+@@ -389,6 +393,9 @@
+   content::WebContents* web_contents = nullptr;
+ 
+   BrowserWindowInterface* const browser = &*browser_;
++  // A pin that is still in the sidebar comes back as a normal copy.
++  const bool pinned =
++      tab.pinned && !open_desktop::OpenTabData::IsOpen(tab.extra_data);
+   const bool is_normal_tab = !group_id.has_value();
+   const bool is_grouped_tab_unsaved =
+       group_id.has_value() && !saved_group_id.has_value();
+@@ -399,7 +406,7 @@
+     // Add the tab to the browser.
+     web_contents = chrome::AddRestoredTab(
+         browser, tab.navigations, tab_index, tab.normalized_navigation_index(),
+-        tab.extension_app_id, group_id, select, tab.pinned, base::TimeTicks(),
++        tab.extension_app_id, group_id, select, pinned, base::TimeTicks(),
+         base::Time(), storage_namespace, tab.user_agent_override,
+         tab.extra_data,
+         /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
+@@ -459,7 +466,7 @@
+     web_contents = chrome::AddRestoredTab(
+         browser, tab.navigations, insertion_index,
+         tab.normalized_navigation_index(), tab.extension_app_id, group_id,
+-        select, tab.pinned, base::TimeTicks(), base::Time(), storage_namespace,
++        select, pinned, base::TimeTicks(), base::Time(), storage_namespace,
+         tab.user_agent_override, tab.extra_data,
+         /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
+   }
+--- a/chrome/browser/ui/startup/startup_tab_provider.cc
++++ b/chrome/browser/ui/startup/startup_tab_provider.cc
+@@ -35,7 +35,6 @@
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+ #include "chrome/browser/ui/startup/startup_types.h"
+ #include "chrome/browser/ui/startup/url_util.h"
+-#include "chrome/browser/ui/tabs/pinned_tab_codec.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/webui/settings/reset_settings_handler.h"
+ #include "chrome/common/pref_names.h"
+@@ -128,10 +127,8 @@
+ StartupTabs StartupTabProviderImpl::GetPinnedTabs(
+     const base::CommandLine& command_line,
+     Profile* profile) const {
+-  return GetPinnedTabsForState(
+-      StartupBrowserCreator::GetSessionStartupPref(command_line, profile),
+-      PinnedTabCodec::ReadPinnedTabs(profile),
+-      ProfileHasOtherTabbedBrowser(profile));
++  // Open's sidebar store brings the pins back into every first window.
++  return StartupTabs();
+ }
+ 
+ StartupTabs StartupTabProviderImpl::GetPreferencesTabs(
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/unload_controller.h"
++#include "open/sidebar_store.h"
+ #include "open/tab_actions.h"
+ 
+ #include <algorithm>
+@@ -191,6 +192,10 @@
+       return;
+     }
+     if (!spaces.closing()) {
++      if (auto* store =
++              open_desktop::SidebarStore::For(browser_->GetProfile())) {
++        store->WindowClosing(browser_);
++      }
+       spaces.BeginClose();
+       auto moving = spaces.BeginTransfer();
+       open_desktop::ReturnTabs(browser_, !browser_shutdown::IsTryingToQuit());
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -375,6 +375,13 @@
+     if (tab->navigations.empty()) {
+       continue;
+     }
++    // Set for a tab that Open keeps in its sidebar after the window closes.
++    if (tab->extra_data.contains("open.kept")) {
++      if (tab_index < context->GetSelectedIndex()) {
++        --window->selected_tab_index;
++      }
++      continue;
++    }
+     tab->browser_id = context->GetSessionID().id();
+ 
+     if (tab->group.has_value() &&

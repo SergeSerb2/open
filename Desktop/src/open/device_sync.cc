@@ -402,7 +402,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
                .Set("color", ""));
   }
   const bool normal = NormalTabs(window);
-  auto tabs = SidebarTabs(window);
   auto syncable = [&](auto* tab) {
     const auto& d = OpenTabData::From(tab);
     const auto& pin = d.pinned_entry();
@@ -412,7 +411,12 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
     return !d.parent() && (normal || d.kind() != TabKind::kNormal) &&
            url.SchemeIsHTTPOrHTTPS();
   };
-  for (auto* tab : tabs) {
+  for (const auto& item : SidebarItems(window)) {
+    if (const auto* folder = spaces.FindFolder(item)) {
+      children[folder->parent.value_or(folder->space)].Append(item);
+      continue;
+    }
+    auto* tab = OpenTabData::Find(item);
     const auto& d = OpenTabData::From(tab);
     if (!syncable(tab))
       continue;
@@ -463,13 +467,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
       }
     }
     sequence.Append(id);
-  }
-  for (const auto& f : spaces.folders())
-    children[f.parent.value_or(f.space)].Append(f.id);
-  for (auto& [parent, siblings] : children) {
-    std::ranges::stable_sort(siblings, {}, [&](const Value& entry) {
-      return spaces.SyncedPosition(entry.GetString());
-    });
   }
   for (const auto& f : spaces.folders()) {
     Record(records, f.id, "folder",
@@ -924,17 +921,24 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       failed.Append(id);
   }
 
-  std::map<std::string, Ids> pins, normal, essentials, splits;
-  for (auto* tab : SidebarTabs(window)) {
+  // The items of each place in their current order. Sync names a split by its
+  // own ID, and its first pane has the position.
+  auto items = SidebarItems(window);
+  std::map<std::string, Ids> pins, normal, essentials;
+  std::map<std::string, std::string> first_panes;
+  for (const auto& item : items) {
+    if (const auto* folder = spaces.FindFolder(item)) {
+      pins[folder->parent.value_or(folder->space)].push_back(item);
+      continue;
+    }
+    auto* tab = OpenTabData::Find(item);
     const auto& state = OpenTabData::From(tab);
-    auto id = OpenTabData::Id(tab);
+    auto id = item;
     if (auto split = tab->GetSplit()) {
-      auto panes = SplitPanes(tab);
-      if (panes.front() != tab)
+      if (SplitPanes(tab).front() != tab)
         continue;
       id = WireId(*split);
-      for (auto* pane : panes)
-        splits[id].push_back(OpenTabData::Id(pane));
+      first_panes.emplace(id, item);
     }
     if (state.kind() == TabKind::kEssential) {
       essentials[state.container().empty() ? "default" : state.container()]
@@ -945,35 +949,34 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       pins[state.folder().value_or(state.space())].push_back(id);
     }
   }
-  for (const auto& folder : spaces.folders())
-    pins[folder.parent.value_or(folder.space)].push_back(folder.id);
 
-  std::map<std::string, size_t> order;
-  auto arrange = [&](Ids& siblings, const List* incoming) {
-    if (!incoming || incoming->empty() || siblings.empty())
+  auto arrange = [&](Ids siblings, const List* incoming) {
+    if (!incoming || incoming->empty())
       return;
-    std::ranges::stable_sort(siblings, {}, [&](const std::string& id) {
-      return spaces.SyncedPosition(id);
-    });
+    auto local = [&](const std::string& id) {
+      auto it = first_panes.find(id);
+      return it == first_panes.end() ? id : it->second;
+    };
+    // The siblings exchange their own places. Everything else stays.
+    std::vector<size_t> places;
+    for (const auto& id : siblings)
+      places.push_back(std::ranges::find(items, local(id)) - items.begin());
     ApplyRelativeOrder(siblings, *incoming);
-    for (const auto& id : siblings) {
-      order.try_emplace(id, order.size());
-      if (auto it = splits.find(id); it != splits.end()) {
-        for (const auto& pane : it->second)
-          order.try_emplace(pane, order.size());
-      }
-    }
+    for (size_t i = 0; i < siblings.size(); ++i)
+      items[places[i]] = local(siblings[i]);
   };
   for (auto* r : batch["layout"]) {
     if (const auto* ids = data(r).FindList("spaces")) {
+      Ids order;
       for (const auto& id : *ids) {
-        if (id.is_string() && spaces.Find(id.GetString()))
-          order.try_emplace(id.GetString(), order.size());
+        if (id.is_string())
+          order.push_back(id.GetString());
       }
+      spaces.ReorderSpaces(window, order);
     }
     if (auto* groups = data(r).FindDict("essentials")) {
-      for (auto [key, items] : *groups)
-        arrange(essentials[std::string(key)], items.GetIfList());
+      for (auto [key, group] : *groups)
+        arrange(essentials[std::string(key)], group.GetIfList());
     }
   }
   for (auto kind : {"space", "folder"}) {
@@ -987,14 +990,8 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         arrange(normal[id], children);
     }
   }
-  if (!order.empty()) {
-    // ApplyOrder also sorts Spaces using saved positions. Fill any missing
-    // positions from the current local order so a child update cannot undo a
-    // Library reorder made since the last layout.
-    for (const auto& space : spaces.all())
-      order.try_emplace(space.id, order.size());
-    spaces.ApplyOrder(window, order);
-  }
+  // Also puts the tabs that changed their Space or folder in their new place.
+  ApplyOrder(window, std::move(items));
   Dict result;
   if (uploaded) {
     // Acknowledge the incoming identity, not a fresh projection. Local

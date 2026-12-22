@@ -16,8 +16,10 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
+#include "base/values.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "content/public/browser/storage_partition_config.h"
+#include "open/sidebar_file.h"
 #include "open/space_lock.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "url/gurl.h"
@@ -94,7 +96,6 @@ struct Space {
   std::string theme_json = {};
 };
 
-inline constexpr size_t kMaxFolderDepth = 5;
 struct Folder {
   std::string id;
   std::string space;
@@ -159,10 +160,12 @@ class WindowSpaces {
   void RemoveSpace(BrowserWindowInterface* window, const std::string& id);
   void ClearContainer(BrowserWindowInterface* window,
                       const std::string& container_id);
-  bool has_synced_order() const { return !synced_positions_.empty(); }
-  size_t SyncedPosition(const std::string& id) const;
-  void ApplyOrder(BrowserWindowInterface* window,
-                  const std::map<std::string, size_t>& order);
+  // True for a window that shares its sidebar with the other synced windows.
+  bool Shares(BrowserWindowInterface* window) const;
+  // The last settled sidebar order. See ArrangeIds() in sidebar_store.h.
+  std::vector<std::string>& Order(BrowserWindowInterface* window);
+  // Shows the stored Spaces and folders in a window that has no peers.
+  void Adopt(BrowserWindowInterface* window, const base::DictValue& document);
   void ReorderSpaces(BrowserWindowInterface* window,
                      const std::vector<std::string>& ordered_ids);
   void UngroupFolder(BrowserWindowInterface* window, const std::string& id);
@@ -175,6 +178,10 @@ class WindowSpaces {
   void BeginClose() { closing_ = true; }
   base::AutoReset<bool> BeginTransfer() {
     return base::AutoReset<bool>(&transferring_, true);
+  }
+  // The order is final while this lives. ConstrainIndex() allows every move.
+  base::AutoReset<bool> BeginArrange() {
+    return base::AutoReset<bool>(&arranging_, true);
   }
   // Input and the page's model updates travel on different pipes.
   void AwaitSidebar(std::string action, base::OnceCallback<void(bool)> done);
@@ -190,6 +197,12 @@ class WindowSpaces {
     empty_selection_ = !Locked(active_);
   }
   bool empty_selection() const { return empty_selection_; }
+  // An Essential shows in many Spaces, so selecting it does not say which.
+  void SelectEssentialIn(const Space& space) { active_ = space.id; }
+  // Call before tabs close. When the last tab that shows in this Space goes and
+  // the window has other tabs, the window stays in the Space without a tab.
+  void KeepSpace(BrowserWindowInterface* window,
+                 const std::vector<tabs::TabInterface*>& leaving);
   void EnsureBlank(BrowserWindowInterface* window, bool select);
   void DiscardUnusedBlank(BrowserWindowInterface* window);
   base::AutoReset<std::string> SetInsertionSpace(const std::string& id) {
@@ -228,6 +241,11 @@ class WindowSpaces {
   bool SetFolderCollapsed(BrowserWindowInterface* window,
                           const std::string& id,
                           bool collapsed);
+  // Moves a folder and its subfolders. The caller moves the tabs.
+  void MoveFolder(BrowserWindowInterface* window,
+                  const std::string& id,
+                  const std::string& space,
+                  const Folder* parent);
   void CollapseUnloadedFolder(BrowserWindowInterface* window,
                               const Folder& root);
   void ForgetRevealedTab(const tabs::TabInterface* tab);
@@ -239,6 +257,7 @@ class WindowSpaces {
   bool urlbar_only_ = false;
   bool closing_ = false;
   bool transferring_ = false;
+  bool arranging_ = false;
   bool synced_ = true;
   bool separate_essentials_ = true;
   base::CallbackListSubscription focus_;
@@ -250,13 +269,13 @@ class WindowSpaces {
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;
   uint32_t revision_ = 0;
+  void PostDiscardUnusedBlank(BrowserWindowInterface* window);
   Folder* FindMutableFolder(const std::string& id);
-  void Restore(Profile* profile, const std::string& data);
-  void RestoreFolders(BrowserWindowInterface* window);
-  void SaveFolders(BrowserWindowInterface* window, const std::string& space);
+  void Restore(BrowserWindowInterface* window, const std::string& data);
+  void SaveFolders(BrowserWindowInterface* window);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
-  std::map<std::string, size_t> synced_positions_;
+  std::vector<std::string> order_;
   std::vector<Space> spaces_;
   std::vector<Folder> folders_;
   std::string active_;
@@ -285,9 +304,21 @@ class OpenTabData {
   static std::optional<std::string> RestoredContainer(
       Profile* profile,
       const std::string& data);
+  // A New Tab page that was never used for anything.
+  static bool UnusedNewTab(tabs::TabInterface* tab);
+  // True for a tab of a closing window that must not become a recently closed
+  // tab, because it stays in the sidebar or never had a page.
+  static bool LeavesNoHistory(content::WebContents* contents);
   static std::string Id(const tabs::TabInterface* tab);
   static std::string Id(content::WebContents* contents);
-  static std::string Serialize(content::WebContents* contents);
+  // The session record. The sidebar store has the rest of a shared pin, but a
+  // recently closed tab must describe itself.
+  static std::string Serialize(content::WebContents* contents,
+                               bool closed = false);
+  // Everything a new tab needs to be this tab.
+  base::DictValue Record() const;
+  // True when a tab with the ID of this session record is open.
+  static bool IsOpen(const std::map<std::string, std::string>& extra_data);
   base::TimeTicks last_selected() const { return last_selected_; }
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
@@ -320,6 +351,7 @@ class OpenTabData {
   bool Locked(const WindowSpaces& spaces) const;
   bool BlocksSelection(const WindowSpaces& spaces) const;
   bool Visible(const WindowSpaces& spaces) const;
+  bool VisibleIn(const WindowSpaces& spaces, const std::string& space) const;
   const std::string& icon() const { return icon_; }
   void ApplyIdentity(tabs::TabInterface* tab,
                      const GURL& url,
@@ -333,6 +365,8 @@ class OpenTabData {
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
+  // The folder moved to another Space and took this tab along.
+  void MoveWithFolder(tabs::TabInterface* tab, const std::string& space);
   void SetLiveFolderItemId(tabs::TabInterface* tab,
                            std::optional<std::string> item_id);
 

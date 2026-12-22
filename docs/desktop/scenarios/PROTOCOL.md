@@ -207,6 +207,7 @@ None of these change page or browser state.
 | `tab.close` | `tab` | The close command handler that Accel+W reaches. For pinned tabs it applies `pinned.close_behavior` |
 | `tab.set_kind` | `tab, kind` | Pin, unpin, add to or remove from Essentials. Zen refusals → `rejected` |
 | `tab.move` | `tab, space` | Moves the tab to that Space, through the Space-run writer |
+| `sidebar.move` | `window, ids, section, [space], [folder], [neighbor], [before]` | Open only. The same `MoveItems` call as the sidebar page: tabs, or one folder, to `essential`, `pinned` or `normal`. A refusal → `rejected` with `data.reason`, and nothing moves |
 | `space.create` | `window, name, [icon], [container]` | `{space}`. Does not switch Space |
 | `space.activate` | `window, space` | Switches the window's Space |
 | `folder.create` | `tabs, name, [parent]` | `{folder}`. Pins the tabs, as Zen does (folders B2) |

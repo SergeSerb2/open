@@ -670,12 +670,15 @@ class SidebarUI::Handler
                mojom::Kind kind,
                SetKindCallback done) override {
     auto* tab = Find(id);
-    const TabKind target = kind == mojom::Kind::kEssential ? TabKind::kEssential
-                           : kind == mojom::Kind::kPinned  ? TabKind::kPinned
-                                                           : TabKind::kNormal;
     if (tab && tab->GetBrowserWindowInterface() != window_.get())
       ActivateInWindow(window_.get(), tab);
-    std::move(done).Run(tab && SetTabKind(tab, target).empty());
+    std::move(done).Run(tab && SetTabKind(tab, LocalKind(kind)).empty());
+  }
+
+  static TabKind LocalKind(mojom::Kind kind) {
+    return kind == mojom::Kind::kEssential ? TabKind::kEssential
+           : kind == mojom::Kind::kPinned  ? TabKind::kPinned
+                                           : TabKind::kNormal;
   }
 
   void Move(const std::string& id, const std::string& space_id) override {
@@ -685,6 +688,22 @@ class SidebarUI::Handler
         OpenTabData::From(tab).kind() != TabKind::kEssential) {
       MoveTab(tab, *space);
     }
+  }
+
+  void MoveItems(const std::vector<std::string>& ids,
+                 mojom::MoveTargetPtr target,
+                 MoveItemsCallback done) override {
+    if (!window_)
+      return std::move(done).Run("no-window");
+    auto error = open_desktop::MoveItems(
+        window_.get(), ids,
+        {.section = LocalKind(target->section),
+         .space = target->space.value_or(""),
+         .folder = target->folder.value_or(""),
+         .neighbor = target->neighbor.value_or(""),
+         .before = target->before});
+    std::move(done).Run(error.empty() ? std::nullopt
+                                      : std::make_optional(std::move(error)));
   }
 
   void NewTab() override {
