@@ -196,33 +196,33 @@ class Agent:
     def read(self):
         return json.loads(self.process.stdout.readline())["result"]
 
-    def send(self, tool, **args):
+    def send(self, tool, /, **args):
         self.request("tools/call", name=tool, arguments=args)
 
     def result(self):
         result = self.read()
         return "\n".join(part.get("text", "[image]") for part in result["content"]), bool(result.get("isError"))
 
-    def call(self, tool, **args):
+    def call(self, tool, /, **args):
         self.send(tool, **args)
         text, error = self.result()
         assert not error, f"{tool} {args}: {text}"
         return text
 
-    def fail(self, code, tool, **args):
+    def fail(self, code, tool, /, **args):
         self.send(tool, **args)
         text, error = self.result()
         assert error and text.startswith(code + ":"), f"{tool} {args}: expected {code}, got {text}"
         return text
 
-    def ref(self, name, **args):
+    def ref(self, name, /, **args):
         """The reference right after a control's name."""
         text = self.call("read", after=0, **args)
         found = re.search(r'\[(?:\w+ ")?' + re.escape(name) + r'[^\]\n]*\]\((@\d+)\)', text)
         assert found, f"{name} is not in {text}"
         return found[1]
 
-    def click(self, name, **args):
+    def click(self, name, /, **args):
         return self.call("click", ref=self.ref(name), **args)
 
     def close(self):
