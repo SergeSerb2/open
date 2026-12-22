@@ -1,15 +1,18 @@
 // Open Desktop sidebar: projects a SidebarModel snapshot onto the DOM.
 //
-// mountSidebar() builds the fixed parts once (Essentials grid, Space header,
-// pinned and normal sections, footer) and returns a render function. Each
-// render reuses the row element of every tab and folder by id, so the nodes
-// under the pointer and the keyboard focus survive title and order changes.
+// mountSidebar() builds the fixed parts once (pager, media controls, footer)
+// and returns a render function. Every Space has its own page (header, pinned
+// and normal sections) that stays mounted in the pager (space-pager.ts). Each
+// render reuses the row element of every tab and folder by id and writes only
+// what changed, so the nodes under the pointer, the keyboard focus and the
+// scroll offsets survive title and order changes.
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
 
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
-import type { Folder, Item, SidebarActions, SidebarModel, Space, Tab } from "./model.js";
+import type { Folder, Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
+import { place, SpacePager } from "./space-pager.js";
 
 const kSvgNs = "http://www.w3.org/2000/svg";
 
@@ -84,21 +87,16 @@ function find(root: Element, name: string): HTMLElement {
   return root.querySelector<HTMLElement>(`:scope [data-open="${name}"]`)!;
 }
 
-// Puts `nodes` as the children of `parent`, in order, moving existing nodes
-// and dropping the rest.
-function place(parent: Element, nodes: readonly Element[]): void {
-  let next = parent.firstElementChild;
-  for (const node of nodes) {
-    if (node === next) {
-      next = next.nextElementSibling;
-    } else {
-      parent.insertBefore(node, next);
-    }
+// A write of the same value would still count as a change of the element.
+function setText(element: Element, text: string): void {
+  if (element.textContent !== text) {
+    element.textContent = text;
   }
-  while (next) {
-    const stale = next;
-    next = next.nextElementSibling;
-    stale.remove();
+}
+
+function setAttr(element: Element, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) {
+    element.setAttribute(name, value);
   }
 }
 
@@ -135,10 +133,13 @@ function createTab(id: string): HTMLElement {
   return tab;
 }
 
-function updateTab(tab: HTMLElement, data: Tab, kind: "essential" | "pinned" | "normal", duplicate: boolean): void {
+type TabKind = "essential" | "pinned" | "normal";
+
+function updateTab(tab: HTMLElement, data: Tab, kind: TabKind, duplicate: boolean, selected: boolean, resumes: boolean): void {
   toggle(tab, "essential", kind === "essential");
   toggle(tab, "pinned", kind !== "normal");
-  toggle(tab, "selected", data.active);
+  toggle(tab, "selected", selected);
+  toggle(tab, "resumes", resumes);
   toggle(tab, "multiselected", data.multiselected);
   toggle(tab, "unloaded", data.unloaded);
   const muted = Boolean(data.muted);
@@ -194,46 +195,64 @@ function descendantTabs(items: readonly Item[]): Tab[] {
 }
 
 function createSpaceButton(id: string): HTMLElement {
-  return el("button", "space-button", { "data-id": id });
+  const button = el("button", "space-button", { "data-id": id });
+  button.append(el("span", "space-button-icon"));
+  return button;
 }
 
 function updateSpaceButton(button: HTMLElement, space: Space, active: boolean): void {
   toggle(button, "active", active);
   toggle(button, "no-icon", space.icon === null);
   toggle(button, "locked", !!space.locked);
-  button.setAttribute("aria-label", space.locked ? space.name + ", locked" : space.name);
-  button.setAttribute("aria-pressed", String(active));
-  button.textContent = space.icon ?? "";
+  setAttr(button, "aria-label", space.locked ? space.name + ", locked" : space.name);
+  setAttr(button, "aria-pressed", String(active));
+  setText(button.firstElementChild!, space.icon ?? "");
 }
 
-// Firefox fades a tab label only when it overflows (textoverflow); the
-// Space list gets its scrollbar and end space only when it overflows.
-function markOverflow(root: Element): void {
-  for (const label of root.querySelectorAll<HTMLElement>('[data-open="tab-label-container"]')) {
-    toggle(label, "overflowing", label.scrollWidth > label.clientWidth);
+// Firefox fades a tab label only when it overflows (textoverflow); a Space
+// list gets its scrollbar and end space only when it overflows. Reads come
+// first, so a long list costs one layout.
+function markOverflow(rows: Iterable<Element>, lists: Iterable<Element>): void {
+  const labels = [...rows].map(row => find(row, "tab-label-container"));
+  const wide = labels.map(label => label.scrollWidth > label.clientWidth);
+  const tall = [...lists].map(list => [list, list.scrollHeight > list.clientHeight] as const);
+  labels.forEach((label, index) => toggle(label, "overflowing", wide[index]!));
+  for (const [list, overflowing] of tall) {
+    toggle(list, "overflowing", overflowing);
   }
-  for (const list of root.querySelectorAll<HTMLElement>('[data-open="space-scroll"]')) {
-    toggle(list, "overflowing", list.scrollHeight > list.clientHeight);
-  }
 }
 
-// Every unpinned tab can close unless it is selected, multiselected or
-// playing sound (ZenSpaceManager #getClosableTabs).
-function canCloseAll(tabs: readonly Tab[]): boolean {
-  return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
+// The page of one Space: its header and its list.
+interface SpaceView {
+  readonly page: HTMLElement;
+  readonly space: HTMLElement;
+  readonly icon: HTMLElement;
+  readonly name: HTMLElement;
+  readonly scroll: HTMLElement;
+  readonly pinned: HTMLElement;
+  readonly pinnedList: HTMLElement;
+  readonly separator: HTMLElement;
+  readonly clear: HTMLElement;
+  readonly tabs: HTMLElement;
+  readonly tabList: HTMLElement;
+  readonly newTab: HTMLElement;
+  readonly status: HTMLElement;
+  readonly message: HTMLElement;
+  readonly unlock: HTMLElement;
+  // The entry whose rows the page shows; null after it showed the live rows
+  // of the active Space.
+  rows: SpacePage | null | undefined;
+  // The row that was last scrolled into view.
+  revealed: string | undefined;
 }
 
-export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (model: SidebarModel) => void {
-  sidebar.dataset["open"] = "sidebar";
-
-  const essentials = el("section", "essentials", { role: "tablist", "aria-label": "Essentials" });
-
+function createSpaceView(id: string): SpaceView {
   const header = el("div", "space-header");
-  const spaceIcon = el("span", "space-icon", { "aria-hidden": "true" });
-  const spaceName = el("span", "space-name");
+  const icon = el("span", "space-icon", { "aria-hidden": "true" });
+  const name = el("span", "space-name");
   const spaceActions = el("button", "space-actions", { "aria-label": "Space options", tabindex: "-1" });
   spaceActions.append(glyph([kDotsPath]));
-  header.append(spaceIcon, spaceName, spaceActions);
+  header.append(icon, name, spaceActions);
 
   const pinnedList = el("div", "pinned-list", { role: "tablist", "aria-label": "Pinned tabs" });
   const clear = el("button", "clear-tabs", { "aria-label": "Close all unpinned tabs" });
@@ -257,14 +276,72 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   // (zen-workspace > arrowscrollbox).
   const scroll = el("div", "space-scroll");
   scroll.append(pinned, tabs);
-  const space = el("div", "space", { active: "" });
   const status = el("div", "space-lock-status");
   const message = el("span", "space-lock-message", { role: "status" });
   const unlock = el("button", "space-unlock");
   unlock.append(glyph(["M5 7V5a3 3 0 0 1 6 0v2", "M3 7h10v7H3Z", "M8 10v1"]));
   unlock.append("Unlock");
   status.append(message, unlock);
+
+  const space = el("div", "space", { "data-id": id });
   space.append(header, scroll);
+  const page = el("div", "space-page");
+  page.append(space);
+  return {
+    page, space, icon, name, scroll, pinned, pinnedList, separator, clear, tabs, tabList, newTab,
+    status, message, unlock, rows: undefined, revealed: undefined,
+  };
+}
+
+// Scrolls the selected row into view when it is another row than last time;
+// otherwise the offset the user chose stays. A far row comes at once.
+function reveal(view: SpaceView, smooth: boolean): void {
+  const { scroll } = view;
+  if (!scroll.clientHeight) {
+    return;
+  }
+  const row = scroll.querySelector<HTMLElement>('[data-open="tab"]:is([aria-selected="true"], [resumes])');
+  const id = row?.dataset["id"] ?? "";
+  if (id === view.revealed) {
+    return;
+  }
+  view.revealed = id;
+  if (row) {
+    const list = scroll.getBoundingClientRect();
+    const { top, bottom } = row.getBoundingClientRect();
+    const distance = Math.min(top - list.top, Math.max(bottom - list.bottom, 0));
+    const near = Math.abs(distance) < scroll.clientHeight;
+    scroll.scrollBy({ top: distance, behavior: smooth && near ? "smooth" : "instant" });
+  }
+}
+
+// The colors of a themed Space for everything inside `element`.
+function setTheme(element: HTMLElement, theme: SpaceTheme | null): void {
+  toggle(element, "space-theme", theme !== null);
+  if (theme) {
+    element.style.setProperty("--open-accent", `light-dark(${theme.accentLight}, ${theme.accentDark})`);
+  } else {
+    element.style.removeProperty("--open-accent");
+  }
+}
+
+// An overflowing switcher button and its gap (ZenSpaceManager
+// onWindowResize: half of the full size, plus the separation).
+const kMinSpaceButton = 19;
+
+// Every unpinned tab can close unless it is selected, multiselected or
+// playing sound (ZenSpaceManager #getClosableTabs).
+function canCloseAll(tabs: readonly Tab[]): boolean {
+  return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
+}
+
+export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (model: SidebarModel) => void {
+  sidebar.dataset["open"] = "sidebar";
+
+  const pager = new SpacePager({
+    settle: async id => actions.settleSpace?.(id),
+    blend: (from, to, progress) => actions.blendSpaces?.(from, to, progress),
+  });
 
   const mediaControls = mountMediaControls(actions);
 
@@ -276,7 +353,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   const footer = el("div", "sidebar-footer");
   footer.append(library, switcher, createNew);
 
-  sidebar.append(essentials, space, mediaControls.element, footer);
+  sidebar.append(pager.themes, pager.element, mediaControls.element, footer);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -284,6 +361,11 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
   const seenLiveFolders = new Set<string>();
   const shimmerTimers = new Map<string, number>();
   const spaceButtons = new Map<string, HTMLElement>();
+  const views = new Map<string, SpaceView>();
+  const essentials = new Map<string, HTMLElement>();
+  // What each row shows.
+  const drawn = new WeakMap<HTMLElement, string>();
+  let drawnMedia: string | undefined = "";
   let current: SidebarModel | null = null;
 
   // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
@@ -397,34 +479,68 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
     }
   });
 
-  new ResizeObserver(() => markOverflow(sidebar)).observe(sidebar);
-
-  let slide: Animation | undefined;
-  return function render(model: SidebarModel): void {
-    if (current && current.activeSpaceId !== model.activeSpaceId) {
-      slide?.cancel();
-      const from = model.spaces.findIndex(item => item.id === current!.activeSpaceId);
-      const to = model.spaces.findIndex(item => item.id === model.activeSpaceId);
-      if (from >= 0 && to >= 0 && !model.spaces[to]!.locked &&
-          !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        // Move only the new list. Never retain the contents of a locked Space.
-        slide = scroll.animate([{opacity: .4, translate: to > from ? "12px" : "-12px"}, {}],
-                               {duration: 195, easing: "cubic-bezier(.2,.8,.27,1)"});
-      }
+  // Every page leaves room for the Essentials over it.
+  function layoutEssentials(pages: readonly SpacePage[]): void {
+    const heights = new Map([...essentials].map(([key, group]) => [key, group.offsetHeight]));
+    for (const { id, essentials: key } of pages) {
+      views.get(id)!.space.style.setProperty("--open-essentials-height", `${heights.get(key)}px`);
     }
-    current = model;
-    const liveSplits = new Set<string>();
-    const liveTabs = new Set<string>();
-    const liveFolders = new Set<string>();
+  }
 
-    const tabRow = (data: Tab, kind: "essential" | "pinned" | "normal"): HTMLElement => {
+  function layoutSwitcher(): void {
+    toggle(switcher, "icons-overflow", spaceButtons.size * kMinSpaceButton > switcher.clientWidth);
+    const button = switcher.querySelector<HTMLElement>("[active]");
+    if (button) {
+      const { left, right } = switcher.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      switcher.scrollLeft += Math.min(box.left - left, Math.max(box.right - right, 0));
+    }
+  }
+  // A wheel without a horizontal axis reaches every icon too.
+  switcher.addEventListener("wheel", event => {
+    if (!event.deltaX) {
+      switcher.scrollLeft += event.deltaY;
+    }
+  }, { passive: true });
+
+  const lists = (): HTMLElement[] => [...views.values()].map(view => view.scroll);
+  let shownPages: readonly SpacePage[] = [];
+  const resized = new ResizeObserver(() => {
+    layoutEssentials(shownPages);
+    markOverflow(tabRows.values(), lists());
+    for (const view of views.values()) {
+      reveal(view, false);
+    }
+    layoutSwitcher();
+  });
+  resized.observe(sidebar);
+
+  return function render(model: SidebarModel): void {
+    const switched = current?.activeSpaceId !== model.activeSpaceId;
+    const recounted = current?.spaces.length !== model.spaces.length;
+    current = model;
+    const pages = model.spaces.map(({ id }): SpacePage => model.pages?.find(page => page.id === id) ??
+      { id, theme: null, essentials: "", resumeTab: null, pinned: [], tabs: [] });
+    shownPages = pages;
+    const changedRows = new Set<HTMLElement>();
+    // The tab that the page being filled resumes.
+    let resumeTab: string | null = null;
+
+    const tabRow = (data: Tab, kind: TabKind): HTMLElement => {
       let row = tabRows.get(data.id);
       if (!row) {
         row = createTab(data.id);
         tabRows.set(data.id, row);
       }
-      liveTabs.add(data.id);
-      updateTab(row, data, kind, row === hoveredPin && duplicate);
+      const separate = row === hoveredPin && duplicate;
+      const selected = data.active && !model.urlbarNewtab;
+      const resumes = data.id === resumeTab;
+      const drawing = JSON.stringify([data, kind, separate, selected, resumes]);
+      if (drawn.get(row) !== drawing) {
+        drawn.set(row, drawing);
+        updateTab(row, data, kind, separate, selected, resumes);
+        changedRows.add(row);
+      }
       return row;
     };
 
@@ -434,7 +550,6 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
         row = createFolder(data.id);
         folderRows.set(data.id, row);
       }
-      liveFolders.add(data.id);
       const revealed = data.collapsed
         ? descendantTabs(data.items).filter(tab => data.revealed.includes(tab.id))
         : [];
@@ -442,17 +557,17 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       toggle(row, "collapsed", data.collapsed);
       toggle(row, "has-active", active);
       const label = find(row, "folder-label");
-      label.setAttribute("aria-expanded", String(!data.collapsed));
+      setAttr(label, "aria-expanded", String(!data.collapsed));
       const svg = find(row, "folder-icon").firstElementChild!;
-      svg.setAttribute("state", data.collapsed ? "close" : "open");
-      svg.setAttribute("active", String(data.collapsed && active));
+      setAttr(svg, "state", data.collapsed ? "close" : "open");
+      setAttr(svg, "active", String(data.collapsed && active));
       updateFolderIcon(svg, data.liveFolder);
 
       const live = data.liveFolder ?? null;
       toggle(row, "live-folder", live !== null);
       toggle(row, "live-loading", Boolean(live?.loading));
       const nameEl = find(row, "folder-name");
-      nameEl.textContent = data.name || (live?.loading ? "Loading…" : "");
+      setText(nameEl, data.name || (live?.loading ? "Loading…" : ""));
 
       if (live) {
         if (!seenLiveFolders.has(data.id)) {
@@ -473,7 +588,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
           );
         }
         if (live.loading) {
-          nameEl.setAttribute("live-folder-animation", "true");
+          setAttr(nameEl, "live-folder-animation", "true");
         } else if (!shimmerTimers.has(data.id)) {
           nameEl.removeAttribute("live-folder-animation");
         }
@@ -484,14 +599,14 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       const resetBtn = find(row, "folder-reset");
       if (live?.error) {
         const tip = liveFolderErrorTooltip(live.error);
-        resetBtn.setAttribute("live-folder-action", data.id);
-        resetBtn.setAttribute("data-error", live.error);
-        resetBtn.setAttribute("aria-label", tip);
-        resetBtn.setAttribute("title", tip);
+        setAttr(resetBtn, "live-folder-action", data.id);
+        setAttr(resetBtn, "data-error", live.error);
+        setAttr(resetBtn, "aria-label", tip);
+        setAttr(resetBtn, "title", tip);
       } else {
         resetBtn.removeAttribute("live-folder-action");
         resetBtn.removeAttribute("data-error");
-        resetBtn.setAttribute("aria-label", "Unload Folder Tabs");
+        setAttr(resetBtn, "aria-label", "Unload Folder Tabs");
         resetBtn.removeAttribute("title");
       }
 
@@ -516,7 +631,6 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
           group = el("div", "split", {role: "group", "aria-label": "Split View"});
           splitRows.set(item.splitId, group);
         }
-        liveSplits.add(item.splitId);
         if (!groups.has(group)) {
           nodes.push(group);
           groups.set(group, []);
@@ -529,59 +643,109 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       return nodes;
     }
 
-    place(essentials, model.essentials.map(tab => tabRow(tab, "essential")));
-    place(pinnedList, grouped(model.pinned, pinnedItem));
-    place(tabList, grouped(model.tabs, tab => tabRow(tab, "normal")));
+    const activePage = pages.find(page => page.id === model.activeSpaceId)!;
+    const liveSpaces = new Set(model.spaces.map(space => space.id));
+    for (const [id, view] of views) {
+      if (!liveSpaces.has(id)) {
+        view.page.remove();
+        views.delete(id);
+      }
+    }
+
+    // One group per container that a Space shows.
+    const keys = new Set(pages.map(page => page.essentials));
+    for (const key of essentials.keys()) {
+      if (!keys.has(key)) {
+        essentials.delete(key);
+      }
+    }
+    for (const key of keys) {
+      let group = essentials.get(key);
+      if (!group) {
+        group = el("section", "essentials", { role: "tablist", "aria-label": "Essentials" });
+        essentials.set(key, group);
+        resized.observe(group);
+      }
+      const shown = key === activePage.essentials;
+      const users = shown ? [activePage] : pages.filter(page => page.essentials === key);
+      const page = users[0]!;
+      resumeTab = !shown && users.every(user => user.resumeTab === page.resumeTab) ? page.resumeTab : null;
+      place(group, (shown ? model.essentials : model.otherEssentials?.get(key) ?? []).map(tab => tabRow(tab, "essential")));
+      toggle(group, "inert", !shown);
+      setTheme(group, page.theme);
+    }
+
+    model.spaces.forEach((space, index) => {
+      const page = pages[index]!;
+      const active = page === activePage;
+      let view = views.get(space.id);
+      if (!view) {
+        view = createSpaceView(space.id);
+        views.set(space.id, view);
+      }
+      if (active || view.rows !== page) {
+        const pinned = active ? model.pinned : page.pinned;
+        const tabs = active ? model.tabs : page.tabs;
+        view.rows = active ? null : page;
+        resumeTab = active ? null : page.resumeTab;
+        place(view.pinnedList, grouped(pinned, pinnedItem));
+        place(view.tabList, grouped(tabs, tab => tabRow(tab, "normal")));
+        // Zen hides the separator when the Space has no normal tab
+        // (ZenSpaceManager updateShouldHideSeparator).
+        toggle(view.pinned, "hide-separator", tabs.length === 0);
+        toggle(view.separator, "inert", tabs.length === 0);
+        toggle(view.pinned, "empty", pinned.length === 0);
+        toggle(view.clear, "can-close", canCloseAll(tabs));
+      }
+
+      toggle(view.newTab, "hidden", model.showNewTab === false);
+      toggle(view.newTab, "in-urlbar", active && !!model.urlbarNewtab);
+      place(view.tabs, model.newTabTop === false ? [view.tabList, view.newTab] : [view.newTab, view.tabList]);
+
+      toggle(view.page, "inert", !active);
+      toggle(view.space, "active", active);
+      toggle(view.space, "locked", !!space.locked);
+      toggle(view.scroll, "inert", !!space.locked);
+      place(view.space, [view.space.firstElementChild!, ...(space.locked ? [view.status] : []), view.scroll]);
+      setText(view.message, !space.locked ? "" : active && model.authError
+          ? "Couldn’t verify your identity. Try again."
+          : active && model.authPending ? "Waiting for verification…" : "This Space is locked");
+      toggle(view.unlock, "disabled", active && !!model.authPending);
+      setText(view.name, space.name);
+      setText(view.icon, space.icon ?? "");
+      toggle(view.icon, "no-icon", space.icon === null);
+      setTheme(view.space, page.theme);
+    });
+    setTheme(mediaControls.element, activePage.theme);
+    setTheme(footer, activePage.theme);
     if (hoveredPin && (!sidebar.contains(hoveredPin) || !hoveredPin.hasAttribute("changed-url"))) {
       hoveredPin = null;
     }
-    newTab.hidden = model.showNewTab === false;
-    const desiredOrder = model.newTabTop === false ? [tabList, newTab] : [newTab, tabList];
-    if (tabs.firstElementChild !== desiredOrder[0]) {
-      tabs.replaceChildren(...desiredOrder);
+    const media = JSON.stringify(model.media);
+    if (media !== drawnMedia) {
+      drawnMedia = media;
+      mediaControls.render(model.media);
     }
-    mediaControls.render(model.media);
 
-    // Zen hides the separator when the Space has no normal tab
-    // (ZenSpaceManager updateShouldHideSeparator).
-    toggle(pinned, "hide-separator", model.tabs.length === 0);
-    separator.inert = model.tabs.length === 0;
-    toggle(pinned, "empty", model.pinned.length === 0);
-    toggle(clear, "can-close", canCloseAll(model.tabs));
-
-    const active = model.spaces.find(item => item.id === model.activeSpaceId)!;
-    space.dataset["id"] = active.id;
-    toggle(space, "locked", !!active.locked);
-    scroll.inert = !!active.locked;
-    if (active.locked) {
-      if (!status.parentElement) scroll.before(status);
-    } else {
-      status.remove();
-    }
-    message.textContent = !active.locked ? "" : model.authError
-        ? "Couldn’t verify your identity. Try again."
-        : model.authPending ? "Waiting for verification…" : "This Space is locked";
-    toggle(unlock, "disabled", !!model.authPending);
-    spaceName.textContent = active.name;
-    spaceIcon.textContent = active.icon ?? "";
-    toggle(spaceIcon, "no-icon", active.icon === null);
-
-    const liveSpaces = new Set<string>();
     place(switcher, model.spaces.map(item => {
       let button = spaceButtons.get(item.id);
       if (!button) {
         button = createSpaceButton(item.id);
         spaceButtons.set(item.id, button);
       }
-      liveSpaces.add(item.id);
       updateSpaceButton(button, item, item.id === model.activeSpaceId);
       return button;
     }));
-    switcher.setAttribute("space-count", String(model.spaces.length));
+    setAttr(switcher, "space-count", String(model.spaces.length));
 
-    for (const [cache, live] of [[splitRows, liveSplits], [tabRows, liveTabs], [folderRows, liveFolders], [spaceButtons, liveSpaces]] as const) {
-      for (const id of cache.keys()) {
-        if (!live.has(id)) {
+    pager.update(pages.map(page => {
+      const view = views.get(page.id)!;
+      return { id: page.id, element: view.page, body: view.space, theme: page.theme, essentials: page.essentials };
+    }), essentials, model.activeSpaceId);
+
+    for (const cache of [splitRows, tabRows, folderRows, spaceButtons]) {
+      for (const [id, row] of cache) {
+        if (!sidebar.contains(row)) {
           cache.delete(id);
           if (cache === folderRows) {
             seenLiveFolders.delete(id);
@@ -594,6 +758,15 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
         }
       }
     }
-    markOverflow(sidebar);
+
+    layoutEssentials(pages);
+    markOverflow([...changedRows].filter(row => sidebar.contains(row)), lists());
+    const still = switched || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const view of views.values()) {
+      reveal(view, !still && !view.page.inert);
+    }
+    if (switched || recounted) {
+      layoutSwitcher();
+    }
   };
 }

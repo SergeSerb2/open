@@ -8,16 +8,19 @@
 //             reference product's name use "Ben" (same advance width).
 //   ?state=essentials-selected | folders | spaces
 //          -> source-ported states with no capture.
+//   ?state=pager
+//          -> 12 Spaces with themes, 200 tabs in "Research", a locked Space
+//             and two Spaces with their own Essentials (space-pager.ts).
 // Any other value or parameter throws.
 //
 // Clicks change the fixture and render again, as browser snapshots would.
 
 import { mountSidebar } from "./render.js";
-import type { Item, SidebarActions, SidebarModel, Space, Tab } from "./model.js";
+import type { Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "folders", "spaces"],
+  state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "folders", "spaces", "pager"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -65,12 +68,19 @@ function tab(title: string, options: TabOptions = {}): Tab {
 
 interface SpaceData {
   readonly space: Space;
+  readonly theme?: SpaceTheme;
+  // Key in Fixture.containers; without one the Space shows the shared
+  // Essentials.
+  readonly container?: string;
   pinned: Item[];
   tabs: Tab[];
+  // The tab that was active when the Space was last left.
+  resume?: string;
 }
 
 interface Fixture {
   essentials: Tab[];
+  containers?: Record<string, Tab[]>;
   spaces: SpaceData[];
   activeSpaceId: string;
   // Title of the row drawn hovered (static stand-in for :hover).
@@ -79,6 +89,50 @@ interface Fixture {
 
 function oneSpace(pinned: Item[], tabs: Tab[], essentials: Tab[] = []): Fixture {
   return { essentials, spaces: [{ space: { id: "space", name: "Space", icon: null }, pinned, tabs }], activeSpaceId: "space" };
+}
+
+// Theme colors as the browser resolves them (Desktop/src/open/space_theme.h;
+// Desktop/tests/webui/space_theme_check.cc prints them).
+const kThemes: readonly SpaceTheme[] = [
+  { light: "#f9d4d3", dark: "#581f1e", accentLight: "#f10500", accentDark: "#e53935" },
+  { light: "#fde3a2", dark: "#3b3117", accentLight: "#f7b000", accentDark: "#fbc02d" },
+  { light: "#c9e4ca", dark: "#1f3720", accentLight: "#20bb27", accentDark: "#43a047" },
+  { light: "#b3e6ed", dark: "#0f373c", accentLight: "#00b7ce", accentDark: "#00acc1" },
+  { light: "#c5e0f8", dark: "#16344e", accentLight: "#007ce8", accentDark: "#1e88e5" },
+  { light: "#ead6ef", dark: "#4a1b56", accentLight: "#a405ce", accentDark: "#8e24aa" },
+  { light: "#fbd2e0", dark: "#4b2733", accentLight: "#ff095c", accentDark: "#f06292" },
+  { light: "#dcdcdc", dark: "#323232", accentLight: "#787878", accentDark: "#787878" },
+  { light: "#ffff8e", dark: "#343410", accentLight: "#e7e700", accentDark: "#ffff00" },
+  { light: "#d9d9ff", dark: "#0b0b7c", accentLight: "#0000e7", accentDark: "#0000ff" },
+  { light: "#dcdcdc", dark: "#0b0b0b", accentLight: "#000000", accentDark: "#000000" },
+];
+
+function manySpaces(): Fixture {
+  const names = ["Home", "Work", "Travel", "Reading", "Music", "Research", "Garden", "Vault", "Studio", "Client", "Lab", "Archive"];
+  const icons = ["🏠", "💼", "✈️", "📚", "🎵", "🔬", "🌱", "🔒", "🎨", "🤝", null, "🗄️"];
+  const spaces = names.map((name, index): SpaceData => {
+    const pinned = Array.from({ length: index % 3 + 1 }, (_, i) => tab(`${name} pin ${i + 1}`, { favicon: kIconBlue }));
+    const count = name === "Research" ? 200 : 4 + index;
+    const tabs = Array.from({ length: count }, (_, i) =>
+      tab(`${name} tab ${i + 1}`, { favicon: i % 2 ? kIconGreen : kIconOrange, unloaded: i % 3 === 2 }));
+    return {
+      space: { id: name.toLowerCase(), name, icon: icons[index]!, locked: name === "Vault" },
+      // "Home" has the default theme.
+      ...(index ? { theme: kThemes[index - 1]! } : {}),
+      ...(name === "Client" || name === "Lab" ? { container: "client" } : {}),
+      pinned,
+      tabs,
+      resume: tabs[name === "Research" ? 150 : 1]!.id,
+    };
+  });
+  const travel = spaces[2]!;
+  travel.tabs = travel.tabs.map(item => ({ ...item, active: item.id === travel.resume }));
+  return {
+    essentials: Array.from({ length: 6 }, (_, i) => tab(`Essential ${i + 1}`, { favicon: kIconBlue })),
+    containers: { client: [tab("Client mail", { favicon: kIconOrange }), tab("Client chat", { favicon: kIconGreen })] },
+    spaces,
+    activeSpaceId: "travel",
+  };
 }
 
 const kFixtures: Record<State, () => Fixture> = {
@@ -124,6 +178,7 @@ const kFixtures: Record<State, () => Fixture> = {
     ],
     activeSpaceId: "work",
   }),
+  pager: manySpaces,
 };
 
 function isParam(name: string): name is Param {
@@ -156,7 +211,7 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 
-const fixture = kFixtures[state]();
+export const fixture = kFixtures[state]();
 
 function activeSpace(): SpaceData {
   return fixture.spaces.find(data => data.space.id === fixture.activeSpaceId)!;
@@ -166,19 +221,49 @@ function allTabs(items: readonly Item[]): Tab[] {
   return items.flatMap(item => (item.kind === "tab" ? [item] : allTabs(item.items)));
 }
 
+// A locked Space sends no titles (sidebar_ui.cc MakeRow).
+function conceal(tabs: readonly Tab[]): Tab[] {
+  return tabs.map(item => ({ ...item, title: "Locked", favicon: null, active: false }));
+}
+
+// The browser sends a page again only when it changed (sidebar_ui.cc
+// SendSpaces), so an unchanged page stays the same object.
+const sentPages = new Map<string, SpacePage>();
+function pageOf(data: SpaceData): SpacePage {
+  const active = data === activeSpace();
+  const page: SpacePage = {
+    id: data.space.id,
+    theme: data.theme ?? null,
+    essentials: data.container ?? "",
+    resumeTab: active || data.space.locked ? null : data.resume ?? null,
+    pinned: active ? [] : data.space.locked ? conceal(allTabs(data.pinned)) : data.pinned,
+    tabs: active ? [] : data.space.locked ? conceal(data.tabs) : data.tabs,
+  };
+  const sent = sentPages.get(page.id);
+  if (sent && JSON.stringify(sent) === JSON.stringify(page)) {
+    return sent;
+  }
+  sentPages.set(page.id, page);
+  return page;
+}
+
 function model(): SidebarModel {
   const space = activeSpace();
+  const container = space.container ?? "";
+  const essentials = new Map(Object.entries({ "": fixture.essentials, ...fixture.containers }));
   return {
-    essentials: fixture.essentials,
+    essentials: essentials.get(container)!,
+    pages: fixture.spaces.map(pageOf),
+    otherEssentials: new Map([...essentials].filter(([key]) => key !== container)),
     spaces: fixture.spaces.map(data => data.space),
     activeSpaceId: fixture.activeSpaceId,
-    pinned: space.pinned,
-    tabs: space.tabs,
+    pinned: space.space.locked ? conceal(allTabs(space.pinned)) : space.pinned,
+    tabs: space.space.locked ? conceal(space.tabs) : space.tabs,
   };
 }
 
 // Replaces one tab wherever it is (Essentials, pinned, folders, tabs).
-function updateTab(id: string, change: (tab: Tab) => Tab | null): void {
+export function updateTab(id: string, change: (tab: Tab) => Tab | null): void {
   const visit = (items: readonly Item[]): Item[] =>
     items.flatMap<Item>(item => {
       if (item.kind === "folder") {
@@ -188,6 +273,9 @@ function updateTab(id: string, change: (tab: Tab) => Tab | null): void {
       return next ? [next] : [];
     });
   fixture.essentials = visit(fixture.essentials) as Tab[];
+  for (const [key, tabs] of Object.entries(fixture.containers ?? {})) {
+    fixture.containers![key] = visit(tabs) as Tab[];
+  }
   for (const data of fixture.spaces) {
     data.pinned = visit(data.pinned);
     data.tabs = visit(data.tabs) as Tab[];
@@ -195,10 +283,33 @@ function updateTab(id: string, change: (tab: Tab) => Tab | null): void {
 }
 
 function everyTab(): Tab[] {
-  return [...fixture.essentials, ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
+  return [...fixture.essentials, ...Object.values(fixture.containers ?? {}).flat(), ...fixture.spaces.flatMap(data => [...allTabs(data.pinned), ...data.tabs])];
 }
 
-const actions: SidebarActions = {
+function enterSpace(id: string): void {
+  const left = activeSpace();
+  const active = [...allTabs(left.pinned), ...left.tabs].find(item => item.active);
+  if (active) {
+    left.resume = active.id;
+  }
+  fixture.activeSpaceId = id;
+  const { resume, space } = activeSpace();
+  for (const item of everyTab()) {
+    if (resume && item.active !== (item.id === resume && !space.locked)) {
+      updateTab(item.id, current => ({ ...current, active: !item.active }));
+    }
+  }
+}
+
+// What the front end reported, for Desktop/tests/webui.
+export const log = { settled: [] as string[], blends: [] as Array<[string, string, number]>, locked: [] as string[] };
+
+function color(id: string): string {
+  const theme = fixture.spaces.find(data => data.space.id === id)!.theme;
+  return theme ? `light-dark(${theme.light}, ${theme.dark})` : "var(--open-window-bg)";
+}
+
+export const actions: SidebarActions = {
   activate(id) {
     for (const item of everyTab()) {
       updateTab(item.id, current => ({ ...current, active: current.id === id, unloaded: current.id === id ? false : current.unloaded, multiselected: false }));
@@ -276,8 +387,21 @@ const actions: SidebarActions = {
     update();
   },
   switchSpace(id) {
-    fixture.activeSpaceId = id;
+    enterSpace(id);
     update();
+  },
+  async settleSpace(id) {
+    log.settled.push(id);
+    enterSpace(id);
+    if (activeSpace().space.locked) {
+      log.locked.push(id);
+    }
+    update();
+  },
+  // The page background stands in for the window frame.
+  blendSpaces(from, to, progress) {
+    log.blends.push([from, to, progress]);
+    document.body.style.background = `color-mix(in srgb, ${color(to)} ${progress * 100}%, ${color(from)})`;
   },
   openSpaceMenu(id) {
     console.info(`sidebar demo: Space menu for ${id}`);
@@ -300,7 +424,7 @@ new MutationObserver(() => document.body.toggleAttribute("implicit-hover", view.
   attributeFilter: ["implicit-hover"],
 });
 
-function update(): void {
+export function update(): void {
   render(model());
 }
 

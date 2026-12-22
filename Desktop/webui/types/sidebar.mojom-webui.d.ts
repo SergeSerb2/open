@@ -104,6 +104,27 @@ export interface SidebarModel {
   newTabTop: boolean;
 }
 
+export interface SpaceTheme {
+  light: number;
+  dark: number;
+  accentLight: number;
+  accentDark: number;
+}
+
+export interface SpacePage {
+  id: string;
+  theme: SpaceTheme | null;
+  essentials: string;
+  resumeTab: string | null;
+  pinned: Item[] | null;
+  tabs: Row[] | null;
+}
+
+export interface EssentialsGroup {
+  id: string;
+  rows: Row[];
+}
+
 export interface SidebarRegion {
   id: string;
   x: number;
@@ -133,7 +154,10 @@ export class SidebarPageCallbackRouter {
     ): number;
   };
   getRowBounds: {
-    addListener(cb: () => { rows: SidebarRegion[] | null }): number;
+    addListener(cb: () => Promise<{ rows: SidebarRegion[] | null }>): number;
+  };
+  showSpaces: {
+    addListener(cb: (pages: SpacePage[], essentials: EssentialsGroup[] | null) => void): number;
   };
 }
 
@@ -158,6 +182,8 @@ export interface SidebarRemote {
   moveToFolder(tab: string, folder: string | null): void;
   switchSpace(id: string): void;
   swipeSpace(direction: number): void;
+  settleSpace(id: string): Promise<void>;
+  blendSpaces(from: string, to: string, progress: number): void;
   toggleSpaceLock(id: string): void;
   lockSpacesNow(): void;
   requestSpaceUnlock(): void;

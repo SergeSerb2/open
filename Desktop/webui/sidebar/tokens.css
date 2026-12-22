@@ -45,12 +45,6 @@
   --open-branding-bg: light-dark(var(--open-branding-paper), var(--open-branding-dark));
   --open-branding-bg-reverse: light-dark(var(--open-branding-dark), var(--open-branding-paper));
 
-  /* --zen-colors-primary (zen-theme.css:24-27), used by the Space icon fill. */
-  --open-colors-primary: light-dark(
-    color-mix(in srgb, var(--open-accent) 50%, black 50%),
-    color-mix(in srgb, var(--open-accent) 20%, var(--open-branding-bg) 80%)
-  );
-
   /* --- Contrast scale (zen-tokens.css:133-138; Firefox
      --color-black-alpha-N / --color-white-alpha-N are oklch(0 0 0 / N%) and
      oklch(1 0 0 / N%), omni:…/design-system/tokens-shared.css:225-233,340-348). */
@@ -76,21 +70,11 @@
   /* --toolbarbutton-background-color-active (zen-theme.css:181-185). */
   --open-active-bg: color-mix(in srgb, var(--open-branding-bg-reverse) 10%, transparent);
 
-  /* --tab-background-color-selected and --tab-box-shadow-selected, set on
-     each Space (zen-workspaces.css:398-402). */
-  --open-selected-bg: light-dark(
-    color-mix(in srgb, rgba(255, 255, 255, 0.8) 98%, var(--open-accent)),
-    color-mix(in srgb, rgba(255, 255, 255, 0.15) 95%, var(--open-accent))
-  );
   --open-selected-shadow: 0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05));
 
   /* Essential tile hover: black 10 %, or in dark the tile's own selected
      color, white 20 % (vertical-tabs.css:1294, 1329-1332). */
   --open-essential-hover-bg: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.2));
-
-  /* Selected Essential: plate and its hover (vertical-tabs.css:1356-1357). */
-  --open-essential-selected-bg: light-dark(rgba(255, 255, 255, 0.85), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 40%));
-  --open-essential-selected-bg-hover: light-dark(rgba(255, 255, 255, 0.8), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 30%));
 
   /* --zen-pinned-separator-color (vertical-tabs.css:155-158). */
   --open-separator: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.1));
@@ -98,22 +82,11 @@
   /* --zen-tabs-reset-pin-separator-background (zen-tokens.css:434). */
   --open-reset-pin-divider: light-dark(rgba(66, 61, 61, 0.3), oklch(1 0 0 / 30%));
 
-  /* Folder icon colors (zen-folders.css:11-17). */
-  --open-folder-behind-bg: light-dark(color-mix(in srgb, var(--open-accent) 60%, gray), color-mix(in srgb, var(--open-accent) 60%, #c1c1c1));
-  --open-folder-front-bg: light-dark(color-mix(in srgb, var(--open-accent), white 70%), color-mix(in srgb, var(--open-accent), black 40%));
-  --open-folder-stroke: light-dark(color-mix(in srgb, var(--open-accent) 50%, black), color-mix(in srgb, var(--open-colors-primary) 15%, #ebebeb));
-
   /* Toolbar icon color: --toolbar-text-color (zen-theme.css:211) at the
      toolbar button icon opacity 0.7; capture px alpha 0.56. */
   --open-icon: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
 
-  /* Sidebar notification / media card surface
-     (zen-theme.css:265-269, zen-tokens.css:338, 509, 523). */
-  --open-sidebar-notification-bg: color-mix(
-    in srgb,
-    var(--open-accent) 5%,
-    light-dark(white, black)
-  );
+  /* Sidebar notification / media card edge (zen-theme.css:265-269). */
   --open-sidebar-notification-outline: 1px solid light-dark(transparent, rgba(255, 255, 255, 0.1));
   --open-sidebar-notification-shadow: 0 0 6px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.3));
   --open-media-progress-bar-bg: oklch(1 0 0 / 20%);
@@ -194,6 +167,37 @@
 
   /* --zen-tabbox-element-indent-transition (zen-theme.css:200). */
   --open-indent-transition: margin-inline-start 0.1s ease-in-out;
+}
+
+/* Colors that the accent of a Space changes. A themed Space page sets
+   --open-accent and gets its own set ([space-theme], render.ts). */
+:root,
+[space-theme] {
+  /* --zen-colors-primary (zen-theme.css:24-27), used by the Space icon fill. */
+  --open-colors-primary: light-dark(
+    color-mix(in srgb, var(--open-accent) 50%, black 50%),
+    color-mix(in srgb, var(--open-accent) 20%, var(--open-branding-bg) 80%)
+  );
+  /* --tab-background-color-selected and --tab-box-shadow-selected, set on
+     each Space (zen-workspaces.css:398-402). */
+  --open-selected-bg: light-dark(
+    color-mix(in srgb, rgba(255, 255, 255, 0.8) 98%, var(--open-accent)),
+    color-mix(in srgb, rgba(255, 255, 255, 0.15) 95%, var(--open-accent))
+  );
+  /* Selected Essential: plate and its hover (vertical-tabs.css:1356-1357). */
+  --open-essential-selected-bg: light-dark(rgba(255, 255, 255, 0.85), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 40%));
+  --open-essential-selected-bg-hover: light-dark(rgba(255, 255, 255, 0.8), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 30%));
+  /* Folder icon colors (zen-folders.css:11-17). */
+  --open-folder-behind-bg: light-dark(color-mix(in srgb, var(--open-accent) 60%, gray), color-mix(in srgb, var(--open-accent) 60%, #c1c1c1));
+  --open-folder-front-bg: light-dark(color-mix(in srgb, var(--open-accent), white 70%), color-mix(in srgb, var(--open-accent), black 40%));
+  --open-folder-stroke: light-dark(color-mix(in srgb, var(--open-accent) 50%, black), color-mix(in srgb, var(--open-colors-primary) 15%, #ebebeb));
+  /* Sidebar notification / media card surface
+     (zen-theme.css:265-269, zen-tokens.css:338, 509, 523). */
+  --open-sidebar-notification-bg: color-mix(
+    in srgb,
+    var(--open-accent) 5%,
+    light-dark(white, black)
+  );
 }
 
 /* The default theme (a Space with no colors; zen-default-theme on the root)
