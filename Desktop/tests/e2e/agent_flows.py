@@ -1568,6 +1568,63 @@ class AgentFlows(Flows):
             assert browser.call("archive.keeps", tab=tab)["reason"] == "agent"
             assert tab in {t["id"] for t in flatten_tree_tabs(self.tree())}
 
+    def check_bfcache(self):
+        """Back and Forward to pages loaded before Control started still hold requests.
+        Without the repair, BFCache restores the unguarded document with no HoldingFactory
+        and its POST leaves without a question."""
+        with self.start("agent-bfcache") as browser:
+            agent = self.agent(level="interact")
+            space = self.space_named("Agent One")["id"]
+            raw = self.raw("Agent One")
+
+            # 1) Back to a page that entered BFCache before handover.
+            # Read "/" first so Page attaches there and does not re-run Prepare() after Back.
+            tab = self.person_opens("/act", space=self.space)
+            browser.call("tab.navigate", tab=tab, url=self.site.url("/"))
+            browser.wait_for_load(tab, expected_url=self.site.url("/"))
+            browser.call("tab.move", tab=tab, space=space)
+            assert "Home" in agent.call("read", tab=tab)
+            self.site.seen.clear()
+            assert "result" in raw.call("go", tab=tab, to="back")
+            agent.send("click", ref=agent.ref("Show more", tab=tab))
+            self.decide("cancel", "send data to", "fixture.test")
+            self.told(agent)
+            time.sleep(.5)
+            assert self.site.sent() == 0, self.site.seen
+            browser.call("tab.close", tab=tab)
+
+            # 2) Current unguarded document at handover must not enter BFCache on navigate-away.
+            tab = self.person_opens("/act", space=self.space)
+            browser.call("tab.move", tab=tab, space=space)
+            assert "result" in raw.call("open", tab=tab, url=self.site.url("/"))
+            assert "Home" in agent.call("read", tab=tab)
+            self.site.seen.clear()
+            assert "result" in raw.call("go", tab=tab, to="back")
+            agent.send("click", ref=agent.ref("Show more", tab=tab))
+            self.decide("cancel", "send data to", "fixture.test")
+            self.told(agent)
+            time.sleep(.5)
+            assert self.site.sent() == 0, self.site.seen
+            browser.call("tab.close", tab=tab)
+
+            # 3) Forward to a page cached in the forward entry before handover.
+            tab = self.person_opens("/", space=self.space)
+            browser.call("tab.navigate", tab=tab, url=self.site.url("/act"))
+            browser.wait_for_load(tab, expected_url=self.site.url("/act"))
+            browser.call("page.eval", target={"tab": tab}, js="history.back(); true")
+            browser.wait_for_load(tab, expected_url=self.site.url("/"))
+            browser.call("tab.move", tab=tab, space=space)
+            assert "Home" in agent.call("read", tab=tab)
+            self.site.seen.clear()
+            assert "result" in raw.call("go", tab=tab, to="forward")
+            agent.send("click", ref=agent.ref("Show more", tab=tab))
+            self.decide("cancel", "send data to", "fixture.test")
+            self.told(agent)
+            time.sleep(.5)
+            assert self.site.sent() == 0, self.site.seen
+            browser.call("tab.close", tab=tab)
+            raw.close()
+
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(AgentFlows).items() if key.startswith("check_")}
