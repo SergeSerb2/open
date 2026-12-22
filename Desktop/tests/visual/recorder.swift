@@ -18,6 +18,17 @@ import ScreenCaptureKit
 let tickerHeight = 12.0
 let tickerBits = 16
 
+/// Processes that own an application window on screen, by window number.
+func owners() -> [Int: Int32] {
+  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  var out: [Int: Int32] = [:]
+  // Layer 20 and up is the system: Dock, menu bar, recording indicator.
+  for w in list where 0..<20 ~= (w[kCGWindowLayer as String] as? Int ?? -1) {
+    out[w[kCGWindowNumber as String] as! Int] = w[kCGWindowOwnerPID as String] as? Int32
+  }
+  return out
+}
+
 func note(_ text: String) {
   FileHandle.standardOutput.write((text + "\n").data(using: .utf8)!)
 }
@@ -170,6 +181,9 @@ final class Sink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     let sink = try Sink(out.appendingPathComponent("frames.bin"), config.width, config.height)
     let stream = SCStream(filter: filter, configuration: config, delegate: sink)
     try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
+    // Another application can open a window over the test, or take the focus.
+    let known = Set(owners().keys)
+    var opened = Set<Int32>(), front = Set<Int32>()
     try await stream.startCapture()
     try await Task.sleep(for: .milliseconds(200))
     note("ready")
@@ -178,7 +192,9 @@ final class Sink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     let end = CACurrentMediaTime() + limit
     let stop = out.appendingPathComponent("stop").path
     while CACurrentMediaTime() < end, !FileManager.default.fileExists(atPath: stop) {
-      try await Task.sleep(for: .milliseconds(20))
+      opened.formUnion(owners().filter { !known.contains($0.key) }.values)
+      if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { front.insert(pid) }
+      try await Task.sleep(for: .milliseconds(50))
     }
     try? await stream.stopCapture()
     sink.queue.sync {}
@@ -191,6 +207,7 @@ final class Sink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
       "ticker": ["cell": tickerHeight * scale, "bits": tickerBits],
       "ns_per_tick": Double(base.numer) / Double(base.denom),
       "other_samples": sink.skipped, "stopped": sink.stopped as Any? ?? NSNull(),
+      "opened_by": opened.map { Int($0) }, "front": front.map { Int($0) },
       "ended_by": FileManager.default.fileExists(atPath: stop) ? "stop" : "limit",
       "frames": sink.rows,
     ]

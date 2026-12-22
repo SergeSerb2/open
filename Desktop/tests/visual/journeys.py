@@ -97,11 +97,14 @@ class Spaces(Journey):
     def setup(self, b, url):
         super().setup(b, url)
         b.space = b.call("space.create", window=b.window, name="Second")["space"]
-        b.tab(f"{url}/d", space=b.space, foreground=False)
+        tab = b.tab(f"{url}/d", space=b.space, foreground=False)
         rest(0.5)
-        for chord in ("Ctrl+2", "Ctrl+1"):  # Load both Spaces once.
-            b.key(chord)
-            rest(1.0)
+        b.key("Ctrl+2")  # Load and select a tab in both Spaces.
+        rest(1.0)
+        b.call("tab.activate", window=b.window, tab=tab)
+        rest(1.0)
+        b.key("Ctrl+1")
+        rest(1.0)
 
     def steps(self, b, url):
         for i in (1, 2):
@@ -143,7 +146,7 @@ class TabDrag(Journey):
         rows = [b.center(f"tab:{t}") for t in b.t]
         top, low = min(rows, key=lambda p: p[1]), max(rows, key=lambda p: p[1])
         yield "drag-down"
-        b.drag([top, (top[0], top[1] + 12), (low[0], low[1] + 12)], 350)
+        b.drag([top, (top[0], top[1] + 12), (low[0], low[1] + 26)], 350)
         rest()
         if self.order(b) == before:
             raise NotDriven("dragging a tab row did not change the tab order")
@@ -201,11 +204,15 @@ class SplitView(Journey):
         b.call("split.create", tabs=b.t, layout="vsep")
         rest(1.2)
         x, y = b.split_edge()
-        yield "resize"
-        b.drag([(x, y), (x + 150, y), (x - 100, y)], 400)
+        yield "resize-right"
+        b.drag([(x, y), (x + 150, y)], 400)
+        rest()
+        x, y = b.split_edge()
+        yield "resize-left"
+        b.drag([(x, y), (x - 200, y)], 400)
         rest()
         yield "close"
-        b.key("Accel+Alt+U")
+        b.unsplit()
         rest()
 
 

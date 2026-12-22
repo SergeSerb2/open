@@ -46,6 +46,17 @@ class Recorder:
             raise RuntimeError(f"recorder failed: {(self.out / 'recorder.log').read_text()}")
 
 
+def intruders(out: Path, pid: int, restart: bool) -> str:
+    """Name what another application did to this take, if anything."""
+    index = json.loads((out / "index.json").read_text())
+    if others := set(index["opened_by"]) - {pid}:
+        return f"windows opened by {sorted(others)}"
+    # Before a recorded launch, some other application has the focus.
+    if not restart and (others := set(index["front"]) - {pid}):
+        return f"focus taken by {sorted(others)}"
+    return ""
+
+
 def record(name: str, make, out: Path, helper: Path, url: str, scale: int) -> dict:
     journey = (ALL | CONTROL)[name]()
     out.mkdir(parents=True)
@@ -90,6 +101,7 @@ def record(name: str, make, out: Path, helper: Path, url: str, scale: int) -> di
         result["ended"] = ticks()
         if recorder:
             recorder.stop()
+            result["intruders"] = intruders(out, browser._proc.pid if browser._proc else 0, journey.restart)
         result["argv"] = browser.argv if hasattr(browser, "argv") else []
         result["version"] = getattr(browser, "version", "unknown")
         browser.close()
@@ -121,8 +133,14 @@ def main() -> int:
     for name in args.journey or ALL:
         for browser, make in makers.items():
             start = time.monotonic()
-            r = record(name, make, args.out / name / browser, args.bin / "recorder", url, args.scale)
-            state = r.get("error") or r.get("not_driven") or "recorded"
+            out = args.out / name / browser
+            for take in range(3):
+                shutil.rmtree(out, ignore_errors=True)
+                r = record(name, make, out, args.bin / "recorder", url, args.scale)
+                if not r.get("intruders"):
+                    break
+                print(f"{name:16} {browser:5} take {take + 1} discarded: {r['intruders']}", flush=True)
+            state = r.get("intruders") or r.get("error") or r.get("not_driven") or "recorded"
             print(f"{name:16} {browser:5} {time.monotonic() - start:5.1f}s {state}", flush=True)
     return 0
 

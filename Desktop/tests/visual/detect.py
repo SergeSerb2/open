@@ -13,7 +13,8 @@ A clip fails on:
 
 A clip with none of these passes only if the capture saw enough to say so: no two
 captured frames in the moving part may be more than 2 refreshes (17 ms at 120 Hz)
-apart. Otherwise it is INCONCLUSIVE."""
+apart. Otherwise it is INCONCLUSIVE. A PASS reports `blind_ms`: a fault that lasted
+no longer than that could have fallen between two captured frames."""
 
 from __future__ import annotations
 
@@ -68,7 +69,7 @@ class Clip:
             if last is not None and count < last - 1000:
                 count += 1 << 16
             last = count
-            yield count, row["display"] * self.index["ns_per_tick"], picture[: self.h - self.cell, :, :3].copy()
+            yield count, row["display"] * self.index["ns_per_tick"], picture[: self.h - self.cell - TILE, :, :3].copy()
 
 
 def tiles(picture: np.ndarray) -> np.ndarray:
@@ -117,6 +118,8 @@ def edges(picture: np.ndarray) -> dict[str, float] | None:
         if xs[-1] - xs[0] < 60:
             del out["page_left"], out["page_right"]
             out["page_part"] = xs[0]
+        if ys[-1] - ys[0] < 60:
+            del out["page_top"], out["page_bottom"]
     h, w = ring.shape
     for line, low, high in ((p[h // 2], "window_left", "window_right"), (p[:, w // 2], "window_top", "window_bottom")):
         b, g, r = line[:, 0], line[:, 1], line[:, 2]
@@ -163,21 +166,29 @@ def judge(path: Path) -> dict:
                     events.append({"kind": kind, "frame": start[0], "until": n, "ms": round((ns - start[1]) / 1e6, 1),
                                    "box": [v * TILE for v in box], "pixels": size * TILE * TILE, "peak": peak,
                                    "flat_color": color if flat else None, "moved": come})
-    counts, times, small = np.array(counts), np.array(times), np.array(small)
+    times, small = np.array(times), np.array(small)
+    # The ticker changes at every refresh, so each refresh without a captured
+    # frame was missed. Display times count the refreshes; the ticker's own
+    # number checks them.
+    ticker, counts = np.array(counts), np.round((times - times[0]) * clip.index["refresh_hz"] / 1e9).astype(int)
     steps = clip.steps["steps"]
     found = []
     for i, step in enumerate(steps):
         end = steps[i + 1]["sent"] if i + 1 < len(steps) else clip.steps["ended"]
         found.append(judge_step(clip, step, end, counts, times, small, lines, events))
+    if clip.steps.get("intruders"):  # Not a picture of the browser alone.
+        for s in found:
+            s["verdict"] = "INCONCLUSIVE"
     first = steps[0]["sent"] if steps else 0
     stray = [e for e in events if times[e["frame"]] < first]
     verdicts = [s["verdict"] for s in found]
     result = {
         "journey": clip.steps["journey"], "browser": clip.steps["browser"], "version": clip.steps["version"],
-        "error": clip.steps.get("error"), "not_driven": clip.steps.get("not_driven"),
+        "error": clip.steps.get("error") or clip.steps.get("intruders"), "not_driven": clip.steps.get("not_driven"),
         "frames": len(times), "refreshes": int(counts[-1] - counts[0] + 1),
         "captured_fps": round((len(times) - 1) / ((times[-1] - times[0]) / 1e9), 1),
         "missed_refreshes": int(counts[-1] - counts[0] + 1 - len(times)),
+        "ticker_disagrees": int((np.abs(np.diff(ticker) - np.diff(counts)) > 1).sum()),
         "verdict": "FAIL" if "FAIL" in verdicts else "INCONCLUSIVE" if "INCONCLUSIVE" in verdicts or not verdicts else "PASS",
         "steps": found, "before_first_step": stray,
     }
@@ -186,9 +197,13 @@ def judge(path: Path) -> dict:
     return result
 
 
-def place(area) -> tuple[float, float, int]:
-    _, (x, y, w, h), size = area
-    return (x + w / 2) * TILE, (y + h / 2) * TILE, size
+def whole_shape(t: np.ndarray, seed: np.ndarray) -> tuple[float, float, int]:
+    """Center and size of the one-color shape that the seed area is part of."""
+    color = np.median(t[seed], axis=0)
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(
+        (np.abs(t.astype(np.int16) - color).max(axis=2) < 8).astype(np.uint8), connectivity=8)
+    label = np.bincount(labels[seed]).argmax()
+    return centers[label][0] * TILE, centers[label][1] * TILE, int(stats[label][4])
 
 
 def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
@@ -198,7 +213,7 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
         return out | {"note": "no frames"}
     a, z = max(0, inside[0] - 1), inside[-1]
     before, after = small[a], small[z]
-    moving = [n for n in inside if n > 0 and (distance(small[n], small[n - 1]) > 1).sum() >= 12]
+    moving = [n for n in inside if n > 0 and (distance(small[n], small[n - 1]) > 2).sum() >= 12]
     out |= {"first_frame": int(a), "last_frame": int(z)}
     if not moving:
         return out | {"note": "nothing changed on screen"}
@@ -210,6 +225,8 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
         "input_to_last_ms": round((times[last] - step["sent"]) / 1e6, 1),
         "changed_frames": len(moving), "longest_gap_refreshes": int(gaps.max()),
         "missed_refreshes": int((gaps - 1).sum()),
+        # A fault that lasted no longer than this could sit in a capture gap.
+        "blind_ms": round(float(gaps.max() - 1) * 1000 / clip.index["refresh_hz"], 1),
     }
     found = [e for e in events if inside[0] <= e["frame"] <= z]
 
@@ -225,15 +242,16 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
             # A flat area has almost no local change of color.
             flat = cv2.morphologyEx(small[n], cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) < 6
             hit = max(areas(strange & flat, FLASH_TILES), key=lambda c: c[2], default=None)
+        whole = hit and whole_shape(small[n], hit[0])
         if hit and flash and flash["until"] == n - 1:
             flash["until"] = n
-            flash["path"].append(place(hit))
+            flash["path"].append(whole)
             if hit[2] * TILE * TILE > flash["pixels"]:
                 flash |= {"pixels": hit[2] * TILE * TILE, "box": [v * TILE for v in hit[1]]}
         elif hit:
             color = [int(v) for v in small[n][hit[0]].mean(axis=0)[::-1]]
             flash = {"kind": "flash", "frame": n, "until": n, "box": [v * TILE for v in hit[1]],
-                     "pixels": hit[2] * TILE * TILE, "flat_color": color, "path": [place(hit)]}
+                     "pixels": hit[2] * TILE * TILE, "flat_color": color, "path": [whole]}
             found.append(flash)
     # A flash stays in place. A flat thing that keeps its size and travels is an
     # object that moves across the page.
@@ -246,7 +264,7 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
 
     # Edges of the page and the window.
     track = lines[a: z + 1]
-    if "page_left" in track[0] and "page_left" in track[-1]:
+    if all({"page_left", "page_part"} & set(track[n]) for n in (0, -1)):
         gone = [a + n for n, e in enumerate(track) if "page_left" not in e and "page_part" not in e]
         if gone:
             found.append({"kind": "vanish", "frame": gone[0], "until": gone[-1], "frames": len(gone),
@@ -262,8 +280,6 @@ def judge_step(clip, step, end, counts, times, small, lines, events) -> dict:
             continue
         jumps = np.abs(np.diff(x))
         out["edges"][name] = {"from": x[0], "to": x[-1], "positions": len(np.unique(x)), "largest_step": float(jumps.max())}
-        if step["name"].endswith("resize"):  # The split drag goes both ways.
-            continue
         toward = np.sign(total) if abs(total) >= 4 else np.sign(x[np.argmax(abs(x - x[0]))] - x[0])
         s = x * toward
         back = np.maximum.accumulate(s) - s
@@ -295,7 +311,7 @@ def line(result: dict) -> str:
         for e in s["events"]:
             kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
         text.append(f"    {s['name']:16} {s['verdict']:12} first {s.get('input_to_first_ms', '-')} last {s.get('input_to_last_ms', '-')} ms"
-                    f" gap {s.get('longest_gap_refreshes', '-')} {kinds or ''} {s.get('note', '')}")
+                    f" blind {s.get('blind_ms', '-')} {kinds or ''} {s.get('note', '')}")
     return "\n".join(text)
 
 

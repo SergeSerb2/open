@@ -122,12 +122,16 @@ class Open(Shared, backend_open.OpenBackend):
             self.move(*p, ms)
         self.point("up")
 
+    def unsplit(self) -> None:
+        self.key("Accel+Alt+U")
+
     def frame(self, x: int, y: int, w: int, h: int, ms: int) -> None:
         self.point(f"frame {x} {y} {w} {h} {ms}")
 
     def sidebar_edge(self) -> tuple[float, float]:
+        # The drag strip lies inside the sidebar, 2 to 4 points from its edge.
         r = self.layout()["sidebar"]
-        return r["x"] + r["width"], 420
+        return r["x"] + r["width"] - 3, 420
 
     def split_edge(self) -> tuple[float, float]:
         panes = sorted((r["x"], r) for n, r in self.layout().items() if n.startswith("pane:") and r["visible"])
@@ -214,6 +218,10 @@ class Zen(Shared, backend_zen.ZenBackend):
             mouse.pointer_move(*map(int, p), origin="viewport", duration=ms)
         mouse.pointer_up(button=0)
         self._client.actions.perform([mouse.dict])
+
+    def unsplit(self) -> None:
+        # On a Mac, Accel+Alt+U is Firefox's View Source.
+        self.run("cmd_zenSplitViewUnsplit")
 
     def frame(self, x: int, y: int, w: int, h: int, ms: int) -> None:
         self._client.execute_async_script(
