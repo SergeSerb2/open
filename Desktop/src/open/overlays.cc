@@ -69,7 +69,6 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
 #include "open/basics.h"
-#include "open/crash_loop.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -974,10 +973,6 @@ class Host : public views::View,
     }
     crash_notice_sub_ = WindowSpaces::From(window()).Observe(
         base::BindRepeating(&Host::SyncCrashNotice, base::Unretained(this)));
-    if (auto* guard = CrashLoop::Get(window()->GetProfile())) {
-      crash_dismiss_sub_ = guard->ObserveTabActivated(base::BindRepeating(
-          &Host::DismissCrashNotice, base::Unretained(this)));
-    }
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -1673,8 +1668,11 @@ class Host : public views::View,
   void SyncCrashNotice() {
     auto& spaces = WindowSpaces::From(window());
     auto* current = active();
-    const bool want = spaces.show_crash_notice() && spaces.crash_hold() &&
-                      current && OpenTabData::From(current).lock_tab();
+    // Every window that holds its page back says so. A locked Space has its own
+    // page there.
+    const bool want = spaces.crash_hold() && !spaces.restoring() &&
+                      !spaces.Locked(spaces.active()) && current &&
+                      OpenTabData::From(current).lock_tab();
     if (want) {
       auto* page = EnsureSurface();
       if (!page->IsCrashHold())
@@ -1682,11 +1680,6 @@ class Host : public views::View,
     } else if (auto* page = surface(); page && page->IsCrashHold()) {
       view_->RemoveChildViewT(page);
     }
-  }
-  void DismissCrashNotice() {
-    WindowSpaces::From(window()).DismissCrashNotice();
-    if (auto* page = surface(); page && page->IsCrashHold())
-      view_->RemoveChildViewT(page);
   }
   void CancelOverride() {
     blocked.reset();
@@ -2003,7 +1996,6 @@ class Host : public views::View,
   base::CallbackListSubscription split_limit_sub_;
   base::CallbackListSubscription archive_changes_;
   base::CallbackListSubscription crash_notice_sub_;
-  base::CallbackListSubscription crash_dismiss_sub_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;

@@ -1021,7 +1021,6 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   placeholder_tab_.clear();
   const bool replaced_hold = std::exchange(crash_hold_, false);
   if (replaced_hold) {
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   auto* browser = tab->GetBrowserWindowInterface();
@@ -1031,7 +1030,6 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     // afterwards so it cannot keep a window alive after its last real tab.
     PostDiscardUnusedBlank(browser);
   }
-  CrashLoop::OnTabActivated(browser->GetProfile());
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
       auto match =
@@ -1135,7 +1133,6 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
   const bool hold_loads = CrashLoop::HoldLoads(window->GetProfile());
   if (hold_loads) {
     crash_hold_ = true;
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   if (empty_selection_ || HasLockedSpace() || hold_loads)

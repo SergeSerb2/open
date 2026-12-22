@@ -146,17 +146,10 @@ class WindowSpaces {
   bool restoring() const { return restoring_; }
   bool restoring_blank() const { return restoring_blank_; }
   bool crash_hold() const { return crash_hold_; }
-  bool show_crash_notice() const { return show_crash_notice_; }
   const std::string& crash_hold_tab() const { return crash_hold_tab_; }
   void SetCrashHoldTab(std::string id) { crash_hold_tab_ = std::move(id); }
-  void ShowCrashNotice() {
-    show_crash_notice_ = true;
-    changed_.Notify();
-  }
-  void DismissCrashNotice() { show_crash_notice_ = false; }
   void ClearCrashHold() {
     crash_hold_ = false;
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   bool synced() const { return synced_; }
@@ -339,7 +332,6 @@ class WindowSpaces {
   bool restoring_ = false;
   bool restoring_blank_ = false;
   bool crash_hold_ = false;
-  bool show_crash_notice_ = false;
   std::string crash_hold_tab_;
   bool empty_selection_ = false;
   base::RepeatingClosureList changed_;
