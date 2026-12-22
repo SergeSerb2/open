@@ -416,8 +416,8 @@ class SidebarUI::Handler
           break;
       }
     }
-    for (const auto& item :
-         PinnedItems(window_.get(), model->active_space_id, items)) {
+    auto pinned = PinnedItems(window_.get(), items);
+    for (const auto& item : pinned[model->active_space_id]) {
       model->pinned.push_back(MakeItem(window_.get(), item));
     }
     for (auto* tab : tabs) {
@@ -465,7 +465,7 @@ class SidebarUI::Handler
         model->media_cards.push_back(std::move(out));
       }
     }
-    SendSpaces(items, tabs);
+    SendSpaces(pinned, tabs);
     page_->ShowSidebar(std::move(model));
   }
 
@@ -476,8 +476,9 @@ class SidebarUI::Handler
 
   // Sends the pages that changed since the last call. Rows of a locked Space
   // stay concealed (MakeRow, MakeItem).
-  void SendSpaces(const std::vector<std::string>& items,
-                  const Panes& all_tabs) {
+  void SendSpaces(
+      const std::map<std::string, std::vector<PinnedItem>>& pinned,
+      const Panes& all_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
@@ -511,7 +512,7 @@ class SidebarUI::Handler
       if (space.id != active.id) {
         page->tabs = std::move(tabs[space.id]);
         page->pinned.emplace();
-        for (const auto& item : PinnedItems(window_.get(), space.id, items))
+        for (const auto& item : pinned.at(space.id))
           page->pinned->push_back(MakeItem(window_.get(), item));
         auto* tab = TabToResume(window_.get(), space, all_tabs);
         if (tab && !spaces().Locked(space.id))
