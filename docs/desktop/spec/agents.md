@@ -18,7 +18,7 @@ Outside agents (Claude Code, Codex, any MCP client) use the person's running bro
 | | Turns a password field into text | Snapshots hold no field values. A field that was ever a password field gives nothing. Password fill and autofill are off in a controlled tab | A site that copies a password into page text |
 | Malicious program of the same user | Opens the socket and claims to be "Claude Code" | The prompt shows the claimed name **and** the program path from the system. A known name needs its key | It can read the key file or start the real agent. A browser cannot stop software that runs as the person |
 | Other user | Opens the socket | Folder 0700, socket 0600, user check | — |
-| Confused agent | Wrong tab, old control | Space check on each command. A reference belongs to one document and one control | Wrong but allowed actions in its Space |
+| Confused agent | Wrong tab, old control | Space check on each command. A reference belongs to one document and one control. When the page draws the same row again, the new control takes the reference over, but never one of another row that looks alike | Wrong but allowed actions in its Space |
 
 Never available: saved passwords, password field values, private windows, the Keychain, other profiles, locked Spaces, Essentials, `chrome:` and `file:` pages.
 

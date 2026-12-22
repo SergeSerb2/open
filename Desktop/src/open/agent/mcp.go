@@ -58,7 +58,7 @@ func toolList(isolated, files bool) []tool {
 		makeTool("open", "Load a page and return it.", []string{"url"}, object{
 			"url": field("string", "Address, or back, forward, reload"), "new": field("boolean", "In a new tab")}),
 		makeTool("read", "Read the page, a part of it, or only what you look for.", nil, object{
-			"find":  field("string", "Only lines with these words, from the whole page"),
+			"find":  field("string", "Only lines with all these words, from the whole page"),
 			"after": field("integer", "Continue at this number"),
 			"ref":   field("string", "Only this menu, footer or field"), "tab": field("string", "Switch to this tab")}),
 		makeTool("click", "Click a control. Returns what changed, so do not read again.", []string{"ref"}, object{
@@ -69,7 +69,7 @@ func toolList(isolated, files bool) []tool {
 				"properties": object{"ref": field("string", ""), "value": field("string", "Text, option label, date as 2027-01-31, or true/false")}}},
 			"submit": field("string", "Then click this ref or press this key")}),
 		makeTool("press", "Press a key: Enter, Escape, ArrowDown, Shift+Tab…", []string{"key"}, object{"key": field("string", "")}),
-		makeTool("scroll", "Load more of a list that grows at its end. read needs no scrolling.", nil, object{
+		makeTool("scroll", "Only for a list that loads more at its end, or to show a control. read covers all without it.", nil, object{
 			"to": choice("", "down", "up", "left", "right", "top", "bottom"), "ref": field("string", "In the list around it")}),
 		makeTool("wait", "Wait until text shows or is gone, at most 30 seconds.", nil, object{
 			"text": field("string", ""), "gone": field("string", "")}),
