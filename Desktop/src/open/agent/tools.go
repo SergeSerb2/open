@@ -81,6 +81,22 @@ func (a *agent) do(command string, args object) (object, error) {
 // Runs one tool. Every argument was checked against the schema in mcp.go. The
 // text is for a model. A picture is the only other result.
 func (a *agent) run(tool string, args object) (text, picture string, err error) {
+	if c, ok := a.backend.(*connected); ok {
+		done, err := c.resume()
+		f, _ := err.(fault)
+		if err != nil && f.code != "refused" && f.code != "no_answer" {
+			return "", "", err
+		}
+		if done && err == nil && !slices.Contains([]string{"read", "tabs", "wait", "screenshot", "cookies"}, tool) {
+			f.code = "allowed_now" // This call can be the same step again.
+		}
+		if f.code != "" {
+			if a.tab != "" {
+				f.page, _ = a.after(a.tab, func() (object, error) { return nil, nil })
+			}
+			return "", "", f
+		}
+	}
 	tab := str(args, "tab")
 	if tab == "" {
 		tab = a.tab
@@ -380,6 +396,10 @@ func (a *agent) settle(tab string, last *outline) (*outline, error) {
 	started := time.Now()
 	for rest := started; ; time.Sleep(50 * time.Millisecond) {
 		o, err := a.look(tab)
+		if a.asked() {
+			// The page goes on only now.
+			before, started = nil, time.Now()
+		}
 		spent := time.Since(started)
 		if err == errPage && spent < 3*time.Second {
 			continue // The page is changing right now.
@@ -406,6 +426,16 @@ func (a *agent) settle(tab string, last *outline) (*outline, error) {
 			return o, nil
 		}
 	}
+}
+
+// Did the person get a question since the last call of this function?
+func (a *agent) asked() bool {
+	c, ok := a.backend.(*connected)
+	if !ok || !c.asked {
+		return false
+	}
+	c.asked = false
+	return true
 }
 
 // Does the page say that more is coming? A short new text such as "Loading…"

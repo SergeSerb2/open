@@ -1,6 +1,7 @@
 #include "open/agents/agents.h"
 
 #include <algorithm>
+#include <deque>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -9,30 +10,23 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/common/chrome_switches.h"
-#include "components/prefs/pref_service.h"
-#include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/child_process_id.h"
-#include "content/public/browser/navigation_handle.h"
-#include "content/public/browser/navigation_throttle.h"
-#include "content/public/browser/navigation_throttle_registry.h"
-#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
-#include "net/base/url_util.h"
 #include "open/agents/control.h"
 #include "open/agents/link.h"
 #include "open/agents/session.h"
 #include "open/agents/store.h"
 #include "open/tab_data.h"
-#include "url/origin.h"
 
 namespace open_desktop::agents {
 namespace {
@@ -74,6 +68,11 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
     return all;
   }
 
+  void Enqueue(base::OnceCallback<void(base::ScopedClosureRunner)> ask) {
+    questions_.push_back(std::move(ask));
+    AskNext();
+  }
+
  private:
   void PostBrowserStart() override {
     listener_ = Listener::Create(
@@ -91,25 +90,29 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
     }
   }
 
-  void RequestPrompt(Session* session) override {
-    prompts_.push_back(session);
-    AskNext();
+  void Refused(Profile* profile) override {
+    const auto now = base::TimeTicks::Now();
+    if (last_refusal_ && now - *last_refusal_ < base::Minutes(10)) {
+      SetAsksNewPrograms(profile, false);
+    }
+    last_refusal_ = now;
   }
-  void PromptDone() override {
+  void AskNext() {
+    if (!asking_ && !questions_.empty()) {
+      asking_ = true;
+      auto ask = std::move(questions_.front());
+      questions_.pop_front();
+      // If nobody waits for this question any more, `turn` ends here.
+      std::move(ask).Run(base::ScopedClosureRunner(
+          base::BindOnce(&Service::EndTurn, weak_.GetWeakPtr())));
+    }
+  }
+  void EndTurn() {
     asking_ = false;
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE, base::BindOnce(&Service::AskNext, weak_.GetWeakPtr()));
   }
-  void AskNext() {
-    if (!asking_ && !prompts_.empty()) {
-      asking_ = true;
-      Session* next = prompts_.front();
-      prompts_.erase(prompts_.begin());
-      next->Ask();
-    }
-  }
   void SessionEnded(Session* session) override {
-    std::erase(prompts_, session);
     const auto found = std::ranges::find(sessions_, session,
                                          &std::unique_ptr<Session>::get);
     if (found != sessions_.end()) {
@@ -122,14 +125,15 @@ class Service : public ChromeBrowserMainExtraParts, public Session::Delegate {
   static inline Service* instance_ = nullptr;
   std::unique_ptr<Listener> listener_;
   std::vector<std::unique_ptr<Session>> sessions_;
-  std::vector<raw_ptr<Session>> prompts_;
+  std::deque<base::OnceCallback<void(base::ScopedClosureRunner)>> questions_;
   bool asking_ = false;
+  std::optional<base::TimeTicks> last_refusal_;
   base::WeakPtrFactory<Service> weak_{this};
 };
 
-auto Named(Profile* profile, const std::string& name) {
-  return [profile, name](const Session& session) {
-    return session.profile() == profile && session.name() == name;
+auto Known(Profile* profile, const std::string& id) {
+  return [profile, id](const Session& session) {
+    return session.profile() == profile && session.id() == id;
   };
 }
 
@@ -138,43 +142,6 @@ auto In(Profile* profile, const std::string& space) {
     return session.profile() == profile && session.WorksIn(space);
   };
 }
-
-content::WebContents* InitiatorOf(content::NavigationHandle& handle) {
-  const auto& frame = handle.GetInitiatorFrameToken();
-  return frame ? content::WebContents::FromRenderFrameHost(
-                     content::RenderFrameHost::FromFrameToken(
-                         content::GlobalRenderFrameHostToken(
-                             handle.GetInitiatorProcessId(), *frame)))
-               : nullptr;
-}
-
-class FormThrottle : public content::NavigationThrottle {
- public:
-  FormThrottle(content::NavigationThrottleRegistry& registry,
-               content::WebContents* contents)
-      : content::NavigationThrottle(registry),
-        contents_(contents->GetWeakPtr()) {}
-
-  ThrottleCheckResult WillStartRequest() override { return Check(); }
-  ThrottleCheckResult WillRedirectRequest() override { return Check(); }
-  const char* GetNameForLogging() override { return "OpenAgentFormThrottle"; }
-
- private:
-  ThrottleCheckResult Check() {
-    auto* handle = navigation_handle();
-    const auto& from = handle->GetInitiatorOrigin();
-    if (from && net::IsLocalhost(from->GetURL()) &&
-        net::IsLocalhost(handle->GetURL())) {
-      return PROCEED;
-    }
-    if (contents_) {
-      Control::For(contents_.get()).SetBlocked();
-    }
-    return CANCEL_AND_IGNORE;
-  }
-
-  const base::WeakPtr<content::WebContents> contents_;
-};
 
 }  // namespace
 
@@ -238,19 +205,20 @@ std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
       .SetInsertionSpace(OpenTabData::From(tab).space());
 }
 
-void MaybeAddFormThrottle(content::NavigationThrottleRegistry& registry) {
-  auto& handle = registry.GetNavigationHandle();
-  if (!handle.IsFormSubmission()) {
-    return;
-  }
-  // A form can open its result in a new tab.
-  for (auto* contents : {handle.GetWebContents(), InitiatorOf(handle)}) {
-    auto* control = contents ? Control::FromWebContents(contents) : nullptr;
-    if (control && control->held()) {
-      registry.AddThrottle(std::make_unique<FormThrottle>(registry, contents));
-      return;
-    }
-  }
+bool HasActors(content::BrowserContext* context) {
+  auto* profile = Profile::FromBrowserContext(context);
+  auto* service = Service::instance();
+  return service && profile->IsRegularProfile() &&
+         (service->Find([&](const Session& session) {
+           return session.profile() == profile;
+         }) ||
+          std::ranges::any_of(LoadAll(profile), [](const Entry& entry) {
+            return entry.level > Level::kRead;
+          }));
+}
+
+void Enqueue(base::OnceCallback<void(base::ScopedClosureRunner turn)> ask) {
+  Service::instance()->Enqueue(std::move(ask));
 }
 
 std::optional<Work> WorkIn(BrowserWindowInterface* window,
@@ -275,10 +243,12 @@ void Stop(Profile* profile, const std::string& space) {
   auto* service = Service::instance();
   for (Session* session : service->All(In(profile, space))) {
     // The next connection asks the person again.
-    if (auto entry = Load(profile, session->name())) {
-      entry->key.clear();
-      Save(profile, session->name(), *entry);
+    if (auto entry = Load(profile, session->id())) {
+      entry->ask = true;
+      Save(profile, *entry);
     }
+    // What the page still wants to send does not leave.
+    Control::RefuseAll(session->id());
     session->End();
   }
 }
@@ -289,48 +259,55 @@ void Continue(Profile* profile, const std::string& space) {
   }
 }
 
-base::ListValue List(Profile* profile) {
+base::DictValue List(Profile* profile) {
   base::ListValue list;
-  for (const auto [name, saved] : profile->GetPrefs()->GetDict(kAgentsPref)) {
-    const auto entry = Load(profile, name);
-    if (!entry) {
-      continue;
-    }
-    auto* service = Service::instance();
-    list.Append(base::DictValue()
-                    .Set("name", name)
-                    .Set("level", LevelName(entry->level))
-                    .Set("program", entry->program)
-                    .Set("last", entry->last)
-                    .Set("working",
-                         service && service->Find(Named(profile, name))));
+  auto* service = Service::instance();
+  for (const auto& entry : LoadAll(profile)) {
+    list.Append(
+        base::DictValue()
+            .Set("id", entry.id)
+            .Set("name", entry.name)
+            .Set("level", LevelName(entry.level))
+            .Set("most", LevelName(MostLevel()))
+            .Set("blocked", entry.blocked())
+            .Set("program",
+                 entry.parent.empty() ? entry.program : entry.parent)
+            .Set("last", entry.last)
+            .Set("working",
+                 service && service->Find(Known(profile, entry.id))));
   }
-  return list;
+  return base::DictValue()
+      .Set("list", std::move(list))
+      .Set("asks", AsksNewPrograms(profile));
 }
 
 bool SetLevel(Profile* profile,
-              const std::string& name,
+              const std::string& id,
               const std::string& level) {
-  auto entry = Load(profile, name);
+  auto entry = Load(profile, id);
   const auto parsed = ParseLevel(level);
-  if (!entry || !parsed) {
+  if (!entry || entry->blocked() || !parsed || *parsed > MostLevel()) {
     return false;
   }
   entry->level = *parsed;
-  Save(profile, name, *entry);
+  Save(profile, *entry);
   if (*parsed == Level::kOff) {
-    for (Session* session : Service::instance()->All(Named(profile, name))) {
+    for (Session* session : Service::instance()->All(Known(profile, id))) {
       session->End();
     }
   }
   return true;
 }
 
-void Remove(Profile* profile, const std::string& name) {
-  for (Session* session : Service::instance()->All(Named(profile, name))) {
+void Remove(Profile* profile, const std::string& id) {
+  for (Session* session : Service::instance()->All(Known(profile, id))) {
     session->End();
   }
-  ScopedDictPrefUpdate(profile->GetPrefs(), kAgentsPref)->Remove(name);
+  Erase(profile, id);
+}
+
+void AskAgain(Profile* profile) {
+  SetAsksNewPrograms(profile, true);
 }
 
 }  // namespace open_desktop::agents

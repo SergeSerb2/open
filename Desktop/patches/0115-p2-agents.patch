@@ -1,6 +1,6 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1046,6 +1046,19 @@
+@@ -1046,6 +1046,23 @@
  
    if (is_mac || is_linux || is_win) {
      sources += [
@@ -8,6 +8,8 @@
 +      "//open/agents/agents.h",
 +      "//open/agents/control.cc",
 +      "//open/agents/control.h",
++      "//open/agents/guard.cc",
++      "//open/agents/guard.h",
 +      "//open/agents/link.h",
 +      "//open/agents/page.cc",
 +      "//open/agents/page.h",
@@ -17,10 +19,12 @@
 +      "//open/agents/session.h",
 +      "//open/agents/store.cc",
 +      "//open/agents/store.h",
++      "//open/agents/words.cc",
++      "//open/agents/words.h",
        "//open/chrome_views.cc",
        "//open/chrome_views.h",
        "//open/boosts.cc",
-@@ -1095,6 +1108,11 @@
+@@ -1097,6 +1114,11 @@
        "//open/automation/server.cc",
        "//open/automation/server.h",
      ]
@@ -32,7 +36,7 @@
      if (is_mac) {
        sources += [
          "//open/automation/input_mac.mm",
-@@ -1530,6 +1548,7 @@
+@@ -1532,6 +1554,7 @@
  
    if (is_mac || is_linux || is_win) {
      deps += [
