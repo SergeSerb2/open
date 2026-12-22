@@ -1,0 +1,10 @@
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("mojom") {
+  sources = [ "translate.mojom" ]
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//open:mojom",
+  ]
+  webui_module_path = "/"
+}

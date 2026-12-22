@@ -19,3 +19,8 @@ OPEN_DESKTOP_FEED_URL=https://sergeserb2.github.io/open-releases/desktop/appcast
 # The public key of the Keychain account "open-desktop" on the release Mac.
 # Empty until it exists; see docs/desktop/updates-mac.md. Without it, a package has no updater.
 OPEN_DESKTOP_UPDATE_KEY=
+
+# On-device page translation model server and Ed25519 public key (base64 of 32 bytes).
+# Empty until a host is chosen; when empty, the feature stays hidden and makes no request.
+OPEN_TRANSLATE_MODEL_BASE_URL=
+OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY=

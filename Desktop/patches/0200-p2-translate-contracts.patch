@@ -1,0 +1,132 @@
+--- a/components/translate/core/common/translate_util.cc
++++ b/components/translate/core/common/translate_util.cc
+@@ -42,8 +42,9 @@ GURL GetTranslateSecurityOrigin() {
+ bool IsTFLiteLanguageDetectionEnabled() {
+ // The feature is explicitly disabled on WebView.
+ // TODO(crbug.com/40819484): Enable the feature on WebView.
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
+-    BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++// Open Desktop uses Chromium's compiled-in offline CLD3 detector on desktop
++// platforms so language detection makes zero network requests.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   return true;
+ #else
+   return false;
+--- a/chrome/browser/translate/chrome_translate_client.cc
++++ b/chrome/browser/translate/chrome_translate_client.cc
+@@ -89,7 +89,8 @@
+ namespace {
+ using metrics::TranslateEventProto;
+ 
+-#if !BUILDFLAG(IS_ANDROID)
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN) && \
++    !BUILDFLAG(IS_LINUX)
+ TranslateEventProto::EventType BubbleResultToTranslateEvent(
+     ShowTranslateBubbleResult result) {
+   switch (result) {
+@@ -364,6 +365,10 @@ bool ChromeTranslateClient::ShowTranslateUI(
+     const std::string& target_language,
+     translate::TranslateErrors error_type,
+     bool triggered_from_menu) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  // Open Desktop uses its own on-device translate bar and never runs Google's.
++  return false;
++#else
+   if (!web_contents() || !translate_manager_) {
+     return false;
+   }
+@@ -421,6 +425,7 @@ bool ChromeTranslateClient::ShowTranslateUI(
+ #endif
+ 
+   return true;
++#endif
+ }
+ 
+ translate::TranslateDriver* ChromeTranslateClient::GetTranslateDriver() {
+@@ -551,10 +556,12 @@ void ChromeTranslateClient::OnLanguageDetermined(
+         details.contents.size());
+   }
+ 
++#if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX)
+   if (!web_contents()->GetBrowserContext()->IsOffTheRecord() &&
+       IsTranslatableURL(details.url)) {
+     GetTranslateManager()->NotifyLanguageDetected(details);
+   }
++#endif
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   // See ChromeTranslateClient::ManualTranslateOnReady
+--- a/chrome/common/chrome_isolated_world_ids.h
++++ b/chrome/common/chrome_isolated_world_ids.h
+@@ -28,6 +28,7 @@ enum ChromeIsolatedWorldIDs {
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+   ISOLATED_WORLD_ID_OPEN_BOOST_PICKER,
+   ISOLATED_WORLD_ID_OPEN_AUTOMATION,
++  ISOLATED_WORLD_ID_OPEN_TRANSLATE,
+ #endif
+ 
+   // Numbers for isolated worlds for extensions are set in
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2396,6 +2396,12 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   registry->RegisterDictionaryPref("open.search.cleared_aliases");
+   registry->RegisterIntegerPref("open.settings.window_x", -1);
+   registry->RegisterIntegerPref("open.settings.window_y", -1);
++  registry->RegisterBooleanPref("open.translate.enabled", true);
++  registry->RegisterStringPref("open.translate.target_language", "");
++  registry->RegisterListPref("open.translate.always_languages");
++  registry->RegisterListPref("open.translate.never_languages");
++  registry->RegisterListPref("open.translate.never_sites");
++  registry->RegisterIntegerPref("open.translate.disk_quota_mb", 500);
+   SessionDataService::RegisterProfilePrefs(registry);
+ #endif
+ 
+--- a/chrome/browser/chrome_browser_interface_binders.cc
++++ b/chrome/browser/chrome_browser_interface_binders.cc
+@@ -34,6 +34,10 @@
+ #include "chrome/browser/speech/on_device_speech_recognition_impl.h"
+ #include "chrome/browser/ssl/chrome_security_state_util.h"
+ #include "chrome/browser/translate/translate_frame_binder.h"
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "open/translate/controller.h"
++#include "open/translate/translate.mojom.h"
++#endif
+ #include "chrome/browser/ui/search_engines/search_engine_tab_helper.h"
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/pref_names.h"
+@@ -565,6 +569,11 @@ void PopulateFrameBinders(content::RenderFrameHost* host,
+ 
+   map->Add<translate::mojom::ContentTranslateDriver>(
+       &translate::BindContentTranslateDriver);
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  map->Add<open_desktop::mojom::TranslatePageHost>(
++      base::BindRepeating(
++          &open_desktop::translate::TranslateController::BindPageHost));
++#endif
+ 
+   map->Add<optimization_guide::mojom::ModelBroker>(&BindModelBroker);
+ 
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1105,6 +1105,13 @@
+       "//open/site_features.h",
+       "//open/urlbar.cc",
+       "//open/urlbar.h",
++      "//open/translate/backends.h",
++      "//open/translate/config.cc",
++      "//open/translate/config.h",
++      "//open/translate/controller.cc",
++      "//open/translate/controller.h",
++      "//open/translate/prefs.cc",
++      "//open/translate/prefs.h",
+     ]
+   }
+ 
+@@ -1573,6 +1580,7 @@ static_library("browser") {
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",
++      "//open/translate:mojom",
+       "//chrome/app:command_ids",
+       "//chrome/browser/ui:accelerator_table",
+       "//chrome/browser/ui/extensions",

@@ -46,6 +46,7 @@
 #include "open/space_routing.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "open/translate/controller.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
@@ -74,6 +75,10 @@ class BoostsTabObserver : public content::WebContentsObserver {
                      content::WebContents*,
                      content::WebContents* replacement) {
     Observe(replacement);
+    if (replacement) {
+      open_desktop::translate::TranslateController::CreateForWebContents(
+          replacement);
+    }
   }
 
   void OnWillDetach(tabs::TabInterface* tab,
@@ -176,6 +181,10 @@ class WindowSiteFeatures : public TabStripModelObserver,
   void AttachBoostObserver(tabs::TabInterface* tab) {
     if (!tab || boost_observers_.contains(tab)) {
       return;
+    }
+    if (auto* contents = tab->GetContents()) {
+      open_desktop::translate::TranslateController::CreateForWebContents(
+          contents);
     }
     boost_observers_.emplace(tab, std::make_unique<BoostsTabObserver>(tab));
   }
