@@ -335,6 +335,8 @@ class StartPage : public views::View, public content::WebContentsObserver {
           NewLabel(u"History and cookies from Private windows are gone once "
                    u"you close them all.",
                    kSmallSize, gfx::Font::Weight::NORMAL));
+      // Views hides unfocusable labels under a focusable ancestor.
+      private_note_->SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
       private_note_->SetMultiLine(true);
       private_note_->SetMaximumWidth(kNoteWidth);
       private_note_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
@@ -446,6 +448,11 @@ class StartPage : public views::View, public content::WebContentsObserver {
   // contents first and may take its focus and its native view back.
   void DidStartNavigation(content::NavigationHandle*) override { Update(); }
   void DidFinishNavigation(content::NavigationHandle*) override { Update(); }
+  void TitleWasSetForMainFrame(content::RenderFrameHost* frame) override {
+    // The blank document can send an empty title after navigation finishes.
+    if (frame == web_contents()->GetPrimaryMainFrame() && has_line())
+      Update();
+  }
   void RenderFrameCreated(content::RenderFrameHost*) override { Update(); }
   void RenderFrameHostChanged(content::RenderFrameHost*,
                               content::RenderFrameHost*) override {
