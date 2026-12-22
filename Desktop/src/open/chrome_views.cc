@@ -14,6 +14,7 @@
 #include <string>
 
 #include "base/functional/bind.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
@@ -58,6 +59,7 @@
 #include "ui/display/screen.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_conversions.h"
+#include "ui/gfx/color_utils.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
@@ -332,10 +334,8 @@ class IconButton : public views::Button {
   }
 
   void PaintButtonContents(gfx::Canvas* canvas) override {
-    const bool dark = IsDarkTheme(GetNativeTheme());
     const SkColor fg = custom_color_.value_or(
-        dark ? SkColorSetARGB(0xb8, 0xff, 0xff, 0xff)
-             : SkColorSetARGB(0xb8, 0x00, 0x00, 0x00));
+        QuietInkColor(IsDarkTheme(GetNativeTheme())));
     if (GetEnabled() &&
         (GetState() == STATE_HOVERED || GetState() == STATE_PRESSED)) {
       cc::PaintFlags bg;
@@ -453,8 +453,7 @@ class SidebarCard : public views::View {
                         SkColorSetARGB(0x3d, 0x00, 0x00, 0x00), 3.f, 8.f);
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
-    flags.setColor(IsDarkTheme(GetNativeTheme()) ? SkColorSetRGB(23, 23, 26)
-                                                 : SkColorSetRGB(240, 240, 244));
+    flags.setColor(WindowBgColor(IsDarkTheme(GetNativeTheme())));
     canvas->DrawRoundRect(gfx::RectF(card), kContentCardRadius, flags);
     gfx::RectF border(card);
     border.Inset(.5f);
@@ -542,9 +541,7 @@ class UrlbarTrailingControls : public views::View {
 
   void OnThemeChanged() override {
     views::View::OnThemeChanged();
-    const bool dark = IsDarkTheme(GetNativeTheme());
-    const SkColor color = dark ? SkColorSetARGB(0xcc, 0xe3, 0xe6, 0xe9)
-                               : SkColorSetARGB(0xcc, 0x12, 0x16, 0x1c);
+    const SkColor color = QuietInkColor(IsDarkTheme(GetNativeTheme()));
     copy_button_->SetIconColor(color);
     site_button_->SetIconColor(color);
   }
@@ -1144,8 +1141,7 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     SizeTools();
 
     const bool dark_theme = IsDarkTheme(GetNativeTheme());
-    SkColor bg = dark_theme ? SkColorSetRGB(0x20, 0x20, 0x20)
-                            : SkColorSetRGB(0xff, 0xff, 0xff);
+    SkColor bg = ThemeColor(space_theme::kSail, dark_theme);
     if (auto theme = contents->GetThemeColor();
         theme && SkColorGetA(*theme) == 0xff) {
       bg = *theme;
@@ -1159,10 +1155,15 @@ class SplitPaneHeader : public views::View, public content::WebContentsObserver 
     if (developer_)
       bg = 0xff323040;
     const bool light_surface = RelativeLuminance(bg) > 0.179;
-    const SkColor fg = light_surface ? SkColorSetRGB(0x15, 0x14, 0x1a)
-                                     : SkColorSetRGB(0xf7, 0xf6, 0xfb);
-    const SkColor icon_fg = SkColorSetA(fg, 0xcc);
-    const SkColor text_fg = SkColorSetA(fg, 0xb3);
+    const SkColor icon_fg =
+        ThemeColor(space_theme::kInk, !light_surface, 0.8);
+    // The page chooses `bg`, so the text gets the contrast that it needs.
+    const SkColor text_fg =
+        color_utils::BlendForMinContrast(
+            color_utils::GetResultingPaintColor(QuietInkColor(!light_surface),
+                                                bg),
+            bg)
+            .color;
 
     SetBackground(views::CreateSolidBackground(bg));
     host_label_->SetText(FormatCompactHost(contents->GetVisibleURL()));
@@ -1225,9 +1226,17 @@ bool IsDarkTheme(const ui::NativeTheme* theme) {
          theme->preferred_color_scheme() == ui::NativeTheme::PreferredColorScheme::kDark;
 }
 
+SkColor ThemeColor(const space_theme::Role& role, bool dark, double strength) {
+  return SkColorSetA(dark ? role.dark : role.light,
+                     base::ClampRound<U8CPU>(strength * 0xff));
+}
+
 SkColor WindowBgColor(bool dark) {
-  return dark ? SkColorSetRGB(0x13, 0x13, 0x13)
-              : SkColorSetRGB(0xe9, 0xe9, 0xe9);
+  return ThemeColor(space_theme::kGround, dark);
+}
+
+SkColor QuietInkColor(bool dark) {
+  return ThemeColor(space_theme::kInk, dark, 0.7);
 }
 
 SkColor FrameColor(BrowserWindowInterface* window, bool dark) {
@@ -1238,7 +1247,7 @@ SkColor FrameColor(BrowserWindowInterface* window, bool dark) {
   const auto color = [dark](const Space& space) {
     const auto colors = SpaceColors(space);
     if (!colors)
-      return dark ? space_theme::kDefaultDark : space_theme::kDefaultLight;
+      return dark ? space_theme::kGround.dark : space_theme::kGround.light;
     return dark ? colors->dark : colors->light;
   };
   const auto& blend = spaces->frame_blend;
@@ -1258,18 +1267,18 @@ base::CallbackListSubscription ObserveFrameColor(
                 : base::CallbackListSubscription();
 }
 
-SkColor UrlbarPillColor(bool dark, bool hovered) {
-  if (dark) {
-    return hovered ? SkColorSetRGB(0x36, 0x37, 0x37)
-                   : SkColorSetRGB(0x2e, 0x2f, 0x2f);
-  }
-  return hovered ? SkColorSetRGB(0xd1, 0xd2, 0xd2)
-                 : SkColorSetRGB(0xd9, 0xda, 0xda);
+SkColor UrlbarPillColor(BrowserWindowInterface* window,
+                        bool dark,
+                        bool hovered) {
+  // --open-element-bg and --open-element-bg-hover on the window fill.
+  const double strength =
+      dark ? (hovered ? 0.16 : 0.12) : (hovered ? 0.1 : 0.07);
+  return color_utils::GetResultingPaintColor(
+      ThemeColor(space_theme::kInk, dark, strength), FrameColor(window, dark));
 }
 
 SkColor SplitActiveOutlineColor(bool dark) {
-  return dark ? SkColorSetRGB(0x0b, 0x1a, 0x2d)
-              : SkColorSetRGB(0x00, 0x4a, 0xa9);
+  return ThemeColor(space_theme::kSky, dark);
 }
 
 std::unique_ptr<views::Background> CreateWindowFrameBackground(

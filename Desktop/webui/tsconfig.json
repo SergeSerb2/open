@@ -23,6 +23,7 @@
     "sidebar/drag.ts",
     "sidebar/render.ts",
     "sidebar/calendar.ts",
+    "sidebar/cloths.ts",
     "sidebar/reveal.ts",
     "sidebar/sidebar.ts",
     "sidebar/overlay.ts",

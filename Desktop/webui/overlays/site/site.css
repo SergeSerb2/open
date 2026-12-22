@@ -5,23 +5,9 @@
  * and src/zen/boosts/{zen-boosts,zen-selector,zen-zap-bar}.css at a9b6d24f.
  */
 :root {
-  color-scheme: light;
   font: 13.3333px system-ui;
   background: transparent;
-  --panel: light-dark(#f4f4f4, #202020);
-  --edge: light-dark(#b8b8b8, #575757);
-  --surface: color-mix(in srgb, currentColor 6%, transparent);
-  --hover: color-mix(in srgb, currentColor 10%, transparent);
-  --accent: light-dark(#0e4082, #ccc);
-  --fg: light-dark(#3a3a3b, #f3f3f3);
-  --key: light-dark(#ebebed, #262626);
-  --line: light-dark(#ededef, #3a3a3a);
-  --paper: light-dark(#fcfcfe, #171717);
   --radius: 6px;
-}
-
-:root[scheme=dark] {
-  color-scheme: dark;
 }
 
 :root.mac {
@@ -67,10 +53,6 @@ button:disabled {
   cursor: default;
 }
 
-button:focus-visible {
-  outline: 2px solid Highlight;
-}
-
 svg {
   width: 18px;
   height: 18px;
@@ -97,14 +79,13 @@ footer,
   max-height: calc(100vh - 90px);
   overflow: auto;
   scrollbar-width: thin;
-  color: light-dark(black, white);
-  background: var(--panel);
-  border: 1px solid var(--edge);
+  color: var(--open-text);
+  background: var(--open-sail);
+  box-shadow: var(--open-lifted-shadow);
 }
 
 .mac #site-control {
   border-radius: 12px;
-  box-shadow: 0 6px 18px #0003;
 }
 
 #site-control header {
@@ -122,20 +103,18 @@ footer,
   color: color-mix(in srgb, currentColor 80%, transparent);
   height: 32px;
   border-radius: 4px;
-  background: var(--surface);
+  background: var(--open-element-bg);
   transition: transform .12s ease-in-out, background-color .1s;
 }
 
 .mac #site-control header button {
-  background: linear-gradient(light-dark(white,#222),light-dark(#f6f6f6,#151515));
-  border: .5px solid light-dark(#0006,#101010);
-  box-shadow: 0 2px 4px #0002, inset 0 1px light-dark(transparent,#fff2);
+  box-shadow: var(--open-selected-shadow);
   border-radius: 6px;
 }
 
 #site-control header button.active {
-  background: var(--accent);
-  color: var(--paper);
+  background: var(--open-sky);
+  color: var(--open-on-sky);
 }
 
 #site-control header button:hover:enabled {
@@ -175,7 +154,7 @@ h2 button:focus-visible {
 
 h2 button:hover {
   opacity: 1;
-  background: var(--hover);
+  background: var(--open-hover-bg);
 }
 
 #extensions {
@@ -205,7 +184,7 @@ h2 button:hover {
 
 #extensions button:active {
   transform: scale(.95);
-  background: var(--hover);
+  background: var(--open-hover-bg);
 }
 
 .row {
@@ -232,7 +211,7 @@ small {
   display: block;
   font-size: 10px;
   font-weight: 400;
-  opacity: .6;
+  color: var(--open-text-quiet);
 }
 
 .badge {
@@ -242,8 +221,8 @@ small {
   width: 32px;
   height: 32px;
   margin: 1px;
-  background: var(--accent);
-  color: var(--paper);
+  background: var(--open-sky);
+  color: var(--open-on-sky);
   border-radius: 50%;
   transition: transform .2s, opacity .2s;
 }
@@ -273,11 +252,11 @@ small {
 .row:hover button + button,
 .row button + button:focus-visible {
   opacity: 1;
-  background: var(--surface);
+  background: var(--open-element-bg);
 }
 
 #site-control footer {
-  border-top: 1px solid var(--surface);
+  border-top: 1px solid var(--open-element-bg);
   padding-top: 8px;
   margin: 2px 8px 8px;
 }
@@ -285,12 +264,12 @@ small {
 #site-control footer button {
   height: 30px;
   min-width: 30px;
-  background: color-mix(in srgb, CanvasText 5%, transparent);
+  background: var(--open-element-bg);
   border-radius: 12px;
 }
 
 #site-control footer button:hover {
-  background: var(--hover);
+  background: var(--open-hover-bg);
 }
 
 #site-control footer #security {
@@ -305,7 +284,7 @@ small {
 }
 
 #security[identity=not-secure] {
-  color: light-dark(#d62357,#ef6074);
+  color: var(--open-flame);
 }
 
 #reader:disabled {
@@ -327,13 +306,13 @@ small {
   height: min(688px, 100vh - 16px);
   overflow: auto;
   scrollbar-width: thin;
-  color: var(--fg);
-  background: var(--paper);
+  color: var(--open-text);
+  background: var(--open-sail);
+  box-shadow: var(--open-lifted-shadow);
 }
 
 .mac #boost-editor {
   border-radius: 14px;
-  box-shadow: 0 6px 18px #0003;
 }
 
 .right #boost-editor {
@@ -346,8 +325,7 @@ small {
   flex-direction: row-reverse;
   gap: 0;
   padding: 0 6px;
-  background: light-dark(#f6f6f8, #1c1c1e);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--open-line);
 }
 
 .mac #boost-editor header {
@@ -395,7 +373,7 @@ small {
 
 #boost-editor section button,
 #boost-editor footer button {
-  background: var(--key);
+  background: var(--open-element-bg);
   border-radius: var(--radius);
   height: 38px;
   transition: background-color .4s, opacity .4s, filter .4s;
@@ -425,15 +403,14 @@ small {
 
 #boost-editor footer {
   height: 70px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--open-line);
   padding: 16px;
-  background: light-dark(#f5f5f7,#1c1c1e);
 }
 
 #boost-editor footer button {
   width: 100%;
-  color: white;
-  background: linear-gradient(light-dark(#6753ff,#6056c8), light-dark(#4322fe,#473baa));
+  color: var(--open-on-sky);
+  background: var(--open-sky);
 }
 
 #wheel {
@@ -458,7 +435,7 @@ small {
   inset: 8px;
   border-radius: 8px;
   backdrop-filter: saturate(2) blur(15px);
-  background: radial-gradient(light-dark(#e3e9e4,#3a3a3a) 1px,transparent 0) -23px -23px / 6px 6px light-dark(#fbfbfdea,#1c1c1eea);
+  background: radial-gradient(var(--open-element-bg) 1px,transparent 0) -23px -23px / 6px 6px color-mix(in srgb, var(--open-sail) 92%, transparent);
 }
 
 .mac #wheel::before {
@@ -501,8 +478,8 @@ small {
   top: 12px;
   width: 24px;
   height: 24px;
-  background: light-dark(white,#3a3a3a);
-  box-shadow: 0 1px 4px #0002;
+  background: var(--open-sail);
+  box-shadow: var(--open-selected-shadow);
 }
 
 #magic svg {
@@ -516,8 +493,7 @@ small {
   height: 116px;
   padding: 4px 2px;
   border-radius: 9px;
-  background: light-dark(white,#262626);
-  box-shadow: 0 1px 6px #0001;
+  background: var(--open-element-bg);
 }
 
 #boost-editor #fonts button {
@@ -527,7 +503,7 @@ small {
 }
 
 #boost-editor #fonts button:is(.active,:hover) {
-  background: var(--hover);
+  background: var(--open-hover-bg);
 }
 
 #boost-editor.wide {
@@ -557,20 +533,20 @@ pre {
   border: 0;
   margin: 0;
   padding: 10px;
-  background: var(--paper);
+  background: var(--open-element-bg);
   resize: none;
 }
 
 #css {
   flex: 1;
   outline: none;
-  color: var(--fg);
+  color: var(--open-text);
 }
 
 pre {
-  color: GrayText;
+  color: var(--open-text-quiet);
   overflow: hidden;
-  background: var(--key);
+  background: var(--open-element-bg);
 }
 
 .popup,
@@ -578,11 +554,11 @@ pre {
 #confirm-zap,
 #zap-bar,
 output {
-  color: var(--fg);
-  background: var(--panel);
-  border: 1px solid var(--edge);
+  color: var(--open-text);
+  background: var(--open-sail);
+  border: none;
   border-radius: 12px;
-  box-shadow: 0 3px 16px #0003;
+  box-shadow: var(--open-lifted-shadow);
   padding: 8px;
 }
 
@@ -609,7 +585,7 @@ output {
 #transfer button,
 #confirm-zap button,
 #zap-bar button {
-  background: var(--hover);
+  background: var(--open-hover-bg);
 }
 
 #sliders label {
@@ -640,15 +616,15 @@ output {
   position: fixed;
   inset: 0;
   cursor: crosshair;
-  outline: 3px solid #e9dd38;
+  outline: 3px solid var(--open-sun);
   outline-offset: -3px;
 }
 
 .highlight {
   position: fixed;
   pointer-events: none;
-  border: 1px solid #e9dd38;
-  background: #c2b72046;
+  border: 1px solid var(--open-sun);
+  background: color-mix(in srgb, var(--open-sun) 28%, transparent);
   border-radius: 6px;
 }
 
@@ -685,7 +661,7 @@ output {
 }
 
 output {
-  color: light-dark(#a02323, #fa7070);
+  color: var(--open-flame);
 }
 
 #transfer canvas {

@@ -3,10 +3,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  *
- * Open Desktop sidebar: design tokens (--open-* custom properties).
+ * Open Desktop: design tokens (--open-* custom properties), used by the sidebar
+ * and by every other page that the browser draws.
  *
- * Adapted from Zen, commit a9b6d24f890de22ec0ea6b547d278431a2c02ed1
- * (/home/serge/.cache/open-desktop/zen-src):
+ * Colors and materials are Open's own look, Lift (brand/lift/README.md).
+ * brand/lift/tokens.py reads the roles from this file, compares them with the
+ * native copy (space_theme.h) and proves the contrast.
+ *
+ * Shape, layout, type and motion are adapted from Zen, commit
+ * a9b6d24f890de22ec0ea6b547d278431a2c02ed1:
  *   src/zen/common/styles/zen-theme.css
  *   src/zen/common/styles/zen-tokens.css
  *   src/zen/tabs/zen-tabs/vertical-tabs.css
@@ -17,80 +22,62 @@
  * omni.ja); values solved from a reference capture are cited as capture:K
  * (.re/zen-capture/<state>.json).
  *
- * Colors use light-dark(); sidebar.css sets color-scheme from the window's
- * scheme attribute.
+ * Colors use light-dark(). A page follows the system, or the window's scheme
+ * attribute.
  */
 
 :root {
-  /* --- Theme engine inputs ------------------------------------------------
-   * The browser sets these three per Space (design-system.md §3.4-3.6).
-   * Defaults: the default theme on an opaque Linux window. */
+  color-scheme: light dark;
 
-  /* --zen-primary-color: the OS accent or the Space accent (zen-theme.css:14).
-     Solved from capture:active_tab_background through the selected-tab mix. */
-  --open-accent: light-dark(rgb(27 127 255), rgb(19 44 75));
+  /* --- Roles -------------------------------------------------------------- */
+  --open-window-bg: light-dark(#f4ecdd, #141a29);  /* a window with no Space color */
+  --open-sail: light-dark(#fffcf5, #2f384c);       /* panels, menus, toasts, cards */
+  --open-ink: light-dark(#231a12, #fbf3e4);
+  --open-sky: light-dark(#155bb5, #86bcf7);        /* focus ring, links, main button */
+  --open-on-sky: light-dark(#fff, #0b1a33);
+  --open-flame: light-dark(#a5330a, #ff9a66);      /* it needs you: prompts and errors */
+  --open-sun: #ffbf28;                             /* marked text, with --open-on-sun */
+  --open-on-sun: #231a12;
 
-  /* --toolbox-textcolor: the Space title color at alpha 0.9
-     (ZenGradientGenerator.mjs:1966-1979); capture:active_tab color. */
-  --open-text: light-dark(rgb(18 22 28 / 0.9), rgb(227 230 233 / 0.9));
+  --open-text: color-mix(in srgb, var(--open-ink) 94%, transparent);
+  --open-text-quiet: color-mix(in srgb, var(--open-ink) 70%, transparent);
+  --open-icon: var(--open-text-quiet);
 
-  /* Window fill: --zen-themed-toolbar-bg-transparent over the default
-     gradient (zen-theme.css:228, ZenGradientGenerator.mjs:1781-1797);
-     capture px (233,233,233) / (19,19,19). */
-  --open-window-bg: light-dark(#e9e9e9, #131313);
+  /* The accent of a Space replaces this one (render.ts). */
+  --open-accent: var(--open-sky);
 
-  /* --- Branding (zen-tokens.css:504-505, zen-theme.css:20-21) ------------ */
-  --open-branding-paper: #e2e2e2;
-  --open-branding-dark: #101010;
-  --open-branding-bg: light-dark(var(--open-branding-paper), var(--open-branding-dark));
-  --open-branding-bg-reverse: light-dark(var(--open-branding-dark), var(--open-branding-paper));
+  /* --- Fills on a cloth or a sail ------------------------------------------ */
+  --open-hover-bg: light-dark(color-mix(in srgb, var(--open-ink) 8%, transparent), color-mix(in srgb, var(--open-ink) 11%, transparent));
+  --open-active-bg: light-dark(color-mix(in srgb, var(--open-ink) 12%, transparent), color-mix(in srgb, var(--open-ink) 16%, transparent));
+  --open-element-bg: light-dark(color-mix(in srgb, var(--open-ink) 7%, transparent), color-mix(in srgb, var(--open-ink) 12%, transparent));
+  --open-element-bg-hover: light-dark(color-mix(in srgb, var(--open-ink) 10%, transparent), color-mix(in srgb, var(--open-ink) 16%, transparent));
 
-  /* --- Contrast scale (zen-tokens.css:133-138; Firefox
-     --color-black-alpha-N / --color-white-alpha-N are oklch(0 0 0 / N%) and
-     oklch(1 0 0 / N%), omni:…/design-system/tokens-shared.css:225-233,340-348). */
-  --open-contrast-40: light-dark(oklch(0 0 0 / 40%), oklch(1 0 0 / 40%));
-  --open-contrast-80: light-dark(oklch(0 0 0 / 80%), oklch(1 0 0 / 80%));
+  --open-line: color-mix(in srgb, var(--open-ink) 14%, transparent);
+  --open-backdrop: light-dark(rgb(35 26 18 / 0.35), rgb(0 0 0 / 0.5));
 
-  /* --- Surfaces ----------------------------------------------------------- */
+  /* --- Materials ------------------------------------------------------------ */
 
-  /* --zen-toolbar-element-bg: blank favicons, Essentials tiles, URL field
-     (zen-theme.css:142-145). */
-  --open-element-bg: light-dark(
-    color-mix(in oklch, var(--open-text) 8%, transparent),
-    color-mix(in oklch, var(--open-text) 15%, transparent)
-  );
+  /* The active tab is a piece of sail on the cloth: tight, with light on its
+     top edge. In dark it is the same cloth with a lamp behind it. */
+  --open-selected-bg: light-dark(rgb(255 252 245 / 0.92), rgb(251 243 228 / 0.2));
+  --open-selected-shadow:
+    inset 0 0.5px 0 light-dark(white, rgb(255 255 255 / 0.22)),
+    0 0 0 0.5px light-dark(rgb(35 26 18 / 0.1), rgb(0 0 0 / 0.3)),
+    0 1px 2.5px light-dark(rgb(35 26 18 / 0.2), rgb(0 0 0 / 0.35));
 
-  /* --zen-toolbar-element-bg-hover (zen-tokens.css:513). */
-  --open-element-bg-hover: light-dark(rgba(0, 0, 0, 0.08), oklch(1 0 0 / 10%));
+  /* A sail above the page: panels, menus, toasts, a dragged row. */
+  --open-lifted-shadow:
+    inset 0 0.5px 0 light-dark(white, rgb(255 255 255 / 0.14)),
+    0 0 0 0.5px light-dark(rgb(35 26 18 / 0.16), rgb(0 0 0 / 0.5)),
+    0 6px 20px light-dark(rgb(35 26 18 / 0.2), rgb(0 0 0 / 0.45));
 
-  /* --toolbarbutton-background-color-hover, also the tab hover fill
-     (zen-theme.css:164-168, 262). */
-  --open-hover-bg: color-mix(in srgb, var(--open-branding-bg-reverse) 7%, transparent);
+  /* Stitches: 5 px of thread, 3 px of cloth, with the fold under them. */
+  --open-separator: light-dark(rgb(35 26 18 / 0.34), rgb(251 243 228 / 0.36));
+  --open-fold: light-dark(rgb(255 255 255 / 0.6), rgb(0 0 0 / 0.28));
 
-  /* --toolbarbutton-background-color-active (zen-theme.css:181-185). */
-  --open-active-bg: color-mix(in srgb, var(--open-branding-bg-reverse) 10%, transparent);
-
-  --open-selected-shadow: 0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05));
-
-  /* Essential tile hover: black 10 %, or in dark the tile's own selected
-     color, white 20 % (vertical-tabs.css:1294, 1329-1332). */
-  --open-essential-hover-bg: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.2));
-
-  /* --zen-pinned-separator-color (vertical-tabs.css:155-158). */
-  --open-separator: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.1));
-
-  /* --zen-tabs-reset-pin-separator-background (zen-tokens.css:434). */
-  --open-reset-pin-divider: light-dark(rgba(66, 61, 61, 0.3), oklch(1 0 0 / 30%));
-
-  /* Toolbar icon color: --toolbar-text-color (zen-theme.css:211) at the
-     toolbar button icon opacity 0.7; capture px alpha 0.56. */
-  --open-icon: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
-
-  /* Sidebar notification / media card edge (zen-theme.css:265-269). */
-  --open-sidebar-notification-outline: 1px solid light-dark(transparent, rgba(255, 255, 255, 0.1));
-  --open-sidebar-notification-shadow: 0 0 6px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.3));
-  --open-media-progress-bar-bg: oklch(1 0 0 / 20%);
-  --open-media-blocked-fill: #e25555;
+  /* Plain weave with a heavier thread every 24 px, like balloon cloth. One
+     small picture that the GPU repeats; it never changes. */
+  --open-weave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cdefs%3E%3Cpattern id='p' width='3' height='3' patternUnits='userSpaceOnUse'%3E%3Cpath fill='%23000' fill-opacity='.05' d='M0 0h1.5v.5H0zM1.5 1.5H3V2H1.5z'/%3E%3Cpath fill='%23fff' fill-opacity='.10' d='M0 1.5h.5V3H0zM1.5 0H2v1.500h-.5z'/%3E%3C/pattern%3E%3C/defs%3E%3Cpath fill='url(%23p)' d='M0 0h24v24H0z'/%3E%3Cpath fill='%23000' fill-opacity='.045' d='M0 0h24v.5H0zM0 .5h.5V24H0z'/%3E%3Cpath fill='%23fff' fill-opacity='.09' d='M.5.5H24V1H.5zM.5 1H1v23H.5z'/%3E%3C/svg%3E");
 
   /* --- Shape -------------------------------------------------------------- */
 
@@ -170,43 +157,72 @@
 }
 
 /* Colors that the accent of a Space changes. A themed Space page sets
-   --open-accent and gets its own set ([space-theme], render.ts). */
+   --open-accent and gets its own set ([space-theme], render.ts). Folder icon
+   colors: zen-folders.css:11-17. */
 :root,
 [space-theme] {
-  /* The row under the pointer (drag.ts): opaque, over the rows it crosses. */
-  --open-drag-surface: color-mix(in srgb, var(--open-accent) 6%, light-dark(white, rgb(58, 58, 60)));
-
-  /* --zen-colors-primary (zen-theme.css:24-27), used by the Space icon fill. */
-  --open-colors-primary: light-dark(
-    color-mix(in srgb, var(--open-accent) 50%, black 50%),
-    color-mix(in srgb, var(--open-accent) 20%, var(--open-branding-bg) 80%)
-  );
-  /* --tab-background-color-selected and --tab-box-shadow-selected, set on
-     each Space (zen-workspaces.css:398-402). */
-  --open-selected-bg: light-dark(
-    color-mix(in srgb, rgba(255, 255, 255, 0.8) 98%, var(--open-accent)),
-    color-mix(in srgb, rgba(255, 255, 255, 0.15) 95%, var(--open-accent))
-  );
-  /* Selected Essential: plate and its hover (vertical-tabs.css:1356-1357). */
-  --open-essential-selected-bg: light-dark(rgba(255, 255, 255, 0.85), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 40%));
-  --open-essential-selected-bg-hover: light-dark(rgba(255, 255, 255, 0.8), color-mix(in srgb, var(--open-accent), rgba(132, 132, 132, 0.85) 30%));
-  /* Folder icon colors (zen-folders.css:11-17). */
   --open-folder-behind-bg: light-dark(color-mix(in srgb, var(--open-accent) 60%, gray), color-mix(in srgb, var(--open-accent) 60%, #c1c1c1));
   --open-folder-front-bg: light-dark(color-mix(in srgb, var(--open-accent), white 70%), color-mix(in srgb, var(--open-accent), black 40%));
-  --open-folder-stroke: light-dark(color-mix(in srgb, var(--open-accent) 50%, black), color-mix(in srgb, var(--open-colors-primary) 15%, #ebebeb));
-  /* Sidebar notification / media card surface
-     (zen-theme.css:265-269, zen-tokens.css:338, 509, 523). */
-  --open-sidebar-notification-bg: color-mix(
-    in srgb,
-    var(--open-accent) 5%,
-    light-dark(white, black)
-  );
+  --open-folder-stroke: light-dark(color-mix(in srgb, var(--open-accent) 50%, black), #ebebeb);
 }
 
-/* The default theme (a Space with no colors; zen-default-theme on the root)
-   draws the selected Essential plate in a fixed gray in dark
-   (vertical-tabs.css:1359-1362). */
-:root[default-theme] {
-  --open-essential-selected-bg: light-dark(rgba(255, 255, 255, 0.85), rgba(68, 64, 64, 0.85));
-  --open-essential-selected-bg-hover: light-dark(rgba(255, 255, 255, 0.8), rgba(68, 64, 64, 0.75));
+:root[scheme='light'] {
+  color-scheme: light;
+}
+
+:root[scheme='dark'] {
+  color-scheme: dark;
+}
+
+/* One focus ring for every control. */
+:focus-visible {
+  outline: 2px solid var(--open-sky);
+  outline-offset: -1px;
+}
+
+/* The colors of a new Space (cloths.ts), each with its name. */
+.open-cloths {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px 2px;
+  margin: 0;
+  padding: 4px 0 8px;
+  border: none;
+
+  label {
+    display: grid;
+    justify-items: center;
+    gap: 5px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  input {
+    appearance: none;
+    width: 30px;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--open-weave);
+    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.2);
+    cursor: pointer;
+  }
+
+  input:checked {
+    box-shadow: 0 0 0 2px var(--open-sail), 0 0 0 4px var(--open-ink);
+  }
+
+  input:focus-visible {
+    outline-offset: 5px;
+  }
+}
+
+::placeholder {
+  color: var(--open-text-quiet);
+}
+
+::selection {
+  background: var(--open-sun);
+  color: var(--open-on-sun);
 }

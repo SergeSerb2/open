@@ -924,10 +924,12 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   if (id == "new-folder")
     return CreateFolder(window, {}, "New Folder", nullptr).has_value();
   if (id == "new-space") {
-    if (!SidebarRefusal(window).empty())
+    auto* sidebar = VisibleSidebar(owner);
+    auto* ui =
+        sidebar ? SidebarUI::ForContents(sidebar->web_contents()) : nullptr;
+    if (!ui || !SidebarRefusal(window).empty())
       return false;
-    auto space = spaces.Create(window, "New Space", std::nullopt);
-    ActivateSpace(window, *spaces.Find(space));
+    ui->NewSpace();
   } else if (id == "collapse-folders" || id == "expand-folders") {
     for (const auto& f : spaces.folders())
       if (f.space == spaces.active())

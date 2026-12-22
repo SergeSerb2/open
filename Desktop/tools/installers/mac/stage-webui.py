@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 # Mirrors the copy rules in Desktop/tools/apply-p2.sh.
-SIDEBAR_MODULES = {"sidebar", "calendar", "media", "model", "render", "reveal", "folder-icon",
+SIDEBAR_MODULES = {"sidebar", "calendar", "cloths", "media", "model", "render", "reveal", "folder-icon",
                    "space-pager", "drag-layout", "drag"}
 SIDEBAR_ROOT = {"page.html", "page.ts", "page.css", "panels.html", "panels.css",
                 "panels.ts", "overlay.html", "overlay.ts", "sidebar.html",
