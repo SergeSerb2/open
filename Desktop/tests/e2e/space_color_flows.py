@@ -212,7 +212,11 @@ def exercise(browser, fixtures, out_dir):
     before = space_theme(second)
     open_via_command_bar()
     wait_until(picker_open, what="picker to open before the Space change")
-    picker_eval("document.querySelector('[data-cloth=Morning]').click()")
+    # The first change is saved at once; the second one waits for the timer.
+    picker_eval("""(() => {
+        document.querySelector('[data-cloth=Flame]').click();
+        document.querySelector('[data-cloth=Sky]').click();
+    })()""")
     call("space.activate", window=window, space=home)
     wait_until(lambda: not picker_open(), what="picker to close with the Space change")
     assert space_theme(second) != before, "the change before the Space switch was lost"
