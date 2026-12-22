@@ -1959,11 +1959,10 @@ mojom::PanelModelPtr Panel::Model() {
   return model;
 }
 
-void Panel::Observe(mojo::PendingRemote<mojom::PanelPage> page) {
-  PanelBase::Observe(std::move(page));
-  for (auto& reply : awaiting_page_)
+void Panel::OnRevealed() {
+  for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
-  awaiting_page_.clear();
+  awaiting_reveal_.clear();
 }
 
 void Panel::ReadRendered(RenderReply reply) {
@@ -1975,10 +1974,11 @@ void Panel::ReadRendered(RenderReply reply) {
       base::OwnedRef(std::move(reply)));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, base::BindOnce(read, false, std::string()), base::Seconds(5));
-  if (page_)
-    page_->ReadRendered(std::move(read));
+  // A reader can click next, and a concealed panel takes no clicks.
+  if (concealed())
+    awaiting_reveal_.push_back(std::move(read));
   else
-    awaiting_page_.push_back(std::move(read));
+    page_->ReadRendered(std::move(read));
 }
 
 #if BUILDFLAG(IS_MAC)
