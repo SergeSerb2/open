@@ -197,7 +197,18 @@
    return sessions::SessionTabHelper::IdForTab(&web_contents).id();
  }
  
-@@ -664,6 +668,9 @@
+@@ -473,7 +477,9 @@
+   if (tab_list && tab_interface) {
+     tabs::TabInterface* opener =
+         tab_list->GetOpenerForTab(tab_interface->GetHandle());
+-    if (opener) {
++    // The start page has no ID that an extension may see.
++    if (opener &&
++        !open_desktop::OpenTabData::IsLockTab(opener->GetContents())) {
+       content::WebContents* opener_contents = opener->GetContents();
+       CHECK(opener_contents);
+       tab_object.opener_tab_id = GetTabIdForExtensions(*opener_contents);
+@@ -664,6 +670,9 @@
        WebContents* target_contents = window->GetWebContentsAt(i);
        if (sessions::SessionTabHelper::IdForTab(target_contents).id() ==
            tab_id) {
