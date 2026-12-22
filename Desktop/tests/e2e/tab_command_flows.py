@@ -351,6 +351,17 @@ class Flows:
         )
         self.call("input.key", window=self.window, chord="Escape")
 
+        # A narrow split pane has no room for its title, but it can be renamed.
+        self.call("split.create", tabs=[self.page("rename-left"), tab], layout="vsep")
+        self.call("tab.activate", window=self.window, tab=tab)
+        self.call("command.run", window=self.window, action="rename-tab")
+        wait_until(
+            lambda: self.sidebar_eval("document.querySelector('#tab-label-input')?.clientWidth ?? 0") > 80,
+            timeout=5,
+            what="rename input across the split row",
+        )
+        self.call("input.key", window=self.window, chord="Escape")
+
     def check_mac_menu_bar_shortcuts(self) -> None:
         if not IS_MAC:
             return

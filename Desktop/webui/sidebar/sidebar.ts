@@ -13,7 +13,7 @@ import type {DownloadProgress, Folder, Item, LiveFolderState, MediaCard, MoveTar
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
 import type {DownloadProgress as WireDownloadProgress, Item as WireItem, MediaCard as WireMediaCard, MoveTarget as WireMoveTarget, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
-import {DownloadBadge, DownloadEventKind, DownloadRing, DragEnd, Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import {DownloadBadge, DownloadEventKind, DownloadRing, DragEnd, Kind, Sidebar, SidebarHold, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
 import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
 
@@ -301,7 +301,13 @@ function tabById(id: string) {
 function editTab(id: string) {
   const tab = tabById(id);
   const label = tab?.querySelector<HTMLElement>('[data-open=tab-label-container]');
-  if (document.getElementById('tab-label-input') || !canRename || !tab || tab.hasAttribute('essential') || !label || !label.clientWidth) {
+  if (document.getElementById('tab-label-input') || !canRename || !tab || tab.hasAttribute('essential') || !label) {
+    return;
+  }
+  // A narrow split pane hides its title. The editor takes the whole row.
+  tab.toggleAttribute('editing-label', true);
+  if (!label.clientWidth) {
+    tab.removeAttribute('editing-label');
     return;
   }
   const input = document.createElement('input');
@@ -315,6 +321,7 @@ function editTab(id: string) {
     function finish(commit: boolean) {
       input.onblur = null;
       input.remove();
+      tab!.removeAttribute('editing-label');
       document.documentElement.removeAttribute('renaming-tab');
       if (commit) {
         resolve(sidebar.renameTab(id, input.value));
@@ -343,7 +350,10 @@ function editTab(id: string) {
 }
 page.beginTabEdit.addListener((id, newFolder) => {
   if (!newFolder) {
-    editTab(id);
+    // The browser already holds the sidebar open for the editor.
+    if (!editTab(id) && !document.documentElement.hasAttribute('renaming-tab')) {
+      sidebar.setHold(SidebarHold.kRenaming, false);
+    }
     return;
   }
   const selected = tabById(id)?.hasAttribute('multiselected') ?

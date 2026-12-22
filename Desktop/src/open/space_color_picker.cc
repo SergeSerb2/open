@@ -281,12 +281,13 @@ void SpaceColorPickerHost::FlushSave() {
   Space* space = spaces.Find(space_id_);
   if (!space)
     return;
-  space->theme_json = current_theme_json_;
-  spaces.UpdateSpace(window, *space);
+  // UpdateSpace calls OnSpacesChanged before it returns.
   last_persisted_theme_json_ = current_theme_json_;
   dirty_ = false;
   saved_any_ = true;
   last_save_ = base::TimeTicks::Now();
+  space->theme_json = current_theme_json_;
+  spaces.UpdateSpace(window, *space);
 }
 
 void SpaceColorPickerHost::OutsidePress(gfx::Point point) {
@@ -298,6 +299,7 @@ void SpaceColorPickerHost::OutsidePress(gfx::Point point) {
 void SpaceColorPickerHost::CommitAndClose() {
   if (!IsOpen())
     return;
+  spaces_sub_ = {};
   FlushSave();
   CloseView();
 }
@@ -305,6 +307,7 @@ void SpaceColorPickerHost::CommitAndClose() {
 void SpaceColorPickerHost::Cancel() {
   if (!IsOpen())
     return;
+  spaces_sub_ = {};
   save_timer_.Stop();
   if (owner_) {
     auto* window = owner_->browser();

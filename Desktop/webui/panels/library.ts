@@ -210,11 +210,11 @@ let activeRenderedSection = '';
 // Local section UI state preserved across model updates.
 let clearMenuOpen = false;
 const historySelected = new Set<string>();
-let historyAnchor = -1;
+let historyAnchor = '';
 let historyVisibleKeys: string[] = [];
 const historyEntryByKey = new Map<string, HistoryEntry>();
 const downloadsSelected = new Set<string>();
-let downloadsAnchor = -1;
+let downloadsAnchor = '';
 let downloadsVisibleGuids: string[] = [];
 let downloadsQuery = '';
 let downloadsType = 'all';
@@ -286,13 +286,15 @@ function isTextInput(target: EventTarget | null): boolean {
 }
 
 function toggleMultiSelect(
-    selected: Set<string>, keys: string[], index: number, anchor: number,
-    range: boolean): number {
+    selected: Set<string>, keys: string[], index: number, anchorKey: string,
+    range: boolean): string {
+  // The list can change between two clicks, so the range starts at a row.
+  const anchor = keys.indexOf(anchorKey);
   const from = range && anchor >= 0 ? Math.min(anchor, index) : index;
   const to = range && anchor >= 0 ? Math.max(anchor, index) : index;
   const key = keys[index];
   if (key === undefined)
-    return anchor;
+    return anchorKey;
   const add = range || !selected.has(key);
   for (let i = from; i <= to; ++i) {
     const k = keys[i];
@@ -303,11 +305,11 @@ function toggleMultiSelect(
     else
       selected.delete(k);
   }
-  return index;
+  return key;
 }
 
 function renderSelectionBar(
-    bar: HTMLElement, count: number, onClear: () => void,
+    bar: HTMLElement, count: number, deleteLabel: string, onClear: () => void,
     onDelete: () => void): void {
   const cancel = el('button', 'icon-btn');
   cancel.type = 'button';
@@ -317,7 +319,7 @@ function renderSelectionBar(
   cancel.addEventListener('click', onClear);
 
   const summary = el('span', 'selection-summary');
-  const del = el('button', 'pill-btn danger-btn selection-delete-btn', 'Delete');
+  const del = el('button', 'pill-btn danger-btn selection-delete-btn', deleteLabel);
   del.type = 'button';
   del.addEventListener('click', onDelete);
   summary.append(
@@ -328,7 +330,7 @@ function renderSelectionBar(
 
 function clearHistorySelection(): void {
   historySelected.clear();
-  historyAnchor = -1;
+  historyAnchor = '';
 }
 
 function deleteSelectedHistory(): void {
@@ -350,7 +352,7 @@ function deleteSelectedHistory(): void {
 
 function clearDownloadsSelection(): void {
   downloadsSelected.clear();
-  downloadsAnchor = -1;
+  downloadsAnchor = '';
 }
 
 function deleteSelectedDownloads(): void {
@@ -828,7 +830,7 @@ function updateHistoryView(): void {
       historySelected.delete(key);
   }
   if (historySelected.size === 0)
-    historyAnchor = -1;
+    historyAnchor = '';
 
   const updateHistoryFooter = (): void => {
     const footer = document.getElementById('history-footer');
@@ -836,7 +838,7 @@ function updateHistoryView(): void {
       return;
     if (historySelected.size > 0) {
       renderSelectionBar(
-          footer, historySelected.size,
+          footer, historySelected.size, 'Delete',
           () => {
             clearHistorySelection();
             updateHistoryView();
@@ -1116,13 +1118,13 @@ function updateDownloadsView(): void {
       downloadsSelected.delete(guid);
   }
   if (downloadsSelected.size === 0)
-    downloadsAnchor = -1;
+    downloadsAnchor = '';
 
   const footer = document.getElementById('downloads-footer');
   if (footer) {
     if (downloadsSelected.size > 0) {
       renderSelectionBar(
-          footer, downloadsSelected.size,
+          footer, downloadsSelected.size, 'Remove from list',
           () => {
             clearDownloadsSelection();
             updateDownloadsView();

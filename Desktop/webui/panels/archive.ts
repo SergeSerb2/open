@@ -260,7 +260,7 @@ export class ArchiveView {
   deleteSelected(): boolean {
     if (this.selected.size === 0)
       return false;
-    void this.run('archive.delete', {ids: [...this.selected]});
+    this.remove([...this.selected]);
     return true;
   }
 
@@ -559,7 +559,7 @@ export class ArchiveView {
     cancel.addEventListener('click', () => this.select([]));
     const summary = el('span', 'selection-summary archive-selected');
     const del = button('Delete', 'danger-btn selection-delete-btn', () => {
-      void this.run('archive.delete', {ids});
+      this.remove(ids);
     });
     summary.append(
         el('span', 'selection-count', `${count.toLocaleString()} selected`),
@@ -649,10 +649,8 @@ export class ArchiveView {
       void this.pick(this.focused, event.shiftKey);
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
-      if (this.selected.size > 0)
-        void this.run('archive.delete', {ids: [...this.selected]});
-      else
-        this.remove([row.id]);
+      event.stopPropagation();
+      this.remove(this.selected.size > 0 ? [...this.selected] : [row.id]);
     }
   }
 

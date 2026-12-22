@@ -250,6 +250,18 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await waitFor(page, 'document.querySelector("#history-footer .selection-summary")', 'history bar 2');
       await key('Delete', 46);
       await waitFor(page, 'window.__cmds.some(c => c[0] === "history.forget_many" && c[1].items.length === 3)', 'history.forget_many');
+      // A new visit at the top does not move the start of a range.
+      await clickCenter(page, '.history-row:nth-of-type(3) .row-main', 4);
+      const grown = makeModel('history');
+      const data = JSON.parse(grown.payload);
+      const visits = data.history.entries;
+      visits.unshift({...visits[0], id: 'fresh', title: 'Fresh visit', url: 'https://fresh.example/', timestamp_ms: visits[0].timestamp_ms + 1000});
+      grown.payload = JSON.stringify(data);
+      await page.evaluate(`window.send('update', ${JSON.stringify(grown)})`);
+      await waitFor(page, 'document.querySelectorAll(".history-row").length === 5', 'new visit');
+      await clickCenter(page, '.history-row:nth-of-type(5) .row-main', 8);
+      assert.equal(await page.evaluate('document.querySelector("#history-footer .selection-count").textContent'), '2 selected');
+      await key('Escape', 27);
 
       // --- 2. Downloads: Cmd+click, Shift+click, bar text, Escape, Delete, single click ---
       await page.evaluate(`window.send('update', ${JSON.stringify(makeModel('downloads'))})`);
@@ -260,7 +272,7 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await clickCenter(page, '.download-row:nth-of-type(3) .row-main', 8); // Shift
       await waitFor(page, 'document.querySelector("#downloads-footer .selection-summary")', 'downloads bar');
       const dlText = await page.evaluate('document.querySelector("#downloads-footer .selection-summary").textContent.trim()');
-      assert.equal(dlText, '3 selectedDelete');
+      assert.equal(dlText, '3 selectedRemove from list');
       await key('Escape', 27);
       await waitFor(page, '!document.querySelector("#downloads-footer .selection-summary")', 'downloads escape clear');
       await clickCenter(page, '.download-row:nth-of-type(1) .row-main', 4);
@@ -295,6 +307,10 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
       await clickCenter(page, '.archive-row[data-index="2"] .row-main', 8);
       await waitFor(page, 'document.querySelector("#archive-bar .selection-summary")', 'archive bar 2');
       await key('Delete', 46);
+      await waitFor(page, 'document.querySelector("dialog[open]")', 'question before the delete');
+      assert.equal(await page.evaluate('window.__cmds.some(c => c[0] === "archive.delete")'), false);
+      assert.equal(await page.evaluate('document.querySelectorAll("dialog[open]").length'), 1);
+      await clickCenter(page, 'dialog[open] .danger-btn');
       await waitFor(page, 'window.__cmds.some(c => c[0] === "archive.delete" && c[1].ids.length === 3)', 'archive.delete');
     } finally {
       await page?.close();
@@ -302,6 +318,26 @@ export const remote = new Proxy({}, {get: (_, name) => async (...values) => {
     }
   },
 
+  async split_rename_room() {
+    const {openDemo} = await import('./browser.mjs');
+    const page = await openDemo('state=drag', {width: 186, height: 700, scale: 2, reducedMotion: true});
+    try {
+      const widths = await page.evaluate(`(() => {
+        const pane = [...document.querySelectorAll('[data-open=split] > [role=tab]')][0];
+        const label = pane.querySelector('[data-open=tab-label-container]');
+        const before = label.clientWidth;
+        pane.toggleAttribute('editing-label', true);
+        return {before, editing: label.clientWidth, row: pane.parentElement.clientWidth,
+                other: getComputedStyle(pane.nextElementSibling).visibility};
+      })()`);
+      assert.equal(widths.before, 0, JSON.stringify(widths));
+      assert.ok(widths.editing > widths.row * 0.6, JSON.stringify(widths));
+      assert.equal(widths.other, 'hidden');
+      await capture(page, 'split-rename.png');
+    } finally {
+      await page.close();
+    }
+  },
   async collapsed_folder_hover() {
     const {openDemo} = await import('./browser.mjs');
     const page = await openDemo('state=folders', {width: 240, height: 700, scale: 2, reducedMotion: true});

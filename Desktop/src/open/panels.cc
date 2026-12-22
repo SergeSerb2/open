@@ -2963,7 +2963,9 @@ void Panel::HandleLibraryCommand(const std::string& action,
         return std::move(callback).Run(JsonError("invalid-args"));
       for (const auto& val : *guids) {
         if (const auto* g = val.GetIfString()) {
-          if (auto* item = download_manager_->GetDownloadByGuid(*g))
+          auto* item = download_manager_->GetDownloadByGuid(*g);
+          // A running or paused download only stops when the person cancels it.
+          if (item && item->GetState() != download::DownloadItem::IN_PROGRESS)
             item->Remove();
         }
       }

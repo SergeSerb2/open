@@ -1589,6 +1589,15 @@ svg[filled] {
     }
   }
 
+  &:has(> [editing-label]) { position: relative; }
+
+  & > [editing-label] {
+    position: absolute;
+    inset: 0 2px;
+  }
+
+  &:has(> [editing-label]) > :not([editing-label]) { visibility: hidden; }
+
   @container (width < 76px) {
     & [data-open='tab-content'] {
       justify-content: center;

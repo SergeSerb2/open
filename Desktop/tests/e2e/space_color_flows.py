@@ -207,6 +207,16 @@ def exercise(browser, fixtures, out_dir):
         document.querySelector('[data-action=done]').click();
     })()""")
     wait_until(lambda: not picker_open(), what="second picker to close")
+
+    # Another Space right after a change, before the timed save: the picker saves and closes.
+    before = space_theme(second)
+    open_via_command_bar()
+    wait_until(picker_open, what="picker to open before the Space change")
+    picker_eval("document.querySelector('[data-cloth=Morning]').click()")
+    call("space.activate", window=window, space=home)
+    wait_until(lambda: not picker_open(), what="picker to close with the Space change")
+    assert space_theme(second) != before, "the change before the Space switch was lost"
+    call("space.activate", window=window, space=second)
     second_theme = space_theme(second)
 
     # 5. Two-color Space swipe: scroll pager halfway between home and second, verify live seam matches.
