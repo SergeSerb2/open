@@ -71,7 +71,7 @@ std::optional<std::string> FaviconForTab(tabs::TabInterface* tab) {
   if (entry && entry->GetFavicon().valid &&
       !entry->GetFavicon().url.is_empty() &&
       tab->GetURL().SchemeIsHTTPOrHTTPS()) {
-    return "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
+    return "chrome://favicon2/?size=16&forceEmptyDefaultFavicon=1&pageUrl=" +
            base::EscapeQueryParamValue(tab->GetURL().spec(), false);
   }
   return std::nullopt;

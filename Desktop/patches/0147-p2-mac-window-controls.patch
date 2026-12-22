@@ -1,0 +1,100 @@
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state.h
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state.h
+@@ -16,7 +16,11 @@
+ #endif
+ // TODO(crbug.com/465833741): Replace constant with derived value based on
+ // caption buttons.
++#if BUILDFLAG(IS_MAC)
++inline constexpr int kVerticalTabStripUncollapsedMinWidth = 169;
++#else
+ inline constexpr int kVerticalTabStripUncollapsedMinWidth = 126;
++#endif
+ // TODO(crbug.com/465832180): Replace constant based width final max width for
+ // view.
+ inline constexpr int kVerticalTabStripUncollapsedMaxWidth = 400;
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -1372,7 +1372,15 @@
+     const bool horizontal = mode.horizontal && !placement.over_page;
+     constexpr int kGap = 8;
+     constexpr int kPadding = 5;
+-    const int width = vertical_tab_strip_bounds.width();
++    int width = vertical_tab_strip_bounds.width();
++#if BUILDFLAG(IS_MAC)
++    const auto caption =
++        browser_params.leading_exclusion.ContentWithPadding();
++    // A floating header contains the navigation controls even when the
++    // docked layout uses an icon rail.
++    if (placement.card)
++      width = std::max(width, tabs::kVerticalTabStripUncollapsedMinWidth);
++#endif
+     const gfx::Rect client = views().browser_view->GetLocalBounds();
+     if (auto it = layout.children.find(views().vertical_tab_strip_top_corner);
+         it != layout.children.end()) {
+@@ -1388,6 +1396,11 @@
+     strip.bounds = gfx::Rect(mode.right ? client.width() - width - rim : rim,
+                              rim, width, client.height() - 2 * rim);
+     strip.visibility = !mode.little && !mode.welcome;
++#if BUILDFLAG(IS_MAC)
++    if (horizontal && !mode.right)
++      strip.bounds.Inset(gfx::Insets::TLBR(base::ClampCeil(caption.height()),
++                                           0, 0, 0));
++#endif
+ 
+     auto& top = layout.children.at(views().top_container);
+     top.bounds = gfx::Rect(strip.bounds.x() + kPadding,
+@@ -1440,6 +1453,12 @@
+                                    mode.right ? sidebar : outer));
+       if (horizontal)
+         page.Inset(gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
++#if BUILDFLAG(IS_MAC)
++      // The caption stays on the left when the sidebar is on the right.
++      // Reserve its own title strip above both page and side panel.
++      else if (mode.right && !mode.welcome)
++        page.Inset(gfx::Insets::TLBR(base::ClampCeil(caption.height()), 0, 0, 0));
++#endif
+       if (mode.little) {
+         page = client;
+         page.Inset(gfx::Insets::TLBR(52, kGap, kGap, kGap));
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1578,9 +1578,12 @@
+         if (child != address)
+           child->SetVisible(false);
+       }
+-      const int left = frame.urlbar_only ? 8 : 48;
++      int left = frame.urlbar_only ? 8 : 48;
++#if BUILDFLAG(IS_MAC)
++      left += open_desktop::CaptionWidth(browser_view_);
++#endif
+       const int right = frame.urlbar_only ? 46 : 210;
+-      address->SetBounds(left, 7, width() - left - right, 38);
++      address->SetBounds(left, 7, std::max(0, width() - left - right), 38);
+       location_bar_view_->SetBounds(0, 0, address->width(), 38);
+       return;
+     }
+@@ -1609,8 +1612,22 @@
+       v->SetBounds(x, y, w, h);
+       v->DeprecatedLayoutImmediately();
+     };
+-    place(app_menu_button_, 0, top_y, btn, btn, true);
+-    place(sidebar_toggle_, btn, top_y, std::max(0, width() - btn), btn, true);
++    int start = 0;
++    bool show_menu = true;
++#if BUILDFLAG(IS_MAC)
++    const auto mode = open_desktop::GetFrameMode(browser_view_);
++    const auto placement = open_desktop::GetSidebarPlacement(browser_view_);
++    if (!browser_view_->IsFullscreen() &&
++        (!mode.right || (mode.horizontal && !placement.over_page))) {
++      start = std::max(0, open_desktop::CaptionWidth(browser_view_) -
++                              browser_view_->top_container()->x());
++    }
++    show_menu = width() - start >= btn + (in_split ? btn : btn + 88);
++#endif
++    place(app_menu_button_, start, top_y, btn, btn, show_menu);
++    if (show_menu)
++      start += btn;
++    place(sidebar_toggle_, start, top_y, std::max(0, width() - start), btn, true);
+     open_desktop::UpdateTopRowControls(sidebar_toggle_, in_split);
+     int ext_w = 0;
+     if (extensions_container_ && extensions_container_->GetVisible()) {

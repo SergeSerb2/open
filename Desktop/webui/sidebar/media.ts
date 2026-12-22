@@ -9,6 +9,7 @@
 // Changes: XUL elements become HTML with data-open names; all button icons are
 // our own recreated inline SVGs (hard rule 1).
 
+import { setIcon } from "./favicon.js";
 import type { MediaBarState, MediaCard, SidebarActions } from "./model.js";
 
 const kSvgNs = "http://www.w3.org/2000/svg";
@@ -407,9 +408,7 @@ export function mountMediaControls(actions: SidebarActions): MediaControlsHandle
     node.titleEl.textContent = data.title;
     node.artistEl.textContent = data.artist;
 
-    node.faviconEl.toggleAttribute("blank", data.favicon === null);
-    node.faviconEl.style.backgroundImage =
-      data.favicon === null ? "" : `url(${JSON.stringify(data.favicon)})`;
+    setIcon(node.faviconEl, data.favicon);
 
     node.prevBtn.disabled = !data.canPrev;
     node.playPauseBtn.disabled = !data.canPlayPause;

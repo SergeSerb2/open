@@ -93,7 +93,7 @@ std::optional<std::string> Favicon(const GURL& url) {
   if (!url.SchemeIsHTTPOrHTTPS()) {
     return std::nullopt;
   }
-  return "chrome://favicon2/?size=16&scale_factor=2x&page_url=" +
+  return "chrome://favicon2/?size=16&forceEmptyDefaultFavicon=1&pageUrl=" +
          base::EscapeQueryParamValue(url.spec(), false);
 }
 

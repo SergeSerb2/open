@@ -36,6 +36,8 @@
 #include "base/version_info/version_info.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ui/view_ids.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_restore.h"
@@ -189,6 +191,9 @@ constexpr Command kCommands[] = {
     {"window.close", "window:i"},
     {"sidebar.tree", "window:i"},
     {"ui.layout", "window:i"},
+#if BUILDFLAG(IS_MAC)
+    {"sidebar.minimum_width", "window:i"},
+#endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
@@ -745,6 +750,14 @@ void Layout(Window* window, Reply reply) {
   else
     add("toolbar", view->toolbar());
   add("urlbar", view->GetLocationBarView());
+#if BUILDFLAG(IS_MAC)
+  auto* toolbar = view->toolbar();
+  add("menu", toolbar->GetViewByID(VIEW_ID_APP_MENU));
+  add("toggle", toolbar->GetViewByID(kToggleButtonId));
+  add("back", toolbar->GetViewByID(kBackButtonId));
+  add("forward", toolbar->GetViewByID(kForwardButtonId));
+  add("reload", toolbar->GetViewByID(kReloadButtonId));
+#endif
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
   add("infobar", view->infobar_container());
@@ -763,6 +776,10 @@ void Layout(Window* window, Reply reply) {
                              .Set("width", client.width())
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
+#if BUILDFLAG(IS_MAC)
+  reply_layout.Set("buttons", WindowButtonFrames(view))
+      .Set("fullscreen", view->IsFullscreen());
+#endif
   auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
     reply_layout.Set("missing", List().Append("regions.tab:*"));
@@ -2915,6 +2932,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "sidebar.tree") {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
+#if BUILDFLAG(IS_MAC)
+  if (cmd == "sidebar.minimum_width") {
+    tabs::VerticalTabStripStateController::From(window)->SetUncollapsedWidth(
+        tabs::kVerticalTabStripUncollapsedMinWidth);
+    return std::move(reply).Run(Success());
+  }
+#endif
   if (cmd == "ui.layout") {
     return Layout(window, std::move(reply));
   }

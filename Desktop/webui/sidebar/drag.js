@@ -36,8 +36,6 @@ class Card {
     outer = el("drag-card");
     box = el("drag-card-box");
     tab;
-    x = 0;
-    y = 0;
     constructor(row, count, grabX, grabY, width, height) {
         this.grabX = grabX;
         this.grabY = grabY;
@@ -69,13 +67,15 @@ class Card {
         }
         this.box.style.width = `${width}px`;
         this.box.style.height = `${height}px`;
-        // The pointer keeps its share of the size, so it stays on the card.
-        this.box.style.translate = `${-this.grabX * width / this.width}px ${-this.grabY * height / this.height}px`;
     }
-    follow(x, y) {
-        this.x = x;
-        this.y = y;
-        this.outer.style.translate = `${x}px ${y}px`;
+    follow(x, y, bounds) {
+        // Clamp only the picture. Percentages follow its animated size between
+        // a tile and a row. Leave room for the scale and the stack badge.
+        const inset = 8;
+        this.box.style.maxWidth = `${bounds.width - 2 * inset}px`;
+        const dx = `clamp(${bounds.left + inset}px, ${x}px - ${100 * this.grabX / this.width}%, ${bounds.right - inset}px - 100%)`;
+        const dy = `clamp(${bounds.top + inset}px, ${y}px - ${100 * this.grabY / this.height}%, ${bounds.bottom - inset}px - 100%)`;
+        this.outer.style.translate = `${dx} ${dy}`;
     }
     get rect() {
         return this.box.getBoundingClientRect();
@@ -87,7 +87,7 @@ class Card {
         if (!reducedMotion.matches) {
             const end = icon?.getBoundingClientRect();
             const frames = rect ? [{}, { translate: `${rect.left - from.left}px ${rect.top - from.top}px` }]
-                : end ? [{}, { translate: `${end.left + end.width / 2 - this.x}px ${end.top + end.height / 2 - this.y}px`, scale: 0.2, opacity: 0 }]
+                : end ? [{}, { translate: `${end.left + end.width / 2 - from.left - from.width / 2}px ${end.top + end.height / 2 - from.top - from.height / 2}px`, scale: 0.2, opacity: 0 }]
                     : [{}, { opacity: 0 }];
             await this.outer.animate(frames, { ...kMotion, composite: rect || end ? "add" : "replace", fill: "forwards" }).finished.catch(() => { });
         }
@@ -221,7 +221,7 @@ export class TabDrag {
         }
         session.x = event.clientX;
         session.y = event.clientY;
-        session.card.follow(session.x, session.y);
+        session.card.follow(session.x, session.y, this.bounds);
         if (this.actions.dragOut && this.isOut(event)) {
             void this.leave(event);
         }
@@ -278,7 +278,7 @@ export class TabDrag {
         this.swallowClick = true;
         sidebar.setPointerCapture(event.pointerId);
         this.layer.append(card.outer);
-        card.follow(event.clientX, event.clientY);
+        card.follow(event.clientX, event.clientY, this.bounds);
         this.aim();
     }
     begin(start) {
