@@ -191,13 +191,10 @@ class Page::Download : public content::DownloadManager::Observer,
       item_{this};
 };
 
-Page::Page(content::WebContents* contents)
-    : content::WebContentsObserver(contents) {}
+Page::Page(Session& session, content::WebContents* contents)
+    : content::WebContentsObserver(contents), session_(session) {}
 
 Page::~Page() {
-  if (auto* control = reply_ ? FindControl() : nullptr) {
-    control->SetRunning(false);
-  }
   if (picker_) {
     picker_->ListenerDestroyed();
   }
@@ -317,19 +314,22 @@ void Page::Handle(Dict message) {
     if (found.empty()) {
       return;
     }
-    Call call = std::move(found.mapped());
-    if (call.next.IsCancelled()) {
-      return;  // An answer to an earlier command.
-    }
-    if (message.contains("error") && !call.error.empty()) {
-      return Fail(std::move(call.error));
-    }
     auto* result = message.FindDict("result");
-    return std::move(call.next).Run(result ? std::move(*result) : Dict());
+    return OnReply(std::move(found.mapped()), result);
   }
   if (const auto* method = message.FindString("method")) {
     HandleEvent(*method, Text(message, "sessionId"), Child(message, "params"));
   }
+}
+
+void Page::OnReply(Call call, Dict* result) {
+  if (call.next.IsCancelled()) {
+    return;  // An answer to an earlier command.
+  }
+  if (!result && !call.error.empty()) {
+    return Fail(std::move(call.error));
+  }
+  std::move(call.next).Run(result ? std::move(*result) : Dict());
 }
 
 void Page::HandleEvent(std::string_view method,
@@ -341,9 +341,21 @@ void Page::HandleEvent(std::string_view method,
       Prepare(sessions_.back());
     }
   } else if (method == "Target.detachedFromTarget") {
-    std::erase(sessions_, Text(params, "sessionId"));
-    preparing_[Text(params, "sessionId")] = 1;
-    OnPrepared(Text(params, "sessionId"), Dict());
+    const std::string gone = Text(params, "sessionId");
+    std::erase(sessions_, gone);
+    preparing_[gone] = 1;
+    OnPrepared(gone, Dict());
+    // Nobody answers these any more.
+    std::vector<Call> lost;
+    for (auto& call : calls_) {
+      if (call.second.session == gone) {
+        lost.push_back(std::move(call.second));
+      }
+    }
+    std::erase_if(calls_, [](const auto& call) { return !call.second.next; });
+    for (auto& call : lost) {
+      OnReply(std::move(call), nullptr);
+    }
   } else if (method == "Page.frameNavigated") {
     Forget(Text(Child(params, "frame"), "id"));
   } else if (method == "Page.frameDetached") {
@@ -376,8 +388,7 @@ void Page::HandleEvent(std::string_view method,
     }
   } else if (method == "WebMCP.toolResponded" && !invocation_.empty() &&
              Text(params, "invocationId") == invocation_) {
-    control().EndAction(/*mute=*/false);  // The Yes was for this call.
-    control().Extend();
+    Control::End(*action_, /*mute=*/false);  // The Yes was for this call.
     if (Text(params, "status") != "Completed") {
       return Fail("page_tool_failed");
     }
@@ -409,7 +420,7 @@ void Page::Send(const std::string& session,
   if (!session.empty()) {
     message.Set("sessionId", session);
   }
-  calls_[id] = {std::move(next), std::move(error)};
+  calls_[id] = {session, std::move(next), std::move(error)};
   const std::string json = base::WriteJson(message).value_or("");
   host_->DispatchProtocolMessage(this, base::as_byte_span(json));
 }
@@ -422,7 +433,7 @@ void Page::Run(const std::string& command, const Dict& args, Reply reply) {
     return Fail("dialog_open");
   }
   StartTimeout();
-  control().SetRunning(true);
+  control().SetRunning(*session_, true);
   sleep_.Stop();
   if (!awake_) {
     awake_ = web_contents()->IncrementCapturerCount(
@@ -546,7 +557,7 @@ void Page::Finish(Dict result) {
   invocation_.clear();
   pressing_ = false;
   held_.reset();
-  acted_ = false;
+  action_.reset();
   asked_ = 0;
   allowed_.reset();
   ClosePrompt();
@@ -564,7 +575,7 @@ void Page::Finish(Dict result) {
     }
   }
   if (auto* control = FindControl()) {
-    control->SetRunning(false);
+    control->SetRunning(*session_, false);
   }
   if (picker_) {
     std::exchange(picker_, nullptr)->ListenerDestroyed();
@@ -588,7 +599,7 @@ void Page::Done(Dict) {
 }
 
 void Page::Settle(Dict result) {
-  control().Extend();
+  action_->Extend();
   content::GetUIThreadTaskRunner({})->PostDelayedTask(
       FROM_HERE, Then(&Page::Report, std::move(result)),
       base::Milliseconds(30));
@@ -599,10 +610,8 @@ void Page::Report(Dict result) {
     timeout_.Stop();
     return control().WhenFree(Then(&Page::Report, std::move(result)));
   }
-  auto* session = control().session();
-  const std::string refusal = session ? session->TakeRefusal() : "";
-  if (!refusal.empty()) {
-    return Fail(refusal);
+  if (std::string refusal = session_->TakeRefusal(); !refusal.empty()) {
+    return Fail(std::move(refusal));
   }
   Finish(std::move(result));
 }
@@ -621,12 +630,12 @@ void Page::Fail(std::string code) {
          base::DoNothing(), "");
   }
   // After the person answered the page's own dialog, the action goes on.
-  if (auto* control = acted_ && code != "dialog_open" ? FindControl()
-                                                      : nullptr) {
-    const bool mute = code == "timeout" || code == "cancelled";
-    control->EndAction(mute);
-    if (mute && control->session()) {
-      control->session()->TakeRefusal();
+  if (action_ && code != "dialog_open") {
+    const bool mute =
+        code == "timeout" || code == "cancelled" || code == "stopped";
+    Control::End(*action_, mute);
+    if (mute) {
+      session_->TakeRefusal();
     }
   }
   Finish(Dict());
@@ -911,8 +920,20 @@ void Page::Shoot(Dict metrics) {
                             .Set("scale", std::min(1.0, 1024 / width))),
        Then(
            [](Page* page, Dict result) {
-             page->Finish(Dict().Set("image", Text(result, "data")));
+             page->CheckCovers(0, Text(result, "data"));
            }));
+}
+
+void Page::CheckCovers(size_t index, std::string image) {
+  if (index >= covered_.size()) {
+    return Finish(Dict().Set("image", std::move(image)));
+  }
+  Script(covered_[index], "cover", base::Value("check"), /*by_value=*/true,
+         Then(
+             [](Page* page, size_t index, std::string image, Dict) {
+               page->CheckCovers(index + 1, std::move(image));
+             },
+             index, std::move(image)));
 }
 
 // --- Acting ---
@@ -1098,7 +1119,7 @@ void Page::Pressed() {
   if (!download_) {
     return Settle(Dict());
   }
-  control().Extend();
+  action_->Extend();
   content::GetUIThreadTaskRunner({})->PostDelayedTask(
       FROM_HERE, Then(&Page::ExpectDownload), base::Seconds(5));
 }
@@ -1153,8 +1174,9 @@ void Page::InspectTop(std::string session, Next next, Dict facts, Dict top) {
                             .Set("pierce", true),
                         page->Then(
                             [](Page*, Next next, Dict facts, Dict result) {
-                              facts.Set("hidden",
-                                        HasClosedPart(Child(result, "node")));
+                              if (HasClosedPart(Child(result, "node"))) {
+                                facts.Set("hidden", true);
+                              }
                               std::move(next).Run(std::move(facts));
                             },
                             std::move(next), std::move(facts)),
@@ -1264,6 +1286,7 @@ Page::Step Page::Judge(std::string_view ask,
       label.empty() ? "a control without a name" : Quote(label);
   step.ask = base::StrCat({ask, name});
   step.done = base::StrCat({done, name});
+  step.session = on.session;
   step.site = OriginOf(on.frame);
   step.to = step.site;
   const auto top =
@@ -1326,15 +1349,13 @@ Deed Page::Scrolled() const {
 }
 
 bool Page::Begin(Deed deed, base::TimeDelta window) {
-  auto* session = control().session();
   auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
   // The person can move the tab away while a question is open.
-  if (!session || !tab || !session->InScope(tab)) {
+  if (!tab || !session_->InScope(tab)) {
     Fail("no_tab");
     return false;
   }
-  acted_ = true;
-  control().Begin(std::move(deed), window);
+  action_ = control().Begin(std::move(deed), window);
   return true;
 }
 
@@ -1346,9 +1367,7 @@ void Page::Decide(Step step, base::OnceClosure next, base::OnceClosure again) {
                                    std::move(next), std::move(again)));
   }
   StartTimeout();
-  auto* session = control().session();
-  if (std::string refusal = session ? session->TakeRefusal() : "";
-      !refusal.empty()) {
+  if (std::string refusal = session_->TakeRefusal(); !refusal.empty()) {
     return Fail(std::move(refusal));
   }
   const bool allowed = allowed_ == step;
@@ -1364,7 +1383,7 @@ void Page::Decide(Step step, base::OnceClosure next, base::OnceClosure again) {
   }
   Question question;
   question.title =
-      base::StrCat({"Let “", control().name(), "” ", step.ask, "?"});
+      base::StrCat({"Let “", session_->name(), "” ", step.ask, "?"});
   question.text = step.about;
   question.text.push_back(step.reason);
   if (step.to) {
@@ -1386,9 +1405,7 @@ void Page::AskPerson(Question question, base::OnceCallback<void(Answer)> next) {
   // The question has its own limit.
   timeout_.Stop();
   asking_ = true;
-  if (auto* session = control().session()) {
-    session->ShowWaiting();
-  }
+  session_->ShowWaiting();
   Enqueue(Then(&Page::ShowQuestion, std::move(question), std::move(next)));
 }
 
@@ -1450,7 +1467,7 @@ void Page::Type(std::string text, Target control) {
 }
 
 void Page::Focus(std::string text, Target control) {
-  this->control().AddTyped(text);
+  action_->AddTyped(text);
   Script(control, "type", base::Value(text), /*by_value=*/true,
          Then(
              [](Page* page, std::string text, std::string session,
@@ -1481,7 +1498,7 @@ void Page::PressKey(std::string name, int modifiers) {
       &Page::FindFocus, name,
       Then(
           [](Page* page, std::string name, int modifiers, Step step) {
-            auto next = page->Then(&Page::Key, std::string(), name, modifiers,
+            auto next = page->Then(&Page::Key, step.session, name, modifiers,
                                    std::optional(step));
             page->Decide(std::move(step), std::move(next),
                          page->Then(&Page::PressKey, name, modifiers));
@@ -1539,7 +1556,6 @@ void Page::OnFocus(std::string name,
   std::move(next).Run(std::move(step));
 }
 
-// Without a `step`, the key is one that presses nothing.
 void Page::Key(const std::string& session,
                std::string name,
                int modifiers,
@@ -1551,15 +1567,21 @@ void Page::Key(const std::string& session,
   event.Set("windowsVirtualKeyCode", key->code);
   event.Set("modifiers", modifiers);
   Dict text = event.Clone().Set("type", "char").Set("text", key->text);
-  held_ = Held{session, "Input.dispatchKeyEvent",
-               event.Clone().Set("type", "keyUp")};
+  Dict release = event.Clone().Set("type", "keyUp");
   event.Set("type", "rawKeyDown");
+  // Space presses a button when it goes up. It goes up only here, never
+  // because the command ended.
+  if (!step || name != "Space") {
+    held_ = Held{session, "Input.dispatchKeyEvent", release.Clone()};
+  }
   pressing_ = true;
-  auto up = Then([](Page* page, Dict) {
-    Held held = std::move(*std::exchange(page->held_, std::nullopt));
-    page->Send(held.session, held.method, std::move(held.event),
-               page->Then(&Page::Done));
-  });
+  auto up = Then(
+      [](Page* page, std::string session, Dict release, Dict) {
+        page->held_.reset();
+        page->Send(session, "Input.dispatchKeyEvent", std::move(release),
+                   page->Then(&Page::Done));
+      },
+      session, std::move(release));
   if (!step || key->text.empty()) {
     return Send(session, "Input.dispatchKeyEvent", std::move(event),
                 std::move(up));
@@ -1575,7 +1597,10 @@ void Page::Key(const std::string& session,
                            [](Page* page, Step step, std::string session,
                               Dict text, Next up, Step now) {
                              if (!now.IsSame(step)) {
-                               return std::move(up).Run(Dict());
+                               // Space went nowhere, so it does not go up.
+                               return page->held_
+                                          ? std::move(up).Run(Dict())
+                                          : page->Settle(Dict());
                              }
                              page->Send(session, "Input.dispatchKeyEvent",
                                         std::move(text), std::move(up));
@@ -1665,9 +1690,8 @@ void Page::PickFiles(Target field) {
 // names.
 void Page::ShowPicker(Target field, Dict state) {
   field_ = field;
-  if (auto* session = control().session()) {
-    session->ShowWaiting();
-  }
+  timeout_.Stop();  // It opens for the person, who can take any time.
+  session_->ShowWaiting();
   picker_ = ui::SelectFileDialog::Create(
       this, std::make_unique<ChromeSelectFilePolicy>(web_contents()));
   const GURL page = web_contents()->GetLastCommittedURL();
@@ -1676,7 +1700,7 @@ void Page::ShowPicker(Target field, Dict state) {
           ? ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE
           : ui::SelectFileDialog::SELECT_OPEN_FILE,
       base::UTF8ToUTF16(base::StrCat(
-          {"Choose what ", control().name(), " can upload to ",
+          {"Choose what ", session_->name(), " can upload to ",
            SiteName(OriginOf(field.frame))})),
       base::FilePath(), nullptr, 0, base::FilePath::StringType(),
       web_contents()->GetTopLevelNativeWindow(), &page);
@@ -1695,6 +1719,7 @@ void Page::FileSelectionCanceled() {
 }
 
 void Page::SetFiles(const std::vector<ui::SelectedFileInfo>& files) {
+  StartTimeout();
   ListValue paths;
   for (const auto& file : files) {
     paths.Append(file.path().AsUTF8Unsafe());
@@ -1770,14 +1795,13 @@ void Page::CallTool(std::string id, base::Value input) {
   const std::string name = Text(tool->second, "name");
   // The page can say that a tool always needs the question.
   const std::string grant = GrantFor(tool->second);
-  auto* session = control().session();
-  if (!grant.empty() && session && session->Allows(grant)) {
+  if (!grant.empty() && session_->Allows(grant)) {
     return StartTool(tool->second.Clone(), std::move(input));
   }
   const std::string site = SiteName(OriginOf(Text(tool->second, "frameId")));
   Question question;
   question.title =
-      base::StrCat({"Let “", control().name(), "” use the page tool ",
+      base::StrCat({"Let “", session_->name(), "” use the page tool ",
                     Quote(name), "?"});
   question.text = {
       "Site: " + site,
@@ -1793,9 +1817,8 @@ void Page::CallTool(std::string id, base::Value input) {
             Then(
                 [](Page* page, std::string grant, Dict tool,
                    base::Value input, Answer answer) {
-                  auto* session = page->control().session();
-                  if (answer.remember && session) {
-                    session->Allow(grant);
+                  if (answer.remember) {
+                    page->session_->Allow(grant);
                   }
                   page->StartTool(std::move(tool), std::move(input));
                 }, grant, tool->second.Clone(), std::move(input)));

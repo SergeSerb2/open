@@ -10,6 +10,7 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -62,16 +63,27 @@ struct Deed {
   std::vector<Approval> approvals;
 };
 
-// The last thing that an agent did. A tab shares it with the tabs that it
-// opens, so a page cannot leave the check through a new tab.
+// One thing that an agent does in a tab, and all that belongs to it: who does
+// it, what the person allowed, and how long requests are its doing. A tab
+// shares it with the tabs that it opens, so a page cannot leave the check
+// through a new tab. The next thing is a new object.
 struct Action : base::RefCounted<Action> {
-  Action();
+  explicit Action(Session& session);
+  // A new action of the same agent.
+  explicit Action(const Action& last);
+
+  // The input is done. The window starts here.
+  void Extend();
+  void AddTyped(std::string text);
+
+  const std::string agent;  // An id.
+  const std::string name;
+  const base::WeakPtr<Session> session;  // Null after the agent left.
 
   Deed deed;
   bool over = false;  // The person said no, or nobody waits any more.
   int questions = 0;
   base::TimeTicks until;
-  base::WeakPtr<Session> session;
   std::set<url::SchemeHostPort> sites;  // Of all frames since the action.
   std::deque<std::string> typed;
 
@@ -109,40 +121,43 @@ class Control : public content::WebContentsObserver,
   // Then a page cannot wait for the end of the connection.
   bool held() const { return holder_ == Holder::kAgent; }
   bool paused() const { return holder_ == Holder::kPerson; }
-  const std::string& agent() const { return agent_; }  // An id.
-  const std::string& name() const { return name_; }
-  Session* session() const { return session_.get(); }
+  // True if this agent used the tab last.
+  bool IsOf(const std::string& agent) const;
   // The agent just acted, so a request is its doing.
   bool recent() const {
     return held() && base::TimeTicks::Now() <= action_->until;
   }
-  // One agent at a time works in a tab, and nobody while it asks.
+  // One agent at a time works in a tab, until its last action cannot send
+  // anything more. Nobody works in it while the action asks.
   bool Busy(const Session& session) const;
-  void SetRunning(bool running);
-  // True if this agent's action waits for the person.
-  bool AsksFor(const Session& session) const;
+  // A command of this agent starts or ends. The end of an agent's command does
+  // not end the command of the next agent.
+  void SetRunning(const Session& session, bool running);
 
   // The agent is about to act. For `window`, changing requests are its doing.
-  void Begin(Deed deed, base::TimeDelta window = base::Seconds(5));
-  // The input is done. The window starts here.
-  void Extend();
-  // The command ended early, and its approvals with it. After `mute`, what the
-  // page still sends ends in silence.
-  void EndAction(bool mute);
-  void AddTyped(std::string text);
+  scoped_refptr<Action> Begin(Deed deed,
+                              base::TimeDelta window = base::Seconds(5));
+  // The command ended, and the approvals of its action with it. After `mute`,
+  // what the page still sends ends in silence.
+  static void End(Action& action, bool mute);
   // Lines for a question: what the agent typed.
   std::vector<std::string> TypedText() const;
 
   // Decides about one request. A pass uses up the approval that covers it.
   Verdict Check(const Change& change);
+  // The person said no to this address, or to all of the action. This is for a
+  // redirect on the same site, where the first request had its decision.
+  bool Refuses(const Change& change) const;
   // Runs `done` later with the person's answer, or with false if the tab or its
   // page goes away. A request must hold no other way out.
   void Ask(Change change, base::OnceCallback<void(bool)> done);
-  bool asking() const { return !waiting_.empty(); }
-  // Runs later, when a question or a command ended. Then look again.
+  // True while the action waits for the person, here or in a tab that it
+  // shares.
+  bool asking() const;
+  // Runs later, when the tab can be free. Then look again.
   void WhenFree(base::OnceClosure next);
   // Ends the action and everything that waits.
-  void Refuse(std::string code);
+  void Refuse(const std::string& code);
 
   base::WeakPtr<Control> GetWeakPtr() { return weak_.GetWeakPtr(); }
 
@@ -157,6 +172,13 @@ class Control : public content::WebContentsObserver,
 
   explicit Control(content::WebContents* contents);
 
+  struct Ruling {
+    Verdict verdict;
+    std::string code;                      // For the agent.
+    raw_ptr<Approval> approval = nullptr;  // It covers the request.
+  };
+  // Changes nothing.
+  Ruling Judge(const Change& change) const;
   // True if a site permission can cover it.
   bool IsOrdinary(const Change& change) const;
   void Tell(std::string code);
@@ -164,6 +186,8 @@ class Control : public content::WebContentsObserver,
   void ShowQuestion(base::ScopedClosureRunner turn);
   void OnAnswer(Answer answer);
   void ClosePrompt();
+  // Ends the action in all its tabs.
+  static void Stop(Action& action, const std::string& code);
   // Ends the requests that wait, without a person's No.
   void Drop(std::string code);
   void RunNext();
@@ -184,11 +208,8 @@ class Control : public content::WebContentsObserver,
                            bool renderer_initiated) override;
 
   Holder holder_ = Holder::kNobody;
-  std::string agent_;
-  std::string name_;
-  base::WeakPtr<Session> session_;
   bool running_ = false;
-  scoped_refptr<Action> action_;
+  scoped_refptr<Action> action_;  // Null until an agent uses the tab.
 
   std::deque<Waiting> waiting_;
   bool queued_ = false;

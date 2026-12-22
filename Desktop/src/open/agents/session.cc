@@ -172,7 +172,7 @@ void Session::OnLine(std::string line) {
     return End();
   }
   if (Text(*request, "cmd") == "cancel") {
-    return Cancel(request->FindInt("id").value_or(0), /*pressed=*/false);
+    return Cancel(request->FindInt("id").value_or(0));
   }
   waiting_.push_back(std::move(*request));
   Next();
@@ -206,7 +206,7 @@ void Session::Next() {
 
 // Nobody waits for the running command any more. This only takes back: it
 // closes the command's question and refuses what waited for the answer.
-void Session::Cancel(int id, bool pressed) {
+void Session::Cancel(int id) {
   if (!Runs(id)) {
     return;
   }
@@ -217,25 +217,7 @@ void Session::Cancel(int id, bool pressed) {
   if (!allowed_) {
     return;  // The person just said yes. The answer has the key.
   }
-  const auto page = pages_.find(target_);
-  if (page != pages_.end() && page->second->pressing() && !pressed) {
-    // What reached the page is not undone, so the button also goes up.
-    content::GetUIThreadTaskRunner({})->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&Session::Cancel, weak_.GetWeakPtr(), id,
-                       /*pressed=*/true),
-        base::Milliseconds(100));
-    return;
-  }
-  if (auto* tab = FindTab(target_)) {
-    // Another agent's question in this tab stays.
-    auto* control = Control::FromWebContents(tab->GetContents());
-    if (control && control->AsksFor(*this)) {
-      control->Refuse("cancelled");
-      TakeRefusal();  // The next command has nothing to do with it.
-    }
-  }
-  if (page != pages_.end()) {
+  if (const auto page = pages_.find(target_); page != pages_.end()) {
     page->second->Fail("cancelled");
   }
   Respond(id, base::unexpected("cancelled"));
@@ -270,9 +252,13 @@ void Session::End() {
   if (std::exchange(ended_, true)) {
     return;
   }
+  // Releases what is down, uncovers what is covered, and refuses what waits.
+  // The pages live a moment longer, so that this reaches the tabs.
+  for (const auto& page : pages_) {
+    page.second->Fail("stopped");
+  }
   weak_.InvalidateWeakPtrs();
   ClosePrompt();
-  pages_.clear();
   if (std::exchange(allowed_, false)) {
     SaveUse();
     ShowChange();
@@ -562,7 +548,7 @@ std::vector<Control*> Session::Paused() const {
     for (auto* tab : SidebarTabs(window)) {
       auto* control = Control::FromWebContents(tab->GetContents());
       if (control && control->paused() && InScope(tab) &&
-          (control->agent() == id_ ||
+          (control->IsOf(id_) ||
            pages_.contains(OpenTabData::Id(tab)))) {
         paused.push_back(control);
       }
@@ -572,6 +558,7 @@ std::vector<Control*> Session::Paused() const {
 }
 
 void Session::Lower() {
+  Control::RefuseAll(id_);
   for (const auto& page : pages_) {
     page.second->Fail(MayAct() ? "needs_full" : "needs_interact");
   }
@@ -667,7 +654,7 @@ void Session::Dispatch(const std::string& command,
   }
   auto& page = pages_[id];
   if (!page || page->web_contents() != contents) {
-    page = std::make_unique<Page>(contents);
+    page = std::make_unique<Page>(*this, contents);
   }
   SetCurrent(id);
   if (!Control::For(contents).Take(*this)) {
@@ -803,16 +790,23 @@ void Session::Arrive(content::WebContents* contents,
                      std::string id,
                      bool created,
                      Reply reply) {
-  Control::For(contents).Take(*this);
+  auto& control = Control::For(contents);
+  control.Take(*this);
+  control.SetRunning(*this, true);
+  target_ = id;  // A cancel has to find a new tab too.
   if (!pages_.contains(id)) {
-    pages_[id] = std::make_unique<Page>(contents);
+    pages_[id] = std::make_unique<Page>(*this, contents);
   }
   SetCurrent(id);
   Arrival::Wait(
       contents,
       base::BindOnce(
-          [](base::WeakPtr<Session> session, std::string id, bool created,
-             Reply reply, std::string error) {
+          [](base::WeakPtr<Session> session, base::WeakPtr<Control> control,
+             int command, std::string id, bool created, Reply reply,
+             std::string error) {
+            if (control && session && session->Runs(command)) {
+              control->SetRunning(*session, false);
+            }
             auto* tab = session ? session->FindTab(id) : nullptr;
             if (!tab) {
               return std::move(reply).Run(base::unexpected("no_tab"));
@@ -826,7 +820,8 @@ void Session::Arrive(content::WebContents* contents,
             }
             std::move(reply).Run(session->Describe(tab));
           },
-          weak_.GetWeakPtr(), id, created, std::move(reply)));
+          weak_.GetWeakPtr(), control.GetWeakPtr(), command_, id, created,
+          std::move(reply)));
 }
 
 }  // namespace open_desktop::agents
