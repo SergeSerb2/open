@@ -320,10 +320,18 @@ body {
   height: 21px;
   border-radius: 999px;
   border: none;
-  background: var(--open-element-bg-hover);
+  background: light-dark(
+      color-mix(in srgb, var(--open-ink) 52%, var(--open-sail)),
+      color-mix(in srgb, var(--open-ink) 42%, var(--open-sail)));
   cursor: pointer;
   padding: 0;
   transition: background 0.14s ease;
+}
+
+.switch:hover:not(:disabled, [aria-checked='true']) {
+  background: light-dark(
+      color-mix(in srgb, var(--open-ink) 58%, var(--open-sail)),
+      color-mix(in srgb, var(--open-ink) 46%, var(--open-sail)));
 }
 
 .switch::after {
@@ -356,16 +364,21 @@ body {
   cursor: not-allowed;
 }
 
-.switch:disabled:hover,
 .pill-btn:disabled:hover,
-.pill-select:disabled:hover,
-.icon-btn:disabled:hover {
+.pill-select:disabled:hover {
   background: var(--open-element-bg);
 }
 
 .icon-btn:disabled:hover {
   background: transparent;
   color: var(--open-text-quiet);
+}
+
+.display-language-value {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--open-text);
 }
 
 .pill-btn,

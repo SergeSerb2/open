@@ -75,11 +75,12 @@ const settings = section => ({
     mac: true, linux: false, win: false, app_version: '1.0', engine_version: '160.0', updates_supported: true, update_problem: '',
     is_default_browser: false, containers_enabled: true, sidebar_expanded: true, use_single_toolbar: true, layout: 'single',
     prefs: {restore_session: true, continue_where_left_off: false, warn_on_quit: true, library_enabled: true,
-      download_dir: '/Downloads', download_dir_name: 'Downloads', download_prompt: false, download_show_done: true,
+      download_dir: '/Downloads', download_dir_name: 'Downloads', download_prompt: false,
       show_newtab_vertical: true, replace_newtab: true, rename_tabs: true, archive_hours: 12, pinned_close_behavior: 'reset-unload-switch',
       integrations_enabled: true, default_external_route: 's1', little_shortcut: '', glance_modifier: 'alt', peek_other_sites: true,
       window_drag_enabled: true, loading_indicator: true, gpc_enabled: true, protected_media_enabled: true, recommended_perf: true,
-      hw_accel_enabled: true, app_locale: 'en', spellcheck_enabled: true, offer_translate: true, update_automatic: true},
+      hw_accel_enabled: true, app_locale: 'en', spellcheck_enabled: true, update_automatic: true},
+    display_language: 'English (United States)',
     languages: {
       preferred: [
         {code: 'en-US', display_name: 'English (United States)', native_display_name: 'English (United States)',

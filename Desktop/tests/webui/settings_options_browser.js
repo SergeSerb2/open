@@ -3,11 +3,18 @@
 // `calls` keeps every command the page sent; `state` exposes the live prefs.
 // Query params:
 //   ?pane=general|language|...   initial section (default general)
-//   ?mac=1                       macOS platform (system handles spelling languages)
+//   ?mac=1                       macOS platform
+//   ?win=1                       Windows platform (editable display language)
 //   ?policy=1                    policy-locks Startup, Downloads and Language prefs
+//   ?file_dialogs=0              AllowFileSelectionDialogs=false policy only
+//   ?forced=en-US                comma-separated forced languages (list itself editable)
+//   ?langs=en-US,fr              initial intl.accept_languages (may include unsupported codes)
+//   ?restore=6                   initial session.restore_on_startup (1, 5, 6)
 const query = new URLSearchParams(location.search);
 const isMac = query.get('mac') === '1';
+const isWin = !isMac && query.get('win') === '1';
 const isPolicy = query.get('policy') === '1';
+const allowFileDialogs = query.get('file_dialogs') !== '0';
 
 const PANES = [
   ['general', 'General'], ['appearance', 'Appearance'], ['tabs', 'Tabs'],
@@ -23,18 +30,30 @@ const AVAILABLE = [
   {code: 'es', display_name: 'Spanish', native_display_name: 'español', supports_spellcheck: true},
   {code: 'ja', display_name: 'Japanese', native_display_name: '日本語', supports_spellcheck: false},
 ];
+const AVAILABLE_BY_CODE = new Map(AVAILABLE.map(lang => [lang.code, lang]));
 
 let section = query.get('pane') || 'general';
 let filterQuery = '';
 let show = () => {};
 
+const initialLangs = query.has('langs')
+    ? query.get('langs').split(',').filter(Boolean)
+    : ['en-US', 'fr'];
+const initialForced = query.has('forced')
+    ? query.get('forced').split(',').filter(Boolean)
+    : (isPolicy ? ['en-US'] : []);
+const initialRestore = query.has('restore') ? Number(query.get('restore')) : 1;
+
 const calls = globalThis.calls = [];
 const state = globalThis.state = {
   mac: isMac,
+  win: isWin,
+  allowFileDialogs,
+  restoreOnStartup: initialRestore,
   chosenDir: '/Users/test/Projects',
   chosenDirName: 'Projects',
   prefs: {
-    restore_session: true,
+    restore_session: initialRestore === 1 || initialRestore === 6,
     restore_session_managed: isPolicy,
     continue_where_left_off: false,
     check_default_browser: false,
@@ -42,11 +61,9 @@ const state = globalThis.state = {
     library_enabled: true,
     download_dir: isPolicy ? '/var/managed/downloads' : '/Users/test/Downloads',
     download_dir_name: isPolicy ? 'downloads' : 'Downloads',
-    download_dir_managed: isPolicy,
+    download_dir_managed: isPolicy || !allowFileDialogs,
     download_prompt: isPolicy,
     download_prompt_managed: isPolicy,
-    download_show_done: true,
-    download_show_done_managed: isPolicy,
     sync_normal_tabs: false,
     sidebar_on_right: false,
     compact: false,
@@ -80,24 +97,67 @@ const state = globalThis.state = {
     spellcheck_enabled: true,
     spellcheck_enabled_managed: isPolicy,
     spellcheck_dictionaries_managed: isPolicy,
-    offer_translate: true,
-    offer_translate_managed: isPolicy,
     update_automatic: true,
     news_after_update: true,
   },
-  preferred: ['en-US', 'fr'],
-  forced: isPolicy ? ['en-US'] : [],
-  spellcheck: new Set(['en-US']),
+  acceptLanguages: initialLangs,
+  forced: initialForced,
+  spellcheck: new Set(initialLangs.filter(c => AVAILABLE_BY_CODE.get(c)?.supports_spellcheck).slice(0, 1)),
   spellcheckForced: isPolicy ? new Set(['en-US']) : new Set(),
   spellcheckBlocked: isPolicy ? new Set(['fr']) : new Set(),
 };
 
+function supportedPreferred() {
+  const seen = new Set();
+  const out = [];
+  for (const code of state.acceptLanguages) {
+    if (AVAILABLE_BY_CODE.has(code) && !seen.has(code)) {
+      seen.add(code);
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function spellcheckCodes() {
+  const out = [];
+  const seen = new Set();
+  for (const code of supportedPreferred()) {
+    const info = AVAILABLE_BY_CODE.get(code);
+    if ((info && info.supports_spellcheck) || state.spellcheckForced.has(code)) {
+      seen.add(code);
+      out.push(code);
+    }
+  }
+  for (const code of state.spellcheckForced) {
+    if (!seen.has(code)) {
+      seen.add(code);
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function syncSingleSpellcheck(enabled) {
+  if (state.mac) return;
+  const codes = spellcheckCodes();
+  if (codes.length !== 1) return;
+  const single = codes[0];
+  if (state.prefs.spellcheck_dictionaries_managed ||
+      state.spellcheckForced.has(single) ||
+      state.spellcheckBlocked.has(single)) {
+    return;
+  }
+  if (enabled) {
+    state.spellcheck.add(single);
+  } else {
+    state.spellcheck.delete(single);
+  }
+}
+
 function buildLanguages() {
-  const byCode = new Map(AVAILABLE.map(lang => [lang.code, lang]));
-  const preferred = state.preferred.map(code => {
-    const info = byCode.get(code) ?? {
-      code, display_name: code, native_display_name: code, supports_spellcheck: false,
-    };
+  const preferred = supportedPreferred().map(code => {
+    const info = AVAILABLE_BY_CODE.get(code);
     const scForced = state.spellcheckForced.has(code);
     const scBlocked = state.spellcheckBlocked.has(code);
     return {
@@ -118,8 +178,8 @@ function buildLanguages() {
 function buildPayload() {
   return JSON.stringify({
     mac: state.mac,
-    linux: !state.mac,
-    win: false,
+    linux: !state.mac && !state.win,
+    win: state.win,
     app_version: '1.0.0',
     engine_version: 'Chromium 160.0.8195.19',
     updates_supported: true,
@@ -130,7 +190,12 @@ function buildPayload() {
     use_single_toolbar: true,
     layout: 'single',
     protected_media: {supported: true, enabled: true, state: 'ready', progress: 0, error: ''},
-    prefs: {...state.prefs},
+    prefs: {
+      ...state.prefs,
+      restore_session: state.restoreOnStartup === 1 || state.restoreOnStartup === 6,
+      download_dir_managed: isPolicy || !state.allowFileDialogs,
+    },
+    display_language: 'English (United States)',
     languages: buildLanguages(),
     containers: [{id: 'c1', name: 'Work', color: 'blue', icon: 'briefcase', tab_count: 2}],
     agents: {asks: true, list: []},
@@ -138,7 +203,6 @@ function buildPayload() {
       {id: 'e1', name: 'DuckDuckGo', keyword: '@ddg', url: 'https://duckduckgo.com/?q=%s', is_default: true, is_builtin: true, active: true},
     ],
     locales: [
-      {code: '', name: 'System default'},
       {code: 'en', name: 'English'},
       {code: 'fr', name: 'Français'},
       {code: 'de', name: 'Deutsch'},
@@ -160,7 +224,7 @@ function update() {
     closedTabs: false,
     copied: false,
     backEnabled: false,
-    platform: state.mac ? 'mac' : 'linux',
+    platform: state.mac ? 'mac' : state.win ? 'win' : 'linux',
     accent: '',
     message: '',
     busy: false,
@@ -178,10 +242,8 @@ const MANAGED_MAP = {
   restore_session: 'restore_session_managed',
   download_dir: 'download_dir_managed',
   download_prompt: 'download_prompt_managed',
-  download_show_done: 'download_show_done_managed',
   app_locale: 'app_locale_managed',
   spellcheck_enabled: 'spellcheck_enabled_managed',
-  offer_translate: 'offer_translate_managed',
 };
 
 const remote = {
@@ -204,16 +266,30 @@ const remote = {
     calls.push(`${name}:${JSON.stringify(args)}`);
     if (name === 'settings.set_pref') {
       const key = args.key;
+      if (key === 'app_locale' && !state.win) {
+        return {result: JSON.stringify({ok: false, error: 'unsupported-on-platform'})};
+      }
       const managedKey = MANAGED_MAP[key];
       if (managedKey && state.prefs[managedKey]) {
         return {result: JSON.stringify({ok: false, error: 'managed-by-policy'})};
       }
-      state.prefs[key] = args.value;
+      if (key === 'restore_session') {
+        state.restoreOnStartup = args.value ? 1 : 5;
+        state.prefs.restore_session = Boolean(args.value);
+      } else if (key === 'spellcheck_enabled') {
+        if (!state.mac && args.value && spellcheckCodes().length === 0) {
+          return {result: JSON.stringify({ok: false, error: 'no-supported-languages'})};
+        }
+        state.prefs.spellcheck_enabled = Boolean(args.value);
+        syncSingleSpellcheck(Boolean(args.value));
+      } else {
+        state.prefs[key] = args.value;
+      }
       update();
       return {result: JSON.stringify({ok: true})};
     }
     if (name === 'settings.downloads.choose_dir') {
-      if (state.prefs.download_dir_managed) {
+      if (state.prefs.download_dir_managed || !state.allowFileDialogs) {
         return {result: JSON.stringify({ok: false, error: 'managed-by-policy'})};
       }
       state.prefs.download_dir = state.chosenDir;
@@ -227,9 +303,12 @@ const remote = {
       }
       const list = Array.isArray(args.codes) ? args.codes : args.code ? [args.code] : [];
       for (const code of list) {
-        if (AVAILABLE.some(l => l.code === code) && !state.preferred.includes(code)) {
-          state.preferred.push(code);
+        if (AVAILABLE_BY_CODE.has(code) && !state.acceptLanguages.includes(code)) {
+          state.acceptLanguages.push(code);
         }
+      }
+      if (!state.mac && state.prefs.spellcheck_enabled) {
+        syncSingleSpellcheck(true);
       }
       update();
       return {result: JSON.stringify({ok: true})};
@@ -238,25 +317,44 @@ const remote = {
       if (state.prefs.preferred_languages_managed || state.forced.includes(args.code)) {
         return {result: JSON.stringify({ok: false, error: 'managed-by-policy'})};
       }
-      if (state.preferred.length <= 1) {
-        return {result: JSON.stringify({ok: false, error: 'cannot-remove-last-language'})};
+      const sup = supportedPreferred();
+      if (!sup.includes(args.code)) {
+        return {result: JSON.stringify({ok: false, error: 'invalid-language'})};
       }
-      state.preferred = state.preferred.filter(c => c !== args.code);
+      if (sup.length <= 1) {
+        return {result: JSON.stringify({ok: false, error: 'last-language'})};
+      }
+      state.acceptLanguages = state.acceptLanguages.filter(c => c !== args.code);
       state.spellcheck.delete(args.code);
+      if (!state.mac) {
+        const remaining = spellcheckCodes();
+        if (remaining.length === 0) {
+          if (!state.prefs.spellcheck_enabled_managed) {
+            state.prefs.spellcheck_enabled = false;
+          }
+        } else if (state.prefs.spellcheck_enabled) {
+          syncSingleSpellcheck(true);
+        }
+      }
       update();
       return {result: JSON.stringify({ok: true})};
     }
     if (name === 'settings.languages.move') {
-      if (state.prefs.preferred_languages_managed) {
+      if (state.prefs.preferred_languages_managed || state.forced.includes(args.code)) {
         return {result: JSON.stringify({ok: false, error: 'managed-by-policy'})};
       }
-      const idx = state.preferred.indexOf(args.code);
+      const sup = supportedPreferred();
+      const movable = sup.filter(c => !state.forced.includes(c));
+      const pos = movable.indexOf(args.code);
       const delta = args.direction === 'up' ? -1 : args.direction === 'down' ? 1 : 0;
-      const next = idx + delta;
-      if (idx < 0 || !delta || next < 0 || next >= state.preferred.length) {
+      if (pos < 0 || !delta || pos + delta < 0 || pos + delta >= movable.length) {
         return {result: JSON.stringify({ok: false, error: 'out-of-range'})};
       }
-      [state.preferred[idx], state.preferred[next]] = [state.preferred[next], state.preferred[idx]];
+      const other = movable[pos + delta];
+      const iA = state.acceptLanguages.indexOf(args.code);
+      const iB = state.acceptLanguages.indexOf(other);
+      [state.acceptLanguages[iA], state.acceptLanguages[iB]] =
+          [state.acceptLanguages[iB], state.acceptLanguages[iA]];
       update();
       return {result: JSON.stringify({ok: true})};
     }
@@ -269,15 +367,15 @@ const remote = {
           state.spellcheckBlocked.has(args.code)) {
         return {result: JSON.stringify({ok: false, error: 'managed-by-policy'})};
       }
+      if (args.enabled && !AVAILABLE_BY_CODE.get(args.code)?.supports_spellcheck) {
+        return {result: JSON.stringify({ok: false, error: 'unsupported-language'})};
+      }
       if (args.enabled) {
         state.spellcheck.add(args.code);
       } else {
         state.spellcheck.delete(args.code);
       }
       update();
-      return {result: JSON.stringify({ok: true})};
-    }
-    if (name === 'settings.open_chrome') {
       return {result: JSON.stringify({ok: true})};
     }
     return {result: JSON.stringify({ok: true})};

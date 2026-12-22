@@ -40,8 +40,6 @@ interface SettingsPrefs {
   download_dir_managed?: boolean;
   download_prompt: boolean;
   download_prompt_managed?: boolean;
-  download_show_done?: boolean;
-  download_show_done_managed?: boolean;
   sync_normal_tabs: boolean;
   sidebar_on_right: boolean;
   compact: boolean;
@@ -75,8 +73,6 @@ interface SettingsPrefs {
   spellcheck_enabled?: boolean;
   spellcheck_enabled_managed?: boolean;
   spellcheck_dictionaries_managed?: boolean;
-  offer_translate?: boolean;
-  offer_translate_managed?: boolean;
   update_automatic: boolean;
   news_after_update: boolean;
 }
@@ -183,6 +179,7 @@ interface SettingsPayload {
   agents: {list: AgentItem[], asks: boolean};
   search_engines: SearchEngineItem[];
   locales: LocaleItem[];
+  display_language?: string;
   languages?: LanguagesPayload;
   shortcuts: ShortcutItem[];
 }
@@ -804,13 +801,6 @@ function buildPanesOnce(): void {
         'download_prompt');
     dlPromptRow.id = 'row-download-prompt';
     dlCard.appendChild(dlPromptRow);
-    const dlDoneRow = makeToggleRow(
-        'download-show-done',
-        'Show downloads when they are done',
-        'Briefly show the downloads list when a download finishes.',
-        'download_show_done');
-    dlDoneRow.id = 'row-download-show-done';
-    dlCard.appendChild(dlDoneRow);
     pane.appendChild(dlCard);
 
     const updCard = el('div', 'card');
@@ -1232,16 +1222,21 @@ function buildPanesOnce(): void {
     displayCard.appendChild(el('div', 'card-title', 'Display language'));
     const row = el('div', 'setting-row');
     row.id = 'row-app-language';
-    row.dataset['searchText'] = 'display browser application language locale';
+    row.dataset['searchText'] = 'display browser application language locale system settings';
     const text = el('div', 'row-text');
     text.appendChild(el('span', 'row-label', 'Display language'));
-    text.appendChild(el('span', 'row-desc', 'Changes apply after you restart Open Desktop.'));
+    const displayDesc = el('span', 'row-desc', 'Changes apply after you restart Open Desktop.');
+    displayDesc.id = 'language-display-desc';
+    text.appendChild(displayDesc);
     text.appendChild(makePolicyNote('app-locale-policy'));
+    const displayValue = el('span', 'display-language-value');
+    displayValue.id = 'language-display-value';
+    displayValue.hidden = true;
     const sel = el('select', 'pill-select');
     sel.id = 'language-select';
     sel.setAttribute('aria-label', 'Display language');
     sel.addEventListener('change', () => setPref('app_locale', sel.value));
-    row.append(text, sel);
+    row.append(text, displayValue, sel);
     displayCard.appendChild(row);
     pane.appendChild(displayCard);
 
@@ -1295,17 +1290,6 @@ function buildPanesOnce(): void {
     spellLangSection.appendChild(spellLangList);
     spellCard.appendChild(spellLangSection);
     pane.appendChild(spellCard);
-
-    const transCard = el('div', 'card');
-    transCard.appendChild(el('div', 'card-title', 'Translation'));
-    const transRow = makeToggleRow(
-        'offer-translate',
-        'Offer to translate pages',
-        'Offer to translate pages that are not in a language you read.',
-        'offer_translate');
-    transRow.id = 'row-offer-translate';
-    transCard.appendChild(transRow);
-    pane.appendChild(transCard);
 
     panesRoot.appendChild(pane);
   }
@@ -2077,6 +2061,7 @@ function updateLanguages(): void {
       empty.appendChild(el('span', 'muted', 'No preferred languages set.'));
       prefList.appendChild(empty);
     } else {
+      const movableCodes = langs.preferred.filter(item => !item.forced).map(item => item.code);
       langs.preferred.forEach((item, index) => {
         const row = el('div', 'setting-row language-row');
         row.setAttribute('role', 'listitem');
@@ -2084,8 +2069,10 @@ function updateLanguages(): void {
         row.dataset['forced'] = String(item.forced);
         row.tabIndex = 0;
 
-        const canMoveUp = !listManaged && index > 0;
-        const canMoveDown = !listManaged && index < langs.preferred.length - 1;
+        const movableIndex = item.forced ? -1 : movableCodes.indexOf(item.code);
+        const canMoveUp = !listManaged && !item.forced && movableIndex > 0;
+        const canMoveDown = !listManaged && !item.forced &&
+            movableIndex >= 0 && movableIndex < movableCodes.length - 1;
         const canRemove = !listManaged && !item.forced && langs.preferred.length > 1;
 
         row.addEventListener('keydown', (ev) => {
@@ -2189,70 +2176,70 @@ function updateLanguages(): void {
   // Spell check section (on Mac, the system handles spelling languages)
   const spellRow = document.getElementById('row-spellcheck-enabled');
   const spellSw = document.getElementById('pref-spellcheck-enabled') as HTMLButtonElement | null;
+  const candidates = [
+    ...langs.preferred.filter(
+        item => item.supports_spellcheck || item.spellcheck_forced || item.spellcheck_enabled),
+    ...(langs.spellcheck_extra ?? []),
+  ];
+  const hasSupportedSpellcheck = candidates.length > 0;
   if (spellRow) {
     const desc = spellRow.querySelector<HTMLElement>('.row-desc');
     if (desc) {
-      desc.textContent = currentPayload.mac
-          ? 'Uses macOS spelling settings.'
-          : 'Check spelling as you type in text fields.';
+      if (currentPayload.mac) {
+        desc.textContent = 'Uses macOS spelling settings.';
+      } else if (!hasSupportedSpellcheck) {
+        desc.textContent = 'Add a supported language above to use spell check.';
+      } else {
+        desc.textContent = 'Check spelling as you type in text fields.';
+      }
     }
   }
   syncPolicyState(spellRow, spellSw, Boolean(p.spellcheck_enabled_managed));
+  if (!currentPayload.mac && !hasSupportedSpellcheck && spellSw) {
+    spellSw.disabled = true;
+    spellSw.setAttribute('aria-checked', 'false');
+  }
 
   const spellSection = document.getElementById('spellcheck-languages-section');
   const spellList = document.getElementById('spellcheck-languages-list');
-  const showSpellLanguages = !currentPayload.mac && Boolean(p.spellcheck_enabled);
+  const singleUnmanaged =
+      candidates.length === 1 && !candidates[0]!.spellcheck_managed;
+  const showSpellLanguages = !currentPayload.mac && Boolean(p.spellcheck_enabled) &&
+      hasSupportedSpellcheck && !singleUnmanaged;
   if (spellSection)
     spellSection.hidden = !showSpellLanguages;
   if (spellList && showSpellLanguages) {
     spellList.replaceChildren();
-    const candidates = [
-      ...langs.preferred.filter(
-          item => item.supports_spellcheck || item.spellcheck_forced || item.spellcheck_enabled),
-      ...(langs.spellcheck_extra ?? []),
-    ];
-    if (candidates.length === 0) {
-      const empty = el('div', 'setting-row');
-      empty.appendChild(el('span', 'muted', 'Add a supported language above to check its spelling.'));
-      spellList.appendChild(empty);
-    } else {
-      for (const item of candidates) {
-        const row = el('div', 'setting-row spellcheck-lang-row');
-        row.setAttribute('role', 'listitem');
-        row.dataset['spellcheckCode'] = item.code;
-        row.dataset['managed'] = String(item.spellcheck_managed);
-        const text = el('div', 'row-text');
-        text.appendChild(el('span', 'row-label', item.display_name));
-        if (item.spellcheck_managed) {
-          const note = makePolicyNote();
-          note.hidden = false;
-          text.appendChild(note);
-        }
-        const sw = el('button', 'switch spellcheck-lang-toggle');
-        sw.type = 'button';
-        sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-label', `Check spelling in ${item.display_name}`);
-        sw.setAttribute('aria-checked', String(item.spellcheck_enabled));
-        sw.disabled = item.spellcheck_managed;
-        sw.addEventListener('click', () => {
-          if (sw.disabled)
-            return;
-          void runCommand(handler, 'settings.languages.set_spellcheck', {
-            code: item.code,
-            enabled: !item.spellcheck_enabled,
-          });
-        });
-        row.append(text, sw);
-        spellList.appendChild(row);
+    for (const item of candidates) {
+      const row = el('div', 'setting-row spellcheck-lang-row');
+      row.setAttribute('role', 'listitem');
+      row.dataset['spellcheckCode'] = item.code;
+      row.dataset['managed'] = String(item.spellcheck_managed);
+      const text = el('div', 'row-text');
+      text.appendChild(el('span', 'row-label', item.display_name));
+      if (item.spellcheck_managed) {
+        const note = makePolicyNote();
+        note.hidden = false;
+        text.appendChild(note);
       }
+      const sw = el('button', 'switch spellcheck-lang-toggle');
+      sw.type = 'button';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-label', `Check spelling in ${item.display_name}`);
+      sw.setAttribute('aria-checked', String(item.spellcheck_enabled));
+      sw.disabled = item.spellcheck_managed;
+      sw.addEventListener('click', () => {
+        if (sw.disabled)
+          return;
+        void runCommand(handler, 'settings.languages.set_spellcheck', {
+          code: item.code,
+          enabled: !item.spellcheck_enabled,
+        });
+      });
+      row.append(text, sw);
+      spellList.appendChild(row);
     }
   }
-
-  // Translation policy state
-  syncPolicyState(
-      document.getElementById('row-offer-translate'),
-      document.getElementById('pref-offer-translate') as HTMLButtonElement | null,
-      Boolean(p.offer_translate_managed));
 
   if (languageAddDialog.open)
     renderLanguageAddList();
@@ -2360,10 +2347,6 @@ function syncControls(): void {
       document.getElementById('row-download-prompt'),
       document.getElementById('pref-download-prompt') as HTMLButtonElement | null,
       Boolean(p.download_prompt_managed));
-  syncPolicyState(
-      document.getElementById('row-download-show-done'),
-      document.getElementById('pref-download-show-done') as HTMLButtonElement | null,
-      Boolean(p.download_show_done_managed));
   syncNormalToggle.setAttribute('aria-checked', String(p.sync_normal_tabs));
   const verEl = document.getElementById('general-version-text');
   if (verEl) {
@@ -2410,22 +2393,43 @@ function syncControls(): void {
     }
   }
 
-  // Language select
+  // Display language: editable on Windows only; Mac and Linux follow OS settings.
+  const langRow = document.getElementById('row-app-language');
+  const langDesc = document.getElementById('language-display-desc');
+  const langVal = document.getElementById('language-display-value');
   const langSel = document.getElementById('language-select') as HTMLSelectElement | null;
-  if (langSel) {
-    langSel.replaceChildren();
-    for (const loc of currentPayload.locales) {
-      const opt = document.createElement('option');
-      opt.value = loc.code;
-      opt.textContent = loc.name;
-      langSel.appendChild(opt);
+  const editableDisplayLang = currentPayload.win;
+  if (langDesc) {
+    if (editableDisplayLang) {
+      langDesc.textContent = 'Changes apply after you restart Open Desktop.';
+    } else if (currentPayload.mac) {
+      langDesc.textContent =
+          'To change the display language, use System Settings > General > Language & Region > Applications.';
+    } else {
+      langDesc.textContent = 'Open follows your system display language.';
     }
-    langSel.value = p.app_locale;
   }
-  syncPolicyState(
-      document.getElementById('row-app-language'),
-      langSel,
-      Boolean(p.app_locale_managed));
+  if (langVal) {
+    const activeLoc = currentPayload.display_language ||
+        currentPayload.locales.find(l => l.code === p.app_locale)?.name ||
+        p.app_locale;
+    langVal.textContent = activeLoc;
+    langVal.hidden = editableDisplayLang;
+  }
+  if (langSel) {
+    langSel.hidden = !editableDisplayLang;
+    if (editableDisplayLang) {
+      langSel.replaceChildren();
+      for (const loc of currentPayload.locales) {
+        const opt = document.createElement('option');
+        opt.value = loc.code;
+        opt.textContent = loc.name;
+        langSel.appendChild(opt);
+      }
+      langSel.value = p.app_locale;
+    }
+  }
+  syncPolicyState(langRow, langSel, editableDisplayLang && Boolean(p.app_locale_managed));
 
   // Advanced protected media
   const mediaRow = document.getElementById('row-protected-media');
@@ -2489,8 +2493,7 @@ function applyPaneVisibilityAndFilter(): void {
             row.setAttribute('data-filter-hidden', 'true');
             continue;
           }
-          if (row.id === 'spellcheck-languages-section' &&
-              (currentPayload.mac || !currentPayload.prefs.spellcheck_enabled)) {
+          if (row.id === 'spellcheck-languages-section' && row.hidden) {
             row.setAttribute('data-filter-hidden', 'true');
             continue;
           }

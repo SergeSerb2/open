@@ -6,6 +6,7 @@
 
 #include "base/functional/bind.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
@@ -25,7 +26,6 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/spellcheck/browser/pref_names.h"
-#include "components/translate/core/browser/translate_pref_names.h"
 #include "open/little_window.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -117,14 +117,15 @@ Dict DialogState(Panel* dialog, Profile* profile) {
     auto* prefs = profile->GetPrefs();
     result.Set("restore_on_startup",
                prefs->GetInteger(prefs::kRestoreOnStartup));
+    result.Set(
+        "restore_session",
+        SessionStartupPref::GetStartupPref(profile).ShouldRestoreLastSession());
     result.Set("continue_where_left_off",
                prefs->GetBoolean("open.spaces.continue_where_left_off"));
     result.Set("download_dir",
                prefs->GetFilePath(prefs::kDownloadDefaultDirectory)
                    .AsUTF8Unsafe());
     result.Set("download_prompt", prefs->GetBoolean(prefs::kPromptForDownload));
-    result.Set("download_show_done",
-               prefs->GetBoolean(prefs::kDownloadBubblePartialViewEnabled));
     result.Set("accept_languages",
                prefs->GetString(language::prefs::kAcceptLanguages));
     result.Set("selected_languages",
@@ -134,8 +135,6 @@ Dict DialogState(Panel* dialog, Profile* profile) {
     result.Set(
         "spellcheck_dictionaries",
         prefs->GetList(spellcheck::prefs::kSpellCheckDictionaries).Clone());
-    result.Set("offer_translate",
-               prefs->GetBoolean(translate::prefs::kOfferTranslateEnabled));
   }
   return result;
 }

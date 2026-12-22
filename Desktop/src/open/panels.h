@@ -145,6 +145,20 @@ class Panel : public PanelBase,
                              const base::DictValue& data,
                              CommandCallback callback);
   void SelectDownloadFolder();
+  bool IsSpellcheckLanguageSupported(
+      const std::string& code,
+      const base::flat_set<std::string>& hunspell_supported) const;
+#if !BUILDFLAG(IS_MAC)
+  std::vector<std::string> CollectSpellcheckLanguageCodes(
+      const std::vector<std::string>& supported_preferred,
+      const base::flat_set<std::string>& hunspell_supported) const;
+  void SyncSingleSpellcheckDictionary(
+      const std::vector<std::string>& spellcheck_codes,
+      bool enabled);
+#endif
+#if BUILDFLAG(IS_WIN)
+  void OnSpellcheckDictionariesInitialized();
+#endif
   void RestartChanged();
   void CheckForUpdate();
   void Settle();
@@ -205,6 +219,9 @@ class Panel : public PanelBase,
   void FileSelectionCanceled() override;
 
   scoped_refptr<ui::SelectFileDialog> select_folder_dialog_;
+#if BUILDFLAG(IS_WIN)
+  bool win_dictionaries_initialized_ = false;
+#endif
 
   std::unique_ptr<LittleDownloads> downloads_;
   std::unique_ptr<VersionUpdater> updater_;
@@ -285,6 +302,7 @@ class Panel : public PanelBase,
   base::CallbackListSubscription protected_media_sub_;
   base::OneShotTimer copied_;
   PrefChangeRegistrar changes_;
+  PrefChangeRegistrar local_changes_;
   base::WeakPtrFactory<Panel> weak_{this};
 };
 

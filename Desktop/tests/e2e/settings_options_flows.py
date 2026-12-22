@@ -1,7 +1,9 @@
 """Run settings_options_flows.py --open-binary /path/to/chrome [flow ...] on a real build.
 
-Verifies Downloads, Languages, Startup, search, and disabled-service removal
-against real Chromium preferences on disk, before and after a full restart.
+Verifies Downloads, Languages, Display language per OS, Spell check rules,
+Forced language bounds, Startup (including value 6), AllowFileSelectionDialogs,
+search, and disabled-service removal against real Chromium preferences on disk,
+before and after a full restart.
 """
 
 import argparse
@@ -17,6 +19,7 @@ from scenarios.p0 import bootstrap_start
 from scenarios.p1 import set_click, set_element
 
 IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform == "win32"
 
 
 def pref_path(data: dict, dotted: str, default=None):
@@ -39,6 +42,18 @@ class Flows:
         prefs = self.browser.profile_dir / "Default" / "Preferences"
         return json.loads(prefs.read_text())
 
+    def write_prefs_file(self, data: dict) -> None:
+        prefs = self.browser.profile_dir / "Default" / "Preferences"
+        prefs.write_text(json.dumps(data))
+
+    def read_local_state(self) -> dict:
+        path = self.browser.profile_dir / "Local State"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def write_local_state(self, data: dict) -> None:
+        path = self.browser.profile_dir / "Local State"
+        path.write_text(json.dumps(data))
+
     def restart(self) -> dict:
         self.browser.quit()
         saved = self.read_prefs_file()
@@ -52,11 +67,10 @@ class Flows:
     def check_downloads(self) -> None:
         self.call("settings.open", pane="general")
         set_element(self.browser, "#general-download-change")
+        assert self.call("settings.rendered", selector="#row-download-show-done") is None
         st0 = self.call("settings.state")
         prompt0 = bool(st0["download_prompt"])
-        show_done0 = bool(st0["download_show_done"])
 
-        # Toggle "Ask where to save each file" and check real pref immediately.
         self.click("#pref-download-prompt")
         wait_until(
             lambda: bool(self.call("settings.state")["download_prompt"]) == (not prompt0),
@@ -64,35 +78,63 @@ class Flows:
             what="download.prompt_for_download changed",
         )
 
-        # Toggle "Show downloads when they are done" and check real pref immediately.
-        self.click("#pref-download-show-done")
-        wait_until(
-            lambda: bool(self.call("settings.state")["download_show_done"]) == (not show_done0),
-            timeout=6,
-            what="download_bubble.partial_view_enabled changed",
-        )
-
-        # Restart and confirm both real Chromium prefs persisted on disk and in Settings.
         saved = self.restart()
         assert bool(pref_path(saved, "download.prompt_for_download", False)) == (not prompt0), saved.get("download")
-        assert bool(pref_path(saved, "download_bubble.partial_view_enabled", True)) == (not show_done0), saved.get("download_bubble")
 
         self.call("settings.open", pane="general")
         st1 = self.call("settings.state")
         assert bool(st1["download_prompt"]) == (not prompt0), st1
-        assert bool(st1["download_show_done"]) == (not show_done0), st1
         assert set_element(self.browser, "#pref-download-prompt")["checked"] == (not prompt0)
-        assert set_element(self.browser, "#pref-download-show-done")["checked"] == (not show_done0)
+        self.call("settings.close")
+
+        # Item 10: AllowFileSelectionDialogs=false locks the download folder Change button.
+        self.browser.quit()
+        local = self.read_local_state()
+        local.setdefault("selectfile", {})["allow_file_selection_dialogs"] = False
+        self.write_local_state(local)
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+
+        self.call("settings.open", pane="general")
+        assert set_element(self.browser, "#general-download-change")["disabled"] is True
+        set_element(self.browser, "#download-dir-policy")
+        self.call("settings.close")
+
+    def check_display_language(self) -> None:
+        # Item 3: editable only on Windows; read-only real language on Mac and Linux.
+        self.call("settings.open", pane="language")
+        if IS_WIN:
+            set_element(self.browser, "#language-select")
+            assert self.call("settings.rendered", selector="#language-display-value") is None
+        else:
+            assert self.call("settings.rendered", selector="#language-select") is None
+            val = set_element(self.browser, "#language-display-value")["text"]
+            assert val.strip(), val
+            desc = set_element(self.browser, "#language-display-desc")["text"]
+            if IS_MAC:
+                assert "System Settings > General > Language & Region > Applications" in desc, desc
+            else:
+                assert "system" in desc.lower(), desc
         self.call("settings.close")
 
     def check_languages(self) -> None:
-        self.call("settings.open", pane="language")
-        assert self.call("settings.rendered", selector="#languages-more-btn") is None
-        set_element(self.browser, "#languages-add-btn")
+        # Item 2: Translation removed and stored translate.enabled pref untouched.
+        # Item 4: unsupported language code ("en-US,aa") filtered so last supported language cannot be removed.
+        # Item 5: Spell check 0-language disable & 1-language single-dictionary sync outside Mac.
+        self.browser.quit()
+        data = self.read_prefs_file()
+        data.setdefault("intl", {})["accept_languages"] = "en-US,aa"
+        data["intl"]["selected_languages"] = "en-US,aa"
+        data.setdefault("translate", {})["enabled"] = False
+        self.write_prefs_file(data)
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
 
-        st0 = self.call("settings.state")
-        spell0 = bool(st0["spellcheck_enabled"])
-        trans0 = bool(st0["offer_translate"])
+        self.call("settings.open", pane="language")
+        assert self.call("settings.rendered", selector="#row-offer-translate") is None
+        assert self.call("settings.rendered", selector="#languages-more-btn") is None
+        assert self.call("settings.rendered", selector='.language-row[data-lang-code="aa"]') is None
+        assert set_element(self.browser, '.language-row[data-lang-code="en-US"] .lang-remove')["disabled"] is True
 
         # Add French via the real Add languages modal.
         self.click("#languages-add-btn")
@@ -111,7 +153,7 @@ class Flows:
         # Move French up and verify real accept_languages order changes immediately.
         self.click('.language-row[data-lang-code="fr"] .lang-move-up')
         wait_until(
-            lambda: self.call("settings.state")["accept_languages"].split(",").index("fr") == fr_idx - 1,
+            lambda: self.call("settings.state")["accept_languages"].split(",").index("fr") < fr_idx,
             timeout=6,
             what="fr moved up in accept_languages",
         )
@@ -120,17 +162,18 @@ class Flows:
         # Move French back down and verify order restores.
         self.click('.language-row[data-lang-code="fr"] .lang-move-down')
         wait_until(
-            lambda: self.call("settings.state")["accept_languages"].split(",").index("fr") == fr_idx,
+            lambda: self.call("settings.state")["accept_languages"].split(",").index("fr") >= fr_idx,
             timeout=6,
             what="fr moved down in accept_languages",
         )
 
-        # Spell check: on macOS only master toggle is shown; on Linux/Windows per-language toggles work.
+        # Spell check behavior per platform.
         if IS_MAC:
             assert self.call("settings.rendered", selector="#spellcheck-languages-section") is None
             assert "macOS" in set_element(self.browser, "#row-spellcheck-enabled .row-desc")["text"]
         else:
-            if not spell0:
+            st_sc = self.call("settings.state")
+            if not st_sc["spellcheck_enabled"]:
                 self.click("#pref-spellcheck-enabled")
                 wait_until(lambda: bool(self.call("settings.state")["spellcheck_enabled"]), timeout=6, what="spellcheck enabled")
             fr_sc_sel = '.spellcheck-lang-row[data-spellcheck-code="fr"] .spellcheck-lang-toggle'
@@ -142,22 +185,7 @@ class Flows:
                 what="fr toggled in spellcheck.dictionaries",
             )
 
-        # Toggle master spell check and translation prefs.
-        target_spell = not bool(self.call("settings.state")["spellcheck_enabled"])
-        self.click("#pref-spellcheck-enabled")
-        wait_until(
-            lambda: bool(self.call("settings.state")["spellcheck_enabled"]) == target_spell,
-            timeout=6,
-            what="browser.enable_spellchecking toggled",
-        )
-        self.click("#pref-offer-translate")
-        wait_until(
-            lambda: bool(self.call("settings.state")["offer_translate"]) == (not trans0),
-            timeout=6,
-            what="translate.enabled toggled",
-        )
-
-        # Move French up once more before restart so order persistence is also checked across restart.
+        # Move French up once more before restart so order persistence is checked across restart.
         self.click('.language-row[data-lang-code="fr"] .lang-move-up')
         wait_until(
             lambda: self.call("settings.state")["accept_languages"].split(",") == moved_up_order,
@@ -167,37 +195,89 @@ class Flows:
 
         saved = self.restart()
         assert pref_path(saved, "intl.accept_languages", "").split(",") == moved_up_order, saved.get("intl")
-        assert bool(pref_path(saved, "browser.enable_spellchecking", True)) == target_spell, saved.get("browser")
-        assert bool(pref_path(saved, "translate.enabled", True)) == (not trans0), saved.get("translate")
+        assert pref_path(saved, "translate.enabled") is False, "stored translate.enabled must be left untouched"
 
-        # After restart, verify Settings reflects all saved prefs, then remove French and verify pref updates.
+        # After restart, remove French -> leaves 1 supported language (en-US).
         self.call("settings.open", pane="language")
-        st1 = self.call("settings.state")
-        assert st1["accept_languages"].split(",") == moved_up_order, st1
-        assert bool(st1["spellcheck_enabled"]) == target_spell, st1
-        assert bool(st1["offer_translate"]) == (not trans0), st1
+        assert self.call("settings.state")["accept_languages"].split(",") == moved_up_order
         self.click('.language-row[data-lang-code="fr"] .lang-remove')
         wait_until(
             lambda: "fr" not in self.call("settings.state")["accept_languages"].split(","),
             timeout=6,
             what="fr removed from accept_languages",
         )
+        if not IS_MAC:
+            # Rule B: 1 supported language hides per-language list and syncs dictionary with main switch.
+            assert self.call("settings.rendered", selector="#spellcheck-languages-section") is None
+            was_on = bool(self.call("settings.state")["spellcheck_enabled"])
+            self.click("#pref-spellcheck-enabled")
+            wait_until(
+                lambda: bool(self.call("settings.state")["spellcheck_enabled"]) == (not was_on)
+                and ("en-US" in self.call("settings.state")["spellcheck_dictionaries"]) == (not was_on),
+                timeout=6,
+                what="single dictionary follows main switch",
+            )
+            # Rule A: switch to Japanese only (0 spellcheck-supported languages) -> main toggle disables & turns off.
+            self.click("#languages-add-btn")
+            set_element(self.browser, "#language-add-search")
+            self.click('#language-add-list input[value="ja"]')
+            self.click("#language-add-confirm")
+            wait_until(
+                lambda: "ja" in self.call("settings.state")["accept_languages"].split(","),
+                timeout=6,
+                what="ja added",
+            )
+            self.click('.language-row[data-lang-code="en-US"] .lang-remove')
+            wait_until(
+                lambda: "en-US" not in self.call("settings.state")["accept_languages"].split(",")
+                and self.call("settings.state")["spellcheck_enabled"] is False,
+                timeout=6,
+                what="0 supported spellcheck languages turns off spellcheck",
+            )
+            assert set_element(self.browser, "#pref-spellcheck-enabled")["disabled"] is True
+        self.call("settings.close")
+
+    def check_forced_languages(self) -> None:
+        # Item 8: forced languages cannot move; non-forced bounds exclude forced items.
+        self.browser.quit()
+        data = self.read_prefs_file()
+        data.setdefault("intl", {})["forced_languages"] = ["en-US"]
+        data["intl"]["accept_languages"] = "en-US,fr,de"
+        data["intl"]["selected_languages"] = "en-US,fr,de"
+        self.write_prefs_file(data)
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+
+        self.call("settings.open", pane="language")
+        assert set_element(self.browser, '.language-row[data-lang-code="en-US"] .lang-move-up')["disabled"] is True
+        assert set_element(self.browser, '.language-row[data-lang-code="en-US"] .lang-move-down')["disabled"] is True
+        assert set_element(self.browser, '.language-row[data-lang-code="en-US"] .lang-remove')["disabled"] is True
+        assert set_element(self.browser, '.language-row[data-lang-code="fr"] .lang-move-up')["disabled"] is True
+        assert set_element(self.browser, '.language-row[data-lang-code="fr"] .lang-move-down')["disabled"] is False
+        assert set_element(self.browser, '.language-row[data-lang-code="de"] .lang-move-up')["disabled"] is False
+        assert set_element(self.browser, '.language-row[data-lang-code="de"] .lang-move-down')["disabled"] is True
+        self.click('.language-row[data-lang-code="de"] .lang-move-up')
+        wait_until(
+            lambda: self.call("settings.state")["accept_languages"].split(",")[:3] == ["en-US", "de", "fr"],
+            timeout=6,
+            what="de swapped with fr while forced en-US stayed first",
+        )
         self.call("settings.close")
 
     def check_startup(self) -> None:
-        # Seed existing stored startup prefs before launching to prove existing choices are preserved.
+        # Item 7: value 6 (LAST_AND_URLS) is treated as restoring last session via ShouldRestoreLastSession().
         self.browser.quit()
-        prefs_file = self.browser.profile_dir / "Default" / "Preferences"
-        data = json.loads(prefs_file.read_text())
-        data.setdefault("session", {})["restore_on_startup"] = 1
+        data = self.read_prefs_file()
+        data.setdefault("session", {})["restore_on_startup"] = 6
         data.setdefault("open", {}).setdefault("spaces", {})["continue_where_left_off"] = True
-        prefs_file.write_text(json.dumps(data))
+        self.write_prefs_file(data)
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
 
         self.call("settings.open", pane="general")
         st0 = self.call("settings.state")
-        assert st0["restore_on_startup"] == 1, st0
+        assert st0["restore_on_startup"] == 6, st0
+        assert st0["restore_session"] is True, st0
         assert st0["continue_where_left_off"] is True, st0
         assert set_element(self.browser, "#pref-restore-session")["checked"] is True
         assert set_element(self.browser, "#pref-continue-left-off")["checked"] is True
@@ -217,24 +297,22 @@ class Flows:
         self.call("settings.open", pane="general")
         st1 = self.call("settings.state")
         assert st1["restore_on_startup"] == 5, st1
+        assert st1["restore_session"] is False, st1
         assert st1["continue_where_left_off"] is False, st1
         self.call("settings.close")
 
     def check_search_and_disabled_services(self) -> None:
-        # Open Settings search finds the new Downloads and Languages rows.
         self.call("settings.open", pane="general")
         for query, selector in (
-            ("when they are done", "#row-download-show-done"),
             ("where to save", "#row-download-prompt"),
             ("preferred languages", "#row-preferred-languages"),
-            ("offer to translate", "#row-offer-translate"),
+            ("spelling errors", "#row-spellcheck-enabled"),
         ):
             self.call("settings.filter", query=query)
             set_element(self.browser, selector)
         self.call("settings.filter", query="")
         self.call("settings.close")
 
-        # Deep helper to query across nested shadow roots inside chrome://settings.
         deep_exists = """(selector) => {
           const walk = (root) => {
             if (root.querySelector(selector)) return true;
@@ -249,6 +327,7 @@ class Flows:
         checks = [
             ("chrome://settings/security", ["#safeBrowsingSection", "#passwordsLeakToggle", "#advancedProtectionProgramLink"]),
             ("chrome://settings/privacy", ["#privacyGuideLinkRow"]),
+            ("chrome://settings/safetyCheck", ["#safeBrowsing"]),
             ("chrome://settings/syncSetup", ["#urlCollectionToggle"]),
             ("chrome://settings/accessibility", ["settings-live-caption"]),
         ]
@@ -265,6 +344,23 @@ class Flows:
                 present = self.call("page.eval", target={"tab": tab},
                                     js=f"({deep_exists})({json.dumps(sel)})")
                 assert not present, f"Disabled service control {sel} still present on {url}"
+            if url == "chrome://settings/privacy":
+                sec_desc = self.call(
+                    "page.eval",
+                    target={"tab": tab},
+                    js="""(() => {
+                      const walk = (root) => {
+                        const row = root.querySelector('#securityLinkRow');
+                        if (row) return row.getAttribute('sub-label') || row.subLabel || '';
+                        for (const el of root.querySelectorAll('*')) {
+                          if (el.shadowRoot) { const r = walk(el.shadowRoot); if (r) return r; }
+                        }
+                        return '';
+                      };
+                      return walk(document);
+                    })()""",
+                )
+                assert "safe browsing" not in sec_desc.lower(), sec_desc
             self.call("tab.close", tab=tab)
 
 
