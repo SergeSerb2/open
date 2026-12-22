@@ -4,7 +4,7 @@ The amd64 Debian package installs the browser in `/opt/open-desktop`, adds a
 desktop entry and exposes `open-desktop` and `open-agent` in `/usr/bin`.
 The launcher keeps profile data under `$XDG_CONFIG_HOME/open-desktop`
 (default `~/.config/open-desktop`). Removing the package preserves that data.
-The agent runs in a separate disposable profile. See [agent CLI](agent-cli.md).
+Agents can use the running browser after you allow them. See [agent CLI](agent-cli.md).
 
 The application menu offers **New Window** and **New Private Window**.
 Open Desktop registers as an available browser for HTTP, HTTPS, HTML and

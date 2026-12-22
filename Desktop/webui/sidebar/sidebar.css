@@ -1098,6 +1098,42 @@ svg[filled] {
 }
 
 /* ==========================================================================
+   Sidebar store: a sidebar that is still loading, and one that is not saved
+   ========================================================================== */
+
+/* Nothing moves in: the complete lists appear at once in their own places. */
+[data-open='sidebar'][loading] > :not([data-open='sidebar-footer']),
+[data-open='sidebar'][loading] [data-open='space-switcher'] {
+  visibility: hidden;
+}
+
+[data-open='store-notice'] {
+  display: none;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 2px;
+  padding: 8px 10px;
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+  line-height: 1.35;
+
+  &[shown] {
+    display: flex;
+  }
+}
+
+[data-open='store-accept'] {
+  padding: 4px 10px;
+  border-radius: var(--open-radius-button);
+  background: var(--open-hover-bg);
+  font-weight: 500;
+
+  &:hover { background: var(--open-active-bg); }
+}
+
+/* ==========================================================================
    Footer (#zen-sidebar-foot-buttons, vertical-tabs.css:478-502, 604-609)
    and Space switcher (#zen-workspaces-button, zen-workspaces.css:9-159)
    ========================================================================== */
@@ -1930,6 +1966,63 @@ svg[filled] {
   }
   &:hover:enabled { background: var(--open-hover-bg); }
   &:disabled { opacity: 0.6; }
+}
+
+/* An outside agent works in this Space. */
+[data-open='space-agent'] {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 calc(var(--open-sidebar-padding) + 2px) 6px;
+  padding: 4px 4px 4px 10px;
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+  font-size: small;
+  color: var(--open-contrast-80);
+
+  &[paused] {
+    flex-wrap: wrap;
+    padding-top: 8px;
+    justify-content: flex-end;
+
+    [data-open='space-agent-text'] { flex-basis: 100%; }
+  }
+}
+
+[data-open='space-agent-text'] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-open='agent-stop'],
+[data-open='agent-continue'] {
+  flex: none;
+  padding: 4px 8px;
+  border-radius: max(calc(var(--open-radius-item) - 4px), 4px);
+  font-weight: 600;
+
+  &:hover { background: var(--open-hover-bg); }
+  &[hidden] { display: none; }
+}
+
+[data-open='tab'][agent] [data-open='tab-icon'] {
+  outline: 2px solid var(--open-text);
+  outline-offset: 2px;
+}
+
+[data-open='space-button'][agent]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--open-text);
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -87,6 +87,9 @@ tabs::TabInterface* TabToResume(BrowserWindowInterface* window,
 void CycleSpace(BrowserWindowInterface* window, bool next);
 bool HandleSpaceShortcut(BrowserWindowInterface* window,
                          const ui::Accelerator& key);
+// Why the user cannot change the sidebar of this window now, or empty. The
+// sidebar shows the same reason until it goes away.
+std::string SidebarRefusal(BrowserWindowInterface* window);
 std::string SetTabKind(tabs::TabInterface* tab, TabKind kind);
 bool MoveTab(tabs::TabInterface* tab, const Space& space);
 base::expected<std::string, std::string_view> CreateFolder(
@@ -110,6 +113,14 @@ struct PinnedItem {
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
 void ResetPin(tabs::TabInterface* tab, bool unload);
+
+// A tab of a deleted container does not load until the user agrees to open it
+// without a container.
+void HoldMissingContainer(tabs::TabInterface* tab);
+// Pins of the container in all windows and in the sidebar store.
+int CountContainerPins(Profile* profile, const std::string& id);
+// Moves the pins to the default cookie jar, unloaded, instead of closing them.
+bool DeleteContainerAndKeepPins(Profile* profile, const std::string& id);
 void ResetPinFromSidebar(BrowserWindowInterface* window,
                          tabs::TabInterface* tab,
                          bool duplicate);

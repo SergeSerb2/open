@@ -81,19 +81,24 @@ def check(condition, message):
 
 
 def verify(cli, origin, tmp):
-    env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+    # An empty agent folder keeps this test away from the person's browser.
+    env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp, OPEN_AGENT_DIR=tmp)
     url = origin + "/?private-marker#private-marker"
 
     def invoke(*args, data="", code=0):
         proc = subprocess.run([cli, *args], input=data.encode(), capture_output=True,
                               env=env, timeout=30)
-        check(proc.returncode == code, f"unexpected exit {proc.returncode}")
+        check(proc.returncode == code, f"unexpected exit {proc.returncode}: {args} {data[-200:]} {proc.stdout[-300:]}")
         check(not proc.stderr and b"private-marker" not in proc.stdout,
               "unexpected diagnostics or private data")
         return proc.stdout
 
     check(b"--isolated" in invoke("--help"), "missing help")
-    for args in (["read", url], ["--isolated", "read", "file:///private-marker"],
+    check(json.loads(invoke("read", url, code=1)) == {"error": "not_running"},
+          "connected mode without a browser")
+    for args in (["read", "file:///private-marker"], ["--isolated"],
+                 ["--isolated", "--file", tmp + "/missing", "run"],
+                 ["--isolated", "read", "file:///private-marker"],
                  ["--isolated", "read", "http://user:private-marker@127.0.0.1"],
                  ["--isolated", "run", "--user-data-dir=private-marker"]):
         check("error" in json.loads(invoke(*args, code=2)), "unsafe launch allowed")
@@ -119,35 +124,39 @@ def verify(cli, origin, tmp):
               f"unexpected replies for {path}")
         return [json.loads(line) for line in lines[1:]]
 
-    # The emoji straddles the first boundary. The inserted space before
-    # "tail" is the last unit of the second chunk.
+    # The emoji straddles the first boundary. The line break before "tail" is
+    # the last unit of the second chunk.
     pages = stream("/paging", ["read"], ["read", "3999"], ["read", "7999"],
                    ["changes"], ["read", "8003"], ["read", "8004"], code=1)
-    check(pages == [{"text": PREFIX, "next": 3999}, {"text": MIDDLE + " ", "next": 7999},
+    check(pages == [{"text": PREFIX, "next": 3999}, {"text": MIDDLE + "\n", "next": 7999},
                     {"text": "tail"}, {"unchanged": True}, {"text": ""},
                     {"error": "invalid_offset"}], "UTF-16 paging or EOF")
     check(stream("/paging", ["read", "4000"], code=1) == [{"error": "invalid_offset"}],
           "read started inside a surrogate pair")
-    check(stream("/label", ["snapshot"])[0]["controls"][0]["name"] == "x" * 99,
+    check(stream("/label", ["snapshot"])[0]["controls"][0]["name"] == "x" * 99 + "…",
           "snapshot split a surrogate pair")
-    check(stream("/limit", ["wait", "!"], ["wait", "o"], code=1) ==
-          [{"ok": True}, {"error": "wait_timeout"}], "wait exceeded its text budget")
+    check(stream("/limit", ["wait", "outside"], ["wait", "missing"], code=1) ==
+          [{"ok": True}, {"error": "wait_timeout"}], "wait in a long page")
 
     update = (["snapshot"], ["click", "@1"], ["wait", "Updated"])
     stale = {"error": "stale_ref"}
+    # @9 only moved into a shadow root. It is the same button.
+    check(stream("/dynamic", *update, ["click", "@9"])[-1] == {"ok": True}, "moved control")
     for action in (["click", "@2"], ["click", "@3"], ["click", "@4"],
-                   ["click", "@5"], ["fill", "@6", "test"], ["click", "@8"],
-                   ["click", "@9"]):
+                   ["click", "@5"], ["fill", "@6", "test"], ["click", "@8"]):
         replies = stream("/dynamic", *update, action, code=1)
         check(replies[1:] == [{"ok": True}, {"ok": True}, stale],
               f"stale action after page update: {action}")
     old, before, _, _, changed, after, click, final, expired = stream(
-        "/dynamic", ["read"], *update, ["changes"], ["snapshot"], ["click", "@11"],
-        ["snapshot"], ["click", "@1"], code=1)
-    check(old == {"text": "Update Send Route Move Ready"} and
-          changed == {"text": "Update Send Route Updated"}, "live text after update")
-    check(len(before["controls"]) == 9 and len(after["controls"]) == 8 and
-          after["controls"][1]["ref"] == "@11", "snapshot after moving a control")
+        "/dynamic", ["read"], *update, ["changes"], ["snapshot"], ["click", "@2"],
+        ["snapshot"], ["click", "@6"], code=1)
+    check(old["text"].split() == ["Update", "Send", "Route", "Move", "Ready"] and
+          changed["text"].split() == ["Update", "Send", "Route", "Move", "Updated"],
+          "live text after update")
+    # A control that stays keeps its reference. A replaced one gets a new one.
+    check([c["ref"] for c in before["controls"]] == [f"@{n}" for n in range(1, 10)] and
+          [c["ref"] for c in after["controls"]] ==
+          ["@1", "@2", "@3", "@4", "@5", "@10", "@7", "@8", "@9"], "stable references")
     for snapshot, expected in ((before, [False, True, False, False]),
                                (after, [True, False, True, False]),
                                (final, [False, False, True, False])):
@@ -156,6 +165,9 @@ def verify(cli, origin, tmp):
     check(click == {"ok": True} and expired == stale, "snapshot reference lifetime")
     check(stream("/dynamic", ["snapshot"], ["click", "@7"], ["click", "@1"], code=1)[-1]
           == stale, "ref survived same-document navigation")
+
+    check(stream("/", ["snapshot"], ["fill", "@4", "guess"], code=1)[-1] ==
+          {"error": "protected_field"}, "typed into a password field")
 
     start = time.perf_counter()
     proc = subprocess.Popen([cli, "--isolated", "run"], stdin=subprocess.PIPE,
@@ -182,8 +194,11 @@ def verify(cli, origin, tmp):
         check(not (profiles[0] / "DevToolsActivePort").exists(), "debugging port")
         check("fresh" in command("read")["text"], "first visit")
         controls = command("snapshot")["controls"]
-        check([c["name"] for c in controls] == ["Find", "Apply", "Next"], "controls")
-        field, button, link = (c["ref"] for c in controls)
+        check([(c["role"], c["name"]) for c in controls] ==
+              [("textbox", "Find"), ("button", "Apply"), ("link", "Next"),
+               ("textbox", ""), ("textbox", ""), ("button", "Choose File"),
+               ("button", "Unsafe"), ("textbox", ""), ("link", "Unsafe")], "controls")
+        field, button, link = (c["ref"] for c in controls[:3])
         query = 'café "quoted" 🦊'
         check(command("fill", field, query) == {"ok": True}, "fill")
         check(query not in command("read")["text"], "field value disclosed")
@@ -218,7 +233,7 @@ def verify(cli, origin, tmp):
     check(not profiles[0].exists(), "profile not removed")
     check("fresh" in json.loads(invoke("--isolated", "read", url))["text"],
           "cross-run storage")
-    check(len(json.loads(invoke("--isolated", "snapshot", url))["controls"]) == 3,
+    check(len(json.loads(invoke("--isolated", "snapshot", url))["controls"]) == 9,
           "one-shot snapshot")
     check(not list(Path(tmp).glob("open-agent-*")), "leftover profiles")
     print(json.dumps(dict(commands=count, bytes_out=size, full_bytes=full_bytes-before_reads, delta_bytes=delta_bytes, cold_open_ms=round(cold*1000, 2),

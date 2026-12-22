@@ -108,7 +108,7 @@ class SyncPreview : public views::View, public views::ViewObserver {
     weak_.InvalidateWeakPtrs();
     image_ = gfx::ImageSkia();
     if (!id.empty()) {
-      auto* page = OpenTabData::Find(id)->GetContents();
+      auto* page = OpenTabData::Find(window_->GetProfile(), id)->GetContents();
       if (auto* surface = page->GetRenderWidgetHostView()) {
         surface->CopyFromSurface(
             {}, {}, base::Seconds(2),

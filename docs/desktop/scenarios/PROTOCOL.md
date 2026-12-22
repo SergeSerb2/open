@@ -39,6 +39,7 @@ UTF-8 JSON, one object per line (`\n`), at most 16 MiB per line.
 - `id` is an integer chosen by the client. The response carries the same `id`. Events carry no `id`.
 - One connection runs its commands one at a time, in order.
 - A mutating command responds when its effect is committed to the model. Example: `tab.open` responds when the tab exists in the strip, not when its page has loaded. Wait for load with `tab.get` (`loading: false`) or the `tab.load_finished` event.
+- Open only: a command that reads or changes the sidebar waits while the store loads or migrates. `sidebar.store`, `sidebar.fault`, `window.list`, `window.new`, `window.focus`, `ui.state`, `ui.layout`, `events.subscribe` and `app.quit` answer at once.
 - Every client wait has an explicit timeout. On timeout, the runner reports the last state it read.
 
 ## 4. Errors
@@ -212,6 +213,9 @@ None of these change page or browser state.
 | `tab.set_kind` | `tab, kind` | Pin, unpin, add to or remove from Essentials. Zen refusals → `rejected` |
 | `tab.move` | `tab, space` | Moves the tab to that Space, through the Space-run writer |
 | `sidebar.move` | `window, ids, section, [space], [folder], [neighbor], [before]` | Open only. The same `MoveItems` call as the sidebar page: tabs, or one folder, to `essential`, `pinned` or `normal`. A refusal → `rejected` with `data.reason`, and nothing moves |
+| `sidebar.store` | `[window]` | Open only. `{state, settled, id, durable, dirty, committed, notice}` of the sidebar store. `docs/desktop/spec/state-store.md` has the states. It answers at once, also while the store loads |
+| `sidebar.accept` | `window` | Open only. The "Use this sidebar" button of the state `failed` |
+| `sidebar.fault` | `step, count` | Open only. The next `count` steps of this kind fail, in every profile: `backup`, `write`, `crash-after-backup`, `slow-read` (3 s, for the next profile that opens), `slow-add` (1 s before more tabs of an import), or `none` |
 | `space.create` | `window, name, [icon], [container]` | `{space}`. Does not switch Space |
 | `space.activate` | `window, space` | Switches the window's Space |
 | `folder.create` | `tabs, name, [parent]` | `{folder}`. Pins the tabs, as Zen does (folders B2) |
@@ -391,6 +395,8 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `protected_media.state` | `tab` | `{module: {supported, enabled, state, progress, error}, site, prompt: {visible, title, text, buttons, bounds}}`. `state` is `off`, `loading`, `downloading`, `ready` or `failed`. `site` is `allow`, `block` or `none` |
 | `protected_media.respond` | `tab, button` | Presses `accept` or `cancel` in the consent prompt of `tab` and returns the prompt |
 | `protected_media.set_enabled` | `enabled` | Same as the Settings switch. Returns the module state |
+| `agents.state` | | `{prompt: {title, level} or null, agents: [{name, level, program, last, working}]}`. The permission prompt for outside agents and the list in Settings |
+| `agents.respond` | `button, level?` | Selects `level` (default `read`) and presses `accept` or `cancel` in the permission prompt |
 
 ### 12.7 Media
 
@@ -463,8 +469,8 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 
 | Command | Args | Result / effect |
 | --- | --- | --- |
-| `device_sync.project` | — | `{records: [{id, kind, digest, data}]}`. Projects current sidebar and container state into canonical sync records |
-| `device_sync.apply` | `records: [...]` | `{failed: [string]}`. Applies an incoming batch of sync records |
+| `device_sync.project` | `[uploaded], [profile]` | `{profile, records: [{id, kind, digest, data}]}`. Projects the sidebar and containers of a profile into sync records. `uploaded` is the map of the last records that the server has. Without `profile`, the last used profile answers |
+| `device_sync.apply` | `records, profile, [uploaded]` | `{profile, failed: [string], uploaded}`. Applies a batch to the profile it was made for. Refusals → `rejected`: `profile-unavailable`, `no-synced-window`, or a reason of the sidebar store |
 
 ### 12.16 Container-specific Essentials
 

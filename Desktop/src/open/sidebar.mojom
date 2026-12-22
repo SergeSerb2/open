@@ -17,6 +17,8 @@ struct Row {
   bool muted;
   string? split_id;
   string? sublabel;
+  // An outside agent uses this tab.
+  bool agent;
   Peek? peek;
 };
 
@@ -76,12 +78,19 @@ union Item {
   Folder folder;
 };
 
+// An outside agent that works in a Space. Paused: the person took over a tab.
+struct SpaceAgent {
+  string name;
+  bool paused;
+};
+
 struct Space {
   string id;
   string name;
   string? icon;
   bool lock_enabled;
   bool locked;
+  SpaceAgent? agent;
 };
 
 struct SidebarModel {
@@ -108,6 +117,11 @@ struct SidebarModel {
   array<MediaCard> media_cards;
   bool show_new_tab;
   bool new_tab_top;
+  // The lists are not complete yet. Actions wait in the pipe until they are.
+  bool loading;
+  // Why the sidebar is not saved or cannot change (SidebarStore::Notice), or
+  // empty.
+  string notice;
   // An update installs at the next exit.
   bool update_ready;
   // It is a security update that has waited for 7 days.
@@ -211,6 +225,10 @@ interface Sidebar {
   ToggleSpaceLock(string id);
   LockSpacesNow();
   RequestSpaceUnlock();
+  // Ends the agent's connection at once.
+  StopAgent(string space_id);
+  // Gives a tab that the person took over back to the agent.
+  ContinueAgent(string space_id);
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);
   CreateNew();
@@ -233,6 +251,8 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
   UpdateLiveFolder(string id, string? url, double interval_ms, int32 max_items, double time_range_ms);
   RetryLiveFolder(string id);
   DeleteFolder(string id);
+  // The user gives up a session that cannot be read.
+  AcceptSidebar();
 
   // Space pager. A swipe came to rest on this Space. The reply follows the
   // model that shows the result.

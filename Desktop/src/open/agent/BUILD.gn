@@ -13,12 +13,18 @@ if (is_mac) {
 action("agent") {
   script = "build.py"
   inputs = [
-    "browser.go",
+    "errors.go",
     "go.mod",
+    "isolated.go",
     "main.go",
+    "mcp.go",
+    "outline.go",
     "page.js",
+    "pipe.go",
     "pipe_unix.go",
     "pipe_windows.go",
+    "socket.go",
+    "tools.go",
   ]
   outputs = [ _agent ]
   args = [

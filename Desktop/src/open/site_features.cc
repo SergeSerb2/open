@@ -5,6 +5,7 @@
 // In-place Space Routing navigation throttle adapted from Zen Browser:
 //   src/zen/space-routing/ZenSpaceRoutingNavigation.sys.mjs (commit a9b6d24f)
 
+#include "open/agents/agents.h"
 #include "open/site_features.h"
 
 #include <map>
@@ -327,7 +328,7 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
       return PROCEED;
     }
     const GURL& current_url = contents->GetLastCommittedURL();
-    if (current_url == url) {
+    if (current_url == url || agents::Controls(contents)) {
       return PROCEED;
     }
     auto* spaces = WindowSpaces::MaybeFrom(window);
@@ -355,6 +356,37 @@ class SpaceRoutingThrottle : public content::NavigationThrottle {
   }
 };
 
+// Without its container, a tab would load with the cookies of the default one.
+class MissingContainerThrottle : public content::NavigationThrottle {
+ public:
+  explicit MissingContainerThrottle(
+      content::NavigationThrottleRegistry& registry)
+      : content::NavigationThrottle(registry) {}
+
+  ThrottleCheckResult WillStartRequest() override { return Check(); }
+  ThrottleCheckResult WillCommitWithoutUrlLoader() override { return Check(); }
+  const char* GetNameForLogging() override {
+    return "OpenMissingContainerThrottle";
+  }
+
+ private:
+  ThrottleCheckResult Check() {
+    auto* tab = tabs::TabInterface::MaybeGetFromContents(
+        navigation_handle()->GetWebContents());
+    if (!tab || !OpenTabData::From(tab).MissingContainer())
+      return PROCEED;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<tabs::TabInterface> weak) {
+                         if (weak && OpenTabData::From(weak.get())
+                                         .MissingContainer())
+                           HoldMissingContainer(weak.get());
+                       },
+                       tab->GetWeakPtr()));
+    return CANCEL_AND_IGNORE;
+  }
+};
+
 }  // namespace
 
 void InitializeSiteFeatures(BrowserWindowInterface* window) {
@@ -377,6 +409,7 @@ void MaybeAddSpaceRoutingThrottle(
   if (!handle.IsInPrimaryMainFrame() || handle.IsSameDocument()) {
     return;
   }
+  registry.AddThrottle(std::make_unique<MissingContainerThrottle>(registry));
   registry.AddThrottle(std::make_unique<SpaceRoutingThrottle>(registry));
 }
 

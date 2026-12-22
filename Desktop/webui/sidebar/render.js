@@ -118,13 +118,15 @@ function updateTab(tab, data, kind, duplicate, selected, resumes) {
     const muted = Boolean(data.muted);
     toggle(tab, "audible", data.audible);
     toggle(tab, "muted", muted);
+    toggle(tab, "agent", !!data.agent);
     find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
     const sublabel = data.sublabel || (data.changedUrl ? resetHint(duplicate) : "");
     toggle(tab, "custom-sublabel", Boolean(data.sublabel));
     toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
     toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
     tab.setAttribute("aria-selected", String(data.active));
-    tab.setAttribute("aria-label", data.peek ? `${data.title}, Peek: ${data.peek.title}` : data.title);
+    tab.setAttribute("aria-label", data.title + (data.peek ? `, Peek: ${data.peek.title}` : "") +
+        (data.agent ? ", used by an agent" : ""));
     tab.tabIndex = data.active ? 0 : -1;
     const icon = find(tab, "tab-icon");
     setIcon(icon, data.favicon);
@@ -183,7 +185,9 @@ function updateSpaceButton(button, space, active) {
     toggle(button, "active", active);
     toggle(button, "no-icon", space.icon === null);
     toggle(button, "locked", !!space.locked);
-    setAttr(button, "aria-label", space.locked ? space.name + ", locked" : space.name);
+    toggle(button, "agent", !!space.agent);
+    setAttr(button, "aria-label", space.name + (space.locked ? ", locked" : "") +
+        (space.agent ? `, ${space.agent.name} works here` : ""));
     setAttr(button, "aria-pressed", String(active));
     setText(button.firstElementChild, space.icon ?? "");
 }
@@ -232,13 +236,20 @@ function createSpaceView(id) {
     unlock.append(glyph(["M5 7V5a3 3 0 0 1 6 0v2", "M3 7h10v7H3Z", "M8 10v1"]));
     unlock.append("Unlock");
     status.append(message, unlock);
+    const agent = el("div", "space-agent");
+    const agentText = el("span", "space-agent-text", { role: "status" });
+    const agentContinue = el("button", "agent-continue");
+    agentContinue.textContent = "Continue";
+    const agentStop = el("button", "agent-stop");
+    agentStop.textContent = "Stop";
+    agent.append(agentText, agentContinue, agentStop);
     const space = el("div", "space", { "data-id": id });
     space.append(header, scroll);
     const page = el("div", "space-page");
     page.append(space);
     return {
         page, space, icon, name, scroll, pinned, pinnedList, separator, clear, tabs, tabList, newTab,
-        status, message, unlock, rows: undefined, revealed: undefined,
+        status, message, unlock, agent, agentText, agentContinue, rows: undefined, revealed: undefined,
     };
 }
 // Scrolls the selected row into view when it is another row than last time;
@@ -280,6 +291,19 @@ const kMinSpaceButton = 19;
 function canCloseAll(tabs) {
     return tabs.every(tab => !tab.active && !tab.multiselected && !tab.audible);
 }
+// SidebarStore::Notice
+const kNotices = {
+    "disk-full": "Sidebar changes are not saved. The disk is full.",
+    "no-access": "Sidebar changes are not saved. Open cannot write to its profile folder.",
+    "backup-failed": "Sidebar changes are not saved. The safety copy cannot be written.",
+    "write-failed": "Sidebar changes are not saved. The sidebar file cannot be written.",
+    "inconsistent": "Sidebar changes are not saved. The last good sidebar is safe on disk.",
+    "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
+    "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
+    "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
+    "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
+    "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
+};
 export function mountSidebar(sidebar, actions) {
     sidebar.dataset["open"] = "sidebar";
     const pager = new SpacePager({
@@ -297,7 +321,12 @@ export function mountSidebar(sidebar, actions) {
     createNew.append(glyph([kPlusPath]));
     const footer = el("div", "sidebar-footer");
     footer.append(library, switcher, createNew);
-    sidebar.append(pager.themes, pager.element, mediaControls.element, update, footer);
+    const notice = el("div", "store-notice", { role: "status" });
+    const noticeText = el("span", "store-notice-text");
+    const accept = el("button", "store-accept");
+    accept.textContent = "Use this sidebar";
+    notice.append(noticeText, accept);
+    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -364,11 +393,14 @@ export function mountSidebar(sidebar, actions) {
             case "new-tab": return actions.newTab();
             case "clear-tabs": return actions.closeUnpinned();
             case "space-unlock": return actions.requestSpaceUnlock?.();
+            case "agent-stop": return actions.stopAgent?.(current.activeSpaceId);
+            case "agent-continue": return actions.continueAgent?.(current.activeSpaceId);
             case "space-actions": return actions.openSpaceMenu(current.activeSpaceId);
             case "space-button": return actions.switchSpace(button.dataset["id"]);
             case "library": return actions.openLibrary();
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
+            case "store-accept": return actions.acceptSidebar?.();
         }
         if (tabId) {
             actions.activate(tabId, event.altKey);
@@ -632,7 +664,15 @@ export function mountSidebar(sidebar, actions) {
             toggle(view.space, "active", active);
             toggle(view.space, "locked", !!space.locked);
             toggle(view.scroll, "inert", !!space.locked);
-            place(view.space, [view.space.firstElementChild, ...(space.locked ? [view.status] : []), view.scroll]);
+            place(view.space, [view.space.firstElementChild, ...(space.agent ? [view.agent] : []),
+                ...(space.locked ? [view.status] : []), view.scroll]);
+            if (space.agent) {
+                const { name, paused } = space.agent;
+                toggle(view.agent, "paused", paused);
+                setText(view.agentText, paused ? "You have control" : name);
+                setAttr(view.agentText, "title", paused ? `${name} waits until you continue` : `${name} works in this Space`);
+                toggle(view.agentContinue, "hidden", !paused);
+            }
             setText(view.message, !space.locked ? "" : active && model.authError
                 ? "Couldn’t verify your identity. Try again."
                 : active && model.authPending ? "Waiting for verification…" : "This Space is locked");
@@ -644,6 +684,11 @@ export function mountSidebar(sidebar, actions) {
         });
         setTheme(mediaControls.element, activePage.theme);
         setTheme(footer, activePage.theme);
+        toggle(sidebar, "loading", !!model.loading);
+        setAttr(sidebar, "aria-busy", String(!!model.loading));
+        setText(noticeText, kNotices[model.notice ?? ""] ?? "");
+        toggle(notice, "shown", !!noticeText.textContent);
+        toggle(accept, "hidden", model.notice !== "not-restored");
         setTheme(update, activePage.theme);
         toggle(update, "hidden", !model.update);
         toggle(update, "overdue", model.update === "overdue");

@@ -424,7 +424,7 @@ void RunTabMenuItem(BrowserView* browser_view,
                     const std::string& tab_id,
                     const std::string& id) {
   auto* browser = browser_view->browser();
-  auto* tab = OpenTabData::Find(tab_id);
+  auto* tab = OpenTabData::Find(browser->GetProfile(), tab_id);
   if (!tab)
     return;
   auto* strip = browser->GetTabStripModel();
@@ -1128,7 +1128,7 @@ class Host : public views::View,
       CloseUrlbar(view_, UrlbarClose::kDismiss);
   }
   void OpenTabMenu(const std::string& id, int x, int y) override {
-    auto* tab = OpenTabData::Find(id);
+    auto* tab = OpenTabData::Find(window()->GetProfile(), id);
     if (!tab)
       return;
     OpenMenu(TabMenuItems(window(), tab), SidebarPoint(x, y),
@@ -2025,7 +2025,7 @@ bool OpenTabContextMenu(BrowserView* view,
                         int x,
                         int y) {
   auto* host = Get(view);
-  auto* tab = OpenTabData::Find(tab_id);
+  auto* tab = OpenTabData::Find(view->browser()->GetProfile(), tab_id);
   if (!host || !tab)
     return false;
   gfx::Point screen(x, y);

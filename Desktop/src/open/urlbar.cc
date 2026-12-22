@@ -836,7 +836,7 @@ bool Valid(Window* window, const mojom::UrlbarResult& row) {
   switch (row.kind) {
     case Kind::kSwitchTab:
     case Kind::kSwitchSplit: {
-      auto* tab = OpenTabData::Find(*row.tab_id);
+      auto* tab = OpenTabData::Find(window->GetProfile(), *row.tab_id);
       return SuggestsTabs(window) && tab &&
              std::ranges::contains(SidebarTabs(window), tab) &&
              CanSwitch(window, tab) && tab->GetURL().spec() == *row.url &&
@@ -939,6 +939,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
   if (id == "new-folder")
     return CreateFolder(window, {}, "New Folder", nullptr).has_value();
   if (id == "new-space") {
+    if (!SidebarRefusal(window).empty())
+      return false;
     auto space = spaces.Create(window, "New Space", std::nullopt);
     ActivateSpace(window, *spaces.Find(space));
   } else if (id == "collapse-folders" || id == "expand-folders") {
@@ -1713,7 +1715,8 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else if (picked->kind == Kind::kFolder) {
     RevealFolder(browser, *picked);
   } else if (Valid(browser, *picked)) {
-    ActivateInWindow(browser, OpenTabData::Find(*picked->tab_id));
+    ActivateInWindow(browser, OpenTabData::Find(browser->GetProfile(),
+                                                *picked->tab_id));
   }
 }
 
