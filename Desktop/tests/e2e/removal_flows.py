@@ -115,6 +115,8 @@ class Flows(peek_flows.Flows):
             tab, below = self.source("pinned", path="p/below"), self.source(path="p/library")
             self.call("library.toggle", window=self.window, tab=section)
             self.close(below)
+            # A pinned tab stays when it closes.
+            self.call("tab.set_kind", tab=tab, kind="normal")
             self.close(tab)
             self.call("library.toggle", window=self.window, tab=section)
 

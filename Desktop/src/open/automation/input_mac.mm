@@ -134,7 +134,10 @@ base::DictValue DispatchMacKey(NSWindow* native,
     plain = character = NSDeleteCharacter;
   const bool arrow = key >= ui::VKEY_LEFT && key <= ui::VKEY_DOWN;
   if (arrow)
-    flags |= NSEventModifierFlagNumericPad | NSEventModifierFlagFunction;
+    flags |= NSEventModifierFlagNumericPad;
+  // Real function keys carry this flag. Without it Chromium drops their Shift.
+  if (plain >= NSUpArrowFunctionKey && plain <= NSModeSwitchFunctionKey)
+    flags |= NSEventModifierFlagFunction;
   const bool headless_edit =
       (arrow || key == ui::VKEY_BACK || key == ui::VKEY_DELETE) &&
       base::CommandLine::ForCurrentProcess()->HasSwitch("headless");
