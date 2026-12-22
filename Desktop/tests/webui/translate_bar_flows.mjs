@@ -799,6 +799,7 @@ async function flowContrastLightAndDark() {
     ['downloading', makeModel({state: State.kDownloading, downloadBytes: 25 * mb, downloadedBytes: 16 * mb, downloadProgress: 0.64})],
     ['translated', makeModel({state: State.kTranslated})],
     ['failed', makeModel({state: State.kFailed, errorCode: Err.kOfflineOrNetwork})],
+    ['partial-failed', makeModel({state: State.kFailed, errorCode: Err.kEngineCrashed, translatedPieces: 12, totalPieces: 40})],
     ['menu', makeModel({targetLang: 'de', alwaysTranslateLang: true, usingPivot: true})],
   ];
 
@@ -1118,6 +1119,249 @@ ctrl.render(${JSON.stringify(makeModel({state: State.kTranslating}))});
     } finally {
       await tr.close();
     }
+
+    // Capture item 10: mid-translation failure with "Show original" + "Try again".
+    writeFileSync(join(root, `overlays/translate/partial-failure-${scheme}.html`), `<!doctype html>
+<html lang="en" scheme="${scheme}">
+<meta charset="utf-8">
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/overlays/translate/translate.css">
+<style>
+  :root { color-scheme: ${scheme}; }
+  body { margin: 0; padding: 20px; background: ${scheme === 'light' ? '#fff' : '#17181b'}; }
+  .slot[data-open='translate-overlay'] { position: static; inset: auto; pointer-events: auto; }
+  .slot .bar { position: relative; top: auto; right: auto; left: auto; animation: none; }
+</style>
+<body>
+<div class="slot"></div>
+<script type="module">
+import {mountTranslateBar} from '/overlays/translate/render.js';
+const noop = {
+  selectLanguages() {}, translate() {}, confirmDownload() {}, cancelDownload() {},
+  showOriginal() {}, retry() {}, setAlwaysTranslateLanguage() {},
+  setNeverTranslateLanguage() {}, setNeverTranslateSite() {}, dismiss() {},
+};
+const ctrl = mountTranslateBar(document.querySelector('.slot'), noop, {autoLeaveMs: 60000});
+ctrl.render(${JSON.stringify(makeModel({
+      state: State.kFailed,
+      errorCode: Err.kEngineCrashed,
+      translatedPieces: 12,
+      totalPieces: 40,
+    }))});
+</script>
+</body>
+</html>`);
+    const pf = await openPage(`overlays/translate/partial-failure-${scheme}.html`, {
+      root: kWeb, built: root, width: 440, height: 100, scale: 2,
+      media: {'prefers-color-scheme': scheme},
+    });
+    try {
+      await sleep(150);
+      writeFileSync(join(kOutDir, `partial-failure-${scheme}-2x.png`), await pf.screenshot());
+    } finally {
+      await pf.close();
+    }
+  }
+}
+
+async function flowPartialFailureShowOriginal() {
+  const page = await openBar('', {width: 440, height: 220});
+  try {
+    // Mid-translation failure with applied text -> "Show original" before "Try again".
+    await push(page, makeModel({
+      state: State.kFailed,
+      errorCode: Err.kEngineCrashed,
+      translatedPieces: 12,
+      totalPieces: 40,
+    }));
+    await settle(page);
+    let snap = await readBar(page);
+    assert.equal(snap.state, 'failed');
+    assert.equal(snap.failed, true);
+    assert.deepEqual(snap.buttons.map(b => b.action), ['original', 'retry', 'close']);
+    assert.equal(snap.buttons[0].text, 'Show original');
+    assert.equal(snap.buttons[0].cls, 'do quiet');
+    assert.equal(snap.buttons[1].text, 'Try again');
+    assert.equal(snap.buttons[1].cls, 'do quiet');
+    assert.ok(snap.rect.width <= 400.5, `Bar exceeded 400px: ${snap.rect.width}`);
+    assertNoForbidden(snap.text, 'partial-failure');
+
+    // Enter triggers Try again (not Show original).
+    await clearCalls(page);
+    await page.evaluate(`document.querySelector('[data-open=translate-bar]').focus()`);
+    await page.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter'});
+    await page.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter'});
+    await sleep(30);
+    assert.equal((await calls(page, 'retry')).length, 1);
+    assert.equal((await calls(page, 'showOriginal')).length, 0);
+
+    // Click Show original -> calls showOriginal().
+    await clearCalls(page);
+    await page.evaluate(`document.querySelector('[data-action=original]').click()`);
+    assert.equal((await calls(page, 'showOriginal')).length, 1);
+
+    // Failure with zero applied pieces -> only Try again + Close.
+    await push(page, makeModel({
+      state: State.kFailed,
+      errorCode: Err.kEngineCrashed,
+      translatedPieces: 0,
+      totalPieces: 40,
+    }));
+    await settle(page);
+    snap = await readBar(page);
+    assert.deepEqual(snap.buttons.map(b => b.action), ['retry', 'close']);
+
+    // Fits inside a 360px narrow pane with Show original visible and clickable.
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 360, height: 220, deviceScaleFactor: 1, mobile: false,
+    });
+    await push(page, makeModel({
+      state: State.kFailed,
+      errorCode: Err.kEngineCrashed,
+      translatedPieces: 5,
+      totalPieces: 40,
+    }));
+    await settle(page);
+    const narrow = await page.evaluate(`(() => {
+      const bar = document.querySelector('[data-open=translate-bar]');
+      const br = bar.getBoundingClientRect();
+      const orig = bar.querySelector('[data-action=original]').getBoundingClientRect();
+      const retry = bar.querySelector('[data-action=retry]').getBoundingClientRect();
+      const close = bar.querySelector('[data-action=close]').getBoundingClientRect();
+      return {
+        barW: br.width,
+        origIn: orig.left >= br.left && orig.right <= br.right + 1,
+        retryIn: retry.left >= br.left && retry.right <= br.right + 1,
+        closeIn: close.left >= br.left && close.right <= br.right + 1,
+        ordered: orig.right <= retry.left + 1 && retry.right <= close.left + 1,
+      };
+    })()`);
+    assert.ok(narrow.barW <= 340.5, `360px narrow bar too wide: ${narrow.barW}`);
+    assert.ok(narrow.origIn && narrow.retryIn && narrow.closeIn && narrow.ordered,
+              `Narrow partial-failure layout broken: ${JSON.stringify(narrow)}`);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
+async function flowInPlaceProgressPreservesFocusAndClick() {
+  const page = await openBar('', {width: 640, height: 280});
+  try {
+    // 1. Translating progress ticks keep buttons, focus, and in-flight click.
+    await push(page, makeModel({
+      state: State.kTranslating,
+      translatedPieces: 1,
+      totalPieces: 40,
+    }));
+    await settle(page);
+    const origCenter = await page.evaluate(`(() => {
+      const btn = document.querySelector('[data-action=original]');
+      window.__origBtn = btn;
+      btn.focus();
+      const r = btn.getBoundingClientRect();
+      return {x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2)};
+    })()`);
+
+    // Mouse down, progress updates arrive mid-click, then mouse up.
+    await clearCalls(page);
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: origCenter.x, y: origCenter.y, button: 'left', clickCount: 1,
+    });
+    for (const pieces of [5, 14, 27]) {
+      await push(page, makeModel({
+        state: State.kTranslating,
+        translatedPieces: pieces,
+        totalPieces: 40,
+      }), {wait: false});
+    }
+    await sleep(30);
+    const keptTranslating = await page.evaluate(`({
+      sameNode: document.querySelector('[data-action=original]') === window.__origBtn,
+      stillFocused: document.activeElement === window.__origBtn,
+    })`);
+    assert.equal(keptTranslating.sameNode, true, 'Translating progress rebuilt DOM node');
+    assert.equal(keptTranslating.stillFocused, true, 'Translating progress dropped focus');
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: origCenter.x, y: origCenter.y, button: 'left', clickCount: 1,
+    });
+    await sleep(30);
+    assert.equal((await calls(page, 'showOriginal')).length, 1,
+                 'Click across translating progress ticks was lost');
+
+    // 2. Downloading progress ticks keep Cancel button, focus, and in-flight click.
+    const mb = 1024 * 1024;
+    await push(page, makeModel({
+      state: State.kDownloading,
+      downloadBytes: 25 * mb,
+      downloadedBytes: 3 * mb,
+      downloadProgress: 0.12,
+    }));
+    await settle(page);
+    const cancelCenter = await page.evaluate(`(() => {
+      const btn = document.querySelector('[data-action=cancel]');
+      window.__cancelBtn = btn;
+      btn.focus();
+      const r = btn.getBoundingClientRect();
+      return {x: Math.round((r.left + r.right) / 2), y: Math.round((r.top + r.bottom) / 2)};
+    })()`);
+    await clearCalls(page);
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: cancelCenter.x, y: cancelCenter.y, button: 'left', clickCount: 1,
+    });
+    for (const p of [0.32, 0.56, 0.78]) {
+      await push(page, makeModel({
+        state: State.kDownloading,
+        downloadBytes: 25 * mb,
+        downloadedBytes: Math.round(25 * mb * p),
+        downloadProgress: p,
+      }), {wait: false});
+    }
+    await sleep(30);
+    const keptDownload = await page.evaluate(`({
+      sameNode: document.querySelector('[data-action=cancel]') === window.__cancelBtn,
+      stillFocused: document.activeElement === window.__cancelBtn,
+      detail: document.querySelector('.say small')?.textContent,
+    })`);
+    assert.equal(keptDownload.sameNode, true, 'Download progress rebuilt Cancel button');
+    assert.equal(keptDownload.stillFocused, true, 'Download progress dropped focus');
+    assert.equal(keptDownload.detail, '20 of 25 MB');
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: cancelCenter.x, y: cancelCenter.y, button: 'left', clickCount: 1,
+    });
+    await sleep(30);
+    assert.equal((await calls(page, 'cancelDownload')).length, 1,
+                 'Click across download progress ticks was lost');
+
+    // 3. Menu checkbox updates keep focus on the checkbox and toggle using live model.
+    await push(page, makeModel({alwaysTranslateLang: false}));
+    await settle(page);
+    await page.evaluate(`document.querySelector('[data-action=more]').click()`);
+    await settle(page);
+    await page.evaluate(`(() => {
+      const cb = document.querySelector('[data-action=always-lang]');
+      window.__alwaysBtn = cb;
+      cb.focus();
+    })()`);
+    await push(page, makeModel({alwaysTranslateLang: true}), {wait: false});
+    await sleep(30);
+    const keptMenu = await page.evaluate(`({
+      sameNode: document.querySelector('[data-action=always-lang]') === window.__alwaysBtn,
+      stillFocused: document.activeElement === window.__alwaysBtn,
+      checked: document.querySelector('[data-action=always-lang]')?.getAttribute('aria-checked'),
+    })`);
+    assert.equal(keptMenu.sameNode, true, 'Menu update rebuilt checkbox node');
+    assert.equal(keptMenu.stillFocused, true, 'Menu update dropped focus');
+    assert.equal(keptMenu.checked, 'true');
+    await clearCalls(page);
+    await page.evaluate(`document.querySelector('[data-action=always-lang]').click()`);
+    const toggleCalls = await calls(page, 'setAlwaysTranslateLanguage');
+    assert.equal(toggleCalls.length, 1);
+    assert.equal(toggleCalls[0].values[0], false,
+                 'Kept checkbox must toggle using latest model value');
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
   }
 }
 
@@ -1130,6 +1374,8 @@ const flows = [
   ['reduced_motion', flowReducedMotion],
   ['rtl_and_left_side', flowRtlAndLeftSide],
   ['contrast_light_and_dark', flowContrastLightAndDark],
+  ['partial_failure_show_original', flowPartialFailureShowOriginal],
+  ['in_place_progress_preserves_focus_and_click', flowInPlaceProgressPreservesFocusAndClick],
   ['capture_comparison_sheets', captureComparisonSheets],
 ];
 

@@ -1337,6 +1337,60 @@ class TranslateFlows:
         finally:
             shutil.rmtree(netlog_dir, ignore_errors=True)
 
+    # 14. Tab switch hides only the view; download/translation continue and bar returns on tab return
+    def check_tab_switch_preserves_bar(self) -> None:
+        with self.session("tab_switch_preserves_bar") as (browser, pages, window, cdn, _proxy):
+            other_tab = self._open_page(browser, window, pages.url("/en/plain"))
+            fr_tab = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, fr_tab, lambda s: s["detected_lang"] == "fr", what="fr detection")
+
+            browser.call("translate.action", tab=fr_tab, action="show_bar")
+            self._wait_state(
+                browser, fr_tab, lambda s: s["bar_open"] and s["can_translate"], what="bar open with plan"
+            )
+            wait_until(
+                lambda: self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar overlay mounted on French tab",
+            )
+
+            # Trigger download/translation and immediately switch away to the other tab.
+            browser.call("translate.action", tab=fr_tab, action="translate")
+            st = self._wait_state(
+                browser,
+                fr_tab,
+                lambda s: s["state"] in ("needs_download", "downloading", "translating", "translated"),
+                what="download prompt or translation start",
+            )
+            if st["state"] == "needs_download":
+                browser.call("translate.action", tab=fr_tab, action="confirm_download")
+
+            browser.call("tab.activate", window=window, tab=other_tab)
+            wait_until(
+                lambda: not self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar view removed while French tab is hidden",
+            )
+
+            # Background download and translation must finish without being cancelled.
+            done = self._wait_state(
+                browser,
+                fr_tab,
+                lambda s: s["state"] == "translated",
+                what="background download and translation finish while hidden",
+                timeout=60.0,
+            )
+            assert done["bar_open"] is True, f"Tab switch cleared bar_open: {done}"
+            cdn.assert_clean_headers()
+
+            # Switching back restores the translate bar overlay with its live state.
+            browser.call("tab.activate", window=window, tab=fr_tab)
+            wait_until(
+                lambda: self._has_translate_bar(browser, window),
+                timeout=10.0,
+                what="translate bar restored when returning to French tab",
+            )
+
 
 def main() -> int:
     flows = {

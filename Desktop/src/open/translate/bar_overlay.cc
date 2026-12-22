@@ -317,8 +317,6 @@ class TranslateBarHost::PageWatcher : public content::WebContentsObserver,
 DEFINE_USER_DATA(TranslateBarHost);
 
 TranslateBarHost::Entry::Entry() = default;
-TranslateBarHost::Entry::Entry(Entry&&) = default;
-TranslateBarHost::Entry& TranslateBarHost::Entry::operator=(Entry&&) = default;
 TranslateBarHost::Entry::~Entry() = default;
 
 TranslateBarHost::TranslateBarHost(BrowserView* owner)
@@ -349,6 +347,7 @@ void TranslateBarHost::SyncPanes() {
     return;
   }
 
+  std::vector<base::WeakPtr<content::WebContents>> visible_pages;
   for (ContentsContainerView* container :
        owner_->multi_contents_view()->contents_container_views()) {
     if (!container || !container->GetVisible()) {
@@ -358,35 +357,47 @@ void TranslateBarHost::SyncPanes() {
     auto* contents = pane_web ? pane_web->web_contents() : nullptr;
     if (contents && IsFeatureAvailable()) {
       ObserveController(contents);
+      visible_pages.push_back(contents->GetWeakPtr());
     }
   }
 
   const bool sidebar_on_right =
       owner_->GetProfile()->GetPrefs()->GetBoolean("open.sidebar.on_right");
 
-  std::vector<Entry> kept;
-  kept.reserve(entries_.size());
-  for (auto& entry : entries_) {
-    auto* bar = static_cast<TranslateBarView*>(entry.view.view());
+  // Iterate over a local copy because RemoveNow() can re-enter observers.
+  auto snapshot = std::move(entries_);
+  entries_.clear();
+  for (auto& entry : snapshot) {
+    auto* bar = static_cast<TranslateBarView*>(entry->view.view());
     if (!bar) {
       continue;
     }
-    auto* page = entry.page.get();
+    auto* page = entry->page.get();
     views::View* pane_view = page ? FindPaneView(page) : nullptr;
     if (!page || !pane_view) {
-      if (page && !bar->retiring()) {
-        if (auto* controller = TranslateController::FromWebContents(page)) {
-          controller->Dismiss();
-        }
-      }
+      // Close only the overlay view when a pane goes out of sight; keep
+      // controller state and any running download or translation alive so the
+      // bar returns when the tab becomes visible again.
       bar->RemoveNow();
       continue;
     }
     bar->TrackPane(pane_view);
     bar->UpdateSide(sidebar_on_right);
-    kept.push_back(std::move(entry));
+    entries_.push_back(std::move(entry));
   }
-  entries_ = std::move(kept);
+
+  // Restore the bar for any visible pane whose controller still has it open.
+  for (const auto& weak_page : visible_pages) {
+    auto* page = weak_page.get();
+    if (!page || IsOpenFor(page)) {
+      continue;
+    }
+    if (auto* controller = TranslateController::FromWebContents(page)) {
+      if (controller->bar_open()) {
+        OnBarRequested(page);
+      }
+    }
+  }
 }
 
 void TranslateBarHost::ShowFor(content::WebContents* contents, bool focus) {
@@ -441,12 +452,13 @@ bool TranslateBarHost::HandleEscape() {
 }
 
 void TranslateBarHost::DismissAll() {
-  for (auto& entry : entries_) {
-    if (auto* bar = static_cast<TranslateBarView*>(entry.view.view())) {
+  auto doomed = std::move(entries_);
+  entries_.clear();
+  for (auto& entry : doomed) {
+    if (auto* bar = static_cast<TranslateBarView*>(entry->view.view())) {
       bar->RemoveNow();
     }
   }
-  entries_.clear();
   pending_focus_page_.reset();
 }
 
@@ -454,7 +466,7 @@ void TranslateBarHost::DismissAll() {
 void TranslateBarHost::AppendNativeViews(
     std::vector<content::WebContents*>& front) const {
   for (const auto& entry : entries_) {
-    if (auto* bar = static_cast<const TranslateBarView*>(entry.view.view())) {
+    if (auto* bar = static_cast<const TranslateBarView*>(entry->view.view())) {
       if (auto* web = bar->web_contents()) {
         front.push_back(web);
       }
@@ -502,9 +514,9 @@ void TranslateBarHost::OnBarRequested(content::WebContents* contents) {
   bar->SetProperty(views::kViewIgnoredByLayoutKey, true);
   bar->TrackPane(pane_view);
 
-  Entry entry;
-  entry.page = contents->GetWeakPtr();
-  entry.view.SetView(bar);
+  auto entry = std::make_unique<Entry>();
+  entry->page = contents->GetWeakPtr();
+  entry->view.SetView(bar);
   entries_.push_back(std::move(entry));
 
   const bool sidebar_on_right =
@@ -531,7 +543,7 @@ void TranslateBarHost::OnSidebarSideChanged() {
   const bool sidebar_on_right =
       owner_->GetProfile()->GetPrefs()->GetBoolean("open.sidebar.on_right");
   for (auto& entry : entries_) {
-    if (auto* bar = static_cast<TranslateBarView*>(entry.view.view())) {
+    if (auto* bar = static_cast<TranslateBarView*>(entry->view.view())) {
       bar->UpdateSide(sidebar_on_right);
     }
   }
@@ -551,8 +563,8 @@ void TranslateBarHost::OnWatcherDestroyed(PageWatcher* watcher) {
 }
 
 void TranslateBarHost::PruneDeadEntries() {
-  std::erase_if(entries_, [](const Entry& entry) {
-    return entry.view.view() == nullptr;
+  std::erase_if(entries_, [](const std::unique_ptr<Entry>& entry) {
+    return !entry || entry->view.view() == nullptr;
   });
 }
 
@@ -577,8 +589,8 @@ views::View* TranslateBarHost::FindPaneView(
 TranslateBarHost::Entry* TranslateBarHost::FindEntry(
     content::WebContents* contents) {
   for (auto& entry : entries_) {
-    if (entry.page.get() == contents && entry.view.view()) {
-      return &entry;
+    if (entry && entry->page.get() == contents && entry->view.view()) {
+      return entry.get();
     }
   }
   return nullptr;
@@ -587,8 +599,8 @@ TranslateBarHost::Entry* TranslateBarHost::FindEntry(
 const TranslateBarHost::Entry* TranslateBarHost::FindEntry(
     content::WebContents* contents) const {
   for (const auto& entry : entries_) {
-    if (entry.page.get() == contents && entry.view.view()) {
-      return &entry;
+    if (entry && entry->page.get() == contents && entry->view.view()) {
+      return entry.get();
     }
   }
   return nullptr;
