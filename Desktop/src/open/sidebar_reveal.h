@@ -62,8 +62,10 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   bool revealed() const { return !compact_ || !holds_.empty(); }
   SidebarPlacement placement() const;
 
-  // `point` is in BrowserView coordinates.
+  // `point` is in BrowserView coordinates, also when it has left the window.
   void Pointer(gfx::Point point);
+  // An inactive app gets no pointer events.
+  void PointerLost();
   // Follows each BrowserView layout.
   void Layout();
   // A new document knows nothing of the state and holds of the previous one.
@@ -100,6 +102,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   void SyncInput();
   void Track();
   void Poll();
+  void Leave();
   void SetHovered(bool hovered);
   void SyncPresentation();
   bool PointerOrFocusInside() const;

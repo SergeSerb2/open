@@ -37,6 +37,11 @@ export function svgIcon(
       add('circle', {cx: '10', cy: '10', r: '7.2'});
       add('path', {d: 'M10 6v4.2l2.8 1.8'});
       break;
+    case 'archive':
+      add('rect', {x: '3', y: '4', width: '14', height: '4', rx: '1.4'});
+      add('path', {d: 'M4.3 8v6.2a1.8 1.8 0 0 0 1.8 1.8h7.8a1.8 1.8 0 0 0 1.8-1.8V8'});
+      add('path', {d: 'M8 11.2h4'});
+      break;
     case 'downloads':
       add('path', {d: 'M10 3.5v9'});
       add('path', {d: 'M6.5 9.5L10 13l3.5-3.5'});
@@ -147,6 +152,10 @@ export function svgIcon(
     case 'shortcuts':
       add('rect', {x: '2.5', y: '5', width: '15', height: '10', rx: '2'});
       add('path', {d: 'M5.5 8.5h1.5M9.2 8.5h1.6M13 8.5h1.5M6.5 12h7'});
+      break;
+    case 'agents':
+      add('rect', {x: '4', y: '6.5', width: '12', height: '9', rx: '2.5'});
+      add('path', {d: 'M10 6.5V3.5M7.8 10v1.6M12.2 10v1.6'});
       break;
     case 'advanced':
       add('path', {d: 'M6 4v12M14 4v12M3.5 8h5M11.5 12h5'});

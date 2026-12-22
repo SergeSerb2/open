@@ -145,13 +145,15 @@ function updateTab(tab: HTMLElement, data: Tab, kind: TabKind, duplicate: boolea
   const muted = Boolean(data.muted);
   toggle(tab, "audible", data.audible);
   toggle(tab, "muted", muted);
+  toggle(tab, "agent", !!data.agent);
   find(tab, "tab-audio").setAttribute("aria-label", muted ? "Unmute tab" : "Mute tab");
   const sublabel = data.sublabel || (data.changedUrl ? resetHint(duplicate) : "");
   toggle(tab, "custom-sublabel", Boolean(data.sublabel));
   toggle(tab, "changed-url", kind === "pinned" && data.changedUrl !== null);
   toggle(tab, "show-sublabel", data.changedUrl === null && Boolean(data.sublabel));
   tab.setAttribute("aria-selected", String(data.active));
-  tab.setAttribute("aria-label", data.peek ? `${data.title}, Peek: ${data.peek.title}` : data.title);
+  tab.setAttribute("aria-label", data.title + (data.peek ? `, Peek: ${data.peek.title}` : "") +
+      (data.agent ? ", used by an agent" : ""));
   tab.tabIndex = data.active ? 0 : -1;
   const icon = find(tab, "tab-icon");
   setIcon(icon, data.favicon);
@@ -213,7 +215,9 @@ function updateSpaceButton(button: HTMLElement, space: Space, active: boolean): 
   toggle(button, "active", active);
   toggle(button, "no-icon", space.icon === null);
   toggle(button, "locked", !!space.locked);
-  setAttr(button, "aria-label", space.locked ? space.name + ", locked" : space.name);
+  toggle(button, "agent", !!space.agent);
+  setAttr(button, "aria-label", space.name + (space.locked ? ", locked" : "") +
+      (space.agent ? `, ${space.agent.name} works here` : ""));
   setAttr(button, "aria-pressed", String(active));
   setText(button.firstElementChild!, space.icon ?? "");
 }
@@ -248,6 +252,9 @@ interface SpaceView {
   readonly status: HTMLElement;
   readonly message: HTMLElement;
   readonly unlock: HTMLElement;
+  readonly agent: HTMLElement;
+  readonly agentText: HTMLElement;
+  readonly agentContinue: HTMLElement;
   // The entry whose rows the page shows; null after it showed the live rows
   // of the active Space.
   rows: SpacePage | null | undefined;
@@ -291,6 +298,13 @@ function createSpaceView(id: string): SpaceView {
   unlock.append(glyph(["M5 7V5a3 3 0 0 1 6 0v2", "M3 7h10v7H3Z", "M8 10v1"]));
   unlock.append("Unlock");
   status.append(message, unlock);
+  const agent = el("div", "space-agent");
+  const agentText = el("span", "space-agent-text", { role: "status" });
+  const agentContinue = el("button", "agent-continue");
+  agentContinue.textContent = "Continue";
+  const agentStop = el("button", "agent-stop");
+  agentStop.textContent = "Stop";
+  agent.append(agentText, agentContinue, agentStop);
 
   const space = el("div", "space", { "data-id": id });
   space.append(header, scroll);
@@ -298,7 +312,7 @@ function createSpaceView(id: string): SpaceView {
   page.append(space);
   return {
     page, space, icon, name, scroll, pinned, pinnedList, separator, clear, tabs, tabList, newTab,
-    status, message, unlock, rows: undefined, revealed: undefined,
+    status, message, unlock, agent, agentText, agentContinue, rows: undefined, revealed: undefined,
   };
 }
 
@@ -455,6 +469,8 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       case "new-tab": return actions.newTab();
       case "clear-tabs": return actions.closeUnpinned();
       case "space-unlock": return actions.requestSpaceUnlock?.();
+      case "agent-stop": return actions.stopAgent?.(current!.activeSpaceId);
+      case "agent-continue": return actions.continueAgent?.(current!.activeSpaceId);
       case "space-actions": return actions.openSpaceMenu(current!.activeSpaceId);
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
       case "library": return actions.openLibrary();
@@ -743,7 +759,15 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): (mo
       toggle(view.space, "active", active);
       toggle(view.space, "locked", !!space.locked);
       toggle(view.scroll, "inert", !!space.locked);
-      place(view.space, [view.space.firstElementChild!, ...(space.locked ? [view.status] : []), view.scroll]);
+      place(view.space, [view.space.firstElementChild!, ...(space.agent ? [view.agent] : []),
+        ...(space.locked ? [view.status] : []), view.scroll]);
+      if (space.agent) {
+        const { name, paused } = space.agent;
+        toggle(view.agent, "paused", paused);
+        setText(view.agentText, paused ? "You have control" : name);
+        setAttr(view.agentText, "title", paused ? `${name} waits until you continue` : `${name} works in this Space`);
+        toggle(view.agentContinue, "hidden", !paused);
+      }
       setText(view.message, !space.locked ? "" : active && model.authError
           ? "Couldn’t verify your identity. Try again."
           : active && model.authPending ? "Waiting for verification…" : "This Space is locked");

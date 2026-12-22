@@ -17,6 +17,8 @@ struct Row {
   bool muted;
   string? split_id;
   string? sublabel;
+  // An outside agent uses this tab.
+  bool agent;
   Peek? peek;
 };
 
@@ -76,12 +78,19 @@ union Item {
   Folder folder;
 };
 
+// An outside agent that works in a Space. Paused: the person took over a tab.
+struct SpaceAgent {
+  string name;
+  bool paused;
+};
+
 struct Space {
   string id;
   string name;
   string? icon;
   bool lock_enabled;
   bool locked;
+  SpaceAgent? agent;
 };
 
 struct SidebarModel {
@@ -216,6 +225,10 @@ interface Sidebar {
   ToggleSpaceLock(string id);
   LockSpacesNow();
   RequestSpaceUnlock();
+  // Ends the agent's connection at once.
+  StopAgent(string space_id);
+  // Gives a tab that the person took over back to the agent.
+  ContinueAgent(string space_id);
   OpenSpaceMenu(string id);
   OpenLibrary() => (bool accepted);
   CreateNew();

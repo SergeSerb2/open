@@ -24,6 +24,7 @@
 #endif
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -60,6 +61,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
+#include "open/archive.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -89,56 +91,24 @@
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/view_targeter.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 
 #if defined(USE_AURA)
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
-#include "ui/aura/window_targeter.h"
-#include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/events/blink/blink_event_util.h"
 #include "ui/events/event_target.h"
 #endif
 
 namespace open_desktop {
 
-#if defined(USE_AURA)
-namespace {
-// A transparent overlay still owns a full-window Aura child. Restrict that
-// child to the same interactive regions as the Views hit test so clicks
-// elsewhere reach the page or sidebar underneath.
-class OverlayTargeter : public aura::WindowTargeter {
- public:
-  explicit OverlayTargeter(const std::vector<gfx::RectF>& regions) {
-    for (const auto& region : regions)
-      regions_.push_back(gfx::ToEnclosingRect(region));
-  }
-
-  std::unique_ptr<HitTestRects> GetExtraHitTestShapeRects(
-      aura::Window* target) const override {
-    return target == window() ? std::make_unique<HitTestRects>(regions_)
-                              : nullptr;
-  }
-
- private:
-  HitTestRects regions_;
-};
-}  // namespace
-
-void SetInputRects(content::WebContents* contents,
-                   const std::vector<gfx::RectF>& rects) {
-  contents->GetNativeView()->SetEventTargeter(
-      std::make_unique<OverlayTargeter>(rects));
-}
-#endif
-
 FloatingView::FloatingView(BrowserView* owner)
     : FloatingView(owner->browser()->GetProfile(), owner) {}
 
 FloatingView::FloatingView(Profile* profile, BrowserView* owner)
-    : views::WebView(profile), owner_(owner) {
-  SetAcceleratorHandling(views::WebContentsAcceleratorHandling::kEnabled);
+    : OverlaySurface(profile), owner_(owner) {
   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
 }
 
@@ -150,8 +120,13 @@ BrowserWindowInterface* FloatingView::window() const {
 
 bool FloatingView::DoesIntersectRect(const views::View*,
                                      const gfx::Rect& rect) const {
-  return std::ranges::any_of(
-      rects_, [&](const auto& r) { return r.Intersects(gfx::RectF(rect)); });
+  return !concealed() && std::ranges::any_of(rects_, [&](const auto& r) {
+    return r.Intersects(gfx::RectF(rect));
+  });
+}
+
+std::optional<std::vector<gfx::RectF>> FloatingView::InputRects() const {
+  return rects_;
 }
 
 void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
@@ -168,31 +143,14 @@ void FloatingView::UpdateRects(const std::vector<mojom::SolidRectPtr>& rects) {
       regions.push_back(region);
   }
   rects_ = std::move(regions);
-  SetInputRects(web_contents(), rects_);
-  RevealSurface(this);
-}
-
-void FloatingView::Conceal() {
-  rects_.clear();
-  SetInputRects(web_contents(), rects_);
-  ConcealSurface(this);
+  SyncInput();
+  Reveal();
 }
 
 void FloatingView::Remove() {
   auto removed = parent()->RemoveChildViewT(this);
 }
 
-void FloatingView::PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {
-  Conceal();
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](base::WeakPtr<content::WebContents> web) {
-                       if (web)
-                         web->GetController().Reload(
-                             content::ReloadType::NORMAL, false);
-                     },
-                     web_contents()->GetWeakPtr()));
-}
 BEGIN_METADATA(FloatingView)
 END_METADATA
 
@@ -214,13 +172,14 @@ class Toasts : public ToastBase {
   void Show(std::string id,
             std::string message,
             std::string keys,
-            base::OnceClosure undo = {}) {
+            base::OnceClosure undo = {},
+            int undo_ms = 5000) {
     auto& entry = entries_[id];
     entry.undo = std::move(undo);
     auto item = mojom::ToastItem::New();
     item->id = id;
     item->can_undo = !entry.undo.is_null();
-    item->timeout_ms = item->can_undo ? 5000 : 3000;
+    item->timeout_ms = item->can_undo ? undo_ms : 3000;
     item->revision = ++revision_;
     item->phase = entry.item ? Phase::kReusing : Phase::kEntering;
     if (!keys.empty())
@@ -994,6 +953,10 @@ class Host : public views::View,
             &Host::Toast, base::Unretained(this), std::string("split-limit"),
             std::string("Can't add more panels to the split view!"),
             std::string()));
+    if (auto* archive = Archive::For(window()->GetProfile())) {
+      archive_changes_ = archive->Observe(base::BindRepeating(
+          &Host::ShowArchiveNote, base::Unretained(this)));
+    }
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -1021,7 +984,8 @@ class Host : public views::View,
   void OnMouseEvent(ui::MouseEvent* event) override {
     if (event->type() != ui::EventType::kMousePressed &&
         event->type() != ui::EventType::kMouseMoved &&
-        event->type() != ui::EventType::kMouseDragged)
+        event->type() != ui::EventType::kMouseDragged &&
+        event->type() != ui::EventType::kMouseExited)
       return;
     auto point = event->root_location();
     auto* native = GetWidget()->GetNativeWindow();
@@ -1057,6 +1021,7 @@ class Host : public views::View,
       queued.clear();
       CancelKey();
       DismissOnBlur();
+      reveal.PointerLost();
     } else {
       if (caller_activation_ != browser_activation)
         return_focus_.Reset();
@@ -1068,6 +1033,7 @@ class Host : public views::View,
           !window()->GetProfile()->IsOffTheRecord())
         LittleShortcut::Get().SetProfile(window()->GetProfile());
 #endif
+      ShowArchiveNote();
     }
   }
   void OnWidgetClosing(views::Widget* widget) override {
@@ -1187,10 +1153,22 @@ class Host : public views::View,
                 int32_t x,
                 int32_t y,
                 ShowMenuCallback callback) override {
-    OpenMenu(items, SidebarPoint(x, y),
+    OpenMenu(items, PagePoint(menu_pages_.current_context().get(), x, y),
              base::BindOnce(&ReplyWithGesture, menu_pages_.current_context(),
                             mojo::WrapCallbackWithDefaultInvokeIfNotRun(
                                 std::move(callback), std::string())));
+  }
+  // The menu opens in the Library or in the sidebar.
+  gfx::Point PagePoint(content::WebContents* page, int x, int y) {
+    for (views::View* child : children()) {
+      auto* surface = views::AsViewClass<FloatingView>(child);
+      if (surface && surface->web_contents() == page) {
+        gfx::Point point(x, y);
+        views::View::ConvertPointToScreen(surface, &point);
+        return point;
+      }
+    }
+    return SidebarPoint(x, y);
   }
   gfx::Point SidebarPoint(int x, int y) {
     gfx::Point point(x, y);
@@ -1239,7 +1217,9 @@ class Host : public views::View,
       if (auto* little = panels.Find("little"))
         little->Update();
     }
-    reveal.SetHold(Hold::kEditing, field && field->Contains(now) && !bar());
+    // The omnibox keeps the keyboard for an open command bar, off-screen too.
+    reveal.SetHold(Hold::kEditing,
+                   view_->top_container()->Contains(now) && !bar());
 
     // Native focus can pass through null on the way to the page. Null by
     // itself also occurs on window deactivation, which keeps the popup open.
@@ -1306,20 +1286,17 @@ class Host : public views::View,
   void SyncZOrder() {
     if (!view_)
       return;
-    if (auto* top = view_->top_container()) {
-      if (!top->layer()) {
-        top->SetPaintToLayer();
-        top->layer()->SetFillsBoundsOpaquely(false);
-      }
-    }
     view_->ReorderChildView(this, view_->children().size() - 1);
 #if BUILDFLAG(IS_MAC)
     // On macOS, NativeViewHostMac attaches each WebView's NSView directly to
     // the window's BridgedContentView; keep AppKit hit-testing z-order aligned
-    // with the Views order (page, sidebar, then Host's surfaces).
-    std::vector<content::WebContents*> front = {
+    // with the Views order (page, its surface, sidebar, then Host's surfaces).
+    std::vector<content::WebContents*> front;
+    if (surface())
+      front.push_back(surface()->web_contents());
+    front.push_back(
         static_cast<views::WebView*>(view_->GetViewByID(kSidebarViewId))
-            ->web_contents()};
+            ->web_contents());
     for (views::View* child : children()) {
       if (auto* surface = views::AsViewClass<FloatingView>(child))
         front.push_back(surface->web_contents());
@@ -1410,6 +1387,33 @@ class Host : public views::View,
     if (toasts())
       toasts()->Hide("peek-closed:" + tab);
   }
+  // The only message about archived tabs. It waits for a window in use, so
+  // nobody misses it.
+  void ShowArchiveNote() {
+    auto* archive = Archive::For(window()->GetProfile());
+    if (!archive || !archive->HasNote() || !GetWidget() ||
+        !GetWidget()->IsActive() || WindowSpaces::From(window()).little())
+      return;
+    auto ids = archive->TakeNote();
+    const std::string text =
+        ids.size() == 1
+            ? "An unused tab moved to the Archive in the Library."
+            : base::NumberToString(ids.size()) +
+                  " unused tabs moved to the Archive in the Library.";
+    // Nobody saw this note before. Give time to read it and to decide.
+    EnsureToasts().Show(
+        "archived", text, {},
+        base::BindOnce(
+            [](base::WeakPtr<Window> window, std::vector<std::string> ids) {
+              if (window) {
+                Archive::For(window->GetProfile())
+                    ->Restore(window.get(), std::move(ids), {},
+                              /*select=*/false, base::DoNothing());
+              }
+            },
+            window()->GetWeakPtr(), std::move(ids)),
+        /*undo_ms=*/12000);
+  }
   void CloseSiteControl() {
     if (auto* site = site_control::SiteControlController::From(window()))
       site->Close();
@@ -1473,12 +1477,22 @@ class Host : public views::View,
                                         url == chrome::kChromeUINewTabPageURL);
   }
 
-  PageSurface* surface() { return Find<PageSurface>(kHost + 4); }
+  // Belongs to the page, so the sidebar and its header cover it.
+  PageSurface* surface() {
+    return static_cast<PageSurface*>(surface_.view());
+  }
   PageSurface* EnsureSurface() {
     if (!surface()) {
-      auto* page = Add<PageSurface>(kHost + 4, 0);
+      auto* page = view_->AddChildViewAt(
+          std::make_unique<PageSurface>(view_),
+          *view_->GetIndexOf(
+              view_->vertical_tab_strip_region_view_for_testing()));
+      surface_.SetView(page);
+      page->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      page->SetBoundsRect(view_->GetLocalBounds());
       page->Position();
       page->Load(GURL("chrome://open-sidebar/page.html"));
+      SyncZOrder();
     }
     return surface();
   }
@@ -1516,7 +1530,7 @@ class Host : public views::View,
   void PageChanged() {
     drag.Attach(web_contents());
     if (auto* page = surface(); page && page->HasShare())
-      RemoveChildViewT(page);
+      view_->RemoveChildViewT(page);
     if (web_contents() && !window()->GetProfile()->IsOffTheRecord()) {
       const auto& url = web_contents()->GetLastCommittedURL();
       auto link = ParseShareURL(*prefs(), url);
@@ -1573,7 +1587,7 @@ class Host : public views::View,
     if (!WindowSpaces::From(window()).calendar_anchor.empty())
       CalendarPanel(window(), "close");
     if (surface())
-      RemoveChildViewT(surface());
+      view_->RemoveChildViewT(surface());
     PageChanged();
     panels.TabChanged(contents);
     UpdateEmptyTab();
@@ -1840,6 +1854,7 @@ class Host : public views::View,
   }
 
   raw_ptr<BrowserView> view_;
+  views::ViewTracker surface_;
   WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   ui::ScopedUnownedUserData<PeekUndoHost> peek_undo_;
@@ -1865,6 +1880,7 @@ class Host : public views::View,
   base::flat_set<PopoverOwner> popover_holds_;
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
+  base::CallbackListSubscription archive_changes_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2033,8 +2049,10 @@ void LayoutOverlays(BrowserView* view) {
       close->SetVisible(WindowSpaces::From(host->window()).urlbar_only());
       close->SetBounds(view->width() - 42, 8, 34, 34);
     }
-    if (host->surface())
-      host->surface()->Position();
+    if (auto* surface = host->surface()) {
+      surface->SetBoundsRect(view->GetLocalBounds());
+      surface->Position();
+    }
     host->reveal.Layout();
     host->SyncZOrder();
   }

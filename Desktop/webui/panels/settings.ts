@@ -17,7 +17,7 @@
  *   src/zen/settings/sections/ZenSettingsFilter.mjs
  */
 
-import {el, isMacPlatform, runCommand, watchSurface} from './common.js';
+import {el, hoursLabel, isMacPlatform, runCommand, watchSurface} from './common.js';
 import {
   CONTAINER_COLORS,
   CONTAINER_ICONS,
@@ -47,6 +47,7 @@ interface SettingsPrefs {
   open_pinned_in_new_tab: boolean;
   select_recently_used: boolean;
   rename_tabs: boolean;
+  archive_hours: number;
   separate_essentials: boolean;
   wrap_around: boolean;
   pinned_close_behavior: string;
@@ -102,6 +103,15 @@ interface ShortcutItem {
   customized: boolean;
 }
 
+interface AgentItem {
+  name: string;
+  level: 'off'|'read'|'interact'|'full';
+  program: string;
+  // Milliseconds since the Unix epoch.
+  last: number;
+  working: boolean;
+}
+
 interface ProtectedMedia {
   supported: boolean;
   enabled: boolean;
@@ -127,6 +137,7 @@ interface SettingsPayload {
   layout: 'single' | 'multiple' | 'collapsed';
   prefs: SettingsPrefs;
   containers: ContainerItem[];
+  agents: AgentItem[];
   search_engines: SearchEngineItem[];
   locales: LocaleItem[];
   shortcuts: ShortcutItem[];
@@ -789,6 +800,24 @@ function buildPanesOnce(): void {
     navCard.appendChild(closeRow);
     pane.appendChild(navCard);
 
+    const archiveCard = el('div', 'card');
+    archiveCard.appendChild(el('div', 'card-title', 'Archive'));
+    const archiveRow = el('div', 'setting-row');
+    archiveRow.dataset['searchText'] = 'archive unused tabs after hours days never automatic clean sidebar';
+    const archiveText = el('div', 'row-text');
+    archiveText.appendChild(el('span', 'row-label', 'Archive unused tabs after'));
+    archiveText.appendChild(el('span', 'row-desc',
+        'Unused tabs move to the Archive in the Library. Pinned tabs, Essentials and tabs in folders stay.'));
+    const archiveSel = el('select', 'pill-select');
+    archiveSel.id = 'pref-archive-hours';
+    archiveSel.setAttribute('aria-label', 'Archive unused tabs after');
+    for (const hours of [12, 24, 168, 720, 0])
+      archiveSel.append(new Option(hours ? hoursLabel(hours) : 'Never', String(hours)));
+    archiveSel.addEventListener('change', () => setPref('archive_hours', Number(archiveSel.value)));
+    archiveRow.append(archiveText, archiveSel);
+    archiveCard.appendChild(archiveRow);
+    pane.appendChild(archiveCard);
+
     const behCard = el('div', 'card');
     behCard.appendChild(el('div', 'card-title', 'Behavior & Spaces'));
     behCard.appendChild(makeToggleRow(
@@ -1148,6 +1177,25 @@ function buildPanesOnce(): void {
 
     layout.append(main, aside);
     pane.appendChild(layout);
+    panesRoot.appendChild(pane);
+  }
+
+  // Agents
+  {
+    const pane = el('section', 'settings-pane');
+    pane.id = 'pane-agents';
+    pane.dataset['pane'] = 'agents';
+    pane.dataset['filterTitle'] = 'Agents';
+    pane.appendChild(el('h2', 'pane-heading', 'Agents'));
+    pane.appendChild(el('p', 'row-desc',
+        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time.'));
+    const listCard = el('div', 'card');
+    listCard.id = 'agents-list';
+    listCard.dataset['searchText'] = 'agents ai mcp claude code codex automation access remove';
+    pane.appendChild(listCard);
+    pane.appendChild(el('p', 'row-desc',
+        'Read: open and read pages with your sign-ins. Interact: also click, type, download and add files you pick. ' +
+        'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles.'));
     panesRoot.appendChild(pane);
   }
 
@@ -1618,6 +1666,48 @@ function updateContainersList(): void {
   }
 }
 
+// --- Agents list rendering ---------------------------------------------------
+
+function updateAgentsList(): void {
+  const list = document.getElementById('agents-list')!;
+  list.replaceChildren();
+  if (currentPayload!.agents.length === 0) {
+    const empty = el('div', 'empty-state');
+    empty.appendChild(el('p', 'muted', 'No agent has asked to use Open.'));
+    list.appendChild(empty);
+    return;
+  }
+  for (const agent of currentPayload!.agents) {
+    const row = el('div', 'container-row');
+    row.dataset['agent'] = agent.name;
+    const text = el('div', 'row-text');
+    text.appendChild(el('span', 'row-label', agent.name));
+    const last = agent.last ? `Last used ${new Date(agent.last).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}` : 'Never used';
+    text.appendChild(el('span', 'row-desc', `${agent.working ? 'Working now' : last} · ${agent.program}`));
+
+    const level = el('select', 'pill-select');
+    level.setAttribute('aria-label', `Access for ${agent.name}`);
+    for (const [value, label] of [['off', 'Off'], ['read', 'Read'], ['interact', 'Interact'], ['full', 'Full']]) {
+      const option = document.createElement('option');
+      option.value = value!;
+      option.textContent = label!;
+      level.appendChild(option);
+    }
+    level.value = agent.level;
+    level.addEventListener('change', () => {
+      void runCommand(handler, 'settings.agents.level', {name: agent.name, level: level.value});
+    });
+
+    const remove = el('button', 'pill-btn', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${agent.name}`);
+    remove.addEventListener('click', () => void runCommand(handler, 'settings.agents.remove', {name: agent.name}));
+
+    row.append(text, level, remove);
+    list.appendChild(row);
+  }
+}
+
 // --- Search engines rendering ------------------------------------------------
 
 function updateSearchEngines(): void {
@@ -1820,6 +1910,9 @@ function syncControls(): void {
   const pinnedClose = document.getElementById('pref-pinned-close') as HTMLSelectElement | null;
   if (pinnedClose)
     pinnedClose.value = p.pinned_close_behavior;
+  const archiveHours = document.getElementById('pref-archive-hours') as HTMLSelectElement | null;
+  if (archiveHours)
+    archiveHours.value = String(p.archive_hours);
 
   // Links specifics
   const littleExt = document.getElementById('pref-little-external');
@@ -1865,6 +1958,7 @@ function syncControls(): void {
 
   // Dynamic lists
   updateContainersList();
+  updateAgentsList();
   updateSearchEngines();
   updateShortcutsList();
 }

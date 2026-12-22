@@ -1735,7 +1735,7 @@ void Urlbar::Retire() {
   buttons_.clear();
   // A bar that was never drawn has nothing to fade. Hide it, because its first
   // frame can still arrive and would show it.
-  const bool drawn = layer()->opacity() == 1.f;
+  const bool drawn = !concealed();
   if (drawn)
     UpdateRects({});
   else

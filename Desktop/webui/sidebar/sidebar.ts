@@ -83,6 +83,7 @@ function row(data: Row): Tab {
     audible: data.audible,
     muted: data.muted,
     sublabel: data.sublabel,
+    agent: data.agent,
     changedUrl: data.changedUrl && {
       favicon: data.changedUrl.faviconUrl,
       title: data.changedUrl.title,
@@ -213,6 +214,8 @@ const actions: SidebarActions = {
     showMenu(button, left, bottom);
   },
   requestSpaceUnlock: () => sidebar.requestSpaceUnlock(),
+  stopAgent: id => sidebar.stopAgent(id),
+  continueAgent: id => sidebar.continueAgent(id),
   openLibrary: () => sidebar.openLibrary(),
   acceptSidebar: () => sidebar.acceptSidebar(),
   restartToUpdate: () => sidebar.restartToUpdate(),
