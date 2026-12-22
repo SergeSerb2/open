@@ -1,0 +1,11 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2381,6 +2381,8 @@
+   registry->RegisterDictionaryPref("open.shortcut_overrides");
+   registry->RegisterDictionaryPref("open.containers_meta");
+   registry->RegisterBooleanPref("open.containers_enabled", true);
++  registry->RegisterIntegerPref("open.archive.hours", 12);
++  registry->RegisterBooleanPref("open.archive.noted", false);
+   registry->RegisterBooleanPref("open.spaces.continue_where_left_off", false);
+   registry->RegisterBooleanPref("open.check_default_browser", true);
+   registry->RegisterBooleanPref("open.warn_on_quit_shortcut", true);

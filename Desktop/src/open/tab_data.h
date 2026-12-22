@@ -55,6 +55,11 @@ inline constexpr char kSeparateEssentialsPref[] =
 inline constexpr char kContainerPartitionDomain[] = "opencontainer";
 enum class TabKind { kNormal, kPinned, kEssential };
 
+// The time that decides when an unused tab goes to the Archive. Wall-clock
+// time, so it runs while Open is closed. Tests can move it forward.
+base::Time UseClock();
+void AdvanceUseClock(base::TimeDelta delta);
+
 struct ContainerInfo {
   std::string id;
   std::string name;
@@ -235,12 +240,17 @@ class WindowSpaces {
                      int moving_count = 1) const;
   void Selected(tabs::TabInterface* tab);
   void Save(BrowserWindowInterface* window);
-  std::string Serialize(BrowserWindowInterface* window) const;
-  void BeginRestore(BrowserWindowInterface* window, const std::string& data);
+  // The session record. See WriteWindowRecord() in sidebar_store.h.
+  std::map<std::string, std::string> Serialize(
+      BrowserWindowInterface* window) const;
+  // Without a good record, the window keeps the sidebar that it has.
+  void BeginRestore(BrowserWindowInterface* window,
+                    const std::map<std::string, std::string>& extra_data);
   // For a recently closed window, before its tabs return.
-  void Reopen(BrowserWindowInterface* window, const std::string& data);
+  void Reopen(BrowserWindowInterface* window,
+              const std::map<std::string, std::string>& extra_data);
   // False for the session record of a window with its own sidebar.
-  static bool Synced(const std::string& data);
+  static bool Synced(const std::map<std::string, std::string>& extra_data);
   void FinishRestore(BrowserWindowInterface* window);
   const std::vector<Folder>& folders() const { return folders_; }
   const Folder* FindFolder(const std::string& id) const;
@@ -293,7 +303,8 @@ class WindowSpaces {
   uint32_t revision_ = 0;
   void PostDiscardUnusedBlank(BrowserWindowInterface* window);
   Folder* FindMutableFolder(const std::string& id);
-  void Restore(BrowserWindowInterface* window, const std::string& data);
+  void Restore(BrowserWindowInterface* window,
+               const std::map<std::string, std::string>& extra_data);
   void SaveFolders(BrowserWindowInterface* window);
   void RevealSelectedTab(tabs::TabInterface* tab, bool expand_if_all_revealed);
 
@@ -334,10 +345,12 @@ class OpenTabData {
   static tabs::TabInterface* Find(const std::string& id);
   // For a tab whose record belongs to another tab of its profile.
   void TakeNewId(tabs::TabInterface* tab);
+  // Does nothing without a good record. The tab is then a new normal one.
   static void StageRestore(content::WebContents* contents,
                            const std::string& data);
-  // Empty selects default storage. A deleted Container returns nullopt so
-  // restore also drops the sessionStorage namespace from its old partition.
+  // Empty selects default storage. A deleted or unknown Container returns
+  // nullopt so restore also drops the sessionStorage namespace from its old
+  // partition.
   static std::optional<std::string> RestoredContainer(
       Profile* profile,
       const std::string& data);
@@ -358,6 +371,9 @@ class OpenTabData {
   static bool IsOpen(const Profile* profile,
                      const std::map<std::string, std::string>& extra_data);
   base::TimeTicks last_selected() const { return last_selected_; }
+  // The last time that a person selected this tab or did something in it.
+  base::Time last_used() const { return last_used_; }
+  void Use(tabs::TabInterface* tab);
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
     space_ = space.id;
@@ -401,8 +417,9 @@ class OpenTabData {
                      const std::string& container,
                      const std::string& icon);
   // The container was deleted, but this tab still belongs to it. The tab must
-  // not load before the user moves it out.
-  bool MissingContainer() const;
+  // not load before the user moves it out. A container that comes back does not
+  // change the storage of the page that the tab got without it.
+  bool MissingContainer(tabs::TabInterface* tab) const;
   // The question about it is open.
   bool asking_container = false;
   void LeaveContainer(tabs::TabInterface* tab);
@@ -410,6 +427,8 @@ class OpenTabData {
   std::u16string Title(const tabs::TabInterface* tab) const;
   void Rename(tabs::TabInterface* tab, std::string title);
   bool Changed(const tabs::TabInterface* tab) const;
+  // True for a restored or stored tab that has not loaded yet.
+  bool pending_restore() const;
   void SetKind(tabs::TabInterface* tab, TabKind kind);
   void Move(tabs::TabInterface* tab, const std::string& space);
   void SetFolder(tabs::TabInterface* tab, const Folder* folder);
@@ -435,6 +454,7 @@ class OpenTabData {
   OpenTabId id_;
   // Background tabs have a WebContents creation time but no selection time.
   base::TimeTicks last_selected_;
+  base::Time last_used_ = UseClock();
   TabKind kind_ = TabKind::kNormal;
   std::string space_;
   std::string container_;
@@ -445,6 +465,7 @@ class OpenTabData {
   std::optional<std::string> live_folder_item_id_;
   std::optional<sessions::SerializedNavigationEntry> pinned_entry_;
   base::CallbackListSubscription activated_;
+  base::CallbackListSubscription hiding_;
   base::CallbackListSubscription pinned_;
   base::CallbackListSubscription detaching_;
   ui::ScopedUnownedUserData<OpenTabData> registration_;

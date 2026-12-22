@@ -34,6 +34,13 @@ MAX_LINE_BYTES = 16 * 1024 * 1024
 # with `not_implemented` (the declared red-for-the-right-reason verdict).
 P1_COMMANDS = frozenset(
     {
+        "archive.advance",
+        "archive.wake",
+        "archive.keeps",
+        "archive.list",
+        "archive.restore",
+        "archive.delete",
+        "archive.clear",
         "library.toggle",
         "library.state",
         "library.customize",
@@ -101,6 +108,7 @@ P1_COMMANDS = frozenset(
 
 P1_PREFS = frozenset(
     {
+        "archive.hours",
         "library.enabled",
         "library.history.closed_tabs",
         "boosts.enabled",

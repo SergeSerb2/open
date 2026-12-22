@@ -927,6 +927,20 @@ class AgentFlows(Flows):
             # Control: the agent's own Space is open.
             assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
 
+    def check_archive(self):
+        """NOT VERIFIED yet. An unused tab stays while an agent works in it. A same-age tab leaves."""
+        with self.start("agent-archive") as browser:
+            agent = self.agent(level="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            tab = wait_until(lambda: next((t["id"] for t in flatten_tree_tabs(self.tree())
+                                           if t["url"] == self.site.url("/")), None), what="agent tab")
+            control = self.person_opens("/mine", foreground=False)
+            browser.call("tab.activate", window=self.window, tab=self.start_tab)
+            browser.call("archive.advance", seconds=13 * 3600)
+            wait_until(lambda: control not in {t["id"] for t in flatten_tree_tabs(self.tree())}, what="control leaves")
+            assert browser.call("archive.keeps", tab=tab)["reason"] == "agent"
+            assert tab in {t["id"] for t in flatten_tree_tabs(self.tree())}
+
 
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(AgentFlows).items() if key.startswith("check_")}

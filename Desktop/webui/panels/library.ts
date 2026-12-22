@@ -23,6 +23,8 @@ import {
   runCommand,
   watchSurface,
 } from './common.js';
+import {ArchiveView, menuItem, menus} from './archive.js';
+import type {ArchivePayload} from './archive.js';
 import {svgIcon} from './icons.js';
 import type {PanelModel} from './overlays.mojom-webui.js';
 import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
@@ -138,6 +140,8 @@ interface LibraryPayload {
     has_more?: boolean;
     entries: HistoryEntry[];
   };
+  // Missing in private windows.
+  archive?: ArchivePayload;
   downloads: {
     items: DownloadEntry[];
   };
@@ -175,7 +179,6 @@ const sectionHost = document.getElementById('library-section-host') as HTMLEleme
 const lockedStatus = document.getElementById('space-locked-status') as HTMLTemplateElement;
 const closeBtn = document.getElementById('library-close-btn') as HTMLButtonElement;
 const customizeBtn = document.getElementById('library-customize-btn') as HTMLButtonElement;
-const contextMenuEl = document.getElementById('library-context-menu') as HTMLElement;
 const lightboxEl = document.getElementById('media-preview') as HTMLElement;
 const lightboxTitle = document.getElementById('lightbox-title') as HTMLElement;
 const lightboxStage = document.getElementById('lightbox-stage') as HTMLElement;
@@ -195,7 +198,7 @@ closeBtn.appendChild(svgIcon('chevron-left', 16));
 customizeBtn.appendChild(svgIcon('customize', 16));
 lightboxCloseBtn.appendChild(svgIcon('close', 16));
 
-watchSurface('#library-root, dialog[open], #media-preview:not([hidden]), #library-context-menu:not([hidden])', handler, page.update);
+watchSurface('#library-root, dialog[open], #media-preview:not([hidden])', handler, page.update);
 
 let currentModel: PanelModel | null = null;
 let currentPayload: LibraryPayload | null = null;
@@ -231,13 +234,14 @@ let renamingSpaceId = '';
 let draggingTabId = '';
 let draggingSpaceId = '';
 
-function closeContextMenu(): void {
-  contextMenuEl.hidden = true;
-  contextMenuEl.replaceChildren();
-}
-
-function showConfirm(title: string, message: string, onConfirm: () => void, spaceId = ''): void {
+function showConfirm(
+    title: string,
+    message: string,
+    onConfirm: () => void,
+    spaceId = '',
+    confirmLabel = 'Confirm'): void {
   confirmTitle.textContent = title;
+  confirmOkBtn.textContent = confirmLabel;
   confirmMessage.textContent = message;
   confirmDialog.dataset['spaceId'] = spaceId;
   confirmAction = onConfirm;
@@ -263,10 +267,9 @@ customizeBtn.addEventListener('click', () => {
     handler.customize(!currentModel.customizing);
 });
 
-document.addEventListener('click', (ev) => {
-  if (!contextMenuEl.hidden && !contextMenuEl.contains(ev.target as Node))
-    closeContextMenu();
-});
+const archive = new ArchiveView(
+    handler, (title, message, ok, run) => showConfirm(title, message, run, '', ok));
+document.addEventListener('click', () => archive.closeMenu());
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape')
@@ -281,9 +284,8 @@ document.addEventListener('keydown', (ev) => {
     closeLightbox();
     return;
   }
-  if (!contextMenuEl.hidden) {
+  if (currentModel?.section === 'archive' && archive.escape()) {
     ev.preventDefault();
-    closeContextMenu();
     return;
   }
   if (clearMenuOpen) {
@@ -498,42 +500,29 @@ function renderRail(): void {
 
     btn.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
-      openRailContextMenu(ev.clientX, ev.clientY, nav.id, nav.label, isHidden, visibleCount);
+      void openRailMenu(ev.clientX, ev.clientY, nav.id, nav.label, isHidden, visibleCount);
     });
 
     tabsEl.appendChild(btn);
   }
 }
 
-function openRailContextMenu(
+async function openRailMenu(
     x: number,
     y: number,
     sectionId: string,
     label: string,
     isHidden: boolean,
-    visibleCount: number): void {
-  contextMenuEl.replaceChildren();
-  const customizeItem = el('button', '', currentModel?.customizing ? 'Done Customizing' : 'Customize Library');
-  customizeItem.type = 'button';
-  customizeItem.addEventListener('click', () => {
-    closeContextMenu();
-    handler.customize(!currentModel?.customizing);
-  });
-  contextMenuEl.appendChild(customizeItem);
-
-  if (currentModel?.customizing && (isHidden || visibleCount > 1)) {
-    const toggleItem = el('button', '', isHidden ? `Show ${label}` : `Hide ${label}`);
-    toggleItem.type = 'button';
-    toggleItem.addEventListener('click', () => {
-      closeContextMenu();
-      handler.setHidden(sectionId, !isHidden);
-    });
-    contextMenuEl.appendChild(toggleItem);
-  }
-
-  contextMenuEl.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
-  contextMenuEl.style.top = `${Math.min(y, window.innerHeight - 90)}px`;
-  contextMenuEl.hidden = false;
+    visibleCount: number): Promise<void> {
+  const customizing = Boolean(currentModel?.customizing);
+  const items = [menuItem('customize', customizing ? 'Done Customizing' : 'Customize Library')];
+  if (customizing && (isHidden || visibleCount > 1))
+    items.push(menuItem('toggle', isHidden ? `Show ${label}` : `Hide ${label}`));
+  const {id} = await menus.showMenu(items, Math.round(x), Math.round(y));
+  if (id === 'customize')
+    handler.customize(!customizing);
+  else if (id === 'toggle')
+    handler.setHidden(sectionId, !isHidden);
 }
 
 // --- History section ---------------------------------------------------------
@@ -574,7 +563,7 @@ function buildHistoryShell(): void {
       updateHistoryView();
       showConfirm(
           'Clear History',
-          `Remove browsing history for "${r.label}"?`,
+          `Remove browsing history for "${r.label}"? This also deletes matching tabs from the Archive.`,
           () => {
             void runCommand(handler, 'history.clear', {range: r.id});
           });
@@ -790,7 +779,7 @@ function updateHistoryView(): void {
         ev.stopPropagation();
         showConfirm(
             `Forget ${scope}`,
-            `Remove all history, cookies, and site data for ${scope}?`,
+            `Remove all history, archived tabs, cookies, and site data for ${scope}?`,
             () => {
               document.getElementById('history-error')?.remove();
               void runCommand(handler, 'history.forget_site', {host: scope}).then(result => {
@@ -2141,6 +2130,10 @@ function renderSectionBody(): void {
     case 'history':
       updateHistoryView();
       break;
+    case 'archive':
+      if (currentPayload?.archive)
+        archive.update(currentPayload.archive);
+      break;
     case 'downloads':
       updateDownloadsView();
       break;
@@ -2167,6 +2160,9 @@ function renderSection(forceRebuild = false): void {
     switch (currentModel.section) {
       case 'history':
         buildHistoryShell();
+        break;
+      case 'archive':
+        sectionHost.replaceChildren(archive.element);
         break;
       case 'downloads':
         buildDownloadsShell();

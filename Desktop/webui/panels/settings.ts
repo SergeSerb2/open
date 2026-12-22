@@ -17,7 +17,7 @@
  *   src/zen/settings/sections/ZenSettingsFilter.mjs
  */
 
-import {el, isMacPlatform, runCommand, watchSurface} from './common.js';
+import {el, hoursLabel, isMacPlatform, runCommand, watchSurface} from './common.js';
 import {
   CONTAINER_COLORS,
   CONTAINER_ICONS,
@@ -47,6 +47,7 @@ interface SettingsPrefs {
   open_pinned_in_new_tab: boolean;
   select_recently_used: boolean;
   rename_tabs: boolean;
+  archive_hours: number;
   separate_essentials: boolean;
   wrap_around: boolean;
   pinned_close_behavior: string;
@@ -804,6 +805,24 @@ function buildPanesOnce(): void {
     navCard.appendChild(closeRow);
     pane.appendChild(navCard);
 
+    const archiveCard = el('div', 'card');
+    archiveCard.appendChild(el('div', 'card-title', 'Archive'));
+    const archiveRow = el('div', 'setting-row');
+    archiveRow.dataset['searchText'] = 'archive unused tabs after hours days never automatic clean sidebar';
+    const archiveText = el('div', 'row-text');
+    archiveText.appendChild(el('span', 'row-label', 'Archive unused tabs after'));
+    archiveText.appendChild(el('span', 'row-desc',
+        'Unused tabs move to the Archive in the Library. Pinned tabs, Essentials and tabs in folders stay.'));
+    const archiveSel = el('select', 'pill-select');
+    archiveSel.id = 'pref-archive-hours';
+    archiveSel.setAttribute('aria-label', 'Archive unused tabs after');
+    for (const hours of [12, 24, 168, 720, 0])
+      archiveSel.append(new Option(hours ? hoursLabel(hours) : 'Never', String(hours)));
+    archiveSel.addEventListener('change', () => setPref('archive_hours', Number(archiveSel.value)));
+    archiveRow.append(archiveText, archiveSel);
+    archiveCard.appendChild(archiveRow);
+    pane.appendChild(archiveCard);
+
     const behCard = el('div', 'card');
     behCard.appendChild(el('div', 'card-title', 'Behavior & Spaces'));
     behCard.appendChild(makeToggleRow(
@@ -1174,17 +1193,15 @@ function buildPanesOnce(): void {
     pane.dataset['filterTitle'] = 'Agents';
     pane.appendChild(el('h2', 'pane-heading', 'Agents'));
     pane.appendChild(el('p', 'row-desc',
-        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time.'));
+        'Programs such as Claude Code and Codex can use this browser in a Space of their own. Open asks you the first time, and each time before one buys, sends or deletes something.'));
     const listCard = el('div', 'card');
     listCard.id = 'agents-list';
     listCard.dataset['searchText'] = 'agents ai mcp claude code codex automation access approval blocked remove';
     pane.appendChild(listCard);
     pane.appendChild(el('p', 'row-desc',
         'Read: open and read pages with your sign-ins. Interact: also click, type, download and add files you pick. ' +
-        'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles.'));
-    pane.appendChild(el('p', 'row-desc',
-        'Open asks you each time before an agent buys, sends or deletes something. It cannot see every case: ' +
-        'a page can act when a link only opens, through a live connection, while the agent types, more than five seconds later, or behind a false label.'));
+        'Full: also use your other Spaces and cookies. No agent can read saved passwords, private windows or other profiles. ' +
+        'Open cannot see every purchase, message or deletion: a page can act when a link only opens, through a live connection, while the agent types, more than five seconds later, or behind a false label.'));
     panesRoot.appendChild(pane);
   }
 
@@ -1924,6 +1941,9 @@ function syncControls(): void {
   const pinnedClose = document.getElementById('pref-pinned-close') as HTMLSelectElement | null;
   if (pinnedClose)
     pinnedClose.value = p.pinned_close_behavior;
+  const archiveHours = document.getElementById('pref-archive-hours') as HTMLSelectElement | null;
+  if (archiveHours)
+    archiveHours.value = String(p.archive_hours);
 
   // Links specifics
   const littleExt = document.getElementById('pref-little-external');

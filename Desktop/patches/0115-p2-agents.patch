@@ -23,8 +23,8 @@
 +      "//open/agents/words.h",
        "//open/chrome_views.cc",
        "//open/chrome_views.h",
-       "//open/space_theme.h",
-@@ -1098,6 +1115,11 @@
+       "//open/boosts.cc",
+@@ -1097,6 +1114,11 @@
        "//open/automation/server.cc",
        "//open/automation/server.h",
      ]
@@ -36,14 +36,14 @@
      if (is_mac) {
        sources += [
          "//open/automation/input_mac.mm",
-@@ -1533,6 +1555,7 @@
+@@ -1532,6 +1554,7 @@
  
    if (is_mac || is_linux || is_win) {
      deps += [
 +      "//open/agents:page_script",
        "//open:menu_bar_header",
+       "//open:space_theme",
        "//open:surfaces",
-       "//open:tab_actions",
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
 @@ -14,6 +14,7 @@

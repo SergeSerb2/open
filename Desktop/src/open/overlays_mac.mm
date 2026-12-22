@@ -55,6 +55,7 @@ base::OnceClosure CaptureLittleCaller() {
 
 bool HandleOverlayEvent(NSEvent* event) {
   if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeMouseMoved &&
+      event.type != NSEventTypeMouseExited &&
       event.type != NSEventTypeLeftMouseDown &&
       event.type != NSEventTypeRightMouseDown &&
       event.type != NSEventTypeLeftMouseDragged) {
@@ -72,6 +73,11 @@ bool HandleOverlayEvent(NSEvent* event) {
                       input::NativeWebKeyboardEvent(gfx::NativeEvent(event)));
   }
   NSView* client = event.window.contentView;
+  // Views inside the window have tracking areas of their own.
+  if (event.type == NSEventTypeMouseExited &&
+      ![client.trackingAreas containsObject:event.trackingArea]) {
+    return false;
+  }
   auto point = [client convertPoint:event.locationInWindow fromView:nil];
   gfx::Point local(
       point.x, client.isFlipped ? point.y : NSHeight(client.bounds) - point.y);
@@ -104,19 +110,6 @@ void SetMenuMaterial(content::WebContents* contents, const gfx::RectF& bounds) {
   const auto y =
       web.isFlipped ? bounds.y() : NSHeight(web.bounds) - bounds.bottom();
   material.frame = NSMakeRect(bounds.x(), y, bounds.width(), bounds.height());
-}
-
-void SetInputRects(content::WebContents* contents,
-                    const std::vector<gfx::RectF>& rects) {
-  NSView* view = contents->GetNativeView().GetNativeNSView();
-  NSBezierPath* region = [NSBezierPath bezierPath];
-  region.windingRule = NSWindingRuleNonZero;
-  for (const auto& rect : rects) {
-    [region appendBezierPathWithRect:NSMakeRect(rect.x(), rect.y(),
-                                                rect.width(), rect.height())];
-  }
-  objc_setAssociatedObject(view, @selector(hitTest:), region,
-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void RaiseNativeView(content::WebContents* contents) {

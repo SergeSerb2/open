@@ -103,7 +103,10 @@ def p1_01_library_toggle_and_customize(b: Any, fx: FixtureServer, ctx: ScenarioC
     ctx.assert_eq(st1["open"], True, "library.state open is true")
     check_rendered(ctx, st1)
     ctx.assert_non_empty(st1["sections"], "library sections non-empty")
-    ctx.ref("sections", st1["sections"])
+    # The Archive section exists only in Open (DECISIONS.md, row 25).
+    ctx.ref("sections", [s for s in st1["sections"] if s != "archive"])
+    if ctx.is_open():
+        assert "archive" in st1["sections"], st1["sections"]
     ctx.assert_eq(st1["sidebar_toggle_disabled"], True, "sidebar toggle disabled while Library open")
 
     ctx.step("after_2")
