@@ -42,6 +42,7 @@ build_webui("build") {
     "lift/tokens.ts",
     "sidebar/calendar.ts",
     "sidebar/cloths.ts",
+    "sidebar/favicon.ts",
     "sidebar/folder-icon.ts",
     "sidebar/media.ts",
     "sidebar/model.ts",

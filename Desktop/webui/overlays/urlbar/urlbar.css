@@ -73,12 +73,17 @@
     stroke-linejoin: round;
   }
 
-  & img {
+  & [data-open='site-icon'] {
     flex: none;
     display: block;
     width: 16px;
     height: 16px;
-    object-fit: contain;
+    background: center / contain no-repeat;
+
+    &[blank] {
+      background-color: var(--open-icon);
+      mask: var(--open-page-icon) center / contain no-repeat;
+    }
   }
 }
 
@@ -318,32 +323,32 @@
   }
 
   /* The panes of a split view share the slot: two overlap, more make a grid. */
-  &:has(img + img) {
+  &:has([data-open='site-icon'] + [data-open='site-icon']) {
     grid-template: 20px / 20px;
 
-    & > img {
+    & > [data-open='site-icon'] {
       grid-area: 1 / 1;
       place-self: start;
       width: 13px;
       height: 13px;
     }
 
-    & > img + img {
+    & > [data-open='site-icon'] + [data-open='site-icon'] {
       place-self: end;
       border-radius: 3px;
       box-shadow: 0 0 0 1.5px var(--open-sail);
     }
 
-    [selected] > & > img + img {
+    [selected] > & > [data-open='site-icon'] + [data-open='site-icon'] {
       box-shadow: 0 0 0 1.5px var(--fill);
     }
   }
 
-  &:has(img + img + img) {
+  &:has([data-open='site-icon'] + [data-open='site-icon'] + [data-open='site-icon']) {
     grid-template: 9px 9px / 9px 9px;
     gap: 2px;
 
-    & > img {
+    & > [data-open='site-icon'] {
       grid-area: auto;
       place-self: center;
       width: 9px;

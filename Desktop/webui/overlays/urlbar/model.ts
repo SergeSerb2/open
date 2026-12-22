@@ -18,12 +18,12 @@ export const kKindNames: Record<ResultKind, string> = {
   [ResultKind.kSearchWord]: 'search-word',
 };
 
-const kKindGlyphs: Record<ResultKind, Glyph> = {
-  [ResultKind.kHistory]: 'globe',
+const kKindGlyphs: Record<ResultKind, Glyph|'page'> = {
+  [ResultKind.kHistory]: 'page',
   [ResultKind.kBookmark]: 'star',
   [ResultKind.kSearch]: 'search',
-  [ResultKind.kPage]: 'globe',
-  [ResultKind.kSwitchTab]: 'globe',
+  [ResultKind.kPage]: 'page',
+  [ResultKind.kSwitchTab]: 'page',
   [ResultKind.kSwitchSplit]: 'split',
   [ResultKind.kAction]: 'command',
   [ResultKind.kSpace]: 'command',
@@ -85,7 +85,7 @@ const kIdGlyphs: Record<string, Glyph> = {
   '@bookmarks': 'star',
 };
 
-export function glyphFor(row: UrlbarResult): Glyph {
+export function glyphFor(row: UrlbarResult): Glyph|'page' {
   return kIdGlyphs[row.id] ?? kKindGlyphs[row.kind];
 }
 
