@@ -112,6 +112,7 @@
 #include "open/space_routing.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
+#include "open/updates.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -172,9 +173,11 @@ struct AboutLink {
   const char* label;
   const char* url;
 };
+constexpr char kReleaseNotes[] =
+    "https://github.com/SergeSerb2/open/releases";
 constexpr AboutLink kAboutLinks[] = {
     {"community", "Community", "https://github.com/SergeSerb2/open"},
-    {"notes", "Release notes", "https://github.com/SergeSerb2/open/releases"},
+    {"notes", "Release notes", kReleaseNotes},
     {"donate", "Donate", "https://github.com/sponsors/SergeSerb2"},
     {"issue", "Report an issue",
      "https://github.com/SergeSerb2/open/issues/new"},
@@ -780,6 +783,8 @@ void Panel::Start() {
       ScanMedia();
   } else if (kind_ == "settings") {
     Load(GURL("chrome://open-sidebar/settings.html"));
+    update_changes_ = updates::Observe(
+        base::BindRepeating(&Panel::Update, base::Unretained(this)));
   } else {
     Load(GURL("chrome://open-sidebar/panels.html"));
     if (kind_ == "about") {
@@ -1499,8 +1504,13 @@ std::string Panel::BuildSettingsPayload() const {
   payload.Set("use_single_toolbar", prefs()->GetBoolean(kSingleToolbar));
   payload.Set("layout", CurrentLayout(prefs()));
 
+  const auto update = updates::GetStatus();
+  payload.Set("updates_supported", update.supported);
+  payload.Set("update_problem", update.problem);
+
   // Prefs snapshot
   Dict p;
+  p.Set("update_automatic", update.automatic);
   p.Set("restore_session", prefs()->GetInteger(prefs::kRestoreOnStartup) ==
                                SessionStartupPref::kPrefValueLast);
   p.Set("continue_where_left_off",
@@ -1672,7 +1682,7 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
                          bool,
                          const std::string&,
                          int64_t,
-                         const std::u16string&) {
+                         const std::u16string& message) {
   using U = VersionUpdater;
   update_hold_.Stop();
   update_action_.clear();
@@ -1716,6 +1726,10 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
       update_label_ = "Updates blocked by policy";
       break;
     case U::NEED_PERMISSION_TO_UPDATE:
+      section_ = "move";
+      update_label_ = base::UTF16ToUTF8(message);
+      update_action_ = "Move to Applications";
+      break;
     case U::DEFERRED:
       section_ = "available";
       update_label_ = "Update available";
@@ -1727,7 +1741,8 @@ void Panel::UpdateStatus(VersionUpdater::Status status,
     case U::FAILED_CONNECTION_TYPE_DISALLOWED:
     case U::FAILED_HTTP:
       section_ = "failed";
-      update_label_ = "Update failed";
+      update_label_ =
+          message.empty() ? "Update failed" : base::UTF16ToUTF8(message);
       update_action_ = status == U::FAILED_DOWNLOAD ? "Download" : "Try again";
       break;
   }
@@ -2670,7 +2685,9 @@ void Panel::HandleSettingsCommand(const std::string& action,
     if (!key || !val)
       return std::move(callback).Run(JsonError("invalid-args"));
 
-    if (*key == "restore_session" && val->is_bool()) {
+    if (*key == "update_automatic" && val->is_bool()) {
+      updates::SetAutomatic(val->GetBool());
+    } else if (*key == "restore_session" && val->is_bool()) {
       prefs()->SetInteger(prefs::kRestoreOnStartup,
                           val->GetBool() ? SessionStartupPref::kPrefValueLast
                                          : SessionStartupPref::kPrefValueNewTab);
@@ -3086,6 +3103,13 @@ void Panel::HandleSettingsCommand(const std::string& action,
     return std::move(callback).Run(JsonOk());
   }
 
+  if (action == "settings.release_notes") {
+    const std::string notes = updates::GetStatus().notes_url;
+    if (auto* target = DialogTarget(profile_))
+      NavigateTo(target, GURL(notes.empty() ? kReleaseNotes : notes));
+    return std::move(callback).Run(JsonOk());
+  }
+
   if (action == "settings.open_about") {
     if (auto* target = DialogTarget(profile_))
       GetPanels(target)->Show("about");
@@ -3108,10 +3132,23 @@ void Panel::Activate(const std::string& id) {
         update_action_.clear();
         Update();
         chrome::AttemptRestart();
+      } else if (section_ == "move") {
+        section_ = "applying";
+        update_label_ = "Moving to Applications…";
+        update_action_.clear();
+        Update();
+        updates::MoveToApplications(
+            base::BindOnce(&Panel::UpdateStatus, weak_.GetWeakPtr(),
+                           VersionUpdater::FAILED, 0, false, false,
+                           std::string(), 0,
+                           u"Open Desktop could not be moved. Drag it to "
+                           u"Applications in Finder"));
+      } else if (section_ == "available" && updates::GetStatus().supported) {
+        updates::Download();
       } else if (update_action_ == "Download") {
         if (auto* target = DialogTarget(profile))
           NavigateTo(target,
-                     GURL("https://github.com/SergeSerb2/open/releases"));
+                     GURL(kReleaseNotes));
       } else {
         CheckForUpdate();
       }
