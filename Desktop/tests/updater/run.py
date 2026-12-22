@@ -118,7 +118,7 @@ class Shared:
             "-framework", "AppKit", "-framework", "Security",
             "-install_name", "@rpath/Core.framework/Versions/A/Core", "-o", core / "Versions/A/Core")
         (core / "Versions/Current").symlink_to("A")
-        for name in ("Core", "Resources", "Frameworks"):
+        for name in ("Core", "Resources"):  # Like Chromium, no link for Frameworks.
             (core / name).symlink_to(f"Versions/Current/{name}")
         (core / "Versions/A/Resources/Info.plist").write_bytes(plistlib.dumps(
             {"CFBundleIdentifier": "io.github.sergeserb2.opendesktop.test.core",
@@ -546,9 +546,11 @@ def read_only(case):
     try:
         case.open(mount / app.name)
         case.phase(NEEDS_MOVE)
+        case.command("check")  # About always asks for a check.
         case.command("move")
         target = Path(case.wait(lambda e: "moved" in e, "move")["moved"])
         assert target.name == app.name and "Applications" in target.parts, target
+        assert not [e for e in case.log() if e.get("phase") == CHECKING], "the check hid the move"
         assert manifest(target) == manifest(app) and signature_ok(target)
         case.exit("quit")
         case.open(target)

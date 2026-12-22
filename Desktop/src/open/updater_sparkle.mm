@@ -226,9 +226,13 @@ BOOL IsOffline(NSError* error) {
   NSBundle* app = NSBundle.mainBundle;
   // package.sh adds the framework and the key. Without them, or without a
   // signature that an update could match, there is no updater at all.
+  // Sparkle lies next to the binary of our framework. privateFrameworksURL
+  // needs a top-level link that Chromium's framework does not have.
+  NSURL* binary = [NSBundle bundleForClass:OpenUpdater.class]
+                      .executableURL.URLByResolvingSymlinksInPath;
   NSBundle* sparkle = [NSBundle
-      bundleWithURL:[[NSBundle bundleForClass:OpenUpdater.class].privateFrameworksURL
-                        URLByAppendingPathComponent:@"Sparkle.framework"]];
+      bundleWithURL:[binary.URLByDeletingLastPathComponent
+                        URLByAppendingPathComponent:@"Frameworks/Sparkle.framework"]];
   SecRequirementRef requirement = CopyOwnRequirement();
   if (!requirement) {
     return;

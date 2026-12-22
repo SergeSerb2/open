@@ -21,7 +21,7 @@ struct Status {
 };
 
 #if BUILDFLAG(IS_MAC)
-// Starts the updater. Later calls do nothing.
+// Starts the updater. Does nothing with --test-type. Later calls do nothing.
 void Start();
 // Starts it a little later, so that the first window comes first. Does nothing
 // with --disable-background-networking.

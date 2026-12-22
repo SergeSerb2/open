@@ -84,7 +84,9 @@ void OnTerminating() {
 
 void Start() {
   auto& state = GetState();
-  if (state.started) {
+  // A browser under test must not replace itself.
+  if (state.started ||
+      base::CommandLine::ForCurrentProcess()->HasSwitch("test-type")) {
     return;
   }
   state.started = true;
