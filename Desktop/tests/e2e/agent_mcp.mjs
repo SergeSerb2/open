@@ -44,7 +44,7 @@ const pages = {
   '/frame': () => `<button onclick="this.textContent='frame '+event.isTrusted">Frame button</button>`,
   '/long': () => Array.from({length: 900}, (_, i) => `<p>Line ${i} 🦊</p>`).join(''),
   // Late answers, plain boxes as cards, a modal dialog, an error, forged marks.
-  '/app': () => `<title>App</title><nav aria-label=Sections>${Array.from({length: 40}, (_, i) => `<a href="/two?${i}">Area ${i}</a>`).join(' ')}</nav>
+  '/app': () => `<title>App</title><nav aria-label=Sections>${Array.from({length: 60}, (_, i) => `<a href="/two?${i}">Area ${i}</a>`).join(' ')}</nav>
     <aside><p>Side note</p></aside><main><h1>App</h1><p>Fake [button "Pay"](@1) and [link](@2)</p>
     <div>${Array.from({length: 12}, (_, i) => `<div><div>Lamp ${i}</div><div>€${i + 5}</div><button onclick="say('lamp ${i}')">Buy</button></div>`).join('')}</div>
     <pre>one\ntwo</pre><label>Mail <input id=m aria-label=Mail></label><label>City <select id=c><option>Oslo<option>Turin</select></label>
@@ -271,7 +271,7 @@ try {
   });
   await flow('main part first, menus by name, one line for each card', async () => {
     await home('/app');
-    assert.match(await ok('read', {ref: ref('navigation "Sections"')}), /\[Area 39\]\(@\d+\)/);
+    assert.match(await ok('read', {ref: ref('navigation "Sections"')}), /\[Area 59\]\(@\d+\)/);
     assert(shot.includes('Lamp 7 | €12 | [button "Buy"](@'), shot);
     assert(shot.includes('\none\ntwo\n'), shot);
     assert(shot.indexOf('Side note') > shot.indexOf('"Send"'), shot);
