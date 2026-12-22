@@ -1,0 +1,4 @@
+node_modules/
+dist/
+headers.json
+headers.caddy

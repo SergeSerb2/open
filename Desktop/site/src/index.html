@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Open, the browser with headroom</title>
+<meta name="description" content="Open is a desktop browser with tabs at the side, Spaces in your own colors, Split View and Peek. It starts on the Mac.">
+{{head}}
+{{scripts}}
+</head>
+<body>
+<a class="skip" href="#download">Skip to the download</a>
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<header class="top">
+  <a class="mark" href="#hello"><img src="{{asset:icon-128.png}}" width="36" height="36" alt=""><span>Open</span></a>
+  <div class="tools" hidden>
+    <button id="sound" aria-pressed="false" aria-label="Sound" title="Sound"><svg viewBox="0 0 20 20"><path d="M3 7.5v5h3L10.500 16V4L6 7.500z"/><path class="on" d="M13.200 7.200a4 4 0 0 1 0 5.600M15.600 4.800a7.400 7.400 0 0 1 0 10.400"/><path class="off" d="m13.500 7.700 4.600 4.600m0-4.600-4.600 4.600"/></svg></button>
+    <button id="motion" aria-pressed="false" aria-label="Pause the motion" title="Pause the motion"><svg viewBox="0 0 20 20"><path class="off" d="M7 4.500v11M13 4.500v11"/><path class="on" d="m6.500 4 9 6-9 6z"/></svg></button>
+  </div>
+  {{download.header}}
+</header>
+
+<nav class="rope" aria-label="The flight">
+  <ol>
+    <li><a href="#hello"><span>Hello</span></a></li>
+    <li><a href="#spaces"><span>Spaces</span></a></li>
+    <li><a href="#tabs"><span>Side tabs</span></a></li>
+    <li><a href="#pins"><span>Pins and folders</span></a></li>
+    <li><a href="#split"><span>Split View</span></a></li>
+    <li><a href="#peek"><span>Peek</span></a></li>
+    <li><a href="#compact"><span>Compact Mode</span></a></li>
+    <li><a href="#extensions"><span>Extensions</span></a></li>
+    <li><a href="#updates"><span>Updates</span></a></li>
+    <li><a href="#download"><span>Download</span></a></li>
+  </ol>
+  <div class="climb" aria-hidden="true"><svg viewBox="0 0 28 38"><path class="hull" d="M14 1C6.500 1 1 6.500 1 13.500 1 21 8.500 24 10 29h8c1.500-5 9-8 9-15.500C27 6.500 21.500 1 14 1z"/><path class="stripe" d="M9.500 2C5 7 5.500 21 12 29h3.500C11 20 9 8 15 1c-2 0-4 .4-5.500 1zM20.500 3c-3 6-3 18-3.500 26h1c1-5 6.500-9 7.500-14 .5-5-1.500-9.500-5-12z"/><path class="basket" d="M10 32h8l-1 5h-6z"/></svg></div>
+</nav>
+
+<main>
+<section id="hello" class="stop inside low">
+  {{still:hello}}
+  <div class="words">
+    <h1>The browser with headroom.</h1>
+    <p>Open keeps your tabs at the side and your work in Spaces, so nothing hangs over the page. It is built on Chromium, and it starts on the Mac.</p>
+    <div class="act">{{download.hero}}</div>
+  </div>
+</section>
+
+<section id="spaces" class="stop inside low long">
+  {{still:spaces}}
+  <div class="words">
+    <h2>Every stripe is a Space.</h2>
+    <p>Work, home, the spring trip. Each Space has its own color, its own pins and its own tabs. Press <kbd>⌃1</kbd> to <kbd>⌃9</kbd> to change.</p>
+    <div class="cloths" role="radiogroup" aria-label="Colors of the balloon" hidden></div>
+  </div>
+</section>
+
+<section id="tabs" class="stop left">
+  {{still:tabs}}
+  <div class="words">
+    <h2>Tabs at the side. Sky for the page.</h2>
+    <p>Your tabs are a list with names you can read. The address and your Spaces sit in the same sidebar. The rest of the window is the page.</p>
+  </div>
+</section>
+
+<section id="pins" class="stop left">
+  {{still:pins}}
+  <div class="words">
+    <h2>Tie down what matters.</h2>
+    <p>The sites you open every morning sit on top as Essentials, in every Space. Pin the next ones, and put pins in folders. The day’s tabs stay below the line.</p>
+  </div>
+</section>
+
+<section id="split" class="stop right">
+  {{still:split}}
+  <div class="words">
+    <h2>Fly side by side.</h2>
+    <p>Split View puts up to four pages in one window. The map and the list, finally on the same table.</p>
+  </div>
+</section>
+
+<section id="peek" class="stop left">
+  {{still:peek}}
+  <div class="words">
+    <h2>Look before you land.</h2>
+    <p>Hold <kbd>Shift</kbd> and click a link. It opens as a Peek, on top of the page you are on. <kbd>Esc</kbd> takes you back. <kbd>⌘O</kbd> turns it into a tab.</p>
+  </div>
+</section>
+
+<section id="compact" class="stop middle">
+  {{still:compact}}
+  <div class="words">
+    <h2>Drop the ballast.</h2>
+    <p>Press <kbd>⌘S</kbd> for Compact Mode. The sidebar goes away and only the page stays. <kbd>⌥⌘S</kbd> brings the sidebar back for a look, and puts it away again.</p>
+  </div>
+</section>
+
+<section id="extensions" class="stop left">
+  {{still:extensions}}
+  <div class="words">
+    <h2>Bring your crew.</h2>
+    <p>Open is built on Chromium, so extensions made for Chromium run here too. Everyone finds a place in the basket.</p>
+  </div>
+</section>
+
+<section id="updates" class="stop right">
+  {{still:updates}}
+  <div class="words">
+    <h2>Every puff goes in the log.</h2>
+    <p>A balloon stays up with small, regular puffs, and so does a browser. <a href="/releases/">The releases page</a> lists each version of Open: what is new, what is better and what is fixed. It has a <a href="/releases/feed.xml">feed</a> too.</p>
+  </div>
+</section>
+
+<section id="download" class="landing">
+  {{still:download}}
+  <div class="arrival">
+    <div class="window"><picture><source media="(min-width: 900px)" srcset="{{window:land}}"><img src="{{window:tabs}}" width="2048" height="1280" loading="lazy" alt="An Open window: Essentials, pins, a folder and tabs in the sidebar at the left, the page at the right."></picture></div>
+    <div class="panel">
+      <h2>Climb in.</h2>
+      {{download.panel}}
+    </div>
+  </div>
+  {{footer}}
+</section>
+</main>
+</body>
+</html>

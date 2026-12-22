@@ -1,0 +1,34 @@
+# Serves /srv, the built site. headers.caddy comes from the build: it holds the
+# security headers, and noindex while "preview" is true in content/site.json.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	import headers.caddy
+
+	# The names of these files change with their content.
+	@named {
+		path /assets/*
+		file
+	}
+	header @named Cache-Control "public, max-age=31536000, immutable"
+	@other {
+		not path /assets/*
+	}
+	header @other Cache-Control "no-cache"
+	@feed path /releases/feed.xml
+	header @feed Content-Type "application/atom+xml; charset=utf-8"
+
+	file_server {
+		precompressed br gzip
+	}
+	handle_errors {
+		import headers.caddy
+		rewrite * /404.html
+		file_server
+	}
+}
