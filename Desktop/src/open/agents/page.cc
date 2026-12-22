@@ -705,8 +705,8 @@ Dict Page::Trim(const Dict& node, int document) const {
   out.Set("children", Items(node, "childIds").Clone());
   out.Set("ignored", node.FindBool("ignored").value_or(false));
   static constexpr std::string_view kKept[] = {
-      "checked", "disabled", "editable", "expanded", "focusable",
-      "level",   "pressed",  "required", "selected"};
+      "busy",      "checked", "disabled", "editable", "expanded", "focusable",
+      "invalid",   "level",   "pressed",  "readonly", "required", "selected"};
   for (const auto& item : Items(node, "properties")) {
     const std::string name = Text(item.GetDict(), "name");
     const auto* value = Child(item.GetDict(), "value").Find("value");
@@ -974,7 +974,12 @@ void Page::Watch(std::string_view done,
              [](base::WeakPtr<Page> page, std::string done,
                 base::OnceClosure next, Dict facts) {
                const Step step = page->Judge("", done, facts, /*enter=*/false);
-               page->control().Begin(step.done, step.clear, /*approved=*/false);
+               if (step.field) {
+                 page->control().BeginField(step.done, step.clear);
+               } else {
+                 page->control().Begin(step.done, step.clear,
+                                       /*approved=*/false);
+               }
                std::move(next).Run();
              },
              running_.GetWeakPtr(), std::string(done), std::move(next)));
@@ -1011,8 +1016,19 @@ Page::Step Page::Judge(std::string_view ask,
     // button of its form.
     meaning = ReadNames({base::UTF8ToUTF16(Text(facts, "button"))}, languages);
   }
+  if (is("submits") && meaning < Meaning::kSend) {
+    // "Apply" does what the list next to it says.
+    std::vector<std::u16string> chosen;
+    for (const auto& option : Items(facts, "chosen")) {
+      chosen.push_back(base::UTF8ToUTF16(option.GetString()));
+    }
+    meaning = std::max(meaning, ReadNames(chosen, languages));
+  }
+  step.field = is("field") || (editor && !enter);
   const bool plain = is("submits") && is("plain");
-  if (meaning == Meaning::kPay) {
+  if (step.field) {
+    // The submit asks. What the page sends before it waits as usual.
+  } else if (meaning == Meaning::kPay) {
     step.reason = "This can order something or spend money.";
   } else if (meaning == Meaning::kDelete) {
     step.reason = "This can delete, remove or cancel something.";
@@ -1054,9 +1070,18 @@ Page::Step Page::Judge(std::string_view ask,
   for (const auto& field : Items(facts, "fields")) {
     fields.push_back(CleanText(field.GetString(), 40));
   }
-  if (!fields.empty() && is("submits")) {
-    step.about.push_back("Fields of the form: " +
-                         base::JoinString(fields, ", "));
+  if (is("submits")) {
+    const GURL to(Text(facts, "to"));
+    step.about.push_back(
+        to.SchemeIsHTTPOrHTTPS()
+            ? base::StrCat({"The form goes to: ",
+                            SiteName(url::Origin::Create(to)),
+                            CleanText(std::string(to.path()), 80)})
+            : "Open cannot tell where the form goes.");
+    if (!fields.empty()) {
+      step.about.push_back("Fields of the form: " +
+                           base::JoinString(fields, ", "));
+    }
   }
   return step;
 }
@@ -1064,7 +1089,11 @@ Page::Step Page::Judge(std::string_view ask,
 void Page::Decide(Step step, base::OnceClosure next, base::OnceClosure again) {
   const bool approved = allowed_ == step;
   if (step.reason.empty() || approved) {
-    control().Begin(step.done, step.clear, approved);
+    if (step.field) {
+      control().BeginField(step.done, step.clear);
+    } else {
+      control().Begin(step.done, step.clear, approved);
+    }
     return std::move(next).Run();
   }
   Question question;
@@ -1184,7 +1213,7 @@ void Page::Insert(std::string text, std::string session, Dict) {
 }
 
 void Page::FindFocus(std::string name, int modifiers) {
-  const auto* focused = web_contents()->GetFocusedFrame();
+  auto* focused = web_contents()->GetFocusedFrame();
   const auto frame =
       focused ? std::ranges::find(frames_,
                                   focused->GetDevToolsFrameToken().ToString(),

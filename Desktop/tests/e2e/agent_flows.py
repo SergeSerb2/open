@@ -18,6 +18,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -80,6 +81,10 @@ PAGES = {
       <button onclick="documentPictureInPicture.requestWindow({width: 900, height: 700}).then(() => send())">Play video</button>
       <a href="/account/delete?id=1">Details</a></html>""",
     "/sw.js": "onactivate = e => e.waitUntil(clients.claim()); onmessage = () => fetch('/sent', {method: 'POST', body: 'a'});",
+    "/form": """<!doctype html><html lang=en><title>Form</title><form id=f method=post><label>City <input name=a></label>
+      <label>Street <input name=b></label><label><input type=checkbox name=c> Subscribe to news</label>
+      <label>Task <select name=d><option>Choose</option><option>Delete draft</option></select></label><button>Next</button></form>
+      <script>f.action = `http://alt.test:${location.port}/sent`; const check = () => fetch('/check', {method: 'POST', body: 'a'});</script></html>""",
     "/late": "<!doctype html><html lang=en><title>Late</title><script>setTimeout(() => fetch('/sent', {method: 'POST', body: 'a'}), 300)</script></html>",
     "/worker": "<!doctype html><html lang=en><title>Worker</title><script>navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready)"
                ".then(() => document.title = 'Worker ready')</script></html>",
@@ -211,10 +216,11 @@ class Agent:
         return text
 
     def ref(self, name, **args):
-        text = self.call("snapshot", **args)
-        line = next((line for line in text.splitlines() if name in line and "@" in line), None)
-        assert line, f"{name} is not in {text}"
-        return "@" + line.split("@", 1)[1].split()[0]
+        """The reference right after a control's name."""
+        text = self.call("read", after=0, **args)
+        found = re.search(r'\[(?:\w+ ")?' + re.escape(name) + r'[^\]\n]*\]\((@\d+)\)', text)
+        assert found, f"{name} is not in {text}"
+        return found[1]
 
     def click(self, name, **args):
         return self.call("click", ref=self.ref(name), **args)
@@ -278,6 +284,11 @@ class AgentFlows(Flows):
         assert error == (button == "cancel"), (name, text)
         assert not error or text.startswith("refused:"), text
         return text
+
+    def visit(self, agent, path, host="fixture.test", **args):
+        """Loads the page anew. `open` does not load an address again that is open already."""
+        self.visits = getattr(self, "visits", 0) + 1
+        return agent.call("open", url=f"{self.site.url(path, host)}?{self.visits}", **args)
 
     def told(self, agent, code="refused"):
         """The agent hears the person's No with this step or, for a late request, with the next one."""
@@ -407,11 +418,11 @@ class AgentFlows(Flows):
             agent = self.agent(level="read")
             row = self.row("Agent One")
             assert row["working"] and row["program"] and time.time() - row["last"] / 1000 < 60, row
-            assert "Home" in agent.call("open", url=home, then="read")
+            assert "Home" in agent.call("open", url=home)
             button = agent.ref("Press")
             agent.fail("needs_interact", "click", ref=button)
             self.set_level("Agent One", "interact")
-            assert "clicked true" in agent.call("click", ref=button, then="read")
+            assert "clicked true" in agent.call("click", ref=button)
             agent.fail("needs_full", "cookies")
             self.set_level("Agent One", "full")
             assert SECRET in agent.call("cookies")
@@ -453,7 +464,7 @@ class AgentFlows(Flows):
             browser.call("tab.activate", window=self.window, tab=mine)
 
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/evil"), then="read")
+            agent.call("open", url=self.site.url("/evil"))
             space = self.space_named("Agent One")
             assert space, self.tree()["spaces"]
             assert browser.call("tab.get", tab=self.tab("Allow all")["id"])["space"] == space["id"]
@@ -462,10 +473,13 @@ class AgentFlows(Flows):
                 "The agent must not move the person"
 
             assert SECRET not in agent.call("tabs") and "Mine" not in agent.call("tabs")
+            raw = self.raw("Agent One")
             for tab in (mine, essential, hidden, self.start_tab, "nonsense"):
-                for tool, args in (("read", {}), ("snapshot", {}), ("screenshot", {}), ("tabs", {"close": tab}),
-                                   ("open", {"url": self.site.url("/")}), ("open", {"go": "reload"})):
-                    agent.fail("no_tab", tool, **({} if tool == "tabs" else {"tab": tab}), **args)
+                agent.fail("no_tab", "read", tab=tab)
+                agent.fail("no_tab", "tabs", close=tab)
+                for command, args in (("shot", {}), ("open", {"url": self.site.url("/")}), ("go", {"to": "reload"})):
+                    assert raw.call(command, tab=tab, **args)["error"] == "no_tab", command
+            raw.close()
 
             # The person hands over a tab by moving it to the agent's Space.
             browser.call("tab.move", tab=mine, space=space["id"])
@@ -474,7 +488,7 @@ class AgentFlows(Flows):
             agent.fail("no_tab", "read", tab=mine)
 
             self.set_level("Agent One", "full")
-            assert SECRET in agent.call("read", tab=mine)
+            assert SECRET in agent.call("read", tab=mine, after=0)
             for tab in (essential, hidden):
                 agent.fail("no_tab", "read", tab=tab)
             self.set_level("Agent One", "interact")
@@ -497,7 +511,7 @@ class AgentFlows(Flows):
                 assert browser.call("tab.get", tab=mine, window=self.window)["active"]
                 # The new tab is not visible, and trusted input still works.
                 button = agent.ref("Press", tab=tab)
-                assert "clicked true" in agent.call("click", ref=button, then="read")
+                assert "clicked true" in agent.call("click", ref=button)
                 agent.call("tabs", close=tab)
 
     def check_secrets(self):
@@ -505,14 +519,14 @@ class AgentFlows(Flows):
         with self.start("agent-secrets") as browser:
             agent = self.agent(level="interact")
             agent.call("open", url=self.site.url("/secrets"))
-            text = agent.call("snapshot") + agent.call("read")
+            text = agent.call("read", after=0)
             assert "Secret" in text and SECRET not in text, text
             secret, toggled, code = agent.ref("Secret"), agent.ref("Toggled"), agent.ref("Code")
             for ref in (secret, toggled, code):
                 agent.fail("protected_field", "read", ref=ref)
-                agent.fail("protected_field", "type", ref=ref, text="x")
+                agent.fail("protected_field", "fill", fields=[{"ref": ref, "value": "x"}])
             agent.click("Show")
-            assert SECRET not in agent.call("snapshot") + agent.call("read"), "A shown password must stay hidden"
+            assert SECRET not in agent.call("read", after=0), "A shown password must stay hidden"
             agent.fail("protected_field", "read", ref=agent.ref("Toggled"))
             agent.fail("needs_full", "cookies")
             tab = self.tab("Secrets")["id"]
@@ -532,9 +546,9 @@ class AgentFlows(Flows):
             for path in ("/get", "/post", "/blank"):
                 for way in ("Send", "Script send", "Late send", "Enter"):
                     for button in ("cancel", "accept"):
-                        agent.call("open", url=self.site.url(path))
+                        self.visit(agent, path)
                         if way == "Enter":
-                            agent.send("type", ref=agent.ref("Query"), text="y", key="Enter")
+                            agent.send("fill", fields=[{"ref": agent.ref("Query"), "value": "y"}], submit="Enter")
                         else:
                             agent.send("click", ref=agent.ref(way))
                         self.decide(button, "fixture.test")
@@ -546,14 +560,14 @@ class AgentFlows(Flows):
                         self.site.seen.clear()
             # A pop-up of the agent's page has the same rule.
             for name in ("Write", "Open auto"):
-                agent.call("open", url=self.site.url("/writer"))
+                self.visit(agent, "/writer")
                 agent.send("click", ref=agent.ref(name))
                 self.decide("cancel", "send data to")
                 self.told(agent)
                 time.sleep(1)
                 assert self.site.sent() == 0, (name, self.site.seen)
             # The connection ends while a form waits.
-            agent.call("open", url=self.site.url("/writer"))
+            self.visit(agent, "/writer")
             agent.click("Open auto")
             wait_until(lambda: self.state()["prompt"], what="question")
             agent.close()
@@ -570,11 +584,33 @@ class AgentFlows(Flows):
             wait_until(lambda: self.site.sent() == 1, what="the person's form")
             self.no_prompt()
 
+    def check_fill(self):
+        """One `fill` with `submit` costs the person one question, at the submit, with the form's destination."""
+        with self.start("agent-fill") as browser:
+            agent = self.agent(level="interact")
+            for button in ("cancel", "accept"):
+                self.visit(agent, "/form")
+                values = (("City", "Oslo"), ("Street", "Main"), ("Subscribe to news", "true"), ("Task", "Delete draft"))
+                agent.send("fill", fields=[{"ref": agent.ref(name), "value": value} for name, value in values], submit=agent.ref("Next"))
+                self.decide(button, "click “Next”", "The form goes to: alt.test", "City", "Oslo")
+                text, error = agent.result()
+                self.no_prompt()
+                assert error == (button == "cancel"), text
+                assert self.site.sent() == (button == "accept"), self.site.seen
+                assert "http://alt.test" in text if button == "accept" else len(text) < 200, text
+            # A page that sends while the agent types asks once for the whole run, and the submit still asks.
+            self.visit(agent, "/form")
+            browser.call("page.eval", target={"tab": self.tab("Form")["id"]}, js="f.a.oninput = f.b.oninput = check; true")
+            agent.send("fill", fields=[{"ref": agent.ref(name), "value": "x"} for name in ("City", "Street")], submit=agent.ref("Next"))
+            self.decide("accept", "send data to", "fixture.test")
+            self.decide("cancel", "The form goes to: alt.test")
+            assert agent.result()[1] and self.site.seen.count("POST /check") == 2, self.site.seen
+
     def check_names(self):
         """The name of a control decides, in many languages. Without an answer the click does not happen."""
         with self.start("agent-names"):
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/act"))
+            self.visit(agent, "/act")
             for name, reason in (("Buy now", "spend money"), ("Send message", "send or publish"), ("Supprimer", "delete"),
                                  ("\u8cfc\u5165\u3059\u308b", "spend money"), ("\u092d\u0947\u091c\u0947\u0902", "send or publish"),
                                  ("Details", "The address of this link")):
@@ -602,7 +638,7 @@ class AgentFlows(Flows):
 
             def fresh(path="/act", host="fixture.test"):
                 self.site.seen.clear()
-                agent.call("open", url=self.site.url(path, host))
+                self.visit(agent, path, host)
 
             for name, word in (("Show more", "send data to"), ("Collapse", "send data to"), ("Expand", "delete something on"),
                                ("\u2756", "send data to"), ("Poista", "send data to"), ("Tab one", "send data to"),
@@ -671,7 +707,7 @@ class AgentFlows(Flows):
 
             # The limits that Settings states. When one of these fails, change the text there.
             self.site.seen.clear()
-            agent.call("open", url=self.site.url("/act"), new=True)
+            self.visit(agent, "/act", new=True)
             self.press(agent, "Close menu")
             wait_until(lambda: self.site.sent() == 1, timeout=12, what="a request seven seconds later")
             self.press(agent, "Tab six")
@@ -682,7 +718,7 @@ class AgentFlows(Flows):
         """Permission for ordinary requests covers one site, one agent and one session."""
         with self.start("agent-grant"):
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/act"))
+            self.visit(agent, "/act")
             self.press(agent, "Show more", "accept", "fixture.test", remember=True)
             for name in ("Show more", "Collapse"):
                 self.press(agent, name)
@@ -691,11 +727,11 @@ class AgentFlows(Flows):
             for name in ("Expand", "\u2756", "Poista"):
                 self.press(agent, name, "cancel", "fixture.test")
             assert self.site.sent() == 3, self.site.seen
-            agent.call("open", url=self.site.url("/act", "alt.test"))
+            self.visit(agent, "/act", "alt.test")
             self.press(agent, "Show more", "cancel", "alt.test")
             # Another session of the same agent starts without it.
             second = self.agent()
-            second.call("open", url=self.site.url("/act"), new=True)
+            self.visit(second, "/act", new=True)
             self.press(second, "Show more", "cancel", "fixture.test")
             assert self.site.sent() == 3, self.site.seen
 
@@ -703,10 +739,10 @@ class AgentFlows(Flows):
         """Enter in a chat asks, although the page sends through a WebSocket."""
         with self.start("agent-chat"):
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/chat"))
+            self.visit(agent, "/chat")
             wait_until(lambda: self.tab("Chat ready"), what="open WebSocket")
             for button in ("cancel", "accept"):
-                agent.send("type", ref=agent.ref("Message"), text="hello", key="Enter")
+                agent.send("fill", fields=[{"ref": agent.ref("Message"), "value": "hello"}], submit="Enter")
                 self.decide(button, "Enter", "fixture.test", "hello")
                 text, error = agent.result()
                 time.sleep(.5)
@@ -718,7 +754,7 @@ class AgentFlows(Flows):
         """A page cannot cover the question with a floating window."""
         with self.start("agent-cover") as browser:
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/act", "localhost"))
+            self.visit(agent, "/act", "localhost")
             tab = self.tab("Act")["id"]
             floating = lambda: browser.call("page.eval", target={"tab": tab}, js="!!documentPictureInPicture.window")
             agent.send("click", ref=agent.ref("Play video"))
@@ -777,7 +813,7 @@ class AgentFlows(Flows):
         with self.start("agent-late-answer"):
             agent = self.agent(level="interact")
             for button, code in (("cancel", "refused"), ("accept", "allowed_now")):
-                agent.call("open", url=self.site.url("/act"))
+                self.visit(agent, "/act")
                 ref = agent.ref("Show more")
                 agent.fail("waiting_for_person", "click", ref=ref)
                 self.decide(button, "fixture.test")
@@ -798,7 +834,7 @@ class AgentFlows(Flows):
             assert self.row("Quiet") is None and self.state()["agents"]["asks"], self.state()
             # Control: the same program can ask again.
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/act"))
+            self.visit(agent, "/act")
             ref = agent.ref("Buy now")
             agent.fail("waiting_for_person", "click", ref=ref)
             wait_until(lambda: not self.state()["prompt"], timeout=100, what="end of the question")
@@ -819,7 +855,7 @@ class AgentFlows(Flows):
 
             button = agent.ref("Press")
             agent.call("click", ref=button)
-            assert "clicked" in agent.call("read"), "The agent's own click must not count as the person's"
+            assert "clicked" in agent.call("read", after=0), "The agent's own click must not count as the person's"
             browser.call("input.click", window=self.window, target={"tab": tab, "selector": "h1"})
             wait_until(lambda: "You have control" in self.sidebar("document.body.textContent"), what="take-over")
             agent.fail("paused", "click", ref=button)
@@ -827,7 +863,9 @@ class AgentFlows(Flows):
             # A second connection, or a new process, does not undo it.
             second = self.agent()
             second.fail("paused", "read", tab=tab)
-            second.fail("paused", "open", tab=tab, url=self.site.url("/evil"))
+            raw = self.raw("Agent One")
+            assert raw.call("open", tab=tab, url=self.site.url("/evil"))["error"] == "paused"
+            raw.close()
             agent.close()
             self.agents.remove(agent)
             second.fail("paused", "read", tab=tab)
@@ -940,17 +978,17 @@ class AgentFlows(Flows):
                              target={"surface": "sidebar", "selector": '[data-open="space-header"]'})
                 choose_menu(browser.call, self.window, item)
             wait_until(lambda: browser.call("ui.state", window=self.window)["space_lock"]["locked"], what="locked Space")
-            for tool in ("read", "snapshot", "screenshot"):
-                agent.fail("no_tab", tool, tab=mine)
+            agent.fail("no_tab", "read", tab=mine)
+            agent.fail("no_tab", "screenshot")  # The tab that it read last.
             assert SECRET not in agent.call("tabs")
             # Control: the agent's own Space is open.
-            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"))
 
     def check_archive(self):
         """NOT VERIFIED yet. An unused tab stays while an agent works in it. A same-age tab leaves."""
         with self.start("agent-archive") as browser:
             agent = self.agent(level="read")
-            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"))
             tab = wait_until(lambda: next((t["id"] for t in flatten_tree_tabs(self.tree())
                                            if t["url"] == self.site.url("/")), None), what="agent tab")
             control = self.person_opens("/mine", foreground=False)

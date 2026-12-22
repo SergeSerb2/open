@@ -3,16 +3,25 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const (
-	chunk    = 4000 // UTF-16 units of page text in one reply.
-	perReply = 80   // Controls in one reply.
+	chunk    = 4000 // UTF-16 units of page text in one reply of the command line.
+	perReply = 80   // Controls in one reply of the command line.
+	partSize = 5000 // Characters of a page in one reply to a model.
+	pageSize = 6000 // A page up to this size comes whole. A longer one starts with
+	headSize = 3000 // less, because the agent will look for something in it.
+	findSize = 3000 // Characters of found lines in one reply.
+	longLine = 1000 // A longer line is cut into several.
 )
 
 // An agent is the tool layer. It is the same for the person's browser and for
@@ -25,16 +34,23 @@ type agent struct {
 	nodes   map[string]string // tab and node -> reference
 	next    int
 	views   map[string]*view
-	site    []string // Every page tool that was listed. "p1" is the first.
+	menus   map[string]bool // Folded parts that the agent saw.
+	site    []string        // Every page tool that was listed. "p1" is the first.
+	// Set while a client accepts progress messages for this call.
+	progress func()
 }
 
 // What the agent saw last in one tab.
 type view struct {
-	read, snapshot map[string]int
+	page  *outline        // The page that the next changes are compared with.
+	now   *outline        // The last look, for controls by name.
+	read  string          // The page, if the agent read its start and saw all changes since.
+	known map[string]bool // Every line of this document so far.
 }
 
 func newAgent(start func() (backend, error)) *agent {
-	return &agent{start: start, refs: map[string]control{}, nodes: map[string]string{}, views: map[string]*view{}}
+	return &agent{start: start, refs: map[string]control{}, nodes: map[string]string{},
+		views: map[string]*view{}, menus: map[string]bool{}}
 }
 
 func (a *agent) close() error {
@@ -51,6 +67,9 @@ func (a *agent) do(command string, args object) (object, error) {
 			return nil, err
 		}
 	}
+	if c, ok := a.backend.(*connected); ok {
+		c.progress = a.progress
+	}
 	result, err := a.backend.do(command, args)
 	if f, ok := err.(fault); ok && (f.code == "stopped" || f.code == "browser_unavailable") {
 		// The next call starts again, with no tab and no reference.
@@ -59,119 +78,166 @@ func (a *agent) do(command string, args object) (object, error) {
 		clear(a.refs)
 		clear(a.nodes)
 		clear(a.views)
+		clear(a.menus)
 	}
 	return result, err
 }
 
-func (a *agent) view(tab string) *view {
-	if a.views[tab] == nil {
-		a.views[tab] = &view{}
+// Runs one tool. Every argument was checked against the schema in mcp.go. The
+// text is for a model. A picture is the only other result.
+func (a *agent) run(tool string, args object) (text, picture string, err error) {
+	if c, ok := a.backend.(*connected); ok {
+		c.progress = a.progress
+		done, err := c.resume()
+		f, _ := err.(fault)
+		if err != nil && f.code != "refused" && f.code != "no_answer" {
+			return "", "", err
+		}
+		if done && err == nil && !slices.Contains([]string{"read", "tabs", "wait", "screenshot", "cookies"}, tool) {
+			f.code = "allowed_now" // This call can be the same step again.
+		}
+		if f.code != "" {
+			if a.tab != "" {
+				f.page, _ = a.after(a.tab, func() (object, error) { return nil, nil })
+			}
+			return "", "", f
+		}
 	}
-	return a.views[tab]
-}
-
-// Runs one tool. Every argument was checked against the schema in mcp.go.
-func (a *agent) run(tool string, args object) (object, error) {
 	tab := str(args, "tab")
 	if tab == "" {
 		tab = a.tab
 	}
 	if tab == "" && tool != "tabs" && tool != "open" {
-		return nil, fault{code: "open_first"}
+		return "", "", fault{code: "open_first"}
 	}
 	switch tool {
 	case "tabs":
-		if gone := str(args, "close"); gone != "" {
-			if _, err := a.do("close", object{"tab": gone}); err != nil {
-				return nil, err
-			}
-			if a.tab == gone {
-				a.tab = ""
-			}
-		}
-		return a.do("tabs", object{})
+		text, err = a.tabs(str(args, "close"))
 	case "open":
-		return a.open(tab, args)
+		text, err = a.open(tab, args)
 	case "read":
-		return a.read(tab, args)
-	case "snapshot":
-		return a.snapshot(tab, args)
+		text, err = a.read(tab, args)
 	case "wait":
-		return a.wait(tab, args)
+		text, err = a.wait(tab, args)
 	case "screenshot":
-		return a.do("shot", object{"tab": tab})
+		var result object
+		result, err = a.do("shot", object{"tab": tab})
+		picture = str(result, "image")
 	case "cookies":
-		return a.do("cookies", object{"tab": tab})
+		var result object
+		result, err = a.do("cookies", object{"tab": tab})
+		for _, c := range list(result["cookies"]) {
+			text += str(c, "name") + "=" + str(c, "value") + "\n"
+		}
 	case "site":
-		if str(args, "tool") == "" {
-			result, err := a.do("site", object{"tab": tab})
-			for _, tool := range list(result["tools"]) {
-				a.site = append(a.site, str(tool, "tool"))
-				tool["tool"] = fmt.Sprintf("p%d", len(a.site))
-			}
-			return result, err
-		}
-		// The browser's identifier names one registration, so a page cannot put
-		// another tool in its place.
-		n, _ := strconv.Atoi(strings.TrimPrefix(str(args, "tool"), "p"))
-		if n < 1 || n > len(a.site) {
-			return nil, fault{code: "no_page_tool"}
-		}
-		result, err := a.do("call", object{"tab": tab, "tool": a.site[n-1], "input": args["input"]})
-		if err == nil {
-			text := fmt.Sprint(result["output"])
-			result["output"] = clip(text, chunk)
-		}
-		return result, err
-	}
-
-	node := ""
-	if ref := str(args, "ref"); ref != "" {
-		c, err := a.check(ref)
-		if err != nil {
-			return nil, err
-		}
-		tab, node = c.tab, c.node
-	}
-	target := object{"tab": tab, "node": node}
-	switch tool {
+		text, err = a.pageTool(tab, args)
 	case "click":
-		target["button"], target["double"] = args["button"], args["double"]
-		return a.act(tab, "click", target, args)
-	case "type":
-		if text, ok := args["text"].(string); ok {
-			if node == "" {
-				return nil, fault{code: "invalid_arguments", detail: "Text needs a ref."}
-			}
-			target["text"] = text
-			if str(args, "key") == "" {
-				return a.act(tab, "type", target, args)
-			}
-			if _, err := a.do("type", target); err != nil {
-				return nil, err
-			}
-		} else if str(args, "key") == "" || node != "" {
-			return nil, fault{code: "invalid_arguments", detail: "Give a ref with text, a key, or both."}
-		}
-		return a.act(tab, "key", object{"tab": tab, "key": args["key"]}, args)
-	case "select":
-		target["options"] = args["options"]
-		return a.act(tab, "select", target, args)
+		text, err = a.click(tab, args)
+	case "fill":
+		text, err = a.fill(tab, args)
+	case "press":
+		text, err = a.act(tab, "key", object{"tab": tab, "key": args["key"]})
 	case "scroll":
-		target["to"] = str(args, "to")
-		if node == "" && str(args, "to") == "" {
-			return nil, fault{code: "invalid_arguments", detail: "Give a ref, a direction, or both."}
+		target, to := object{"tab": tab, "to": str(args, "to")}, str(args, "to")
+		if ref := str(args, "ref"); ref != "" {
+			var c control
+			if c, err = a.find(tab, ref); err != nil {
+				break
+			}
+			tab = c.tab
+			target["tab"], target["node"] = c.tab, c.node
+		} else if to == "" {
+			err = fault{code: "invalid_arguments", detail: "Give a ref, a direction, or both."}
+			break
 		}
-		return a.act(tab, "scroll", target, args)
-	case "download":
-		return a.do("download", target)
+		text, err = a.act(tab, "scroll", target)
 	case "upload":
-		return a.do("upload", target)
+		var c control
+		if c, err = a.find(tab, str(args, "ref")); err == nil {
+			var result object
+			if result, err = a.do("upload", object{"tab": c.tab, "node": c.node}); err == nil {
+				text = fmt.Sprintf("The field has: %v", result["files"])
+			}
+		}
+	default:
+		err = fault{code: "invalid_arguments"}
 	}
-	return nil, fault{code: "invalid_arguments"}
+	if text = strings.TrimSpace(text); text == "" {
+		text = "ok"
+	}
+	return text, picture, err
 }
 
-func (a *agent) open(tab string, args object) (object, error) {
+func (a *agent) tabs(gone string) (string, error) {
+	if gone != "" {
+		if _, err := a.do("close", object{"tab": gone}); err != nil {
+			return "", err
+		}
+		if a.tab == gone {
+			a.tab = ""
+		}
+	}
+	result, err := a.do("tabs", object{})
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	for _, t := range list(result["tabs"]) {
+		line := str(t, "tab") + " " + place(t)
+		if space := str(t, "space"); space != "" {
+			line += fmt.Sprintf(" in Space %q", clip(space, 40))
+		}
+		out = append(out, line)
+	}
+	if len(out) == 0 {
+		return "No tabs. Use open.", nil
+	}
+	return strings.Join(out, "\n"), nil
+}
+
+func (a *agent) pageTool(tab string, args object) (string, error) {
+	if str(args, "tool") == "" {
+		result, err := a.do("site", object{"tab": tab})
+		if err != nil {
+			return "", err
+		}
+		all := list(result["tools"])
+		if len(all) == 0 {
+			return "This page offers no tools.", nil
+		}
+		sort.Slice(all, func(i, j int) bool { return str(all[i], "name") < str(all[j], "name") })
+		var out []string
+		for _, t := range all {
+			a.site = append(a.site, str(t, "tool"))
+			claims := ""
+			if hints, _ := t["annotations"].(object); hints != nil {
+				if hints["readOnly"] == true {
+					claims += ", says it only reads"
+				}
+				if hints["consequential"] == true {
+					claims += ", says it has real effects"
+				}
+			}
+			out = append(out, fmt.Sprintf("p%d from %s%s: %s %q\n  input %s", len(a.site), str(t, "origin"), claims,
+				clip(str(t, "name"), 60), clip(str(t, "description"), 300), clip(encode(t["input"]), 1000)))
+		}
+		return strings.Join(out, "\n"), nil
+	}
+	// The browser's identifier names one registration, so a page cannot put
+	// another tool in its place.
+	n, _ := strconv.Atoi(strings.TrimPrefix(str(args, "tool"), "p"))
+	if n < 1 || n > len(a.site) {
+		return "", fault{code: "no_page_tool"}
+	}
+	result, err := a.do("call", object{"tab": tab, "tool": a.site[n-1], "input": args["input"]})
+	if err != nil {
+		return "", err
+	}
+	return clip(fmt.Sprint(result["output"]), chunk), nil
+}
+
+// Goes to an address or through the history. Returns the tab's state.
+func (a *agent) visit(tab string, args object) (object, error) {
 	command, params := "open", object{"tab": tab, "url": args["url"]}
 	if to := str(args, "go"); to != "" {
 		if tab == "" {
@@ -184,60 +250,50 @@ func (a *agent) open(tab string, args object) (object, error) {
 		params["tab"] = ""
 	}
 	state, err := a.do(command, params)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		a.tab = str(state, "tab")
 	}
-	a.tab = str(state, "tab")
-	return a.then(a.tab, state, args)
+	return state, err
 }
 
-// Acts, then waits until the page is quiet enough to look at.
-func (a *agent) act(tab, command string, params, args object) (object, error) {
-	before, err := a.do("tabs", object{})
+func (a *agent) open(tab string, args object) (string, error) {
+	if url := str(args, "url"); url != "" && args["new"] != true && a.views[tab] != nil {
+		tabs, err := a.do("tabs", object{})
+		if err != nil {
+			return "", err
+		}
+		if here := str(pick(tabs, tab), "url") == url; here && args["go"] == nil {
+			// Loading it again would lose what the agent did on it.
+			text, err := a.read(tab, object{})
+			return "[This page is open already. It was not loaded again. For that use go: reload.]\n" + text, err
+		} else if !here {
+			args["go"] = nil
+		}
+	}
+	state, err := a.visit(tab, args)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	result, err := a.do(command, params)
+	o, err := a.settle(a.tab, nil)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	time.Sleep(40 * time.Millisecond)
-	var after object
-	for limit := time.Now().Add(10 * time.Second); ; time.Sleep(40 * time.Millisecond) {
-		if after, err = a.do("tabs", object{}); err != nil {
-			return nil, err
-		}
-		now := pick(after, tab)
-		if now == nil || now["loading"] != true || time.Now().After(limit) {
-			break
-		}
+	if now, err := a.do("tabs", object{}); err == nil && pick(now, a.tab) != nil {
+		state = pick(now, a.tab) // A redirect or a late title.
 	}
-	known := map[string]bool{}
-	for _, t := range list(before["tabs"]) {
-		known[str(t, "tab")] = true
+	head := place(state)
+	if tabs, _ := a.do("tabs", object{}); len(list(tabs["tabs"])) > 1 {
+		head = a.tab + " " + head
 	}
-	for _, t := range list(after["tabs"]) {
-		if !known[str(t, "tab")] {
-			result["opened"] = place(t)
-		}
-	}
-	for _, o := range []object{before, after} {
-		if o["dialogs"] != nil {
-			result["dialogs"] = o["dialogs"]
-		}
-	}
-	was, now := pick(before, tab), pick(after, tab)
-	if now == nil {
-		result["closed"] = tab
-		if a.tab == tab {
-			a.tab = ""
-		}
-		return result, nil
-	}
-	if str(was, "url") != str(now, "url") {
-		result["page"] = place(now)
-	}
-	return a.then(tab, result, args)
+	return a.arrive(o, head), nil
+}
+
+// The first look at a document.
+func (a *agent) arrive(o *outline, head string) string {
+	text, _ := a.part(o, 0)
+	a.saw(o, text, true)
+	a.views[o.tab].read = o.text()
+	return head + "\n" + text
 }
 
 func pick(tabs object, id string) object {
@@ -249,21 +305,6 @@ func pick(tabs object, id string) object {
 	return nil
 }
 
-// Adds what the caller asked to see after the action.
-func (a *agent) then(tab string, result, args object) (object, error) {
-	switch str(args, "then") {
-	case "read":
-		seen, err := a.read(tab, object{"changed": a.views[tab] != nil && a.views[tab].read != nil})
-		result["then"] = seen
-		return result, err
-	case "snapshot":
-		seen, err := a.snapshot(tab, object{"changed": a.views[tab] != nil && a.views[tab].snapshot != nil})
-		result["then"] = seen
-		return result, err
-	}
-	return result, nil
-}
-
 // The query and fragment can hold private data, so they stay out.
 func place(state object) string {
 	where := str(state, "url")
@@ -272,82 +313,798 @@ func place(state object) string {
 			where = u.Scheme + ":"
 		}
 	}
-	return strings.TrimSpace(fmt.Sprintf("%s %s %q", str(state, "tab"), where, clip(str(state, "title"), 80)))
+	return fmt.Sprintf("%s %q", where, clip(str(state, "title"), 80))
 }
 
-func (a *agent) outline(tab string, mark bool) (*outline, error) {
-	tree, err := a.do("tree", object{"tab": tab, "mark": mark})
+func origin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// --- Looking ---
+
+// Takes the page as it is now. The agent has not seen it before saw().
+func (a *agent) look(tab string) (*outline, error) {
+	tree, err := a.do("tree", object{"tab": tab, "mark": true})
 	if err != nil {
 		return nil, err
 	}
-	return makeOutline(tab, tree), nil
+	o := makeOutline(tab, tree, func(c control) string {
+		key := tab + "/" + c.node
+		ref := a.nodes[key]
+		if ref == "" {
+			a.next++
+			ref = fmt.Sprintf("@%d", a.next)
+			a.nodes[key] = ref
+		}
+		return ref
+	})
+	// A dialog can hide the page for a while, so a reference lives as long as
+	// its document.
+	live := map[string]bool{}
+	for _, f := range list(tree["frames"]) {
+		live[tab+"/"+fmt.Sprint(f["doc"])] = true
+	}
+	for key, ref := range a.nodes {
+		if doc, _, _ := strings.Cut(key, "."); strings.HasPrefix(doc, tab+"/") && !live[doc] {
+			delete(a.nodes, key)
+			delete(a.refs, ref)
+		}
+	}
+	return o, nil
 }
 
-func (a *agent) read(tab string, args object) (object, error) {
-	if ref := str(args, "ref"); ref != "" {
-		c, err := a.check(ref)
-		if err != nil {
-			return nil, err
-		}
-		result, err := a.do("value", object{"tab": c.tab, "node": c.node})
-		if err != nil {
-			return nil, err
-		}
-		return page(str(result, "text"), int(number(args["after"])))
+// Remembers what the agent got to see. A control that changed out of sight
+// keeps its old identity, so that an action on it fails. `all` says that the
+// text tells everything that changed, and not only what the agent looked for.
+func (a *agent) saw(o *outline, text string, all bool) {
+	v := a.views[o.tab]
+	if v == nil || v.page == nil || v.page.doc != o.doc {
+		v = &view{known: map[string]bool{}}
+		a.views[o.tab] = v
 	}
-	o, err := a.outline(tab, false)
-	if err != nil {
-		return nil, err
-	}
-	text := strings.TrimSpace(o.text.String())
-	v := a.view(tab)
-	last := v.read
-	v.read = count(strings.Split(text, "\n"))
-	if args["changed"] == true && last != nil {
-		lines := strings.Split(text, "\n")
-		added, gone := diff(lines, last)
-		if len(added) == 0 && gone == 0 {
-			return object{"unchanged": true}, nil
+	if v.now = o; v.page == nil || all {
+		v.page = o
+		for _, l := range o.lines {
+			v.known[l.text] = true
 		}
-		var fresh []string
-		for _, i := range added {
-			fresh = append(fresh, lines[i])
-		}
-		result, err := page(strings.Join(fresh, "\n"), 0)
-		result["gone"] = gone
-		return result, err
 	}
-	return page(text, int(number(args["after"])))
+	for _, c := range o.controls {
+		old, ok := a.refs[c.ref]
+		if !ok || old.identity == c.identity || mentions(text, c.ref) {
+			a.refs[c.ref] = c
+		}
+	}
 }
 
-func count(lines []string) map[string]int {
-	out := map[string]int{}
-	for _, line := range lines {
-		out[line]++
+var refPattern = regexp.MustCompile(`@\d+`)
+
+func mentions(text, ref string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], ref)
+		if i < 0 {
+			return false
+		}
+		from += i + len(ref)
+		if from == len(text) || text[from] < '0' || text[from] > '9' {
+			return true
+		}
+	}
+}
+
+// Waits until the page rests: after an action until something changed and then
+// stays the same, but not for long.
+func (a *agent) settle(tab string, last *outline) (*outline, error) {
+	var before *outline
+	started := time.Now()
+	for rest := started; ; time.Sleep(50 * time.Millisecond) {
+		o, err := a.look(tab)
+		if a.asked() {
+			// The page goes on only now.
+			before, started = nil, time.Now()
+		}
+		spent := time.Since(started)
+		if err == errPage && spent < 3*time.Second {
+			continue // The page is changing right now.
+		}
+		if err != nil || spent > 3*time.Second {
+			return o, err
+		}
+		if before == nil || before.text() != o.text() {
+			before, rest = o, time.Now()
+		}
+		if o.loading(last) {
+			continue
+		}
+		if last != nil && spent > 1500*time.Millisecond {
+			return o, nil // A page that never rests.
+		}
+		quiet := 400 * time.Millisecond // Most answers of a server need less.
+		if last == nil || last.doc != o.doc {
+			quiet = 0
+		} else if last.text() == o.text() {
+			quiet = 600 * time.Millisecond
+		}
+		if time.Since(rest) >= quiet {
+			return o, nil
+		}
+	}
+}
+
+// Did the person get a question since the last call of this function?
+func (a *agent) asked() bool {
+	c, ok := a.backend.(*connected)
+	if !ok || !c.asked {
+		return false
+	}
+	c.asked = false
+	return true
+}
+
+// Does the page say that more is coming? A short new text such as "Loading…"
+// says so in every language.
+func (o *outline) loading(last *outline) bool {
+	if last != nil && last.doc != o.doc {
+		last = nil
+	}
+	if last != nil && o.busy > last.busy {
+		return true
+	}
+	old := map[string]bool{}
+	if last != nil {
+		for _, l := range last.lines {
+			old[l.text] = true
+		}
+	} else if len(o.visible()) > 15 {
+		return false
+	}
+	fresh, signs := 0, 0
+	for _, l := range o.visible() {
+		if old[l.text] {
+			continue
+		}
+		fresh++
+		if len([]rune(l.text)) < 40 && (strings.HasSuffix(l.text, "…") || strings.HasSuffix(l.text, "...")) {
+			signs++
+		}
+	}
+	return signs > 0 && (last == nil || fresh <= 3) // Teasers end in "…" too.
+}
+
+func (o *outline) visible() []*line {
+	var out []*line
+	for _, l := range o.lines {
+		if l.fold == "" {
+			out = append(out, l)
+		}
 	}
 	return out
 }
 
-// The positions of lines that were not there before, and how many are gone.
-func diff(lines []string, last map[string]int) (added []int, gone int) {
-	left := map[string]int{}
-	for line, n := range last {
-		left[line] = n
-		gone += n
+func (a *agent) read(tab string, args object) (string, error) {
+	after := int(number(args["after"]))
+	o, err := a.look(tab)
+	if err != nil {
+		return "", err
 	}
-	for i, line := range lines {
-		if left[line] > 0 {
-			left[line]--
-			gone--
-		} else {
-			added = append(added, i)
+	a.tab = tab
+	text := ""
+	if ref := str(args, "ref"); ref != "" {
+		c, err := a.find(tab, ref)
+		if err != nil {
+			return "", err
+		}
+		if !c.fold && len(c.options) == 0 {
+			result, err := a.do("value", object{"tab": c.tab, "node": c.node})
+			return str(result, "text"), err
+		}
+		var inside []*line
+		for _, l := range o.lines {
+			if l.fold == c.ref {
+				inside = append(inside, l)
+			}
+		}
+		for _, option := range c.options {
+			inside = append(inside, &line{text: option})
+		}
+		text, err = cut(inside, after)
+		if err != nil {
+			return "", err
+		}
+	} else if find := str(args, "find"); find != "" {
+		text = o.search(find, after)
+	} else if v := a.views[tab]; args["after"] == nil && v != nil && v.read == o.text() {
+		return "[Nothing changed since the last result. To get the whole text again use after: 0.]", nil
+	} else if text, err = a.part(o, after); err != nil {
+		return "", err
+	} else if after == 0 {
+		a.saw(o, text, true)
+		a.views[tab].read = o.text()
+		return text, nil
+	}
+	a.saw(o, text, false)
+	return text, nil
+}
+
+// One part of the page. A menu that the agent saw before is only named.
+func (a *agent) part(o *outline, after int) (string, error) {
+	lines := o.visible()
+	for i, l := range lines {
+		if at := strings.LastIndex(l.text, "]("); l.summary {
+			names, ref := l.text[:at], l.text[at:]
+			if title, _, _ := strings.Cut(names, ": "); a.menus[names] {
+				lines[i] = &line{text: title + ", as before" + ref}
+			}
+			a.menus[names] = true
 		}
 	}
-	return added, gone
+	return cut(lines, after)
+}
+
+// Takes as many lines as fit, and says what is missing. `after` counts lines.
+func cut(lines []*line, after int) (string, error) {
+	lines = wrap(lines)
+	if after > len(lines) {
+		return "", fault{code: "invalid_offset"}
+	}
+	var out, heads []string
+	size, end := 0, after
+	if end > 0 && end < len(lines) && lines[end].header != nil {
+		out = append(out, lines[end].header.text)
+	}
+	limit := partSize
+	if after == 0 {
+		limit = pageSize
+		if total := 0; slices.ContainsFunc(lines, func(l *line) bool {
+			total += len([]rune(l.text)) + 1
+			return total > pageSize
+		}) {
+			limit = headSize
+		}
+	}
+	for ; end < len(lines); end++ {
+		if size += len([]rune(lines[end].text)) + 1; size > limit && end > after {
+			break
+		}
+		out = append(out, lines[end].text)
+	}
+	if end == len(lines) {
+		return strings.Join(out, "\n"), nil
+	}
+	note := fmt.Sprintf("[Lines %d-%d of %d. Next: after=%d. Or use find.", after+1, end, len(lines), end)
+	for i, l := range lines[end:] {
+		if strings.HasPrefix(l.text, "#") {
+			heads = append(heads, fmt.Sprintf("%s (%d)", clip(strings.TrimLeft(l.text, "# "), 50), end+i))
+		}
+	}
+	if len(heads) > 0 {
+		note += " Headings below: " + strings.Join(heads[:min(12, len(heads))], ", ")
+		if len(heads) > 12 {
+			note += fmt.Sprintf(", … %d more", len(heads)-12)
+		}
+	}
+	return strings.Join(append(out, note+"]"), "\n"), nil
+}
+
+// Cuts very long lines into several.
+func wrap(lines []*line) []*line {
+	var out []*line
+	for _, l := range lines {
+		for rest := []rune(l.text); len(rest) > 0; {
+			end := len(rest)
+			if end > longLine {
+				for end = longLine; end > longLine/2 && rest[end] != ' '; end-- {
+				}
+				if end == longLine/2 {
+					end = longLine
+				}
+			}
+			piece := *l
+			piece.text, rest = strings.TrimSpace(string(rest[:end])), rest[end:]
+			out = append(out, &piece)
+		}
+	}
+	return out
+}
+
+// Finds the lines that have all words, with the heading and the table header
+// above them.
+func (o *outline) search(query string, after int) string {
+	phrase := strings.Join(strings.Fields(strings.ToLower(query)), " ")
+	words := strings.Fields(phrase)
+	type hit struct {
+		line  *line
+		text  string
+		score int // Words found. More for the phrase as it stands.
+	}
+	var hits []hit
+	best := 0
+	consider := func(l *line, from, text string) {
+		lower, n := strings.ToLower(from), 0
+		for _, w := range words {
+			if strings.Contains(lower, w) {
+				n++
+			}
+		}
+		if n == len(words) && whole(lower, phrase) {
+			n++
+		}
+		if n > 0 {
+			hits, best = append(hits, hit{l, text, n}), max(best, n)
+		}
+	}
+	for _, l := range o.lines {
+		if l.summary {
+			continue
+		}
+		if len(l.items) > 3 {
+			for _, item := range l.items {
+				consider(l, item, item)
+			}
+		} else {
+			consider(l, l.text, l.text)
+		}
+	}
+	// The options that the line of a long list does not show.
+	for _, c := range o.controls {
+		if len(c.options) <= optionLimit {
+			continue
+		}
+		i := slices.IndexFunc(o.lines, func(l *line) bool { return !l.summary && strings.Contains(l.text, "]("+c.ref+")") })
+		for _, option := range c.options[optionLimit:] {
+			if i >= 0 {
+				consider(o.lines[i], option, fmt.Sprintf("%q is an option of [%s %q](%s)", option, c.role, c.name, c.ref))
+			}
+		}
+	}
+	if best*2 < len(words) || best == 0 {
+		return fmt.Sprintf("Nothing here has %q. Try fewer words, or read without find.", clip(query, 80))
+	}
+	// The phrase first, then the lines that only have its words.
+	least := min(best, len(words))
+	hits = slices.DeleteFunc(hits, func(h hit) bool { return h.score < least })
+	slices.SortStableFunc(hits, func(a, b hit) int { return b.score - a.score })
+	exact := 0
+	for exact < len(hits) && hits[exact].score == best {
+		exact++
+	}
+	if after >= len(hits) {
+		return "No more matches."
+	}
+	end := len(hits)
+	if after < exact {
+		end = exact
+	}
+	out := []string{fmt.Sprintf("[Matches: %d]", exact)}
+	if best < len(words) {
+		out[0] = fmt.Sprintf("[No line has all the words. Lines with %d of %d: %d]", best, len(words), exact)
+	}
+	shown := map[*line]bool{}
+	size, last := 0, -1
+	show := func(l *line, text string) {
+		i := slices.Index(o.lines, l)
+		if last >= 0 && i != last && i != last+1 && l.header == nil && len(l.items) == 0 && !strings.Contains(l.text, " | ") {
+			out = append(out, "…")
+		}
+		shown[l] = true
+		size += len([]rune(text)) + 1
+		out, last = append(out, text), i
+	}
+	n := after
+	for ; n < end && size <= findSize; n++ {
+		l := hits[n].line
+		if shown[l] && hits[n].text == l.text {
+			continue
+		}
+		for _, above := range []*line{l.heading, l.header} {
+			if above != nil && !shown[above] {
+				show(above, above.text)
+			}
+		}
+		show(l, hits[n].text)
+		// A short line needs the lines after it to make sense.
+		if l.header != nil || hits[n].text != l.text || strings.HasPrefix(l.text, "- ") || strings.Contains(l.text, " | ") {
+			continue
+		}
+		near := len([]rune(l.text))
+		for _, next := range o.lines[slices.Index(o.lines, l)+1:] {
+			if near += len([]rune(next.text)); near > 600 || shown[next] || next.fold != l.fold || next.summary || strings.HasPrefix(next.text, "#") {
+				break
+			}
+			if show(next, next.text); near >= 200 {
+				break
+			}
+		}
+	}
+	if n < end {
+		out = append(out, fmt.Sprintf("[%d more matches: after=%d]", end-n, n))
+	} else if end < len(hits) {
+		out = append(out, fmt.Sprintf("[%d lines have the words, but apart or inside others: after=%d]", len(hits)-end, end))
+	}
+	return strings.Join(out, "\n")
+}
+
+// Is the phrase there, and not inside a longer word or number?
+func whole(text, phrase string) bool {
+	letter := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	for from := 0; ; {
+		i := strings.Index(text[from:], phrase)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		next, _ := utf8.DecodeRuneInString(text[start+len(phrase):])
+		if !letter(before) && !letter(next) {
+			return true
+		}
+		from = start + len(phrase)
+	}
+}
+
+// Tells what is new since the last look.
+func (a *agent) changes(o *outline) string {
+	v := a.views[o.tab]
+	if v.read == v.page.text() {
+		v.read = o.text()
+	}
+	left, gone := map[string]int{}, 0
+	for _, l := range v.page.visible() {
+		left[l.text]++
+		gone++
+	}
+	lines := o.visible()
+	var fresh, back []int
+	for i, l := range lines {
+		if left[l.text] > 0 {
+			left[l.text]--
+			gone--
+		} else if v.known[l.text] {
+			back = append(back, i)
+		} else {
+			fresh = append(fresh, i)
+		}
+	}
+	if len(back) <= 8 {
+		fresh, back = append(fresh, back...), nil
+		slices.Sort(fresh)
+	}
+	if len(fresh)+len(back)+gone == 0 {
+		return "[Nothing changed.]"
+	}
+	var out []string
+	size := 0
+	for n, i := range fresh {
+		if size += len([]rune(lines[i].text)) + 1; size > partSize {
+			out = append(out, fmt.Sprintf("[%d more new lines: read after=%d]", len(fresh)-n, i))
+			v.read = ""
+			break
+		}
+		out = append(out, lines[i].text)
+	}
+	if len(back) > 0 {
+		out = append(out, fmt.Sprintf("[%d lines from before are back.]", len(back)))
+	}
+	// A line that lost to a new version of itself is not gone.
+	text := strings.Join(out, "\n")
+	var lost []string
+	for _, l := range v.page.visible() {
+		if left[l.text] > 0 {
+			left[l.text]--
+			if !slices.ContainsFunc(refPattern.FindAllString(l.text, -1), func(ref string) bool { return mentions(text, ref) }) {
+				lost = append(lost, clip(l.text, 100))
+			}
+		}
+	}
+	if len(lost) > 3 {
+		out = append(out, fmt.Sprintf("[%d lines gone or hidden]", len(lost)))
+	} else if len(lost) > 0 {
+		out = append(out, "[gone: "+strings.Join(lost, " / ")+"]")
+	}
+	return strings.Join(out, "\n")
+}
+
+// --- Acting ---
+
+// Finds a control by its reference, or by its name if only one control that
+// the agent saw has it. Then compares it with what the agent saw.
+func (a *agent) find(tab, ref string) (control, error) {
+	c, ok := a.refs[ref]
+	if !ok && !strings.HasPrefix(ref, "@") && a.views[tab] != nil {
+		var same []control
+		name := strings.Join(strings.Fields(ref), " ")
+		for _, c := range a.views[tab].now.controls {
+			if c.name == name && !c.fold {
+				same = append(same, c)
+			}
+		}
+		if len(same) != 1 {
+			f := fault{code: "no_control", page: a.views[tab].now.search(name, 0)}
+			if len(same) > 1 {
+				f.code, f.detail = "several_controls", fmt.Sprintf("%d controls have this name.", len(same))
+			}
+			return c, f
+		}
+		c, ok = a.refs[same[0].ref]
+	}
+	if !ok {
+		return c, fault{code: "stale_ref"}
+	}
+	return c, a.check(c)
+}
+
+func (a *agent) check(c control) error {
+	now, err := a.do("node", object{"tab": c.tab, "node": c.node})
+	if err == nil && (now["ignored"] == true || identity(now) != c.identity) {
+		err = fault{code: "stale_ref"}
+	}
+	return err
+}
+
+func (a *agent) act(tab, command string, params object) (string, error) {
+	return a.after(tab, func() (object, error) { return a.do(command, params) })
+}
+
+// Acts, waits until the page rests, and tells what changed.
+func (a *agent) after(tab string, action func() (object, error)) (string, error) {
+	before, err := a.do("tabs", object{})
+	if err != nil {
+		return "", err
+	}
+	result, failed := action()
+	if f, ok := failed.(fault); ok && !slices.Contains([]string{"stale_ref", "covered", "hidden", "disabled", "wrong_control", "no_option"}, f.code) {
+		return "", failed
+	}
+	after, err := a.loaded(tab)
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	if str(result, "file") != "" {
+		out = append(out, fmt.Sprintf("Saved %s, %d bytes, %s", str(result, "file"), int(number(result["bytes"])), str(result, "path")))
+	}
+	for _, o := range []object{before, result, after} {
+		dialogs, _ := o["dialogs"].([]string)
+		for _, d := range dialogs {
+			out = append(out, fmt.Sprintf("The page asked %q. Answered OK.", d))
+		}
+	}
+	known := map[string]bool{}
+	for _, t := range list(before["tabs"]) {
+		known[str(t, "tab")] = true
+	}
+	for _, t := range list(after["tabs"]) {
+		if id := str(t, "tab"); !known[id] {
+			out = append(out, fmt.Sprintf("[Opened tab %s: %s. To see it, read with tab.]", id, place(t)))
+		}
+	}
+	now := pick(after, tab)
+	if now == nil {
+		if a.tab == tab {
+			a.tab = ""
+		}
+		return strings.Join(append(out, "["+tab+" closed]"), "\n"), nil
+	}
+	v := a.views[tab]
+	if v == nil {
+		v = &view{}
+	}
+	o, err := a.settle(tab, v.page)
+	if err != nil {
+		if failed != nil {
+			err = failed
+		}
+		return strings.Join(out, "\n"), err
+	}
+	if v.page == nil || v.page.doc != o.doc {
+		text := a.arrive(o, "now "+place(now))
+		if failed != nil {
+			return "", fault{code: failed.(fault).code, detail: failed.(fault).detail, page: text}
+		}
+		return strings.Join(append(out, text), "\n"), nil
+	}
+	text := a.changes(o)
+	a.saw(o, text, true)
+	if failed != nil {
+		f := failed.(fault)
+		f.page = text
+		return "", f
+	}
+	return strings.Join(append(out, text), "\n"), nil
+}
+
+// Waits until the page is loaded. Returns the tabs.
+func (a *agent) loaded(tab string) (object, error) {
+	time.Sleep(40 * time.Millisecond)
+	for limit := time.Now().Add(10 * time.Second); ; time.Sleep(40 * time.Millisecond) {
+		tabs, err := a.do("tabs", object{})
+		if err != nil {
+			return nil, err
+		}
+		if now := pick(tabs, tab); now == nil || now["loading"] != true || time.Now().After(limit) {
+			return tabs, nil
+		}
+	}
+}
+
+func (a *agent) tabOf(ref, tab string) string {
+	if c, ok := a.refs[ref]; ok {
+		return c.tab
+	}
+	return tab
+}
+
+func (a *agent) click(tab string, args object) (string, error) {
+	tab = a.tabOf(str(args, "ref"), tab)
+	return a.after(tab, func() (object, error) {
+		c, err := a.find(tab, str(args, "ref"))
+		if err != nil {
+			return nil, err
+		}
+		target := object{"tab": c.tab, "node": c.node}
+		switch str(args, "how") {
+		case "save":
+			return a.do("download", target)
+		case "right":
+			target["button"] = "right"
+		case "double":
+			target["double"] = true
+		}
+		return a.do("click", target)
+	})
+}
+
+// Fills fields in their order, then submits if asked.
+func (a *agent) fill(tab string, args object) (string, error) {
+	fields := list(args["fields"])
+	if len(fields) > 0 {
+		tab = a.tabOf(str(fields[0], "ref"), tab)
+	}
+	return a.after(tab, func() (object, error) {
+		for i, field := range fields {
+			if err := a.set(tab, str(field, "ref"), str(field, "value")); err != nil {
+				if f, ok := err.(fault); ok {
+					f.detail = strings.TrimSpace(fmt.Sprintf("%s stopped it. Fields done: %d of %d. %s", clip(str(field, "ref"), 60), i, len(fields), f.detail))
+					err = f
+				}
+				return nil, err
+			}
+		}
+		submit := str(args, "submit")
+		if submit == "" {
+			return object{}, nil
+		}
+		if _, isKey := keys[submit]; isKey {
+			return a.do("key", object{"tab": tab, "key": submit})
+		}
+		c, err := a.find(tab, submit)
+		if err != nil {
+			if f, ok := err.(fault); ok {
+				f.detail = strings.TrimSpace("The fields are filled. The submit control was not pressed. " + f.detail)
+				err = f
+			}
+			return nil, err
+		}
+		return a.do("click", object{"tab": c.tab, "node": c.node})
+	})
+}
+
+func (a *agent) set(tab, ref, value string) error {
+	c, err := a.find(tab, ref)
+	if err != nil {
+		return err
+	}
+	target := object{"tab": c.tab, "node": c.node}
+	switch c.role {
+	case "checkbox", "radio", "switch", "menuitem":
+		now, err := a.do("node", target)
+		if err != nil {
+			return err
+		}
+		is := now["checked"] == true || now["checked"] == "true"
+		if want := value == "true"; !want && value != "false" {
+			return fault{code: "invalid_arguments", detail: "Use true or false for this field."}
+		} else if is == want {
+			return nil
+		}
+		_, err = a.do("click", target)
+		return err
+	case "listbox", "combobox":
+		target["options"] = []any{value}
+		_, err := a.do("select", target)
+		if err == nil || err != (fault{code: "wrong_control"}) && err != (fault{code: "no_option"}) {
+			return err
+		}
+		if err == (fault{code: "no_option"}) {
+			if !strings.Contains(value, " | ") {
+				return err
+			}
+			var options []any
+			for _, option := range strings.Split(value, " | ") {
+				options = append(options, option)
+			}
+			target["options"] = options
+			_, err = a.do("select", target)
+			return err
+		}
+		delete(target, "options") // A text field with suggestions.
+	}
+	target["text"] = value
+	_, err = a.do("type", target)
+	return err
+}
+
+func (a *agent) wait(tab string, args object) (string, error) {
+	text, gone, seconds := str(args, "text"), str(args, "gone"), number(args["seconds"])
+	if text != "" && gone != "" {
+		return "", fault{code: "invalid_arguments", detail: "Give text or gone, not both."}
+	}
+	if seconds == 0 {
+		seconds = 10
+	}
+	limit := time.Duration(seconds * float64(time.Second))
+	var err error
+	if text == "" && gone == "" {
+		time.Sleep(limit)
+	} else {
+		err = a.until(tab, text, gone, limit)
+	}
+	if err != nil && err != (fault{code: "wait_timeout"}) {
+		return "", err
+	}
+	o, failed := a.look(tab)
+	if failed != nil {
+		return "", failed
+	}
+	var seen string
+	if a.views[tab] == nil || a.views[tab].page.doc != o.doc {
+		if seen, failed = a.part(o, 0); failed != nil {
+			return "", failed
+		}
+	} else {
+		seen = a.changes(o)
+	}
+	a.saw(o, seen, true)
+	if err != nil {
+		return "", fault{code: "wait_timeout", page: seen}
+	}
+	return seen, nil
+}
+
+func (a *agent) until(tab, text, gone string, limit time.Duration) error {
+	for started := time.Now(); ; time.Sleep(75 * time.Millisecond) {
+		o, err := a.plain(tab, false)
+		if err != nil && err != errPage {
+			return err
+		}
+		if err == nil {
+			page := strings.Join(strings.Fields(o.text()), " ")
+			if text != "" && strings.Contains(page, text) || gone != "" && !strings.Contains(page, gone) {
+				return nil
+			}
+		}
+		if time.Since(started) > limit {
+			return fault{code: "wait_timeout"}
+		}
+	}
+}
+
+// --- For the command line ---
+
+// The page's text without references.
+func (a *agent) plain(tab string, mark bool) (*outline, error) {
+	tree, err := a.do("tree", object{"tab": tab, "mark": mark})
+	if err != nil {
+		return nil, err
+	}
+	return makeOutline(tab, tree, nil), nil
 }
 
 // Offsets count UTF-16 units and never split a pair.
-func page(text string, after int) (object, error) {
+func slice(text string, after int) (object, error) {
 	units := utf16.Encode([]rune(text))
 	low := func(i int) bool { return i < len(units) && units[i] >= 0xdc00 && units[i] < 0xe000 }
 	if after < 0 || after > len(units) || low(after) {
@@ -364,217 +1121,26 @@ func page(text string, after int) (object, error) {
 	return result, nil
 }
 
-func (a *agent) snapshot(tab string, args object) (object, error) {
-	o, err := a.outline(tab, true)
+func (a *agent) controls(after int) (object, error) {
+	o, err := a.look(a.tab)
 	if err != nil {
 		return nil, err
 	}
-	same := map[string]int{}
+	controls := []object{}
 	for _, c := range o.controls {
-		same[c.line]++
-	}
-	live := map[string]bool{}
-	lines, shown := []string{}, []int{}
-	for i, c := range o.controls {
-		key := tab + "/" + c.node
-		ref := a.nodes[key]
-		if ref == "" {
-			a.next++
-			ref = fmt.Sprintf("@%d", a.next)
-			a.nodes[key] = ref
+		if !c.fold {
+			c.shown["ref"] = c.ref
+			controls = append(controls, c.shown)
 		}
-		live[ref] = true
-		a.refs[ref] = c
-		c.shown["ref"] = ref
-		line := ref + " " + c.line
-		// A row's text tells one "Delete" from the next.
-		if same[c.line] > 1 && c.near != "" && c.near != c.shown["name"] {
-			line += fmt.Sprintf(" in %q", c.near)
-		}
-		lines, shown = append(lines, line), append(shown, i)
+		a.refs[c.ref] = c
 	}
-	for key, ref := range a.nodes {
-		if strings.HasPrefix(key, tab+"/") && !live[ref] {
-			delete(a.nodes, key)
-			delete(a.refs, ref)
-		}
-	}
-	v := a.view(tab)
-	last := v.snapshot
-	v.snapshot = count(lines)
-	result := object{}
-	if args["changed"] == true && last != nil {
-		var gone int
-		if shown, gone = diff(lines, last); len(shown) == 0 && gone == 0 {
-			return object{"unchanged": true}, nil
-		}
-		result["gone"] = gone
-	}
-	if find := strings.ToLower(str(args, "find")); find != "" {
-		var kept []int
-		for _, i := range shown {
-			if strings.Contains(strings.ToLower(lines[i]), find) {
-				kept = append(kept, i)
-			}
-		}
-		shown = kept
-	}
-	after := int(number(args["after"]))
-	if after < 0 || after > len(shown) {
+	if after > len(controls) {
 		return nil, fault{code: "invalid_offset"}
 	}
-	end := min(after+perReply, len(shown))
-	if end < len(shown) {
-		result["next"] = end
-		result["more"] = len(shown) - end
+	end := min(after+perReply, len(controls))
+	result := object{"controls": controls[after:end]}
+	if end < len(controls) {
+		result["truncated"], result["next"] = true, end
 	}
-	text, controls := []string{}, []object{}
-	for _, i := range shown[after:end] {
-		text, controls = append(text, lines[i]), append(controls, o.controls[i].shown)
-	}
-	result["lines"], result["controls"] = text, controls
 	return result, nil
-}
-
-// Finds the control again and compares it with what the agent saw.
-func (a *agent) check(ref string) (control, error) {
-	c, ok := a.refs[ref]
-	if !ok {
-		return c, fault{code: "stale_ref"}
-	}
-	now, err := a.do("node", object{"tab": c.tab, "node": c.node})
-	if err == nil && (now["ignored"] == true || identity(now) != c.identity) {
-		err = fault{code: "stale_ref"}
-	}
-	return c, err
-}
-
-func (a *agent) wait(tab string, args object) (object, error) {
-	text, gone := str(args, "text"), str(args, "gone")
-	if (text == "") == (gone == "") {
-		return nil, fault{code: "invalid_arguments", detail: "Give text or gone."}
-	}
-	seconds := number(args["seconds"])
-	if seconds == 0 {
-		seconds = 5
-	}
-	for limit := time.Now().Add(time.Duration(seconds * float64(time.Second))); ; time.Sleep(75 * time.Millisecond) {
-		o, err := a.outline(tab, false)
-		if err != nil && err != errPage {
-			return nil, err
-		}
-		if err == nil {
-			page := strings.Join(strings.Fields(o.text.String()), " ")
-			if text != "" && strings.Contains(page, text) || gone != "" && !strings.Contains(page, gone) {
-				return a.then(tab, object{}, args)
-			}
-		}
-		if time.Now().After(limit) {
-			return nil, fault{code: "wait_timeout"}
-		}
-	}
-}
-
-// Shows a result as short text for a model.
-func render(result object) string {
-	var out []string
-	add := func(format string, v ...any) { out = append(out, fmt.Sprintf(format, v...)) }
-	if s := str(result, "tab"); s != "" {
-		add("%s", place(result))
-	}
-	if tabs, ok := result["tabs"]; ok {
-		all := list(tabs)
-		for _, t := range all {
-			line := place(t)
-			if space := str(t, "space"); space != "" {
-				line += " in Space " + fmt.Sprintf("%q", clip(space, 40))
-			}
-			out = append(out, line)
-		}
-		if len(all) == 0 {
-			add("No tabs. Use open.")
-		}
-	}
-	if s := str(result, "page"); s != "" {
-		add("now %s", s)
-	}
-	if s := str(result, "opened"); s != "" {
-		add("opened %s", s)
-	}
-	if s := str(result, "closed"); s != "" {
-		add("%s closed", s)
-	}
-	dialogs, _ := result["dialogs"].([]string)
-	for _, d := range dialogs {
-		add("The page asked %q. Answered OK.", d)
-	}
-	if result["unchanged"] == true {
-		add("unchanged")
-	}
-	if s, ok := result["text"].(string); ok {
-		add("%s", s)
-	}
-	if lines, ok := result["lines"].([]string); ok {
-		if len(lines) == 0 && result["gone"] == nil {
-			add("No controls.")
-		}
-		out = append(out, lines...)
-	}
-	if gone, _ := result["gone"].(int); gone > 0 {
-		add("[%d lines gone]", gone)
-	}
-	if next, ok := result["next"].(int); ok {
-		if more, ok := result["more"].(int); ok {
-			add("[%d more: after=%d]", more, next)
-		} else {
-			add("[more: after=%d]", next)
-		}
-	}
-	if s := str(result, "file"); s != "" {
-		add("%s, %d bytes, %s", s, int(number(result["bytes"])), str(result, "path"))
-	}
-	if files, ok := result["files"].([]any); ok {
-		add("The field has: %v", files)
-	}
-	if tools, ok := result["tools"]; ok {
-		all := list(tools)
-		sort.Slice(all, func(i, j int) bool { return str(all[i], "name") < str(all[j], "name") })
-		for _, t := range all {
-			claims := ""
-			if hints, _ := t["annotations"].(object); hints != nil {
-				if hints["readOnly"] == true {
-					claims += ", says it only reads"
-				}
-				if hints["consequential"] == true {
-					claims += ", says it has real effects"
-				}
-			}
-			add("%s from %s%s: %s %q\n  input %s", str(t, "tool"), str(t, "origin"), claims,
-				clip(str(t, "name"), 60), clip(str(t, "description"), 300), clip(encode(t["input"]), 1000))
-		}
-		if len(all) == 0 {
-			add("This page offers no tools.")
-		}
-	}
-	if s, ok := result["output"].(string); ok {
-		add("%s", s)
-	}
-	for _, c := range list(result["cookies"]) {
-		add("%s=%s", str(c, "name"), str(c, "value"))
-	}
-	if then, _ := result["then"].(object); then != nil {
-		out = append(out, render(then))
-	}
-	if len(out) == 0 {
-		return "ok"
-	}
-	return strings.Join(out, "\n")
-}
-
-func origin(address string) string {
-	u, err := url.Parse(address)
-	if err != nil {
-		return ""
-	}
-	return u.Scheme + "://" + u.Host
 }

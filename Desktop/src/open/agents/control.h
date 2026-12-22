@@ -42,6 +42,7 @@ struct Action : base::RefCounted<Action> {
   bool clear = false;     // The name of the control says what it does.
   bool approved = false;  // The person allowed this action.
   bool refused = false;   // The person refused what it caused.
+  bool field = false;     // It only filled a field.
   base::TimeTicks until;
   std::set<std::string> allowed;  // What the person allowed after it.
   std::set<url::SchemeHostPort> sites;  // Of all frames since the action.
@@ -85,6 +86,9 @@ class Control : public content::WebContentsObserver,
              bool clear,
              bool approved,
              base::TimeDelta window = base::Seconds(5));
+  // The agent fills a field. One Yes to what the page sends meanwhile covers
+  // the fields that follow at once.
+  void BeginField(std::string what, bool clear);
   // The action is done. The window starts here.
   void Extend();
   void AddTyped(std::string text);

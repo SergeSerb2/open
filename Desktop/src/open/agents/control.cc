@@ -119,6 +119,7 @@ void Control::Begin(std::string what,
   action_->clear = clear;
   action_->approved = approved;
   action_->refused = false;
+  action_->field = false;
   action_->allowed.clear();
   action_->sites.clear();
   action_->until = base::TimeTicks::Now() + window;
@@ -127,6 +128,20 @@ void Control::Begin(std::string what,
   if (approved) {
     action_->typed.clear();
   }
+}
+
+void Control::BeginField(std::string what, bool clear) {
+  std::set<std::string> allowed;
+  if (action_->field && !action_->refused &&
+      base::TimeTicks::Now() <= action_->until) {
+    allowed = std::move(action_->allowed);
+    std::erase_if(allowed, [](const std::string& scope) {
+      return scope.starts_with("delete ");
+    });
+  }
+  Begin(std::move(what), clear, /*approved=*/false);
+  action_->field = true;
+  action_->allowed = std::move(allowed);
 }
 
 void Control::Extend() {

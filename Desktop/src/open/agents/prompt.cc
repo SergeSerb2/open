@@ -71,7 +71,11 @@ class NativePrompt : public Prompt, public PictureInPictureOcclusionObserver {
     auto model =
         builder
             .AddOkButton(
-                base::BindRepeating(&NativePrompt::Allow, weak_.GetWeakPtr()),
+                base::BindRepeating(
+                    [](base::WeakPtr<NativePrompt> prompt) {
+                      return !prompt || prompt->Allow();
+                    },
+                    weak_.GetWeakPtr()),
                 ui::DialogModel::Button::Params().SetLabel(u"Allow"))
             .AddCancelButton(
                 base::BindOnce(&NativePrompt::Refuse, weak_.GetWeakPtr()),

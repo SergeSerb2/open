@@ -10,16 +10,18 @@ The rest of this file describes Zen. By decision 23, Open has one link preview, 
 | --- | --- |
 | Shift+click | Opens a link in a Peek. Settings has a switch for it. |
 | Second key | Option/Alt, Control or Command, or off (`glance.activation_modifiers`). |
-| By itself | A plain click in a pinned tab, an Essential or a Peek, when the link goes to another registrable domain. Never for sign-in pages: known sign-in hosts, OAuth and SAML paths and parameters, in either direction. Settings has a switch for it. |
-| Stack | Up to 5. In a full stack the top page follows the link itself. |
-| Close | One Escape closes the top Peek. "Peek closed" with Undo stays for 5 seconds. Until then the page is kept, muted, and Undo shows it again without a load. A page that asks before it closes is closed at once; Undo then loads its history again. |
-| Split | Works from an Essential too. The Essential stays in its place; a copy of its page takes the left pane. |
+| By itself | A plain click on a link in a pinned tab, an Essential or a Peek, when the link goes to another registrable domain. Settings has a switch for it. |
+| Never | A form, a POST request, or a page that belongs in a tab: known sign-in hosts, OAuth and SAML paths and parameters, known payment hosts, and paths that start with `checkout`, `checkouts`, `pay`, `payment` or `payments`. This holds in both directions, so the way back from such a page stays in its tab too. The link then opens as it would without Peek. A Peek that is redirected to such a page gives the link back to its tab, or becomes a normal tab if the link had a target of its own. |
+| Downloads | Alt+click saves the target of the link, as in Chromium, unless Alt is the second key. A plain link that turns out to be a download opens its Peek until the response comes; then the Peek goes away without Undo. |
+| Stack | Up to 5. In a full stack the top page follows the link itself, also a link with a target of its own. The open Peeks move to another window with their source, and every Peek closes with it. |
+| Close | One Escape closes the top Peek. "Peek closed" with Undo stays for 5 seconds. Until then the page is kept, muted, and Undo shows it again without a load. A page that asks before it closes stays until the answer; Undo is on offer after the page has closed, and loads its history again. Undo ends when the source closes, moves to another window or is unloaded. |
+| Split | Works from an Essential too. The Essential stays in its place; a copy of its page takes the left pane. The other Peeks of the source close. |
 | Sidebar | The favicon of the top Peek is a badge on the row of its source. |
 | Opening | 200 ms. The page is laid out once at its final size and grows from the link as a transformed layer. Until its first paint the card has the page's background color, or the theme's; after 150 ms it shows the host name. |
 | Closing | 150 ms, back to the link. A new command takes over from the current position. |
-| Reduced motion | A 100 ms fade without movement. |
+| Reduced motion | A 100 ms fade without movement. The page behind keeps its size. |
 
-`Desktop/src/open/pane_motion.cc` holds the movement, `link_route.cc` and `peek.cc` the triggers. The durations are our own choice.
+`Desktop/src/open/pane_motion.cc` holds the movement. `OpensPeek` in `link_route.cc` is the one rule for the triggers; `peek.cc` knows the pages that belong in a tab. `peek_stack.cc` owns the open and the dismissed Peeks of every tab and their order: everything that closes, moves or splits a Peek goes through it. The durations are our own choice.
 
 ## Behaviors
 

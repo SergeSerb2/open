@@ -82,6 +82,11 @@ function openAgent(command, arg) {
     // Enter in a field presses the first submit button of the form.
     const button = isButton ? top : fields.find(f => f.type === 'submit' || f.type === 'image');
     const method = form && ((button?.hasAttribute('formmethod') && button.formMethod) || own(form, 'method'));
+    // In a form with a submit button, these only choose what the button sends.
+    const isField = !enter && !!top.form && (top instanceof HTMLSelectElement ||
+        top instanceof HTMLInputElement && ['checkbox', 'radio'].includes(top.type)) &&
+        Array.from(own(top.form, 'elements')).some(f => f.type === 'submit' || f.type === 'image');
+    const action = form && ((button?.hasAttribute('formaction') && button.formAction) || own(form, 'action'));
     const secret = f => isPassword(f) || /\bcc-/.test(f.autocomplete ?? '');
     const money = /(?:R?\$|[€£¥₹₩]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[€£¥₹₩元円원]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)/g;
     let amount = '';
@@ -95,6 +100,11 @@ function openAgent(command, arg) {
       link: from.closest('a,area')?.href?.toString().slice(0, 2000) ?? '',
       origin: self.origin,
       submits: !!form && method !== 'dialog',
+      to: action ? action.slice(0, 2000) : '',
+      chosen: fields.filter(f => f instanceof HTMLSelectElement)
+          .flatMap(f => Array.from(f.selectedOptions).filter(o => !o.defaultSelected && o.index > 0))
+          .slice(0, 8).map(o => cut(o.label)),
+      field: isField,
       plain: method === 'get' && !fields.some(secret),
       fields: fields.filter(f => f.checkVisibility() && f.type !== 'submit' && f.localName !== 'button')
           .map(f => cut(f.labels?.[0]?.innerText || f.getAttribute('aria-label') || f.placeholder || f.name)

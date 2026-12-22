@@ -256,6 +256,7 @@ void Session::Hello(const Dict& args, Reply reply) {
       if (!entry.ask) {
         return Welcome("", std::move(greeting_));
       }
+      ShowWaiting();
       return Enqueue(base::BindOnce(&Session::Ask, weak_.GetWeakPtr()));
     }
   }
@@ -275,6 +276,7 @@ void Session::Hello(const Dict& args, Reply reply) {
   if (!AsksNewPrograms(profile_.get())) {
     return std::move(greeting_).Run(base::unexpected("not_asking"));
   }
+  ShowWaiting();
   Enqueue(base::BindOnce(&Session::Ask, weak_.GetWeakPtr()));
 }
 

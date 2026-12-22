@@ -8,6 +8,7 @@
 #include "base/memory/self_deleting.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_id.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"

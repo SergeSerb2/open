@@ -7,7 +7,6 @@
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/char_iterator.h"
 #include "base/i18n/unicodestring.h"
-#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversion_utils.h"
@@ -149,10 +148,10 @@ std::string CleanText(std::string_view text, size_t max) {
 }
 
 bool LookAlike(const std::string& a, const std::string& b) {
-  static const base::NoDestructor<icu::LocalUSpoofCheckerPointer> checker([] {
+  static const USpoofChecker* const checker = [] {
     UErrorCode status = U_ZERO_ERROR;
     return uspoof_open(&status);
-  }());
+  }();
   auto skeleton = [](const std::string& name) {
     // Case and spaces do not make another name.
     std::u16string text =
@@ -161,7 +160,7 @@ bool LookAlike(const std::string& a, const std::string& b) {
     UErrorCode status = U_ZERO_ERROR;
     icu::UnicodeString out;
     uspoof_getSkeletonUnicodeString(
-        checker->getAlias(), 0, icu::UnicodeString(text.data(), text.size()),
+        checker, 0, icu::UnicodeString(text.data(), text.size()),
         out, &status);
     return base::i18n::UnicodeStringToString16(out);
   };

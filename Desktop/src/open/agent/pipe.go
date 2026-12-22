@@ -18,7 +18,7 @@ type message struct {
 	Method  string
 	Session string `json:"sessionId"`
 	Params  object
-	Result  object
+	Result  json.RawMessage
 	Error   json.RawMessage
 }
 
@@ -154,22 +154,26 @@ func (p *pipe) wait(limit time.Duration, done func(*message) bool) error {
 
 // Browser error details can hold page data, so they stop here.
 func (p *pipe) call(session, method string, params object) (object, error) {
+	var result object
+	err := p.fetch(session, method, params, &result)
+	return result, err
+}
+
+func (p *pipe) fetch(session, method string, params object, result any) error {
 	id, err := p.send(session, method, params)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var result object
+	ok := false
 	err = p.wait(20*time.Second, func(m *message) bool {
 		if m.ID != id {
 			return false
 		}
-		if m.Error == nil {
-			result = m.Result
-		}
+		ok = m.Error == nil && json.Unmarshal(m.Result, result) == nil
 		return true
 	})
-	if err == nil && result == nil {
+	if err == nil && !ok {
 		err = errPage
 	}
-	return result, err
+	return err
 }

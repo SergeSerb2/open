@@ -13,9 +13,13 @@ import (
 
 const socketVersion = 1
 
-// How long one tool call waits for the person to answer a question. Clients
-// give up on a call after about a minute.
-const patience = 45 * time.Second
+// How long one tool call waits for the person. Most clients give up on a call
+// after a minute, but not while it reports progress. Open ends a question after
+// two minutes, and another one can be first.
+const (
+	patience     = 45 * time.Second
+	longPatience = 5 * time.Minute
+)
 
 // connected sends commands to the person's running browser. The browser checks
 // every one of them. This side only carries them.
@@ -23,9 +27,10 @@ type connected struct {
 	folder, name string
 	link         io.ReadWriteCloser
 	replies      chan reply
-	greeted      bool // Hello is sent and has no answer yet.
 	ready        bool
-	pending      bool // The last command waits for the person's answer.
+	pending      bool   // The last command waits for the person's answer.
+	asked        bool   // The person got a question since the last look.
+	progress     func() // Tells the client that the call is alive, or nil.
 	id           int
 }
 
@@ -115,10 +120,26 @@ func (c *connected) send(command string, args object) error {
 	return nil
 }
 
-func (c *connected) receive(limit time.Duration, late string) (object, error) {
-	deadline := time.After(limit)
+func (c *connected) receive() (object, error) {
+	// The person can take two minutes to pick a file.
+	late, deadline := "timeout", time.After(150*time.Second)
+	var alive <-chan time.Time
+	wait := func() {
+		c.pending, c.asked, late = true, true, "waiting_for_person"
+		if c.progress == nil {
+			deadline = time.After(patience)
+			return
+		}
+		deadline, alive = time.After(longPatience), time.Tick(10*time.Second)
+		c.progress()
+	}
+	if c.pending {
+		wait()
+	}
 	for {
 		select {
+		case <-alive:
+			c.progress()
 		case r, open := <-c.replies:
 			switch {
 			case !open:
@@ -127,8 +148,7 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 				continue // The answer to a command that timed out.
 			case r.Waiting:
 				if !c.pending {
-					c.pending, late = true, "waiting_for_person"
-					deadline = time.After(patience)
+					wait()
 				}
 				continue
 			}
@@ -149,15 +169,13 @@ func (c *connected) receive(limit time.Duration, late string) (object, error) {
 // greet asks for permission. While the person decides, the next call waits for
 // the same answer. After a refusal, the next call asks the browser again.
 func (c *connected) greet() error {
-	if !c.greeted {
+	if !c.pending {
 		if err := c.send("hello", object{"version": socketVersion, "name": c.name, "key": c.keys()[c.name]}); err != nil {
 			return err
 		}
-		c.greeted = true
 	}
-	welcome, err := c.receive(patience, "waiting_for_person")
+	welcome, err := c.receive()
 	if err != nil {
-		c.greeted = err == error(fault{code: "waiting_for_person"})
 		return err
 	}
 	if key := str(welcome, "key"); key != "" {
@@ -176,17 +194,22 @@ func (c *connected) do(command string, args object) (object, error) {
 		}
 	}
 	if c.pending {
-		if _, err := c.receive(patience, "waiting_for_person"); err != nil {
-			return nil, err
-		}
-		// The earlier step is done now. Doing this one too could do it twice.
-		return nil, fault{code: "allowed_now"}
+		return nil, fault{code: "waiting_for_person"}
 	}
 	if err := c.send(command, args); err != nil {
 		return nil, err
 	}
-	// The person can take two minutes to pick a file.
-	return c.receive(150*time.Second, "timeout")
+	return c.receive()
+}
+
+// resume waits for the answer to a step of an earlier call. It says whether
+// there was one.
+func (c *connected) resume() (bool, error) {
+	if !c.ready || !c.pending {
+		return false, nil
+	}
+	_, err := c.receive()
+	return true, err
 }
 
 // Windows pipe names cannot hold a path. The browser makes the same name.

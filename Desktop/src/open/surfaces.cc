@@ -246,6 +246,8 @@ class Overlay : public views::View, public views::ViewObserver {
     backdrop_->SetID(kPeekBackdropId);
     backdrop_->SetCanProcessEventsWithinSubtree(false);
     backdrop_->SetEnabled(false);
+    // The motion scales the backdrop, not the pages in it.
+    backdrop_->SetProperty(views::kLayerTransformIsVisualOnlyKey, true);
     backdrop_->SetPaintToLayer();
     backdrop_->layer()->SetFillsBoundsOpaquely(false);
     for (auto* pane : owner->IsSplit() ? SplitPanes(owner) : Panes{owner}) {

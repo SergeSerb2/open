@@ -76,6 +76,7 @@ class Page : public content::DevToolsAgentHostClient,
     std::vector<std::string> about;  // Lines for the question.
     std::string reason;          // Empty: no question is necessary.
     bool clear = false;          // The name says what the control does.
+    bool field = false;          // It only fills a field.
     bool operator==(const Step&) const = default;
   };
 

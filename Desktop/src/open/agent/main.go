@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -30,6 +32,7 @@ run accepts one JSON array per line and flushes one JSON reply per command.
   ["open","https://example.org/"]   Go to an HTTP(S) page
   ["read"]                          Read page text
   ["read","4000"]                   Continue at the returned offset
+  ["find","opening hours"]          Read only the lines with these words
   ["changes"]                       Read the first part only if it changed
   ["snapshot"]                      List up to 80 controls with references
   ["snapshot","80"]                 Continue at the returned offset
@@ -69,27 +72,34 @@ type shell struct {
 }
 
 func (s *shell) run(a []string) (object, error) {
-	args := object{}
+	args, after := object{}, 0
 	offset := func(text string) error {
 		n, err := strconv.ParseUint(text, 10, 31)
-		args["after"] = float64(n)
+		after = int(n)
 		return err
 	}
 	name, count := "", len(a)
 	if count > 0 {
 		name = a[0]
 	}
+	act := ""
 	switch {
 	case name == "open" && count == 2 && validURL(a[1]):
-		state, err := s.agent.run("open", object{"url": a[1]})
+		state, err := s.agent.visit(s.agent.tab, object{"url": a[1]})
 		if err != nil {
 			return nil, err
 		}
 		s.first = nil
 		return object{"origin": origin(str(state, "url"))}, nil
+	case count > 0 && s.agent.tab == "":
+		return nil, fault{code: "open_first"}
 	case name == "read" && (count == 1 || count == 2 && offset(a[1]) == nil), name == "changes" && count == 1:
-		result, err := s.agent.run("read", args)
-		if err != nil || number(args["after"]) > 0 {
+		o, err := s.agent.plain(s.agent.tab, false)
+		if err != nil {
+			return nil, err
+		}
+		result, err := slice(o.text(), after)
+		if err != nil || after > 0 {
 			return result, err
 		}
 		if name == "changes" && s.first != nil && s.first["text"] == result["text"] && s.first["next"] == result["next"] {
@@ -97,33 +107,37 @@ func (s *shell) run(a []string) (object, error) {
 		}
 		s.first = result
 		return result, nil
+	case name == "find" && count == 2 && strings.TrimSpace(a[1]) != "":
+		text, _, err := s.agent.run("read", object{"find": a[1]})
+		return object{"text": text}, err
 	case name == "snapshot" && (count == 1 || count == 2 && offset(a[1]) == nil):
-		result, err := s.agent.run("snapshot", args)
-		if err != nil {
-			return nil, err
-		}
-		out := object{"controls": result["controls"]}
-		if result["next"] != nil {
-			out["truncated"], out["next"] = true, result["next"]
-		}
-		return out, nil
+		return s.agent.controls(after)
 	case name == "wait" && count == 2 && a[1] != "" && len(a[1]) <= 512:
-		args["text"] = a[1]
-	case name == "click" && count == 2:
-		args["ref"] = a[1]
+		return object{"ok": true}, s.agent.until(s.agent.tab, a[1], "", 5*time.Second)
 	case name == "press" && count == 2:
-		name, args["key"] = "type", a[1]
+		act, args["key"] = "key", a[1]
+	case name == "click" && count == 2:
+		act = "click"
 	case name == "fill" && count == 3 && len(a[2]) <= 4096:
-		name, args["ref"], args["text"] = "type", a[1], a[2]
+		act, args["text"] = "type", a[2]
 	case name == "select" && count == 3:
-		args["ref"], args["options"] = a[1], []any{a[2]}
+		act, args["options"] = "select", []any{a[2]}
 	default:
 		return nil, errUsage
 	}
-	if _, err := s.agent.run(name, args); err != nil {
+	args["tab"] = s.agent.tab
+	if act != "key" {
+		c, err := s.agent.find(s.agent.tab, a[1])
+		if err != nil {
+			return nil, err
+		}
+		args["tab"], args["node"] = c.tab, c.node
+	}
+	if _, err := s.agent.do(act, args); err != nil {
 		return nil, err
 	}
-	return object{"ok": true}, nil
+	_, err := s.agent.loaded(s.agent.tab)
+	return object{"ok": true}, err
 }
 
 func run(args []string, in io.Reader, out io.Writer) (status int) {
@@ -168,7 +182,7 @@ func run(args []string, in io.Reader, out io.Writer) (status int) {
 		}
 	}()
 	if args[0] == "mcp" {
-		if err := serve(ctx, a, func(claimed string) {
+		if err := serve(ctx, a, toolList(isolated, len(files) > 0), func(claimed string) {
 			if claimed = clip(claimed, 60); claimed != "" {
 				name = claimed
 			}
