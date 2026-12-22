@@ -9,6 +9,7 @@
 
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/process/kill.h"
@@ -16,6 +17,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_recorder.h"
@@ -439,18 +441,18 @@ class StartPage : public views::View, public content::WebContentsObserver {
     }
   }
   bool OnMousePressed(const ui::MouseEvent& event) override {
-    if (event.IsOnlyLeftMouseButton())
+    if (event.IsOnlyLeftMouseButton()) {
       RequestFocus();
+      SelectPane();
+    }
     return true;
   }
   void OnFocus() override {
     views::View::OnFocus();
-    // Web pages do this when they get the focus.
-    auto* tab = web_contents() ? tabs::TabInterface::MaybeGetFromContents(
-                                     web_contents())
-                               : nullptr;
-    if (tab && !tab->IsActivated())
-      window()->GetTabStripModel()->ActivateTab(tab->GetHandle());
+    // On a Mac the focus can come back here for a moment while another tab gets
+    // selected. The strip allows no second selection then.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&StartPage::SelectPane, weak_.GetWeakPtr()));
   }
 
   // content::WebContentsObserver. The WebView around this view observes the
@@ -480,9 +482,18 @@ class StartPage : public views::View, public content::WebContentsObserver {
   BrowserWindowInterface* window() const { return browser_view_->browser(); }
   views::WebView* pane() { return static_cast<views::WebView*>(parent()); }
 
+  // Web pages do this when they get the focus.
+  void SelectPane() {
+    auto* tab = HasFocus() && web_contents()
+                    ? tabs::TabInterface::MaybeGetFromContents(web_contents())
+                    : nullptr;
+    if (tab && !tab->IsActivated())
+      window()->GetTabStripModel()->ActivateTab(tab->GetHandle());
+  }
+
   void OpenBar() {
-    // Selects the pane.
     RequestFocus();
+    SelectPane();
     OpenBarFromStart(window());
   }
 

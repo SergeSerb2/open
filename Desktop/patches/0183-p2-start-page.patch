@@ -372,6 +372,29 @@
      } else {
        browser->GetTabStripModel()->ActivateTabAt(0);
      }
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -37,6 +37,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/common/constants.h"
++#include "open/tab_data.h"
+ #include "ui/base/ui_base_features.h"
+ #include "url/gurl.h"
+ 
+@@ -90,6 +91,12 @@ bool ChromeLocationBarModelDelegate::ShouldPreventElision() {
+ }
+ 
+ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
++  // Our own blank stands where a window has no tab. It is not a page.
++  if (auto* contents = GetActiveWebContents();
++      contents && open_desktop::OpenTabData::IsLockTab(contents)) {
++    return false;
++  }
++
+   // Note: The order here is important.
+   // - The WebUI test must come before the extension scheme test because there
+   //   can be WebUIs that have extension schemes (e.g. the bookmark manager). In
 --- a/chrome/browser/ui/views/frame/contents_container_view.cc
 +++ b/chrome/browser/ui/views/frame/contents_container_view.cc
 @@ -35,6 +35,7 @@
