@@ -165,63 +165,6 @@ void main() {
   outColor = vec4(film(dye * light + texture(uHaze, gl_FragCoord.xy / uSize).rgb), 1.);
 }`;
 
-// A rope is a ribbon that faces the eye and is shaded as a round cord.
-export const ROPE_VERTEX = `
-layout(location = 0) in vec2 aCell;
-${EYE}
-uniform vec4 uKnots[32];
-out vec2 vRope;
-out vec3 vPlace;
-out vec3 vSide;
-out vec3 vAxis;
-vec3 knot(int i) { return uKnots[clamp(i, 0, 31)].xyz; }
-vec3 curve(float t) {
-  int i = int(t);
-  float f = t - float(i);
-  vec3 a = knot(i - 1), b = knot(i), c = knot(i + 1), d = knot(i + 2);
-  return .5 * (2. * b + (c - a) * f + (2. * a - 5. * b + 4. * c - d) * f * f + (3. * b - a - 3. * c + d) * f * f * f);
-}
-void main() {
-  float t = min(aCell.x / 128. * 31., 30.999);
-  vPlace = curve(t);
-  vec3 axis = normalize(curve(min(t + .05, 30.999)) - curve(max(t - .05, 0.)));
-  vec3 side = normalize(cross(axis, uEye - vPlace));
-  float s = aCell.y * 2. - 1.;
-  vSide = side;
-  vAxis = axis;
-  vRope = vec2(s, t);
-  gl_Position = uView * vec4(vPlace + side * s * uKnots[0].w, 1.);
-}`;
-
-export const ROPE = FILM + EYE + SUNLIGHT + `
-in vec2 vRope;
-in vec3 vPlace;
-in vec3 vSide;
-in vec3 vAxis;
-uniform vec3 uRoom[4];
-uniform vec3 uMouth;
-uniform vec3 uCrown;
-uniform vec3 uFlame;
-uniform vec3 uCord;
-out vec4 outColor;
-void main() {
-  vec3 view = normalize(uEye - vPlace);
-  float s = vRope.x;
-  vec3 n = normalize(vSide * s + view * sqrt(max(0., 1. - s * s)));
-  float twist = vRope.y * 15. + s * .8;
-  float ply = abs(fract(twist) - .5) * 2.;
-  float fade = clamp(1.5 - fwidth(twist) * 1.5, 0., 1.);
-  n = normalize(n + vAxis * (ply - .5) * .8 * fade);
-  vec3 l = toSun(vPlace);
-  vec4 m = textureLod(uSunMap, l.xy / uHalf * .5 + .5, 1.5);
-  vec3 light = m.rgb * smoothstep(.0, .03, l.z - m.a) * uSunLight * (.25 + .75 * max(0., dot(n, uSun)));
-  light += max(vec3(0.), uRoom[0] + (uRoom[1] * n.x + uRoom[3] * n.z) * .66);
-  vec3 c = uCrown - vPlace;
-  float cd = dot(c, c);
-  light += (uMouth * .5 + uFlame * .8) * max(0., -n.y * .6 + .5);
-  outColor = vec4(film(uCord * light * mix(1., .55 + .5 * ply, fade)), 1.);
-}`;
-
 // Words that stand in the room. The beams of the stripes move over them.
 export const WORDS_VERTEX = `
 layout(location = 0) in vec2 aCell;

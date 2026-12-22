@@ -8,6 +8,7 @@
 //
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
+import {clothPicker, cloths} from './cloths.js';
 import type {Folder, Item, LiveFolderState, MediaCard, MoveTarget, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
@@ -30,6 +31,7 @@ let lockSupported = false;
 let canLock = false;
 let authPending = false;
 let activeSpace = '';
+let spaceCount = 0;
 let folders: Array<{folder: Folder, level: number}> = [];
 
 const folderEditor = document.querySelector<HTMLDialogElement>('#folder-editor')!;
@@ -431,6 +433,7 @@ page.showSidebar.addListener(model => {
   canLock = model.canLock;
   authPending = model.authPending;
   activeSpace = model.activeSpaceId;
+  spaceCount = model.spaces.length;
   const changed = model.spaces.some(space => {
     const old = spaces.find(entry => entry.id === space.id);
     return !!old?.locked !== space.locked || !!old?.lockEnabled !== space.lockEnabled;
@@ -530,6 +533,12 @@ page.editSpace.addListener(space => {
   name.value = space?.name ?? '';
   icon.value = '';
   icon.parentElement!.hidden = !!space;
+  editor.querySelector('.open-cloths')?.remove();
+  if (!space) {
+    // Start with the next cloth, so two new Spaces in a row look different.
+    const colors = Object.values(cloths);
+    icon.parentElement!.after(clothPicker(colors[spaceCount % colors.length]!));
+  }
   editor.setAttribute('aria-label', space ? 'Rename Space' : 'Create Space');
   editor.returnValue = '';
   editor.showModal();
@@ -542,7 +551,8 @@ editor.addEventListener('close', () => {
   if (editing) {
     sidebar.renameSpace(editing.id, name.value.trim());
   } else {
-    sidebar.createSpace(name.value.trim(), icon.value.trim() || null);
+    const color = editor.querySelector<HTMLInputElement>('[name=color]:checked')!.value;
+    sidebar.createSpace(name.value.trim(), icon.value.trim() || null, parseInt(color.slice(1), 16));
   }
 });
 // Tabs and New Tab own their action through click (urlbar B28).

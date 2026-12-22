@@ -14,29 +14,28 @@ vec3 spin(vec2 p) {
   return fract((q.xxy + q.yxx) * q.zyx);
 }`;
 
-// Clouds from above are domes on domes.
+// Clouds from above are round puffs on round puffs. The sum of high powers
+// joins two puffs in a soft fold.
 export const CLOUD_HEIGHT = SPIN + `
 in vec2 vAt;
 out vec4 outHeight;
 float domes(vec2 p, float cells, float seed) {
   p *= cells;
   vec2 i = floor(p), f = p - i;
-  float h = 0.;
+  float sum = 0.;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
       vec2 o = vec2(x, y);
       vec3 r = spin(mod(i + o, cells) + seed);
       vec2 d = o + .1 + r.xy * .8 - f;
       float size = .5 + .5 * r.z;
-      h = max(h, size * sqrt(max(0., 1. - dot(d, d) / (size * size))));
+      sum += pow(size * sqrt(max(0., 1. - dot(d, d) / (size * size))), 5.);
     }
   }
-  return h;
+  return pow(sum, .2);
 }
 void main() {
-  vec2 p = vAt + .012 * vec2(domes(vAt, 12., 9.), domes(vAt, 12., 71.));
-  float big = domes(p, 4., 3.);
-  float h = .50 * big + .30 * domes(p, 9., 15.) + .135 * domes(p, 21., 27.) + .040 * domes(p, 45., 41.) + .010 * domes(p, 93., 57.);
+  float h = .31 * domes(vAt, 4., 3.) + .39 * domes(vAt, 10., 15.) + .21 * domes(vAt, 24., 27.) + .035 * domes(vAt, 58., 41.);
   outHeight = vec4(h, 0., 0., 1.);
 }`;
 
@@ -101,28 +100,25 @@ void main() {
   }
   vec3 rim = heaven(vec3(ray.xy, 0.));
   float t = (${TOP}. - uEye.z) / ray.z, to = min((${TOP - DEEP}. - uEye.z) / ray.z, 9000.);
-  const int STEPS = 60;
-  float grow = pow(max(to / t, 1.), 1. / float(STEPS)), was = -1., before = t;
-  vec3 c = vec3(0.);
-  bool hit = false;
-  for (int i = 0; i <= STEPS; i++) {
+  // A ray goes in short steps near the cloud and in long ones above it. Far
+  // steps are long, so they read a smoother cloud.
+  const int STEPS = 64;
+  float grow = pow(max(to / t, 1.), 1. / float(STEPS)) - 1., was = 0., before = t, gap = 0.;
+  for (int i = 0; i < STEPS && t < to; i++) {
     vec3 p = uEye + ray * t;
-    // Far steps are long, so they read a smoother cloud.
-    float lod = max(0., log2(t * (grow - 1.) * .30));
-    float under = textureLod(uClouds, (p.xy + vec2(uDrift, 0.)) / ${PERIOD}., lod).r - (p.z - ${TOP - DEEP}.) / ${DEEP}.;
-    if (under > 0.) {
-      t = mix(before, t, was / (was - under));
-      p = uEye + ray * t;
-      c = textureLod(uClouds, (p.xy + vec2(uDrift, 0.)) / ${PERIOD}., max(0., log2(t * .0012))).rgb;
-      hit = true;
+    float lod = max(0., log2(t * grow * .12));
+    gap = p.z - ${TOP - DEEP}. - ${DEEP}. * textureLod(uClouds, (p.xy + vec2(uDrift, 0.)) / ${PERIOD}., lod).r;
+    if (gap < 0.) {
+      t = mix(before, t, was / (was - gap));
       break;
     }
-    was = under;
+    was = gap;
     before = t;
-    t *= grow;
+    t += max(t * grow * .45, gap * .8);
   }
+  vec3 c = textureLod(uClouds, ((uEye + ray * t).xy + vec2(uDrift, 0.)) / ${PERIOD}., max(0., log2(t * .0012))).rgb;
   vec3 lit = vec3(1.10, .95, .77) * (1.06 * c.g) + vec3(.21, .39, .72) * (.14 + .66 * c.b);
-  outColor = vec4(hit ? mix(lit, rim, 1. - exp(-t * .00026)) : rim, 1.);
+  outColor = vec4(mix(lit, rim, 1. - exp(-t * .00026)), 1.);
 }`;
 
 export const BACKDROP = FILM + `

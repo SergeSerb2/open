@@ -29,9 +29,17 @@ struct Colors {
   uint32_t accent_dark;
 };
 
-// The window fill of a Space without a theme (tokens.css --open-window-bg).
-inline constexpr uint32_t kDefaultLight = 0xe9e9e9;
-inline constexpr uint32_t kDefaultDark = 0x131313;
+// The roles that native views paint, for the light and the dark scheme. They
+// are the native copy of tokens.css (brand/lift/tokens.py compares the two).
+struct Role {
+  uint32_t light;
+  uint32_t dark;
+};
+// The window fill of a Space without a theme.
+inline constexpr Role kGround = {0xf4ecdd, 0x141a29};
+inline constexpr Role kSail = {0xfffcf5, 0x2f384c};
+inline constexpr Role kInk = {0x231a12, 0xfbf3e4};
+inline constexpr Role kSky = {0x155bb5, 0x86bcf7};
 
 // Text does not change color with the Space: it is dark in the light scheme
 // and light in the dark scheme, in the sidebar and in the native header.

@@ -120,11 +120,11 @@ export function flight(moment: Moment): {weather: Partial<Weather>, eye: Eye} {
   } else {
     eye = along(eyes, place - FIRST);
   }
-  const float = (1 - land) * .09;
+  const float = (1 - land) * .09, lean = arrival(OUT, eyes[0]!).weather.lean! + .015 * Math.sin(time * .5) * smooth(2, 2.3, place);
   eye.at = [eye.at[0] + Math.sin(time * .43) * float, eye.at[1], eye.at[2] + Math.sin(time * .61) * float];
   return {
     weather: {
-      outside: true, veil: 0, sewn: 0, blind: 1, twist: 1.45, flame: Math.max(puff, rise * .9, depart * .15),
+      outside: true, lean, veil: 0, sewn: 0, blind: 1, twist: 1.45, flame: Math.max(puff, rise * .9, depart * .15),
       wind: mix(mix(.75, .5, near) + change * .9, .15, land), calm: Math.max(near * .1 * (1 - change), smooth(8.45, 8.97, place) * .9999),
       page: picture(place),
     },

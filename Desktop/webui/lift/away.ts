@@ -2,19 +2,22 @@
 // balloon from the outside, and the sail.
 
 import {Cloth, surface} from './cloth.js';
+import {FLEET, FLEET_CLOTH, FLEET_COLUMNS, FLEET_ROWS, FLEET_VERTEX, leaning, poses, ropes} from './fleet.js';
 import {FULL} from './gl.js';
 import type {Device, Grid, Program, Target, Uniforms} from './gl.js';
 import {add, cross, scale, sub, unit} from './math.js';
 import type {Vec} from './math.js';
 import {
-  EYELETS, FIRE, FIRE_VERTEX, FLEET, FLEET_CLOTH, FLEET_ROWS, FLEET_VERTEX, HULL, HULL_CLOTH, HULL_VERTEX, LINE, LINE_VERTEX, RING, SAIL,
-  SAIL_COLUMNS, SAIL_ROWS, WIDE, sail, sailVertex} from './outside.js';
+  EYELETS, FIRE, FIRE_VERTEX, HEM, HULL, HULL_CLOTH, HULL_VERTEX, LINE, LINES, LINE_VERTEX, RING, SAIL, SAIL_COLUMNS, SAIL_ROWS, WIDE, sail,
+  sailVertex} from './outside.js';
 import type {Eye, Weather} from './scene.js';
 import {BACKDROP, CLOUD_HEIGHT, CLOUD_LIGHT, OUTSIDE} from './sky.js';
-import {BRASS, LINE as LINE_COLOR, dyes} from './tokens.js';
+import {BRASS, CORD, LINE as LINE_COLOR, dyes} from './tokens.js';
 
 const SAIL_CELLS: [number, number] = [168, 108];
+const BRASSES = 41;
 const SUNWARD = unit([.72, -.55, .42]);
+const hues = (fleet: typeof FLEET) => fleet.flatMap(({colors}) => dyes(colors).slice(0, 3).flat());
 
 export interface Look {
   eye: Eye;
@@ -32,15 +35,13 @@ interface Parts {
   line: Program;
   fire: Program;
   sheet: Program;
-  rope: Program;
   sail: Cloth;
   clouds: Target;
-  cord: Grid;
   quad: Grid;
 }
 
 // Builds one piece at a time, so that the page can answer between two pieces.
-export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, tall: number, others: typeof FLEET): Generator<void, Away> {
+export function* build(device: Device, quad: Grid, tall: number, others = FLEET): Generator<void, Away> {
   const {gl} = device;
   const weave = sail(tall);
   const cloth = new Cloth(device, 'sail', weave);
@@ -80,7 +81,7 @@ export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, ta
   device.mips(clouds.texture);
   device.release(heights);
   yield;
-  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, rope, sail: cloth, clouds, cord, quad}, tall, others);
+  return new Away(device, {sky, backdrop, hull, fleet, line, fire, sheet, sail: cloth, clouds, quad}, tall, others);
 }
 
 export class Away {
@@ -89,14 +90,16 @@ export class Away {
   private lines: Grid;
   private sheet: Grid;
   private pages: WebGLTexture[];
+  private hues: number[];
   private backdrop: Target|undefined;
-  private rigging;
+  private lengths = {fleet: new Float32Array(FLEET.length * 4), leans: new Float32Array(FLEET.length * 4),
+    from: new Float32Array(LINES * 4), to: new Float32Array(LINES * 4), brass: new Float32Array(BRASSES * 4), next: new Float32Array(BRASSES * 4)};
 
-  constructor(private device: Device, private parts: Parts, private tall: number, others: typeof FLEET) {
-    this.rigging = rigging(others);
+  constructor(private device: Device, private parts: Parts, private tall: number, private others: typeof FLEET) {
+    this.hues = hues(others);
     const {gl} = device;
-    this.hull = device.grid(128, 96);
-    this.fleet = device.grid(64, FLEET_ROWS);
+    this.hull = device.grid(128, HEM + 96);
+    this.fleet = device.grid(FLEET_COLUMNS, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(SAIL_CELLS[0], SAIL_CELLS[1]);
     this.pages = [device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE)];
@@ -128,76 +131,101 @@ export class Away {
     device.fill();
   }
 
+  draw(look: Look) {
+    this.passes(look).forEach(pass => pass());
+  }
+
+  // The driver makes a pass ready when it draws for the first time, and that
+  // costs a frame. So each pass can also draw alone, before it is needed.
   // The front comes first and the sky last, so that hidden parts cost nothing.
-  draw({weather: w, eye, time, size, shared}: Look) {
+  passes({weather: w, eye, time, size, shared}: Look): Array<() => void> {
     const {device, device: {gl}, parts, tall, pages} = this, page = Math.floor(w.page), first = pages[page] ?? pages[0]!;
+    const rigging = this.rigging(time, tall, w.lean);
     const common = {
       ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
       uFlame: scale([1, .46, .12], w.flame * 3.4 + .25), uHull: HULL,
     };
-    gl.enable(gl.DEPTH_TEST);
-    parts.sheet.use({
-      ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: first, uNextPage: pages[page + 1] ?? first, uPrint: w.page - page, uCalm: w.calm, uSpan: [WIDE, tall],
-      uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
-    device.draw(this.sheet);
-    parts.hull.use({...common, uCells: [128, 96], uSewn: 0});
-    device.draw(this.hull);
-    parts.fleet.use({...common, uFleet: this.rigging.fleet, uHues: this.rigging.hues});
-    device.draw(this.fleet, FLEET.length);
-    gl.depthFunc(gl.LEQUAL);
-    parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
-    device.fill();
-    gl.depthFunc(gl.LESS);
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    const {from, to} = this.rigging.lines(tall);
-    parts.line.use({...common, uFrom: from, uTo: to, uThin: eye.tall / size[1] * 1.1, uCord: LINE_COLOR, uCalm: w.calm});
-    device.draw(this.lines, from.length / 4);
-    parts.rope.use({...common, uKnots: this.rigging.ring, uCord: BRASS, uCrown: HULL});
-    device.draw(parts.cord);
-    parts.line.use({...common, uFrom: [...add(RING, [0, 0, -.18]), .17], uTo: [...add(RING, [0, 0, .36]), 0], uThin: 0, uCord: BRASS, uCalm: w.calm});
-    device.draw(this.lines);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
-    parts.fire.use({...common, uRing: RING, uTall: 1 + 3.6 * w.flame});
-    device.draw(parts.quad);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
+    const solid = () => {
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+    };
+    const clear = (from: number) => {
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(from, gl.ONE_MINUS_SRC_ALPHA);
+    };
+    return [
+      () => {
+        solid();
+        parts.sheet.use({
+          ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: first, uNextPage: pages[page + 1] ?? first, uPrint: w.page - page, uCalm: w.calm, uSpan: [WIDE, tall],
+          uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
+        device.draw(this.sheet);
+      },
+      () => {
+        solid();
+        parts.hull.use({...common, uCells: [128, 96], uSewn: 0, uKnot: RING, uLean: [Math.cos(w.lean), Math.sin(w.lean)], uCord: CORD});
+        device.draw(this.hull);
+      },
+      () => {
+        solid();
+        parts.fleet.use({...common, uFleet: rigging.fleet, uLeans: rigging.leans, uHues: this.hues, uCord: CORD});
+        device.draw(this.fleet, FLEET.length);
+      },
+      () => {
+        solid();
+        gl.depthFunc(gl.LEQUAL);
+        parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
+        device.fill();
+        gl.depthFunc(gl.LESS);
+      },
+      () => {
+        clear(gl.SRC_ALPHA);
+        parts.line.use({...common, uFrom: rigging.from, uTo: rigging.to, uThin: eye.tall / size[1] * 1.1, uCord: LINE_COLOR, uCalm: w.calm});
+        device.draw(this.lines, rigging.count);
+        parts.line.use({...common, uFrom: rigging.brass, uTo: rigging.next, uThin: 0, uCord: BRASS, uCalm: w.calm});
+        device.draw(this.lines, BRASSES);
+        gl.disable(gl.BLEND);
+      },
+      () => {
+        clear(gl.ONE);
+        gl.depthMask(false);
+        parts.fire.use({...common, uRing: RING, uTall: 1 + 3.6 * w.flame});
+        device.draw(parts.quad);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      },
+    ];
   }
-}
 
-// Lines that never move: sail to ring, ring to mouth, and the other balloons.
-function rigging(others: typeof FLEET) {
-  const LEGS = 8;
-  const fleet = others.flatMap(({at, turn}) => [...at, turn]);
-  const around = (center: Vec, radius: number, i: number, of: number, squash = 1): Vec =>
-      [center[0] + Math.cos(i / of * 6.2832) * radius, center[1] + Math.sin(i / of * 6.2832) * radius * squash, center[2]];
-  const ring = new Float32Array(128);
-  for (let i = 0; i < 32; i++) {
-    ring.set([...around(RING, 1.45, i % 31, 31, .7), .05], i * 4);
+  // Where each rope is now. The ring leans half as far as the balloon above it.
+  private rigging(time: number, tall: number, lean: number) {
+    const {fleet, leans, from, to, brass, next} = this.lengths;
+    let count = 0;
+    const run = (a: Vec, b: Vec, thick: number, sag: number) => {
+      from.set([...a, thick], count * 4);
+      to.set([...b, sag], count++ * 4);
+    };
+    const onRing = (angle: number) => add(RING, leaning([Math.cos(angle) * 1.45, Math.sin(angle) * 1.015, 0], lean / 2));
+    // The last piece is the burner, in the middle of the ring.
+    for (let i = 0; i < BRASSES - 1; i++) {
+      brass.set([...onRing(i / (BRASSES - 1) * 2 * Math.PI), .055], i * 4);
+      next.set([...onRing((i + 1.1) / (BRASSES - 1) * 2 * Math.PI), 0], i * 4);
+    }
+    brass.set([...add(RING, leaning([0, 0, -.18], lean / 2)), .17], BRASSES * 4 - 4);
+    next.set([...add(RING, leaning([0, 0, .36], lean / 2)), 0], BRASSES * 4 - 4);
+    for (const e of EYELETS) {
+      run([(e - .5) * WIDE, 0, tall * .485], onRing((1 + e) * Math.PI), .032, .05);
+    }
+    for (const corner of [.25, .75, 1.25, 1.75]) {
+      const angle = corner * Math.PI, mouth = add(sub(HULL, RING), [Math.cos(angle) * 1.75, Math.sin(angle) * 1.75, 0]);
+      run(onRing(angle), add(RING, leaning(mouth, lean)), .07, 0);
+    }
+    poses(time, this.others).forEach((pose, i) => {
+      fleet.set([...pose.at, pose.turn], i * 4);
+      leans.set([Math.cos(pose.lean), Math.sin(pose.lean)], i * 4);
+      ropes(pose).forEach(([a, b]) => run(a, b, .13, 0));
+    });
+    return {fleet, leans, from, to, brass, next, count};
   }
-  return {
-    fleet, ring,
-    hues: others.flatMap(({colors}) => dyes(colors).slice(0, 3).flat()),
-    lines(tall: number) {
-      const from: number[] = [], to: number[] = [];
-      const run = (a: Vec, b: Vec, thick: number, sag: number) => {
-        from.push(...a, thick);
-        to.push(...b, sag);
-      };
-      for (const e of EYELETS) {
-        run([(e - .5) * WIDE, 0, tall * .485], [RING[0] - Math.cos(e * Math.PI) * 1.45, RING[1] - Math.sin(e * Math.PI) * 1.015, RING[2]], .032, .05);
-      }
-      for (let i = 0; i < LEGS; i++) {
-        run(around(RING, 1.45, i + .5, LEGS, .7), around(HULL, 1.75, i + .5, LEGS), .032, 0);
-      }
-      for (const {at} of others) {
-        for (let i = 0; i < LEGS; i++) {
-          run(around(add(at, [0, 0, -2.75]), 1.05, i, LEGS), around(at, 1.7, i, LEGS), .035, 0);
-        }
-      }
-      return {from, to};
-    },
-  };
 }

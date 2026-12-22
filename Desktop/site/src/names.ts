@@ -20,7 +20,7 @@ export function hello(): OffscreenCanvas {
   const SEEN = [0, 84, 154, 208, 251, 286, 325, 361];
   const along = (far: number) => {
     const at = far * 361, i = Math.min(6, SEEN.findLastIndex(seen => seen <= at));
-    return 1 + i + (at - SEEN[i]) / (SEEN[i + 1] - SEEN[i]);
+    return 1 + i + (at - SEEN[i]!) / (SEEN[i + 1]! - SEEN[i]!);
   };
   const oval = (wide: number, from: number, to: number) => {
     pen.beginPath();

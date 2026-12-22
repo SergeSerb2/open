@@ -50,7 +50,8 @@ export class Stage {
     await lift.begin();
     page.canvas.classList.add('lit');
     const pictures = page.pictures.map(url => fetch(url).then(r => r.blob()).then(createImageBitmap));
-    await lift.complete(SHAPE, fleet);
+    lift.world = {shape: SHAPE, others: fleet};
+    await lift.complete();
     for (const [i, picture] of pictures.entries()) {
       const bitmap = await picture;
       lift.show(bitmap, bitmap.width, bitmap.height, i);

@@ -7,10 +7,11 @@ import {Cloth, STEP, surface} from './cloth.js';
 import {ENVELOPE, PLACE, RIPPLES, SWELLS, crown, room} from './envelope.js';
 import {Device, FULL, nextFrame} from './gl.js';
 import type {Grid, Program, Target} from './gl.js';
-import {CLOTH, CROWN, CROWN_VERTEX, HAZE, ROPE, ROPE_VERTEX, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
+import {CLOTH, CROWN, CROWN_VERTEX, HAZE, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
 import {letters} from './letters.js';
 import {CREASE_BAKE, SUN_FRAGMENT, sunVertex} from './light.js';
-import {FLEET, HULL, WIDE} from './outside.js';
+import {FLEET} from './fleet.js';
+import {HULL, WIDE} from './outside.js';
 import type {Vec} from './math.js';
 import {add, blend, clamp, cross, multiply, perspective, scale, smooth, sub, unit, view} from './math.js';
 import {STRIPES, dyes} from './tokens.js';
@@ -31,6 +32,7 @@ export interface Weather {
   blind: number;     // how bright the sky is for eyes that come from inside
   outside: boolean;
   wind: number;
+  lean: number;      // how far the wind leans the balloon, in radians
   calm: number;      // 1 is a flat sail with the true colors of the page
   page: number;      // which picture is on the sail; 1.5 is halfway from picture 1 to 2
 }
@@ -60,9 +62,13 @@ export function pixels(width: number, height: number, ratio: number): [number, n
 export class Lift {
   readonly weather: Weather = {
     front: 60, fill: 1, upright: 0, fan: .4, dawn: 1, flame: 0, sewn: 1, mist: .2, creased: 1, exposure: 1.09,
-    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, calm: 0, page: 0};
+    twist: .3, veil: 0, blind: 1, outside: false, wind: 1, lean: 0, calm: 0, page: 0};
+  // What the world outside is built with. A page can give the sail its own height
+  // for each metre of width, and place the other balloons; there are always eleven.
+  world: {shape?: number, others: typeof FLEET} = {others: FLEET};
   eye: Eye = {at: [.35, 2.6, 1.75], look: [.1, 16, 4.1], up: [0, 0, 1], tall: .5956};
   time = 0;
+  awake = false;  // true when all inside the balloon is ready
 
   private gl: WebGL2RenderingContext;
   private device: Device;
@@ -73,14 +79,13 @@ export class Lift {
   private hazePass: Program;
   private clothPass: Program;
   private crownPass: Program;
-  private ropePass: Program|undefined;
   private wordsPass: Program|undefined;
   private away: Away|undefined;
   private gone = false;
+  private left: Generator<void, void>|undefined;
   private sheet: Grid;
   private farSheet: Grid;
   private disc: Grid;
-  private cord: Grid;
   private quad: Grid;
   private words: {texture: WebGLTexture, box: number[]};
   private shown = 0;
@@ -112,7 +117,6 @@ export class Lift {
     this.sheet = device.grid(CELLS[0], CELLS[1]);
     this.farSheet = device.grid(FAR_CELLS[0], FAR_CELLS[1]);
     this.disc = device.grid(48, 6);
-    this.cord = device.grid(128, 1);
     this.sunMap = device.target(SUN_SIZE, SUN_SIZE, gl.RGBA16F, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE, true, 5);
     this.creases = device.target(1024, 1024, gl.RGBA8, gl.LINEAR_MIPMAP_LINEAR, gl.REPEAT);
     if (aniso) {
@@ -121,7 +125,7 @@ export class Lift {
     }
     this.words = {texture: device.texture(1, 1, gl.RGBA8, gl.LINEAR, gl.CLAMP_TO_EDGE), box: [0, 0, 0, 0]};
     this.letters = device.texture(1280, 1024, gl.R8, gl.LINEAR_MIPMAP_LINEAR, gl.CLAMP_TO_EDGE);
-    this.fillLetters(letters());
+    this.sew(letters());
   }
 
   // The first picture needs only the passes of the closed room. Each pass costs
@@ -145,37 +149,49 @@ export class Lift {
     await device.drawn();
   }
 
-  // Builds the world outside, one piece in each frame. The driver makes a pass
-  // ready when it draws for the first time. That happens here, not in the film.
-  // The sail has the shape of the canvas, or its own height for each metre of width.
-  // A page can place the other balloons; there are always eleven.
-  async complete(shape?: number, fleet = FLEET) {
-    const {canvas, device, weather} = this;
-    if (this.gone) {
-      return;
-    }
-    this.cloth.wake();
-    this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
-    this.frame(STEP);
-    const work = build(device, this.ropePass, this.cord, this.quad, WIDE * (shape ?? canvas.height / canvas.width), fleet);
-    let made = work.next();
-    while (!made.done) {
+  // Does one piece of the work that is left, before a frame. A piece can hold
+  // up the picture on a computer that never drew it before. So the page calls
+  // this while nothing moves much. False means that all is ready.
+  work(): boolean {
+    this.left ??= this.pieces();
+    return !this.left.next().done;
+  }
+
+  // Does all of the work that is left, one piece in each frame.
+  async complete() {
+    while (!this.gone && this.work()) {
+      this.frame(0);
       await nextFrame();
-      if (this.gone) {
-        return;
-      }
-      made = work.next();
     }
-    this.away = made.value;
-    const {shown} = this;
+  }
+
+  private *pieces(): Generator<void, void> {
+    const {canvas, device, world} = this;
+    this.cloth.wake();
+    while (!device.ready()) {
+      yield;
+    }
+    this.cloth.step(this.air(), 1);
+    yield;
     this.wordsPass = device.program('words', WORDS_VERTEX, WORDS);
-    this.away.step(this.touching(1), weather, 0);
-    this.drawOutside(this.away);
-    this.shown = 1;
-    this.drawInside();
-    this.shown = shown;
-    this.drawInside();
-    await nextFrame();
+    while (!device.ready()) {
+      yield;
+    }
+    // Draws the empty words once.
+    this.shown = this.shown || -.001;
+    yield;
+    this.awake = true;
+    yield;
+    const away = yield* build(device, this.quad, WIDE * (world.shape ?? canvas.height / canvas.width), world.others);
+    away.step(this.touching(1), this.weather, 0);
+    yield;
+    away.drawSky(this.look());
+    for (const pass of away.passes(this.look())) {
+      yield;
+      device.into(null, canvas.width, canvas.height);
+      pass();
+    }
+    this.away = away;
   }
 
   // The new colors run along the cloth, from the person to the crown.
@@ -193,7 +209,12 @@ export class Lift {
 
   // Other letters on the cloth. Change them while weather.sewn is 0.
   sew(picture: OffscreenCanvas) {
-    this.fillLetters(picture);
+    const {gl} = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.letters);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, picture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   // Words in the room. The box is left, bottom, width and height, from -1 to 1.
@@ -260,15 +281,6 @@ export class Lift {
   dispose() {
     this.gone = true;
     this.device.dispose();
-  }
-
-  private fillLetters(picture: OffscreenCanvas) {
-    const {gl} = this;
-    gl.bindTexture(gl.TEXTURE_2D, this.letters);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1280, 1024, gl.RED, gl.UNSIGNED_BYTE, picture);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   // Where the eye is in the outside world. Inside, the way to the crown is the

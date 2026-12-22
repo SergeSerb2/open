@@ -1,6 +1,7 @@
 import type {PanelModel} from './overlays.mojom-webui.js';
 import {PanelHandler, PanelPageCallbackRouter} from './overlays.mojom-webui.js';
 import {watchSurface} from './overlays/surface.js';
+import {clothPicker} from './sidebar/cloths.js';
 
 const handler = PanelHandler.getRemote();
 const page = new PanelPageCallbackRouter();
@@ -26,151 +27,6 @@ function closeButton() {
   const close = button('×', () => handler.dismiss(), 'close');
   close.ariaLabel = 'Close';
   return close;
-}
-
-function filter(model: PanelModel) {
-  const input = element('input');
-  input.type = 'search';
-  input.placeholder = model.kind === 'settings' ? 'Find a setting' : 'Search history';
-  input.value = model.query;
-  input.ariaLabel = input.placeholder;
-  input.oninput = () => handler.filter(input.value);
-  return input;
-}
-
-function navigation(model: PanelModel) {
-  const rail = element('nav');
-  rail.role = 'tablist';
-  for (const item of model.navigation) {
-    if (model.kind === 'library' && !model.customizing && !item.selected) {
-      continue;
-    }
-    const tab = button(item.label, () => {
-      if (model.customizing) {
-        handler.setHidden(item.id, item.selected);
-      } else {
-        handler.selectSection(item.id);
-      }
-    });
-    tab.role = 'tab';
-    tab.ariaSelected = String(item.id === model.section);
-    tab.dataset['id'] = item.id;
-    if (model.customizing) {
-      tab.append(element('span', item.selected ? '×' : '+'));
-      tab.disabled = item.selected && model.navigation.filter(x => x.selected).length === 1;
-    }
-    rail.append(tab);
-  }
-  rail.onkeydown = event => {
-    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-      const buttons = Array.from(rail.querySelectorAll<HTMLButtonElement>('button[role=tab]:enabled'));
-      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      if (index < 0) {
-        return;
-      }
-      event.preventDefault();
-      const next = buttons[(index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length]!;
-      next.focus();
-      if (!model.customizing) {
-        next.click();
-      }
-    }
-  };
-  return rail;
-}
-
-function library(model: PanelModel) {
-  const rail = navigation(model);
-  rail.append(button(model.customizing ? 'Done' : 'Customize',
-                     () => handler.customize(!model.customizing), 'customize'));
-  const content = element('section');
-  const active = model.navigation.find(x => x.id === model.section)!;
-  content.append(element('h1', active.label), closeButton());
-  if (model.section === 'history') {
-    const toggle = button('Recently closed tabs', () => handler.activate('closed-tabs'), 'pill');
-    toggle.ariaPressed = String(model.closedTabs);
-    content.append(filter(model), toggle);
-  }
-  for (const item of model.items) {
-    const row = button(item.label || item.detail, () => handler.activate(item.id), 'entry');
-    if (item.detail) {
-      row.append(element('small', item.detail));
-    }
-    content.append(row);
-  }
-  if (!model.items.length) {
-    const empty: Record<string, string> = {
-      history: model.closedTabs ? 'No recently closed tabs' : 'No visits found',
-      media: 'Media access is off', boosts: 'No saved Boosts',
-      'space-routing': 'No Space Routing rules',
-    };
-    content.append(element('p', empty[model.section], 'empty'));
-  }
-  root.append(rail, content);
-}
-
-function layouts(model: PanelModel) {
-  const cards = element('div', '', 'layouts');
-  cards.role = 'radiogroup';
-  for (const [id, label] of Object.entries({
-    single: 'Single toolbar', multiple: 'Multiple toolbars', collapsed: 'Collapsed sidebar',
-  })) {
-    const card = button(label, () => handler.selectLayout(id), id);
-    card.role = 'radio';
-    card.ariaChecked = String(model.layout === id);
-    card.prepend(element('i'));
-    cards.append(card);
-  }
-  cards.onkeydown = event => {
-    if (['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
-      event.preventDefault();
-      const index = Array.from(cards.children).indexOf(document.activeElement!);
-      const offset = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? 2 : 1;
-      (cards.children[(index + offset) % 3] as HTMLButtonElement).click();
-    }
-  };
-  return cards;
-}
-
-function settings(model: PanelModel) {
-  const aside = element('aside');
-  const input = filter(model);
-  aside.append(input, navigation(model));
-  for (const [id, label] of Object.entries({
-    privacy: 'Privacy', passwords: 'Passwords', permissions: 'Permissions',
-    accessibility: 'Accessibility', more: 'More Settings', about: 'About Open Desktop',
-  })) {
-    aside.append(button(label, () => handler.activate(id), id));
-  }
-  const content = element('section');
-  const pane = model.navigation.find(x => x.selected)!;
-  content.append(closeButton(), element('h1', model.query ? 'Search results' : pane.label));
-  const group = element('div', '', 'group');
-  for (const item of model.items) {
-    if (item.id === 'layout') {
-      group.append(layouts(model));
-    } else if (item.detail === 'toggle' || item.detail === 'link') {
-      const row = button(item.label, () => handler.activate(item.id), 'setting');
-      row.dataset['id'] = item.id;
-      if (item.detail === 'toggle') {
-        row.role = 'switch';
-        row.ariaChecked = String(item.selected);
-        row.append(element('i'));
-      } else {
-        row.append(element('span', '↗'));
-      }
-      group.append(row);
-    } else {
-      const row = element('div', item.label, 'setting');
-      row.append(element('kbd', item.detail));
-      group.append(row);
-    }
-  }
-  if (!model.items.length) {
-    group.append(element('p', 'No matching settings', 'empty'));
-  }
-  content.append(group);
-  root.append(aside, content);
 }
 
 function mark() {
@@ -362,35 +218,6 @@ function importResult(state: ImportState, content: HTMLElement) {
   ]);
 }
 
-function themePicker(model: PanelModel, content: HTMLElement) {
-  const picker = element('div', '', 'theme-picker');
-  const custom = element('input');
-  custom.type = 'color';
-  custom.ariaLabel = 'Custom Space color';
-  custom.value = model.accent || '#527966';
-  function apply(color: string) {
-    custom.value = color;
-    root.style.setProperty('--space-color', color);
-    handler.activate(color.slice(1));
-    for (const swatch of picker.querySelectorAll<HTMLElement>('.swatch')) {
-      swatch.ariaPressed = String(swatch.dataset['color'] === color);
-    }
-  }
-  custom.oninput = () => apply(custom.value);
-
-  for (const [index, color] of ['#527966', '#556aac', '#996889', '#ad6745'].entries()) {
-    const swatch = button('', () => apply(color), 'swatch');
-    swatch.dataset['color'] = color;
-    swatch.dataset['id'] = color;
-    swatch.ariaLabel = ['Forest', 'Sky', 'Heather', 'Clay'][index]!;
-    swatch.ariaPressed = String(model.accent === color);
-    swatch.style.background = color;
-    picker.append(swatch);
-  }
-  picker.append(custom);
-  content.append(picker);
-}
-
 const steps = ['import', 'colors', 'search', 'block-ads', 'essentials', 'default-browser', 'finish'];
 let provider = '';
 let favorites: string[] = [];
@@ -496,8 +323,10 @@ function welcome(model: PanelModel, previous?: string) {
   } else if (model.section === 'import') {
     importChoices(model, content);
   } else if (model.section === 'colors') {
-    content.append(preview());
-    themePicker(model, content);
+    content.append(preview(), clothPicker(model.accent, color => {
+      root.style.setProperty('--space-color', color);
+      handler.activate(color.slice(1));
+    }));
   } else if (model.section === 'block-ads') {
     for (const item of model.items) {
       const option = button(item.label, () => handler.activate(item.id), 'choice');
@@ -701,11 +530,7 @@ function little(model: PanelModel) {
 
 function render(model: PanelModel) {
   const focused = document.activeElement;
-  const filterFocus = focused instanceof HTMLInputElement;
-  const selection = filterFocus ? focused.selectionStart : null;
   const sectionChanged = current?.section !== model.section;
-  const cardFocus = !!focused?.closest('.layouts');
-  const tabFocus = !!focused?.closest('nav');
   const action = focused instanceof HTMLElement ? focused.dataset['id'] : undefined;
   const scroll = root.querySelector('section')?.scrollTop;
   const previous = current?.section;
@@ -729,8 +554,6 @@ function render(model: PanelModel) {
     root.replaceChildren();
   }
   switch (model.kind) {
-    case 'library': library(model); break;
-    case 'settings': settings(model); break;
     case 'about': about(model); break;
     case 'welcome': welcome(model, previous); break;
     case 'little': little(model); break;
@@ -745,17 +568,7 @@ function render(model: PanelModel) {
         root.append(command);
       }
   }
-  if (cardFocus) {
-    root.querySelector<HTMLElement>('[role=radio][aria-checked=true]')?.focus();
-  } else if (tabFocus) {
-    root.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
-  } else if (filterFocus || (sectionChanged && model.kind === 'settings')) {
-    const input = root.querySelector('input');
-    input?.focus();
-    if (selection !== null) {
-      input?.setSelectionRange(selection, selection);
-    }
-  } else if (action && (model.kind !== 'welcome' || !sectionChanged)) {
+  if (action && (model.kind !== 'welcome' || !sectionChanged)) {
     root.querySelector<HTMLElement>('[data-id="' + CSS.escape(action) + '"]')?.focus();
   }
   if (!sectionChanged && scroll) {
@@ -771,20 +584,8 @@ document.addEventListener('keydown', event => {
   if (!current) {
     return;
   }
-  const accel = event.ctrlKey || event.metaKey;
   if (event.key === 'Escape') {
-    if (current.query) {
-      event.preventDefault();
-      handler.filter('');
-    } else if (current.kind !== 'settings') {
-      handler.dismiss();
-    }
-  } else if (accel && event.key === 'w' && current.kind === 'settings') {
-    event.preventDefault();
     handler.dismiss();
-  } else if (accel && event.key === 'f') {
-    event.preventDefault();
-    root.querySelector('input')?.select();
   }
 });
 page.update.addListener(render);
@@ -792,8 +593,6 @@ page.update.addListener(render);
 // a laid-out control specific to this surface, including the selected pane.
 page.readRendered.addListener(() => {
   const selectors: Record<string, string> = {
-    settings: 'nav [aria-selected=true]',
-    library: 'nav [aria-selected=true]',
     welcome: '.primary',
     about: '.version',
     little: '.promote',
@@ -803,11 +602,8 @@ page.readRendered.addListener(() => {
   const control = selector && root.querySelector<HTMLElement>(selector);
   const rendered = !!control && control.checkVisibility({visibilityProperty: true}) &&
       control.offsetWidth > 0 && control.offsetHeight > 0 &&
-      (!control.matches('[role=tab]') || control.dataset['id'] === current?.section) &&
       (current?.kind !== 'about' ||
-       root.querySelector('.hint')?.textContent === (current.copied ? 'Copied' : '')) &&
-      (current?.kind !== 'settings' ||
-       root.querySelectorAll('.group > :not(.empty)').length === current.items.length);
+       root.querySelector('.hint')?.textContent === (current.copied ? 'Copied' : ''));
   let anchorPosition = '';
   if (rendered && root.matches('.popover')) {
     const bounds = root.getBoundingClientRect();

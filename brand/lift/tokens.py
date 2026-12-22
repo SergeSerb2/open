@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""The Lift colors: the source of tokens, contrast and color-blindness tables.
+"""The Lift colors: contrast and color-blindness tables, made from the real files.
 
-tokens.py            print the tables as Markdown
-tokens.py --json     print the resolved values
+tokens.py            check the native copy and print the tables as Markdown
+tokens.py --json     print the cloths as the browser resolves them
 
-A cloth is one dye. The browser already turns a Space color into a light and a
-dark sidebar (Desktop/src/open/space_theme.h). resolve() is the same formula, so
-a cloth needs no change in the browser.
+A cloth is one color. The browser turns it into a light and a dark sidebar
+(Desktop/src/open/space_theme.h). resolve() is the same formula.
 """
-import itertools, json, math, sys
+import itertools, json, math, pathlib, re, sys
 
-CLOTH = {  # role name: (dye, strength 0..1 given to the Space)
-    'dawn': ('#ec6a9c', .45), 'flame': ('#ff5e0a', .46), 'sun': ('#f9b939', .52), 'meadow': ('#2b7d44', .45),
-    'lagoon': ('#10d6c6', .46), 'sky': ('#5ca4e0', .45), 'dusk': ('#6941ea', .80), 'canvas': ('#ccbb86', .45),
-}
-BASE = {  # role: (light, dark)
-    'ground': ('#f4ecdd', '#141a29'),    # the window with no Space color
-    'sail': ('#fffcf5', '#2f384c'),      # the active tab, cards, menus
-    'ink': ('#231a12', '#fbf3e4'),       # text
-    'sky': ('#155bb5', '#86bcf7'),       # focus ring, links, the main button
-    'on-sky': ('#ffffff', '#0b1a33'),    # text on sky
-    'flame': ('#a5330a', '#ff9a66'),     # needs you: a prompt, an error, text on the ground
-    'sun': ('#ffbf28', '#ffcf4a'),       # a finished download, a selection in text
-}
-INK_A, SOFT = .94, .74                   # alpha of text, share of it that quiet text keeps
+DESKTOP = pathlib.Path(__file__).resolve().parents[2] / 'Desktop'
+# The build wants #fff for #ffffff.
+css = re.sub(r'#(\w)(\w)(\w)\b', r'#\1\1\2\2\3\3', (DESKTOP / 'webui/sidebar/tokens.css').read_text())
+CLOTH = {k.lower(): v for k, v in re.findall(r"(\w+): '(#\w{6})'", (DESKTOP / 'webui/sidebar/cloths.ts').read_text())}
+BASE = {k: (a, b) for k, a, b in re.findall(r'--open-([\w-]+): light-dark\((#\w{6}), (#\w{6})\)', css)}
+BASE['ground'] = BASE.pop('window-bg')
+BASE['sun'], BASE['on-sun'] = ([re.search(rf'--open-{k}: (#\w{{6}})', css)[1]] * 2 for k in ('sun', 'on-sun'))
+share = lambda k: int(re.search(rf'--open-{k}: color-mix\(in srgb, var\(--open-ink\) (\d+)%', css)[1]) / 100
+INK_A, SOFT = share('text'), share('text-quiet')    # alpha of text and of quiet text
+FILL = {k: [int(v) / 100 for v in re.search(rf'--open-{k}: light-dark\(.*?ink\) (\d+)%.*?ink\) (\d+)%', css).groups()]
+        for k in ('hover-bg', 'active-bg', 'element-bg', 'element-bg-hover')}
+
+native = (DESKTOP / 'src/open/space_theme.h').read_text()
+for role in ('ground', 'sail', 'ink', 'sky'):
+    found = re.search(rf'k{role.capitalize()} = \{{0x(\w{{6}}), 0x(\w{{6}})\}}', native).groups()
+    assert tuple('#' + v.lower() for v in found) == BASE[role], f'space_theme.h and tokens.css differ: {role}'
 
 unhex = lambda h: [int(h[i:i+2], 16) for i in (1, 3, 5)]
 tohex = lambda c: '#' + ''.join(f'{round(max(0, min(255, v))):02x}' for v in c)
@@ -33,9 +34,8 @@ lin = lambda v: v/12.92 if v <= .03928 else ((v+.055)/1.055)**2.4
 lum = lambda c: luma([lin(v/255) for v in c])
 
 
-def resolve(dye, opacity, low=.30):
-    """space_theme.h Resolve: (light, dark) of a Space."""
-    c = unhex(dye)
+def resolve(c, opacity=.5, low=.30):
+    """space_theme.h Resolve: (light, dark) of a Space. A new Space has strength 0.5 (space_colors.cc)."""
     k = max(0, min(1, (opacity-low)/(.8-low)))
     al = .2 + .68*k*k
     light = mix([255]*3, c, al)
@@ -75,16 +75,33 @@ dist = lambda a, b, kind: 100*math.dist(oklab(a, kind), oklab(b, kind))
 def grounds(mode):
     i = 0 if mode == 'light' else 1
     g = {'ground': unhex(BASE['ground'][i])}
-    g.update({k: resolve(*v)[i] for k, v in CLOTH.items()})
+    g['sail'] = unhex(BASE['sail'][i])
+    g.update({k: resolve(unhex(v))[i] for k, v in CLOTH.items()})
     return g
 
 
 def fills(bg, mode):
-    """The surfaces that text sits on, flattened over a cloth. The same mixes are in tokens-lift.css."""
+    """The surfaces that text sits on, flattened over a cloth."""
     i = 0 if mode == 'light' else 1
     ink, sail = unhex(BASE['ink'][i]), unhex(BASE['sail'][i])
-    return {'cloth': bg, 'field': mix(bg, ink, .07 if i == 0 else .12), 'hover': mix(bg, ink, .08 if i == 0 else .11),
+    return {'cloth': bg, 'field': mix(bg, ink, FILL['element-bg'][i]), 'hover': mix(bg, ink, FILL['hover-bg'][i]),
             'active': mix(bg, sail, .92) if i == 0 else mix(bg, ink, .20), 'chosen': mix(bg, sail, .55) if i == 0 else mix(bg, ink, .15)}
+
+
+def any_color():
+    """The smallest contrast of text and quiet text over every color that a person can have: 13 steps per channel, 6 strengths."""
+    steps = [min(255, v * 21.25) for v in range(13)]
+    out = {}
+    for mode, i in (('light', 0), ('dark', 1)):
+        ink = unhex(BASE['ink'][i])
+        rows = []
+        for c in itertools.product(steps, repeat=3):
+            for strength in (.3, .4, .5, .6, .7, .8):
+                fl = fills(resolve(c, strength)[i], mode)
+                rows.append((min(cr(mix(v, ink, INK_A), v) for v in fl.values()),
+                             min(cr(mix(fl[k], ink, SOFT), fl[k]) for k in ('cloth', 'hover')), tohex(c), strength))
+        out[mode] = min(rows)[:1] + min((r[1:] for r in rows))
+    return out
 
 
 def tables():
@@ -97,7 +114,7 @@ def tables():
         for name, bg in grounds(mode).items():
             fl = fills(bg, mode)
             t = [cr(mix(v, ink, INK_A), v) for v in fl.values()]
-            q = [cr(mix(fl[k], ink, INK_A*SOFT), fl[k]) for k in ('cloth', 'hover')]
+            q = [cr(mix(fl[k], ink, SOFT), fl[k]) for k in ('cloth', 'hover')]
             x = [cr(flame, bg)]
             r = [cr(sky, fl[k]) for k in ('cloth', 'active')]
             w = min(t+q+x)
@@ -106,9 +123,11 @@ def tables():
             out.append(f'| {name} | `{tohex(bg)}` | ' + ' | '.join(cell(v) for v in t+q+x+r) + ' |')
         out.append(f'\nText on the main button: {cr(unhex(BASE["on-sky"][i]), sky):.1f}. Ink on sun: {cr(unhex(BASE["ink"][0]), unhex(BASE["sun"][i])):.1f}.')
     out.append(f'\nSmallest text contrast in both modes: **{worst:.2f}** (needed: 4.5).')
+    for mode, (text, quiet, color, strength) in any_color().items():
+        out.append(f'\nAny other Space color in {mode}: text {text:.2f} or more, quiet text {quiet:.2f} or more (at `{color}`, strength {strength}).')
     out += ['\n**Color blindness.** Distance between two cloths (OKLab x 100). Under 2 is hard to tell apart side by side.\n',
             '| Vision | Light: closest pair | Distance | Dark: closest pair | Distance | Dyes: closest pair | Distance |', '|---|---|---:|---|---:|---|---:|']
-    sets = [{k: v for k, v in grounds(m).items() if k != 'ground'} for m in ('light', 'dark')] + [{k: unhex(v[0]) for k, v in CLOTH.items()}]
+    sets = [{k: v for k, v in grounds(m).items() if k in CLOTH} for m in ('light', 'dark')] + [{k: unhex(v) for k, v in CLOTH.items()}]
     for kind in CVD:
         row = []
         for g in sets:
@@ -118,11 +137,12 @@ def tables():
     out += ['\nAll pairs, smallest distance over the four kinds of vision (light above, dark below):\n', '| | ' + ' | '.join(CLOTH) + ' |', '|---|' + '---:|'*len(CLOTH)]
     for r, a in enumerate(CLOTH):
         out.append(f'| {a} | ' + ' | '.join('' if a == b else f'{min(dist(sets[0 if c > r else 1][a], sets[0 if c > r else 1][b], k) for k in CVD):.1f}' for c, b in enumerate(CLOTH)) + ' |')
+    assert worst >= 4.5, worst
     return '\n'.join(out)
 
 
 if __name__ == '__main__':
     if '--json' in sys.argv:
-        print(json.dumps({k: dict(dye=v[0], light=tohex(resolve(*v)[0]), dark=tohex(resolve(*v)[1])) for k, v in CLOTH.items()}, indent=1))
+        print(json.dumps({k: dict(dye=v, light=tohex(resolve(unhex(v))[0]), dark=tohex(resolve(unhex(v))[1])) for k, v in CLOTH.items()}, indent=1))
     else:
         print(tables())
