@@ -525,6 +525,23 @@ function buildPanesOnce(): void {
     syncCard.appendChild(syncRow);
     pane.appendChild(syncCard);
 
+    const importCard = el('div', 'card');
+    const importRow = el('div', 'setting-row');
+    importRow.dataset['searchText'] = 'import browser bookmarks history tabs spaces';
+    const importText = el('div', 'row-text');
+    importText.append(
+        el('span', 'row-label', 'Import from another browser'),
+        el('span', 'row-desc', 'Bring over bookmarks. Some browsers also have a sidebar and history.'));
+    const importBtn = el('button', 'pill-btn', 'Import...');
+    importBtn.id = 'general-import-btn';
+    importBtn.type = 'button';
+    importBtn.addEventListener('click', () => {
+      void runCommand(handler, 'settings.open_import');
+    });
+    importRow.append(importText, importBtn);
+    importCard.appendChild(importRow);
+    pane.appendChild(importCard);
+
     const startupCard = el('div', 'card');
     startupCard.appendChild(el('div', 'card-title', 'Startup'));
     startupCard.appendChild(makeToggleRow(

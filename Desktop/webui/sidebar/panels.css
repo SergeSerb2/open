@@ -579,6 +579,42 @@ kbd {
   padding-inline-start: 30px;
 }
 
+.part {
+  display: grid;
+  gap: 4px;
+  text-align: start;
+}
+
+.part span,
+ .note { font-size: 13px; }
+
+.wizard .part[aria-checked=true] {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.part[aria-checked=true] strong::after { content: ' ✓'; }
+
+.wizard .note {
+  margin: 6px 0 0;
+  width: min(320px, 100%);
+}
+
+.wizard progress {
+  width: min(320px, 100%);
+  accent-color: var(--accent);
+}
+
+.wizard h2,
+ .wizard ul {
+  width: min(360px, 100%);
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.wizard ul { padding-inline-start: 18px; }
+
 .theme-picker {
   display: flex;
   flex-wrap: wrap;

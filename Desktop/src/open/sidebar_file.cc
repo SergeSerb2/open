@@ -192,24 +192,25 @@ SidebarFile* SidebarFile::Get(base::SupportsUserData* profile) {
   return static_cast<SidebarFile*>(profile->GetUserData(kKey));
 }
 
-void SidebarFile::Write(base::DictValue document) {
+bool SidebarFile::Write(base::DictValue document) {
   document.Set("version", kVersion);
   if (document_ && *document_ == document)
-    return;
+    return true;
   if (!Valid(document)) {
     // Never replace a good file with one that the next start would reject.
     LOG(ERROR) << "Refused to save an inconsistent sidebar";
-    return;
+    return false;
   }
   auto json = base::WriteJson(document).value();
   document_ = std::move(document);
   if (!writable_) {
     LOG(ERROR) << "Cannot save the sidebar over a damaged file";
-    return;
+    return true;
   }
   runner_->PostTask(FROM_HERE,
                     base::BindOnce(&WriteCopies, path_, std::move(json),
                                    std::exchange(good_, true)));
+  return true;
 }
 
 }  // namespace open_desktop

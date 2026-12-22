@@ -32,8 +32,9 @@ class SidebarFile : public base::SupportsUserData::Data {
   // False only for a profile that no store was ever written for.
   bool found() const { return found_; }
   const std::optional<base::DictValue>& document() const { return document_; }
-  // Replaces the file on a sequence that blocks shutdown.
-  void Write(base::DictValue document);
+  // Replaces the file on a sequence that blocks shutdown. Returns false and
+  // keeps the old document if the new one is inconsistent.
+  bool Write(base::DictValue document);
 
  private:
   explicit SidebarFile(base::FilePath path);

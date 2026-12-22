@@ -125,6 +125,12 @@ source_set("tab_actions") {
     "space_routing.h",
     "tab_actions.cc",
     "tab_actions.h",
+    "moz_lz4.cc",
+    "moz_lz4.h",
+    "zen_import.cc",
+    "zen_import.h",
+    "zen_profile.cc",
+    "zen_profile.h",
   ]
   public_deps = [ ":tab_data" ]
   deps = [
@@ -138,7 +144,15 @@ source_set("tab_actions") {
     "//crypto",
     "//chrome/browser/ui:simple_message_box_headers",
     "//chrome/browser/bookmarks",
+    "//chrome/browser/favicon",
+    "//chrome/browser/history",
     "//components/bookmarks/browser",
+    "//components/favicon/content",
+    "//components/favicon/core",
+    "//components/favicon_base",
+    "//components/history/core/browser",
+    "//sql",
+    "//url",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui:browser_commands",

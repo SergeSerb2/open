@@ -353,7 +353,7 @@ std::vector<BrowserWindowInterface*> SidebarStore::Windows() const {
 
 void SidebarStore::Update() {
   // Windows close one at a time on quit. WindowClosing() saved them together.
-  if (browser_shutdown::IsTryingToQuit() || waiting_for_session_)
+  if (browser_shutdown::IsTryingToQuit() || waiting_for_session_ || adding_)
     return;
   const auto windows = Windows();
   // A strip that is empty, moving or restoring reports a change when it ends.
@@ -454,12 +454,42 @@ void SidebarStore::WindowClosing(BrowserWindowInterface* window) {
   // Another synced window takes the tabs, except on quit.
   if (windows.size() > 1 && !browser_shutdown::IsTryingToQuit())
     return;
-  if (std::ranges::none_of(windows, [](Window* other) {
+  if (!adding_ && std::ranges::none_of(windows, [](Window* other) {
         return WindowSpaces::From(other).restoring();
       }))
     Save(windows);
   seeded_ = false;
   timer_.Stop();
+}
+
+bool SidebarStore::Add(BrowserWindowInterface* window, const Dict& items) {
+  const auto windows = Windows();
+  if (!seeded_ || adding_ || !std::ranges::contains(windows, window) ||
+      std::ranges::any_of(windows, [](Window* other) {
+        const auto& spaces = WindowSpaces::From(other);
+        return spaces.restoring() || spaces.transferring();
+      }))
+    return false;
+  Save(windows);
+  if (!document())
+    return false;
+  auto merged = document()->Clone();
+  for (auto key : {"spaces", "folders", "tabs", "order"}) {
+    for (const auto& row : *items.FindList(key))
+      merged.FindList(key)->Append(row.Clone());
+  }
+  if (!SidebarFile::Get(profile_)->Write(std::move(merged)))
+    return false;
+  adding_ = true;
+  WindowSpaces::From(window).AdoptNew(window, *document());
+  return true;
+}
+
+void SidebarStore::FinishAdd(bool complete) {
+  adding_ = false;
+  if (!complete)
+    seeded_ = false;
+  Changed();
 }
 
 void SidebarStore::ReadLastSession() {
