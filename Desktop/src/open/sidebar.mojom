@@ -142,6 +142,7 @@ struct SidebarModel {
   array<string> calendar_pills;
   string calendar_anchor;
   bool calendar_prompt;
+  int32 calendar_reminder_minutes;
   map<string, string> calendar_contexts;
   bool media_bar_visible;
   array<MediaCard> media_cards;
@@ -315,6 +316,13 @@ interface Sidebar {
   RespondIntegrationOffer(string service, bool accept);
 FetchAgenda(string id, string dates, string zone) => (string status, string html);
   OpenEvent(string id, string event_id);
+  OpenMeeting(string id, string meeting_url);
+  NotifyCalendarEvent(string id,
+                      string event_key,
+                      string title,
+                      string body,
+                      string event_id,
+                      string meeting_url);
   SetPill(string id, bool enabled);
   UnloadOtherSpaces();
   ImportFile(string source, string json) => (bool accepted);

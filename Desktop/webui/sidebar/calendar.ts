@@ -11,6 +11,7 @@ interface Appointment {
   start: number;
   end: number;
   allDay: boolean;
+  meetingUrl: string;
 }
 interface Schedule {
   status: string;
@@ -20,6 +21,71 @@ interface Schedule {
 
 const minute = 60000;
 const clock = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
+const meetingHost =
+    /^(?:meet\.google\.com|(?:[a-z0-9-]+\.)?zoom\.us|teams\.microsoft\.com|teams\.live\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si|whereby\.com|hangouts\.google\.com)$/i;
+
+function safeMeetingUrl(raw: string): string {
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== 'https:' || url.username || url.password) {
+      return '';
+    }
+    return meetingHost.test(url.hostname) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function findMeetingUrl(row: Element): string {
+  const roots: Element[] = [row];
+  const next = row.nextElementSibling;
+  if (next && !next.matches('tr.event')) {
+    roots.push(next);
+  }
+  for (const root of roots) {
+    for (const link of root.querySelectorAll('a[href]')) {
+      if (link.classList.contains('event-link')) {
+        continue;
+      }
+      const matched = safeMeetingUrl(link.getAttribute('href') ?? '');
+      if (matched) {
+        return matched;
+      }
+    }
+    const text = root.textContent ?? '';
+    for (const match of text.matchAll(/https:\/\/[^\s<>"')]+/g)) {
+      const matched = safeMeetingUrl(match[0]);
+      if (matched) {
+        return matched;
+      }
+    }
+  }
+  return '';
+}
+
+function videoIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const body = document.createElementNS(ns, 'rect');
+  body.setAttribute('x', '1.75');
+  body.setAttribute('y', '4');
+  body.setAttribute('width', '8.5');
+  body.setAttribute('height', '8');
+  body.setAttribute('rx', '1.5');
+  const lens = document.createElementNS(ns, 'path');
+  lens.setAttribute('d', 'M10.25 7l4-2.25v6.5l-4-2.25z');
+  svg.append(body, lens);
+  return svg;
+}
 
 function dateKey(day: Date) {
   return String(day.getFullYear()) + String(day.getMonth() + 1).padStart(2, '0') +
@@ -56,25 +122,36 @@ function parseAgenda(html: string, day: Date): Appointment[] {
       const next = new Date(times.length ? end : start);
       end = next.setDate(next.getDate() + 1);
     }
-    unique.set((eid || title) + '|' + start, {title, eid, start, end, allDay: !times.length});
+    unique.set((eid || title) + '|' + start, {
+      title,
+      eid,
+      start,
+      end,
+      allDay: !times.length,
+      meetingUrl: findMeetingUrl(row),
+    });
   }
   return [...unique.values()].sort((a, b) => a.start - b.start);
 }
 
 export class Calendar {
   private schedules = new Map<string, Schedule>();
+  private reminded = new Set<string>();
   private contexts: Record<string, string> = {};
   private pills: string[] = [];
   private anchor = '';
+  private reminderMinutes = 5;
   private timer = 0;
 
   constructor(private sidebar: SidebarRemote, private panel: HTMLElement,
               private findTab: (id: string) => HTMLElement|null) {}
 
-  update(contexts: Record<string, string>, pills: string[], anchor: string) {
+  update(contexts: Record<string, string>, pills: string[], anchor: string,
+         reminderMinutes = 5) {
     this.contexts = contexts;
     this.pills = pills;
     this.anchor = anchor;
+    this.reminderMinutes = reminderMinutes;
     const active = new Set(Object.values(contexts));
     for (const key of this.schedules.keys()) {
       if (!active.has(key)) {
@@ -120,12 +197,41 @@ export class Calendar {
     this.render();
   }
 
+  private checkReminders(now: number) {
+    if (this.reminderMinutes <= 0) {
+      return;
+    }
+    const leadMs = this.reminderMinutes * minute;
+    for (const [id, key] of Object.entries(this.contexts)) {
+      const events = this.schedules.get(key)?.events ?? [];
+      for (const event of events) {
+        if (event.allDay) {
+          continue;
+        }
+        const remaining = event.start - now;
+        if (remaining <= 0 || remaining > leadMs) {
+          continue;
+        }
+        const eventKey = `${key}|${event.eid || event.title}|${event.start}`;
+        if (this.reminded.has(eventKey)) {
+          continue;
+        }
+        this.reminded.add(eventKey);
+        const mins = Math.max(1, Math.round(remaining / minute));
+        const body = `Starts in ${mins} ${mins === 1 ? 'minute' : 'minutes'} (${clock.format(event.start)})`;
+        this.sidebar.notifyCalendarEvent(
+            id, eventKey, event.title, body, event.eid, event.meetingUrl);
+      }
+    }
+  }
+
   private render() {
     for (const badge of document.querySelectorAll('.calendar-countdown')) {
       badge.parentElement!.removeAttribute('countdown');
       badge.remove();
     }
     const now = Date.now();
+    this.checkReminders(now);
     for (const [id, key] of Object.entries(this.contexts)) {
       const tab = this.findTab(id);
       const events = this.schedules.get(key)?.events ?? [];
@@ -163,6 +269,20 @@ export class Calendar {
       return control;
     };
     const open = (eid: string) => this.sidebar.openEvent(this.anchor, eid);
+    const joinButton = (event: Appointment, parent: HTMLElement) => {
+      const join = document.createElement('button');
+      join.type = 'button';
+      join.className = 'calendar-join';
+      join.setAttribute('aria-label', `Join ${event.title}`);
+      join.title = `Join ${event.title}`;
+      join.append(videoIcon(), 'Join');
+      join.onclick = e => {
+        e.stopPropagation();
+        this.sidebar.openMeeting(this.anchor, event.meetingUrl);
+      };
+      parent.append(join);
+      return join;
+    };
     if (schedule.status === 'sign-in') {
       button('Sign in to Google Calendar', () => open('home'));
     } else if (schedule.status === 'failed') {
@@ -184,11 +304,19 @@ export class Calendar {
       grid.append(tick);
     }
     const columns: number[] = [];
-    const blocks: HTMLButtonElement[] = [];
+    const blocks: HTMLElement[] = [];
     for (const event of schedule.events) {
       const click = () => open(event.eid || 'home');
       if (event.allDay || event.start >= end || event.end <= start) {
-        button((event.allDay ? '' : clock.format(event.start) + ' ') + event.title, click);
+        if (event.meetingUrl) {
+          const row = document.createElement('div');
+          row.className = 'calendar-event-row';
+          button((event.allDay ? '' : clock.format(event.start) + ' ') + event.title, click, row);
+          joinButton(event, row);
+          panel.append(row);
+        } else {
+          button((event.allDay ? '' : clock.format(event.start) + ' ') + event.title, click);
+        }
         continue;
       }
       let column = columns.findIndex(until => until <= event.start);
@@ -196,12 +324,19 @@ export class Calendar {
         column = columns.length;
       }
       columns[column] = event.end;
-      const block = button(event.title, click, grid);
-      block.title = clock.format(event.start) + ' – ' + clock.format(event.end);
+      const block = document.createElement('div');
+      block.className = 'calendar-block';
+      const openBtn = button(event.title, click, block);
+      openBtn.className = 'calendar-block-open';
+      openBtn.title = clock.format(event.start) + ' – ' + clock.format(event.end);
+      if (event.meetingUrl) {
+        joinButton(event, block);
+      }
       const top = Math.max(start, event.start);
       block.style.top = (top - start) / (end - start) * 100 + '%';
       block.style.height = (Math.min(end, event.end) - top) / (end - start) * 100 + '%';
       block.style.setProperty('--column', String(column));
+      grid.append(block);
       blocks.push(block);
     }
     if (schedule.status === 'events' || blocks.length) {

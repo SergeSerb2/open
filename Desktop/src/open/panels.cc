@@ -323,6 +323,7 @@ constexpr Setting kSettings[] = {
     {"search", "search", "Manage search engines"},
     {"integrations", "integrations-calendar", "Google Calendar",
      "open.integrations.google_calendar.enabled"},
+    {"integrations", "integrations-calendar-reminder", "Meeting reminder"},
     {"integrations", "integrations-github", "GitHub",
      "open.integrations.github.enabled"},
     {"language", "app-language", "Display language"},
@@ -868,6 +869,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch("open.device_sync.normal_tabs");
     watch("open.pinned.close_behavior");
     watch("open.integrations.enabled");
+    watch("open.integrations.google_calendar.reminder_minutes");
     watch(universal_optout::prefs::kUniversalOptOutEnabled);
     if (auto* local = g_browser_process->local_state()) {
       local_changes_.Init(local);
@@ -1941,6 +1943,9 @@ std::string Panel::BuildSettingsPayload() const {
   p.Set("calendar_enabled",
         integrations_enabled &&
             prefs()->GetBoolean("open.integrations.google_calendar.enabled"));
+  p.Set("calendar_reminder_minutes",
+        prefs()->GetInteger(
+            "open.integrations.google_calendar.reminder_minutes"));
   p.Set("github_enabled",
         prefs()->GetBoolean("open.integrations.github.enabled"));
   p.Set("default_external_route",
@@ -3493,6 +3498,12 @@ void Panel::HandleSettingsCommand(const std::string& action,
         prefs()->SetBoolean("open.integrations.enabled", true);
         prefs()->SetBoolean("open.integrations.google_calendar.prompted", true);
       }
+    } else if (*key == "calendar_reminder_minutes" && val->is_int()) {
+      const int mins = val->GetInt();
+      if (mins != 0 && mins != 1 && mins != 5 && mins != 10)
+        return std::move(callback).Run(JsonError("invalid-value"));
+      prefs()->SetInteger("open.integrations.google_calendar.reminder_minutes",
+                          mins);
     } else if (*key == "github_enabled" && val->is_bool()) {
       const bool enable = val->GetBool();
       prefs()->SetBoolean("open.integrations.github.enabled", enable);

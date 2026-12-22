@@ -56,6 +56,7 @@ interface SettingsPrefs {
   pinned_close_behavior: string;
   integrations_enabled: boolean;
   calendar_enabled: boolean;
+  calendar_reminder_minutes?: number;
   github_enabled?: boolean;
   default_external_route: string;
   little_shortcut: string;
@@ -1235,6 +1236,30 @@ function buildPanesOnce(): void {
     calRow.id = 'row-integrations-calendar';
     calRow.dataset['searchText'] += ' integrations google calendar meetings agenda events';
     calCard.appendChild(calRow);
+
+    const remRow = el('div', 'setting-row');
+    remRow.id = 'row-calendar-reminder';
+    remRow.dataset['dependsOn'] = 'calendar_enabled';
+    remRow.dataset['searchText'] =
+        'integrations google calendar meeting reminder notification off 1 5 10 minutes before';
+    const remText = el('div', 'row-text');
+    remText.appendChild(el('span', 'row-label', 'Meeting reminder'));
+    remText.appendChild(el('span', 'row-desc',
+        'Send a notification before an upcoming meeting starts.'));
+    const remSel = el('select', 'pill-select');
+    remSel.id = 'pref-calendar-reminder';
+    remSel.setAttribute('aria-label', 'Meeting reminder');
+    for (const [val, label] of [
+      ['0', 'Off'],
+      ['1', '1 minute before'],
+      ['5', '5 minutes before'],
+      ['10', '10 minutes before'],
+    ] as const) {
+      remSel.append(new Option(label, val));
+    }
+    remSel.addEventListener('change', () => setPref('calendar_reminder_minutes', Number(remSel.value)));
+    remRow.append(remText, remSel);
+    calCard.appendChild(remRow);
     pane.appendChild(calCard);
 
     const ghCard = el('div', 'card');
@@ -2376,6 +2401,9 @@ function syncControls(): void {
     const sw = row.querySelector<HTMLButtonElement>('button.switch');
     if (sw)
       sw.disabled = off;
+    const sel = row.querySelector<HTMLSelectElement>('select');
+    if (sel)
+      sel.disabled = off;
   }
 
   // General specifics
@@ -2427,6 +2455,9 @@ function syncControls(): void {
   const archiveHours = document.getElementById('pref-archive-hours') as HTMLSelectElement | null;
   if (archiveHours)
     archiveHours.value = String(p.archive_hours);
+  const calReminder = document.getElementById('pref-calendar-reminder') as HTMLSelectElement | null;
+  if (calReminder)
+    calReminder.value = String(p.calendar_reminder_minutes ?? 5);
 
   // Links specifics
   const littleExt = document.getElementById('pref-little-external');

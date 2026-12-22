@@ -89,6 +89,13 @@ class SidebarOverlayDelegate {
   // See basics.h.
   virtual void AttemptMove(std::string_view move,
                            content::WebContents* page) = 0;
+  virtual void OpenMeetingUrl(const std::string& tab_id, const GURL& url) = 0;
+  virtual void NotifyCalendarEvent(const std::string& tab_id,
+                                   const std::string& event_key,
+                                   const std::string& title,
+                                   const std::string& body,
+                                   const std::string& event_id,
+                                   const GURL& meeting_url) = 0;
 
  protected:
   virtual ~SidebarOverlayDelegate() = default;

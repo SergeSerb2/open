@@ -19,6 +19,11 @@
 #include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
+#include "ui/base/models/image_model.h"
+#include "ui/message_center/public/cpp/notification.h"
+#include "ui/message_center/public/cpp/notification_delegate.h"
+#include "ui/message_center/public/cpp/notification_types.h"
+#include "ui/message_center/public/cpp/notifier_id.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/controls/label.h"
 #if BUILDFLAG(IS_WIN)
@@ -37,6 +42,9 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 #include "chrome/browser/download/offline_item_utils.h"
+#include "chrome/browser/notifications/notification_display_service.h"
+#include "chrome/browser/notifications/notification_display_service_factory.h"
+#include "chrome/browser/notifications/notification_handler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -1373,6 +1381,94 @@ class Host : public views::View,
   void AttemptMove(std::string_view move,
                    content::WebContents* page) override {
     open_desktop::AttemptMove(window(), move, page);
+  }
+  void OpenMeetingUrl(const std::string& tab_id, const GURL& url) override {
+    if (!url.is_valid() || !url.SchemeIs("https") || url.has_username() ||
+        url.has_password()) {
+      return;
+    }
+    NavigateParams params(window(), url, ui::PAGE_TRANSITION_LINK);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    if (auto* tab = OpenTabData::Find(window()->GetProfile(), tab_id)) {
+      params.open_container = OpenTabData::From(tab).container();
+    }
+    Navigate(&params);
+  }
+  void NotifyCalendarEvent(const std::string& tab_id,
+                           const std::string& event_key,
+                           const std::string& title,
+                           const std::string& body,
+                           const std::string& event_id,
+                           const GURL& meeting_url) override {
+    auto* profile = window()->GetProfile();
+    if (!profile || profile->IsOffTheRecord() ||
+        !MarkCalendarReminderSent(profile, event_key)) {
+      return;
+    }
+    auto* service = NotificationDisplayServiceFactory::GetForProfile(profile);
+    if (!service) {
+      return;
+    }
+    message_center::RichNotificationData rich;
+    const bool has_meeting = meeting_url.is_valid() &&
+                             meeting_url.SchemeIs("https") &&
+                             !meeting_url.has_username() &&
+                             !meeting_url.has_password();
+    if (has_meeting) {
+      rich.buttons.emplace_back(u"Join");
+    }
+    auto on_click = base::BindRepeating(
+        [](base::WeakPtr<BrowserWindowInterface> weak_win, std::string tid,
+           std::string eid, GURL meet_url,
+           std::optional<int> button_index) {
+          auto* win = weak_win.get();
+          if (!win) {
+            return;
+          }
+          if (button_index.has_value() && *button_index == 0 &&
+              meet_url.is_valid()) {
+            NavigateParams params(win, meet_url, ui::PAGE_TRANSITION_LINK);
+            params.disposition =
+                ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+            if (auto* cal_tab = OpenTabData::Find(win->GetProfile(), tid)) {
+              params.open_container = OpenTabData::From(cal_tab).container();
+            }
+            Navigate(&params);
+            return;
+          }
+          if (auto* cal_tab = OpenTabData::Find(win->GetProfile(), tid);
+              cal_tab && CalendarAnchor(cal_tab)) {
+            ActivateTab(cal_tab);
+            if (!eid.empty()) {
+              GURL ev_url("https://calendar.google.com/calendar/u/" +
+                          CalendarSlot(cal_tab) + "/r/eventedit/" + eid);
+              cal_tab->GetContents()->GetController().LoadURL(
+                  ev_url, content::Referrer(), ui::PAGE_TRANSITION_LINK,
+                  std::string());
+            }
+            return;
+          }
+          if (meet_url.is_valid()) {
+            NavigateParams params(win, meet_url, ui::PAGE_TRANSITION_LINK);
+            params.disposition =
+                ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+            Navigate(&params);
+          }
+        },
+        window()->GetWeakPtr(), tab_id, event_id,
+        has_meeting ? meeting_url : GURL());
+    message_center::NotifierId notifier_id(
+        message_center::NotifierType::SYSTEM_COMPONENT,
+        "open_calendar_reminder");
+    message_center::Notification notification(
+        message_center::NOTIFICATION_TYPE_SIMPLE,
+        "open-calendar-reminder:" + event_key, base::UTF8ToUTF16(title),
+        base::UTF8ToUTF16(body), ui::ImageModel(), u"Google Calendar",
+        GURL("https://calendar.google.com"), std::move(notifier_id), rich,
+        base::MakeRefCounted<message_center::HandleNotificationClickDelegate>(
+            std::move(on_click)));
+    service->Display(NotificationHandler::Type::TRANSIENT, notification,
+                     nullptr);
   }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }

@@ -323,6 +323,8 @@ class SidebarUI::Handler
     pref_registrar_.Add("open.integrations.enabled", on_pref);
     pref_registrar_.Add("open.integrations.google_calendar.enabled", on_pref);
     pref_registrar_.Add("open.integrations.google_calendar.prompted", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.reminder_minutes",
+                        on_pref);
     pref_registrar_.Add("open.integrations.github.enabled", on_pref);
     pref_registrar_.Add("open.integrations.github.prompted", on_pref);
     SendModel();
@@ -449,6 +451,9 @@ class SidebarUI::Handler
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
         panel.FindBool("open").value() && !panel.FindBool("prompted").value();
+    model->calendar_reminder_minutes =
+        window_->GetProfile()->GetPrefs()->GetInteger(
+            "open.integrations.google_calendar.reminder_minutes");
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       auto entry = mojom::Space::New(
@@ -703,6 +708,51 @@ class SidebarUI::Handler
     ActivateTab(tab);
     tab->GetContents()->GetController().LoadURL(
         url, content::Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+  }
+  void OpenMeeting(const std::string& id,
+                   const std::string& meeting_url) override {
+    auto* tab = EnabledAnchor(id);
+    GURL url(meeting_url);
+    if (!tab || spaces().calendar_anchor != id || !url.is_valid() ||
+        !url.SchemeIs("https") || url.has_username() || url.has_password())
+      return;
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->OpenMeetingUrl(id, url);
+    }
+  }
+  void NotifyCalendarEvent(const std::string& id,
+                           const std::string& event_key,
+                           const std::string& title,
+                           const std::string& body,
+                           const std::string& event_id,
+                           const std::string& meeting_url) override {
+    auto* tab = EnabledAnchor(id);
+    if (!tab || event_key.empty() || title.empty())
+      return;
+    const int mins = window_->GetProfile()->GetPrefs()->GetInteger(
+        "open.integrations.google_calendar.reminder_minutes");
+    if (mins <= 0)
+      return;
+    if (!base::ContainsOnlyChars(
+            event_id,
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_="
+            "-")) {
+      return;
+    }
+    GURL parsed_meeting;
+    if (!meeting_url.empty()) {
+      GURL candidate(meeting_url);
+      if (candidate.is_valid() && candidate.SchemeIs("https") &&
+          !candidate.has_username() && !candidate.has_password()) {
+        parsed_meeting = std::move(candidate);
+      }
+    }
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->NotifyCalendarEvent(id, event_key, title, body, event_id,
+                                    parsed_meeting);
+    }
   }
 
   void FetchAgenda(const std::string& id,

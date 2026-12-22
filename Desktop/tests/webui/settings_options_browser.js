@@ -80,6 +80,7 @@ const state = globalThis.state = {
     pinned_close_behavior: 'reset-unload-switch',
     integrations_enabled: false,
     calendar_enabled: false,
+    calendar_reminder_minutes: 5,
     github_enabled: false,
     default_external_route: 's1',
     little_shortcut: '',
