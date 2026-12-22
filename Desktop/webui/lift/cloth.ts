@@ -24,6 +24,7 @@ export class Cloth {
   private states: Target[];
   private move: Program|undefined;
   private relax: Program|undefined;
+  private moves = false;
 
   constructor(private device: Device, private name: string, readonly weave: Weave) {
     const {gl} = device, {columns, rows} = weave;
@@ -70,13 +71,16 @@ void main() {
   vec4 here = texelFetch(uRest, ivec2(c.y, 0), 0);
   pull = vec3(0.);
   held = .001;
+  // Near the crown there is more cloth than way. It gathers without a push,
+  // or it would fold at each row of points.
+  float stiff = 1. - smoothstep(9., 14., here.y);
   if (p.w > 0.) {
     for (int i = 0; i < 4; i++) {
       ivec2 s = ivec2(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0);
-      thread(c, s, p, here, i < 2 ? .35 : .03);
-      thread(c, s * 2, p, here, i < 2 ? .12 : .04);
+      thread(c, s, p, here, i < 2 ? .35 : .03 * stiff);
+      thread(c, s * 2, p, here, i < 2 ? .12 : .04 * stiff);
       thread(c, s * 7, p, here, 0.);
-      thread(c, ivec2(i < 2 ? 1 : -1, (i & 1) == 0 ? 1 : -1), p, here, .08);
+      thread(c, ivec2(i < 2 ? 1 : -1, (i & 1) == 0 ? 1 : -1), p, here, .08 * stiff);
     }
   }
   outPoint = vec4(p.xyz + pull * (1.35 / max(held, 3.)), p.w);
@@ -85,6 +89,11 @@ void main() {
 
   get texture(): WebGLTexture {
     return this.states[0]!.texture;
+  }
+
+  get awake(): boolean {
+    const {parallel} = this.device;
+    return this.moves ||= !!this.move?.ready(parallel) && !!this.relax?.ready(parallel);
   }
 
   // Puts every point at its place in a start shape. The program writes outPoint.
@@ -96,8 +105,12 @@ void main() {
     }
   }
 
+  // Until the two passes are ready, the cloth keeps its shape.
   step(values: Parameters<Program['use']>[0], rounds: number) {
     const {device} = this;
+    if (!this.awake) {
+      return;
+    }
     const [now, before, a, b] = this.states as [Target, Target, Target, Target];
     device.into(a);
     this.move!.use({...values, uNow: now.texture, uBefore: before.texture, uRest: this.rest});

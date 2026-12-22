@@ -76,6 +76,7 @@ export class Lift {
   private wordsPass: Program|undefined;
   private away: Away|undefined;
   private gone = false;
+  private left: Generator<void, void>|undefined;
   private sheet: Grid;
   private farSheet: Grid;
   private disc: Grid;
@@ -145,34 +146,52 @@ export class Lift {
     await device.drawn();
   }
 
-  // Builds the world outside, one piece in each frame. The driver makes a pass
-  // ready when it draws for the first time. That happens here, not in the film.
+  // Does one piece of the work that is left, before a frame. A piece can hold
+  // up the picture on a computer that never drew it before. So the page calls
+  // this while nothing moves much. False means that all is ready.
+  work(): boolean {
+    this.left ??= this.pieces();
+    return !this.left.next().done;
+  }
+
+  // Does all of the work that is left, one piece in each frame.
   async complete() {
-    const {canvas, device, weather} = this;
-    if (this.gone) {
-      return;
-    }
-    this.cloth.wake();
-    this.frame(STEP);
-    const work = build(device, this.quad, WIDE * canvas.height / canvas.width);
-    let made = work.next();
-    while (!made.done) {
+    while (!this.gone && this.work()) {
+      this.frame(0);
       await nextFrame();
-      if (this.gone) {
-        return;
-      }
-      made = work.next();
     }
-    this.away = made.value;
-    const {shown} = this;
+  }
+
+  // False while the cloth still stands in its first shape.
+  get awake(): boolean {
+    return this.cloth.awake;
+  }
+
+  private *pieces(): Generator<void, void> {
+    const {canvas, device} = this;
+    this.cloth.wake();
+    while (!device.ready()) {
+      yield;
+    }
+    this.cloth.step(this.air(), 1);
+    yield;
     this.wordsPass = device.program('words', WORDS_VERTEX, WORDS);
-    this.away.step(this.touching(1), weather, 0);
-    this.drawOutside(this.away);
-    this.shown = 1;
-    this.drawInside();
-    this.shown = shown;
-    this.drawInside();
-    await nextFrame();
+    while (!device.ready()) {
+      yield;
+    }
+    // Draws the empty words once.
+    this.shown = this.shown || -.001;
+    yield;
+    const away = yield* build(device, this.quad, WIDE * canvas.height / canvas.width);
+    away.step(this.touching(1), this.weather, 0);
+    yield;
+    away.drawSky(this.look());
+    for (const pass of away.passes(this.look())) {
+      yield;
+      device.into(null, canvas.width, canvas.height);
+      pass();
+    }
+    this.away = away;
   }
 
   // The new colors run along the cloth, from the person to the crown.

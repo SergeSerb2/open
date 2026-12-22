@@ -126,40 +126,71 @@ export class Away {
     device.fill();
   }
 
+  draw(look: Look) {
+    this.passes(look).forEach(pass => pass());
+  }
+
+  // The driver makes a pass ready when it draws for the first time, and that
+  // costs a frame. So each pass can also draw alone, before it is needed.
   // The front comes first and the sky last, so that hidden parts cost nothing.
-  draw({weather: w, eye, time, size, shared}: Look) {
+  passes({weather: w, eye, time, size, shared}: Look): Array<() => void> {
     const {device, device: {gl}, parts, tall} = this;
+    const rigging = this.rigging(time, tall, w.lean);
     const common = {
       ...shared, uSunward: SUNWARD, uDaylight: [1.32, 1.08, .79], uExposure: 1, uTime: time,
       uFlame: scale([1, .46, .12], w.flame * 3.4 + .25), uHull: HULL,
     };
-    gl.enable(gl.DEPTH_TEST);
-    parts.sheet.use({
-      ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: this.page, uCalm: w.calm, uSpan: [WIDE, tall],
-      uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
-    device.draw(this.sheet);
-    const rigging = this.rigging(time, tall, w.lean);
-    parts.hull.use({...common, uCells: [128, 96], uSewn: 0, uKnot: RING, uLean: [Math.cos(w.lean), Math.sin(w.lean)], uCord: CORD});
-    device.draw(this.hull);
-    parts.fleet.use({...common, uFleet: rigging.fleet, uLeans: rigging.leans, uHues: HUES, uCord: CORD});
-    device.draw(this.fleet, FLEET.length);
-    gl.depthFunc(gl.LEQUAL);
-    parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
-    device.fill();
-    gl.depthFunc(gl.LESS);
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    parts.line.use({...common, uFrom: rigging.from, uTo: rigging.to, uThin: eye.tall / size[1] * 1.1, uCord: LINE_COLOR, uCalm: w.calm});
-    device.draw(this.lines, rigging.count);
-    parts.line.use({...common, uFrom: rigging.brass, uTo: rigging.next, uThin: 0, uCord: BRASS, uCalm: w.calm});
-    device.draw(this.lines, BRASSES);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
-    parts.fire.use({...common, uRing: RING, uTall: 1 + 3.6 * w.flame});
-    device.draw(parts.quad);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
+    const solid = () => {
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+    };
+    const clear = (from: number) => {
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(from, gl.ONE_MINUS_SRC_ALPHA);
+    };
+    return [
+      () => {
+        solid();
+        parts.sheet.use({
+          ...common, uCloth: parts.sail.texture, uRest: parts.sail.rest, uPage: this.page, uCalm: w.calm, uSpan: [WIDE, tall],
+          uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]]});
+        device.draw(this.sheet);
+      },
+      () => {
+        solid();
+        parts.hull.use({...common, uCells: [128, 96], uSewn: 0, uKnot: RING, uLean: [Math.cos(w.lean), Math.sin(w.lean)], uCord: CORD});
+        device.draw(this.hull);
+      },
+      () => {
+        solid();
+        parts.fleet.use({...common, uFleet: rigging.fleet, uLeans: rigging.leans, uHues: HUES, uCord: CORD});
+        device.draw(this.fleet, FLEET.length);
+      },
+      () => {
+        solid();
+        gl.depthFunc(gl.LEQUAL);
+        parts.backdrop.use({...common, uBackdrop: this.backdrop!.texture, uBlind: w.blind});
+        device.fill();
+        gl.depthFunc(gl.LESS);
+      },
+      () => {
+        clear(gl.SRC_ALPHA);
+        parts.line.use({...common, uFrom: rigging.from, uTo: rigging.to, uThin: eye.tall / size[1] * 1.1, uCord: LINE_COLOR, uCalm: w.calm});
+        device.draw(this.lines, rigging.count);
+        parts.line.use({...common, uFrom: rigging.brass, uTo: rigging.next, uThin: 0, uCord: BRASS, uCalm: w.calm});
+        device.draw(this.lines, BRASSES);
+        gl.disable(gl.BLEND);
+      },
+      () => {
+        clear(gl.ONE);
+        gl.depthMask(false);
+        parts.fire.use({...common, uRing: RING, uTall: 1 + 3.6 * w.flame});
+        device.draw(parts.quad);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      },
+    ];
   }
 
   // Where each rope is now. The ring leans half as far as the balloon above it.
