@@ -1141,6 +1141,8 @@ class AgentFlows(Flows):
                     tab = next(item["id"] for item in flatten_tree_tabs(self.tree()) if item["title"] == "Act"
                                and browser.call("tab.get", tab=item["id"])["space"] == space)
                     browser.call("space.activate", window=self.window, space=space)
+                    # The agent opened a background tab. Selecting its Space can leave it hidden.
+                    browser.call("tab.activate", window=self.window, tab=tab)
                     if at == "question":
                         agent.send("click", ref=agent.ref("Show more"))
                         wait_until(lambda: self.state()["prompt"], what="question")
@@ -1165,17 +1167,29 @@ class AgentFlows(Flows):
                     if way in ("close", "remove", "stop", "level", "lower"):
                         text, error = agent.result()
                         assert error, (at, way, text)
+                        if way == "stop":
+                            assert text.startswith("stopped:"), text
                     wait_until(lambda: not self.state()["prompt"], what=f"end of the question after {way}")
                     time.sleep(.5)
                     assert self.site.sent() == 0, (at, way, self.site.seen)
-                    if way == "cancel":
-                        # The step is over. What the page sends now stops, and nobody asks the person.
-                        self.script(tab, "send(); true")
+                    if way in ("cancel", "stop"):
                         if at == "question":
+                            wait_until(lambda: self.script(tab, "o.textContent") == "blocked", what="held request refused")
+                        # Stop ends the session. Cancelling a read-only wait has no input step to end.
+                        if way == "stop" or at == "question":
+                            self.script(tab, "say('pending'); send(); true")
                             self.no_prompt()
                             assert self.site.sent() == 0, self.site.seen
+                            wait_until(lambda: self.script(tab, "o.textContent") == "blocked", what="late request refused")
+                        if way == "stop":
+                            agent.send("tabs")
+                            prompt = self.answer(level="interact", name=name)
+                            assert "again" in prompt["title"], prompt
+                            text, error = agent.result()
+                            assert not error and tab in text, text
                         # Control: the same agent and page still work, with a new question.
-                        self.press(agent, "Show more", "cancel", "send data to")
+                        self.press(agent, "Show more", "cancel", name, "send data to", tab=tab)
+                        assert self.site.sent() == 0, self.site.seen
                     if way != "leave":
                         agent.close()
                     self.agents.remove(agent)
