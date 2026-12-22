@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the CDM helper may load besides macOS itself: code of Open's team, or
+     the module "libwidevinecdm" signed by Google LLC. -->
+<plist version="1.0">
+<dict>
+	<key>$or-array</key>
+	<array>
+		<array>
+			<string>$and</string>
+			<dict>
+				<key>team-identifier</key>
+				<string>78A5P57U23</string>
+			</dict>
+		</array>
+		<array>
+			<string>$and</string>
+			<dict>
+				<key>team-identifier</key>
+				<string>EQHXZ8M8AV</string>
+				<key>signing-identifier</key>
+				<string>libwidevinecdm</string>
+			</dict>
+		</array>
+	</array>
+</dict>
+</plist>

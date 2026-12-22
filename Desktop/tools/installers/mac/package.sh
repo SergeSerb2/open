@@ -7,6 +7,7 @@
 #                   --agent PATH/open-agent --dest NEW_DIR
 #                   [--webui STAGE_DIR/resources] [--identity NAME|-]
 #                   [--profile FILE.provisionprofile]
+#                   [--host-signature FILE.sig]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 desktop=$(cd "$here/../../.." && pwd)
@@ -17,7 +18,7 @@ export PYTHONDONTWRITEBYTECODE=1
 BUNDLE_ID=io.github.sergeserb2.opendesktop
 TEAM_ID=78A5P57U23
 PRODUCT="Open Desktop"
-identity=- profile= webui= app= out= agent= dest=
+identity=- profile= webui= app= out= agent= dest= host_signature=
 while (($#)); do
   case $1 in
     --app) app=$2 ;;
@@ -27,11 +28,12 @@ while (($#)); do
     --webui) webui=$2 ;;
     --identity) identity=$2 ;;
     --profile) profile=$2 ;;
+    --host-signature) host_signature=$2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift 2
 done
-[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,10p "$0" >&2; exit 2; }
+[[ -n $app && -n $out && -n $agent && -n $dest ]] || { sed -n 2,11p "$0" >&2; exit 2; }
 [[ -z $profile || $identity != - ]] || { echo "--profile needs --identity: an ad-hoc signature has no team" >&2; exit 2; }
 [[ ! -e $dest ]] || { echo "$dest already exists" >&2; exit 1; }
 app=$(cd "$app" && pwd) out=$(cd "$out" && pwd)
@@ -43,6 +45,20 @@ framework="Contents/Frameworks/Chromium Framework.framework"
 version=$("$pb" -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 [[ $version == "$CHROMIUM_TAG" ]] || { echo "app is Chromium $version, VERSIONS pins $CHROMIUM_TAG" >&2; exit 1; }
 [[ $(lipo -archs "$agent") == arm64 ]] || { echo "$agent is not an arm64 Mach-O" >&2; exit 1; }
+
+# The browser gives this file to the Widevine module only if it was built with
+# enable_cdm_host_verification. One without the other never verifies.
+host_verification=
+[[ -f $out/args.gn ]] || { echo "$out has no args.gn" >&2; exit 1; }
+if grep -Eq '^[[:space:]]*enable_cdm_host_verification[[:space:]]*=[[:space:]]*true' "$out/args.gn"; then
+  host_verification=1
+fi
+if [[ -n $host_verification && ! -s $host_signature ]]; then
+  echo "$out has enable_cdm_host_verification: pass a signature with --host-signature" >&2; exit 1
+fi
+if [[ -z $host_verification && -n $host_signature ]]; then
+  echo "--host-signature needs a build with enable_cdm_host_verification = true" >&2; exit 1
+fi
 
 "$python" -c 'import ds_store, mac_alias'
 mkdir -p "$dest/stage"
@@ -79,17 +95,27 @@ bundle() {
 }
 bundle write "$target"
 
+if [[ -n $host_signature ]]; then
+  log "add the host signature for Widevine"
+  cp -X "$host_signature" "$fw/Resources/Chromium Framework.sig"
+fi
+
 # Sign inside out with Chromium's own parts list (chrome/installer/mac/signing/parts.py)
 # and helper entitlements (chrome/app/*.plist). The app has its own. Only Developer ID signatures use network timestamps.
 timestamp=--timestamp
 full=restrict,library,kill,runtime helper=restrict,kill,runtime
+# The CDM helper loads a module from another team. dyld refuses @executable_path
+# loads in a restricted process without library validation, so no "restrict".
+cdm=kill,runtime
+cdm_constraint=(--library-constraint "$here/cdm-library-constraint.plist" --enforce-constraint-validity)
 if [[ $identity == - ]]; then
   # Ad-hoc signatures carry no Team ID. The hardened runtime always applies
   # library validation, which then refuses the app's own framework ("different
   # Team IDs"), and dyld refuses @executable_path loads in a restricted process
   # without library validation. Ad-hoc builds keep entitlements and kill only.
   timestamp=--timestamp=none
-  full=kill helper=kill
+  # The library constraint names team IDs too, so it needs a real identity.
+  full=kill helper=kill cdm=kill cdm_constraint=()
 fi
 ent=$src/chrome/app
 app_ent="$dest/app-entitlements.plist"
@@ -112,6 +138,9 @@ sign "$fw/Helpers/Chromium Helper.app" "$full"
 sign "$fw/Helpers/Chromium Helper (Renderer).app" "$helper" "$ent/helper-renderer-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (GPU).app" "$helper" "$ent/helper-gpu-entitlements.plist"
 sign "$fw/Helpers/Chromium Helper (Alerts).app" "$full"
+codesign --force --sign "$identity" "$timestamp" --options "$cdm" \
+  --entitlements "$here/cdm-helper-entitlements.plist" ${cdm_constraint[@]+"${cdm_constraint[@]}"} \
+  "$fw/Helpers/Chromium Helper (CDM).app"
 codesign --force --sign "$identity" "$timestamp" "$target/$framework"
 sign "$target/Contents/MacOS/open-agent" "$full" "" "$BUNDLE_ID.open-agent"
 sign "$target" "$full" "$app_ent"
@@ -128,18 +157,23 @@ verify_app() { # app
   fi
   codesign --verify --deep --strict "$a"
   # Every Mach-O file in the bundle must carry a valid signature.
-  local machos=0
+  # Only the CDM helper may load libraries of other teams.
+  local machos=0 cdm_exe="$f/Helpers/Chromium Helper (CDM).app/Contents/MacOS/Chromium Helper (CDM)"
   while IFS= read -r -d '' item; do
     if file -b "$item" | grep -q Mach-O; then
       codesign --verify --strict "$item"
       machos=$((machos + 1))
+      if [[ $item != "$cdm_exe" ]] && codesign -d --entitlements - --xml "$item" 2>/dev/null |
+           LC_ALL=C grep -a disable-library-validation >/dev/null; then
+        echo "$item turns library validation off" >&2; exit 1
+      fi
     fi
   done < <(find "$a" -type f -print0)
-  ((machos >= 12)) || { echo "only $machos Mach-O files in $a" >&2; exit 1; }
+  ((machos >= 13)) || { echo "only $machos Mach-O files in $a" >&2; exit 1; }
   echo "signatures: bundle --deep --strict and $machos Mach-O files valid"
   "$python" "$here/entitlements.py" verify "$a" "$f/Chromium Framework" "$TEAM_ID" "$BUNDLE_ID" \
     ${profile:+"$profile"}
-  "$python" - "$a" "$f" "$ent" "$identity" "$app_ent" <<'PY'
+  "$python" - "$a" "$f" "$ent" "$identity" "$app_ent" "$here/cdm-helper-entitlements.plist" <<'PY'
 import plistlib, subprocess, sys
 from pathlib import Path
 app, fw, ent, identity = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
@@ -147,6 +181,7 @@ expect = {
     app: Path(sys.argv[5]),
     fw / "Helpers/Chromium Helper (Renderer).app": ent / "helper-renderer-entitlements.plist",
     fw / "Helpers/Chromium Helper (GPU).app": ent / "helper-gpu-entitlements.plist",
+    fw / "Helpers/Chromium Helper (CDM).app": Path(sys.argv[6]),
     fw / "Helpers/Chromium Helper.app": None,
     fw / "Helpers/Chromium Helper (Alerts).app": None,
     app / "Contents/MacOS/open-agent": None,
@@ -164,6 +199,10 @@ for path, source in expect.items():
         raise SystemExit(f"unexpected hardened runtime state on {path.name}: {flags}")
     if identity != "-" and f"Authority={identity}" not in info:
         raise SystemExit(f"{path.name} is not signed by {identity}")
+helper = fw / "Helpers/Chromium Helper (CDM).app"
+info = subprocess.run(["codesign", "-dvvvv", str(helper)], capture_output=True, text=True).stderr
+if ("Has Library Load Constraints" in info) == (identity == "-"):
+    raise SystemExit(f"unexpected library constraint state on {helper.name}")
 print(f"entitlements: {len(expect)} parts match their sources; hardened runtime "
       f"{'off (ad-hoc)' if identity == '-' else 'on'}")
 PY

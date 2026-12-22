@@ -1,0 +1,307 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1075,6 +1075,8 @@ source_set("core") {
+       "//open/little_downloads.h",
+       "//open/sidebar_reveal.cc",
+       "//open/sidebar_reveal.h",
++      "//open/protected_media.cc",
++      "//open/protected_media.h",
+       "//open/site_control.cc",
+       "//open/site_control.h",
+       "//open/site_features.cc",
+@@ -1527,6 +1529,7 @@ source_set("core") {
+     "//ui/webui:buildflags",
+     "//ui/webui/resources/cr_components/color_change_listener:mojom",
+     "//ui/webui/tracked_element",
++    "//third_party/widevine/cdm:buildflags",
+   ]
+ 
+   if (is_mac || is_linux || is_win) {
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -6,6 +6,7 @@
+ 
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+ #include "open/automation/server.h"
++#include "open/protected_media.h"
+ #endif
+ 
+ #include <memory>
+@@ -2021,6 +2022,7 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+   if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kDisableComponentUpdate)) {
+     component_updater::RegisterComponentsForUpdate();
++    open_desktop::protected_media::Start();
+   }
+ 
+   // `profile` may be nullptr if the profile picker is shown.
+--- a/chrome/browser/component_updater/widevine_cdm_component_installer.cc
++++ b/chrome/browser/component_updater/widevine_cdm_component_installer.cc
+@@ -28,6 +28,7 @@
+ #include "components/cdm/common/cdm_manifest.h"
+ #include "components/component_updater/component_installer.h"
+ #include "components/component_updater/component_updater_service.h"
++#include "components/update_client/update_client_errors.h"
+ #include "components/version_info/version_info.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -72,14 +73,23 @@ static_assert(std::size(kWidevineSha2Hash) == crypto::hash::kSha256Size);
+ constexpr char kImageLoaderComponentName[] = "WidevineCdm";
+ #endif
+ 
++// Tasks of a removed component can still arrive. They must not register it.
++bool g_component_wanted = false;
++
++using ReadyCallback = base::RepeatingCallback<void(bool usable)>;
++
+ #if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+ // On Linux and ChromeOS the Widevine CDM is loaded at startup before the
+ // zygote is locked down. As a result there is no need to register the CDM
+ // with Chrome as it can't be used until Chrome is restarted.
+ void RegisterWidevineCdmWithChrome(const base::Version& cdm_version,
+                                    const base::FilePath& cdm_path,
+-                                   base::DictValue manifest) {
++                                   base::DictValue manifest,
++                                   ReadyCallback ready) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
++  if (!g_component_wanted) {
++    return;
++  }
+ 
+   // This check must be a subset of the check in VerifyInstallation() to
+   // avoid the case where the CDM is accepted by the component updater
+@@ -87,6 +97,7 @@ void RegisterWidevineCdmWithChrome(const base::Version& cdm_version,
+   media::CdmCapability capability;
+   if (!ParseCdmManifest(manifest, &capability)) {
+     VLOG(1) << "Not registering Widevine CDM due to malformed manifest.";
++    ready.Run(false);
+     return;
+   }
+ 
+@@ -97,6 +108,7 @@ void RegisterWidevineCdmWithChrome(const base::Version& cdm_version,
+       std::move(capability), /*supports_sub_key_systems=*/false,
+       kWidevineCdmDisplayName, kWidevineCdmType, cdm_path);
+   content::CdmRegistry::GetInstance()->RegisterCdm(cdm_info);
++  ready.Run(true);
+ }
+ #endif  // !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -241,7 +253,13 @@ void LoadImage() {
+ 
+ class WidevineCdmComponentInstallerPolicy : public ComponentInstallerPolicy {
+  public:
+-  WidevineCdmComponentInstallerPolicy();
++  WidevineCdmComponentInstallerPolicy(base::RepeatingClosure installed,
++                                      ReadyCallback ready,
++                                      base::OnceClosure released);
++  ~WidevineCdmComponentInstallerPolicy() override;
++
++  static void Download(ComponentUpdateService* cus,
++                       base::OnceCallback<void(update_client::Error)> done);
+ 
+   WidevineCdmComponentInstallerPolicy(
+       const WidevineCdmComponentInstallerPolicy&) = delete;
+@@ -266,14 +284,41 @@ class WidevineCdmComponentInstallerPolicy : public ComponentInstallerPolicy {
+   std::string GetName() const override;
+   update_client::InstallerAttributes GetInstallerAttributes() const override;
+ 
+-  // Updates CDM path if necessary.
+-  void UpdateCdmPath(const base::Version& cdm_version,
+-                     const base::FilePath& cdm_install_dir,
+-                     base::DictValue manifest);
++  // Updates CDM path if necessary. Static, because the policy can go away while
++  // this waits in the thread pool.
++  static void UpdateCdmPath(const base::Version& cdm_version,
++                            const base::FilePath& cdm_install_dir,
++                            base::DictValue manifest,
++                            ReadyCallback ready);
++
++  const base::RepeatingClosure installed_;
++  const ReadyCallback ready_;
++  base::OnceClosure released_;
+ };
+ 
+-WidevineCdmComponentInstallerPolicy::WidevineCdmComponentInstallerPolicy() =
+-    default;
++WidevineCdmComponentInstallerPolicy::WidevineCdmComponentInstallerPolicy(
++    base::RepeatingClosure installed,
++    ReadyCallback ready,
++    base::OnceClosure released)
++    : installed_(std::move(installed)),
++      ready_(std::move(ready)),
++      released_(std::move(released)) {}
++
++// The installer owns the policy, and each of its tasks holds the installer. The
++// last task can end on a background sequence.
++WidevineCdmComponentInstallerPolicy::~WidevineCdmComponentInstallerPolicy() {
++  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
++                                               std::move(released_));
++}
++
++// static
++void WidevineCdmComponentInstallerPolicy::Download(
++    ComponentUpdateService* cus,
++    base::OnceCallback<void(update_client::Error)> done) {
++  cus->GetOnDemandUpdater().OnDemandUpdate(
++      kWidevineComponentId, OnDemandUpdater::Priority::FOREGROUND,
++      std::move(done));
++}
+ 
+ bool WidevineCdmComponentInstallerPolicy::
+     SupportsGroupPolicyEnabledComponentUpdates() const {
+@@ -320,16 +365,17 @@ void WidevineCdmComponentInstallerPolicy::ComponentReady(
+   DVLOG(1) << __func__ << ": version=" << version << ", path=" << path;
+   if (!IsCdmManifestCompatibleWithChrome(manifest)) {
+     VLOG(1) << "Widevine CDM component " << version << " is incompatible.";
++    ready_.Run(false);
+     return;
+   }
++  installed_.Run();
+ 
+   // Widevine CDM affects encrypted media playback, hence USER_VISIBLE.
+   // See http://crbug.com/41423424 for the context.
+   base::ThreadPool::PostTask(
+       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+       base::BindOnce(&WidevineCdmComponentInstallerPolicy::UpdateCdmPath,
+-                     base::Unretained(this), version, path,
+-                     std::move(manifest)));
++                     version, path, std::move(manifest), ready_));
+ }
+ 
+ bool WidevineCdmComponentInstallerPolicy::VerifyInstallation(
+@@ -376,7 +422,8 @@ WidevineCdmComponentInstallerPolicy::GetInstallerAttributes() const {
+ void WidevineCdmComponentInstallerPolicy::UpdateCdmPath(
+     const base::Version& cdm_version,
+     const base::FilePath& cdm_install_dir,
+-    base::DictValue manifest) {
++    base::DictValue manifest,
++    ReadyCallback ready) {
+   // This function is called by ComponentReady() on a separate thread.
+   DVLOG(1) << __func__ << ": version=" << cdm_version
+            << ", dir=" << cdm_install_dir;
+@@ -388,6 +435,8 @@ void WidevineCdmComponentInstallerPolicy::UpdateCdmPath(
+       base::MakeAbsoluteFilePath(cdm_install_dir);
+   if (absolute_cdm_install_dir.empty()) {
+     PLOG(WARNING) << "Failed to get absolute CDM install path.";
++    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
++                                                 base::BindOnce(ready, false));
+     return;
+   }
+ 
+@@ -431,14 +480,35 @@ void WidevineCdmComponentInstallerPolicy::UpdateCdmPath(
+       FROM_HERE,
+       base::BindOnce(&RegisterWidevineCdmWithChrome, cdm_version,
+                      GetCdmPathFromInstallDir(absolute_cdm_install_dir),
+-                     std::move(manifest)));
++                     std::move(manifest), std::move(ready)));
+ #endif
+ }
+ 
+-void RegisterWidevineCdmComponent(ComponentUpdateService* cus) {
++void RegisterWidevineCdmComponent(
++    ComponentUpdateService* cus,
++    base::OnceClosure registered,
++    base::RepeatingClosure installed,
++    base::RepeatingCallback<void(bool usable)> ready,
++    base::OnceClosure released) {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  g_component_wanted = true;
+   auto installer = base::MakeRefCounted<ComponentInstaller>(
+-      std::make_unique<WidevineCdmComponentInstallerPolicy>());
+-  installer->Register(cus, base::OnceClosure());
++      std::make_unique<WidevineCdmComponentInstallerPolicy>(
++          std::move(installed), std::move(ready), std::move(released)));
++  installer->Register(cus, std::move(registered));
++}
++
++void DownloadWidevineCdmComponent(
++    ComponentUpdateService* cus,
++    base::OnceCallback<void(update_client::Error)> done) {
++  WidevineCdmComponentInstallerPolicy::Download(cus, std::move(done));
++}
++
++void UnregisterWidevineCdmComponent(ComponentUpdateService* cus) {
++  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  g_component_wanted = false;
++  content::CdmRegistry::GetInstance()->UnregisterCdm(kWidevineKeySystem);
++  CHECK(cus->UnregisterComponent(kWidevineComponentId));
+ }
+ 
+ }  // namespace component_updater
+--- a/chrome/browser/component_updater/widevine_cdm_component_installer.h
++++ b/chrome/browser/component_updater/widevine_cdm_component_installer.h
+@@ -5,6 +5,12 @@
+ #ifndef CHROME_BROWSER_COMPONENT_UPDATER_WIDEVINE_CDM_COMPONENT_INSTALLER_H_
+ #define CHROME_BROWSER_COMPONENT_UPDATER_WIDEVINE_CDM_COMPONENT_INSTALLER_H_
+ 
++#include "base/functional/callback.h"
++
++namespace update_client {
++enum class Error;
++}
++
+ namespace component_updater {
+ 
+ class ComponentUpdateService;
+@@ -16,7 +22,32 @@ class ComponentUpdateService;
+ // 3) Copy the Widevine CDM adapter bundled with chrome to the install path.
+ // 4) Register the Widevine CDM (via the adapter) with Chrome.
+ // The first part is IO intensive so we do it asynchronously in the file thread.
+-void RegisterWidevineCdmComponent(ComponentUpdateService* cus);
++//
++// Open registers the component only after the person agrees, and can remove it
++// again. All callbacks run on the UI thread.
++inline constexpr char kWidevineComponentId[] =
++    "oimompecagnajdejgnnjijobebaeigek";
++
++// `registered`: the updater knows the component. `installed` ran before this if
++// a usable module is on disk already.
++// `installed`: a usable module is on disk.
++// `ready`: the CDM registry has the module, or cannot use it.
++// `released`: the updater and its tasks no longer use the files.
++void RegisterWidevineCdmComponent(
++    ComponentUpdateService* cus,
++    base::OnceClosure registered,
++    base::RepeatingClosure installed,
++    base::RepeatingCallback<void(bool usable)> ready,
++    base::OnceClosure released);
++
++// Asks Google for the newest module now. Register the component first.
++void DownloadWidevineCdmComponent(
++    ComponentUpdateService* cus,
++    base::OnceCallback<void(update_client::Error)> done);
++
++// Stops the updates and removes the module from the CDM registry. `released`
++// runs when the files are free.
++void UnregisterWidevineCdmComponent(ComponentUpdateService* cus);
+ 
+ }  // namespace component_updater
+ 
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -1825,6 +1825,7 @@ std::string GetCountry() {
+ }
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
++  registry->RegisterBooleanPref("open.protected_media.enabled", false);
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.
+@@ -2351,6 +2352,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   registry->RegisterDictionaryPref("open.space_routing");
+   registry->RegisterDictionaryPref("open.developer_mode");
+   registry->RegisterBooleanPref("open.developer_mode_unlocked", false);
++  registry->RegisterDictionaryPref("open.protected_media.sites");
+   registry->RegisterDictionaryPref("open.container_cookie_exceptions");
+   registry->RegisterDictionaryPref("open.container_permissions");
+   registry->RegisterBooleanPref("open.boosts.enabled", true);
+--- a/components/component_updater/component_updater_service.h
++++ b/components/component_updater/component_updater_service.h
+@@ -227,6 +227,7 @@ class OnDemandUpdater {
+   friend class CrOSComponentInstaller;
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+   friend class IwaKeyDistributionComponentInstallerPolicy;
++  friend class WidevineCdmComponentInstallerPolicy;
+   friend class PlatformRuntimeComponentInstallerPolicy;
+   friend void UpdateAIEmbeddingsComponentOnDemand(Priority priority,
+                                                   Callback callback);
