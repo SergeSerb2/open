@@ -6,6 +6,7 @@
 
 #include "open/overlays.h"
 #include "open/little_window.h"
+#include "open/panels.h"
 #include "open/sidebar_reveal.h"
 
 #include <cmath>
@@ -22,6 +23,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
 
 namespace open_desktop {
@@ -51,6 +53,15 @@ void SidebarReveal::PositionWindowButtons() {
     return;
   NSWindow* window = view_->GetNativeWindow().GetNativeNSWindow();
   const auto mode = GetFrameMode(view_);
+  if (mode.little) {
+    // The Back button is fixed to the leading edge of this WebUI.
+    if (auto* little = GetPanels(view_->browser())->Find("little")) {
+      little->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      auto bounds = view_->GetLocalBounds();
+      bounds.Inset(gfx::Insets::TLBR(0, CaptionWidth(view_), 0, 0));
+      little->SetBoundsRect(bounds);
+    }
+  }
   const bool slides = !mode.little && !mode.welcome && !view_->IsFullscreen();
   const bool hidden = view_->IsFullscreen() ||
                       (slides && phase_ == Phase::kHidden);
