@@ -16,6 +16,7 @@
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/web_contents.h"
+#include "open/agents/agents.h"
 #include "open/little_window.h"
 #include "open/peek.h"
 #include "open/tab_actions.h"
@@ -162,7 +163,9 @@ void AddPeekThrottle(content::NavigationThrottleRegistry& registry) {
   auto& navigation = registry.GetNavigationHandle();
   if (navigation.IsInPrimaryMainFrame() && navigation.IsRendererInitiated() &&
       navigation.WasInitiatedByLinkClick() && navigation.HasUserGesture() &&
-      !navigation.IsPost() && !navigation.IsFormSubmission()) {
+      !navigation.IsPost() && !navigation.IsFormSubmission() &&
+      // A Peek is out of an agent's reach, and would open over the person's tab.
+      !agents::Controls(navigation.GetWebContents())) {
     registry.AddThrottle(std::make_unique<PeekThrottle>(registry));
   }
 }
