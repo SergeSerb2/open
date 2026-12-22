@@ -3,9 +3,10 @@
 //   npm install --prefix /tmp/mcp @modelcontextprotocol/sdk
 //   node Desktop/tests/e2e/agent_mcp.mjs out/Open/open-agent /tmp/mcp
 import assert from 'node:assert/strict';
-import {mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
+import {createServer as listen} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
@@ -74,12 +75,22 @@ const pages = {
     window.stop = new AbortController(); add('click', 'first');
     window.swap = () => { window.stop.abort(); window.stop = new AbortController(); add('click', 'second'); };
     </script><button onclick="swap()">Swap</button>`,
+  // The server answers it once. Then it sends no first byte again.
+  '/once': () => '<title>Once</title><h1>Once</h1><p>old text</p><a href="/silent">Silent</a>',
+  // After a moment the page answers nobody for longer than a wait can take.
+  '/busy': () => `<title>Busy</title><p>steady</p><script>setTimeout(() => { const x = new XMLHttpRequest();
+    x.open('GET', '/silent', false); x.send(); }, 1500)</script>`,
+  '/pop': () => `<title>Pop</title><button onclick="window.open('/shut')">Pop up</button><button onclick="document.title = 'pressed'">Press</button>`,
+  '/shut': () => '<title>Shut</title><button onclick="window.close()">Shut</button><button>Other</button>',
 };
+let served = 0;
 const server = createServer((req, res) => {
   const path = req.url.split('?')[0];
   if (path === '/file') {
     res.writeHead(200, {'Content-Disposition': 'attachment; filename=report.csv'}).end('a,b\n');
-  } else {
+  } else if (path === '/slow') {
+    res.writeHead(200, {'Content-Type': 'text/html'}).write('<title>Slow</title><h1>Slow page</h1><p>first part</p>' + ' '.repeat(2000));
+  } else if (path !== '/silent' && (path !== '/once' || !served++)) {
     res.writeHead(pages[path] ? 200 : 404, {'Content-Type': 'text/html; charset=utf-8'})
         .end(pages[path]?.(server.address().port));
   }
@@ -133,11 +144,32 @@ const ref = (name, near = '') => {
 };
 const home = async (path = '/') => shot = await ok('open', {url: origin + path, new: true});
 
+// Flows that reach a time limit run beside the others, each in its own browser.
+const aside = body => {
+  const run = (async () => {
+    const other = await start('--isolated', 'mcp');
+    try {
+      return await body(async (name, args = {}) => {
+        const started = Date.now(), {isError = false, content: [{text}]} = await other.callTool({name, arguments: args});
+        return {isError, text, ms: Date.now() - started};
+      });
+    } finally {
+      await other.close();
+    }
+  })();
+  run.catch(() => {});
+  return run;
+};
+
 try {
-  // The longest wait runs beside the other tests.
-  const second = await start('--isolated', 'mcp');
-  await second.callTool({name: 'open', arguments: {url: origin + '/two'}});
-  const never = second.callTool({name: 'wait', arguments: {text: 'never'}}).finally(() => second.close());
+  const never = aside(async call => {
+    await call('open', {url: origin + '/busy'});
+    return call('wait', {text: 'never'});
+  });
+  const slow = aside(async call => [await call('open', {url: origin + '/slow'}), await call('tabs')]);
+  const silent = aside(async call => [await call('open', {url: origin + '/once'}), await call('open', {url: 'reload'}),
+    await call('tabs'), await call('read', {after: 0}), await call('click', {ref: 'Silent'})]);
+  const silentTab = aside(async call => [await call('open', {url: origin + '/two'}), await call('open', {url: origin + '/silent', new: true}), await call('tabs')]);
   await flow('protocol: tool list, strict arguments, unknown tool', async () => {
     const {tools} = await client.listTools();
     assert.deepEqual(tools.map(t => t.name), ['open', 'read', 'click', 'fill', 'press', 'scroll', 'wait', 'screenshot',
@@ -157,6 +189,9 @@ try {
     await fails('invalid_arguments', 'click', {});
     await fails('invalid_arguments', 'click', {ref: '@1', script: 'x'});
     await fails('invalid_arguments', 'fill', {fields: [{ref: '@1'}]});
+    await fails('invalid_arguments', 'fill', {fields: Array.from({length: 101}, () => ({ref: '@1', value: 'x'}))});
+    await fails('invalid_arguments', 'fill', {fields: [{ref: '@1', value: 'x'.repeat(70000)}]});
+    await fails('invalid_arguments', 'site', {tool: 'p1', input: {a: 'x'.repeat(70000)}});
     for (const url of ['file:///etc/passwd', 'chrome://version', 'javascript:1', 'http://u:p@127.0.0.1/', 'about:blank'])
       await fails('blocked_url', 'open', {url});
     await fails('navigation_failed', 'open', {url: 'http://127.0.0.1:1/'});
@@ -313,7 +348,119 @@ try {
     await ok('wait', {gone: 'start'});
     await fails('invalid_arguments', 'wait', {});
     const late = await never;
-    assert(late.isError && /^wait_timeout: .*\nThe page now:\n/.test(late.content[0].text), late.content[0].text);
+    assert(late.isError && /^wait_timeout: .*\nThe page now:\n/.test(late.text), late.text);
+    assert(late.ms < 31000, `a wait of 30 seconds took ${late.ms} ms`);
+  });
+  await flow('a slow page comes with a note, no page is an error, the address is of the page that came', async () => {
+    const [part, slowTab] = await slow;
+    assert(!part.isError && part.text === `${origin}/slow "Slow"\n[Still loading.]\n# Slow page\nfirst part`, part.text);
+    assert.match(slowTab.text, /\/slow "Slow"$/);
+    const [first, again, tab, page, click] = await silent, [, other, tabs] = await silentTab;
+    assert.equal(first.text, `${origin}/once "Once"\n# Once\nold text\n[Silent](@1)`);
+    for (const r of [again, other]) assert(r.isError && /^navigation_failed: No page came in 20 seconds\./.test(r.text) && r.ms < 23000, `${r.ms} ${r.text}`);
+    assert.equal(tab.text, `t1 ${origin}/once "Once"`);
+    assert.equal(tabs.text, `t1 ${origin}/two "Two"`);
+    assert.match(page.text, /old text/);
+    assert(!click.isError && click.text === '[Still loading.]', click.text);
+  });
+  await flow('a cancelled call stops, also before its turn, and the next one comes whole', async () => {
+    await home('/pop');
+    const stop = new AbortController(), started = Date.now();
+    const calls = [['wait', {text: 'never'}], ['click', {ref: 'Press'}]].map(([name, args]) =>
+      client.callTool({name, arguments: args}, undefined, {signal: stop.signal}).then(() => 'answered', () => 'cancelled'));
+    setTimeout(() => stop.abort(), 500);
+    assert.deepEqual(await Promise.all(calls), ['cancelled', 'cancelled']);
+    assert.match(await ok('tabs'), /\/pop "Pop"/);
+    assert(Date.now() - started < 3000, `the next call waited ${Date.now() - started} ms`);
+    assert.match(await ok('click', {ref: 'Press'}), /Nothing changed/);
+    assert.match(await ok('tabs'), /"pressed"/);
+  });
+  await flow('a cancelled call closes its question in the browser', async () => {
+    // Plays the browser on its socket. agent_flows.py has the real one.
+    const heard = [];
+    const browser = listen(link => {
+      const say = o => link.write(JSON.stringify(o) + '\n');
+      let rest = '';
+      link.on('data', data => {
+        const lines = (rest + data).split('\n');
+        rest = lines.pop();
+        for (const {id, cmd, args} of lines.map(l => JSON.parse(l))) {
+          heard.push(`${cmd} ${id}`);
+          if (cmd === 'hello' && heard.length > 1) say({id, result: {}});
+          else if (cmd === 'hello' || cmd === 'tree') say({id, waiting: true});
+          else if (cmd === 'cancel') say({id, error: 'cancelled'});
+          else say({id, result: {tabs: [{tab: 'a', url: origin + '/two', title: 'Two', loading: false}]}});
+        }
+      }).on('error', () => {});
+    }).listen(join(tmp, 'socket'));
+    const other = await start('mcp');
+    const cancelled = (name, args) => {
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 400);
+      return assert.rejects(other.callTool({name, arguments: args}, undefined, {signal: stop.signal}));
+    };
+    try {
+      await cancelled('tabs', {});
+      const quick = () => other.callTool({name: 'tabs', arguments: {}}, undefined, {timeout: 3000});
+      assert.match((await quick()).content[0].text, /^a .*"Two"$/);
+      await cancelled('read', {tab: 'a'});
+      assert.match((await quick()).content[0].text, /^a .*"Two"$/);
+      assert.deepEqual(heard, ['hello 1', 'cancel 1', 'hello 2', 'tabs 3', 'tree 4', 'cancel 4', 'tabs 5']);
+    } finally {
+      await other.close();
+      await new Promise(done => browser.close(done));
+    }
+  });
+  await flow('every key stays, also when helpers pair at the same time, and none goes to a shared folder', async () => {
+    const heard = [];
+    const browser = listen(link => link.on('data', data => {
+      const {id, cmd, args} = JSON.parse(data);
+      if (cmd === 'hello') heard.push(args.keys);
+      link.write(JSON.stringify({id, result: cmd === 'hello' ? {key: `key ${heard.length}`} : {tabs: []}}) + '\n');
+    }).on('error', () => {})).listen(join(tmp, 'socket'));
+    const pair = async () => {
+      const other = await start('mcp');
+      const {content: [{text}]} = await other.callTool({name: 'tabs', arguments: {}});
+      await other.close();
+      return text;
+    };
+    try {
+      await Promise.all(Array.from({length: 6}, pair));
+      assert.match(await pair(), /^No tabs/);
+      assert.deepEqual(heard.at(-1)?.toSorted(), [1, 2, 3, 4, 5, 6].map(n => `key ${n}`));
+      assert.equal(statSync(join(tmp, 'keys.jsonl')).mode & 0o777, 0o600);
+      chmodSync(tmp, 0o755);
+      assert.match(await pair(), /^unsafe_folder: /);
+      assert.equal(heard.length, 7);
+    } finally {
+      chmodSync(tmp, 0o700);
+      await new Promise(done => browser.close(done));
+      for (const name of readdirSync(tmp).filter(n => n.startsWith('keys'))) rmSync(join(tmp, name));
+    }
+  });
+  await flow('a stop signal ends a running call and removes the profile', async () => {
+    const before = readdirSync(tmp), other = await start('--isolated', 'mcp');
+    await other.callTool({name: 'open', arguments: {url: origin + '/two'}});
+    other.callTool({name: 'wait', arguments: {text: 'never'}}).catch(() => {});
+    await new Promise(done => setTimeout(done, 200));
+    const gone = new Promise(done => { other.onclose = done; });
+    process.kill(other.transport.pid, 'SIGTERM');
+    await gone;
+    assert.deepEqual(readdirSync(tmp).filter(n => n.startsWith('open-agent-') && !before.includes(n)), []);
+  });
+  await flow('a closed tab leaves nothing behind, whoever closed it', async () => {
+    for (const close of [tab => ok('tabs', {close: tab}), async tab => {
+      assert.match(await ok('click', {ref: ref('"Shut"')}), new RegExp(`\\[${tab} closed\\]`));
+    }]) {
+      await home('/pop');
+      const main = (await ok('tabs')).match(/(t\d+) \S+\/pop "Pop"$/)[1];
+      const popup = (await ok('click', {ref: 'Pop up'})).match(/^\[Opened tab (t\d+): \S+\/shut "Shut"\./)[1];
+      shot = await ok('read', {tab: popup});
+      await close(popup);
+      await fails('no_tab', 'read', {tab: popup});
+      await ok('read', {tab: main});
+      await fails('stale_ref', 'click', {ref: ref('"Other"')});
+    }
   });
   await flow('main part first, menus by name, one line for each card', async () => {
     await home('/app');

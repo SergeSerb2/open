@@ -111,7 +111,7 @@ func checkArguments(t tool, args object) error {
 			if values, limited := schema["enum"].([]string); limited {
 				good = slices.Contains(values, s)
 			}
-			good = good && len(s) <= 64*1024
+			good = good && len(s) <= longText
 		case "boolean":
 			_, good = value.(bool)
 		case "integer", "number":
@@ -123,6 +123,9 @@ func checkArguments(t tool, args object) error {
 			}
 		case "object":
 			_, good = value.(object)
+			if good && len(encode(value)) > longText {
+				return bad(name + " is too long. The limit is 65536 bytes.")
+			}
 		case "array":
 			var items []any
 			items, good = value.([]any)
@@ -131,6 +134,12 @@ func checkArguments(t tool, args object) error {
 				_, ref := o["ref"].(string)
 				_, value := o["value"].(string)
 				good = good && isObject && len(o) == 2 && ref && value
+				if good && (len(str(o, "ref")) > longText || len(str(o, "value")) > longText) {
+					return bad("A field is too long. The limit is 65536 bytes.")
+				}
+			}
+			if len(items) > 100 {
+				return bad("Fill at most 100 fields in one call.")
 			}
 		}
 		if !good {
@@ -151,18 +160,23 @@ func encode(v any) string {
 	return strings.TrimSpace(b.String())
 }
 
+// The browser takes one megabyte in one command.
+const longText = 64 << 10
+
 type request struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params struct {
-		Name            string `json:"name"`
-		Arguments       object `json:"arguments"`
-		ProtocolVersion string `json:"protocolVersion"`
+		Name            string          `json:"name"`
+		Arguments       object          `json:"arguments"`
+		ProtocolVersion string          `json:"protocolVersion"`
+		RequestID       json.RawMessage `json:"requestId"`
 		ClientInfo      struct {
 			Name  string `json:"name"`
 			Title string `json:"title"`
 		} `json:"clientInfo"`
 	} `json:"params"`
+	job job
 }
 
 // Serves until the input ends or ctx is done. named receives the name that the
@@ -175,13 +189,19 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 		defer lock.Unlock()
 		io.WriteString(out, encode(message)+"\n")
 	}
+	var running sync.Map // The id of a call -> how to cancel it.
+	end := func(id json.RawMessage) {
+		if cancel, ok := running.LoadAndDelete(string(id)); ok {
+			cancel.(context.CancelFunc)()
+		}
+	}
 	calls := make(chan request, 256)
 	done := make(chan error, 1)
 	go func() {
 		defer close(calls)
 		lines := bufio.NewReader(in)
 		for {
-			line, err := readLine(lines, 1<<20)
+			line, err := readTo(lines, '\n', 1<<20)
 			if err != nil {
 				if err != io.EOF {
 					done <- err
@@ -196,8 +216,11 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 				send(object{"id": nil, "error": object{"code": -32700, "message": "Parse error"}})
 				continue
 			}
-			if r.ID == nil {
-				continue // A notification.
+			if r.ID == nil { // A notification.
+				if r.Method == "notifications/cancelled" {
+					end(r.Params.RequestID)
+				}
+				continue
 			}
 			switch r.Method {
 			case "initialize":
@@ -219,6 +242,9 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 			case "tools/list":
 				send(object{"id": r.ID, "result": object{"tools": tools}})
 			case "tools/call":
+				call, cancel := context.WithCancel(ctx)
+				r.job.Context = call
+				running.Store(string(r.ID), cancel)
 				calls <- r // One at a time: a call can depend on the one before.
 			default:
 				send(object{"id": r.ID, "error": object{"code": -32601, "message": "Method not found"}})
@@ -235,8 +261,12 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 			if !open {
 				return nil
 			}
+			if r.job.Err() != nil {
+				continue // Cancelled before its turn.
+			}
 			i := slices.IndexFunc(tools, func(t tool) bool { return t.Name == r.Params.Name })
 			if i < 0 {
+				end(r.ID)
 				send(object{"id": r.ID, "error": object{"code": -32602, "message": "Unknown tool"}})
 				continue
 			}
@@ -250,14 +280,18 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 				finished := make(chan struct{})
 				go func() {
 					defer close(finished)
+					a.job = r.job
 					text, picture, err = a.run(tools[i].Name, args)
 				}()
-				select {
-				case <-finished:
-				case <-ctx.Done():
-					return nil // The process ends, so nobody reads the result.
-				}
+				<-finished // The end of the process also cancels the call.
 			}
+			if r.job.Err() != nil {
+				if err != errCancelled {
+					a.unseen()
+				}
+				continue // The client wants no answer.
+			}
+			end(r.ID)
 			content := []object{{"type": "text"}}
 			reply := object{"content": content}
 			if err != nil {
@@ -272,22 +306,6 @@ func serve(ctx context.Context, a *agent, tools []tool, named func(string), in i
 				content[0]["text"] = text
 			}
 			send(object{"id": r.ID, "result": reply})
-		}
-	}
-}
-
-func readLine(in *bufio.Reader, limit int) ([]byte, error) {
-	var line []byte
-	for {
-		part, more, err := in.ReadLine()
-		if err != nil {
-			return nil, err
-		}
-		if line = append(line, part...); len(line) > limit {
-			return nil, errors.New("line too long")
-		}
-		if !more {
-			return line, nil
 		}
 	}
 }

@@ -47,6 +47,8 @@ class Page : public content::DevToolsAgentHostClient,
   void Run(const std::string& command, const Dict& args, Reply reply);
   // Ends the running command with this code.
   void Fail(std::string code);
+  // The agent's button or key is down, or what it caused is not settled.
+  bool pressing() const { return pressing_; }
 
  private:
   using Next = base::OnceCallback<void(Dict)>;

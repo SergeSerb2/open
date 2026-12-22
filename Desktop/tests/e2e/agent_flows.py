@@ -171,8 +171,8 @@ class Raw:
         self.send(cmd, **args)
         return self.reply()
 
-    def hello(self, name, key=""):
-        return self.call("hello", version=1, name=name, key=key)
+    def hello(self, name, *keys):
+        return self.call("hello", version=1, name=name, keys=keys)
 
     def close(self):
         self.socket.close()
@@ -909,8 +909,8 @@ class AgentFlows(Flows):
     def raw(self, name):
         """A raw peer with the real key, so only the rules of the browser remain."""
         raw = Raw(self.folder)
-        key = json.loads((self.folder / "keys.json").read_text())[name]
-        assert "result" in raw.hello(name, key)
+        lines = [json.loads(line) for line in (self.folder / "keys.jsonl").read_text().splitlines() if line]
+        assert "result" in raw.hello(name, *[line["Key"] for line in lines if line["Name"] == name])
         return raw
 
     def check_raw_peer(self):
@@ -922,7 +922,7 @@ class AgentFlows(Flows):
             tab = self.tab("Home")["id"]
             assert stat.S_IMODE(self.folder.stat().st_mode) == 0o700
             assert stat.S_IMODE((self.folder / "socket").stat().st_mode) == 0o600
-            assert stat.S_IMODE((self.folder / "keys.json").stat().st_mode) == 0o600
+            assert stat.S_IMODE((self.folder / "keys.jsonl").stat().st_mode) == 0o600
             assert not list(browser.profile_dir.glob("DevToolsActivePort"))
             if shutil.which("lsof"):
                 ports = subprocess.run(["lsof", "-nP", "-a", "-p", str(browser._proc.pid), "-iTCP", "-sTCP:LISTEN"],

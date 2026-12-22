@@ -21,7 +21,8 @@ func start(cmd *exec.Cmd, input, output *os.File) error {
 	return cmd.Start()
 }
 
-// One request is open at a time, so a synchronous handle is enough.
+// The helper always waits for the next message, also while it sends one. A
+// synchronous handle would make the two wait for each other.
 func dial(folder string) (io.ReadWriteCloser, error) {
-	return os.OpenFile(pipeName(folder), os.O_RDWR, 0)
+	return os.OpenFile(pipeName(folder), os.O_RDWR|syscall.FILE_FLAG_OVERLAPPED, 0)
 }
