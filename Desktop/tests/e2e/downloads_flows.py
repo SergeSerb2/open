@@ -1065,13 +1065,26 @@ class Flows:
         )
         assert not has_keep, "Library must not offer a Keep button"
 
-        # Clicking the sidebar button while Library is already open on Downloads
-        # must leave it open (never toggle it closed).
+        # The open Library has its own "Close Library" button at that place, so
+        # a second click closes it. The next click shows the file again.
         self.click_library()
-        time.sleep(0.25)
-        still_open = self.call("library.state", window=self.window)
-        assert still_open["open"] and still_open["active_tab"] == "downloads", (
-            still_open
+        wait_until(
+            lambda: not self.call("library.state", window=self.window)["open"],
+            timeout=6,
+            what="Close Library closed it",
+        )
+        self.click_library()
+        wait_until(
+            lambda: (st := self.call("library.state", window=self.window))["open"]
+            and st["active_tab"] == "downloads"
+            and self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js=f"""[...document.querySelectorAll('.download-row')].some(
+                    r => r.innerText.includes('{name}') && r.querySelector('.dl-review'))""",
+            ),
+            timeout=10,
+            what="the file that needs an answer shows again",
         )
 
         # Review opens chrome://downloads in a tab of this window, and the
