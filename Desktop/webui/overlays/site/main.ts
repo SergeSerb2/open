@@ -36,6 +36,7 @@ const names: Record<string, string> = {
   'sensors': 'Sensors', 'sound': 'Sound', 'usb': 'USB devices',
   'serial': 'Serial ports', 'hid': 'HID devices',
   'site-protection': 'Third-party cookies', 'developer-mode': 'Developer Mode',
+  'protected-media': 'Protected media',
 };
 
 function render(model: SiteModel) {

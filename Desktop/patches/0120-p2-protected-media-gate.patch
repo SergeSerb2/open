@@ -1,0 +1,222 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
+ #include "open/container_permissions.h"
++#include "open/protected_media.h"
+ #include "open/site_features.h"
+ 
+ #include <algorithm>
+@@ -2386,6 +2387,23 @@ std::string ChromeContentBrowserClient::GetSiteDisplayNameForCdmProcess(
+   return name;
+ }
+ 
++bool ChromeContentBrowserClient::IsKeySystemAllowed(
++    content::RenderFrameHost& frame,
++    const std::string& key_system) {
++  return open_desktop::protected_media::IsAllowed(frame, key_system);
++}
++
++std::vector<std::string> ChromeContentBrowserClient::GetPendingKeySystems(
++    content::RenderFrameHost& frame) {
++  return open_desktop::protected_media::GetPending(frame);
++}
++
++void ChromeContentBrowserClient::OnKeySystemRequested(
++    content::RenderFrameHost& frame,
++    const std::string& key_system) {
++  open_desktop::protected_media::OnRequested(frame, key_system);
++}
++
+ void ChromeContentBrowserClient::OverrideURLLoaderFactoryParams(
+     content::BrowserContext* browser_context,
+     const url::Origin& origin,
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -261,6 +261,12 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+   std::string GetSiteDisplayNameForCdmProcess(
+       content::BrowserContext* browser_context,
+       const GURL& site_url) override;
++  bool IsKeySystemAllowed(content::RenderFrameHost& frame,
++                          const std::string& key_system) override;
++  std::vector<std::string> GetPendingKeySystems(
++      content::RenderFrameHost& frame) override;
++  void OnKeySystemRequested(content::RenderFrameHost& frame,
++                            const std::string& key_system) override;
+   void OverrideURLLoaderFactoryParams(
+       content::BrowserContext* browser_context,
+       const url::Origin& origin,
+--- a/content/browser/media/cdm_registry_impl.cc
++++ b/content/browser/media/cdm_registry_impl.cc
+@@ -237,6 +237,22 @@ void CdmRegistryImpl::SetHardwareSecureCdmStatus(CdmInfo::Status status) {
+   AttemptToFinalizeKeySystemCapabilities();
+ }
+ 
++void CdmRegistryImpl::UnregisterCdm(const std::string& key_system) {
++  DVLOG(1) << __func__ << ": key_system=" << key_system;
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  if (std::erase_if(cdms_, [&](const CdmInfo& cdm) {
++        return cdm.key_system == key_system;
++      })) {
++    AttemptToFinalizeKeySystemCapabilities();
++  }
++}
++
++void CdmRegistryImpl::RefreshKeySystemCapabilities() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  AttemptToFinalizeKeySystemCapabilities();
++}
++
+ void CdmRegistryImpl::OnGpuInfoUpdate() {
+   DVLOG(2) << __func__;
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+--- a/content/browser/media/cdm_registry_impl.h
++++ b/content/browser/media/cdm_registry_impl.h
+@@ -45,6 +45,8 @@ class CONTENT_EXPORT CdmRegistryImpl : public CdmRegistry,
+   void Init() override;
+   void RegisterCdm(const CdmInfo& info) override;
+   void SetHardwareSecureCdmStatus(CdmInfo::Status status) override;
++  void UnregisterCdm(const std::string& key_system) override;
++  void RefreshKeySystemCapabilities() override;
+ 
+   // GpuDataManagerObserver implementation.
+   void OnGpuInfoUpdate() override;
+--- a/content/browser/media/key_system_support_impl.cc
++++ b/content/browser/media/key_system_support_impl.cc
+@@ -8,8 +8,10 @@
+ #include "content/browser/permissions/permission_util.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/permission_descriptor_util.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/common/content_client.h"
+ 
+ namespace content {
+ 
+@@ -100,6 +102,8 @@ void KeySystemSupportImpl::RequestKeySystemCapabilities(
+     request_cb_for_testing_.Run(key_system);
+     return;
+   }
++  GetContentClient()->browser()->OnKeySystemRequested(render_frame_host(),
++                                                      key_system);
+   CdmRegistryImpl::GetInstance()->RequestKeySystemCapabilities(key_system);
+ }
+ 
+@@ -245,13 +249,25 @@ void KeySystemSupportImpl::OnKeySystemCapabilitiesUpdated(
+   CHECK(IsValidKeySystemCapabilities(key_system_capabilities),
+         base::NotFatalUntil::M160);
+ 
++  base::EraseIf(key_system_capabilities, [&](const auto& entry) {
++    return !GetContentClient()->browser()->IsKeySystemAllowed(
++        render_frame_host(), entry.first);
++  });
++  for (const auto& key_system :
++       GetContentClient()->browser()->GetPendingKeySystems(
++           render_frame_host())) {
++    key_system_capabilities.try_emplace(
++        key_system,
++        base::unexpected(media::CdmCapabilityQueryStatus::kPending),
++        base::unexpected(media::CdmCapabilityQueryStatus::kUnknown));
++  }
++
+   if (key_system_capabilities_.has_value() &&
+       key_system_capabilities_.value() == key_system_capabilities) {
+     DVLOG(1) << __func__ << ": Updated with the same key system capabilities";
+     return;
+   }
+ 
+-  // TODO(b/345822323): Filter out non permitted key systems.
+   key_system_capabilities_ = std::move(key_system_capabilities);
+ 
+   observer_remote_->OnKeySystemSupportUpdated(key_system_capabilities_.value());
+--- a/content/browser/media/media_interface_proxy.cc
++++ b/content/browser/media/media_interface_proxy.cc
+@@ -567,6 +567,16 @@ void MediaInterfaceProxy::CreateCdm(const media::CdmConfig& cdm_config,
+     return;
+   }
+ 
++  // The document knows only the allowed key systems, but do not trust the
++  // renderer. The answer can also change after the document asked.
++  if (!GetContentClient()->browser()->IsKeySystemAllowed(
++          render_frame_host(), cdm_config.key_system)) {
++    std::move(create_cdm_cb)
++        .Run(mojo::NullRemote(), nullptr,
++             media::CreateCdmStatus::kUnsupportedKeySystem);
++    return;
++  }
++
+   // Handle `use_hw_secure_codecs` cases first.
+ #if BUILDFLAG(USE_CHROMEOS_PROTECTED_MEDIA)
+   bool enable_cdm_factory_daemon = true;
+--- a/content/public/browser/cdm_registry.h
++++ b/content/public/browser/cdm_registry.h
+@@ -5,6 +5,8 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_CDM_REGISTRY_H_
+ #define CONTENT_PUBLIC_BROWSER_CDM_REGISTRY_H_
+ 
++#include <string>
++
+ #include "content/common/content_export.h"
+ #include "content/public/common/cdm_info.h"
+ 
+@@ -36,6 +38,14 @@ class CONTENT_EXPORT CdmRegistry {
+   // secure CDMs.
+   // TODO(xhwang): Provide a way to disable a specific `key_system`
+   virtual void SetHardwareSecureCdmStatus(CdmInfo::Status status) = 0;
++
++  // Removes every CDM registered for `key_system`. A CDM that already runs
++  // keeps running until its page goes away.
++  virtual void UnregisterCdm(const std::string& key_system) = 0;
++
++  // Reports the capabilities to every document again. Call this when an answer
++  // of ContentBrowserClient::IsKeySystemAllowed() changes.
++  virtual void RefreshKeySystemCapabilities() = 0;
+ };
+ 
+ }  // namespace content
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -262,6 +262,16 @@ std::string ContentBrowserClient::GetSiteDisplayNameForCdmProcess(
+   return site_url.spec();
+ }
+ 
++bool ContentBrowserClient::IsKeySystemAllowed(RenderFrameHost& frame,
++                                              const std::string& key_system) {
++  return true;
++}
++
++std::vector<std::string> ContentBrowserClient::GetPendingKeySystems(
++    RenderFrameHost& frame) {
++  return {};
++}
++
+ void ContentBrowserClient::OverrideURLLoaderFactoryParams(
+     BrowserContext* browser_context,
+     const url::Origin& origin,
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
+@@ -606,6 +606,21 @@ class CONTENT_EXPORT ContentBrowserClient {
+       BrowserContext* browser_context,
+       const GURL& site_url);
+ 
++  // Whether the document in `frame` may use `key_system`. The document sees a
++  // key system that is not allowed as one that this browser does not support.
++  virtual bool IsKeySystemAllowed(RenderFrameHost& frame,
++                                  const std::string& key_system);
++
++  // Allowed key systems whose CDM is about to be registered, such as at
++  // startup. A document that asks for one waits for the answer.
++  // CdmRegistry::RefreshKeySystemCapabilities() must follow.
++  virtual std::vector<std::string> GetPendingKeySystems(RenderFrameHost& frame);
++
++  // Called each time the document in `frame` asks for `key_system`, whether or
++  // not it is supported or allowed.
++  virtual void OnKeySystemRequested(RenderFrameHost& frame,
++                                    const std::string& key_system) {}
++
+   // This method allows the //content embedder to override |factory_params| with
+   // |origin|-specific properties (e.g. with relaxed Cross-Origin Read Blocking
+   // enforcement as needed by some extensions, or with extension-specific CORS

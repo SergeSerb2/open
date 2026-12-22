@@ -135,7 +135,7 @@ Ad-hoc signing runs offline. Developer ID signing requests a secure timestamp fr
 
 | Mode | Options | DMG |
 | --- | --- | --- |
-| `--identity "<Developer ID …>"` | Chromium's: `restrict,library,kill,runtime`; renderer and GPU `restrict,kill,runtime` | Signed |
+| `--identity "<Developer ID …>"` | Chromium's: `restrict,library,kill,runtime`; renderer and GPU `restrict,kill,runtime`; CDM `kill,runtime` | Signed |
 | `--identity -` (default, ad-hoc) | `kill` only; entitlements stay | Not signed |
 
 Ad-hoc signatures have no Team ID. The hardened runtime always applies
@@ -143,6 +143,17 @@ library validation, and that refuses the app's own framework ("different
 Team IDs"). A restricted process without library validation cannot load
 `@executable_path` libraries. So an ad-hoc build runs without the hardened
 runtime. Notarization needs a Developer ID signature with a secure timestamp.
+
+### The helper for protected media
+
+"Chromium Helper (CDM)" loads Google's Widevine module. It is signed with
+`kill,runtime`, `cdm-helper-entitlements.plist` and
+`cdm-library-constraint.plist`: it may load code of Open's team and Google's
+`libwidevinecdm`, and nothing else besides macOS. The ad-hoc package keeps the
+entitlement but not the constraint. The checks stop the build when another part
+turns library validation off or when the constraint is missing.
+`--host-signature FILE.sig` adds a Widevine host signature. See
+[protected-media.md](spec/protected-media.md).
 
 ### App entitlements and passkeys
 
@@ -179,7 +190,7 @@ in the user's GUI session to sign with it.
 
 The checks run on the staged app, on the mounted DMG and on the installed
 copy: `codesign --verify --deep --strict` on the bundle, `codesign --verify
---strict` on every Mach-O file, the exact entitlements of six parts against
+--strict` on every Mach-O file, the exact entitlements of seven parts against
 their source files, the provisioning profile, the hardened-runtime state for the mode, the
 `/Applications` link in the DMG and a hash of every file in the installed copy
 against the staged app.
