@@ -29,6 +29,7 @@ type backend interface {
 // a node identifier such as "3.41" cannot reach a later document.
 type document struct {
 	session, frame, url string
+	object              string // The document in the script's own world.
 }
 
 type tab struct {
@@ -172,6 +173,21 @@ func (b *isolated) event(m message) {
 		b.forget(str(m.Params, "frame", "id"))
 		if t != nil {
 			t.forgetTools(str(m.Params, "frame", "id"))
+		}
+		if t != nil && str(m.Params, "frame", "id") == t.target {
+			// The browser can keep the old page for "back". Then its frames
+			// send no event, but their objects are gone.
+			for frame, number := range b.numbers {
+				if doc := b.documents[number]; doc != nil && slices.Contains(t.sessions, doc.session) {
+					b.forget(frame)
+					t.forgetTools(frame)
+				}
+			}
+			if str(m.Params, "type") == "BackForwardCacheRestore" {
+				// It does not list the tools of the page again by itself.
+				b.pipe.send(m.Session, "WebMCP.disable", object{})
+				b.pipe.send(m.Session, "WebMCP.enable", object{})
+			}
 		}
 	case "Page.frameDetached":
 		b.forget(str(m.Params, "frameId"))
@@ -349,13 +365,13 @@ func (b *isolated) do(command string, args object) (result object, err error) {
 	}
 	switch command {
 	case "node":
-		reply, err := b.pipe.call(doc.session, "Accessibility.getPartialAXTree",
-			object{"backendNodeId": node, "fetchRelatives": false})
-		nodes := list(reply["nodes"])
-		if err != nil || len(nodes) == 0 {
+		var reply axTree
+		err := b.pipe.fetch(doc.session, "Accessibility.getPartialAXTree",
+			object{"backendNodeId": node, "fetchRelatives": false}, &reply)
+		if err != nil || len(reply.Nodes) == 0 {
 			return nil, fault{code: "stale_ref"}
 		}
-		return trim(nodes[0]), nil
+		return trim(reply.Nodes[0]), nil
 	case "value":
 		return b.script(doc, node, "value", nil)
 	case "select":
@@ -435,24 +451,39 @@ func (b *isolated) history(t *tab, to string) (object, error) {
 	return b.loaded(t)
 }
 
+type axValue struct{ Value any }
+
+type axTree struct{ Nodes []axNode }
+
+type axNode struct {
+	NodeID           string
+	Ignored          bool
+	Role, Name       struct{ Value string }
+	Value            axValue
+	BackendDOMNodeID int
+	ChildIDs         []any
+	Properties       []struct {
+		Name  string
+		Value axValue
+	}
+}
+
 // Keeps the fields that an agent may see. The text of an editable control is
 // never one of them. See "value" in page.js.
-func trim(n object) object {
-	out := object{"id": n["nodeId"], "role": str(n, "role", "value"), "name": str(n, "name", "value"),
-		"node": n["backendDOMNodeId"], "children": n["childIds"], "ignored": n["ignored"]}
-	for _, p := range list(n["properties"]) {
-		value := p["value"].(object)["value"]
-		switch name := str(p, "name"); name {
-		case "checked", "disabled", "editable", "expanded", "focusable", "level", "pressed", "required", "selected":
-			if value != false && value != "false" || name == "checked" || name == "pressed" {
-				out[name] = value
+func trim(n axNode) object {
+	out := object{"id": n.NodeID, "role": n.Role.Value, "name": n.Name.Value, "children": n.ChildIDs, "ignored": n.Ignored}
+	for _, p := range n.Properties {
+		value := p.Value.Value
+		switch p.Name {
+		case "busy", "checked", "disabled", "editable", "expanded", "focusable", "invalid", "level", "pressed", "readonly", "required", "selected":
+			if value != nil && value != false && value != "false" || p.Name == "checked" || p.Name == "pressed" {
+				out[p.Name] = value
 			}
 		}
 	}
-	held, _ := n["value"].(object)
 	value := ""
-	if held["value"] != nil {
-		value = fmt.Sprint(held["value"]) // A slider has a number.
+	if n.Value.Value != nil {
+		value = fmt.Sprint(n.Value.Value) // A slider has a number.
 	}
 	if out["editable"] != nil {
 		out["filled"] = value != ""
@@ -472,14 +503,15 @@ func (b *isolated) tree(t *tab, mark bool) (object, error) {
 		frame, _ := tree["frame"].(object)
 		id, address := str(frame, "id"), str(frame, "url")
 		seen[id] = session
-		reply, err := b.pipe.call(session, "Accessibility.getFullAXTree", object{"frameId": id})
+		var reply axTree
+		err := b.pipe.fetch(session, "Accessibility.getFullAXTree", object{"frameId": id}, &reply)
 		if err != nil {
 			return err
 		}
 		if b.numbers[id] == 0 {
 			b.nextDoc++
 			b.numbers[id] = b.nextDoc
-			b.documents[b.nextDoc] = &document{session, id, address + str(frame, "urlFragment")}
+			b.documents[b.nextDoc] = &document{session: session, frame: id, url: address + str(frame, "urlFragment")}
 		}
 		doc := b.numbers[id]
 		if mark {
@@ -488,13 +520,13 @@ func (b *isolated) tree(t *tab, mark bool) (object, error) {
 			}
 		}
 		nodes := []any{}
-		for _, n := range list(reply["nodes"]) {
-			if str(n, "role", "value") == "InlineTextBox" {
+		for _, n := range reply.Nodes {
+			if n.Role.Value == "InlineTextBox" {
 				continue
 			}
 			node := trim(n)
-			if n["backendDOMNodeId"] != nil {
-				node["node"] = fmt.Sprintf("%d.%d", doc, int(number(n["backendDOMNodeId"])))
+			if n.BackendDOMNodeID != 0 {
+				node["node"] = fmt.Sprintf("%d.%d", doc, n.BackendDOMNodeID)
 			}
 			nodes = append(nodes, node)
 		}
@@ -568,16 +600,19 @@ func (b *isolated) run(doc *document, on object, command string, arg any, byValu
 }
 
 func (b *isolated) mark(doc *document) error {
-	world, err := b.worldID(doc)
-	if err != nil {
-		return err
+	if doc.object == "" {
+		world, err := b.worldID(doc)
+		if err != nil {
+			return err
+		}
+		reply, err := b.pipe.call(doc.session, "Runtime.evaluate",
+			object{"expression": "document", "contextId": world})
+		if err != nil {
+			return err
+		}
+		doc.object = str(reply, "result", "objectId")
 	}
-	reply, err := b.pipe.call(doc.session, "Runtime.evaluate",
-		object{"expression": "document", "contextId": world})
-	if err != nil {
-		return err
-	}
-	_, err = b.run(doc, object{"objectId": str(reply, "result", "objectId")}, "mark", nil, true)
+	_, err := b.run(doc, object{"objectId": doc.object}, "mark", nil, true)
 	return err
 }
 

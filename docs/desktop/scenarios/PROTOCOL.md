@@ -172,6 +172,7 @@ In Compact Mode the `sidebar` region has the final bounds of the sidebar, also w
 | `hello` | — | `{protocol: 1, product, version, engine: {version, commit}, os, arch, implemented: [cmd]}` |
 | `app.quit` | — | Normal quit path (the one Quit uses). Responds, then the process exits |
 | `pref.set` | `name, value` | Sets a pref from the table in §9. Unknown name → `invalid_args` |
+| `session.restore` | `window` | Open only. Restores the last session into this window, as the button after a crash does |
 | `session.status` | `tab` | `{save_seq, saved: {entries: [{url}], index} or null}`: what the most recent completed session write recorded for this tab |
 | `events.subscribe` | `names: [..]` | Starts events (§8) on this connection |
 
@@ -350,6 +351,20 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `library.history_items` | `window, [closed_tabs=false]` | `[{title, url}]`. Reads History or Recently Closed Tabs entries |
 | `library.history_restore` | `window, url` | `{tab}`. Restores a recently closed tab entry from Library History |
 
+#### Archive
+
+These commands exist only in Open. A private window returns `rejected` with `reason: private-window`. See [archive.md](../spec/archive.md).
+
+| Command | Args | Result / effect |
+| --- | --- | --- |
+| `archive.advance` | `seconds` | Moves the clock that decides when a tab is unused, then looks for unused tabs. Real time and history keep their clock |
+| `archive.wake` | none | Acts as if the computer slept and woke now. The quiet time starts again |
+| `archive.keeps` | `tab` | `{reason, unused_seconds}`. Why the tab stays now: `pinned`, `essential`, `folder`, `locked-space`, `preview`, `window`, `on-screen`, `blank`, `sound`, `capture`, `download`, `form`, `leave-prompt`, `agent`. Empty if it can leave |
+| `archive.list` | `window, [text], [space], [reason=-1], [offset=0], [limit=100]` | `{total, all, rows: [{id, title, url, space, container, has_icon, reason}]}`. `reason`: `0` unused, `1` closed, `2` cleared |
+| `archive.restore` | `window, ids, [space], [select=false]` | `{restored, homeless: [id]}`. `homeless` tabs stay archived until the call names a `space` |
+| `archive.delete` | `window, ids` | Deletes entries |
+| `archive.clear` | `window` | Deletes all entries |
+
 ### 12.2 Little Open
 
 | Command | Args | Result / effect |
@@ -395,8 +410,8 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | `protected_media.state` | `tab` | `{module: {supported, enabled, state, progress, error}, site, prompt: {visible, title, text, buttons, bounds}}`. `state` is `off`, `loading`, `downloading`, `ready` or `failed`. `site` is `allow`, `block` or `none` |
 | `protected_media.respond` | `tab, button` | Presses `accept` or `cancel` in the consent prompt of `tab` and returns the prompt |
 | `protected_media.set_enabled` | `enabled` | Same as the Settings switch. Returns the module state |
-| `agents.state` | | `{prompt: {title, level} or null, agents: [{name, level, program, last, working}]}`. The permission prompt for outside agents and the list in Settings |
-| `agents.respond` | `button, level?` | Selects `level` (default `read`) and presses `accept` or `cancel` in the permission prompt |
+| `agents.state` | | `{prompt: {title, text, default, level?, remember?} or null, agents: {list: [{id, name, level, blocked, program, last, working}], asks}}`. The open question about an outside agent, the list in Settings, and whether Open asks about new programs |
+| `agents.respond` | `button, level?, remember?` | Selects `level` (default `read`) and the permission for ordinary requests, if the question has them. Then presses `accept` or `cancel` |
 
 ### 12.7 Media
 
@@ -511,6 +526,7 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | Pref | Default | Zen pref |
 | --- | --- | --- |
 | `library.enabled` | `true` | `zen.library.enabled` |
+| `archive.hours` | `12` | none: Open only. One of `0` (never), `12`, `24`, `168`, `720` |
 | `library.history.closed_tabs` | `false` | `zen.library.history.closed-tabs` |
 | `boosts.enabled` | `true` | `zen.boosts.enabled` |
 | `media.controls_enabled` | `true` | `zen.mediacontrols.enabled` |

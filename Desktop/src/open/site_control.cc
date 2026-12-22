@@ -266,8 +266,13 @@ class SiteView : public SiteBase,
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
     ClearPreview();
-    editor_live_ = false;
     SiteBase::PrimaryMainFrameRenderProcessGone(status);
+  }
+
+  void Observe(mojo::PendingRemote<mojom::SitePage> page) override {
+    // A new document has no editor yet, and waits for its first state.
+    editor_live_ = false;
+    SiteBase::Observe(std::move(page));
   }
 
   void OnIsCapturingVideoChanged(content::WebContents* page, bool) override {
@@ -313,7 +318,7 @@ class SiteView : public SiteBase,
     Update();
   }
   void ReadAnchor(base::OnceCallback<void(std::string)> reply) {
-    if (!anchor_.empty())
+    if (!anchor_.empty() && !concealed())
       return std::move(reply).Run(anchor_);
     auto read = base::BindRepeating(
         [](base::OnceCallback<void(std::string)>& done, std::string anchor) {
@@ -332,6 +337,13 @@ class SiteView : public SiteBase,
     auto& box = *rects.front();
     anchor_ = box.x + box.width / 2 < width() / 2 ? "bottomleft topleft"
                                                   : "bottomright topright";
+    AnswerAnchor();
+  }
+  void OnRevealed() override { AnswerAnchor(); }
+  // A reader can click next, and a concealed surface takes no clicks.
+  void AnswerAnchor() {
+    if (concealed() || anchor_.empty())
+      return;
     for (auto& read : std::exchange(waiting_, {}))
       std::move(read).Run(anchor_);
   }

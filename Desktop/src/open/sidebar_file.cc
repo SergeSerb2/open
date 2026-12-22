@@ -22,13 +22,14 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/token.h"
 #include "base/uuid.h"
 
 namespace open_desktop {
 namespace {
 
 constexpr char kKey[] = "open.sidebar_file";
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
 constexpr base::TimeDelta kFirstRetry = base::Seconds(1);
 constexpr base::TimeDelta kLastRetry = base::Minutes(1);
 
@@ -49,19 +50,21 @@ bool OptionalStrings(const base::DictValue& item,
   return true;
 }
 
-// Readers use every field without a check, so a file is good only as a whole.
-bool Valid(const base::DictValue& document) {
+// Session windows and the file use the same Space and folder schema.
+using SpaceIds = std::set<std::string>;
+using Rows = std::map<std::string, const base::DictValue*>;
+
+bool ValidLayout(const base::DictValue& document,
+                 SpaceIds& space_ids,
+                 Rows& by_id) {
   const auto* spaces = document.FindList("spaces");
   const auto* folders = document.FindList("folders");
-  const auto* tabs = document.FindList("tabs");
   const auto* order = document.FindList("order");
   const auto* active = document.FindString("active");
-  if (document.FindInt("version") != kVersion || !spaces || spaces->empty() ||
-      !folders || !tabs || !order || !active ||
-      !OptionalStrings(document, {"id"}))
+  if (!spaces || spaces->empty() || !folders || !active || !order ||
+      !std::ranges::all_of(*order, &base::Value::is_string))
     return false;
 
-  std::set<std::string> space_ids;
   for (const auto& value : *spaces) {
     const auto* item = value.GetIfDict();
     const auto* id = item ? item->FindString("id") : nullptr;
@@ -76,7 +79,6 @@ bool Valid(const base::DictValue& document) {
   if (!space_ids.contains(*active))
     return false;
 
-  std::map<std::string, const base::DictValue*> by_id;
   for (const auto& value : *folders) {
     const auto* item = value.GetIfDict();
     const auto* id = item ? Uuid(*item, "id") : nullptr;
@@ -97,7 +99,18 @@ bool Valid(const base::DictValue& document) {
     }
   }
 
-  std::set<std::string> tab_ids;
+  return true;
+}
+
+bool Valid(const base::DictValue& document) {
+  const auto* tabs = document.FindList("tabs");
+  const auto* splits = document.FindList("splits");
+  SpaceIds space_ids;
+  Rows by_id, tabs_by_id;
+  if (document.FindInt("version") != kVersion || !tabs || !splits ||
+      !Uuid(document, "id") || !ValidLayout(document, space_ids, by_id))
+    return false;
+
   for (const auto& value : *tabs) {
     const auto* item = value.GetIfDict();
     const auto* id = item ? Uuid(*item, "id") : nullptr;
@@ -107,8 +120,8 @@ bool Valid(const base::DictValue& document) {
     if (!id || !space || (!space->empty() && !space_ids.contains(*space)) ||
         !item->FindString("pin") || !item->FindString("title") ||
         !OptionalStrings(*item, {"container", "icon", "custom_title", "folder",
-                                 "live_item", "split", "layout"}) ||
-        by_id.contains(*id) || !tab_ids.insert(*id).second)
+                                 "live_item"}) ||
+        by_id.contains(*id) || !tabs_by_id.emplace(*id, item).second)
       return false;
     if (const auto* folder = item->FindString("folder")) {
       auto it = by_id.find(*folder);
@@ -116,16 +129,44 @@ bool Valid(const base::DictValue& document) {
         return false;
     }
   }
-  for (const auto& value : *order) {
-    if (!value.is_string())
+  std::set<std::string> split_ids, panes;
+  for (const auto& value : *splits) {
+    const auto* item = value.GetIfDict();
+    const auto* id = item ? item->FindString("id") : nullptr;
+    const auto* layout = item ? item->FindString("layout") : nullptr;
+    const auto* members = item ? item->FindList("tabs") : nullptr;
+    const auto token = id ? base::Token::FromString(*id) : std::nullopt;
+    if (!token || token->is_zero() || token->ToString() != *id ||
+        !split_ids.insert(*id).second || !layout ||
+        (*layout != "vsep" && *layout != "hsep" && *layout != "grid") ||
+        !members || members->size() < 2 || members->size() > kMaxSplitPanes)
       return false;
+    const base::DictValue* first = nullptr;
+    for (const auto& member : *members) {
+      const auto it = member.is_string() ? tabs_by_id.find(member.GetString())
+                                         : tabs_by_id.end();
+      if (it == tabs_by_id.end() || !panes.insert(it->first).second)
+        return false;
+      const auto* tab = it->second;
+      if (!first)
+        first = tab;
+      // An Essential is in no split. The other panes share one place.
+      if (tab->FindString("space")->empty() ||
+          *tab->FindString("space") != *first->FindString("space") ||
+          tab->contains("folder") != first->contains("folder") ||
+          (tab->contains("folder") &&
+           *tab->FindString("folder") != *first->FindString("folder")))
+        return false;
+    }
   }
   return true;
 }
 
-enum class Copy { kAbsent, kUnreadable, kNewer, kDamaged, kGood };
+enum class Copy { kAbsent, kUnreadable, kUnknown, kDamaged, kGood };
 
-Copy ReadCopy(const base::FilePath& path, std::string& text) {
+Copy ReadCopy(const base::FilePath& path,
+              std::string& text,
+              std::optional<base::DictValue>& result) {
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
   if (!file.IsValid()) {
     return file.error_details() == base::File::FILE_ERROR_NOT_FOUND
@@ -137,10 +178,13 @@ Copy ReadCopy(const base::FilePath& path, std::string& text) {
   auto document = base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
   if (!document)
     return Copy::kDamaged;
-  // This version cannot judge the rest of a newer file.
-  if (document->FindInt("version").value_or(0) > kVersion)
-    return Copy::kNewer;
-  return Valid(*document) ? Copy::kGood : Copy::kDamaged;
+  if (document->contains("version") &&
+      document->FindInt("version") != kVersion)
+    return Copy::kUnknown;
+  if (!Valid(*document))
+    return Copy::kDamaged;
+  result = std::move(document);
+  return Copy::kGood;
 }
 
 bool KeepDamaged(const base::FilePath& path) {
@@ -151,8 +195,7 @@ bool KeepDamaged(const base::FilePath& path) {
   return base::Move(path, kept);
 }
 
-// A crash can follow each rename. The kept files prove that this profile had a
-// store, so the next start does not take the old session for its first one.
+// A crash after the renames must not hide the loss notice on the next start.
 bool HasDamaged(const base::FilePath& path) {
   const auto pattern =
       path.BaseName().value() + FILE_PATH_LITERAL("*.damaged-*");
@@ -168,6 +211,24 @@ base::FilePath LastGood(const base::FilePath& path) {
 
 }  // namespace
 
+// static
+bool SidebarFile::ValidWindow(const base::DictValue& state) {
+  const auto synced = state.FindBool("synced");
+  const auto* last = state.FindDict("last");
+  if (!synced || !last || !state.FindString("active"))
+    return false;
+  for (const auto [id, tab] : *last) {
+    if (!tab.is_string())
+      return false;
+  }
+  if (*synced && !state.contains("spaces") && !state.contains("folders") &&
+      !state.contains("order"))
+    return true;
+  SpaceIds spaces;
+  Rows folders;
+  return ValidLayout(state, spaces, folders);
+}
+
 // Lives on the background sequence.
 class SidebarFile::Disk {
  public:
@@ -176,32 +237,38 @@ class SidebarFile::Disk {
   ReadResult Read() {
     if (TakeFault(Fault::kSlowRead))
       base::PlatformThread::Sleep(base::Seconds(3));
-    std::string primary, backup;
-    const Copy first = ReadCopy(path_, primary);
-    if (first == Copy::kGood) {
-      good_ = std::move(primary);
-      return Document(*good_, /*restored=*/false);
-    }
+    std::string text, backup;
+    std::optional<base::DictValue> document;
+    const Copy first = ReadCopy(path_, text, document);
     // Look at both files before one of them moves.
-    const Copy second = ReadCopy(LastGood(path_), backup);
+    std::optional<base::DictValue> previous;
+    const Copy second = ReadCopy(LastGood(path_), backup, previous);
     for (Copy copy : {first, second}) {
-      if (copy == Copy::kNewer)
-        return {Found::kNewerVersion};
+      if (copy == Copy::kUnknown)
+        return {Found::kUnknownVersion};
       if (copy == Copy::kUnreadable)
         return {Found::kUnreadable};
+    }
+    if (first == Copy::kGood) {
+      good_ = std::move(text);
+      return {Found::kDocument, std::move(document)};
     }
     if ((first == Copy::kDamaged && !KeepDamaged(path_)) ||
         (second == Copy::kDamaged && !KeepDamaged(LastGood(path_))))
       return {Found::kUnreadable};
     if (second == Copy::kGood) {
       LOG(ERROR) << "Restored the last good sidebar";
-      return Document(backup, /*restored=*/true);
+      return {Found::kDocument, std::move(previous), /*restored=*/true};
     }
     return {HasDamaged(path_) ? Found::kLost : Found::kNothing};
   }
 
   // Each step leaves a complete file under each name that had one.
   Error Write(std::string json) {
+    // Flush() can repeat a write whose reply is not here yet. The last good
+    // copy must stay the one before it.
+    if (good_ == json)
+      return Error::kNone;
     if (good_ && (TakeFault(Fault::kBackup) ||
                   !base::ImportantFileWriter::WriteFileAtomically(
                       LastGood(path_), *good_)))
@@ -216,11 +283,6 @@ class SidebarFile::Disk {
   }
 
  private:
-  static ReadResult Document(const std::string& text, bool restored) {
-    return {Found::kDocument,
-            base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC), restored};
-  }
-
   Error Reason(Error step) const {
     const auto directory = path_.DirName();
     const auto free = base::SysInfo::AmountOfFreeDiskSpace(directory);
@@ -247,7 +309,11 @@ SidebarFile::SidebarFile(base::FilePath path)
       base::BindOnce(&SidebarFile::OnRead, weak_.GetWeakPtr()));
 }
 
-SidebarFile::~SidebarFile() = default;
+SidebarFile::~SidebarFile() {
+  // The last chance on quit, whichever window was the last one. The runner
+  // blocks shutdown and deletes `disk_` after this write.
+  Flush();
+}
 
 // static
 void SidebarFile::Attach(base::SupportsUserData* profile,
@@ -285,8 +351,8 @@ void SidebarFile::OnRead(ReadResult result) {
   found_ = result.found;
   document_ = std::move(result.document);
   durable_ = document_.has_value();
-  const auto* id = document_ ? Uuid(*document_, "id") : nullptr;
-  id_ = id ? *id : base::Uuid::GenerateRandomV4().AsLowercaseString();
+  id_ = document_ ? *document_->FindString("id")
+                  : base::Uuid::GenerateRandomV4().AsLowercaseString();
   if (result.restored) {
     ++dirty_;
     Submit();
@@ -296,39 +362,35 @@ void SidebarFile::OnRead(ReadResult result) {
 }
 
 bool SidebarFile::Write(base::DictValue document) {
-  if (!loaded_ || found_ == Found::kNewerVersion ||
+  if (!loaded_ || found_ == Found::kUnknownVersion ||
       found_ == Found::kUnreadable)
     return false;
   document.Set("version", kVersion);
   document.Set("id", id_);
   // An unchanged document is on disk, on its way, or has a retry waiting.
-  if (document_ && *document_ == document) {
-    if (error_ == Error::kInconsistent)
-      Submit();
-    return true;
-  }
-  if (!Valid(document)) {
-    // Never replace a good file with one that the next start would reject.
-    LOG(ERROR) << "Refused to save an inconsistent sidebar";
+  const bool unchanged = document_ && *document_ == document;
+  if (!unchanged && !Valid(document)) {
+    LOG(ERROR) << "Invalid sidebar document";
+    SetRejected(true);
     return false;
   }
-  document_ = std::move(document);
-  ++dirty_;
-  Submit();
+  SetRejected(false);
+  if (!unchanged) {
+    document_ = std::move(document);
+    ++dirty_;
+    Submit();
+  }
   return true;
 }
 
-void SidebarFile::ReportInconsistent() {
-  if (!loaded_ || std::exchange(error_, Error::kInconsistent) ==
-                      Error::kInconsistent)
-    return;
-  ++dirty_;
-  if (observer_)
+void SidebarFile::SetRejected(bool rejected) {
+  if (std::exchange(rejected_, rejected) != rejected && observer_)
     observer_.Run();
 }
 
 void SidebarFile::Flush() {
-  if (retry_.IsRunning())
+  // Also when a write is on its way. It can fail after the last reply.
+  if (committed_ < dirty_)
     Submit();
 }
 

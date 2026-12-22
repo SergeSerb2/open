@@ -1,0 +1,98 @@
+--- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_tab_strip_model_delegate.h"
++#include "open/archive.h"
+ #include "open/tab_data.h"
+ 
+ #include <stddef.h>
+@@ -232,7 +233,8 @@
+ 
+ std::optional<SessionID> BrowserTabStripModelDelegate::CreateHistoricalTab(
+     content::WebContents* contents) {
+-  if (!BrowserSupportsHistoricalEntries()) {
++  if (!BrowserSupportsHistoricalEntries() ||
++      !open_desktop::Archive::TabClosing(contents)) {
+     return std::nullopt;
+   }
+ 
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1571,6 +1571,7 @@
+     sources = [ "browser_tab_strip_model_delegate.cc" ]
+     public_deps = [ ":browser_tab_strip" ]
+     deps = [
++      "//open:tab_actions",
+       ":browser_commands",
+       ":browser_init_state",
+       ":browser_live_tab_context",
+--- a/chrome/browser/browsing_data/BUILD.gn
++++ b/chrome/browser/browsing_data/BUILD.gn
+@@ -99,6 +99,7 @@
+   deps = [
+     ":browsing_data",
+     ":constants",
++    "//open:tab_actions",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser/autocomplete",
+--- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
++++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+@@ -175,6 +175,7 @@
+ #include "net/net_buildflags.h"
+ #include "services/network/public/mojom/clear_data_filter.mojom.h"
+ #include "services/tracing/public/cpp/background_tracing/background_tracing_manager.h"
++#include "open/archive.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -422,6 +423,15 @@
+   //////////////////////////////////////////////////////////////////////////////
+   // DATA_TYPE_HISTORY
+   if ((remove_mask & constants::DATA_TYPE_HISTORY) && may_delete_history) {
++    // The history database can be missing or broken, so the Archive does not
++    // wait for its answer.
++    auto history_done = base::BarrierClosure(
++        2, CreateTaskCompletionClosure(TracingDataType::kHistory));
++    if (auto* archive = open_desktop::Archive::For(profile_)) {
++      archive->ForgetHistory(delete_begin_, delete_end_, history_done);
++    } else {
++      history_done.Run();
++    }
+     history::HistoryService* history_service =
+         HistoryServiceFactory::GetForProfile(
+             profile_, ServiceAccessType::EXPLICIT_ACCESS);
+@@ -430,9 +440,10 @@
+       base::RecordAction(UserMetricsAction("ClearBrowsingData_History"));
+       history_service->DeleteLocalAndRemoteHistoryBetween(
+           WebHistoryServiceFactory::GetForProfile(profile_), delete_begin_,
+-          delete_end_, history::kNoAppIdFilter,
+-          CreateTaskCompletionClosure(TracingDataType::kHistory),
++          delete_end_, history::kNoAppIdFilter, history_done,
+           &history_task_tracker_);
++    } else {
++      history_done.Run();
+     }
+     if (ClipboardRecentContent::GetInstance())
+       ClipboardRecentContent::GetInstance()->SuppressClipboardContent();
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/chrome_browser_main.h"
+ 
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "open/archive.h"
+ #include "open/automation/server.h"
+ #include "open/protected_media.h"
+ #endif
+@@ -1659,6 +1660,8 @@
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PostProfileInit(profile, is_initial_profile);
+   }
++  // It follows what is deleted from history, also without a window.
++  open_desktop::Archive::For(profile);
+ 
+ #if BUILDFLAG(IS_WIN)
+   // Verify that the profile is not on a network share and if so prepare to show

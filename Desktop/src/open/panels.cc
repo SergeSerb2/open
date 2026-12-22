@@ -17,6 +17,9 @@
 #include "open/site_control.h"
 #include "base/json/json_writer.h"
 #include "base/base64.h"
+#include "base/strings/escape.h"
+#include "components/url_formatter/elide_url.h"
+#include "components/url_formatter/url_formatter.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -24,6 +27,7 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "open/little_downloads.h"
 #include "open/sidebar_import.h"
+#include "open/sidebar_ui.h"
 #include "ui/views/controls/webview/webview.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 
@@ -61,6 +65,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
@@ -105,6 +110,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/archive.h"
 #include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
@@ -157,6 +163,7 @@ constexpr Label kSections[] = {{"space-routing", "Space Routing"},
                                {"downloads", "Downloads"},
                                {"boosts", "Boosts"},
                                {"spaces", "Spaces"},
+                               {"archive", "Archive"},
                                {"history", "History"}};
 constexpr Label kPanes[] = {
     {"general", "General"},   {"appearance", "Appearance"},
@@ -239,6 +246,7 @@ constexpr Setting kSettings[] = {
     {"tabs", "select-recent", "Switch to recently used tab on close",
      "open.tabs.select_recently_used_on_close"},
     {"tabs", "rename-tabs", "Allow renaming tabs", "open.tabs.rename_tabs"},
+    {"tabs", "archive", "Archive unused tabs after"},
     {"tabs", "separate-essentials", "Container-specific Essentials",
      "open.spaces.separate_essentials"},
     {"tabs", "wrap-around", "Wrap around when switching Spaces",
@@ -597,10 +605,91 @@ std::string EngineVersion() {
   return "Chromium " + std::string(version_info::GetVersionNumber());
 }
 
+namespace {
+// The start of a time range in a Clear menu.
+std::optional<base::Time> RangeBegin(std::string_view range) {
+  const base::Time now = base::Time::Now();
+  if (range == "hour")
+    return now - base::Hours(1);
+  if (range == "12hours")
+    return now - base::Hours(12);
+  if (range == "today")
+    return now.LocalMidnight();
+  if (range == "week")
+    return now - base::Days(7);
+  if (range == "month")
+    return now - base::Days(30);
+  if (range == "all")
+    return base::Time();
+  return std::nullopt;
+}
+
+std::string DescribeArchive(base::WeakPtr<BrowserWindowInterface> window,
+                            ArchiveResult result) {
+  if (!window)
+    return JsonError("closed");
+  auto& all = WindowSpaces::From(window.get());
+  // A Space can have a new name since its tabs were archived.
+  auto name = [&](const std::string& id, const std::string& saved) {
+    const auto* space = all.Find(id);
+    return space ? space->name : saved;
+  };
+  List days, spaces, rows;
+  for (const auto& day : result.days) {
+    days.Append(
+        Dict()
+            .Set("start_ms", day.start.InMillisecondsFSinceUnixEpoch())
+            .Set("count", day.count));
+  }
+  for (const auto& space : result.spaces) {
+    if (!space.id.empty()) {
+      spaces.Append(Dict()
+                        .Set("id", space.id)
+                        .Set("name", name(space.id, space.name))
+                        .Set("deleted", !all.Find(space.id))
+                        .Set("count", space.count));
+    }
+  }
+  for (const auto& row : result.rows) {
+    const GURL url(row.url);
+    rows.Append(
+        Dict()
+            .Set("id", row.id)
+            .Set("time_ms", row.time.InMillisecondsFSinceUnixEpoch())
+            .Set("reason", static_cast<int>(row.reason))
+            .Set("space", row.space)
+            .Set("space_name", row.space.empty()
+                                   ? "Essentials"
+                                   : name(row.space, row.space_name))
+            .Set("deleted", !row.space.empty() && !all.Find(row.space))
+            .Set("url", row.url)
+            .Set("address",
+                 url_formatter::FormatUrl(
+                     url,
+                     url_formatter::kFormatUrlOmitDefaults |
+                         url_formatter::kFormatUrlOmitHTTPS,
+                     base::UnescapeRule::SPACES, nullptr, nullptr, nullptr))
+            .Set("host", url_formatter::StripWWW(std::string(url.host())))
+            .Set("title", row.title)
+            .Set("icon", row.icon.empty()
+                             ? std::string()
+                             : "data:image/png;base64," +
+                                   base::Base64Encode(row.icon)));
+  }
+  return JsonOk(Dict()
+                    .Set("total", result.total)
+                    .Set("all", result.all)
+                    .Set("days", std::move(days))
+                    .Set("spaces", std::move(spaces))
+                    .Set("rows", std::move(rows)));
+}
+}  // namespace
+
 bool IsLibrarySection(Profile* profile, const std::string& section) {
   return std::ranges::contains(kSections, section, &Label::id) &&
          !(profile->IsOffTheRecord() &&
-           (section == "space-routing" || section == "spaces"));
+           (section == "space-routing" || section == "spaces" ||
+            section == "archive"));
 }
 
 Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
@@ -658,6 +747,10 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     if (restore_) {
       restore_->AddObserver(this);
       restore_->LoadTabsFromLastSession();
+    }
+    if (auto* archive = Archive::For(profile_)) {
+      archive_changes_ = archive->Observe(
+          base::BindRepeating(&Panel::ArchiveChanged, base::Unretained(this)));
     }
     section_ = prefs()->GetString(kLast);
     auto sections = Navigation();
@@ -789,6 +882,7 @@ void Panel::Start() {
     AddAccelerator(ui::Accelerator(ui::VKEY_W, ui::EF_PLATFORM_ACCELERATOR));
   if (kind_ == "library") {
     Load(GURL("chrome://open-sidebar/library.html"));
+    SidebarUI::AllowMenus(web_contents(), window());
     QueryHistory();
     if (section_ == "media")
       ScanMedia();
@@ -1305,6 +1399,20 @@ std::string Panel::BuildLibraryPayload() const {
     payload.Set("history", std::move(hist));
   }
 
+  // The page asks for the rows that it shows.
+  if (!profile_->IsOffTheRecord()) {
+    List places;
+    const auto& spaces = WindowSpaces::From(window());
+    for (const auto& space : spaces.all()) {
+      if (!spaces.Locked(space.id))
+        places.Append(Dict().Set("id", space.id).Set("name", space.name));
+    }
+    payload.Set("archive", Dict()
+                               .Set("revision", archive_revision_)
+                               .Set("hours", prefs()->GetInteger(kArchiveHoursPref))
+                               .Set("spaces", std::move(places)));
+  }
+
   // Downloads
   {
     List items;
@@ -1553,6 +1661,7 @@ std::string Panel::BuildSettingsPayload() const {
   p.Set("select_recently_used",
         prefs()->GetBoolean("open.tabs.select_recently_used_on_close"));
   p.Set("rename_tabs", prefs()->GetBoolean("open.tabs.rename_tabs"));
+  p.Set("archive_hours", prefs()->GetInteger(kArchiveHoursPref));
   p.Set("separate_essentials",
         prefs()->GetBoolean("open.spaces.separate_essentials"));
   p.Set("wrap_around", prefs()->GetBoolean("open.spaces.wrap_around"));
@@ -1676,9 +1785,13 @@ std::string Panel::BuildSettingsPayload() const {
 }
 
 void Panel::RestartChanged() {
-  if (section_ == "restarting" &&
-      !g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+  if (g_browser_process->local_state()->GetBoolean(prefs::kWasRestarted))
+    return;
+  // A page or a person stopped the restart, so the button comes back.
+  if (section_ == "restarting")
     UpdateStatus(VersionUpdater::NEARLY_UPDATED, 0, false, false, {}, 0, {});
+  else if (section_ == "moving")
+    CheckForUpdate();
 }
 
 void Panel::CheckForUpdate() {
@@ -1959,11 +2072,10 @@ mojom::PanelModelPtr Panel::Model() {
   return model;
 }
 
-void Panel::Observe(mojo::PendingRemote<mojom::PanelPage> page) {
-  PanelBase::Observe(std::move(page));
-  for (auto& reply : awaiting_page_)
+void Panel::OnRevealed() {
+  for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
-  awaiting_page_.clear();
+  awaiting_reveal_.clear();
 }
 
 void Panel::ReadRendered(RenderReply reply) {
@@ -1975,10 +2087,11 @@ void Panel::ReadRendered(RenderReply reply) {
       base::OwnedRef(std::move(reply)));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, base::BindOnce(read, false, std::string()), base::Seconds(5));
-  if (page_)
-    page_->ReadRendered(std::move(read));
+  // A reader can click next, and a concealed panel takes no clicks.
+  if (concealed())
+    awaiting_reveal_.push_back(std::move(read));
   else
-    awaiting_page_.push_back(std::move(read));
+    page_->ReadRendered(std::move(read));
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -2067,9 +2180,84 @@ tabs::TabInterface* Panel::FindLibraryTab(const std::string* id) const {
   return tab;
 }
 
+void Panel::ArchiveChanged() {
+  ++archive_revision_;
+  if (section_ == "archive")
+    Update();
+}
+
+void Panel::HandleArchiveCommand(const std::string& action,
+                                 const Dict& data,
+                                 CommandCallback callback) {
+  auto* archive = Archive::For(profile_);
+  if (!archive)
+    return std::move(callback).Run(JsonError("private-window"));
+  std::vector<std::string> ids;
+  if (const auto* list = data.FindList("ids")) {
+    for (const auto& id : *list) {
+      if (id.is_string())
+        ids.push_back(id.GetString());
+    }
+  }
+
+  if (action == "archive.query") {
+    ArchiveQuery query;
+    if (const auto* text = data.FindString("text"))
+      query.text = base::UTF8ToUTF16(*text);
+    if (const auto* space = data.FindString("space"))
+      query.space = *space;
+    query.reason = data.FindInt("reason").value_or(-1);
+    query.offset = std::max(0, data.FindInt("offset").value_or(0));
+    query.limit = std::clamp(data.FindInt("limit").value_or(100), 1, 500);
+    return archive->Query(
+        std::move(query), window(),
+        base::BindOnce(&DescribeArchive, window()->GetWeakPtr())
+            .Then(std::move(callback)));
+  }
+  if (action == "archive.restore") {
+    const auto* space = data.FindString("space");
+    return archive->Restore(
+        window(), std::move(ids), space ? *space : std::string(),
+        data.FindBool("select").value_or(false),
+        base::BindOnce([](Archive::Restored restored) {
+          List homeless;
+          for (auto& id : restored.homeless)
+            homeless.Append(std::move(id));
+          return JsonOk(
+              Dict()
+                  .Set("restored", restored.count)
+                  .Set("homeless", std::move(homeless))
+                  .Set("damaged", static_cast<int>(restored.damaged.size())));
+        }).Then(std::move(callback)));
+  }
+  if (action == "archive.delete") {
+    return archive->Delete(
+        std::move(ids), base::BindOnce(std::move(callback), JsonOk()));
+  }
+  if (action == "archive.clear") {
+    const auto* range = data.FindString("range");
+    const auto begin = range ? RangeBegin(*range) : std::nullopt;
+    if (!begin)
+      return std::move(callback).Run(JsonError("invalid-range"));
+    return archive->Clear(window(), *begin,
+                          base::BindOnce(std::move(callback), JsonOk()));
+  }
+  if (action == "archive.copy") {
+    const auto* url = data.FindString("url");
+    if (!url)
+      return std::move(callback).Run(JsonError("invalid-args"));
+    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
+        .WriteText(base::UTF8ToUTF16(*url));
+    return std::move(callback).Run(JsonOk());
+  }
+  std::move(callback).Run(JsonError("unknown-archive-action"));
+}
+
 void Panel::HandleLibraryCommand(const std::string& action,
                                  const Dict& data,
                                  CommandCallback callback) {
+  if (action.starts_with("archive."))
+    return HandleArchiveCommand(action, data, std::move(callback));
   auto* browser = owner() ? window() : nullptr;
 
   if (action == "history.set_query") {
@@ -2128,7 +2316,10 @@ void Panel::HandleLibraryCommand(const std::string& action,
       return std::move(callback).Run(JsonError("invalid-args"));
     if (data.FindBool("closed").value_or(false)) {
       if (auto cid = data.FindInt("closed_id"); cid && restore_) {
-        restore_->RemoveEntryById(SessionID::FromSerializedValue(*cid));
+        const auto id = SessionID::FromSerializedValue(*cid);
+        if (auto* archive = Archive::For(profile_))
+          archive->ForgetClosedEntry(id);
+        restore_->RemoveEntryById(id);
       }
       QueryHistory();
       return std::move(callback).Run(JsonOk());
@@ -2153,6 +2344,8 @@ void Panel::HandleLibraryCommand(const std::string& action,
     const std::string scope = ResolveSiteScope(*host);
     if (scope.empty())
       return std::move(callback).Run(JsonError("invalid-args"));
+    if (auto* archive = Archive::For(profile_))
+      archive->ForgetSite(scope);
     auto* service = HistoryServiceFactory::GetForProfile(
         profile_, ServiceAccessType::EXPLICIT_ACCESS);
     if (!service)
@@ -2223,29 +2416,15 @@ void Panel::HandleLibraryCommand(const std::string& action,
     const auto* range = data.FindString("range");
     if (!range)
       return std::move(callback).Run(JsonError("invalid-args"));
-    base::Time begin;
-    const base::Time now = base::Time::Now();
-    if (*range == "hour") {
-      begin = now - base::Hours(1);
-    } else if (*range == "12hours") {
-      begin = now - base::Hours(12);
-    } else if (*range == "today") {
-      begin = now.LocalMidnight();
-    } else if (*range == "week") {
-      begin = now - base::Days(7);
-    } else if (*range == "month") {
-      begin = now - base::Days(30);
-    } else if (*range == "all") {
-      begin = base::Time();
-    } else {
+    const auto begin = RangeBegin(*range);
+    if (!begin)
       return std::move(callback).Run(JsonError("invalid-range"));
-    }
     auto* service = HistoryServiceFactory::GetForProfile(
         profile_, ServiceAccessType::EXPLICIT_ACCESS);
     if (!service)
       return std::move(callback).Run(JsonError("no-history"));
     service->ExpireHistoryBetween(
-        {}, std::nullopt, begin, base::Time::Max(), /*user_initiated=*/true,
+        {}, std::nullopt, *begin, base::Time::Max(), /*user_initiated=*/true,
         base::BindOnce(
             [](base::WeakPtr<Panel> panel, CommandCallback done) {
               if (panel)
@@ -2764,6 +2943,10 @@ void Panel::HandleSettingsCommand(const std::string& action,
                           val->GetBool());
     } else if (*key == "rename_tabs" && val->is_bool()) {
       prefs()->SetBoolean("open.tabs.rename_tabs", val->GetBool());
+    } else if (*key == "archive_hours" && val->is_int()) {
+      if (!std::ranges::contains(kArchiveHours, val->GetInt()))
+        return std::move(callback).Run(JsonError("invalid-value"));
+      prefs()->SetInteger(kArchiveHoursPref, val->GetInt());
     } else if (*key == "separate_essentials" && val->is_bool()) {
       prefs()->SetBoolean("open.spaces.separate_essentials", val->GetBool());
     } else if (*key == "wrap_around" && val->is_bool()) {
@@ -2822,18 +3005,23 @@ void Panel::HandleSettingsCommand(const std::string& action,
   }
 
   if (action == "settings.agents.level") {
-    const auto* name = data.FindString("name");
+    const auto* id = data.FindString("id");
     const auto* level = data.FindString("level");
-    if (!name || !level || !agents::SetLevel(profile_, *name, *level))
+    if (!id || !level || !agents::SetLevel(profile_, *id, *level))
       return std::move(callback).Run(JsonError("invalid-args"));
     return std::move(callback).Run(JsonOk());
   }
 
   if (action == "settings.agents.remove") {
-    const auto* name = data.FindString("name");
-    if (!name)
+    const auto* id = data.FindString("id");
+    if (!id)
       return std::move(callback).Run(JsonError("invalid-args"));
-    agents::Remove(profile_, *name);
+    agents::Remove(profile_, *id);
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.agents.ask") {
+    agents::AskAgain(profile_);
     return std::move(callback).Run(JsonOk());
   }
 
@@ -3206,7 +3394,7 @@ void Panel::Activate(const std::string& id) {
         Update();
         chrome::AttemptRestart();
       } else if (section_ == "move") {
-        section_ = "applying";
+        section_ = "moving";
         update_label_ = "Moving to Applications…";
         update_action_.clear();
         Update();
@@ -3624,11 +3812,13 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
   for (auto index : essentials_) {
     const auto& app = kStarters[index];
     GURL url(std::string("https://") + app.id + "/");
-    auto* history = HistoryServiceFactory::GetForProfile(
-        profile_, ServiceAccessType::EXPLICIT_ACCESS);
-    history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
-                     ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
-                     history::VisitResponseCodeCategory::kNot404, false);
+    // Null if the history database cannot open. The Essential still counts.
+    if (auto* history = HistoryServiceFactory::GetForProfile(
+            profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+      history->AddPage(url, base::Time::Now(), {}, 0, GURL(), {},
+                       ui::PAGE_TRANSITION_TYPED, history::SOURCE_BROWSED,
+                       history::VisitResponseCodeCategory::kNot404, false);
+    }
     content::WebContents::CreateParams params(browser->GetProfile());
     params.initially_hidden = true;
     params.desired_renderer_state =

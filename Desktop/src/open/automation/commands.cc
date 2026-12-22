@@ -37,6 +37,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/accelerator_table.h"
@@ -83,6 +84,7 @@
 #include "open/chromium_revision.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
+#include "open/archive.h"
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/peek.h"
@@ -137,6 +139,14 @@ constexpr Command kCommands[] = {
     {"app.quit", ""},
     {"events.subscribe", "names:l"},
     {"pref.set", "name:s value:v"},
+    {"archive.advance", "seconds:n jump:b?"},
+    {"archive.wake", ""},
+    {"archive.keeps", "tab:s"},
+    {"archive.list",
+     "window:i text:s? space:s? reason:n? offset:n? limit:n?"},
+    {"archive.restore", "window:i ids:l space:s? select:b?"},
+    {"archive.delete", "window:i ids:l"},
+    {"archive.clear", "window:i"},
     {"library.toggle", "window:i tab:s?"},
     {"library.state", "window:i"},
     {"library.customize", "window:i enabled:b"},
@@ -187,7 +197,6 @@ constexpr Command kCommands[] = {
     {"device_sync.project", "uploaded:d? profile:s?"},
     {"device_sync.apply", "records:l profile:s uploaded:d?"},
     {"sidebar.store", "window:i?"},
-    {"sidebar.accept", "window:i"},
     {"sidebar.fault", "step:s count:i"},
     {"window_drag.drag_content", "window:i tab:s x:i y:i dx:i dy:i"},
     {"ui.rename_tab", "window:i tab:s text:s commit:b?"},
@@ -218,6 +227,7 @@ constexpr Command kCommands[] = {
     {"folder.set_collapsed", "folder:s collapsed:b"},
     {"container.create", "name:s"},
     {"capture.window", "window:i path:s"},
+    {"session.restore", "window:i"},
     {"session.status", "tab:s"},
     {"shortcuts.list", ""},
     {"tab.get", "tab:s window:i? history:b?"},
@@ -263,11 +273,107 @@ constexpr Command kCommands[] = {
     {"protected_media.respond", "tab:s button:s"},
     {"protected_media.set_enabled", "enabled:b"},
     {"agents.state", ""},
-    {"agents.respond", "button:s level:s?"},
+    {"agents.respond", "button:s level:s? remember:b?"},
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
 };
+
+std::vector<std::string> Strings(const List& list) {
+  std::vector<std::string> strings;
+  for (const auto& item : list) {
+    if (item.is_string())
+      strings.push_back(item.GetString());
+  }
+  return strings;
+}
+
+// Drives the Archive of the last used profile. `advance` moves the clock that
+// decides when a tab is unused; real time and history keep theirs. With `jump`,
+// that clock is set and no time passes.
+void ArchiveCommand(std::string_view cmd,
+                    Window* window,
+                    const Dict& args,
+                    Reply reply) {
+  auto* archive = Archive::For(
+      window ? window->GetProfile() : ProfileManager::GetLastUsedProfile());
+  if (!archive) {
+    return std::move(reply).Run(Error("rejected", "No Archive here",
+                                      Dict().Set("reason", "private-window")));
+  }
+  if (cmd == "archive.advance") {
+    archive->AdvanceForTesting(base::Seconds(*args.FindDouble("seconds")),
+                               args.FindBool("jump").value_or(false));
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "archive.wake") {
+    archive->OnSuspend();
+    archive->OnResume();
+    return std::move(reply).Run(Success());
+  }
+  if (cmd == "archive.keeps") {
+    auto* tab = OpenTabData::Find(*args.FindString("tab"));
+    if (!tab)
+      return std::move(reply).Run(Error("no_such_tab", "Unknown tab"));
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("reason", Archive::Keeps(tab))
+            .Set("unused_seconds",
+                 (UseClock() - OpenTabData::From(tab).last_used())
+                     .InSecondsF()))));
+  }
+  if (cmd == "archive.list") {
+    ArchiveQuery query;
+    if (const auto* text = args.FindString("text"))
+      query.text = base::UTF8ToUTF16(*text);
+    if (const auto* space = args.FindString("space"))
+      query.space = *space;
+    query.reason = args.FindInt("reason").value_or(-1);
+    query.offset = args.FindInt("offset").value_or(0);
+    query.limit = args.FindInt("limit").value_or(100);
+    return archive->Query(
+        std::move(query), window,
+        base::BindOnce([](ArchiveResult result) {
+          List rows;
+          for (const auto& row : result.rows) {
+            rows.Append(Dict()
+                            .Set("id", row.id)
+                            .Set("title", row.title)
+                            .Set("url", row.url)
+                            .Set("space", row.space)
+                            .Set("container", row.container)
+                            .Set("has_icon", !row.icon.empty())
+                            .Set("reason", static_cast<int>(row.reason)));
+          }
+          return Success(Value(Dict()
+                                   .Set("total", result.total)
+                                   .Set("all", result.all)
+                                   .Set("rows", std::move(rows))));
+        }).Then(std::move(reply)));
+  }
+  if (cmd == "archive.restore") {
+    const auto* space = args.FindString("space");
+    return archive->Restore(
+        window, Strings(*args.FindList("ids")), space ? *space : std::string(),
+        args.FindBool("select").value_or(false),
+        base::BindOnce([](Archive::Restored restored) {
+          List homeless;
+          for (auto& id : restored.homeless)
+            homeless.Append(std::move(id));
+          List damaged;
+          for (auto& id : restored.damaged)
+            damaged.Append(std::move(id));
+          return Success(Value(Dict()
+                                   .Set("restored", restored.count)
+                                   .Set("homeless", std::move(homeless))
+                                   .Set("damaged", std::move(damaged))));
+        }).Then(std::move(reply)));
+  }
+  auto done = base::BindOnce(std::move(reply), Success());
+  if (cmd == "archive.delete")
+    return archive->Delete(Strings(*args.FindList("ids")), std::move(done));
+  archive->Clear(window, base::Time(), std::move(done));
+}
 
 bool Valid(const Dict& args, std::string_view schema) {
   size_t found = 0;
@@ -919,14 +1025,10 @@ std::string_view Name(SidebarStore::State state) {
   switch (state) {
     case SidebarStore::State::kLoading:
       return "loading";
-    case SidebarStore::State::kMigrating:
-      return "migrating";
     case SidebarStore::State::kReady:
       return "ready";
     case SidebarStore::State::kAdding:
       return "adding";
-    case SidebarStore::State::kFailed:
-      return "failed";
     case SidebarStore::State::kReadOnly:
       return "read-only";
   }
@@ -945,6 +1047,8 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
         {"slow-read", Fault::kSlowRead},
         // Each one holds the tabs of an import back for a second.
         {"slow-add", Fault::kSlowAdd},
+        {"slow-next-batch", Fault::kSlowNextBatch},
+        {"omit-rows", Fault::kOmitRows},
     };
     auto step = std::ranges::find(kSteps, *args.FindString("step"),
                                   &std::pair<std::string_view, Fault>::first);
@@ -953,7 +1057,7 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
     SidebarFile::SetFaultForAutomation(step->second, *args.FindInt("count"));
     return Success();
   }
-  if (cmd != "sidebar.store" && cmd != "sidebar.accept")
+  if (cmd != "sidebar.store")
     return std::nullopt;
   const auto id = args.FindInt("window");
   auto* window = id ? FindWindow(*id) : nullptr;
@@ -965,10 +1069,6 @@ std::optional<Dict> StoreCommand(std::string_view cmd, const Dict& args) {
   if (!store)
     return Error("rejected", "No sidebar store",
                  Dict().Set("reason", "private-window"));
-  if (cmd == "sidebar.accept") {
-    store->Accept();
-    return Success();
-  }
   const auto* file = SidebarFile::Get(profile);
   return Success(Value(
       Dict()
@@ -2204,6 +2304,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       cmd.starts_with("popover.") || cmd.starts_with("about.")) {
     return PanelCommand(cmd, window, args, std::move(reply));
   }
+  if (cmd.starts_with("archive."))
+    return ArchiveCommand(cmd, window, args, std::move(reply));
   if (cmd.starts_with("extensions.") || cmd == "dialog.respond") {
     return ExtensionCommand(cmd, window, args, std::move(reply));
   }
@@ -2227,7 +2329,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     if (!agents::Prompt::Respond(
             *args.FindString("button"),
             agents::ParseLevel(level ? *level : "read")
-                .value_or(agents::Level::kOff)))
+                .value_or(agents::Level::kOff),
+            args.FindBool("remember").value_or(false)))
       return std::move(reply).Run(
           Error("no_such_element", "No such answer in the prompt", Dict()));
     return std::move(reply).Run(Success(Value(Dict())));
@@ -2317,7 +2420,24 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
               ? ProjectSidebar(candidate, uploaded)
               : ApplySidebar(candidate, *args.FindList("records"), uploaded);
       result.Set("profile", store->id());
-      return std::move(reply).Run(Success(Value(std::move(result))));
+      const auto* deleted =
+          cmd == "device_sync.project" ? result.FindList("deleted") : nullptr;
+      if (!deleted || deleted->empty())
+        return std::move(reply).Run(Success(Value(std::move(result))));
+      // The tombstones say which tabs went to the Archive, and why.
+      auto ids = Strings(*deleted);
+      return Archive::For(profile)->FindReasons(
+          std::move(ids),
+          base::BindOnce(
+              [](Dict projection, Archive::Reasons found) {
+                Dict archived;
+                for (const auto& [tab, why] : found)
+                  archived.Set(tab, static_cast<int>(why));
+                projection.Set("archived", std::move(archived));
+                return Success(Value(std::move(projection)));
+              },
+              std::move(result))
+              .Then(std::move(reply)));
     }
     return std::move(reply).Run(Error("rejected", "Cannot sync this sidebar",
                                       Dict().Set("reason", reason)));
@@ -2464,6 +2584,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       if (!value)
         return std::move(reply).Run(Error("invalid_args", "Expected percentage"));
       prefs->SetInteger("open." + name, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "archive.hours") {
+      auto value = args.FindInt("value");
+      if (!value || !std::ranges::contains(kArchiveHours, *value))
+        return std::move(reply).Run(Error("invalid_args", "Expected hours"));
+      prefs->SetInteger(kArchiveHoursPref, *value);
       return std::move(reply).Run(Success());
     }
     if (name == "migration.bookmarks_max_tabs") {
@@ -2634,6 +2761,10 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     return std::move(reply).Run(Success(
         Value(Dict().Set("split", panes.front()->GetSplit()->ToString()))));
+  }
+  if (cmd == "session.restore") {
+    SessionRestore::RestoreSessionAfterCrash(window);
+    return std::move(reply).Run(Success());
   }
   if (cmd == "space.create") {
     const auto& name = *args.FindString("name");
@@ -3366,8 +3497,7 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "No session service",
                 Dict().Set("reason", "private-window")));
     }
-    // Folders live in profile preferences. A durability read must also
-    // wait for any pending preference writes before acknowledging a save.
+    // Wait for pending preference writes before acknowledging a save.
     auto* profile = tab->GetBrowserWindowInterface()->GetProfile();
     reply = base::BindOnce(
         [](base::WeakPtr<Profile> profile, Reply done, Dict response) {

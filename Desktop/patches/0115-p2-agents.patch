@@ -1,6 +1,6 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1046,6 +1046,19 @@
+@@ -1046,6 +1046,23 @@
  
    if (is_mac || is_linux || is_win) {
      sources += [
@@ -8,6 +8,8 @@
 +      "//open/agents/agents.h",
 +      "//open/agents/control.cc",
 +      "//open/agents/control.h",
++      "//open/agents/guard.cc",
++      "//open/agents/guard.h",
 +      "//open/agents/link.h",
 +      "//open/agents/page.cc",
 +      "//open/agents/page.h",
@@ -17,10 +19,12 @@
 +      "//open/agents/session.h",
 +      "//open/agents/store.cc",
 +      "//open/agents/store.h",
++      "//open/agents/words.cc",
++      "//open/agents/words.h",
        "//open/chrome_views.cc",
        "//open/chrome_views.h",
-       "//open/space_theme.h",
-@@ -1096,6 +1109,11 @@
+       "//open/boosts.cc",
+@@ -1097,6 +1114,11 @@
        "//open/automation/server.cc",
        "//open/automation/server.h",
      ]
@@ -32,14 +36,14 @@
      if (is_mac) {
        sources += [
          "//open/automation/input_mac.mm",
-@@ -1531,6 +1549,7 @@
+@@ -1532,6 +1554,7 @@
  
    if (is_mac || is_linux || is_win) {
      deps += [
 +      "//open/agents:page_script",
        "//open:menu_bar_header",
+       "//open:space_theme",
        "//open:surfaces",
-       "//open:tab_actions",
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
 @@ -14,6 +14,7 @@
@@ -60,9 +64,8 @@
        std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2318,6 +2318,7 @@
+@@ -2318,5 +2318,6 @@
    RegisterSessionServiceLogProfilePrefs(registry);
-   registry->RegisterDictionaryPref("open.folders");
    registry->RegisterDictionaryPref("open.containers");
 +  registry->RegisterDictionaryPref("open.agents");
    registry->RegisterBooleanPref("open.strip_on_share", true);

@@ -12,7 +12,7 @@ class ChromeBrowserMainParts;
 class Profile;
 struct NavigateParams;
 namespace content {
-class NavigationThrottleRegistry;
+class BrowserContext;
 class WebContents;
 }  // namespace content
 namespace tabs {
@@ -24,7 +24,8 @@ class TabInterface;
 // without open-agent.
 namespace open_desktop::agents {
 
-// Profile: {name: {level, key, program, last, space}}. `key` is a SHA-256.
+// Profile: {id: {name, level, key, ask, program, parent, last, space}} and
+// {quiet: bool}. `key` is a SHA-256.
 inline constexpr char kAgentsPref[] = "open.agents";
 
 void Register(ChromeBrowserMainParts& parts);
@@ -32,13 +33,15 @@ void Register(ChromeBrowserMainParts& parts);
 // True while an agent can act in this page. False after the person took over.
 bool Controls(content::WebContents* contents);
 
+// True for every page that an agent holds, also while the person has it.
+bool Uses(content::WebContents* contents);
+
 // Keeps a tab or window that an agent's page opens in the Space of that page,
 // behind the person's tab. Hold the result until the tab is in the strip.
 std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params);
 
-// Stops form submissions in an agent's tab. This stands in until Open can ask
-// the person. A page on this computer can submit to this computer.
-void MaybeAddFormThrottle(content::NavigationThrottleRegistry& registry);
+// True if an agent of this profile can do more than read, or is connected.
+bool HasActors(content::BrowserContext* context);
 
 // The sidebar.
 struct Work {
@@ -52,11 +55,12 @@ void Stop(Profile* profile, const std::string& space);
 void Continue(Profile* profile, const std::string& space);
 
 // Settings > Agents.
-base::ListValue List(Profile* profile);
+base::DictValue List(Profile* profile);
 bool SetLevel(Profile* profile,
-              const std::string& name,
+              const std::string& id,
               const std::string& level);
-void Remove(Profile* profile, const std::string& name);
+void Remove(Profile* profile, const std::string& id);
+void AskAgain(Profile* profile);
 
 }  // namespace open_desktop::agents
 

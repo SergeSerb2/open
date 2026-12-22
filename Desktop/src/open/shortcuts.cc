@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <utility>
 
 #include "base/check.h"
 #include "base/containers/flat_set.h"
@@ -13,6 +14,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 
 namespace open_desktop {
@@ -65,7 +67,7 @@ constexpr Binding kBindings[] = {
      "New Empty Split View", "ask", false, 0},
     {"toggle-sidebar", ui::VKEY_UNKNOWN, 0, "Toggle Sidebar", "ask", false,
      IDC_TOGGLE_VERTICAL_TABS_COLLAPSE},
-    {"library-toggle", ui::VKEY_L, kAlt | kShift, "Library Toggle", "website",
+    {"library-toggle", ui::VKEY_L, kAccel | kShift, "Library Toggle", "website",
      false, 0},
     {"glance-expand", ui::VKEY_O, kAccel, "Peek Expand", "ask", false, 0},
     {"glance-split", ui::VKEY_UNKNOWN, 0, "Peek Split", "browser", false, 0},
@@ -191,6 +193,19 @@ std::span<const Binding> RegisteredShortcuts() {
 const Binding* FindShortcut(std::string_view action) {
   auto it = std::ranges::find(kBindings, action, &Binding::action);
   return it == std::end(kBindings) ? nullptr : &*it;
+}
+
+ui::Accelerator Binding::Key() const {
+  int flags = ui::EF_NONE;
+  for (auto [blink, native] :
+       {std::pair(Event::kShiftKey, ui::EF_SHIFT_DOWN),
+        std::pair(Event::kControlKey, ui::EF_CONTROL_DOWN),
+        std::pair(Event::kAltKey, ui::EF_ALT_DOWN),
+        std::pair(Event::kMetaKey, ui::EF_COMMAND_DOWN)}) {
+    if (modifiers & blink)
+      flags |= native;
+  }
+  return ui::Accelerator(static_cast<ui::KeyboardCode>(code), flags);
 }
 
 std::string Binding::Chord(bool display) const {

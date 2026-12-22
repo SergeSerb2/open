@@ -187,10 +187,14 @@ export function mountUrlbar(host: HTMLElement, handler: UrlbarHandlerRemote):
   // also gives the keyboard back to the native field after any click.
   document.addEventListener('mouseup', () =>
     handler.focusField(input.selectionStart!, input.selectionEnd!));
-  input.addEventListener('contextmenu', event => {
+  // The press took the keyboard here as well, and the page's own menu could
+  // swallow the mouseup. Only the text has a menu.
+  document.addEventListener('contextmenu', event => {
     event.preventDefault();
     handler.focusField(input.selectionStart!, input.selectionEnd!);
-    handler.showEditMenu(Math.round(event.clientX), Math.round(event.clientY));
+    if (event.target === input) {
+      handler.showEditMenu(Math.round(event.clientX), Math.round(event.clientY));
+    }
   });
 
   const idAt = (event: Event) =>

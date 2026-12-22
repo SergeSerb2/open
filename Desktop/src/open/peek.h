@@ -37,6 +37,8 @@ struct PeekOrigin : base::SupportsUserData::Data {
   gfx::Rect link;
   // The next picture shows this Peek for the first time.
   bool fresh = true;
+  // Without Peek, the link would have loaded in the tab `source`.
+  bool in_place = false;
   // The page was silent by choice before it closed.
   bool muted = false;
 };
@@ -54,10 +56,11 @@ class PeekUndoHost {
   virtual ~PeekUndoHost() = default;
 };
 
-// A sign-in page must stay in the tab that asked for it: it returns there.
-bool IsSignInFlow(const GURL& from, const GURL& to);
+// A sign-in or payment page, or an answer of one. It belongs in a tab: the flow
+// goes to other sites and returns to the page that started it.
+bool NeedsTab(const GURL& url);
 
-// A plain click on a link from a pinned tab, an Essential or a Peek to a
+// The source is a pinned tab, an Essential or a Peek, and the link goes to a
 // different registrable domain.
 bool PeeksOtherSite(Profile* profile,
                     const OpenTabData& source,

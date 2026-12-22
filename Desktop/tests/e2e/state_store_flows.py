@@ -1,8 +1,6 @@
 """Exercise the profile sidebar store, one tab order and MoveItems on Open Desktop.
 
 Run state_store_flows.py --open-binary /path/to/chrome [--with-negative] [flow ...].
-migration rewrites a stopped profile to the format before the store. With
---old-binary it lets that older build write the profile instead.
 """
 
 import argparse
@@ -66,12 +64,11 @@ def rewrite_session(path, change):
 
 
 class Flows:
-    def __init__(self, browser, fixtures, negative, new_binary):
+    def __init__(self, browser, fixtures, negative):
         self.browser = browser
         self.call = browser.call
         self.fixtures = fixtures
         self.negative = negative
-        self.new_binary = new_binary
         self.profile = browser.profile_dir / "Default"
         self.store = self.profile / "Open Sidebar"
         self.window, self.space, self.root = bootstrap_start(browser, fixtures)
@@ -504,88 +501,39 @@ class Flows:
         self.window = self.synced()[0]
         assert self.shape() == shape, self.shape()
 
-    def downgrade(self, positions):
-        """Write the stopped profile as the build before the store did."""
-        saved = json.loads(self.store.read_text())
-        pins = {t["id"]: {k: v for k, v in t.items() if k not in ("split", "layout")}
-                for t in saved["tabs"]}
-
-        def change(key, text):
-            if key not in ("open.window", "open.tab") or not text.startswith("{"):
-                return text
-            row = json.loads(text)
-            if key == "open.tab":
-                return json.dumps(pins.get(row["id"], row))
-            last = row.pop("last")
-            row["spaces"] = [{**s, "last": last.get(s["id"], "")} for s in saved["spaces"]]
-            row["positions"] = positions
-            return json.dumps(row)
-
-        sessions = list((self.profile / "Sessions").glob("Session_*"))
-        assert sessions, "no cleartext session to rewrite"
-        for path in sessions:
-            rewrite_session(path, change)
+    def sessions(self):
+        """The session files of the stopped profile, from old to new."""
         # Chromium prefers this copy. It has the same commands, encrypted.
         shutil.rmtree(self.profile / "Sessions_Encrypted", ignore_errors=True)
-        for path in self.profile.glob("Open Sidebar*"):
-            path.unlink()
-        folders = {}
-        for folder in saved["folders"]:
-            space = folder.pop("space")
-            folders.setdefault(space, []).append(folder)
-        # The old build ignored damaged folder records. Migration must too.
-        folders[self.space] += [{}, {"id": "00000000-0000-4000-8000-000000000001", "name": "Lost",
-                                     "parent": "00000000-0000-4000-8000-000000000002",
-                                     "collapsed": False}]
-        path = self.profile / "Preferences"
-        prefs = json.loads(path.read_text())
-        prefs.setdefault("open", {})["folders"] = {} if self.negative else folders
-        path.write_text(json.dumps(prefs))
+        files = sorted((self.profile / "Sessions").glob("Session_*"))
+        assert files, "no cleartext session to rewrite"
+        return files
 
-    def check_migration(self):
-        """A profile of the build before the store opens with nothing lost."""
-        old = self.browser.binary_path != self.new_binary
-        if old:
-            call = self.call
-            self.work = call("space.create", window=self.window, name="Work", icon="💼")["space"]
-            essential, pin, inner = (self.page(n) for n in ("essential", "pin", "in-folder"))
-            call("tab.set_kind", tab=essential, kind="essential")
-            call("tab.set_kind", tab=pin, kind="pinned")
-            folder = call("folder.create", tabs=[inner], name="Travel")["folder"]
-            call("folder.create", tabs=[self.page("in-nested")], name="Trips", parent=folder)
-            shape = self.shape()
-        else:
-            shape = self.fill()
-        pages = [self.page(name) for name in "abc"]
-        order = self.normal()
-        # The old build ranked no tab that it had not moved. Those come last.
-        moved = order[1:] + order[:1]
-        if old:
-            self.call("library.toggle", window=self.window, tab="spaces")
-            lib_element(self.browser, self.window, f'.space-card[data-space-id="{self.space}"]')
-            Orders.drag(self, order[0], order[-1], before=False)
-            wait_until(lambda: self.normal() == moved, timeout=6, what="Library reorder")
-            self.call("library.toggle", window=self.window)
-        wait_durable(self.browser, [self.root, *pages])
+    def check_first_document(self):
+        """With no store, the live restored windows supply the first document."""
+        self.wait_saved(self.fill())
+        self.fault("write", 1000)
+        other = self.second_profile()
+        wait_until(lambda: self.state(other)["settled"], what="second profile")
+        space = self.call("space.create", window=other, name="First")["space"]
+        pin = self.page("first", window=other, space=space, foreground=True)
+        self.call("tab.set_kind", tab=pin, kind="pinned")
+        shape = self.shape(other)
+        wait_durable(self.browser, [pin])
+        path = self.browser.profile_dir / "Profile 1" / "Open Sidebar"
+        assert not path.exists() and not self.state(other)["durable"]
         self.browser.quit()
-        if old:
-            assert not self.store.exists(), "--old-binary already has the sidebar store"
-            if self.negative:
-                path = self.profile / "Preferences"
-                prefs = json.loads(path.read_text())
-                del prefs["open"]["folders"]
-                path.write_text(json.dumps(prefs))
-            self.browser.binary_path = self.new_binary
-        else:
-            self.downgrade({tab: i for i, tab in enumerate(moved[:-1])})
-        for _ in range(2):
-            self.browser.relaunch()
-            [self.window] = self.synced()
-            self.target(self.shape(), shape, "sidebar of an older profile")
-            assert self.normal() == moved, self.normal()
-            self.unique()
-            assert json.loads(self.store.read_text())["version"] == 1
-            self.browser.quit()
+        assert not path.exists()
+        if self.negative:
+            shutil.rmtree(path.parent / "Sessions")
+            shutil.rmtree(path.parent / "Sessions_Encrypted", ignore_errors=True)
+        self.browser.relaunch()
+        if not any(self.shape(w) == shape for w in self.synced()):
+            self.second_profile()
+        wait_until(path.exists, what="first document")
+        doc = json.loads(path.read_text())
+        self.target([row["id"] for row in doc["tabs"]], [pin], "first restored pin")
+        assert any(self.shape(w) == shape for w in self.synced())
 
     def check_damaged(self):
         """A damaged store is kept, reported and replaced by the last good copy."""
@@ -626,7 +574,7 @@ class Flows:
         assert {broken, b"damaged Open Sidebar", b"damaged Open Sidebar.bak"} <= texts, texts
 
         # A crash before the new file exists. The kept files still say that this
-        # profile had a store, so its old session is no source for a migration.
+        # profile had a store and the loss notice must still appear.
         self.browser.quit()
         for path in (self.store, backup):
             path.unlink(missing_ok=True)
@@ -718,6 +666,14 @@ class Flows:
         self.browser.quit()
         assert self.saved_space("Last")
 
+        # The user quits right after an edit, and the only write of the quit fails.
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.fault("write", 1)
+        self.call("space.create", window=self.window, name="Now")
+        self.browser.quit()
+        assert self.saved_space("Now")
+
     def check_failed_backup(self):
         """Finding 8: without a new safety copy, the good file is not replaced."""
         self.wait_saved(self.fill())
@@ -749,30 +705,27 @@ class Flows:
         self.target(self.shape(), shape, "sidebar after a crash between the two files")
         self.unique()
 
-    def check_newer(self):
-        """Finding 9: the file of a newer version makes the sidebar read-only."""
+    def check_unknown_version(self):
+        """An unknown version in either file protects both copies."""
         shape = self.fill()
         self.wait_saved(shape)
         self.browser.quit()
+        backup = self.store.with_name("Open Sidebar.bak")
         good = self.store.read_bytes()
-        newer = json.loads(good)
-        # Nothing else in it has to make sense to this version.
-        newer.update(version=1 if self.negative else 2)
-        newer["order"] = newer["order"] if self.negative else {"by": "space"}
-        self.store.write_text(json.dumps(newer))
-        text = self.store.read_bytes()
-        self.browser.relaunch()
-        self.window = self.synced()[0]
-        self.target(self.state()["state"], "read-only", "state for a newer file")
-        assert self.state()["notice"] == "newer-version", self.state()
-        self.refuses("sidebar-read-only")
-        self.browser.quit()
-        assert self.store.read_bytes() == text
-        assert not list(self.profile.glob("Open Sidebar*damaged-*"))
-        self.store.write_bytes(good)
-        self.browser.relaunch()
-        self.window = self.synced()[0]
-        assert self.shape() == shape, self.shape()
+        for path, version in ((self.store, 1), (self.store, 3), (backup, 1)):
+            self.store.write_bytes(good)
+            backup.write_bytes(good)
+            if not self.negative:
+                path.write_text(json.dumps({"version": version, "tabs": "unknown"}))
+            before = [f.read_bytes() for f in (self.store, backup)]
+            self.browser.relaunch()
+            self.window = self.synced()[0]
+            self.target(self.state()["state"], "read-only", f"version {version} in {path.name}")
+            assert self.state()["notice"] == "unknown-version", self.state()
+            self.refuses("sidebar-read-only")
+            self.browser.quit()
+            assert [f.read_bytes() for f in (self.store, backup)] == before
+            assert not list(self.profile.glob("Open Sidebar*damaged-*"))
 
     def check_unreadable(self):
         """Finding 9: a file that cannot be read is not a damaged file."""
@@ -795,11 +748,15 @@ class Flows:
 
     def check_invalid(self):
         """Finding 14: a file that would crash a reader is damaged as a whole."""
-        shape = self.fill()
+        self.fill()
+        self.call("tab.set_kind", tab=self.page("beside"), kind="pinned")
+        shape = self.shape()
         self.wait_saved(shape)
         self.browser.quit()
         good = json.loads(self.store.read_text())
         backup = self.store.with_name("Open Sidebar.bak")
+        beside = [t["id"] for t in good["tabs"] if t["space"] == self.space and "folder" not in t]
+        assert len(beside) == 2, beside
 
         def shared_id(doc):
             doc["folders"][0]["id"] = doc["tabs"][0]["id"]
@@ -807,7 +764,13 @@ class Flows:
         def broken_theme(doc):
             doc["spaces"][0]["theme"] = "{"
 
-        for change in (shared_id, broken_theme):
+        def empty_split(doc):
+            doc["splits"] = [{"id": "0" * 32, "layout": "vsep", "tabs": beside}]
+
+        def shared_pane(doc):
+            doc["splits"] = [{"id": digit * 32, "layout": "vsep", "tabs": beside} for digit in "12"]
+
+        for change in (shared_id, broken_theme, empty_split, shared_pane):
             backup.write_text(json.dumps(good))
             broken = json.loads(json.dumps(good))
             change(broken)
@@ -824,61 +787,6 @@ class Flows:
         clash = self.remote_folder(self.pin)
         assert self.call("device_sync.apply", records=[clash])["failed"] == [self.pin]
         assert self.shape() == shape
-
-    def check_broken_session(self):
-        """Findings 4 and 5: only a session that was read in full becomes the sidebar."""
-        shape = self.fill()
-        order = self.normal()
-        wait_durable(self.browser, [self.root])
-        self.browser.quit()
-        self.downgrade({tab: i for i, tab in enumerate(order)})
-        sessions = {p: p.read_bytes() for p in (self.profile / "Sessions").glob("Session_*")}
-        for path, raw in sessions.items():
-            path.write_bytes(b"XXXX" + raw[4:])
-        for _ in range(2):
-            self.browser.relaunch()
-            self.window = self.synced()[0]
-            wait_until(lambda: self.state()["settled"], what="migration decided")
-            assert self.state()["notice"] == "not-restored", self.state()
-            self.refuses("sidebar-not-restored")
-            self.page("unsaved")
-            self.browser.quit()
-            assert not self.store.exists()
-            for path, raw in sessions.items():
-                assert path.read_bytes() == b"XXXX" + raw[4:], path
-        # The disk works again. Now the process dies at different moments.
-        for path, raw in sessions.items():
-            if not self.negative:
-                path.write_bytes(raw)
-        for delay in (0, 0.05, 0.2, 0.5):
-            self.browser.relaunch()
-            time.sleep(delay)
-            self.browser.kill()
-        self.browser.relaunch()
-        self.window = self.synced()[0]
-        self.target(self.shape(), shape, "sidebar after interrupted migrations")
-        self.unique()
-        wait_until(lambda: self.state()["durable"], timeout=5, what="first good file")
-
-    def check_accept(self):
-        """The user gives up a session that cannot be read."""
-        self.fill()
-        self.browser.quit()
-        self.downgrade({})
-        for path in (self.profile / "Sessions").glob("Session_*"):
-            path.write_bytes(b"XXXX" + path.read_bytes()[4:])
-        self.browser.relaunch()
-        self.window = self.synced()[0]
-        wait_until(lambda: self.state()["notice"] == "not-restored", what="notice")
-        if not self.negative:
-            self.call("input.click", window=self.window,
-                      target={"surface": "sidebar", "selector": "[data-open=store-accept]"})
-        try:
-            wait_until(lambda: self.state()["state"] == "ready", timeout=4, what="accepted")
-        except TimeoutError as exc:
-            raise ControlFailure("sidebar after Use this sidebar") from exc
-        self.call("space.create", window=self.window, name="Fresh")
-        wait_until(lambda: self.store.exists() and self.saved_space("Fresh"), timeout=5, what="saved")
 
     def check_loading(self):
         """Findings 11 and 22: a slow disk shows a window, and an edit waits for it."""
@@ -1042,8 +950,8 @@ class Flows:
 
         # The session is older than the file: it has the panes, and no split.
         def row():
-            rows = {t["id"]: t for t in json.loads(self.store.read_text())["tabs"]}
-            return rows.get(a, {}).get("layout")
+            rows = json.loads(self.store.read_text())["splits"]
+            return next((r["layout"] for r in rows if r["tabs"] == [a, b]), None)
 
         wait_until(lambda: row() == "hsep", timeout=5, what="split saved")
         self.restart(kill=True)
@@ -1057,6 +965,384 @@ class Flows:
         wait_until(lambda: row() is None, timeout=5, what="separated split saved")
         self.restart(kill=True)
         assert shown() == [c, a, b], shown()
+
+    def check_split_beside(self):
+        """Finding 15: a split that is pinned beside a pinned split stays a split."""
+        first, second = ([self.page(name) for name in names] for names in ("ab", "cd"))
+        self.call("split.create", tabs=first, layout="hsep")
+        self.call("split.create", tabs=second, layout="vsep")
+        if self.negative:
+            self.call("tab.close", tab=second[1])
+        for tab in (first[0], second[0]):
+            self.call("tab.set_kind", tab=tab, kind="pinned")
+        shown = outline(find_space(self.tree(), self.space)["pinned"])
+        self.target(sorted(shown), [["hsep", first], ["vsep", second]], "two pinned splits")
+        self.move([first[1]], "normal")
+        assert outline(find_space(self.tree(), self.space)["pinned"]) == [["vsep", second]]
+        assert ["hsep", first] in outline(find_space(self.tree(), self.space)["tabs"])
+
+    def check_split_windows(self):
+        """Findings 16 and 26: the store decides who is in a split, not the session."""
+        a, b, c = (self.page(name) for name in "abc")
+        split = self.call("split.create", tabs=[a, b], layout="vsep")["split"]
+        for tab in (a, c):
+            self.call("tab.set_kind", tab=tab, kind="pinned")
+        # The only tab of its window is one of the panes.
+        peer = self.call("window.new", synced=True)["window"]
+        unused = active_tab_id(self.browser, peer)
+        far = self.page("far", window=peer)
+        self.call("tab.set_kind", tab=far, kind="pinned")
+        self.call("tab.close", tab=unused)
+        wait_durable(self.browser, [self.root, a, b, c, far])
+        self.browser.quit()
+        doc = json.loads(self.store.read_text())
+        assert [(r["id"], r["tabs"]) for r in doc["splits"]] == [(split, [a, b])], doc["splits"]
+        if not self.negative:
+            doc["splits"] = [{"id": split, "layout": "vsep", "tabs": [b, c]},
+                             {"id": "1" * 32, "layout": "hsep", "tabs": [a, far]}]
+        self.store.write_text(json.dumps(doc))
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        shown = outline(find_space(self.tree(), self.space)["pinned"])
+        self.target(sorted(n for n in shown if isinstance(n, list)),
+                    [["hsep", [a, far]], ["vsep", [b, c]]], "splits of the store")
+        assert len(self.synced()) == 2, self.synced()
+        self.unique()
+        self.restart()
+        assert outline(find_space(self.tree(), self.space)["pinned"]) == shown
+
+    def check_copied_store(self):
+        """Finding 3: a sidebar file that was copied to another profile is another sidebar."""
+        shape = self.fill()
+        self.wait_saved(shape)
+        wait_until(lambda: (s := self.state())["committed"] == s["dirty"], what="write settled")
+        other = self.browser.profile_dir / "Profile 1"
+        other.mkdir()
+        if not self.negative:
+            shutil.copy(self.store, other / "Open Sidebar")
+        second = self.second_profile()
+        wait_until(lambda: self.state(second)["settled"], what="second profile loaded")
+        self.target(self.shape(second), shape, "copied sidebar")
+        mine, theirs = self.state()["id"], self.state(second)["id"]
+        assert mine and theirs and mine != theirs
+        self.call("window.focus", window=second)
+        change = self.remote_tab(self.pin, "changed")
+        result = self.call("device_sync.apply", profile=mine, records=[change])
+        assert result == {"failed": [], "profile": mine}, result
+        page = {t["id"]: t["pinned_url"] for t in self.tabs()}
+        assert page[self.pin] == self.fixtures.url("p/changed"), page
+        assert self.shape(second) == shape
+
+    def check_archive_reopen(self):
+        """R3.14. A second insertion must not inherit a deletion deadline."""
+        self.wait_saved(self.fill())
+        gone = self.page("kept")
+        self.call("tab.close", tab=gone)
+
+        def archived():
+            rows = self.call("archive.list", window=self.window, limit=1000)["rows"]
+            return gone in [row["id"] for row in rows]
+
+        wait_until(archived, what="closed tab in Archive")
+        time.sleep(11)  # Drain any earlier timer.
+        start = time.monotonic()
+        other = self.page("starts-timer")
+        wait_durable(self.browser, [other])
+        time.sleep(max(0, start + 9 - time.monotonic()))
+        done = self.call("archive.restore", window=self.window, ids=[gone], space=self.space)
+        assert done["restored"] == 1 and not archived()
+        time.sleep(max(0, start + 10.6 - time.monotonic()))
+        assert not self.call("session.status", tab=gone)["saved"], "missed the unsaved interval"
+        self.browser.kill()
+        if self.negative:
+            withhold_open_session(self.browser)
+            for path in self.profile.glob("*Archive*"):
+                if path.is_file():
+                    path.unlink()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.target(archived(), True, "Archive copy of an unsaved reopened tab")
+
+    def check_import_close(self):
+        """R3.8. Close a pin after batch one and before its split exists."""
+        source = self.browser.profile_dir / "Zen" / "test.Default"
+        source.mkdir(parents=True)
+        tabs = [{"zenSyncId": str(i), "zenWorkspace": "w", "pinned": True,
+                 "groupId": "pair" if i < 2 else "",
+                 "entries": [{"url": self.fixtures.url(f"p/part-{i}")}]} for i in range(12)]
+        tree = {"children": [{"type": "leaf", "tabId": str(i)} for i in range(2)]}
+        data = json.dumps({"spaces": [{"uuid": "w", "name": "Batch"}], "tabs": tabs,
+                           "splitViewData": [{"groupId": "pair", "layoutTree": tree}]}).encode()
+        # A single LZ4 literal run, with the source browser's header.
+        runs, tail = divmod(len(data) - 15, 255)
+        (source / "zen-sessions.jsonlz4").write_bytes(
+            b"mozLz40\0" + struct.pack("<I", len(data)) + b"\xf0" + b"\xff" * runs + bytes([tail]) + data)
+
+        def welcome(command="state"):
+            return self.call("welcome." + command, window=self.window)
+
+        self.call("pref.set", name="pinned.close_behavior", value="close")
+        welcome("import")
+        wait_until(lambda: welcome()["items"], what="import source")
+        welcome("advance")
+        wait_until(lambda: not welcome()["busy"], what="import review")
+        self.fault("slow-next-batch", 100)
+        welcome("advance")
+        wait_until(lambda: self.state()["state"] == "adding" and
+                   len(self.shape()["pages"]) == 10 and self.state()["committed"] == self.state()["dirty"],
+                   what="first ten pins")
+        [split] = json.loads(self.store.read_text())["splits"]
+        a, b = split["tabs"]
+        assert self.call("tab.get", tab=a)["split"] is None
+        if not self.negative:
+            self.call("tab.close", tab=a)
+        self.fault("none")
+        wait_until(lambda: self.state()["state"] == "ready", what="import finished")
+        self.call("space.create", window=self.window, name="After import")
+        wait_until(lambda: self.saved_space("After import"), what="edit after import")
+        doc = json.loads(self.store.read_text())
+        ids = {row["id"] for row in doc["tabs"]}
+        self.target((a in ids, b in ids, doc["splits"]), (False, True, []), "one surviving pin")
+        self.restart(kill=True)
+        assert set(self.shape()["pages"]) == ids
+
+    def check_repeated_split(self):
+        """R3.2 and R3.9. Reapplying X does not release its row or either pin."""
+        a, b = self.page("left"), self.page("right")
+        self.call("split.create", tabs=[a, b], layout="vsep")
+        self.call("tab.set_kind", tab=a, kind="pinned")
+        self.wait_saved(self.shape())
+        before = json.loads(self.store.read_text())
+        [split] = [r for r in self.remote_records().values() if r["kind"] == "split"]
+        self.fault("omit-rows", 10)
+        item = remove(split["id"]) if self.negative else record("split", split["id"], **split["data"])
+        assert self.call("device_sync.apply", records=[item])["failed"] == []
+        self.call("space.create", window=self.window, name="Still saving")
+        wait_until(lambda: self.saved_space("Still saving"), what="edit beside missing rows")
+        after = json.loads(self.store.read_text())
+        self.target(after["splits"], before["splits"], "retained split")
+        assert {t["id"] for t in after["tabs"]} == {a, b}
+        assert self.state()["notice"] == "recovered"
+        self.call("space.create", window=self.window, name="Next")
+        wait_until(lambda: self.saved_space("Next"), what="later edit")
+        log = (self.browser.log_dir / "open-stderr.log").read_text(errors="replace")
+        assert log.count("Recovered missing sidebar rows") == 1
+        self.fault("none")
+        assert self.call("device_sync.apply", records=[remove(split["id"])])["failed"] == []
+        wait_until(lambda: not json.loads(self.store.read_text())["splits"], what="actual unsplit")
+
+    def check_half_splits(self):
+        """R3.10. Two strips replay the same token with two panes each."""
+        peer = self.call("window.new", synced=True)["window"]
+        tokens, panes = [], []
+        for window in (self.window, peer):
+            pair = [self.page(str(i), window=window) for i in range(2)]
+            tokens.append(self.call("split.create", tabs=pair, layout="vsep")["split"])
+            self.call("tab.set_kind", tab=pair[0], kind="pinned")
+            panes.extend(pair)
+        wait_durable(self.browser, panes)
+        self.browser.quit()
+        doc = json.loads(self.store.read_text())
+        assert len(doc["splits"]) == 2
+        if not self.negative:
+            doc["splits"] = [{"id": tokens[0], "layout": "vsep", "tabs": panes}]
+            self.store.write_text(json.dumps(doc))
+        first, second = [struct.pack("<QQ", int(t[:16], 16), int(t[16:], 16)) for t in tokens]
+        path = self.sessions()[-1]
+        raw = path.read_bytes()
+        assert raw.count(second) >= 2, "session does not contain both panes"
+        path.write_bytes(raw.replace(second, first))
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.target([self.call("tab.get", tab=t)["split"] for t in panes],
+                    [{"id": tokens[0], "index": i} for i in range(4)], "one four-pane group")
+        self.call("space.create", window=self.window, name="After regroup")
+        wait_until(lambda: self.saved_space("After regroup"), what="save after regroup")
+        assert json.loads(self.store.read_text())["splits"] == doc["splits"]
+
+    def check_damaged_unsynced(self):
+        """R3.6. A mismatched window piece must not make a local pin shared."""
+        shared = self.fill()
+        local = self.call("window.new", synced=False)["window"]
+        for i in range(16):
+            space = self.call("space.create", window=local, name=str(i) + "x" * 3000)["space"]
+        pin = self.page("local", window=local, space=space, foreground=True)
+        self.call("tab.set_kind", tab=pin, kind="pinned")
+        wait_durable(self.browser, [pin, self.root])
+        self.browser.quit()
+        damaged = []
+
+        def change(key, text):
+            if self.negative and key == "open.window" and '"pieces"' in text:
+                return json.dumps({"synced": True, "active": self.space, "last": {}})
+            if key.startswith("open.piece.") and key.endswith(".0"):
+                damaged.append(key)
+                return "corrupt"
+            return text
+
+        for path in self.sessions():
+            rewrite_session(path, change)
+        assert damaged, "no window piece found"
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        tab = self.call("tab.get", tab=pin)
+        self.target(tab["live_in_window"] in self.synced(), False, "isolation of damaged window")
+        assert tab["kind"] == "pinned" and self.shape() == shared
+        self.call("space.create", window=self.window, name="Still shared")
+        wait_until(lambda: self.saved_space("Still shared"), what="shared edit")
+        assert pin not in {r["id"] for r in json.loads(self.store.read_text())["tabs"]}
+
+    def check_long_pin(self):
+        """R3.1 and R3.7. The saved URL exceeds a session command."""
+        local = self.call("window.new", synced=False)["window"]
+        space = self.tree(local)["active_space"]
+        url = self.fixtures.url("p/long") + "#" + "x" * 70000
+        pin = self.call("tab.open", window=local, space=space, url=url, foreground=True)["tab"]
+        self.browser.wait_for_load(pin, expected_url=url)
+        if not self.negative:
+            self.call("tab.set_kind", tab=pin, kind="pinned")
+        short = self.fixtures.url("p/short")
+        self.call("tab.navigate", tab=pin, url=short)
+        self.browser.wait_for_load(pin, expected_url=short)
+        self.call("space.create", window=local, name="Incremental")
+        wait_until(lambda: (saved := self.call("session.status", tab=pin)["saved"]) and
+                   saved["entries"][saved["index"]]["url"] == short, what="short page saved")
+        self.browser.kill()
+        self.browser.relaunch()
+        tab = self.call("tab.get", tab=pin)
+        self.target(tab["pinned_url"], url, "long saved URL")
+        assert tab["kind"] == "pinned" and tab["url"] == short
+        local = tab["live_in_window"]
+        assert local not in self.synced()
+        assert "Incremental" in [s["name"] for s in self.tree(local)["spaces"]]
+
+    def check_session_records(self):
+        """Finding 10: with a store, a damaged session record costs no pin and no page."""
+        shape = self.fill()
+        self.wait_saved(shape)
+        wait_durable(self.browser, [self.root, self.pin])
+        self.browser.quit()
+        for path in self.sessions():
+            rewrite_session(path, lambda key, text: "{" if not self.negative and (
+                key == "open.tab" and self.pin in text) else text)
+        self.browser.relaunch()
+        [self.window] = self.synced()
+        assert self.shape() == shape, self.shape()
+        # The store brings the pin back. The page of the session has no name any more.
+        pages = [t["url"] for t in self.tabs() if t["kind"] == "normal"]
+        self.target(self.fixtures.url("p/pin") in pages, True, "page of the damaged record")
+        self.unique()
+
+    def check_closed_unsynced(self):
+        """Findings 12 and 25: a large unsynced sidebar survives a crash and Recently Closed."""
+        shape = self.fill()
+        window = self.call("window.new", synced=self.negative)["window"]
+        # Chromium drops a value over 64 KB.
+        names = [f"{index:02} " + "x" * 3000 for index in range(25)]
+        for name in names:
+            space = self.call("space.create", window=window, name=name)["space"]
+        page = self.page("alone", space=space, window=window, foreground=True)
+        wait_durable(self.browser, [self.root, page])
+
+        def alone():
+            return [w["id"] for w in self.call("window.list")
+                    if w["kind"] == "normal" and w["id"] not in self.synced()]
+
+        def check(window):
+            tree = self.tree(window)
+            assert [s["name"] for s in tree["spaces"]][-len(names):] == names, tree["spaces"]
+            assert self.fixtures.url("p/alone") in [t["url"] for t in self.tabs(window)]
+            assert self.shape(window)["pages"] == {}
+
+        self.browser.kill()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.target(len(alone()), 1, "unsynced windows after a crash")
+        [window] = alone()
+        check(window)
+        assert self.shape() == shape
+        self.close_window(window)
+        self.browser.quit()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        assert alone() == []
+        self.call("input.key", window=self.window, chord="Accel+Shift+T")
+        [window] = wait_until(alone, timeout=8, what="window reopened after a restart")
+        check(window)
+        assert self.shape() == shape
+
+    def check_delayed_restore(self):
+        """Findings 23 and 24: the user restores a crashed session into the new window."""
+        self.call("settings.open", pane="general")
+        set_click(self.browser, self.window, "#pref-restore-session")
+        self.call("settings.close")
+        self.browser.quit()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        self.space = self.tree()["active_space"]
+        self.root = self.page("start-again", foreground=True)
+        shape = self.fill()
+        url = self.fixtures.url("p/deeper")
+        self.call("tab.navigate", tab=self.pin, url=url)
+        self.browser.wait_for_load(self.pin, expected_url=url)
+        # The unsynced window is the first one of the session.
+        alone = self.call("window.new", synced=False)["window"]
+        page = self.page("alone", window=alone, space=self.tree(alone)["active_space"])
+        self.call("window.new", synced=True)
+        self.close_window(self.window)
+        self.window = self.synced()[0]
+        wait_durable(self.browser, [self.pin, page])
+        history = self.call("tab.get", tab=self.pin, history=True)["history"]["entries"]
+        assert len(history) == 2, history
+        self.browser.kill()
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        assert self.shape() == shape, self.shape()
+        if not self.negative:
+            self.call("session.restore", window=self.window)
+        try:
+            wait_until(lambda: self.call("tab.get", tab=self.pin,
+                                         history=True)["history"]["entries"] == history,
+                       timeout=8, what="history of the pin")
+        except TimeoutError as exc:
+            raise ControlFailure("page history after a delayed restore") from exc
+        for window in self.synced():
+            assert self.shape(window) == shape, self.shape(window)
+            self.unique(window)
+        own = [w["id"] for w in self.call("window.list")
+               if w["kind"] == "normal" and w["id"] not in self.synced()]
+        assert len(own) == 1 and self.shape(own[0])["pages"] == {}, own
+        assert self.fixtures.url("p/alone") in [t["url"] for t in self.tabs(own[0])]
+
+    def check_container_returns(self):
+        """Finding 13: a container that comes back gives its pin the right storage."""
+        def jar_of(tab):
+            return self.call("page.eval", target={"tab": tab}, js="localStorage.getItem('jar')")
+
+        self.call("page.eval", target={"tab": self.root}, js="(localStorage.jar = 'default', 1)")
+        jar = self.call("container.create", name="Back")["container"]
+        pin = self.page("jar", container=jar)
+        assert jar_of(pin) is None
+        self.call("tab.set_kind", tab=pin, kind="pinned")
+        self.wait_saved(self.shape())
+        self.browser.quit()
+        path = self.profile / "Preferences"
+        prefs = json.loads(path.read_text())
+        del prefs["open"]["containers"][jar]
+        path.write_text(json.dumps(prefs))
+        self.browser.relaunch()
+        self.window = self.synced()[0]
+        back = record("container", jar, guid=jar, name="Back", color="", icon="")
+        if not self.negative:
+            assert self.call("device_sync.apply", records=[back])["failed"] == []
+        self.call("tab.activate", window=self.window, tab=pin)
+        try:
+            wait_until(lambda: self.call("tab.get", tab=pin)["loaded"], timeout=5, what="pin loaded")
+        except TimeoutError as exc:
+            raise ControlFailure("pin of a container that came back") from exc
+        self.browser.wait_for_load(pin, expected_url=self.fixtures.url("p/jar"))
+        assert self.call("tab.get", tab=pin)["container"] == jar
+        assert jar_of(pin) is None, "the pin loaded with the default storage"
 
     def check_quit_canceled(self):
         """Finding 18: a page cancels the quit, and later edits are still saved."""
@@ -1106,7 +1392,6 @@ def main():
     flows = {name[6:]: flow for name, flow in vars(Flows).items() if name.startswith("check_")}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-binary", required=True, type=Path)
-    parser.add_argument("--old-binary", type=Path, help="a build before the store, for migration")
     parser.add_argument("--out-dir", type=Path, default=Path(".re/state-store-flows"))
     parser.add_argument("--with-negative", action="store_true")
     parser.add_argument("flows", nargs="*", help=", ".join(flows))
@@ -1116,18 +1401,17 @@ def main():
     failed = False
     for name in args.flows or flows:
         flow = flows[name]
-        first = args.old_binary if name == "migration" and args.old_binary else args.open_binary
         for negative in [False, True] if args.with_negative else [False]:
             label = name + ("_neg" if negative else "")
             fixtures = FixtureServer()
             browser = OpenBackend(
-                first, fixture_origin=fixtures.origin, log_dir=args.out_dir / label,
+                args.open_binary, fixture_origin=fixtures.origin, log_dir=args.out_dir / label,
                 extra_args=["--headless", "--screen-info={3200x2000}", LOG_TO_STDERR],
             )
             try:
                 browser.launch()
                 try:
-                    flow(Flows(browser, fixtures, negative, args.open_binary))
+                    flow(Flows(browser, fixtures, negative))
                 except ControlFailure as exc:
                     if not negative:
                         raise

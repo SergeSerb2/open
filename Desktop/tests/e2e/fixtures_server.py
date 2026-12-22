@@ -351,6 +351,23 @@ class FixtureServer:
                     self._send_html(_html_doc("Peek Source", body))
                     return
 
+                if path == "/to-signin":
+                    self.send_response(302)
+                    self.send_header("Location", "/p/oauth/authorize")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                if path.startswith("/checkout/"):
+                    self._send_html(_html_doc("Checkout", "<h1>Checkout</h1>"))
+                    return
+
+                if path == "/peek-frame":
+                    # A click anywhere in this frame is a click on the link.
+                    self._send_html(_html_doc("Peek Frame", (
+                        '<a href="/p/glance-target" style="position:fixed;inset:0">Open Preview</a>')))
+                    return
+
                 if path == "/peek-size":
                     # Automation scripts run in their own world, so the page keeps its sizes in the DOM.
                     body = """<h1>Peek Size</h1><a id="g" href="/p/glance-target">Open Preview</a><script>

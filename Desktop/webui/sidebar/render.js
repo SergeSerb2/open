@@ -1,13 +1,14 @@
 // Open Desktop sidebar: projects a SidebarModel snapshot onto the DOM.
 //
 // mountSidebar() builds the fixed parts once (pager, media controls, footer)
-// and returns a render function. Every Space has its own page (header, pinned
+// and returns a render function. drag.ts moves the rows. Every Space has its own page (header, pinned
 // and normal sections) that stays mounted in the pager (space-pager.ts). Each
 // render reuses the row element of every tab and folder by id and writes only
 // what changed, so the nodes under the pointer, the keyboard focus and the
 // scroll offsets survive title and order changes.
 // Elements carry data-open names and state attributes (design-system.md §6);
 // sidebar.css styles them.
+import { TabDrag } from "./drag.js";
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
 import { place, SpacePager } from "./space-pager.js";
@@ -297,10 +298,10 @@ const kNotices = {
     "no-access": "Sidebar changes are not saved. Open cannot write to its profile folder.",
     "backup-failed": "Sidebar changes are not saved. The safety copy cannot be written.",
     "write-failed": "Sidebar changes are not saved. The sidebar file cannot be written.",
+    "recovered": "Open recovered missing sidebar items and kept your other changes.",
     "inconsistent": "Sidebar changes are not saved. The last good sidebar is safe on disk.",
-    "newer-version": "A newer version of Open saved your sidebar. Update Open to see and change it.",
+    "unknown-version": "This version of Open cannot read your sidebar format. The file is unchanged.",
     "unreadable": "Open cannot read your sidebar file. The file stays as it is, and you cannot change the sidebar now.",
-    "not-restored": "Open cannot read your last session. It is still on disk, and the sidebar is not saved.",
     "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
     "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
 };
@@ -323,9 +324,7 @@ export function mountSidebar(sidebar, actions) {
     footer.append(library, switcher, createNew);
     const notice = el("div", "store-notice", { role: "status" });
     const noticeText = el("span", "store-notice-text");
-    const accept = el("button", "store-accept");
-    accept.textContent = "Use this sidebar";
-    notice.append(noticeText, accept);
+    notice.append(noticeText);
     sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
     const splitRows = new Map();
     const tabRows = new Map();
@@ -368,6 +367,17 @@ export function mountSidebar(sidebar, actions) {
     window.addEventListener("keydown", updateHint);
     window.addEventListener("keyup", updateHint);
     window.addEventListener("blur", () => updateHint());
+    // Before the click handler, so the click that ends a drag stops there.
+    const drag = new TabDrag({
+        sidebar, pager: pager.element, switcher,
+        page: () => {
+            const { space, scroll } = views.get(current.activeSpaceId);
+            return { id: current.activeSpaceId, space, header: space.firstElementChild, scroll };
+        },
+        essentials: () => essentials.get(shownPages.find(page => page.id === current.activeSpaceId).essentials),
+        model: () => current,
+        layoutEssentials: () => layoutEssentials(shownPages),
+    }, actions);
     // Every action is a button (the folder label is role="button"); a click
     // elsewhere on a tab row activates the tab.
     sidebar.addEventListener("click", event => {
@@ -400,7 +410,6 @@ export function mountSidebar(sidebar, actions) {
             case "library": return actions.openLibrary();
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
-            case "store-accept": return actions.acceptSidebar?.();
         }
         if (tabId) {
             actions.activate(tabId, event.altKey);
@@ -419,26 +428,6 @@ export function mountSidebar(sidebar, actions) {
         else if (target.matches('[data-open="folder-label"]')) {
             event.preventDefault();
             actions.toggleFolder(target.closest('[data-open="folder"]').dataset["id"]);
-        }
-    });
-    // A link dropped on a tab row loads in that tab (prototype sidebar.ts).
-    sidebar.addEventListener("dragover", event => {
-        const types = event.dataTransfer.types;
-        if (event.target.closest('[data-open="tab"]') && (types.includes("text/uri-list") || types.includes("text/plain"))) {
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "copy";
-        }
-    });
-    sidebar.addEventListener("drop", async (event) => {
-        const row = event.target.closest('[data-open="tab"]');
-        if (!row) {
-            return;
-        }
-        event.preventDefault();
-        const data = event.dataTransfer;
-        const link = data.types.includes("text/uri-list") ? data.getData("URL") : data.getData("text/plain").trim();
-        if (!(await actions.dropLink(row.dataset["id"], link))) {
-            console.error("Dropped URL or tab is invalid");
         }
     });
     // Middle click closes a tab.
@@ -480,13 +469,15 @@ export function mountSidebar(sidebar, actions) {
         clearTimeout(settled);
         settled = setTimeout(() => markOverflow(tabRows.values(), lists()), 100);
         layoutEssentials(shownPages);
-        for (const view of views.values()) {
-            reveal(view, false);
+        if (!drag.active) {
+            for (const view of views.values()) {
+                reveal(view, false);
+            }
         }
         layoutSwitcher();
     });
     resized.observe(sidebar);
-    return function render(model) {
+    function draw(model) {
         const switched = current?.activeSpaceId !== model.activeSpaceId;
         const recounted = current?.spaces.length !== model.spaces.length;
         current = model;
@@ -688,7 +679,6 @@ export function mountSidebar(sidebar, actions) {
         setAttr(sidebar, "aria-busy", String(!!model.loading));
         setText(noticeText, kNotices[model.notice ?? ""] ?? "");
         toggle(notice, "shown", !!noticeText.textContent);
-        toggle(accept, "hidden", model.notice !== "not-restored");
         setTheme(update, activePage.theme);
         toggle(update, "hidden", !model.update);
         toggle(update, "overdue", model.update === "overdue");
@@ -732,11 +722,18 @@ export function mountSidebar(sidebar, actions) {
         layoutEssentials(pages);
         markOverflow([...changedRows].filter(row => sidebar.contains(row)), lists());
         const still = switched || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        for (const view of views.values()) {
-            reveal(view, !still && !view.page.inert);
+        // A drag has the scroll position.
+        if (!drag.active) {
+            for (const view of views.values()) {
+                reveal(view, !still && !view.page.inert);
+            }
         }
         if (switched || recounted) {
             layoutSwitcher();
         }
+    }
+    return {
+        render: model => drag.render(() => draw(model)),
+        moveSelected: down => void drag.step(down),
     };
 }

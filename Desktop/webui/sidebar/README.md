@@ -21,6 +21,8 @@ column can be compared with the reference captures.
 | `folder-icon.ts` | MPL-2.0 | The folder icon (back sheet, front sheet, dots). |
 | `model.ts` | Open | The snapshot the browser sends (`SidebarModel`) and the actions the sidebar sends back (`SidebarActions`). |
 | `render.ts` | Open | `mountSidebar(element, actions)` builds the fixed parts and returns `render(model)`. Rows are reused by id, so focus and hover survive updates. |
+| `drag.ts` | Open | `TabDrag`: a drag from the press to the drop, its card, and the keyboard moves. See `docs/desktop/spec/tab-drag.md`. |
+| `drag-layout.ts` | Open | Where a drop goes, and the gap: measured once, then moved with `translate`. |
 | `space-pager.ts` | Open | `SpacePager`: the pages of all Spaces side by side, theme colors, separate Essentials. See [Space pager](#space-pager). |
 | `demo.html`, `demo.ts`, `demo.css` | Open | A static demo driven by fixtures; it runs in a plain browser. `demo.css` holds the Views stand-ins. |
 | `tsconfig.json` | | Builds the standalone demo and the modules it uses. |
@@ -88,7 +90,9 @@ Every element has a `data-open` name and plain state attributes
 `tab-sublabel`, `tab-close`, `tab-reset`, `folder[collapsed][has-active]`,
 `folder-label`, `folder-icon`, `folder-name`, `folder-items`,
 `sidebar-footer`, `library`, `space-switcher[space-count][icons-overflow]`,
-`space-button[active][no-icon]`, `space-button-icon`, `create-new`. `tab[hover]` is the static
+`space-button[active][no-icon]`, `space-button-icon`, `create-new`. During a drag: `html[dragging-tab]`,
+`sidebar[dragging=inside|outside|guest|dropping]`, `[dragged]` on the moving
+rows, `drag-layer`, `drag-card`, `drag-card-box`. `tab[hover]` is the static
 stand-in for `:hover` that the demo uses for the `hover` capture.
 
 Every Space has its page in the document. Use `[data-open=space][active]` to
@@ -258,6 +262,10 @@ The browser checks each ID against the owning window and active Space.
 | `Space { id, name, icon }` | `Space` | Header, switcher |
 | `SidebarPage.ShowSpaces(pages, essentials)`: only what changed; `ShowSidebar` follows | `SidebarModel.pages`, `otherEssentials` | The lists of the Spaces that are not active, themes, separate Essentials |
 | `SettleSpace(id) => ()` | `SidebarActions.settleSpace` | A swipe came to rest |
+| `MoveItems(ids, target) => (error)` | `SidebarActions.moveItems` | Every drop and keyboard move. An error puts the rows back |
+| `OpenDropped(target) => (error)` | `SidebarActions.openDropped` | Links, text or files fell here; the browser has them |
+| `DragOut(ids, picture) => (canceled)`, `GetDrag() => (offer)` | `SidebarActions.dragOut`, `dragOffer` | A drag leaves the sidebar, or enters from another window |
+| `SidebarPage.MoveSelected(down)` | `mountSidebar().moveSelected` | Keyboard command |
 | `BlendSpaces(from, to, progress)` | `SidebarActions.blendSpaces` | The window frame follows the colors |
 | `NewTab()`, `CloseUnpinned()`, `ResetPinnedTab(id, duplicate)`, `UnloadTab(id)`, `ToggleFolder(id)`, `SwitchSpace(id)`, `OpenSpaceMenu(id)`, `OpenLibrary()`, `CreateNew()` | `SidebarActions` | Buttons |
 | `SidebarPage.SetImplicitHover(bool)` | (sets `implicit-hover`) | Zen shows "Clear" and the URL field buttons while the pointer is anywhere in the column, including the Views toolbar above the WebUI; the page sees only its own pointer |
@@ -267,8 +275,7 @@ The browser checks each ID against the owning window and active Space.
 
 - The Library button is disabled until the drawer is available.
 
-- Collapsed sidebar, Compact Mode, tab drag and reorder with its indicator
-  (link drop onto a tab works), tab rename, Glance child on a tab or
+- Collapsed sidebar, Compact Mode, tab rename, Glance child on a tab or
   Essential, scroll edge hairlines, Space header chevron
   (collapse pinned), Essentials unread dot (off in release), arrow-key
   movement between rows (Enter and Space activate the focused row).

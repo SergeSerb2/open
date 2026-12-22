@@ -11,12 +11,12 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "net/url_request/redirect_info.h"
 #include "open/agents/agents.h"
-#include "open/chrome_views.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
+#include "open/space_colors.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/strings/escape.h"
@@ -72,6 +73,7 @@ DEFINE_USER_DATA(SidebarOverlayDelegate);
 namespace {
 
 constexpr char kHostKey[] = "open.sidebar.window";
+constexpr char kMenuHostKey[] = "open.menu.window";
 
 // A rename survives navigation in the sidebar. A switch suggestion for
 // that label must still refer to the page the user named.
@@ -203,6 +205,13 @@ class SidebarUI::Handler
     observation_.Observe(
         TabStripServiceFeature::From(window)->GetTabStripService());
     receiver_.Bind(std::move(receiver));
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&Handler::PageGone, base::Unretained(this)));
+  }
+
+  void MoveSelected(bool down) {
+    if (page_.is_bound())
+      page_->MoveSelected(down);
   }
 
   void RevealFolder(const std::string& id) {
@@ -267,6 +276,8 @@ class SidebarUI::Handler
       delegate->SidebarPageAttached();
     changes_ = spaces().Observe(
         base::BindRepeating(&Handler::ScheduleUpdate, base::Unretained(this)));
+    move_selected_ = spaces().ObserveMoveSelected(base::BindRepeating(
+        &Handler::MoveSelected, base::Unretained(this)));
     if (auto* media =
             media_controls::MediaControlsController::From(window_.get())) {
       media_changes_ = media->Observe(base::BindRepeating(
@@ -315,6 +326,7 @@ class SidebarUI::Handler
     observation_.Reset();
     pref_registrar_.RemoveAll();
     changes_ = {};
+    move_selected_ = {};
     media_changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
@@ -802,6 +814,22 @@ class SidebarUI::Handler
     std::move(done).Run(tab && SetTabKind(tab, LocalKind(kind)).empty());
   }
 
+  static MoveTarget LocalTarget(const mojom::MoveTarget& target) {
+    return {.section = LocalKind(target.section),
+            .space = target.space.value_or(""),
+            .folder = target.folder.value_or(""),
+            .neighbor = target.neighbor.value_or(""),
+            .before = target.before};
+  }
+
+  // An empty error is success.
+  static void Report(
+      std::string error,
+      base::OnceCallback<void(const std::optional<std::string>&)> done) {
+    std::move(done).Run(error.empty() ? std::nullopt
+                                      : std::make_optional(std::move(error)));
+  }
+
   static TabKind LocalKind(mojom::Kind kind) {
     return kind == mojom::Kind::kEssential ? TabKind::kEssential
            : kind == mojom::Kind::kPinned  ? TabKind::kPinned
@@ -822,15 +850,38 @@ class SidebarUI::Handler
                  MoveItemsCallback done) override {
     if (!window_)
       return std::move(done).Run("no-window");
-    auto error = open_desktop::MoveItems(
-        window_.get(), ids,
-        {.section = LocalKind(target->section),
-         .space = target->space.value_or(""),
-         .folder = target->folder.value_or(""),
-         .neighbor = target->neighbor.value_or(""),
-         .before = target->before});
-    std::move(done).Run(error.empty() ? std::nullopt
-                                      : std::make_optional(std::move(error)));
+    Report(open_desktop::MoveItems(window_.get(), ids, LocalTarget(*target)),
+           std::move(done));
+  }
+
+  void OpenDropped(mojom::MoveTargetPtr target,
+                   OpenDroppedCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    Report(delegate ? delegate->OpenDropped(LocalTarget(*target)) : "no-window",
+           std::move(done));
+  }
+
+  void DragOut(const std::vector<std::string>& ids,
+               mojom::DragPicturePtr picture,
+               DragOutCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    const auto known = [&](const std::string& id) {
+      return Find(id) || FindFolder(id);
+    };
+    if (!delegate || ids.empty() || !std::ranges::all_of(ids, known))
+      return std::move(done).Run(mojom::DragEnd::kBack);
+    delegate->DragOut(ids, std::move(picture), std::move(done));
+  }
+
+  void GetDrag(GetDragCallback done) override {
+    auto* delegate = window_ ? SidebarOverlayDelegate::Get(
+                                   window_->GetUnownedUserDataHost())
+                             : nullptr;
+    std::move(done).Run(delegate ? delegate->CurrentDrag() : nullptr);
   }
 
   void NewTab() override {
@@ -972,11 +1023,32 @@ class SidebarUI::Handler
     }
     if (!window_)
       return;
+    // The step is this page's. Without the page the frame shows the active
+    // Space again.
+    if (!end_blend_) {
+      end_blend_ = base::ScopedClosureRunner(base::BindOnce(
+          [](base::WeakPtr<BrowserWindowInterface> window) {
+            if (auto* spaces =
+                    window ? WindowSpaces::MaybeFrom(window.get()) : nullptr) {
+              spaces->frame_blend.from.clear();
+              spaces->frame_blend.to.clear();
+              spaces->frame_blend.progress = 0;
+            }
+          },
+          window_));
+    }
     auto& blend = spaces().frame_blend;
     blend.from = from;
     blend.to = to;
     blend.progress = progress;
     blend.changed.Notify();
+  }
+
+  void PageGone() {
+    if (end_blend_ && window_) {
+      end_blend_.RunAndReset();
+      spaces().frame_blend.changed.Notify();
+    }
   }
 
   void ToggleSpaceLock(const std::string& id) override {
@@ -1192,11 +1264,6 @@ class SidebarUI::Handler
     }
   }
 
-  void AcceptSidebar() override {
-    if (window_)
-      SidebarStore::For(window_->GetProfile())->Accept();
-  }
-
   void RestartToUpdate() override {
     if (updates::GetStatus().ready)
       chrome::AttemptRestart();
@@ -1211,6 +1278,7 @@ class SidebarUI::Handler
   std::optional<std::vector<mojom::EssentialsGroupPtr>> sent_essentials_;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;
+  base::CallbackListSubscription move_selected_;
   base::CallbackListSubscription update_changes_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
@@ -1218,6 +1286,7 @@ class SidebarUI::Handler
       observation_{this};
   mojo::Remote<mojom::SidebarPage> page_;
   mojo::Receiver<mojom::Sidebar> receiver_;
+  base::ScopedClosureRunner end_blend_;
   base::WeakPtrFactory<Handler> weak_{this};
   base::WeakPtrFactory<Handler> settled_{this};
 };
@@ -1249,6 +1318,11 @@ SidebarUI* SidebarUI::ForContents(content::WebContents* contents) {
 void SidebarUI::Attach(content::WebContents* contents,
                        BrowserWindowInterface* window) {
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
+}
+
+void SidebarUI::AllowMenus(content::WebContents* contents,
+                           BrowserWindowInterface* window) {
+  contents->SetUserData(kMenuHostKey, std::make_unique<Host>(window));
 }
 
 void SidebarUI::RevealFolder(const std::string& id) {
@@ -1335,6 +1409,8 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::ContextMenuHandler> receiver) {
   auto* page = web_ui()->GetWebContents();
   auto* host = static_cast<Host*>(page->GetUserData(kHostKey));
+  if (!host)
+    host = static_cast<Host*>(page->GetUserData(kMenuHostKey));
   auto* delegate = host && host->window
                        ? SidebarOverlayDelegate::Get(
                              host->window->GetUnownedUserDataHost())

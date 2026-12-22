@@ -8,11 +8,9 @@
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
-#include "base/scoped_observation.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
@@ -40,6 +38,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "services/network/public/mojom/clear_data_filter.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
@@ -59,11 +58,21 @@ OpenTabIndex& Index() {
 
 // Session restore constructs WebContents before it constructs the TabModel.
 struct RestoredTab : base::SupportsUserData::Data {
-  explicit RestoredTab(const std::string& value) : data(value) {}
-  std::string data;
+  explicit RestoredTab(base::DictValue value) : data(std::move(value)) {}
+  base::DictValue data;
 };
 
+base::TimeDelta use_clock_offset;
+
 }  // namespace
+
+base::Time UseClock() {
+  return base::Time::Now() + use_clock_offset;
+}
+
+void AdvanceUseClock(base::TimeDelta delta) {
+  use_clock_offset += delta;
+}
 
 DEFINE_USER_DATA(WindowSpaces);
 DEFINE_USER_DATA(OpenTabData);
@@ -1030,7 +1039,7 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   Save(tab->GetBrowserWindowInterface());
 }
 
-std::string WindowSpaces::Serialize(BrowserWindowInterface* window) const {
+ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
   base::DictValue last;
   for (const auto& space : spaces_) {
     if (!space.last_tab.empty())
@@ -1059,44 +1068,45 @@ std::string WindowSpaces::Serialize(BrowserWindowInterface* window) const {
     state.Set("folders", WriteFolders(folders_));
     state.Set("order", std::move(order));
   }
-  return base::WriteJson(state).value();
+  return WriteRecord(kWindowKey, state);
 }
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
-                           const std::string& data) {
-  auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC).value();
-  // Sessions predating window sync contain only normal synced windows.
-  synced_ = state.FindBool("synced").value_or(true);
+                           const ExtraData& extra_data) {
+  const auto record = ReadWindowRecord(extra_data);
+  if (!record.has_value()) {
+    if (record.error() == NoRecord::kMalformed) {
+      LOG(ERROR) << "Keeping a damaged window separate from the shared sidebar";
+      synced_ = false;
+      // Initialize() may already have copied the shared sidebar.
+      spaces_ = {{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Space",
+                  std::nullopt, "", ""}};
+      active_ = spaces_.front().id;
+      folders_.clear();
+    }
+    return;
+  }
+  const auto& state = *record;
+  synced_ = *state.FindBool("synced");
   const auto* spaces = state.FindList("spaces");
   const auto* store =
       Shares(window) ? SidebarStore::For(window->GetProfile()) : nullptr;
   if (spaces && (!store || !store->document())) {
     spaces_ = ReadSpaces(window->GetProfile(), *spaces);
-    const auto* folders = state.FindList("folders");
-    folders_ = folders ? ReadFolders(*folders) : std::vector<Folder>();
-    if (const auto* order = state.FindList("order")) {
-      auto& ids = Order(window);
-      ids.clear();
-      for (const auto& id : *order)
-        ids.push_back(id.GetString());
-    }
+    folders_ = ReadFolders(*state.FindList("folders"));
+    auto& ids = Order(window);
+    ids.clear();
+    for (const auto& id : *state.FindList("order"))
+      ids.push_back(id.GetString());
   }
   if (const auto* active = state.FindString("active"); Find(*active))
     active_ = *active;
   else if (!Find(active_))
     active_ = spaces_.front().id;
-  // Sessions predating the sidebar store keep the last tab with its Space.
   const auto* last = state.FindDict("last");
   for (auto& space : spaces_) {
-    if (const auto* id = last ? last->FindString(space.id) : nullptr)
+    if (const auto* id = last->FindString(space.id))
       space.last_tab = *id;
-  }
-  if (!last && spaces) {
-    for (const auto& value : *spaces) {
-      const auto& row = value.GetDict();
-      if (auto* space = Find(*row.FindString("id")))
-        space->last_tab = *row.FindString("last");
-    }
   }
   empty_selection_ = state.FindBool("empty_selection").value_or(false);
   restoring_blank_ =
@@ -1105,21 +1115,22 @@ void WindowSpaces::Restore(BrowserWindowInterface* window,
 }
 
 void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
-                                const std::string& data) {
+                                const ExtraData& extra_data) {
   restoring_ = true;
-  Restore(window, data);
+  Restore(window, extra_data);
   if (empty_selection_ || HasLockedSpace())
     EnsureBlank(window, empty_selection_ || Locked(active_));
 }
 
-bool WindowSpaces::Synced(const std::string& data) {
-  const auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
-  return !state || state->FindBool("synced").value_or(true);
+bool WindowSpaces::Synced(const ExtraData& extra_data) {
+  const auto state = ReadWindowRecord(extra_data);
+  return state.has_value() ? *state->FindBool("synced")
+                           : state.error() == NoRecord::kAbsent;
 }
 
 void WindowSpaces::Reopen(BrowserWindowInterface* window,
-                          const std::string& data) {
-  Restore(window, data);
+                          const ExtraData& extra_data) {
+  Restore(window, extra_data);
   // The caller selects a tab.
   empty_selection_ = false;
   restoring_blank_ = false;
@@ -1155,8 +1166,8 @@ base::CallbackListSubscription WindowSpaces::Observe(
 void WindowSpaces::Save(BrowserWindowInterface* window) {
   if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
           window->GetProfile())) {
-    service->AddWindowExtraData(window->GetSessionID(), kWindowKey,
-                                Serialize(window));
+    for (const auto& [key, piece] : Serialize(window))
+      service->AddWindowExtraData(window->GetSessionID(), key.c_str(), piece);
   }
   if (Shares(window))
     SidebarStore::For(window->GetProfile())->Changed();
@@ -1181,18 +1192,13 @@ class OpenTabData::Interaction
 
   LinkPress Take() {
     LinkPress press;
-    press.pending = mouse_.IsObserving();
+    press.pending = std::exchange(pending_, false);
     press.modifiers = modifiers_;
-    mouse_.Reset();
     // A press focuses its link. A link that wraps can have a focus rectangle
     // that says little about the place of the press.
-    const bool pressed = press.pending || base::TimeTicks::Now() - pressed_at_ <
-                                              base::Seconds(1);
     press.link = focus_;
-    if (pressed && (!focus_.Contains(point_) || focus_.height() > 120))
-      press.link = gfx::Rect(point_.x() - 60, point_.y() - 10, 120, 20);
-    if (!pressed)
-      press.modifiers = 0;
+    if (point_ && (!focus_.Contains(*point_) || focus_.height() > 120))
+      press.link = gfx::Rect(point_->x() - 60, point_->y() - 10, 120, 20);
     if (!press.link.IsEmpty()) {
       press.link.Offset(-web_contents()
                              ->GetContainerBounds()
@@ -1206,7 +1212,8 @@ class OpenTabData::Interaction
   void Reattach(tabs::TabInterface*,
                 content::WebContents*,
                 content::WebContents* replacement) {
-    mouse_.Reset();
+    EndClick(/*presented=*/false);
+    point_.reset();
     focus_ = gfx::Rect();
     Observe(replacement);
   }
@@ -1235,57 +1242,93 @@ class OpenTabData::Interaction
   }
 
   void RenderFrameDeleted(content::RenderFrameHost* frame) override {
-    if (mouse_.IsObservingSource(frame->GetRenderWidgetHost())) {
-      mouse_.Reset();
+    // A frame of the same process shares the widget of its parent.
+    auto* widget = frame->GetRenderWidgetHost();
+    if ((!frame->GetParent() ||
+         frame->GetParent()->GetRenderWidgetHost() != widget) &&
+        widgets_.IsObservingSource(widget)) {
+      widgets_.RemoveObservation(widget);
     }
+  }
+
+  // A click has the modifiers of its release.
+  void OnInputEvent(const content::RenderWidgetHost&,
+                    const blink::WebInputEvent& event,
+                    InputEventSource) override {
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseUp)
+      modifiers_ = Modifiers(event);
   }
 
   // Mouse acknowledgements and OpenURL travel on separate pipes. Let the
   // renderer finish the click before expiring a gesture that didn't navigate.
   // A later input invalidates this callback, so it cannot clear a new click.
-  void OnInputEventAck(const content::RenderWidgetHost&,
+  void OnInputEventAck(const content::RenderWidgetHost& widget,
                        blink::mojom::InputEventResultSource,
                        blink::mojom::InputEventResultState,
                        const blink::WebInputEvent& event) override {
-    if (event.GetType() == blink::WebInputEvent::Type::kMouseUp) {
-      web_contents()->GetPrimaryMainFrame()->InsertVisualStateCallback(
-          base::BindOnce(&Interaction::EndClick, weak_.GetWeakPtr()));
-    }
+    if (event.GetType() != blink::WebInputEvent::Type::kMouseUp)
+      return;
+    // The frame with the click can have a renderer of its own.
+    web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHostWithAction(
+        [&](content::RenderFrameHost* frame) {
+          if (frame->GetRenderWidgetHost() != &widget)
+            return content::RenderFrameHost::FrameIterationAction::kContinue;
+          frame->InsertVisualStateCallback(
+              base::BindOnce(&Interaction::EndClick, weak_.GetWeakPtr()));
+          return content::RenderFrameHost::FrameIterationAction::kStop;
+        });
   }
 
-  void EndClick(bool presented) { mouse_.Reset(); }
+  void EndClick(bool presented) {
+    pending_ = false;
+    widgets_.RemoveAllObservations();
+  }
+
+  static int Modifiers(const blink::WebInputEvent& event) {
+    using Input = blink::WebInputEvent;
+    return event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
+                                   Input::kMetaKey | Input::kShiftKey);
+  }
 
   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
     weak_.InvalidateWeakPtrs();
-    using Input = blink::WebInputEvent;
-    mouse_.Reset();
-    if (event.GetType() != Input::Type::kMouseDown ||
+    auto* tab = tabs::TabInterface::GetFromContents(web_contents());
+    From(tab).Use(tab);
+    EndClick(/*presented=*/false);
+    modifiers_ = Modifiers(event);
+    point_.reset();
+    if (event.GetType() != blink::WebInputEvent::Type::kMouseDown ||
         static_cast<const blink::WebMouseEvent&>(event).button !=
             blink::WebMouseEvent::Button::kLeft) {
       return;
     }
-    auto* tab = tabs::TabInterface::GetFromContents(web_contents());
     auto* window = tab->GetBrowserWindowInterface();
     if (tab->IsSplit() && !tab->IsActivated()) {
       window->GetTabStripModel()->ActivateTab(tab->GetHandle());
     }
-    modifiers_ = event.GetModifiers() & (Input::kAltKey | Input::kControlKey |
-                                         Input::kMetaKey | Input::kShiftKey);
     point_ = gfx::ToRoundedPoint(
         static_cast<const blink::WebMouseEvent&>(event).PositionInScreen());
-    pressed_at_ = base::TimeTicks::Now();
-    mouse_.Observe(
-        web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
+    pending_ = true;
+    web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+        [this](content::RenderFrameHost* frame) {
+          auto* widget = frame->GetRenderWidgetHost();
+          if (frame->IsRenderFrameLive() && !widgets_.IsObservingSource(widget))
+            widgets_.AddObservation(widget);
+        });
   }
 
+  bool pending_ = false;
+  // Of the last input.
   int modifiers_ = 0;
-  gfx::Point point_;
-  base::TimeTicks pressed_at_;
+  // On the screen, if the last input was a left click.
+  std::optional<gfx::Point> point_;
   gfx::Rect focus_;
   bool pending_restore_;
-  base::ScopedObservation<content::RenderWidgetHost,
-                          content::RenderWidgetHost::InputEventObserver>
-      mouse_{this};
+  // Every widget of the page during a left click.
+  base::ScopedMultiSourceObservation<
+      content::RenderWidgetHost,
+      content::RenderWidgetHost::InputEventObserver>
+      widgets_{this};
   base::CallbackListSubscription discarded_;
   base::WeakPtrFactory<Interaction> weak_{this};
 };
@@ -1297,7 +1340,7 @@ LinkPress OpenTabData::TakeLinkPress() {
 std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
   std::vector<tabs::TabInterface*> open;
   for (const auto& peek : peeks_) {
-    if (peek)
+    if (peek && !From(peek.get()).dismissed())
       open.push_back(peek.get());
   }
   return open;
@@ -1306,31 +1349,6 @@ std::vector<tabs::TabInterface*> OpenTabData::peeks() const {
 tabs::TabInterface* OpenTabData::glance() const {
   const auto open = peeks();
   return open.empty() ? nullptr : open.back();
-}
-
-void OpenTabData::Attach(tabs::TabInterface* parent,
-                         tabs::TabInterface* preview) {
-  Detach();
-  parent_ = parent->GetWeakPtr();
-  From(parent).peeks_.push_back(preview->GetWeakPtr());
-  Save(preview);
-}
-
-void OpenTabData::Detach() {
-  dismissal_.Stop();
-  if (parent_) {
-    std::erase_if(From(parent_.get()).peeks_, [this](const auto& peek) {
-      return !peek || &From(peek.get()) == this;
-    });
-  }
-  parent_.reset();
-}
-
-void OpenTabData::Dismiss(base::OnceClosure expired) {
-  auto parent = parent_;
-  Detach();
-  parent_ = parent;
-  dismissal_.Start(FROM_HERE, base::Seconds(5), std::move(expired));
 }
 
 OpenTabData::OpenTabData(tabs::TabInterface& tab)
@@ -1355,41 +1373,41 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
       container_ = partition.partition_name();
     }
   } else {
-    const auto& value = static_cast<RestoredTab*>(restored.get())->data;
-    // P2 stored just the UUID. Preserve its identity when upgrading a session.
-    if (value.starts_with('{')) {
-      auto data =
-          base::JSONReader::ReadDict(value, base::JSON_PARSE_RFC).value();
-      id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
-      space_ = *data.FindString("space");
-      // A pin stays with a deleted container until the user decides. A normal
-      // tab only comes from a closed tab or an old session.
-      if (const auto* container = data.FindString("container");
-          container &&
-          (data.contains("pin") || HasContainer(profile_, *container))) {
-        container_ = *container;
-      }
-      if (const auto* icon = data.FindString("icon"))
-        icon_ = *icon;
-      if (const auto* label = data.FindString("custom_title"))
-        custom_title_ = *label;
-      single_left_ = data.FindBool("single_left").value_or(false);
-      grid_ = data.FindBool("grid").value_or(false);
-      if (const auto* url = data.FindString("pin")) {
-        kind_ = space_.empty() ? TabKind::kEssential : TabKind::kPinned;
-        pinned_entry_.emplace();
-        pinned_entry_->set_index(0);
-        pinned_entry_->set_virtual_url(GURL(*url));
-        pinned_entry_->set_title(base::UTF8ToUTF16(*data.FindString("title")));
-        if (const auto* folder = data.FindString("folder")) {
-          folder_ = *folder;
-        }
-        if (const auto* live_item = data.FindString("live_item")) {
-          live_folder_item_id_ = *live_item;
-        }
-      }
-    } else {
-      id_ = base::Uuid::ParseLowercase(value);
+    const auto& data = static_cast<RestoredTab*>(restored.get())->data;
+    id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
+    space_ = *data.FindString("space");
+    // A pin stays with a deleted container until the user decides. A normal
+    // tab only comes from a closed tab or an old session.
+    if (const auto* container = data.FindString("container");
+        container &&
+        (data.contains("pin") || HasContainer(profile_, *container))) {
+      container_ = *container;
+    }
+    if (const auto* icon = data.FindString("icon"))
+      icon_ = *icon;
+    if (const auto* label = data.FindString("custom_title"))
+      custom_title_ = *label;
+    if (auto used = data.FindDouble("used")) {
+      // A time from before the first Open Desktop or from the future is a
+      // wrong clock or a damaged record. That tab counts as used now.
+      constexpr base::Time kFirst =
+          base::Time::FromSecondsSinceUnixEpoch(1796083200);  // 2026-12-01
+      const auto time = base::Time::FromSecondsSinceUnixEpoch(*used);
+      if (time >= kFirst && time < last_used_)
+        last_used_ = time;
+    }
+    single_left_ = data.FindBool("single_left").value_or(false);
+    grid_ = data.FindBool("grid").value_or(false);
+    if (const auto* url = data.FindString("pin")) {
+      kind_ = space_.empty() ? TabKind::kEssential : TabKind::kPinned;
+      pinned_entry_.emplace();
+      pinned_entry_->set_index(0);
+      pinned_entry_->set_virtual_url(GURL(*url));
+      pinned_entry_->set_title(base::UTF8ToUTF16(*data.FindString("title")));
+      if (const auto* folder = data.FindString("folder"))
+        folder_ = *folder;
+      if (const auto* live_item = data.FindString("live_item"))
+        live_folder_item_id_ = *live_item;
     }
   }
   if (Index().contains({profile_, id_})) {
@@ -1413,9 +1431,13 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
         if (auto* parent = From(active).parent()) {
           From(parent).last_selected_ = now;
         }
+        From(active).Use(active);
         WindowSpaces::From(active->GetBrowserWindowInterface())
             .Selected(active);
       }));
+  // The time on screen counts. A tab that was open all day is not old.
+  hiding_ = tab.RegisterWillBecomeHidden(base::BindRepeating(
+      [](tabs::TabInterface* hidden) { From(hidden).Use(hidden); }));
   detaching_ = tab.RegisterWillDetach(base::BindRepeating(
       [](tabs::TabInterface* tab, tabs::TabInterface::DetachReason) {
         if (From(tab).folder()) {
@@ -1497,18 +1519,24 @@ bool OpenTabData::LeavesNoHistory(content::WebContents* contents) {
 }
 
 void OpenTabData::StageRestore(content::WebContents* contents,
-                               const std::string& data) {
-  contents->SetUserData(kTabKey, std::make_unique<RestoredTab>(data));
+                               const ExtraData& data) {
+  if (auto row = ReadTabRecord(data); row.has_value()) {
+    contents->SetUserData(kTabKey,
+                          std::make_unique<RestoredTab>(*std::move(row)));
+  } else if (row.error() == NoRecord::kMalformed) {
+    LOG(ERROR) << "Ignoring the damaged session record of a tab";
+  }
 }
 
 std::optional<std::string> OpenTabData::RestoredContainer(
     Profile* profile,
-    const std::string& data) {
-  if (!data.starts_with('{')) {
-    return std::string();
+    const ExtraData& data) {
+  const auto row = ReadTabRecord(data);
+  if (!row.has_value()) {
+    return row.error() == NoRecord::kAbsent ? std::make_optional<std::string>()
+                                            : std::nullopt;
   }
-  auto parsed = base::JSONReader::ReadDict(data, base::JSON_PARSE_RFC);
-  const auto* container = parsed ? parsed->FindString("container") : nullptr;
+  const auto* container = row->FindString("container");
   if (container && !container->empty() && !HasContainer(profile, *container)) {
     return std::nullopt;
   }
@@ -1523,25 +1551,18 @@ std::string OpenTabData::Id(content::WebContents* contents) {
   return Id(tabs::TabInterface::GetFromContents(contents));
 }
 
-bool OpenTabData::IsOpen(
-    const Profile* profile,
-    const std::map<std::string, std::string>& extra_data) {
-  auto it = extra_data.find(kTabKey);
-  auto row = it == extra_data.end()
-                 ? std::nullopt
-                 : base::JSONReader::ReadDict(it->second, base::JSON_PARSE_RFC);
-  const auto* id = row ? row->FindString("id") : nullptr;
-  return id && Find(profile, *id);
+bool OpenTabData::IsOpen(const Profile* profile, const ExtraData& extra_data) {
+  const auto row = ReadTabRecord(extra_data);
+  return row.has_value() && Find(profile, *row->FindString("id"));
 }
 
-std::string OpenTabData::Serialize(content::WebContents* contents,
-                                   bool closed) {
+ExtraData OpenTabData::Serialize(content::WebContents* contents, bool closed) {
   auto* tab = tabs::TabInterface::GetFromContents(contents);
   const auto& data = From(tab);
   // Shutdown can snapshot the window before its tabs close. A preview
   // has no independent session identity until it is promoted.
   if (data.parent_ || data.lock_tab_) {
-    return kPreview;
+    return {{kTabKey, kPreview}};
   }
   auto* window = tab->GetBrowserWindowInterface();
   if (!closed && data.kind_ != TabKind::kNormal &&
@@ -1552,9 +1573,40 @@ std::string OpenTabData::Serialize(content::WebContents* contents,
                    .Set("space", data.space_);
     if (!data.container_.empty())
       row.Set("container", data.container_);
-    return base::WriteJson(row).value();
+    return WriteRecord(kTabKey, row);
   }
-  return base::WriteJson(data.Record()).value();
+  auto row = data.Record();
+  if (!closed && data.kind_ == TabKind::kNormal)
+    row.Set("used", data.last_used_.InSecondsFSinceUnixEpoch());
+  return WriteRecord(kTabKey, row);
+}
+
+static void SaveSession(tabs::TabInterface* tab) {
+  auto* window = tab->GetBrowserWindowInterface();
+  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
+          window->GetProfile())) {
+    const auto id = sessions::SessionTabHelper::IdForTab(tab->GetContents());
+    for (const auto& [key, piece] : OpenTabData::Serialize(tab->GetContents()))
+      service->AddTabExtraData(window->GetSessionID(), id, key.c_str(), piece);
+  }
+}
+
+void OpenTabData::Use(tabs::TabInterface* tab) {
+  const base::Time now = UseClock();
+  if (parent_)
+    From(parent_.get()).Use(parent_.get());
+  if (now - last_used_ >= base::Minutes(1))
+    SetLastUsed(tab, now);
+  else
+    last_used_ = now;
+}
+
+void OpenTabData::SetLastUsed(tabs::TabInterface* tab, base::Time time) {
+  last_used_ = time;
+  if (kind_ != TabKind::kNormal)
+    return;
+  // Only the session file reads this. The sidebar did not change.
+  SaveSession(tab);
 }
 
 base::DictValue OpenTabData::Record() const {
@@ -1662,22 +1714,20 @@ void OpenTabData::Rename(tabs::TabInterface* tab, std::string title) {
 bool OpenTabData::Changed(const tabs::TabInterface* tab) const {
   // A restored pin starts with no change indicator until its first page
   // commits. Unloading later preserves the indicator and the committed URL.
-  if (interaction_->pending_restore())
+  if (pending_restore())
     return false;
   const GURL& url = tab->GetURL();
   return kind_ == TabKind::kPinned && !url.is_empty() && !url.IsAboutBlank() &&
          !pinned_entry_->virtual_url().EqualsIgnoringRef(url);
 }
 
+bool OpenTabData::pending_restore() const {
+  return interaction_->pending_restore();
+}
+
 void OpenTabData::Save(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
-  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
-          window->GetProfile())) {
-    service->AddTabExtraData(
-        window->GetSessionID(),
-        sessions::SessionTabHelper::IdForTab(tab->GetContents()), kTabKey,
-        Serialize(tab->GetContents()));
-  }
+  SaveSession(tab);
   auto& spaces = WindowSpaces::From(window);
   if (tab->IsActivated() && kind_ != TabKind::kEssential) {
     spaces.Selected(tab);
@@ -1728,8 +1778,13 @@ void OpenTabData::ApplyIdentity(tabs::TabInterface* tab,
   Save(tab);
 }
 
-bool OpenTabData::MissingContainer() const {
-  return !container_.empty() && !HasContainer(profile_, container_);
+bool OpenTabData::MissingContainer(tabs::TabInterface* tab) const {
+  return !container_.empty() && (!HasContainer(profile_, container_) ||
+                                 tab->GetContents()
+                                     ->GetSiteInstance()
+                                     ->GetSecurityPrincipal()
+                                     .GetStoragePartitionConfig()
+                                     .is_default());
 }
 
 void OpenTabData::LeaveContainer(tabs::TabInterface* tab) {
@@ -1738,7 +1793,8 @@ void OpenTabData::LeaveContainer(tabs::TabInterface* tab) {
 }
 
 void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
-  const auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  auto* window = tab->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(window);
   if (lock_tab_ || Locked(spaces) ||
       (kind_ == TabKind::kEssential && spaces.Locked(spaces.active())) ||
       kind == kind_) {
@@ -1751,20 +1807,24 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
     pinned_entry_->set_virtual_url(url);
     pinned_entry_->set_title(tab->GetTitle());
   }
-  if (kind == TabKind::kNormal) {
+  if (spaces.Shares(window))
+    SidebarStore::For(profile_)->PinChanged(window, Id(tab),
+                                             kind != TabKind::kNormal);
+  if (kind == TabKind::kNormal)
     pinned_entry_.reset();
-  }
   if (kind != TabKind::kPinned && folder_) {
-    WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
+    spaces.ForgetRevealedTab(tab);
     LeaveLiveFolder(tab);
     folder_.reset();
   }
   if (kind == TabKind::kEssential) {
     space_.clear();
   } else if (kind_ == TabKind::kEssential) {
-    space_ = WindowSpaces::From(tab->GetBrowserWindowInterface()).active();
+    space_ = spaces.active();
   }
   kind_ = kind;
+  // Its days as a pin do not count against it.
+  last_used_ = UseClock();
   Save(tab);
 }
 

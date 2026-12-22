@@ -2,34 +2,37 @@
 
 #include <algorithm>
 #include <climits>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <set>
 #include <tuple>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/functional/bind.h"
+#include "base/hash/hash.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
-#include "base/strings/utf_string_conversions.h"
+#include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/token.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/sessions/session_service.h"
-#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/common/webui_url_constants.h"
-#include "components/prefs/pref_service.h"
-#include "components/sessions/core/command_storage_read_status.h"
-#include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/split_tabs/split_tab_id.h"
-#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_import.h"
 #include "open/tab_actions.h"
@@ -42,56 +45,36 @@ using Dict = base::DictValue;
 using List = base::ListValue;
 
 constexpr char kStore[] = "open.sidebar_store";
-// Written by builds that had no store. Read once, by Migrate().
-constexpr char kLegacyFolders[] = "open.folders";
 constexpr base::TimeDelta kWriteDelay = base::Milliseconds(250);
-constexpr base::TimeDelta kQuitDelay = base::Seconds(1);
+constexpr base::TimeDelta kRetryDelay = base::Seconds(1);
+constexpr size_t kPieceSize = 32 * 1024;
 
 std::string Text(const Dict& row, std::string_view key) {
   const auto* text = row.FindString(key);
   return text ? *text : std::string();
 }
 
-std::optional<Dict> WindowState(const sessions::SessionWindow& window) {
-  auto it = window.extra_data.find(kWindowKey);
-  return it == window.extra_data.end()
-             ? std::nullopt
-             : base::JSONReader::ReadDict(it->second, base::JSON_PARSE_RFC);
+// Map order writes the manifest last. Until then its previous checksum still
+// names a complete set, even if Chromium only saved a prefix of this update.
+constexpr char kPieces[] = "open.piece.";
+std::string PieceKey(const std::string& checksum, int piece) {
+  return base::StrCat({kPieces, checksum, ".", base::NumberToString(piece)});
 }
 
-// Sessions from before window sync hold only synced windows.
-bool Synced(const std::optional<Dict>& state) {
-  return !state || state->FindBool("synced").value_or(true);
+std::string Checksum(const std::string& text) {
+  return base::NumberToString(base::PersistentHash(text));
 }
 
-std::optional<Dict> TabRow(const sessions::SessionTab& tab) {
-  auto it = tab.extra_data.find(kTabKey);
-  if (it == tab.extra_data.end() || it->second == kPreview)
-    return std::nullopt;
-  // The first builds stored only the UUID.
-  if (!it->second.starts_with('{'))
-    return Dict().Set("id", it->second).Set("space", "");
-  return base::JSONReader::ReadDict(it->second, base::JSON_PARSE_RFC);
+bool IsUuid(const std::string* id) {
+  return id && base::Uuid::ParseLowercase(*id).is_valid();
 }
 
-std::string SplitRowLayout(const sessions::SessionWindow& window,
-                           const split_tabs::SplitTabId& id,
-                           const Dict& row) {
-  if (row.FindBool("grid").value_or(false))
-    return "grid";
-  auto it = std::ranges::find(window.split_tabs, id,
-                              [](const auto& split) { return split->id_; });
-  return it != window.split_tabs.end() &&
-                 (*it)->split_visual_data_.split_layout() ==
-                     split_tabs::SplitTabLayout::kStacked
-             ? "hsep"
-             : "vsep";
-}
-
-TabKind RowKind(const Dict& row) {
-  return !row.contains("pin")         ? TabKind::kNormal
-         : Text(row, "space").empty() ? TabKind::kEssential
-                                      : TabKind::kPinned;
+// True if each of these fields is absent or a string.
+bool OptionalStrings(const Dict& row,
+                     std::initializer_list<std::string_view> keys) {
+  return std::ranges::all_of(keys, [&](std::string_view key) {
+    return !row.contains(key) || row.FindString(key);
+  });
 }
 
 // Keeps the selection on the same tab while tabs are removed or reordered.
@@ -108,6 +91,81 @@ void ChangeTabs(sessions::SessionWindow& window, Change change) {
 }
 
 }  // namespace
+
+ExtraData WriteRecord(const char* key, const Dict& record) {
+  auto text = base::WriteJson(record);
+  if (!text) {
+    LOG(ERROR) << "Cannot encode sidebar session record";
+    return {};
+  }
+  if (text->size() <= kPieceSize)
+    return {{key, std::move(*text)}};
+
+  ExtraData pieces;
+  const auto checksum = Checksum(*text);
+  int count = 0;
+  for (size_t start = 0; start < text->size(); start += kPieceSize)
+    pieces[PieceKey(checksum, count++)] = text->substr(start, kPieceSize);
+  auto manifest = Dict().Set("pieces", count).Set("checksum", checksum);
+  // Recently Closed also indexes tabs by ID without reading the full record.
+  if (const auto* id = record.FindString("id"))
+    manifest.Set("id", *id);
+  auto header = base::WriteJson(manifest);
+  if (!header)
+    return {};
+  pieces.emplace(key, std::move(*header));
+  return pieces;
+}
+
+static base::expected<Dict, NoRecord> ReadRecord(const char* key,
+                                                  const ExtraData& data) {
+  auto it = data.find(key);
+  if (it == data.end()) {
+    auto piece = data.lower_bound(kPieces);
+    if (piece != data.end() && piece->first.starts_with(kPieces))
+      return base::unexpected(NoRecord::kMalformed);
+    return base::unexpected(NoRecord::kAbsent);
+  }
+  if (std::string_view(key) == kTabKey && it->second == kPreview)
+    return base::unexpected(NoRecord::kAbsent);
+  auto row = base::JSONReader::ReadDict(it->second, base::JSON_PARSE_RFC);
+  if (row && row->contains("pieces")) {
+    const auto count = row->FindInt("pieces").value_or(0);
+    const auto checksum = Text(*row, "checksum");
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+      auto piece = data.find(PieceKey(checksum, i));
+      if (piece == data.end() || piece->second.size() > kPieceSize)
+        return base::unexpected(NoRecord::kMalformed);
+      text += piece->second;
+    }
+    if (Checksum(text) != checksum)
+      return base::unexpected(NoRecord::kMalformed);
+    row = base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
+  }
+  if (!row)
+    return base::unexpected(NoRecord::kMalformed);
+  return *std::move(row);
+}
+
+base::expected<Dict, NoRecord> ReadWindowRecord(const ExtraData& extra_data) {
+  auto state = ReadRecord(kWindowKey, extra_data);
+  if (state.has_value() && !SidebarFile::ValidWindow(*state))
+    return base::unexpected(NoRecord::kMalformed);
+  return state;
+}
+
+base::expected<Dict, NoRecord> ReadTabRecord(const ExtraData& extra_data) {
+  auto row = ReadRecord(kTabKey, extra_data);
+  if (!row.has_value())
+    return row;
+  if (!IsUuid(row->FindString("id")) || !row->FindString("space") ||
+      !OptionalStrings(*row, {"pin", "title", "container", "icon",
+                              "custom_title", "folder", "live_item"}) ||
+      (row->contains("pin") && !row->contains("title")))
+    return base::unexpected(NoRecord::kMalformed);
+  return row;
+}
 
 base::ListValue WriteSpaces(const std::vector<Space>& spaces) {
   List rows;
@@ -130,15 +188,10 @@ std::vector<Space> ReadSpaces(Profile* profile, const base::ListValue& rows) {
     const auto& row = value.GetDict();
     const auto* icon = row.FindString("icon");
     const auto container = Text(row, "container");
-    // Old sessions were written without a check of the theme.
-    auto theme = Text(row, "theme");
-    if (!theme.empty() &&
-        !base::JSONReader::ReadDict(theme, base::JSON_PARSE_RFC))
-      theme.clear();
     spaces.push_back({*row.FindString("id"), *row.FindString("name"),
                       icon ? std::make_optional(*icon) : std::nullopt, "",
                       HasContainer(profile, container) ? container : "",
-                      std::move(theme)});
+                      Text(row, "theme")});
   }
   return spaces;
 }
@@ -161,43 +214,15 @@ base::ListValue WriteFolders(const std::vector<Folder>& folders) {
 }
 
 std::vector<Folder> ReadFolders(const base::ListValue& rows) {
-  // Validate ancestry before publishing any links. Limit traversal even
-  // when the saved graph is cyclic.
-  std::vector<Folder> pending;
-  std::map<std::string, size_t> by_id;
+  std::vector<Folder> folders;
   for (const auto& value : rows) {
     const auto& row = value.GetDict();
-    const auto* id = row.FindString("id");
-    const auto* name = row.FindString("name");
     const auto* parent = row.FindString("parent");
-    if (!id || !base::Uuid::ParseLowercase(*id).is_valid() || !name ||
-        !row.FindBool("collapsed") || (row.contains("parent") && !parent) ||
-        !by_id.emplace(*id, pending.size()).second) {
-      LOG(ERROR) << "Ignoring invalid or duplicate folder record";
-      continue;
-    }
-    pending.push_back({*id,
-                       Text(row, "space"),
-                       *name,
+    folders.push_back({*row.FindString("id"), *row.FindString("space"),
+                       *row.FindString("name"),
                        parent ? std::make_optional(*parent) : std::nullopt,
                        *row.FindBool("collapsed"),
-                       row.FindBool("live").value_or(false),
-                       {}});
-  }
-  std::vector<Folder> folders;
-  for (const auto& folder : pending) {
-    auto parent = folder.parent;
-    for (size_t depth = 1; parent && depth < kMaxFolderDepth; ++depth) {
-      auto it = by_id.find(*parent);
-      if (it == by_id.end() || pending[it->second].space != folder.space)
-        break;
-      parent = pending[it->second].parent;
-    }
-    if (parent) {
-      LOG(ERROR) << "Ignoring folder with invalid ancestry";
-      continue;
-    }
-    folders.push_back(folder);
+                       row.FindBool("live").value_or(false), {}});
   }
   return folders;
 }
@@ -285,8 +310,8 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
 
   struct Entry {
     Place place;
-    const std::string* id;
-    const Folder* folder;
+    raw_ptr<const std::string> id;
+    raw_ptr<const Folder> folder;
   };
   using Parent = std::tuple<TabKind, std::string, const Folder*>;
   std::map<Parent, std::vector<Entry>> siblings;
@@ -309,7 +334,7 @@ std::vector<std::string> ArrangeIds(const std::vector<Space>& spaces,
     for (const auto& entry : siblings[parent]) {
       ids.push_back(*entry.id);
       if (entry.folder)
-        self(self, {TabKind::kPinned, entry.folder->space, entry.folder});
+        self(self, {TabKind::kPinned, entry.folder->space, entry.folder.get()});
     }
   };
   emit(emit, {TabKind::kEssential, "", nullptr});
@@ -349,21 +374,26 @@ bool SidebarStore::durable() const {
 }
 
 std::string SidebarStore::id() const {
-  return SidebarFile::Get(profile_)->id();
+  // The file can be copied to another profile together with its ID.
+  const auto& id = SidebarFile::Get(profile_)->id();
+  return id.empty()
+             ? id
+             : base::StrCat(
+                   {id, "-", Checksum(profile_->GetPath().AsUTF8Unsafe())});
 }
 
-bool SidebarStore::NeedsLastSession() const {
-  return state_ == State::kLoading || state_ == State::kMigrating ||
-         state_ == State::kFailed;
+bool SidebarStore::ready() const {
+  const auto windows = Windows();
+  return state_ == State::kReady && !arrange_ && Missing().empty() &&
+         std::ranges::any_of(windows, [](Window* window) {
+           return !window->GetTabStripModel()->empty();
+         });
 }
 
 std::string_view SidebarStore::Refusal() const {
   switch (state_) {
     case State::kLoading:
-    case State::kMigrating:
       return "sidebar-loading";
-    case State::kFailed:
-      return "sidebar-not-restored";
     case State::kReadOnly:
       return "sidebar-read-only";
     case State::kAdding:
@@ -377,13 +407,10 @@ std::string_view SidebarStore::Notice() const {
   const auto* file = SidebarFile::Get(profile_);
   switch (state_) {
     case State::kLoading:
-    case State::kMigrating:
       return {};
-    case State::kFailed:
-      return "not-restored";
     case State::kReadOnly:
-      return file->found() == SidebarFile::Found::kNewerVersion
-                 ? "newer-version"
+      return file->found() == SidebarFile::Found::kUnknownVersion
+                 ? "unknown-version"
                  : "unreadable";
     case State::kAdding:
       return "importing";
@@ -402,21 +429,21 @@ std::string_view SidebarStore::Notice() const {
     case SidebarFile::Error::kInconsistent:
       return "inconsistent";
     case SidebarFile::Error::kNone:
+      if (recovered_)
+        return "recovered";
       return file->found() == SidebarFile::Found::kLost ? "lost" : "";
   }
 }
 
 bool SidebarStore::Settled() const {
-  if (state_ == State::kLoading || state_ == State::kMigrating)
+  if (state_ == State::kLoading)
     return false;
   // Without a window there is nothing to put the pins in.
-  return state_ != State::kReady || seeded_ || Windows().empty();
+  return state_ != State::kReady || Windows().empty() || ready();
 }
 
 void SidebarStore::WhenSettled(base::OnceClosure callback) {
   when_settled_.push_back(std::move(callback));
-  if (state_ == State::kMigrating)
-    AskForLastSession();
   RunSettled();
 }
 
@@ -427,21 +454,9 @@ void SidebarStore::RunSettled() {
     std::move(callback).Run();
 }
 
-void SidebarStore::Accept() {
-  if (state_ != State::kFailed)
-    return;
-  SetState(State::kReady);
-  Changed();
-}
-
 void SidebarStore::OnLoaded() {
   switch (SidebarFile::Get(profile_)->found()) {
-    case SidebarFile::Found::kNothing:
-      SetState(State::kMigrating);
-      if (has_window_ || !when_settled_.empty())
-        AskForLastSession();
-      return;
-    case SidebarFile::Found::kNewerVersion:
+    case SidebarFile::Found::kUnknownVersion:
     case SidebarFile::Found::kUnreadable:
       SetState(State::kReadOnly);
       return;
@@ -449,7 +464,9 @@ void SidebarStore::OnLoaded() {
       // These windows opened before the file was read.
       for (auto* window : Windows())
         WindowSpaces::From(window).Adopt(window, *document());
+      arrange_ = true;
       break;
+    case SidebarFile::Found::kNothing:
     case SidebarFile::Found::kLost:
       break;
   }
@@ -459,11 +476,6 @@ void SidebarStore::OnLoaded() {
 
 void SidebarStore::SetState(State state) {
   state_ = state;
-  if (!NeedsLastSession()) {
-    if (auto* service =
-            SessionServiceFactory::GetForProfileIfExisting(profile_))
-      service->HoldLastSession(false);
-  }
   NotifyWindows();
   RunSettled();
 }
@@ -478,16 +490,13 @@ void SidebarStore::NotifyWindows() {
 }
 
 void SidebarStore::Open(BrowserWindowInterface* window) {
-  has_window_ = true;
-  // A window that opens without a restore cannot see the old session. A
-  // restore that starts first converts it in Reconcile().
-  if (state_ == State::kMigrating)
-    AskForLastSession();
   auto& spaces = WindowSpaces::From(window);
   if (!spaces.synced())
     return;
-  if (document() && spaces.Peers(window).empty())
+  if (document() && spaces.Peers(window).empty()) {
     spaces.Adopt(window, *document());
+    arrange_ = true;
+  }
   window->GetTabStripModel()->AddObserver(this);
   Changed();
 }
@@ -495,7 +504,7 @@ void SidebarStore::Open(BrowserWindowInterface* window) {
 void SidebarStore::Changed() {
   // A new window shows its pins at once. Later changes are only recorded.
   if (!timer_.IsRunning()) {
-    timer_.Start(FROM_HERE, seeded_ ? kWriteDelay : base::TimeDelta(),
+    timer_.Start(FROM_HERE, ready() ? kWriteDelay : base::TimeDelta(),
                  base::BindOnce(&SidebarStore::Update, base::Unretained(this)));
   }
 }
@@ -503,13 +512,75 @@ void SidebarStore::Changed() {
 void SidebarStore::OnTabStripModelChanged(TabStripModel* strip,
                                           const TabStripModelChange& change,
                                           const TabStripSelectionChange&) {
-  if (change.type() != TabStripModelChange::kSelectionOnly)
-    Changed();
+  if (change.type() == TabStripModelChange::kSelectionOnly)
+    return;
+  auto* window = strip->delegate()->GetBrowserWindowInterface();
+  // A pin that only moved to another synced window was not removed.
+  if (change.type() == TabStripModelChange::kInserted && !removed_.empty() &&
+      Editing(window)) {
+    for (const auto& item : change.GetInsert()->contents) {
+      if (OpenTabData::From(item.tab.get()).kind() != TabKind::kNormal)
+        removed_.erase(OpenTabData::Id(item.tab));
+    }
+  }
+  Changed();
 }
 
-void SidebarStore::OnSplitTabChanged(const SplitTabChange&) {
-  // Separating a background split moves no tab.
+// OnTabStripModelChanged() is too late: a closed tab has lost its data there.
+void SidebarStore::OnTabWillBeRemoved(tabs::TabHandle handle) {
+  auto* tab = handle.Get();
+  if (Editing(tab->GetBrowserWindowInterface()) &&
+      OpenTabData::From(tab).kind() != TabKind::kNormal)
+    removed_.insert(OpenTabData::Id(tab));
+}
+
+bool SidebarStore::Editing(Window* window) const {
+  if (!window || !document() || seeding_ || browser_shutdown::IsTryingToQuit())
+    return false;
+  const auto& spaces = WindowSpaces::From(window);
+  return spaces.Shares(window) && !spaces.restoring() && !spaces.closing() &&
+         !window->GetTabStripModel()->closing_all();
+}
+
+void SidebarStore::PinChanged(Window* window, const std::string& id, bool pinned) {
+  if (!Editing(window))
+    return;
+  if (pinned)
+    removed_.erase(id);
+  else
+    removed_.insert(id);
+}
+
+void SidebarStore::OnSplitTabChanged(const SplitTabChange& change) {
   Changed();
+  if (!Editing(change.model->delegate()->GetBrowserWindowInterface()))
+    return;
+  const auto id = change.split_id.ToString();
+  // A pane can leave and rejoin in one action, including a sync update.
+  auto leave = [&](const auto& panes) {
+    for (const auto& [tab, index] : panes)
+      separated_.emplace(id, OpenTabData::Id(tab));
+  };
+  auto join = [&](const auto& panes) {
+    for (const auto& [tab, index] : panes)
+      separated_.erase({id, OpenTabData::Id(tab)});
+  };
+  switch (change.type) {
+    case SplitTabChange::Type::kRemoved:
+      if (change.GetRemovedChange()->reason() !=
+          SplitTabChange::SplitTabRemoveReason::kDetachedToAnotherTabstrip)
+        leave(change.GetRemovedChange()->tabs());
+      break;
+    case SplitTabChange::Type::kAdded:
+      join(change.GetAddedChange()->tabs());
+      break;
+    case SplitTabChange::Type::kContentsChanged:
+      leave(change.GetContentsChange()->prev_tabs());
+      join(change.GetContentsChange()->new_tabs());
+      break;
+    case SplitTabChange::Type::kVisualsChanged:
+      break;
+  }
 }
 
 std::vector<BrowserWindowInterface*> SidebarStore::Windows() const {
@@ -525,16 +596,36 @@ std::vector<BrowserWindowInterface*> SidebarStore::Windows() const {
   return windows;
 }
 
+// The stored pins that no open window shows and that nothing removed.
+std::vector<const Dict*> SidebarStore::Missing() const {
+  std::vector<const Dict*> missing;
+  if (!document())
+    return missing;
+  const auto windows = Windows();
+  for (const auto& row : *document()->FindList("tabs")) {
+    const auto& id = *row.GetDict().FindString("id");
+    auto* tab = OpenTabData::Find(profile_, id);
+    if (!removed_.contains(id) &&
+        (!tab ||
+         !std::ranges::contains(windows, tab->GetBrowserWindowInterface())))
+      missing.push_back(&row.GetDict());
+  }
+  return missing;
+}
+
 void SidebarStore::Update() {
   if (state_ != State::kReady)
     return;
+  // On first start take the live windows only after Chromium restores them.
   // Windows close one at a time on quit. WindowClosing() saves them together.
   // The user or a page can still cancel, so look again.
-  if (browser_shutdown::IsTryingToQuit()) {
-    timer_.Start(FROM_HERE, kQuitDelay,
+  if (browser_shutdown::IsTryingToQuit() ||
+      (!document() && SessionRestore::IsRestoring(profile_))) {
+    timer_.Start(FROM_HERE, kRetryDelay,
                  base::BindOnce(&SidebarStore::Update, base::Unretained(this)));
     return;
   }
+  saved_for_quit_ = false;
   const auto windows = Windows();
   // A strip that is empty, moving or restoring reports a change when it ends.
   if (windows.empty() || std::ranges::any_of(windows, [](Window* window) {
@@ -543,75 +634,72 @@ void SidebarStore::Update() {
                window->GetTabStripModel()->empty();
       }))
     return;
-  const bool first = !seeded_;
-  if (first && !Seed(windows.front()))
-    return;
-  Save(windows);
-  if (first) {
-    NotifyWindows();
-    RunSettled();
+  const bool was_ready = ready();
+  if (!Seed(windows.front())) {
+    timer_.Start(FROM_HERE, kRetryDelay,
+                 base::BindOnce(&SidebarStore::Update, base::Unretained(this)));
   }
+  Save(Snapshot(windows));
+  if (!was_ready)
+    NotifyWindows();
+  RunSettled();
 }
 
+// Brings the stored pins, splits and order that the windows lack back into
+// them. Returns false if that must wait.
 bool SidebarStore::Seed(BrowserWindowInterface* window) {
-  if (!document()) {
-    seeded_ = true;
+  if (!document())
     return true;
-  }
-  const auto saved = document()->Clone();
-  const auto& rows = *saved.FindList("tabs");
-  // A closing window still owns these tabs. Its strip reports their removal.
-  for (const auto& row : rows) {
-    auto* tab =
-        OpenTabData::Find(profile_, *row.GetDict().FindString("id"));
-    if (tab && WindowSpaces::From(tab->GetBrowserWindowInterface()).closing())
+  const auto missing = Missing();
+  for (const auto* row : missing) {
+    auto* tab = OpenTabData::Find(profile_, *row->FindString("id"));
+    if (!tab)
+      continue;
+    // The tab is between two strips, or a closing window still has it.
+    const auto* owner =
+        WindowSpaces::MaybeFrom(tab->GetBrowserWindowInterface());
+    if (!owner || owner->closing())
       return false;
   }
-  seeded_ = true;
-  const auto windows = Windows();
-  for (const auto& value : rows) {
-    const auto& row = value.GetDict();
-    if (auto* tab = OpenTabData::Find(profile_, *row.FindString("id"))) {
-      if (std::ranges::contains(windows, tab->GetBrowserWindowInterface()))
-        continue;
-      // A copy in an unsynced window cannot stand in for the shared pin.
+  base::AutoReset<bool> seeding(&seeding_, true);
+  for (const auto* row : missing) {
+    // A copy in an unsynced window cannot stand in for the shared pin.
+    if (auto* tab = OpenTabData::Find(profile_, *row->FindString("id")))
       OpenTabData::From(tab).TakeNewId(tab);
-    }
-    InsertRecord(
-        window,
-        MakeUnloaded(window, {.url = GURL(Text(row, "pin")),
-                              .title = Text(row, "title"),
-                              .container = Text(row, "container")}),
-        row);
+    InsertRecord(window,
+                 MakeUnloaded(window, {.url = GURL(Text(*row, "pin")),
+                                       .title = Text(*row, "title"),
+                                       .container = Text(*row, "container")}),
+                 *row);
   }
-  SeedSplits(rows);
-  std::vector<std::string> sequence;
-  for (const auto& id : *saved.FindList("order"))
-    sequence.push_back(id.GetString());
-  ApplyOrder(window, std::move(sequence));
+  if (std::exchange(arrange_, false) || !missing.empty()) {
+    SeedSplits();
+    std::vector<std::string> sequence;
+    for (const auto& id : *document()->FindList("order"))
+      sequence.push_back(id.GetString());
+    ApplyOrder(window, std::move(sequence));
+  }
   return true;
 }
 
-void SidebarStore::SeedSplits(const base::ListValue& rows) {
-  std::map<std::string, std::pair<std::string, Panes>> splits;
-  for (const auto& value : rows) {
+void SidebarStore::SeedSplits() {
+  for (const auto& value : *document()->FindList("splits")) {
     const auto& row = value.GetDict();
-    if (const auto* split = row.FindString("split")) {
-      auto& [layout, panes] = splits[*split];
-      layout = row.contains("layout") ? Text(row, "layout") : "vsep";
-      // A restored session can hold some panes and Seed() the others.
-      if (auto* tab = OpenTabData::Find(profile_, *row.FindString("id")))
+    const auto& text = *row.FindString("id");
+    const auto& layout = *row.FindString("layout");
+    Panes panes;
+    for (const auto& id : *row.FindList("tabs")) {
+      auto* tab = OpenTabData::Find(profile_, id.GetString());
+      if (tab && !removed_.contains(id.GetString()) &&
+          !separated_.contains({text, id.GetString()}) &&
+          OpenTabData::From(tab).kind() == TabKind::kPinned)
         panes.push_back(tab);
     }
-  }
-  for (auto& [text, split] : splits) {
-    auto& [layout, panes] = split;
-    const auto token = base::Token::FromString(text);
-    if (panes.size() < 2 || !token || token->is_zero())
-      continue;
-    const auto id = split_tabs::SplitTabId::FromRawToken(*token);
-    if (panes[0]->GetSplit() == id && SplitPanes(panes[0]) == panes &&
-        SplitLayout(panes[0]) == layout)
+    const auto id = split_tabs::SplitTabId::FromRawToken(
+        *base::Token::FromString(text));
+    if (panes.size() < 2 ||
+        (panes.front()->GetSplit() == id && SplitPanes(panes.front()) == panes &&
+         SplitLayout(panes.front()) == layout))
       continue;
     auto* window = panes[0]->GetBrowserWindowInterface();
     auto* strip = window->GetTabStripModel();
@@ -621,9 +709,16 @@ void SidebarStore::SeedSplits(const base::ListValue& rows) {
       // The pane can be in a stale split with other tabs.
       if (auto stale = pane->GetSplit())
         from->RemoveSplit(*stale);
-      if (owner == window || from->count() == 1)
+      if (owner == window)
         continue;
-      auto moving = WindowSpaces::From(owner).BeginTransfer();
+      auto& spaces = WindowSpaces::From(owner);
+      auto moving = spaces.BeginTransfer();
+      if (from->count() == 1) {
+        // An empty strip closes its window. This one shows the pane that left,
+        // as after its activation in another window.
+        spaces.SetPlaceholder(owner, OpenTabData::Id(pane));
+        spaces.EnsureBlank(owner, /*select=*/true);
+      }
       strip->InsertDetachedTabAt(
           strip->count(), from->DetachTabForInsertion(pane->GetHandle()),
           AddTabTypes::ADD_PINNED);
@@ -631,12 +726,6 @@ void SidebarStore::SeedSplits(const base::ListValue& rows) {
     if (const auto error = CreateSplit(panes, layout, id); !error.empty())
       LOG(ERROR) << "Cannot restore a saved split: " << error;
   }
-}
-
-void SidebarStore::Save(const std::vector<BrowserWindowInterface*>& windows) {
-  auto* file = SidebarFile::Get(profile_);
-  if (!file->Write(Snapshot(windows)))
-    file->ReportInconsistent();
 }
 
 base::DictValue SidebarStore::Snapshot(
@@ -650,17 +739,31 @@ base::DictValue SidebarStore::Snapshot(
   });
   SettleOrder(recent);
   const auto& spaces = WindowSpaces::From(recent);
-  List tabs, sequence;
+  List tabs, splits, sequence;
   for (auto* tab : SidebarTabs(recent)) {
     const auto& data = OpenTabData::From(tab);
     if (data.kind() == TabKind::kNormal)
       continue;
-    auto row = data.Record();
-    if (auto split = tab->GetSplit()) {
-      row.Set("split", split->ToString());
-      row.Set("layout", SplitLayout(tab));
-    }
-    tabs.Append(std::move(row));
+    tabs.Append(data.Record());
+    if (!tab->IsSplit())
+      continue;
+    const auto panes = SplitPanes(tab);
+    if (panes.front() != tab)
+      continue;
+    List members;
+    for (auto* pane : panes)
+      members.Append(OpenTabData::Id(pane));
+    splits.Append(Dict()
+                      .Set("id", tab->GetSplit()->ToString())
+                      .Set("layout", SplitLayout(tab))
+                      .Set("tabs", std::move(members)));
+  }
+  if (!splits.empty() && SidebarFile::TakeFault(SidebarFile::Fault::kOmitRows)) {
+    const auto& pane = splits.front().GetDict().FindList("tabs")->front();
+    tabs.EraseIf([&](const auto& row) {
+      return Text(row.GetDict(), "id") == pane.GetString();
+    });
+    splits.clear();
   }
   for (const auto& id : order)
     sequence.Append(id);
@@ -669,36 +772,133 @@ base::DictValue SidebarStore::Snapshot(
       .Set("spaces", WriteSpaces(spaces.all()))
       .Set("folders", WriteFolders(spaces.folders()))
       .Set("tabs", std::move(tabs))
+      .Set("splits", std::move(splits))
       .Set("order", std::move(sequence));
+}
+
+// Preserve the rest of the edit even when a window omitted a pin or a split.
+// Missing rows can refer to a Space or folder that the user just deleted.
+bool SidebarStore::RestoreMissingRows(Dict& next) const {
+  auto& tabs = *next.FindList("tabs");
+  auto& splits = *next.FindList("splits");
+  std::map<std::string, size_t> index;
+  for (size_t i = 0; i < tabs.size(); ++i)
+    index.emplace(Text(tabs[i].GetDict(), "id"), i);
+
+  bool recovered = false;
+  for (const auto& value : *document()->FindList("tabs")) {
+    const auto id = Text(value.GetDict(), "id");
+    if (removed_.contains(id) || !index.emplace(id, tabs.size()).second)
+      continue;
+    auto pin = value.GetDict().Clone();
+    const auto space = Text(pin, "space");
+    auto has = [&](const char* key, const std::string& target) {
+      return std::ranges::any_of(*next.FindList(key), [&](const auto& row) {
+        return Text(row.GetDict(), "id") == target &&
+               (!row.GetDict().contains("space") ||
+                Text(row.GetDict(), "space") == space);
+      });
+    };
+    if (!space.empty() && !has("spaces", space))
+      pin.Set("space", Text(next, "active"));
+    if (pin.contains("folder") && !has("folders", Text(pin, "folder")))
+      pin.Remove("folder");
+    tabs.Append(std::move(pin));
+    auto* sequence = next.FindList("order");
+    if (!sequence->contains(id))
+      sequence->Append(id);
+    recovered = true;
+  }
+
+  // Never count two partial rows with the same token as one whole split.
+  std::map<std::string, std::set<std::string>> membership;
+  for (const auto& value : splits) {
+    auto [it, inserted] = membership.try_emplace(Text(value.GetDict(), "id"));
+    if (inserted) {
+      for (const auto& tab : *value.GetDict().FindList("tabs"))
+        it->second.insert(tab.GetString());
+    } else {
+      it->second.clear();
+    }
+  }
+  for (const auto& value : *document()->FindList("splits")) {
+    const auto id = Text(value.GetDict(), "id");
+    auto panes = value.GetDict().FindList("tabs")->Clone();
+    panes.EraseIf([&](const auto& tab) {
+      return removed_.contains(tab.GetString()) ||
+             separated_.contains({id, tab.GetString()});
+    });
+    // Closing a pane during import can dissolve a split before it ever exists.
+    if (panes.size() < 2 || std::ranges::all_of(panes, [&](const auto& tab) {
+          return membership[id].contains(tab.GetString());
+        }))
+      continue;
+    splits.EraseIf([&](const auto& split) {
+      return Text(split.GetDict(), "id") == id ||
+             std::ranges::any_of(*split.GetDict().FindList("tabs"),
+                                 [&](const auto& tab) {
+                                   return std::ranges::contains(panes, tab);
+                                 });
+    });
+    // Keep current titles, URLs and other edits. A split has one location.
+    auto& first = tabs[index.at(panes.front().GetString())].GetDict();
+    if (Text(first, "space").empty())
+      first.Set("space", Text(next, "active"));
+    for (const auto& pane : panes) {
+      auto& pin = tabs[index.at(pane.GetString())].GetDict();
+      if (&pin == &first)
+        continue;
+      pin.Set("space", Text(first, "space"));
+      if (const auto* folder = first.FindString("folder"))
+        pin.Set("folder", *folder);
+      else
+        pin.Remove("folder");
+    }
+    splits.Append(value.GetDict().Clone().Set("tabs", std::move(panes)));
+    recovered = true;
+  }
+  return recovered;
+}
+
+bool SidebarStore::Save(Dict next) {
+  const bool recovered = document() && RestoreMissingRows(next);
+  if (!SidebarFile::Get(profile_)->Write(std::move(next)))
+    return false;
+  removed_.clear();
+  separated_.clear();
+  if (recovered && state_ != State::kAdding && !std::exchange(recovered_, true)) {
+    LOG(ERROR) << "Recovered missing sidebar rows from the previous document";
+    NotifyWindows();
+  }
+  return true;
 }
 
 void SidebarStore::WindowClosing(BrowserWindowInterface* window) {
   const auto windows = Windows();
-  if (!seeded_ || (state_ != State::kReady && state_ != State::kAdding) ||
-      !std::ranges::contains(windows, window))
-    return;
-  // The strip is about to lose its tabs, and with them their places.
-  SettleOrder(window);
-  // Another synced window takes the tabs, except on quit.
-  if (windows.size() > 1 && !browser_shutdown::IsTryingToQuit())
-    return;
-  // While tabs are added, the document has more than the windows.
-  if (state_ == State::kReady && std::ranges::none_of(windows, [](Window* other) {
-        return WindowSpaces::From(other).restoring();
-      }))
-    Save(windows);
+  const bool quitting = browser_shutdown::IsTryingToQuit();
+  if ((document() || !SessionRestore::IsRestoring(profile_)) &&
+      std::ranges::contains(windows, window) && !(quitting && saved_for_quit_) &&
+      (state_ == State::kAdding || state_ == State::kReady)) {
+    // The strip is about to lose its tabs, and with them their places.
+    SettleOrder(window);
+    // Another synced window takes the tabs, except on quit. During import
+    // the prewritten rows already cover everything except actual removals.
+    if ((windows.size() == 1 || quitting) &&
+        (state_ == State::kReady || !removed_.empty() || !separated_.empty()) &&
+        std::ranges::none_of(windows, [](Window* other) {
+          return WindowSpaces::From(other).restoring();
+        }))
+      Save(Snapshot(windows));
+    saved_for_quit_ = quitting;
+  }
+  // Without another window there is no later chance.
   SidebarFile::Get(profile_)->Flush();
-  seeded_ = false;
-  timer_.Stop();
 }
 
 int SidebarStore::CountStoredPins(const std::string& container) const {
-  if (ready() || !document())
-    return 0;
-  return static_cast<int>(std::ranges::count_if(
-      *document()->FindList("tabs"), [&](const auto& row) {
-        return Text(row.GetDict(), "container") == container &&
-               !OpenTabData::Find(profile_, Text(row.GetDict(), "id"));
+  return static_cast<int>(
+      std::ranges::count_if(Missing(), [&](const Dict* row) {
+        return Text(*row, "container") == container;
       }));
 }
 
@@ -706,26 +906,29 @@ void SidebarStore::ReleaseStoredPins(const std::string& container, bool keep) {
   if (!CountStoredPins(container))
     return;
   auto next = document()->Clone();
+  std::set<std::string> released;
   next.FindList("tabs")->EraseIf([&](base::Value& row) {
     if (Text(row.GetDict(), "container") != container)
       return false;
     row.GetDict().Remove("container");
+    if (!keep)
+      released.insert(Text(row.GetDict(), "id"));
     return !keep;
+  });
+  next.FindList("splits")->EraseIf([&](base::Value& row) {
+    auto& panes = *row.GetDict().FindList("tabs");
+    panes.EraseIf([&](const base::Value& pane) {
+      return released.contains(pane.GetString());
+    });
+    return panes.size() < 2;
   });
   SidebarFile::Get(profile_)->Write(std::move(next));
 }
 
-void SidebarStore::AskForLastSession() {
-  if (!std::exchange(asked_, true)) {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&SidebarStore::ReadLastSession,
-                                  weak_.GetWeakPtr()));
-  }
-}
-
 bool SidebarStore::Add(BrowserWindowInterface* window, const Dict& items) {
   const auto windows = Windows();
-  if (!ready() || !std::ranges::contains(windows, window) ||
+  if (!ready() || (!document() && SessionRestore::IsRestoring(profile_)) ||
+      !std::ranges::contains(windows, window) ||
       std::ranges::any_of(windows, [](Window* other) {
         const auto& spaces = WindowSpaces::From(other);
         return spaces.restoring() || spaces.transferring();
@@ -733,212 +936,30 @@ bool SidebarStore::Add(BrowserWindowInterface* window, const Dict& items) {
     return false;
   // One write holds the sidebar as it is now and everything new.
   auto merged = Snapshot(windows);
-  for (auto key : {"spaces", "folders", "tabs", "order"}) {
+  for (auto key : {"spaces", "folders", "tabs", "splits", "order"}) {
     for (const auto& row : *items.FindList(key))
       merged.FindList(key)->Append(row.Clone());
   }
-  if (!SidebarFile::Get(profile_)->Write(std::move(merged)))
+  if (!Save(std::move(merged))) {
+    // The next valid snapshot clears the error.
+    Changed();
     return false;
+  }
   SetState(State::kAdding);
   WindowSpaces::From(window).AdoptNew(window, *document());
   return true;
 }
 
-void SidebarStore::FinishAdd(bool complete) {
+void SidebarStore::FinishAdd() {
   if (state_ != State::kAdding)
     return;
-  // The document has every new pin. Seed() inserts the ones that did not come.
-  if (!complete)
-    seeded_ = false;
-  // The update comes first, so that a sidebar does not show a loading state.
-  Changed();
-  SetState(State::kReady);
-}
-
-void SidebarStore::ReadLastSession() {
-  auto* service = SessionServiceFactory::GetForProfile(profile_);
-  if (state_ != State::kMigrating || !service) {
-    // A profile without a session service never had a session.
-    if (state_ == State::kMigrating)
-      Migrate({}, /*complete=*/true);
-    return;
-  }
-  service->GetLastSession(base::BindOnce(
-      [](base::WeakPtr<SidebarStore> store, SessionWindows windows, SessionID,
-         sessions::CommandStorageReadStatus status,
-         sessions::SessionReplayResult replay) {
-        if (store && store->state_ == State::kMigrating) {
-          store->Migrate(
-              windows, !sessions::IsCommandStorageReadError(status) &&
-                           replay !=
-                               sessions::SessionReplayResult::kCorruptedCommand);
-        }
-      },
-      weak_.GetWeakPtr()));
-}
-
-void SidebarStore::Migrate(const SessionWindows& windows, bool complete) {
-  if (!complete) {
-    // An unreadable session is not an empty one.
-    LOG(ERROR) << "Cannot read the last session. It stays on disk";
-    SetState(State::kFailed);
-    return;
-  }
-  // The old sidebar listed the strips by window ID.
-  std::vector<const sessions::SessionWindow*> sources;
-  for (const auto& window : windows) {
-    if (window->type == sessions::SessionWindow::TYPE_NORMAL)
-      sources.push_back(window.get());
-  }
-  std::ranges::sort(sources, {},
-                    [](const auto* window) { return window->window_id.id(); });
-
-  List space_rows, folder_rows;
-  std::string active;
-  std::set<std::string> space_ids;
-  std::map<std::string, int> positions;
-  std::vector<std::string> saved;
-  std::vector<std::pair<const sessions::SessionTab*, int>> old_tabs;
-  for (size_t i = 0; i < sources.size(); ++i) {
-    auto state = WindowState(*sources[i]);
-    const auto* spaces = state && Synced(state) ? state->FindList("spaces")
-                                                : nullptr;
-    if (!spaces)
-      continue;
-    active = Text(*state, "active");
-    for (const auto& space : *spaces) {
-      if (space_ids.insert(Text(space.GetDict(), "id")).second)
-        space_rows.Append(space.Clone());
-    }
-    if (const auto* rows = state->FindDict("positions")) {
-      for (const auto [id, position] : *rows)
-        positions[id] = position.GetInt();
-    }
-    // A run that could not save its first store file leaves these instead.
-    if (const auto* rows = state->FindList("folders")) {
-      for (const auto& row : *rows)
-        folder_rows.Append(row.Clone());
-    }
-    if (const auto* rows = state->FindList("order")) {
-      saved.clear();
-      for (const auto& id : *rows)
-        saved.push_back(id.GetString());
-    }
-    for (const auto& tab : sources[i]->tabs)
-      old_tabs.emplace_back(tab.get(), static_cast<int>(i));
-  }
-  if (space_rows.empty()) {
-    SetState(State::kReady);
-    Changed();
-    return;
-  }
-
-  const auto spaces = ReadSpaces(profile_, space_rows);
-  const auto& legacy = profile_->GetPrefs()->GetDict(kLegacyFolders);
-  const bool legacy_folders = folder_rows.empty();
-  for (const auto& space : spaces) {
-    if (!legacy_folders)
-      break;
-    if (const auto* rows = legacy.FindList(space.id)) {
-      for (const auto& row : *rows) {
-        if (row.is_dict())
-          folder_rows.Append(row.GetDict().Clone().Set("space", space.id));
-      }
-    }
-  }
-  const auto folders = ReadFolders(folder_rows);
-
-  std::vector<OrderedTab> tabs;
-  std::map<std::string, Dict> pins;
-  std::set<std::string> seen;
-  std::optional<split_tabs::SplitTabId> split;
-  for (const auto& [tab, strip] : old_tabs) {
-    auto row = TabRow(*tab);
-    if (!row || !seen.insert(Text(*row, "id")).second)
-      continue;
-    const auto kind = RowKind(*row);
-    if (kind != TabKind::kEssential && !space_ids.contains(Text(*row, "space")))
-      row->Set("space", active);
-    auto folder = std::ranges::find(folders, Text(*row, "folder"), &Folder::id);
-    if (folder == folders.end() || folder->space != Text(*row, "space"))
-      row->Remove("folder");
-    tabs.push_back({Text(*row, "id"), kind, Text(*row, "space"),
-                    Text(*row, "folder"), strip,
-                    tab->split_id && tab->split_id == split});
-    split = tab->split_id;
-    if (kind != TabKind::kNormal) {
-      if (split) {
-        row->Set("split", split->ToString());
-        row->Set("layout", SplitRowLayout(*sources[strip], *split, *row));
-      }
-      pins.emplace(Text(*row, "id"), std::move(*row));
-    }
-  }
-
-  // Positions from different sections overlap, but only siblings compare.
-  std::vector<std::pair<int, std::string>> ranked;
-  for (const auto& [id, position] : positions)
-    ranked.emplace_back(position, id);
-  std::ranges::stable_sort(ranked, {}, &std::pair<int, std::string>::first);
-  for (auto& [position, id] : ranked)
-    saved.push_back(std::move(id));
-  // The old sidebar showed rows without a position last, tabs before folders.
-  for (const auto& tab : tabs)
-    saved.push_back(tab.id);
-  for (const auto& folder : folders)
-    saved.push_back(folder.id);
-
-  order = ArrangeIds(spaces, folders, tabs, saved, /*strip_wins=*/false);
-  List rows, sequence;
-  for (const auto& id : order) {
-    if (auto pin = pins.find(id); pin != pins.end())
-      rows.Append(std::move(pin->second));
-    sequence.Append(id);
-  }
-  const bool valid = SidebarFile::Get(profile_)->Write(
-      Dict()
-          .Set("active", space_ids.contains(active) ? active : spaces[0].id)
-          .Set("spaces", WriteSpaces(spaces))
-          .Set("folders", WriteFolders(folders))
-          .Set("tabs", std::move(rows))
-          .Set("order", std::move(sequence)));
-
-  if (!valid) {
-    SetState(State::kFailed);
-    return;
-  }
-  // These windows opened before the old session could be read.
-  for (auto* window : Windows())
-    WindowSpaces::From(window).Adopt(window, *document());
+  // Restore incomplete imports, including splits without a native group.
+  arrange_ = true;
   SetState(State::kReady);
   Changed();
 }
 
-void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
-  const bool migrate = state_ == State::kMigrating;
-  if (migrate) {
-    Migrate(*windows, complete);
-    // An unsynced window now carries its own folders.
-    const auto& legacy = profile_->GetPrefs()->GetDict(kLegacyFolders);
-    for (auto& window : *windows) {
-      auto state = WindowState(*window);
-      const auto* spaces = state ? state->FindList("spaces") : nullptr;
-      if (Synced(state) || !spaces || state->contains("folders"))
-        continue;
-      List folders;
-      for (const auto& space : *spaces) {
-        const auto id = Text(space.GetDict(), "id");
-        if (const auto* rows = legacy.FindList(id)) {
-          for (const auto& row : *rows) {
-            if (row.is_dict())
-              folders.Append(row.GetDict().Clone().Set("space", id));
-          }
-        }
-      }
-      state->Set("folders", std::move(folders));
-      window->extra_data[kWindowKey] = base::WriteJson(*state).value();
-    }
-  }
+void SidebarStore::Reconcile(SessionWindows* windows) {
   // A lost store has no pins. Without that rule the session would bring back
   // the page of each pin as a new pin.
   const bool lost =
@@ -947,38 +968,75 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
       (!document() && !lost))
     return;
 
+  arrange_ = document().has_value();
   std::map<std::string, const Dict*> pins;
+  std::map<std::string, std::string> splits;
+  std::set<std::string> split_ids;
   std::map<std::string, size_t> positions;
   std::string active;
   if (document()) {
     active = Text(*document(), "active");
     for (const auto& row : *document()->FindList("tabs"))
       pins.emplace(Text(row.GetDict(), "id"), &row.GetDict());
+    for (const auto& row : *document()->FindList("splits")) {
+      const auto id = Text(row.GetDict(), "id");
+      split_ids.insert(id);
+      for (const auto& tab : *row.GetDict().FindList("tabs"))
+        splits.emplace(tab.GetString(), id);
+    }
     for (const auto& id : *document()->FindList("order"))
       positions.try_emplace(id.GetString(), positions.size());
   }
+  // The strip gives all panes of a split the state of the first one, so a tab
+  // keeps a stored split only if the store has it there. SeedSplits() makes the
+  // stored splits that the session lacks.
+  auto settle_split = [&](auto& tab, const std::string& id) {
+    if (!tab->split_id)
+      return;
+    const auto stored = splits.find(id);
+    const auto split = tab->split_id->ToString();
+    if (stored == splits.end() ? split_ids.contains(split) || pins.contains(id)
+                               : stored->second != split)
+      tab->split_id.reset();
+  };
 
-  bool synced_window = !Windows().empty();
+  const auto open_windows = Windows();
+  bool synced_window = !open_windows.empty();
   std::set<std::string> used;
   std::erase_if(*windows, [&](auto& window) {
     if (window->type != sessions::SessionWindow::TYPE_NORMAL ||
         window->tabs.empty())
       return false;
-    const auto state = WindowState(*window);
-    const bool synced = Synced(state);
+    const bool synced = WindowSpaces::Synced(window->extra_data);
     ChangeTabs(*window, [&](auto& tabs) {
       std::erase_if(tabs, [&](auto& tab) {
-        auto row = TabRow(*tab);
-        if (!row)
+        auto row = ReadTabRecord(tab->extra_data);
+        if (!row.has_value()) {
+          // The store decides what a pin is, and it does not know this one.
+          if (synced) {
+            tab->pinned = false;
+            settle_split(tab, std::string());
+          }
           return false;
+        }
         const auto id = Text(*row, "id");
+        auto replace_record = [&](const Dict& record) {
+          // Keep unrelated Chromium metadata and replace only Open's keys.
+          for (auto& [key, piece] : WriteRecord(kTabKey, record))
+            tab->extra_data.insert_or_assign(key, std::move(piece));
+        };
         auto pin = pins.find(id);
         if (!synced && pin != pins.end()) {
           // Only the shared sidebar can have the pin. This is a copy.
           row->Set("id", base::Uuid::GenerateRandomV4().AsLowercaseString());
-          tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+          replace_record(*row);
           return false;
         }
+        // Update() can have put the pin into a new window before the user
+        // accepts the restore. The session still has its page history.
+        if (pin != pins.end() && !tab->navigations.empty() &&
+            !used.contains(id))
+          DropUnusedSeed(open_windows, id);
         // This page is already open, or an earlier window has the pin.
         if (OpenTabData::Find(profile_, id) ||
             (!used.insert(id).second && pin != pins.end()))
@@ -987,27 +1045,26 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
           return false;
         if (pin != pins.end()) {
           tab->pinned = true;
-          tab->extra_data[kTabKey] = base::WriteJson(*pin->second).value();
-          // SeedSplits() makes the saved splits that the session lacks.
-          if (tab->split_id &&
-              tab->split_id->ToString() != Text(*pin->second, "split"))
-            tab->split_id.reset();
+          replace_record(*pin->second);
+          settle_split(tab, id);
           return false;
         }
-        // The store decides what a pin is. Keep the page as a normal tab.
+        // The store does not know this pin. Keep the page as a normal tab.
         tab->pinned = false;
+        settle_split(tab, id);
         for (auto key : {"pin", "title", "folder", "live_item"})
           row->Remove(key);
         if (Text(*row, "space").empty())
           row->Set("space", active);
-        tab->extra_data[kTabKey] = base::WriteJson(*row).value();
+        replace_record(*row);
         return false;
       });
       auto place = [&](const auto& tab) {
         size_t position = 0;
-        if (tab->pinned || migrate) {
-          auto row = TabRow(*tab);
-          auto it = row ? positions.find(Text(*row, "id")) : positions.end();
+        if (tab->pinned) {
+          auto row = ReadTabRecord(tab->extra_data);
+          auto it = row.has_value() ? positions.find(Text(*row, "id"))
+                                    : positions.end();
           position = it == positions.end() ? SIZE_MAX : it->second;
         }
         return std::pair(!tab->pinned, position);
@@ -1018,6 +1075,17 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
     synced_window |= synced && !window->tabs.empty();
     return window->tabs.empty();
   });
+
+  // Chromium puts the first window into the one that is open. That one shares
+  // the sidebar, so a window that does too must come first.
+  if (!open_windows.empty()) {
+    auto first = std::ranges::find_if(*windows, [](const auto& window) {
+      return window->type == sessions::SessionWindow::TYPE_NORMAL &&
+             WindowSpaces::Synced(window->extra_data);
+    });
+    if (first != windows->end())
+      std::rotate(windows->begin(), first, std::next(first));
+  }
 
   // A session can hold only blank windows. The sidebar still needs one.
   if (windows->empty() || synced_window)
@@ -1038,10 +1106,26 @@ void SidebarStore::Reconcile(SessionWindows* windows, bool complete) {
   windows->push_back(std::move(window));
 }
 
+// Closes a pin that Seed() inserted and nobody used, unless its window would
+// close with it.
+void SidebarStore::DropUnusedSeed(
+    const std::vector<BrowserWindowInterface*>& windows,
+    const std::string& id) {
+  auto* tab = OpenTabData::Find(profile_, id);
+  auto* window = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!std::ranges::contains(windows, window) || tab->IsActivated() ||
+      !OpenTabData::From(tab).pending_restore() ||
+      !tab->GetContents()->GetController().NeedsReload())
+    return;
+  base::AutoReset<bool> seeding(&seeding_, true);
+  auto* strip = window->GetTabStripModel();
+  strip->DetachAndDeleteWebContentsAt(strip->GetIndexOfTab(tab));
+}
+
 // static
 void SidebarStore::DropPins(SessionWindows* windows) {
   std::erase_if(*windows, [](auto& window) {
-    if (window->tabs.empty() || !Synced(WindowState(*window)))
+    if (window->tabs.empty() || !WindowSpaces::Synced(window->extra_data))
       return false;
     ChangeTabs(*window, [](auto& tabs) {
       std::erase_if(tabs, [](const auto& tab) {

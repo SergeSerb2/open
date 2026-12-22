@@ -55,13 +55,19 @@ std::string Text(const Dict& row, std::string_view key) {
 // history work.
 class HistoryTask : public history::HistoryDBTask {
  public:
-  using Added = base::OnceCallback<void(int added, int present)>;
+  // False when the history database closed before all pages were in it.
+  using Added = base::OnceCallback<void(bool complete, int added, int present)>;
   HistoryTask(std::vector<ZenVisit> visits,
               base::RepeatingCallback<void(int)> progress,
               Added added)
       : visits_(std::move(visits)),
         progress_(std::move(progress)),
         added_callback_(std::move(added)) {}
+  // The history service drops a task when it has no database.
+  ~HistoryTask() override {
+    if (added_callback_)
+      std::move(added_callback_).Run(false, added_, present_);
+  }
 
   bool RunOnDBThread(history::HistoryBackend* backend,
                      history::HistoryDatabase* db) override {
@@ -88,7 +94,7 @@ class HistoryTask : public history::HistoryDBTask {
   }
 
   void DoneRunOnMainThread() override {
-    std::move(added_callback_).Run(added_, present_);
+    std::move(added_callback_).Run(true, added_, present_);
   }
 
  private:
@@ -155,7 +161,7 @@ ZenImporter::ZenImporter(BrowserWindowInterface* window,
 
 ZenImporter::~ZenImporter() {
   if (adding_)
-    SidebarStore::For(browser_profile_)->FinishAdd(/*complete=*/false);
+    SidebarStore::For(browser_profile_)->FinishAdd();
 }
 
 void ZenImporter::Start() {
@@ -282,18 +288,31 @@ bool ZenImporter::AddSidebar() {
       tabs.push_back(std::move(row));
     }
   }
+  // The panes of a split are all pinned or all normal. The store has only the
+  // pinned ones, each split as one row.
+  std::map<std::string, Dict> splits;
   for (auto& row : tabs) {
-    if (const auto split = Text(row, "split");
-        !split.empty() && panes.at(split) < 2) {
+    const auto split = Text(row, "split");
+    const bool whole = !split.empty() && panes.at(split) > 1;
+    if (!whole) {
       row.Remove("split");
       row.Remove("layout");
     }
-    if (row.contains("pin")) {
-      auto pin = row.Clone();
-      pin.Remove("url");
-      new_pins.Append(std::move(pin));
+    if (!row.contains("pin"))
+      continue;
+    auto pin = row.Clone();
+    for (auto key : {"url", "split", "layout"})
+      pin.Remove(key);
+    if (whole) {
+      splits[split].Set("id", split);
+      splits[split].Set("layout", Text(row, "layout"));
+      splits[split].EnsureList("tabs")->Append(Text(row, "id"));
     }
+    new_pins.Append(std::move(pin));
   }
+  List new_splits;
+  for (auto& [id, split] : splits)
+    new_splits.Append(std::move(split));
   for (const auto& id : source.order) {
     if (added.contains(id.GetString())) {
       new_order.Append(id.GetString());
@@ -305,6 +324,7 @@ bool ZenImporter::AddSidebar() {
                                                  .Set("spaces", std::move(new_spaces))
                                                  .Set("folders", std::move(new_folders))
                                                  .Set("tabs", std::move(new_pins))
+                                                 .Set("splits", std::move(new_splits))
                                                  .Set("order", std::move(new_order)))) {
     for (const auto& id : created)
       DeleteContainer(profile, id);
@@ -328,12 +348,14 @@ bool ZenImporter::AddSidebar() {
 void ZenImporter::InsertTabs() {
   // The page of an open tab can still stop the window from closing.
   if (window_->GetTabStripModel()->closing_all() ||
-      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd)) {
+      SidebarFile::TakeFault(SidebarFile::Fault::kSlowAdd) ||
+      (next_ && SidebarFile::TakeFault(SidebarFile::Fault::kSlowNextBatch))) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&ZenImporter::InsertTabs, weak_.GetWeakPtr()),
         base::Seconds(1));
     return;
   }
+  // Null when the history of this profile could not start. Tabs need no icon.
   auto* favicons = FaviconServiceFactory::GetForProfile(
       browser_profile_, ServiceAccessType::EXPLICIT_ACCESS);
   const size_t end = std::min(next_ + kTabsPerTask, rows_.size());
@@ -348,7 +370,7 @@ void ZenImporter::InsertTabs() {
                                .container = Text(row, "container")}),
         row);
     auto icon = icons_.find(url);
-    if (icon == icons_.end())
+    if (!favicons || icon == icons_.end())
       continue;
     favicons->MergeFavicon(
         url, icon->second->icon, favicon_base::IconType::kFavicon,
@@ -398,7 +420,7 @@ void ZenImporter::FinishSidebar() {
   order.insert(order.end(), order_.begin(), order_.end());
   ApplyOrder(window_, std::move(order));
   adding_ = false;
-  SidebarStore::For(browser_profile_)->FinishAdd(/*complete=*/true);
+  SidebarStore::For(browser_profile_)->FinishAdd();
 }
 
 void ZenImporter::AddBookmarks() {
@@ -432,18 +454,21 @@ void ZenImporter::AddHistory() {
     Finish();
     return;
   }
-  AddSkipped(result_.skipped, profile_.skipped_history);
   history->ScheduleDBTask(
       FROM_HERE,
       std::make_unique<HistoryTask>(
           std::move(*profile_.history),
           base::BindPostTaskToCurrentDefault(base::BindRepeating(
               &ZenImporter::Advance, weak_.GetWeakPtr())),
-          base::BindOnce(&ZenImporter::HistoryAdded, weak_.GetWeakPtr())),
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &ZenImporter::HistoryAdded, weak_.GetWeakPtr()))),
       &tracker_);
 }
 
-void ZenImporter::HistoryAdded(int added, int present) {
+void ZenImporter::HistoryAdded(bool complete, int added, int present) {
+  result_.history_failed = !complete;
+  if (complete)
+    AddSkipped(result_.skipped, profile_.skipped_history);
   result_.history = added;
   result_.present += present;
   Finish();

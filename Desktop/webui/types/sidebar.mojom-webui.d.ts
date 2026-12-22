@@ -165,6 +165,21 @@ export interface MoveTarget {
   before: boolean;
 }
 
+export interface DragPicture {
+  x: number;
+  y: number;
+  grabX: number;
+  grabY: number;
+  width: number;
+  height: number;
+}
+
+export interface DragOffer {
+  ids: string[];
+  folder: boolean;
+  split: boolean;
+}
+
 export interface SidebarPageRemote {}
 
 export class SidebarPageCallbackRouter {
@@ -182,9 +197,16 @@ export class SidebarPageCallbackRouter {
   getRowBounds: {
     addListener(cb: () => Promise<{ rows: SidebarRegion[] | null }>): number;
   };
+  moveSelected: { addListener(cb: (down: boolean) => void): number };
   showSpaces: {
     addListener(cb: (pages: SpacePage[], essentials: EssentialsGroup[] | null) => void): number;
   };
+}
+
+export enum DragEnd {
+  kBack = 0,
+  kMoved = 1,
+  kDropped = 2,
 }
 
 export enum SidebarHold {
@@ -208,6 +230,9 @@ export interface SidebarRemote {
     ids: string[],
     target: MoveTarget,
   ): Promise<{ error: string | null }>;
+  openDropped(target: MoveTarget): Promise<{ error: string | null }>;
+  dragOut(ids: string[], picture: DragPicture): Promise<{ end: DragEnd }>;
+  getDrag(): Promise<{ offer: DragOffer | null }>;
   newTab(): void;
   dismissUrlbar(): void;
   closeUnpinned(): void;
@@ -230,7 +255,6 @@ export interface SidebarRemote {
   openSpaceMenu(id: string): void;
   restartToUpdate(): void;
   openLibrary(): Promise<{ accepted: boolean }>;
-  acceptSidebar(): void;
   createNew(): void;
   createSpace(name: string, icon: string | null): void;
   renameSpace(id: string, name: string): void;

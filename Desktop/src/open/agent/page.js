@@ -20,6 +20,101 @@ function openAgent(command, arg) {
   };
   const seen = globalThis.openAgentTargets ??= new WeakMap();
 
+  // The element under the pointer, or with the focus, also inside shadow trees.
+  // A bare :hover matches only links on pages without a doctype.
+  const deepest = (root, find) => {
+    for (let found = null;;) {
+      const next = root && find(root);
+      if (!next || next === found) return found;
+      found = next;
+      root = next.shadowRoot;
+    }
+  };
+  const isFrame = el => ['iframe', 'frame', 'embed', 'object', 'fencedframe'].includes(el?.localName);
+
+  // What the browser must know before it presses here. It decides if the person
+  // has to answer first. `from` is the element that gets the press, and `el`
+  // the control that the agent chose.
+  const facts = (from, el, enter) => {
+    const roles = ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option',
+      'checkbox', 'switch', 'radio', 'combobox', 'textbox', 'searchbox', 'treeitem', 'gridcell'];
+    const isControl = n => n.matches('a,area,button,input,select,textarea,summary,label,[onclick],[tabindex]') ||
+        n.isContentEditable || roles.includes(n.getAttribute('role'));
+    const up = n => n.assignedSlot ?? n.parentElement ?? n.getRootNode().host;
+    const above = [];
+    for (let n = from; n; n = up(n)) above.push(n);
+    const first = above.findIndex(isControl);
+    const path = above.slice(0, Math.max(first, above.indexOf(el)) + 1);
+    let top = path.at(-1) ?? el;
+    if (top instanceof HTMLLabelElement && top.control) path.push(top = top.control);
+
+    const cut = text => (text ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+    const isEditor = top.isContentEditable || top instanceof HTMLTextAreaElement ||
+        ['textbox', 'searchbox'].includes(top.getAttribute('role')) ||
+        top instanceof HTMLInputElement &&
+            !['button', 'submit', 'image', 'reset', 'checkbox', 'radio', 'file', 'range', 'color'].includes(top.type);
+    const names = new Set();
+    const name = n => {
+      for (const key of ['aria-label', 'title', 'alt', 'placeholder']) names.add(cut(n.getAttribute(key)));
+      for (const id of (n.getAttribute('aria-labelledby') ?? '').split(/\s+/)) {
+        if (id) names.add(cut(n.getRootNode().getElementById?.(id)?.textContent));
+      }
+      if (n instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(n.type)) names.add(cut(n.value));
+      for (const label of n.labels ?? []) names.add(cut(label.innerText));
+    };
+    path.forEach(name);
+    if (!isEditor && !(top instanceof HTMLSelectElement)) {
+      // The text of a field is what somebody wrote, not its name.
+      names.add(cut(from.innerText));
+      names.add(cut(top.innerText));
+      Array.from(top.querySelectorAll('[aria-label],[title],[alt]')).slice(0, 10)
+          .filter(n => { while (n !== top && !isControl(n)) n = up(n); return n === top; }).forEach(name);
+      names.add(cut(top.querySelector('svg title')?.textContent));
+    }
+
+    // A field with the name "method" hides the form's own property.
+    const own = (form, key) => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, key).get.call(form);
+    const isButton = top instanceof HTMLButtonElement || top instanceof HTMLInputElement &&
+        ['submit', 'image', 'button', 'reset'].includes(top.type);
+    const form = (isButton ? ['submit', 'image'].includes(top.type) : enter && top instanceof HTMLInputElement) ?
+        top.form : null;
+    const fields = form ? Array.from(own(form, 'elements')) : [];
+    // Enter in a field presses the first submit button of the form.
+    const button = isButton ? top : fields.find(f => f.type === 'submit' || f.type === 'image');
+    const method = form && ((button?.hasAttribute('formmethod') && button.formMethod) || own(form, 'method'));
+    // In a form with a submit button, these only choose what the button sends.
+    const isField = !enter && !!top.form && (top instanceof HTMLSelectElement ||
+        top instanceof HTMLInputElement && ['checkbox', 'radio'].includes(top.type)) &&
+        Array.from(own(top.form, 'elements')).some(f => f.type === 'submit' || f.type === 'image');
+    const action = form && ((button?.hasAttribute('formaction') && button.formAction) || own(form, 'action'));
+    const secret = f => isPassword(f) || /\bcc-/.test(f.autocomplete ?? '');
+    const money = /(?:R?\$|[€£¥₹₩]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[€£¥₹₩元円원]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)/g;
+    let amount = '';
+    for (let n = top, i = 0; n && i < 8 && !amount; n = up(n), ++i) {
+      amount = (n.innerText ?? '').slice(0, 5000).match(money)?.at(-1) ?? '';
+    }
+    return {
+      names: [...names].filter(Boolean).slice(0, 16),
+      button: form && button !== top ? cut(button?.innerText || button?.value || button?.getAttribute('aria-label')) : '',
+      language: path.concat(above).map(n => n.lang || n.getAttribute('lang')).find(Boolean) ?? '',
+      link: from.closest('a,area')?.href?.toString().slice(0, 2000) ?? '',
+      origin: self.origin,
+      submits: !!form && method !== 'dialog',
+      to: action ? action.slice(0, 2000) : '',
+      chosen: fields.filter(f => f instanceof HTMLSelectElement)
+          .flatMap(f => Array.from(f.selectedOptions).filter(o => !o.defaultSelected && o.index > 0))
+          .slice(0, 8).map(o => cut(o.label)),
+      field: isField,
+      plain: method === 'get' && !fields.some(secret),
+      fields: fields.filter(f => f.checkVisibility() && f.type !== 'submit' && f.localName !== 'button')
+          .map(f => cut(f.labels?.[0]?.innerText || f.getAttribute('aria-label') || f.placeholder || f.name)
+              .slice(0, 40)).filter(Boolean).slice(0, 8),
+      editor: isEditor,
+      search: top.type === 'search' || top.getAttribute('role') === 'searchbox' || !!top.closest('search,[role="search"]'),
+      amount,
+    };
+  };
+
   if (command === 'mark') {
     const visit = root => {
       for (const el of root.querySelectorAll('*')) {
@@ -29,6 +124,12 @@ function openAgent(command, arg) {
     };
     visit(this);
     return null;
+  }
+
+  if (command === 'focus') {
+    const found = deepest(this, root => root.activeElement);
+    if (isFrame(found)) return 'covered';
+    return found && found !== this.body ? facts(found, found, arg === 'Enter') : {names: [], origin: self.origin};
   }
 
   const el = this.nodeType === Node.ELEMENT_NODE ? this : this.parentElement;
@@ -47,8 +148,17 @@ function openAgent(command, arg) {
     return el.isContentEditable ? {text: el.innerText} : 'wrong_control';
   }
   if (command === 'over') {
-    // A bare :hover matches only links on pages without a doctype.
-    return {ok: [el, ...(el.labels ?? [])].some(e => e.matches(CSS.escape(e.localName) + ':hover'))};
+    const ok = [el, ...(el.labels ?? [])].some(e => e.matches(CSS.escape(e.localName) + ':hover'));
+    if (!ok || !arg) return {ok};
+    const under = deepest(document, root => Array.from(root.querySelectorAll(':not(x):hover')).at(-1)) ?? el;
+    // The control under the pointer is in another document, with its own refs.
+    return isFrame(under) ? 'wrong_control' : {ok, ...facts(under, el, false)};
+  }
+  if (command === 'facts') {
+    const chosen = arg && el instanceof HTMLSelectElement ?
+        Array.from(el.options).filter(o => arg.includes(o.label.trim()) || arg.includes(o.value)).map(o => o.label) : [];
+    const found = facts(el, el, false);
+    return {...found, names: found.names.concat(chosen)};
   }
   if (disabled) return 'disabled';
   if (command === 'select') {

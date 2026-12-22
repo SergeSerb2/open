@@ -1,0 +1,16 @@
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -8183,9 +8183,11 @@
+     {
+       // Imperative WebMCP: `document.modelContext` and its tool
+       // registration/execution APIs. See also `DeclarativeWebMCP`.
++      // Open turns this on for each document in a tab that an agent uses. See
++      // Control::ReadyToCommitNavigation. No origin trial, because a token on a
++      // page would turn it on in the person's own tabs.
+       name: "WebMCP",
+-      origin_trial_feature_name: "WebMCP",
+-      origin_trial_allows_third_party: true,
++      browser_process_read_write_access: true,
+       public: true,
+       base_feature_status: "enabled",
+       copied_from_base_feature_if: "overridden",

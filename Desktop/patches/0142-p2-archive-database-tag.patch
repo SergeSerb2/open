@@ -1,0 +1,10 @@
+--- a/tools/metrics/histograms/metadata/sql/histograms.xml
++++ b/tools/metrics/histograms/metadata/sql/histograms.xml
+@@ -75,6 +75,7 @@
+   <variant name="MediaLicense" summary="MediaLicense"/>
+   <variant name="MultistepFilter" summary="MultistepFilter"/>
+   <variant name="OfflinePageMetadata" summary="OfflinePageMetadata"/>
++  <variant name="OpenArchive" summary="Open Desktop archived tabs"/>
+   <variant name="OptOutBlacklist" summary="OptOutBlacklist"/>
+   <variant name="PageContentStore" summary="Page Content Store"/>
+   <variant name="Passwords" summary="Passwords"/>
