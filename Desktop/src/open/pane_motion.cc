@@ -20,6 +20,7 @@
 #include "open/surfaces.h"
 #include "open/tab_data.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/animation/animation.h"
@@ -31,7 +32,6 @@
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/shadow_value.h"
 #include "ui/gfx/skia_paint_util.h"
-#include "ui/native_theme/native_theme.h"
 #include "ui/views/animation/animation_builder.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/label.h"
@@ -200,8 +200,8 @@ class PaneMotion::Plate : public views::View,
   void UpdateColors() {
     if (!GetWidget())
       return;
-    const bool dark = GetNativeTheme()->preferred_color_scheme() ==
-                      ui::NativeTheme::PreferredColorScheme::kDark;
+    const bool dark =
+        GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
     SkColor plate = SkColorSetA(
         dark ? space_theme::kSail.dark : space_theme::kSail.light, SK_AlphaOPAQUE);
     if (web_contents()) {
