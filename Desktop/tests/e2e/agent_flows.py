@@ -875,7 +875,7 @@ class AgentFlows(Flows):
             agent.call("read", tab=tab)
 
             # Stop ends a command that is still running.
-            agent.send("wait", text="never", seconds=30)
+            agent.send("wait", text="never")
             time.sleep(1)
             begin = time.monotonic()
             self.press_sidebar("agent-stop")

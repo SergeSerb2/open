@@ -233,7 +233,7 @@ func (a *agent) pageTool(tab string, args object) (string, error) {
 // Goes to an address or through the history. Returns the tab's state.
 func (a *agent) visit(tab string, args object) (object, error) {
 	command, params := "open", object{"tab": tab, "url": args["url"]}
-	if to := str(args, "go"); to != "" {
+	if to := str(args, "url"); to == "back" || to == "forward" || to == "reload" {
 		if tab == "" {
 			return nil, fault{code: "open_first"}
 		}
@@ -256,12 +256,10 @@ func (a *agent) open(tab string, args object) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if here := str(pick(tabs, tab), "url") == url; here && args["go"] == nil {
+		if here := str(pick(tabs, tab), "url") == url; here {
 			// Loading it again would lose what the agent did on it.
 			text, err := a.read(tab, object{})
-			return "[This page is open already. It was not loaded again. For that use go: reload.]\n" + text, err
-		} else if !here {
-			args["go"] = nil
+			return "[This page is open already. It was not loaded again. For that open reload.]\n" + text, err
 		}
 	}
 	state, err := a.visit(tab, args)
@@ -346,6 +344,21 @@ func (a *agent) look(tab string) (*outline, error) {
 		if doc, _, _ := strings.Cut(key, "."); strings.HasPrefix(doc, tab+"/") && !live[doc] {
 			delete(a.nodes, key)
 			delete(a.refs, ref)
+		}
+	}
+	if v := a.views[tab]; v != nil && v.now != nil && v.now.doc == o.doc {
+		if names := o.inherit(v.now); len(names) > 0 {
+			heirs := map[string]bool{}
+			for _, ref := range names {
+				heirs[ref] = true
+			}
+			for key, ref := range a.nodes {
+				if heirs[ref] {
+					delete(a.nodes, key) // The node that is gone.
+				} else if names[ref] != "" {
+					a.nodes[key] = names[ref]
+				}
+			}
 		}
 	}
 	return o, nil
@@ -595,6 +608,10 @@ func wrap(lines []*line) []*line {
 				if end == longLine/2 {
 					end = longLine
 				}
+				// Not inside a control.
+				if at := strings.LastIndex(string(rest[:end]), " ["); at > 0 && strings.Contains(string(rest[end:]), "](@") {
+					end = len([]rune(string(rest[:end])[:at]))
+				}
 			}
 			piece := *l
 			piece.text, rest = strings.TrimSpace(string(rest[:end])), rest[end:]
@@ -737,68 +754,6 @@ func whole(text, phrase string) bool {
 		}
 		from = start + len(phrase)
 	}
-}
-
-// Tells what is new since the last look.
-func (a *agent) changes(o *outline) string {
-	v := a.views[o.tab]
-	if v.read == v.page.text() {
-		v.read = o.text()
-	}
-	left, gone := map[string]int{}, 0
-	for _, l := range v.page.visible() {
-		left[l.text]++
-		gone++
-	}
-	lines := o.visible()
-	var fresh, back []int
-	for i, l := range lines {
-		if left[l.text] > 0 {
-			left[l.text]--
-			gone--
-		} else if v.known[l.text] {
-			back = append(back, i)
-		} else {
-			fresh = append(fresh, i)
-		}
-	}
-	if len(back) <= 8 {
-		fresh, back = append(fresh, back...), nil
-		slices.Sort(fresh)
-	}
-	if len(fresh)+len(back)+gone == 0 {
-		return "[Nothing changed.]"
-	}
-	var out []string
-	size := 0
-	for n, i := range fresh {
-		if size += len([]rune(lines[i].text)) + 1; size > partSize {
-			out = append(out, fmt.Sprintf("[%d more new lines: read after=%d]", len(fresh)-n, i))
-			v.read = ""
-			break
-		}
-		out = append(out, lines[i].text)
-	}
-	if len(back) > 0 {
-		out = append(out, fmt.Sprintf("[%d lines from before are back.]", len(back)))
-	}
-	// A line that lost to a new version of itself is not gone.
-	text := strings.Join(out, "\n")
-	var lost []string
-	for _, l := range v.page.visible() {
-		if left[l.text] > 0 {
-			left[l.text]--
-			if !slices.ContainsFunc(refPattern.FindAllString(l.text, -1), func(ref string) bool { return mentions(text, ref) }) {
-				lost = append(lost, clip(l.text, 100))
-			}
-		}
-	}
-	if len(lost) > 3 {
-		out = append(out, fmt.Sprintf("[%d lines gone or hidden]", len(lost)))
-	} else if len(lost) > 0 {
-		out = append(out, "[gone: "+strings.Join(lost, " / ")+"]")
-	}
-	return strings.Join(out, "\n")
 }
 
 // --- Acting ---
@@ -1032,20 +987,11 @@ func (a *agent) set(tab, ref, value string) error {
 }
 
 func (a *agent) wait(tab string, args object) (string, error) {
-	text, gone, seconds := str(args, "text"), str(args, "gone"), number(args["seconds"])
-	if text != "" && gone != "" {
-		return "", fault{code: "invalid_arguments", detail: "Give text or gone, not both."}
+	text, gone := str(args, "text"), str(args, "gone")
+	if (text == "") == (gone == "") {
+		return "", fault{code: "invalid_arguments", detail: "Give text or gone."}
 	}
-	if seconds == 0 {
-		seconds = 10
-	}
-	limit := time.Duration(seconds * float64(time.Second))
-	var err error
-	if text == "" && gone == "" {
-		time.Sleep(limit)
-	} else {
-		err = a.until(tab, text, gone, limit)
-	}
+	err := a.until(tab, text, gone, 30*time.Second)
 	if err != nil && err != (fault{code: "wait_timeout"}) {
 		return "", err
 	}
