@@ -366,7 +366,7 @@ body {
 
 .pill-btn:disabled:hover,
 .pill-select:disabled:hover {
-  background: var(--open-element-bg);
+  background-color: var(--open-element-bg);
 }
 
 .icon-btn:disabled:hover {
@@ -399,9 +399,20 @@ body {
   gap: 5px;
 }
 
+/* The arrow shows that a list opens. The gradients draw it in the text color. */
+.pill-select {
+  padding-inline-end: 24px;
+  background-image:
+    linear-gradient(45deg, transparent 40%, currentcolor 47% 57%, transparent 64%),
+    linear-gradient(135deg, transparent 40%, currentcolor 47% 57%, transparent 64%);
+  background-position: right 13px center, right 9px center;
+  background-repeat: no-repeat;
+  background-size: 4.5px 4.5px;
+}
+
 .pill-btn:hover,
 .pill-select:hover {
-  background: var(--open-element-bg-hover);
+  background-color: var(--open-element-bg-hover);
 }
 
 .pill-btn.primary-btn {
