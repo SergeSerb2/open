@@ -59,6 +59,7 @@ interface SettingsPrefs {
   window_drag_enabled: boolean;
   loading_indicator: boolean;
   gpc_enabled: boolean;
+  protected_media_enabled: boolean;
   recommended_perf: boolean;
   hw_accel_enabled: boolean;
   app_locale: string;
@@ -99,7 +100,17 @@ interface ShortcutItem {
   customized: boolean;
 }
 
+interface ProtectedMedia {
+  supported: boolean;
+  enabled: boolean;
+  state: 'off'|'loading'|'downloading'|'ready'|'failed';
+  // Percent, or -1 before the download starts.
+  progress: number;
+  error: string;
+}
+
 interface SettingsPayload {
+  protected_media: ProtectedMedia;
   mac: boolean;
   linux: boolean;
   win: boolean;
@@ -922,6 +933,15 @@ function buildPanesOnce(): void {
     });
     defRow.append(defText, defSel);
     defCard.appendChild(defRow);
+    // The command bar says this once.
+    const barRow = el('div', 'setting-row');
+    barRow.id = 'search-results-info';
+    barRow.dataset['searchText'] = 'command bar results open tabs history bookmarks';
+    const barText = el('div', 'row-text');
+    barText.appendChild(el('span', 'row-label', 'Command bar results'));
+    barText.appendChild(el('span', 'row-desc', 'They come from your open tabs, history, bookmarks and search engine.'));
+    barRow.appendChild(barText);
+    defCard.appendChild(barRow);
     pane.appendChild(defCard);
 
     const engCard = el('div', 'card');
@@ -1104,6 +1124,20 @@ function buildPanesOnce(): void {
         'Send Global Privacy Control signal',
         'Tell websites not to sell or share your personal data.',
         'gpc_enabled'));
+    const mediaRow = makeToggleRow(
+        'protected-media',
+        'Play protected media',
+        PROTECTED_MEDIA_DESC,
+        'protected_media_enabled');
+    mediaRow.id = 'row-protected-media';
+    const retry = el('button', 'pill-btn', 'Retry');
+    retry.type = 'button';
+    retry.id = 'protected-media-retry';
+    retry.addEventListener('click', () => {
+      void runCommand(handler, 'settings.retry_protected_media', {});
+    });
+    mediaRow.lastElementChild!.before(retry);
+    behCard.appendChild(mediaRow);
     pane.appendChild(behCard);
 
     const perfCard = el('div', 'card');
@@ -1667,6 +1701,21 @@ function renderSidebar(): void {
   }
 }
 
+const PROTECTED_MEDIA_DESC =
+    'Downloads Google Widevine, a copy protection module, from Google and keeps it up to date. Turn this off to delete it.';
+
+function protectedMediaStatus(media: ProtectedMedia): string {
+  switch (media.state) {
+    case 'downloading':
+      return media.progress < 0 ? 'Contacting Google…' :
+                                  `Downloading Google Widevine: ${media.progress}%`;
+    case 'failed':
+      return media.error;
+    default:
+      return PROTECTED_MEDIA_DESC;
+  }
+}
+
 function syncControls(): void {
   if (!currentModel || !currentPayload)
     return;
@@ -1735,6 +1784,15 @@ function syncControls(): void {
       langSel.appendChild(opt);
     }
     langSel.value = p.app_locale;
+  }
+
+  // Advanced protected media
+  const mediaRow = document.getElementById('row-protected-media');
+  if (mediaRow) {
+    const media = currentPayload.protected_media;
+    mediaRow.hidden = !media.supported;
+    mediaRow.querySelector('.row-desc')!.textContent = protectedMediaStatus(media);
+    document.getElementById('protected-media-retry')!.hidden = media.state !== 'failed';
   }
 
   // Advanced hardware acceleration visibility

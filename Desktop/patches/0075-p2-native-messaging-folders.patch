@@ -47,15 +47,17 @@
  }  // namespace
  
  // static
-@@ -44,6 +77,11 @@
-   base::FilePath result;
-   if (allow_user_level_hosts) {
-     result = FindManifestInDir(chrome::DIR_USER_NATIVE_MESSAGING, host_name);
-+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-+    if (result.empty()) {
-+      result = FindManifestOfOtherBrowser(host_name);
-+    }
-+#endif
-   }
+@@ -48,6 +81,13 @@
    if (result.empty()) {
      result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
+   }
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++  // The folders of other browsers come last, so that they never replace a host
++  // that the user or an administrator installed for Open.
++  if (result.empty() && allow_user_level_hosts) {
++    result = FindManifestOfOtherBrowser(host_name);
++  }
++#endif
+ 
+   if (result.empty()) {
+     error_message = "Can't find native messaging host " + host_name;

@@ -107,6 +107,7 @@
 #include "open/chromium_revision.h"
 #include "open/little_window.h"
 #include "open/overlays.h"
+#include "open/protected_media.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
 #include "open/tab_actions.h"
@@ -254,6 +255,7 @@ constexpr Setting kSettings[] = {
     {"advanced", "loading-indicator", "Show top loading progress indicator",
      "open.view.enable_loading_indicator"},
     {"advanced", "gpc", "Send Global Privacy Control signal"},
+    {"advanced", "protected-media", "Play protected media"},
     {"advanced", "recommended", "Use recommended performance settings",
      kRecommended},
     {"advanced", "hardware", "Use hardware acceleration when available",
@@ -618,6 +620,8 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
         },
         base::Unretained(this));
     changes_.Add(kShortcutConflictPref, shortcuts_changed);
+    protected_media_sub_ = protected_media::ObserveModule(
+        base::BindRepeating(&Panel::Update, base::Unretained(this)));
     changes_.Add(kShortcutOverridesPref, shortcuts_changed);
     watch(space_routing::kSpaceRoutingPref);
     watch(kGlanceModifier);
@@ -1552,6 +1556,9 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean("open.view.enable_loading_indicator"));
   p.Set("gpc_enabled",
         prefs()->GetBoolean(universal_optout::prefs::kUniversalOptOutEnabled));
+  auto media_module = protected_media::ReadModule();
+  p.Set("protected_media_enabled", *media_module.FindBool("enabled"));
+  payload.Set("protected_media", std::move(media_module));
   p.Set("recommended_perf", prefs()->GetBoolean(kRecommended));
   auto* local = g_browser_process->local_state();
   p.Set("hw_accel_enabled",
@@ -1766,6 +1773,9 @@ mojom::PanelModelPtr Panel::Model() {
         continue;
       if (std::string_view(row.pane) == "containers" &&
           !prefs()->GetBoolean(kContainersEnabledPref))
+        continue;
+      if (std::string_view(row.id) == "protected-media" &&
+          !protected_media::IsSupported())
         continue;
       auto* owner_prefs = std::string_view(row.id) == "hardware"
                               ? g_browser_process->local_state()
@@ -2743,6 +2753,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
     } else if (*key == "gpc_enabled" && val->is_bool()) {
       prefs()->SetBoolean(universal_optout::prefs::kUniversalOptOutEnabled,
                           val->GetBool());
+    } else if (*key == "protected_media_enabled" && val->is_bool()) {
+      protected_media::SetEnabled(val->GetBool());
     } else if (*key == "recommended_perf" && val->is_bool()) {
       SetRecommended(val->GetBool());
     } else if (*key == "hw_accel_enabled" && val->is_bool()) {
@@ -2757,6 +2769,11 @@ void Panel::HandleSettingsCommand(const std::string& action,
       return std::move(callback).Run(JsonError("unknown-pref"));
     }
     Update();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.retry_protected_media") {
+    protected_media::Retry();
     return std::move(callback).Run(JsonOk());
   }
 

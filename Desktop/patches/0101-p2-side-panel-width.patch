@@ -1,0 +1,56 @@
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -582,6 +582,15 @@
+   layout.vertical_tab_strip_width = min_vertical_tab_strip_width;
+   layout.side_panel_width = min_side_panel_width;
+ 
++  // A sidebar over the page takes no width from the page or the side panel.
++  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !is_fullscreen(layout_data_->window_state) &&
++      open_desktop::GetSidebarPlacement(views().browser_view).over_page) {
++    layout.vertical_tab_strip_width = preferred_vertical_tab_strip_width;
++    min_vertical_tab_strip_width = 0;
++    preferred_vertical_tab_strip_width = 0;
++  }
++
+   // Determine how much space is left to allocate.
+   int remaining = params.visual_client_area.width() - layout.min_content_width -
+                   layout.side_panel_padding - min_vertical_tab_strip_width -
+@@ -1401,6 +1410,9 @@
+     background.visibility = true;
+     // Mirror the insets as a pair. The split host supplies its own gutter.
+     const bool split = horizontal_layout.is_split_view;
++    // The split host insets its panes at the top and at the right.
++    constexpr int kSplitTop = 9;
++    constexpr int kSplitRight = 7;
+     const int border =
+         placement.over_page ? 0 : views::Separator::kThickness;
+     const int outer = split ? 0 : kGap + border;
+@@ -1450,9 +1462,6 @@
+           side_panel_leading ? page.x() : client.right() - page.right();
+       const int outset =
+           next_to_sidebar ? 0 : std::clamp(window_margin, 0, kGap);
+-      // The split host insets its panes at the top and at the right.
+-      constexpr int kSplitTop = 9;
+-      constexpr int kSplitRight = 7;
+       const int panel_top = page.y() + (split ? kSplitTop : 0);
+       const int panel_width = horizontal_layout.side_panel_width;
+       const int visible_width =
+@@ -1522,6 +1531,7 @@
+           it != layout.children.end()) {
+         it->second.bounds =
+             views().side_panel->GetContentAnimationBounds(frame.final_panel);
++        it->second.bounds.Offset(library_offset(strip_width), 0);
+       }
+       unclipped_contents_region = frame.page;
+     }
+@@ -1529,7 +1539,8 @@
+     if (infobar_visible) {
+       auto& banner = layout.children.at(views().infobar_container).bounds;
+       banner.set_origin(contents_layout.bounds.origin());
+-      banner.set_width(contents_layout.bounds.width());
++      banner.set_width(contents_layout.bounds.width() -
++                       (split ? kSplitRight : 0));
+     }
+   }
+ 
