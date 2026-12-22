@@ -118,6 +118,17 @@ checks finished. Keep `--cache` and `--budget-start` unchanged. Keep the complet
 The download reuses each part whose checksum still matches. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.
 
+## Incremental timing
+
+Use `--incrementals` on a build to run the launch checks, then measure two
+separate builds in a one-worker wave. The script checks that each archived
+input matches its copy in Chromium. It touches `Desktop/src/open/sidebar_ui.cc`
+and its overlay, rebuilds `chrome`, then repeats with
+`Desktop/webui/sidebar/page.ts`. The working tree on Linux stays clean.
+Inspect `cpp.log` and `webui.log` for the old and new timestamps, Siso step
+counts, and elapsed seconds from `/usr/bin/time -p`. A touch can produce a
+no-op if the build system checks file contents. Report that separately.
+
 ## Identity and media
 
 Use `--verify` on the build command for the real app checks. The Linux

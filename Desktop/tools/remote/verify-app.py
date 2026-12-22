@@ -2,6 +2,7 @@
 import mmap
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import time
 
@@ -37,6 +38,12 @@ with (framework / "Chromium Framework").open("rb") as binary:
         print("WebAuthn", group)
 if any(app.rglob("libwidevinecdm.dylib")):
     sys.exit("unexpected Widevine module")
+
+displays = subprocess.check_output(
+    ["/usr/sbin/system_profiler", "SPDisplaysDataType"], text=True)
+for line in displays.splitlines():
+    if line.strip().startswith(("Resolution:", "UI Looks like:", "Main Display:", "Refresh Rate:")):
+        print(line.strip())
 
 browser = OpenBackend(contents / "MacOS/Chromium", fixture_origin="file://",
                       extra_args=["--disable-component-update", "--disable-background-networking",

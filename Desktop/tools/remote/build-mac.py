@@ -67,7 +67,7 @@ def wait_before_wave(limit):
 
 
 def ticket(stage, directory, *args):
-    name = args[0] if stage == "compile" else stage
+    name = args[0] if stage in ("compile", "incremental") else stage
     log = f"{directory}/{name}.log"
     print("M5", log, flush=True)
     start = time.monotonic()
@@ -96,10 +96,14 @@ def main():
     parser.add_argument("--bootstrap", action="store_true", help="populate --cache on a fresh sandbox")
     parser.add_argument("--budget-start", type=int, help="initial boat creditUsedSeconds for this task")
     parser.add_argument("--workers", type=int, choices=range(1, 12), default=10)
+    parser.add_argument("--incrementals", action="store_true",
+                        help="measure separate C++ and WebUI touches after verification")
     parser.add_argument("--verify", action="store_true",
                         help="launch and check the built app after worker cleanup")
     parser.add_argument("--stage", choices=["prepare", "proof", "build"], default="build")
     args = parser.parse_args()
+    if args.incrementals:
+        args.verify = True
     if args.verify and args.stage != "build":
         parser.error("--verify requires the build stage")
     sha = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
@@ -156,6 +160,11 @@ def main():
             ], check=True)
             mac(f"cat > {directory}/codec.mp4", input=clip.read_bytes())
         ticket("verify", directory)
+    if args.incrementals:
+        wait_before_wave(12)
+        with wave(1, 3600, args.cache, baseline):
+            for kind in ("cpp", "webui"):
+                ticket("incremental", directory, kind, f"{directory}/{kind}")
     if args.stage == "build":
         print(f"{ROOT}/src/out/Open/Chromium.app")
 
