@@ -72,8 +72,10 @@
   cursor: default;
 
   &[closing] {
-    opacity: 0;
-    transition: opacity 80ms ease-out;
+    /* The browser removes the page after 80 ms. The message takes a frame.
+       An animation, because a transition here was skipped in some runs of
+       Desktop/tools/urlbar-states.mjs. */
+    animation: urlbar-close 60ms ease-out forwards;
     pointer-events: none;
   }
 
@@ -115,6 +117,12 @@
   from {
     opacity: 0;
     scale: 0.985;
+  }
+}
+
+@keyframes urlbar-close {
+  to {
+    opacity: 0;
   }
 }
 

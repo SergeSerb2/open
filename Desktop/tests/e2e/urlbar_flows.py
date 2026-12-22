@@ -645,6 +645,18 @@ class Flows(BrowserFlows):
         self.key("Accel+L")
         assert self.bar()["open"] and not self.bar()["newtab"]
 
+    def check_click_through(self):
+        tab = self.page("beside")
+        self.activate(self.root)
+        self.key("Accel+T")
+        # Negative control: a click on the bar reaches the bar only.
+        self.click_popup("[data-open=urlbar-input]")
+        assert self.bar()["open"] and self.state()["content"]["tab"] == self.root
+        # The rest of the window stays live. One click opens the sidebar row.
+        self.call("input.click", window=self.window, target={"surface": "sidebar", "tab": tab})
+        wait_until(lambda: self.state()["content"]["tab"] == tab, timeout=4, what="sidebar row")
+        assert not self.bar()["open"], self.bar()
+
     def check_stable_rows(self):
         for name in ("steady one", "steady two", "steady three"):
             self.page(name.replace(" ", "-"))

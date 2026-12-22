@@ -74,8 +74,8 @@ Rules that keep typing calm:
 - An action that cannot run now is not a row. There is no list of planned ones.
 
 The page holds nothing until the first model arrives, and it has one layout, so
-its first frame is complete and in place. `UrlbarPage.Close` plays the 80 ms exit.
-The browser drops the page's pipe first and removes the view after it.
+its first frame is complete and in place. `UrlbarPage.Close` starts a 60 ms
+fade. The browser drops the page's pipe first and removes the view after 80 ms.
 
 The native field feeds an on-demand Chromium `AutocompleteController` with the
 current profile's providers. Tab, Space, folder and command matches come from our

@@ -443,7 +443,7 @@ async function behavior(host, url) {
   check('height follows without a jump', wait >= 150 && short === 64 + 16 + 3 * 44 &&
       Math.max(...log.slice(1).map((f, i) => Math.abs(f.height - log[i].height))) < (tall - short) * 0.6 &&
       log.every(f => f.y === log[0].y),
-      {tall, short, 'shrinks after ms': Math.round(wait), tops: [...new Set(log.map(f => f.y))]});
+      {tall, short, 'shrinks after ms': Math.round(wait), heights: log.map(f => Math.round(f.height)).filter((h, i, all) => h !== all[i - 1]).join(' '), tops: [...new Set(log.map(f => f.y))]});
 
   // Rows that change under a still pointer must not take the selection.
   await page.load(url);
@@ -485,8 +485,12 @@ async function behavior(host, url) {
   const closed = await page.run('(at => (send("close"), at))(performance.now())');
   await sleep(200);
   log = await page.run('log');
-  const gone = log.find(f => f.opacity === 0);
-  check('closes in 80 ms', gone && gone.t - closed <= 100, `${Math.round(gone?.t - closed)} ms, one frame of tolerance`);
+  const fade = log.filter(f => f.t >= closed);
+  const gone = fade.find(f => f.opacity === 0);
+  check('fades out within 80 ms', gone && gone.t - closed <= 97 &&
+      fade.some(f => f.opacity > 0 && f.opacity < 1),
+      `${Math.round(gone?.t - closed)} ms, one frame of tolerance; ` +
+      fade.slice(0, 6).map(f => f.opacity.toFixed(2)).join(' '));
 
   await page.media({'prefers-color-scheme': 'light', 'prefers-reduced-motion': 'reduce'});
   await page.load(url);
