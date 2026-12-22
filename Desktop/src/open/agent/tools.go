@@ -311,6 +311,9 @@ func (a *agent) open(tab string, args object) (string, error) {
 		}
 	}
 	state, err := a.visit(tab, args)
+	if f, _ := err.(fault); f.code == "no_tab" && str(args, "tab") == "" {
+		state, err = a.visit("", args) // The tab of the last step is closed.
+	}
 	if err != nil {
 		return "", err
 	}
