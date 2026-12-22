@@ -213,10 +213,11 @@ Window* OpenLittleWindow(Profile* profile,
 
 void OpenLittleLinkInBrowser(Window* source, const GURL& url) {
   auto* profile = source->GetProfile();
+  auto alive = source->GetWeakPtr();
   auto* target = RegularWindow(profile);
   if (!target)
     target = chrome::OpenEmptyWindow(profile, false);
-  if (!target)
+  if (!target || !alive)
     return;
   NavigateParams params(target, url, ui::PAGE_TRANSITION_LINK);
   params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
@@ -320,10 +321,11 @@ Adoption AdoptLittleTabs(Window* source, const std::string& space) {
   if (!state.little() || state.urlbar_only())
     return result;
   auto* profile = source->GetProfile();
+  auto alive = source->GetWeakPtr();
   auto* destination = RegularWindow(profile);
   if (!destination)
     destination = chrome::OpenEmptyWindow(profile, false);
-  if (!destination)
+  if (!destination || !alive)
     return result;
   auto& spaces = WindowSpaces::From(destination);
   auto* target = spaces.Find(space);

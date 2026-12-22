@@ -70,6 +70,10 @@ void ActivateInWindow(BrowserWindowInterface* window,
                       bool exchange_active = true);
 void InitializeWindow(BrowserWindowInterface* window);
 bool CreatingLittleWindow();
+// Brings back the windows of the last run when no normal window has opened in
+// this one, for example after a start with a Little window. Returns one of
+// them, or null when there is nothing to bring back. Runs a nested loop.
+BrowserWindowInterface* RestoreWaitingSession(Profile* profile);
 BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little = false);
 bool IsActiveInWindow(BrowserWindowInterface* window, tabs::TabInterface* tab);
 void RestorePreview(BrowserWindowInterface* window);

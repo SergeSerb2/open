@@ -226,8 +226,12 @@ bool PageSurface::ImportAndClose() {
         break;
       }
     }
-    if (!target)
+    if (!target) {
+      auto alive = source->GetWeakPtr();
       target = chrome::OpenEmptyWindow(source->GetProfile(), false);
+      if (!alive)
+        return false;
+    }
   }
   // Activating a standalone split can destroy the preview synchronously.
   if (target && ImportShare(target, document)) {

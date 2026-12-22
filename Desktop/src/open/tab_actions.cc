@@ -19,6 +19,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/simple_message_box.h"
+#include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -33,6 +34,7 @@
 #include "content/public/browser/web_contents.h"
 #include "open/archive.h"
 #include "open/basics.h"
+#include "open/little_window.h"
 #include "open/peek_stack.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_store.h"
@@ -159,7 +161,20 @@ bool CreatingLittleWindow() {
   return creating_little_window;
 }
 
+BrowserWindowInterface* RestoreWaitingSession(Profile* profile) {
+  if (profile->IsOffTheRecord())
+    return nullptr;
+  auto* service = SessionServiceFactory::GetForProfile(profile);
+  if (!service || service->had_window() ||
+      !service->RestoreIfNecessary(StartupTabs(), /*restore_apps=*/false))
+    return nullptr;
+  return RegularWindow(profile);
+}
+
 BrowserWindowInterface* OpenUnsyncedWindow(Profile* profile, bool little) {
+  // Before the marks below, which would also apply to the restored windows.
+  if (!little)
+    RestoreWaitingSession(profile);
   base::AutoReset<bool> popup(&creating_little_window, little);
   base::AutoReset<bool> unsynced(&creating_unsynced_window, true);
   return chrome::OpenEmptyWindow(profile, false);
