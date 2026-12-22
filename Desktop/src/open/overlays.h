@@ -27,6 +27,9 @@ class Widget;
 namespace content {
 class WebContents;
 }
+namespace tabs {
+class TabInterface;
+}
 namespace input {
 struct NativeWebKeyboardEvent;
 }
@@ -107,6 +110,7 @@ std::optional<base::ListValue> ReadMenu(BrowserView* view);
 bool ChooseMenuItem(BrowserView* view, const std::string& id);
 void CloseTabContextMenu(BrowserView* view);
 views::WebView* VisibleSidebar(BrowserView* view);
+bool BeginTabEdit(BrowserView* view, tabs::TabInterface* tab, bool new_folder);
 bool ImplementsAction(std::string_view id);
 bool RunAction(BrowserWindowInterface* window, std::string_view id);
 void ReadOverlays(BrowserView* view, base::DictValue& state);

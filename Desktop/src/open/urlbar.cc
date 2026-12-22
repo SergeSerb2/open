@@ -534,6 +534,42 @@ ToolbarActionViewModel* EnabledExtension(Window* window,
   return action && action->IsEnabled(tab->GetContents()) ? action : nullptr;
 }
 
+bool CanPinToFolder(Window* window) {
+  auto* tab = window->GetTabStripModel()->GetActiveTab();
+  if (!tab)
+    return false;
+  auto* profile = window->GetProfile();
+  auto& spaces = WindowSpaces::From(window);
+  const auto& data = OpenTabData::From(tab);
+  return !profile->IsOffTheRecord() && !spaces.little() && !tab->IsSplit() &&
+         !data.parent() && !data.lock_tab() && !spaces.Locked(spaces.active()) &&
+         data.kind() != TabKind::kEssential && SidebarRefusal(window).empty();
+}
+
+std::string PinToFolderLabel(const WindowSpaces& spaces, const Folder& folder) {
+  std::vector<std::string> path;
+  for (const Folder* cur = &folder; cur;
+       cur = cur->parent ? spaces.FindFolder(*cur->parent) : nullptr) {
+    path.push_back(cur->name);
+  }
+  std::ranges::reverse(path);
+  return base::JoinString(path, " / ");
+}
+
+bool PinToFolderAvailable(Window* window, std::string_view id) {
+  if (!CanPinToFolder(window))
+    return false;
+  if (id == "pin-to-folder:new")
+    return true;
+  if (!id.starts_with("pin-to-folder:"))
+    return false;
+  auto& spaces = WindowSpaces::From(window);
+  const auto* folder = spaces.FindFolder(std::string(id.substr(14)));
+  auto* tab = window->GetTabStripModel()->GetActiveTab();
+  return folder && !folder->is_live_folder && folder->space == spaces.active() &&
+         OpenTabData::From(tab).folder() != folder->id;
+}
+
 // Commands mode finds letters anywhere. Mixed results need whole word starts,
 // because two letters occur in most titles.
 std::vector<Row> ActionRows(Window* window,
@@ -598,6 +634,28 @@ std::vector<Row> ActionRows(Window* window,
       row->shortcut = base::UTF16ToUTF8(key.GetShortcutText());
     add(score, std::move(row));
   }
+  if (CanPinToFolder(window)) {
+    auto& spaces = WindowSpaces::From(window);
+    auto* active_tab = window->GetTabStripModel()->GetActiveTab();
+    const auto current_folder = OpenTabData::From(active_tab).folder();
+    for (const auto& folder : spaces.folders()) {
+      if (folder.space != spaces.active() || folder.is_live_folder ||
+          (current_folder && *current_folder == folder.id)) {
+        continue;
+      }
+      const std::string title =
+          "Pin to Folder: " + PinToFolderLabel(spaces, folder);
+      const int score = rate(title, "pin to folder|move to folder");
+      if (!score)
+        continue;
+      add(score, NewRow(Kind::kAction, "pin-to-folder:" + folder.id, title));
+    }
+    const std::string create_title = "Pin to Folder: New Folder\xE2\x80\xA6";
+    if (const int score =
+            rate(create_title, "pin to folder|move to folder|new folder")) {
+      add(score, NewRow(Kind::kAction, "pin-to-folder:new", create_title));
+    }
+  }
   for (const auto& id : ToolbarActionsModel::Get(profile)->action_ids()) {
     if (auto* extension = EnabledExtension(window, id)) {
       auto row = NewRow(Kind::kExtension, id,
@@ -611,8 +669,14 @@ std::vector<Row> ActionRows(Window* window,
       add(rate(space->title, {}), std::move(space));
   }
   std::ranges::stable_sort(choices, std::greater<>(), &Candidate::score);
-  if (!commands && choices.size() > 3)
-    choices.resize(3);
+  const bool pin_folder_list =
+      !choices.empty() &&
+      std::ranges::all_of(choices, [](const Candidate& c) {
+        return c.row->id.starts_with("pin-to-folder:");
+      });
+  const size_t cap = pin_folder_list ? kMaxRows : 3;
+  if (!commands && choices.size() > cap)
+    choices.resize(cap);
   std::ranges::stable_sort(choices, std::greater<>(), &Candidate::priority);
   std::vector<Row> rows;
   for (auto& c : choices)
@@ -833,6 +897,8 @@ bool Valid(Window* window, const mojom::UrlbarResult& row) {
     case Kind::kFolder:
       return SuggestsTabs(window) && CurrentFolder(spaces, row);
     case Kind::kAction: {
+      if (row.id.starts_with("pin-to-folder:"))
+        return PinToFolderAvailable(window, row.id);
       auto action = std::ranges::find(kActions, row.id, &Action::id);
       return action != std::end(kActions) && Available(window, *action);
     }
@@ -892,7 +958,8 @@ const char* Name(Mode mode) {
 
 bool Urlbar::Implements(std::string_view id) {
   auto it = std::ranges::find(kActions, id, &Action::id);
-  return id == "copy-url-markdown" || it != std::end(kActions);
+  return id == "copy-url-markdown" || id.starts_with("pin-to-folder:") ||
+         it != std::end(kActions);
 }
 
 bool Urlbar::CanOpen(Window* window, bool newtab) {
@@ -917,6 +984,15 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
     CopyUrl(window, id == "copy-url-markdown");
     ShowToast(owner, "copy-url", "Copied current URL!");
     return true;
+  }
+  if (id.starts_with("pin-to-folder:")) {
+    if (!PinToFolderAvailable(window, id))
+      return false;
+    if (id == "pin-to-folder:new")
+      return BeginTabEdit(owner, tab, /*new_folder=*/true);
+    const auto* folder =
+        WindowSpaces::From(window).FindFolder(std::string(id.substr(14)));
+    return folder && MoveTabToFolder(tab, folder);
   }
   auto it = std::ranges::find(kActions, id, &Action::id);
   if (it == std::end(kActions) || !Available(window, *it))
