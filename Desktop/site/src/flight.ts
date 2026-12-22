@@ -18,6 +18,7 @@ export interface Moment {
   filled: number;               // film seconds of the opening
   time: number;
   size: [number, number];       // of the picture, as the page sees it
+  rope: number;                 // the left edge of the rope of the page, 0 if there is none
   window: () => DOMRect;        // where the page has the landed window
 }
 
@@ -61,14 +62,14 @@ function landing(rect: DOMRect, [width, height]: [number, number]): Eye {
 
 // The rope of the page is at the right edge. The eye keeps the sail, with
 // its text, to the left of it.
-export const ROPE = {from: 1100, room: 86};
-function clear(eye: Eye, [width, height]: [number, number]): Eye {
+const WIND = 38;                // pixels that the wind moves the edge of the sail
+function clear(eye: Eye, [width, height]: [number, number], rope: number): Eye {
   const f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), across = eye.tall * width / height;
   const right = Math.max(...[-1, 1].flatMap(x => [-SHAPE, SHAPE].map(z => {
     const to = sub([x * WIDE / 2, 0, z * WIDE / 2], eye.at);
     return dot(to, side) / dot(to, f) / across;
   })));
-  const over = right - (1 - 2 * ROPE.room / width), soft = .05;
+  const over = right - (2 * (rope - WIND) / width - 1), soft = .05;
   const away = over < -soft ? 0 : over > soft ? over : (over + soft) ** 2 / (4 * soft);
   // Half of the way by a wider view, so that the sail also stays off the words at the left.
   const wide = 1 + away / 2 / right, turn = away - right + right / wide;
@@ -108,7 +109,7 @@ function inside({place, filled, size}: Moment): {weather: Partial<Weather>, eye:
 }
 
 export function flight(moment: Moment): {weather: Partial<Weather>, eye: Eye} {
-  const {place, time, size} = moment;
+  const {place, time, size, rope} = moment;
   if (place <= 1) {
     return inside(moment);
   }
@@ -138,8 +139,8 @@ export function flight(moment: Moment): {weather: Partial<Weather>, eye: Eye} {
     eye = between(eyes.at(-1)!, landing(moment.window(), size), f * f * f * (f * (f * 6 - 15) + 10));
   } else {
     eye = along(eyes, place - FIRST);
-    if (size[0] >= ROPE.from && place < 6.3) {
-      eye = between(eye, clear(eye, size), smooth(FIRST, 2.2, place) * (1 - smooth(6, 6.3, place)));
+    if (rope && place < 6.3) {
+      eye = between(eye, clear(eye, size, rope), smooth(FIRST, 2.2, place) * (1 - smooth(6, 6.3, place)));
     }
   }
   const float = (1 - land) * .09, lean = arrival(OUT, eyes[0]!).weather.lean! + .015 * Math.sin(time * .5) * smooth(2, 2.3, place);

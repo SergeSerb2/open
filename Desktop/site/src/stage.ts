@@ -11,6 +11,7 @@ export interface Page {
   canvas: HTMLCanvasElement;
   sections: HTMLElement[];
   window: HTMLElement;
+  rope: HTMLElement;
   pictures: string[];             // what hangs on the sail, in order
   moved(place: number): void;     // the flight is at this place now
   failed(): void;                 // show the still pictures
@@ -46,6 +47,7 @@ export class Stage {
   private sewn = -1;
   private cut = [hello, names].map(ready);  // cut before the flight, because it takes longer than a frame
   private view: [number, number] = [1, 1];
+  private rope = 0;
   private stops: Array<[from: number, to: number]> = [];
   private dead = false;
 
@@ -102,6 +104,7 @@ export class Stage {
     const [width, height] = pixels(box.width, box.height, Math.min(devicePixelRatio, narrow ? 1.5 : 2));
     const k = SHARP[this.level]!;
     this.view = [box.width, box.height];
+    this.rope = this.page.rope.getBoundingClientRect().left;
     canvas.width = Math.round(width * k);
     canvas.height = Math.round(height * k);
   }
@@ -182,7 +185,7 @@ export class Stage {
       lift.sew(this.cut[sewn]!);
     }
     const {weather, eye} = flight({
-      place, filled, time: lift.time, size: this.view, window: () => page.window.getBoundingClientRect()});
+      place, filled, time: lift.time, size: this.view, rope: this.rope, window: () => page.window.getBoundingClientRect()});
     Object.assign(lift.weather, weather);
     lift.eye = eye;
   }

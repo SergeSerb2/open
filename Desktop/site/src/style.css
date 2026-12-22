@@ -124,9 +124,9 @@ html.outside .rope { color: var(--ink); }
 .stripe { fill: var(--cream); }
 .basket { fill: color-mix(in srgb, var(--orange) 55%, var(--ink)); }
 .climb svg { position: absolute; bottom: -13px; left: 0; width: 28px; filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--ink) 33%, transparent)); }
-/* No rope where it would lie on the text: a narrow window (ROPE in flight.ts), or a still picture that the window cuts at the sides. */
-@media (max-width: 1099px), (max-height: 560px) { .rope { display: none; } }
-@media (max-aspect-ratio: 3/2) { :root:not(.flying) .rope { display: none; } }
+/* No rope where it would lie on the text: a narrow or tall window, or a still picture that the window cuts at the sides. */
+@media (max-width: 1099px), (max-height: 560px), (max-aspect-ratio: 9/10) { .rope { display: none; } }
+@media (max-width: 1599px), not (min-aspect-ratio: 16/10) { :root:not(.flying) .rope { display: none; } }
 
 /* Sections ------------------------------------------------------------------ */
 

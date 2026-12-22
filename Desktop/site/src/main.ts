@@ -136,7 +136,7 @@ async function fly() {
   const {Stage} = await import('./stage.js');
   const wide = matchMedia('(min-width: 900px)').matches;
   stage = new Stage({
-    canvas, sections, window: $('.window'), moved, failed: grounded,
+    canvas, sections, window: $('.window'), rope: $('.rope'), moved, failed: grounded,
     pictures: [SAIL.tabs, SAIL.split, SAIL.peek, SAIL.compact, wide ? SAIL.land : SAIL.tabs],
   });
   await stage.begin();
