@@ -134,10 +134,20 @@ checks finished. Keep `--cache` and `--budget-start` unchanged. Keep the complet
 The download reuses each part whose checksum still matches. A mismatch on a completed checkout
 requires checking the pin before proceeding. Do not reset another tree.
 
+## Check tab closure and state
+
+Use `--flows` for the initial M5 checks. The first launch creates a normal
+tab and three pins, closes the normal tab and the middle pin, quits, then
+checks the two remaining pins after a restart. The next two tickets run
+`state_store_flows.py` and `archive_flows.py`. Each suite has a separate
+screen lock and disposable profiles. Agent actions stay off. Inspect
+`pins.log`, `state_store_flows.log` and `archive_flows.log`. A failed flow
+sets the final exit status while allowing the other checks to run.
+
 ## Copy to the M1
 
 After the focused compile is clean, use the same revision and budget
-start with `--stage build --m1 --incrementals`. Omit `--bootstrap`.
+start with `--stage build --flows --m1 --incrementals`. Omit `--bootstrap`.
 The script checks the M5 app, archives the bundle and its verification
 inputs under the M5 watchdog, and transfers them through the coordinator.
 It checks the archive digest before extracting on `m1-dev`. The copy

@@ -67,7 +67,7 @@ def wait_before_wave(limit):
 
 
 def ticket(stage, directory, *args):
-    name = args[0] if stage in ("compile", "incremental") else stage
+    name = args[0] if stage in ("compile", "incremental", "flows") else stage
     log = f"{directory}/{name}.log"
     print("M5", log, flush=True)
     start = time.monotonic()
@@ -77,6 +77,9 @@ def ticket(stage, directory, *args):
         tail = mac("tail -c 4096 " + log)
         if re.search(r"^guard=", tail, re.M):
             print(tail)
+            if stage == "flows" and tail.endswith("guard=1") and "child_exit=1" in tail:
+                print(name, "FAIL", log, flush=True)
+                return False
             if not tail.endswith("guard=0"):
                 raise SystemExit(f"failed, see {ROOT}/{log}")
             print(stage, round(time.monotonic() - start, 1), "seconds")
@@ -84,7 +87,7 @@ def ticket(stage, directory, *args):
                 counts = re.search(r" actions=(\d+) python=(\d+) child_exit=0", tail)
                 if not counts or not 0 < int(counts[1]) <= 6:
                     raise SystemExit("missing local process evidence")
-            return
+            return True
         print(tail[-180:], flush=True)
         time.sleep(15)
 
@@ -118,13 +121,15 @@ def main():
     parser.add_argument("--budget-start", type=int, help="initial boat creditUsedSeconds for this task")
     parser.add_argument("--workers", type=int, choices=range(1, 12), default=10)
     parser.add_argument("--m1", action="store_true", help="copy and verify the app on m1-dev")
+    parser.add_argument("--flows", action="store_true",
+                        help="check tab close and restart, sidebar state and Archive on the M5")
     parser.add_argument("--incrementals", action="store_true",
                         help="measure separate C++ and WebUI touches after verification")
     parser.add_argument("--verify", action="store_true",
                         help="launch and check the built app after worker cleanup")
     parser.add_argument("--stage", choices=["prepare", "owned", "proof", "build"], default="build")
     args = parser.parse_args()
-    if args.m1 or args.incrementals:
+    if args.m1 or args.incrementals or args.flows:
         args.verify = True
     if args.verify and args.stage != "build":
         parser.error("--verify requires the build stage")
@@ -136,7 +141,7 @@ def main():
     mac(f"tar -xf - -C {directory}", input=subprocess.check_output(
         ["git", "archive", sha, "Desktop/VERSIONS", "Desktop/patches",
          "Desktop/tools/apply-p2.sh", "Desktop/src/open", "Desktop/webui",
-         "Desktop/tests/e2e/backend_open.py", "Desktop/tests/e2e/protocol.py"]))
+         "Desktop/tests/e2e"]))
     mac(f"tar -xf - -C {directory}/kit", input=subprocess.check_output(
         ["tar", "-C", KIT, "--exclude=__pycache__", "-cf", "-", "."]))
     baseline = args.budget_start
@@ -176,6 +181,11 @@ def main():
         wait_before_wave(12)
         with wave(args.workers, 4 * 3600, args.cache, baseline):
             ticket("compile", directory, "build", f"{directory}/build")
+    failures = []
+    if args.flows:
+        for suite in ("pins", "state_store_flows", "archive_flows"):
+            if not ticket("flows", directory, suite):
+                failures.append(suite)
     if args.verify:
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp) / "codec.mp4"
@@ -197,6 +207,8 @@ def main():
                 ticket("incremental", directory, kind, f"{directory}/{kind}")
     if args.stage == "build":
         print(f"{ROOT}/src/out/Open/Chromium.app")
+    if failures:
+        raise SystemExit("failed flows: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
