@@ -4,9 +4,98 @@
 //
 //   CHROME=<Chrome for Testing> xvfb-run -a node Desktop/tests/webui/pager_flows.mjs [flow ...]
 import assert from 'node:assert/strict';
+import {inflateSync} from 'node:zlib';
 import {openDemo, sleep} from './browser.mjs';
 
 const kWidth = 186;
+
+// Pixels of an 8-bit RGB or RGBA screenshot, as [r, g, b] by (x, y).
+function readPng(png) {
+  const width = png.readUInt32BE(16);
+  const channels = png[25] === 6 ? 4 : 3;
+  const data = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') {
+      data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    }
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const rows = [];
+  for (let at = 0; at < raw.length; at += stride + 1) {
+    const row = Uint8Array.from(raw.subarray(at + 1, at + 1 + stride));
+    for (let i = 0; i < stride; i++) {
+      const left = row[i - channels] ?? 0, up = rows.at(-1)?.[i] ?? 0, corner = rows.at(-1)?.[i - channels] ?? 0;
+      const guess = left + up - corner;
+      const [a, b, c] = [left, up, corner].map(value => Math.abs(guess - value));
+      row[i] += [0, left, up, (left + up) >> 1, a <= b && a <= c ? left : b <= c ? up : corner][raw[at]];
+    }
+    rows.push(row);
+  }
+  return (x, y) => [...rows[y].subarray(x * channels, x * channels + 3)];
+}
+
+// WCAG 2 contrast ratio.
+function contrast(...colors) {
+  const [low, high] = colors.map(color => {
+    const [r, g, b] = color.map(value => value / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }).sort((a, b) => a - b);
+  return (high + 0.05) / (low + 0.05);
+}
+
+// The colors on screen in 21 steps between each two Spaces: text stays
+// readable, and the frame stand-in has the color of the sidebar.
+async function blendSteps(page, from, to) {
+  // `layers` over the color on screen, as the browser composites them.
+  await page.evaluate(`window.canvas = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true});
+    window.over = (ground, ...layers) => {
+      for (const fill of ['rgb(' + ground + ')', ...layers]) { canvas.fillStyle = fill; canvas.fillRect(0, 0, 1, 1); }
+      return [...canvas.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    };
+    pager.style.scrollSnapType = 'none'; 0`);
+  const lowest = {label: 99, selected: 99, name: 99};
+  let frame = 0;
+  let steps = 0;
+  const colors = new Set();
+  const spaces = await page.evaluate('demo.fixture.spaces.length');
+  const last = (spaces - 1) * 20;
+  for (let step = Math.round(last * from); step <= last * to; step++) {
+    await page.evaluate(`pager.scrollTo({left: (${step / 20} + 1) * pager.clientWidth, behavior: 'instant'}), frames(2)`);
+    const {data} = await page.send('Page.captureScreenshot', {format: 'png', clip: {x: 0, y: 60, width: 2, height: 22, scale: 1}});
+    const pixel = readPng(Buffer.from(data, 'base64'));
+    const ground = pixel(0, 21);
+    colors.add(String(ground));
+    frame = Math.max(frame, ...pixel(0, 1).map((value, i) => Math.abs(value - ground[i])));
+    const text = await page.evaluate(`[${Math.floor(step / 20)}, ${Math.ceil(step / 20)}].map(at => {
+      const root = space(demo.fixture.spaces[at].space.id);
+      const color = name => getComputedStyle($(name, root)).color;
+      root.style.setProperty('background-color', 'var(--open-selected-bg)');
+      const selected = getComputedStyle(root).backgroundColor;
+      root.style.removeProperty('background-color');
+      const ground = [${ground}];
+      return {
+        label: [over(ground), over(ground, color('tab-label'))],
+        selected: [over(ground, selected), over(ground, selected, color('tab-label'))],
+        name: [over(ground), over(ground, color('space-name'))],
+      };
+    })`);
+    for (const page of text) {
+      for (const [name, pair] of Object.entries(page)) {
+        lowest[name] = Math.min(lowest[name], contrast(...pair));
+      }
+    }
+    steps++;
+  }
+  assert(steps > 70 && colors.size > 50, `${steps} steps, ${colors.size} colors`);
+  assert(frame <= 2, `frame and sidebar differ by ${frame} levels`);
+  for (const [name, value] of Object.entries(lowest)) {
+    assert(value >= 4.5, `${name}: ${value.toFixed(2)}:1`);
+  }
+  // Control: the same text on a middle gray fails.
+  assert(contrast([128, 128, 128], await page.evaluate("over([128, 128, 128], getComputedStyle($('space-name')).color)")) < 4.5);
+  return `${steps} steps, lowest ${Object.entries(lowest).map(([name, value]) => `${name} ${value.toFixed(2)}`).join(', ')}; frame within ${frame} of 255`;
+}
 
 // Helpers bound to one page.
 async function open(options = {}) {
@@ -16,11 +105,17 @@ async function open(options = {}) {
     window.index = () => pager.scrollLeft / pager.clientWidth - 1;
     window.space = id => document.querySelector('[data-open="space"][data-id="' + id + '"]');
     window.list = id => $('space-scroll', space(id));
+    // The longest time without a frame since the start of the flow.
+    window.stall = 0;
+    (function tick(last) { requestAnimationFrame(now => { stall = Math.max(stall, now - last); tick(now); }); })(performance.now());
     window.trace = [];
     pager.addEventListener('scroll', () => trace.push([performance.now(), index()]));
+    // Waits for the end of all movement. Chromium can end a snap one pixel
+    // early and correct it in a later frame.
     window.rest = async () => {
       let last;
       do { last = pager.scrollLeft; await frames(8); } while (last !== pager.scrollLeft || pager.hasAttribute('moving'));
+      for (let wait = 0; wait < 60 && index() % 1; wait++) await frames(1);
     };
     // Goes to a Space without a slide.
     window.enter = async id => {
@@ -47,22 +142,27 @@ const flows = {
   // The list moves with the fingers and the Space changes once, at the end.
   async swipe_follows(page) {
     await page.enter('travel');
+    // The travel of the fingers and of the list, in pixels, at each event.
+    await page.evaluate(`window.travel = []; window.fingers = 0;
+      pager.addEventListener('wheel', event => travel.push([fingers += event.deltaX, (index() - 2) * pager.clientWidth]), {passive: true}); 0`);
     const swipe = page.swipe(150, 0, {speed: 300});
     await sleep(350);
     assert.deepEqual(await page.settled(), [], 'no switch while the fingers move');
     assert.equal(await page.active(), 'travel');
     await swipe;
     await page.rest();
-    const trace = await page.evaluate('trace');
-    const moving = trace.filter(([, at]) => at > 2.1 && at < 2.75);
-    assert(moving.length >= 10, `positions during the swipe: ${moving.length}`);
-    const [first, last] = [moving[0], moving.at(-1)];
-    const speed = (last[1] - first[1]) * kWidth / (last[0] - first[0]) * 1000;
-    assert(Math.abs(speed - 300) < 30, `the list moves at ${speed} px/s for fingers at 300 px/s`);
+    const travel = await page.evaluate('travel');
+    assert(travel.length >= 8 && travel.at(-1)[0] > 140, `the fingers: ${JSON.stringify(travel)}`);
+    // The page hears of an event up to two events after the compositor.
+    travel.forEach(([fingers, list], i) => {
+      const before = travel[Math.max(i - 2, 0)][0] - travel[0][0];
+      const after = travel[Math.min(i + 2, travel.length - 1)][0];
+      assert(list >= before - 1 && list <= after + 1, `list at ${list} px for fingers at ${fingers} px`);
+    });
     assert.deepEqual(await page.settled(), ['reading']);
     assert.equal(await page.active(), 'reading');
     assert.equal(await page.index(), 3);
-    return `list ${speed.toFixed(0)} px/s for fingers at 300 px/s`;
+    return `list at ${travel.at(-1)[1].toFixed(0)} px for fingers at ${travel.at(-1)[0].toFixed(0)} px, ${travel.length} events`;
   },
 
   // Control: a swipe that is too short returns and switches nothing.
@@ -243,6 +343,11 @@ const flows = {
     };
     const fixed = await travel('travel', 150);
     assert(fixed < 0.5, `shared Essentials move ${fixed} px`);
+    // They also stay when the fingers pull past an end.
+    for (const [id, x] of [['home', -150], ['archive', 150]]) {
+      const moved = await travel(id, x);
+      assert(moved < 0.5, `Essentials move ${moved} px past the end at ${id}`);
+    }
     // Control: "Client" has its own.
     const own = await travel('studio', 150);
     assert(own > 100, `separate Essentials move ${own} px`);
@@ -390,6 +495,13 @@ const flows = {
       assert(Math.abs(o1 + o2 - 1) < 0.02);
     }
   },
+  contrast_light_1: page => blendSteps(page, 0, 1 / 3),
+  contrast_light_2: page => blendSteps(page, 1 / 3, 2 / 3),
+  contrast_light_3: page => blendSteps(page, 2 / 3, 1),
+  contrast_dark_1: page => blendSteps(page, 0, 1 / 3),
+  contrast_dark_2: page => blendSteps(page, 1 / 3, 2 / 3),
+  contrast_dark_3: page => blendSteps(page, 2 / 3, 1),
+
   // Control: without the preference the same click slides.
   async motion_control(page) {
     await page.enter('home');
@@ -398,25 +510,38 @@ const flows = {
     assert(await page.evaluate('trace.filter(([, at]) => at % 1).length') >= 5);
   },
 };
-const kOptions = {reduced_motion: {reducedMotion: true}};
+const optionsOf = name => name === 'reduced_motion' ? {reducedMotion: true} :
+  name.startsWith('contrast_dark') ? {query: 'state=pager&theme=dark'} : {};
 
 const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(flows);
 let failed = 0;
+async function run(name, tries) {
+  const page = await open(optionsOf(name));
+  await page.evaluate('frames(20).then(() => { stall = 0; })');
+  try {
+    const note = await flows[name](page);
+    assert.deepEqual(page.errors, []);
+    console.log(`PASS ${name}${note ? ': ' + note : ''}`);
+  } catch (error) {
+    // A busy host stops all frames and merges the events of a gesture. A
+    // stall of our own comes back in every try.
+    const stall = await page.evaluate('stall');
+    if (stall > 150 && tries > 1) {
+      console.log(`RETRY ${name}: no frame for ${stall.toFixed(0)} ms`);
+      await page.close();
+      return run(name, tries - 1);
+    }
+    failed++;
+    console.log(`FAIL ${name}: ${error.stack.split('\n').slice(0, 6).join('\n  ')}`);
+  }
+  await page.close();
+}
 async function worker() {
   for (let name; (name = names.shift());) {
-    const page = await open(kOptions[name]);
-    try {
-      const note = await flows[name](page);
-      assert.deepEqual(page.errors, []);
-      console.log(`PASS ${name}${note ? ': ' + note : ''}`);
-    } catch (error) {
-      failed++;
-      console.log(`FAIL ${name}: ${error.stack.split('\n').slice(0, 6).join('\n  ')}`);
-    }
-    await page.close();
+    await run(name, 3);
   }
 }
 const total = names.length;
-await Promise.all([worker(), worker(), worker(), worker()]);
+await Promise.all([worker(), worker(), worker()]);
 console.log(`${total - failed} of ${total} flows pass`);
 process.exitCode = failed || !total ? 1 : 0;

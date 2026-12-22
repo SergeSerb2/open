@@ -52,10 +52,10 @@ def exercise(client, mode):
     def concealed():
         assert state()["locked"] and state()["blank"], state()
         wait_for(lambda: sidebar("""(() => {
-            const scroll = document.querySelector('[data-open=space][locked] [data-open=space-scroll]');
+            const scroll = document.querySelector('[data-open=space][active][locked] [data-open=space-scroll]');
             if (!scroll || !scroll.inert) return false;
             const css = getComputedStyle(scroll);
-            const status = document.querySelector('[data-open=space-lock-status]');
+            const status = document.querySelector('[data-open=space][active] [data-open=space-lock-status]');
             return css.filter === 'blur(6px)' && css.opacity === '0.6' &&
                 css.pointerEvents === 'none' && status.checkVisibility() &&
                 !scroll.outerHTML.includes('private-marker');
@@ -171,7 +171,7 @@ def exercise(client, mode):
         concealed()
         # No other Essential is available. Each switch must reuse the lock
         # blank without opening a normal tab in the protected Space.
-        rows = "document.querySelectorAll('[data-open=tab-list] [role=tab]').length"
+        rows = "document.querySelectorAll('[data-open=space][active] [data-open=tab-list] [role=tab]').length"
         assert sidebar(rows) == 1
         for behavior in ("switch", "unload-switch", "reset-unload-switch"):
             call("pref.set", name="pinned.close_behavior", value=behavior)
@@ -217,9 +217,9 @@ def exercise(client, mode):
         checkpoint("Select Unlock on a device without configured OS authentication.")
         assert state()["auth_error"]
         concealed()
-        wait_for(lambda: sidebar("""document.querySelector('[data-open=space-lock-message]')
+        wait_for(lambda: sidebar("""document.querySelector('[data-open=space][active] [data-open=space-lock-message]')
             ?.textContent.includes('Try again') &&
-            !document.querySelector('[data-open=space-unlock]')?.disabled"""), "error and retry")
+            !document.querySelector('[data-open=space][active] [data-open=space-unlock]')?.disabled"""), "error and retry")
         return
 
     def cycle():
