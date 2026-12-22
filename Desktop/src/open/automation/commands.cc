@@ -3,6 +3,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
+#include "components/content_settings/core/browser/cookie_settings.h"
+#include "components/content_settings/core/common/pref_names.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/universal_optout/prefs.h"
 #include "open/automation/frame_activity.h"
@@ -51,7 +53,9 @@
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+#include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
@@ -611,6 +615,8 @@ void Layout(Window* window, Reply reply) {
   add("urlbar", view->GetLocationBarView());
   add("glance", view->GetViewByID(kGlanceFrameId));
   add("content", view->multi_contents_view());
+  add("infobar", view->infobar_container());
+  add("side_panel", view->side_panel());
   for (auto* pane : view->GetAllVisibleContentsWebViews()) {
     if (auto* contents = pane->web_contents()) {
       views::View* container =
@@ -2229,6 +2235,17 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       else if (name == "containers.enabled")
         key = kContainersEnabledPref;
       prefs->SetBoolean(key, *value);
+      return std::move(reply).Run(Success());
+    }
+    if (name == "privacy.block_third_party_cookies") {
+      auto value = args.FindBool("value");
+      if (!value)
+        return std::move(reply).Run(Error("invalid_args", "Expected boolean"));
+      prefs->SetInteger(
+          prefs::kCookieControlsMode,
+          static_cast<int>(
+              *value ? content_settings::CookieControlsMode::kBlockThirdParty
+                     : content_settings::CookieControlsMode::kIncognitoOnly));
       return std::move(reply).Run(Success());
     }
     if (name == "urlbar.behavior") {

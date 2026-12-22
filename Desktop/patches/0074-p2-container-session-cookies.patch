@@ -1,0 +1,14 @@
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -1462,7 +1462,10 @@
+         base::FilePath(chrome::kReportingAndNelStoreFilename);
+ #endif  // BUILDFLAG(ENABLE_REPORTING)
+ 
+-    if (relative_partition_path.empty()) {  // This is the main partition.
++    // A container is a second identity for the same sites, so its sign-ins
++    // follow the same rule as those in the main partition.
++    if (relative_partition_path.empty() ||
++        open_desktop::container_cookies::IsContainer(relative_partition_path)) {
+       network_context_params->restore_old_session_cookies =
+           profile_->ShouldRestoreOldSessionCookies();
+       network_context_params->persist_session_cookies =

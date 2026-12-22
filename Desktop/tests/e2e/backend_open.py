@@ -347,6 +347,8 @@ class OpenBackend:
         scale: int = 2,
         dark_mode: bool = False,
         extra_args: list[str] | None = None,
+        omit_args: tuple[str, ...] = (),
+        env: dict[str, str] | None = None,
         log_dir: Path | None = None,
     ) -> None:
         self.binary_path = binary_path
@@ -354,6 +356,9 @@ class OpenBackend:
         self.scale = scale
         self.dark_mode = dark_mode
         self.extra_args = list(extra_args or [])
+        # Default switches to leave out, by name, for example "--test-type".
+        self.omit_args = omit_args
+        self.env = env
         self.log_dir = log_dir
 
         self.profile_dir = Path(tempfile.mkdtemp(prefix="open-e2e-profile-"))
@@ -396,6 +401,7 @@ class OpenBackend:
         ]
         if self.dark_mode:
             cmd.append("--force-dark-mode")
+        cmd = [arg for arg in cmd if arg.split("=", 1)[0] not in self.omit_args]
         cmd.extend(self.extra_args)
 
         stderr_target: Any = subprocess.PIPE
@@ -403,7 +409,8 @@ class OpenBackend:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             stderr_target = open(self.log_dir / "open-stderr.log", "ab")
 
-        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target)
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_target,
+                                      env={**os.environ, **self.env} if self.env else None)
         self._client = OpenSocketClient.wait_for(self.socket_path, deadline_s=60.0)
         self._hello_cache = self._client.call("hello")
         self._event_client = OpenSocketClient.connect(self.socket_path, timeout=60.0)
