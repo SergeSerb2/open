@@ -158,8 +158,13 @@ zstd -dc sources.zst | python3 seed.py"""
 mkdir -p /opt/e3/data /opt/e3/log ~/.ssh
 echo {shlex.quote(restrict + ' ' + pub)} >> ~/.ssh/authorized_keys
 setsid nohup /opt/e3/nativelink /opt/e3/nativelink-scheduler.json5 > /opt/e3/log/scheduler.log 2>&1 </dev/null &
-sleep 2
-(echo > /dev/tcp/127.0.0.1/50051)
+pid=$!
+for i in $(seq 1 120); do
+  if (echo > /dev/tcp/127.0.0.1/50051) 2>/dev/null; then break; fi
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 1
+done
+(echo > /dev/tcp/127.0.0.1/50051) || {{ tail -c 1200 /opt/e3/log/scheduler.log >&2; exit 1; }}
 ip -6 -o addr show scope global | awk '{{print $4}}' | cut -d/ -f1 | head -1
 cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub""")
             ip, hostkey = identity.splitlines()[-2:]
