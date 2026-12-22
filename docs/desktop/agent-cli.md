@@ -30,13 +30,13 @@ the agent.
 
 | Tool | Use |
 | --- | --- |
-| `open` | Load `url`, or `go` back, forward, reload. `new` opens a tab. Returns the page |
+| `open` | Load `url`: an address, or `back`, `forward`, `reload`. `new` opens a tab. Returns the page |
 | `read` | The page, part by part (`after`). `find` returns only the lines with the words. `ref` returns one menu, footer, field or list. `tab` switches tabs |
 | `click` | Press a control. `how`: `double`, `right`, or `save` to keep the file that it sends |
 | `fill` | Fill any number of `fields`, then press `submit`: a control or a key |
 | `press` | Press a key |
 | `scroll` | Load more of a list, or bring a control into view |
-| `wait` | Wait until `text` shows or `gone` is gone, or some `seconds` |
+| `wait` | Wait until `text` shows or `gone` is gone, at most 30 seconds |
 | `screenshot` | A picture of the visible part |
 | `tabs` | List the agent's tabs, or `close` one |
 | `site` | List or call the tools that the page itself offers |

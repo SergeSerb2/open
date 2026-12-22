@@ -217,7 +217,7 @@ func (a *agent) pageTool(tab string, args object) (string, error) {
 // Goes to an address or through the history. Returns the tab's state.
 func (a *agent) visit(tab string, args object) (object, error) {
 	command, params := "open", object{"tab": tab, "url": args["url"]}
-	if to := str(args, "go"); to != "" {
+	if to := str(args, "url"); to == "back" || to == "forward" || to == "reload" {
 		if tab == "" {
 			return nil, fault{code: "open_first"}
 		}
@@ -240,12 +240,10 @@ func (a *agent) open(tab string, args object) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if here := str(pick(tabs, tab), "url") == url; here && args["go"] == nil {
+		if here := str(pick(tabs, tab), "url") == url; here {
 			// Loading it again would lose what the agent did on it.
 			text, err := a.read(tab, object{})
-			return "[This page is open already. It was not loaded again. For that use go: reload.]\n" + text, err
-		} else if !here {
-			args["go"] = nil
+			return "[This page is open already. It was not loaded again. For that open reload.]\n" + text, err
 		}
 	}
 	state, err := a.visit(tab, args)
@@ -959,20 +957,11 @@ func (a *agent) set(tab, ref, value string) error {
 }
 
 func (a *agent) wait(tab string, args object) (string, error) {
-	text, gone, seconds := str(args, "text"), str(args, "gone"), number(args["seconds"])
-	if text != "" && gone != "" {
-		return "", fault{code: "invalid_arguments", detail: "Give text or gone, not both."}
+	text, gone := str(args, "text"), str(args, "gone")
+	if (text == "") == (gone == "") {
+		return "", fault{code: "invalid_arguments", detail: "Give text or gone."}
 	}
-	if seconds == 0 {
-		seconds = 10
-	}
-	limit := time.Duration(seconds * float64(time.Second))
-	var err error
-	if text == "" && gone == "" {
-		time.Sleep(limit)
-	} else {
-		err = a.until(tab, text, gone, limit)
-	}
+	err := a.until(tab, text, gone, 30*time.Second)
 	if err != nil && err != (fault{code: "wait_timeout"}) {
 		return "", err
 	}

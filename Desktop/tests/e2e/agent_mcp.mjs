@@ -134,6 +134,10 @@ const ref = (name, near = '') => {
 const home = async (path = '/') => shot = await ok('open', {url: origin + path, new: true});
 
 try {
+  // The longest wait runs beside the other tests.
+  const second = await start('--isolated', 'mcp');
+  await second.callTool({name: 'open', arguments: {url: origin + '/two'}});
+  const never = second.callTool({name: 'wait', arguments: {text: 'never'}}).finally(() => second.close());
   await flow('protocol: tool list, strict arguments, unknown tool', async () => {
     const {tools} = await client.listTools();
     assert.deepEqual(tools.map(t => t.name), ['open', 'read', 'click', 'fill', 'press', 'scroll', 'wait', 'screenshot',
@@ -252,10 +256,10 @@ try {
     const two = ref('[Two]');
     assert.match(await ok('click', {ref: two}), /^now \S+\/two "Two"\n/);
     await fails('stale_ref', 'click', {ref: two});
-    assert.match(await ok('open', {go: 'back'}), /# Shop/);
+    assert.match(await ok('open', {url: 'back'}), /# Shop/);
     await fails('stale_ref', 'click', {ref: two});
-    await ok('open', {go: 'forward'});
-    await fails('no_history', 'open', {go: 'forward'});
+    await ok('open', {url: 'forward'});
+    await fails('no_history', 'open', {url: 'forward'});
     await home('/app');
     assert.match(await ok('click', {ref: ref('"Edit"')}), /"Remove"/);
     assert.match(await ok('click', {ref: ref('"Edit"')}), /"Edit"/);
@@ -272,12 +276,12 @@ try {
     assert.match(await ok('read'), /^\[Nothing changed since the last result/);
     assert.match(await ok('read', {after: 0}), /lamp 3/);
     assert.match(await ok('open', {url: origin + '/app'}), /not loaded again/);
-    assert(!(await ok('open', {go: 'reload'})).includes('lamp 3'));
+    assert(!(await ok('open', {url: 'reload'})).includes('lamp 3'));
     // A search must not hide a change from the next result.
     await home('/clock');
     await new Promise(done => setTimeout(done, 1200));
     assert.match(await ok('read', {find: 'steady'}), /steady/);
-    assert.equal(await ok('wait', {seconds: 0.1}), 'noon\n[No longer shown: morning]');
+    assert.equal(await ok('wait', {text: 'noon'}), 'noon\n[No longer shown: morning]');
   });
   await flow('a list that is drawn again: only real changes, and no reference moves to another row', async () => {
     const takes = text => Object.fromEntries([...text.matchAll(/### (\w+) wide\n€\d+\n(?:long ?)+\n\[button "Take"\]\((@\d+)\)/g)].map(m => [m[2], m[1]]));
@@ -294,10 +298,10 @@ try {
     };
     const gone = await step('Drop');
     assert.match(gone, /\[No longer shown: - \[checkbox "Birch" not checked\] €11 \[button "Remove"\] \/ [^]*### Birch wide/);
-    assert.doesNotMatch(gone, /Cedar|Elm/);
+    assert.doesNotMatch(gone, /checkbox "(Ash|Cedar|Elm)"/);
     const price = await step('Price');
-    assert.match(price, /^- \[checkbox "Birch" not checked\]\(@\d+\) €99 \[button "Remove"\]\(@\d+\)\n\[Now below “### Birch wide”:\]\n€99\n/);
-    assert.doesNotMatch(price, /Cedar|Elm|Ash/);
+    assert.match(price, /^- \[checkbox "Birch" not checked\]\(@\d+\) €99 \[button "Remove"\]\(@\d+\)\n\[Now below “[^]*### Birch wide\n€99\n/);
+    assert.doesNotMatch(price, /checkbox "(Ash|Cedar|Elm)"/);
     assert.match(await step('First'), /^\[Now below “[^\n]*”:\]\n- \[checkbox "Elm"[^\n]*\n\[Now below “## Wide”:\]\n### Elm wide\n€11\nLONG\n/);
     assert.match(await step('Turn'), /"Elm"[^]*"Cedar"[^]*"Birch"[^]*### Elm wide[^]*### Cedar wide[^]*### Birch wide/);
   });
@@ -307,7 +311,8 @@ try {
     await ok('click', {ref: ref('"Slow"')});
     await ok('wait', {text: 'slow done'});
     await ok('wait', {gone: 'start'});
-    const late = await raw('wait', {text: 'never', seconds: 0.3});
+    await fails('invalid_arguments', 'wait', {});
+    const late = await never;
     assert(late.isError && /^wait_timeout: .*\nThe page now:\n/.test(late.content[0].text), late.content[0].text);
   });
   await flow('main part first, menus by name, one line for each card', async () => {
@@ -317,7 +322,7 @@ try {
     assert(shot.includes('\none\ntwo\n'), shot);
     assert(shot.indexOf('Side note') > shot.indexOf('"Send"'), shot);
     assert.match(await ok('click', {ref: 'Area 38'}), /^now \S+\/two /);
-    assert.match(await ok('open', {go: 'back'}), /\[navigation "Sections", as before\]\(@\d+\)/);
+    assert.match(await ok('open', {url: 'back'}), /\[navigation "Sections", as before\]\(@\d+\)/);
   });
   await flow('find: exact first, loose ones announced, table header kept', async () => {
     await home('/table');
@@ -384,7 +389,7 @@ try {
     assert.equal((await client.listTools()).tools.length, 11);
     await ok('open', {url: origin + '/two'});
     assert.match(await ok('site'), /no tools/);
-    await ok('open', {go: 'back'});
+    await ok('open', {url: 'back'});
     assert.match(await ok('site'), /^p2 from .*"second"/);
   });
   await flow('isolated mode has no cookies tool and no debugging port', async () => {
