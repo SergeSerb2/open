@@ -55,8 +55,8 @@ The verifier installs into a temporary dpkg root in a user namespace. It
 copies the host's dependency records and uses a disposable home directory.
 It checks the following items.
 
-- The desktop entry, AppStream metadata, nine hicolor PNGs from 16 to 512 px
-  and the scalable SVG match the installed product.
+- The desktop entry, AppStream metadata and nine hicolor PNGs from 16 to
+  512 px match the installed product.
 - The launcher answers through the automation socket headlessly and under
   Xvfb. The X11 window class matches `open-desktop.desktop` and the window
   icon matches the 128 px PNG. GIO launches both desktop actions. The

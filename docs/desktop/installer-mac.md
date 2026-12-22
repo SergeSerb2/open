@@ -27,12 +27,13 @@ handlers remain. The package drops the stock `chromium:` direct-launch claim.
 
 ## Finder and Dock
 
-`artwork.swift` fits each supplied Mac PNG to the system continuous-corner
-mask. This avoids an extra gray tile around the icon on the M5.
-`iconutil` compiles the ten 1× and 2× entries into one ICNS. The browser,
-Alerts helper and volume use the same bytes. Both app bundles drop
-`Assets.car` and `CFBundleIconName` so the compiled catalog cannot override
-the icon. Chromium's download tile draws `NSImageNameApplicationIcon` in
+The supplied Mac PNGs already have the system's continuous corners. Any other
+outline gets an extra gray tile in the Dock. `iconutil` compiles the ten 1× and
+2× entries into one ICNS. The browser, Alerts helper and volume use the same
+bytes. `actool` compiles the layered `branding/mac/OpenDesktop.icon` into
+`Assets.car`, which gives macOS 26 the dark, clear and tinted looks. Both app
+bundles get this catalog in place of Chromium's, with `CFBundleIconName` set to
+`OpenDesktop`. The ICNS stays for everything that reads `CFBundleIconFile`. Chromium's download tile draws `NSImageNameApplicationIcon` in
 `chrome/browser/ui/cocoa/dock_icon.mm`.
 
 The installer uses a two-resolution TIFF made from `branding/mac/dawn.png`,
