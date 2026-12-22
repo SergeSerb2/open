@@ -297,7 +297,7 @@ export function still(place: HTMLElement): Scene {
   const show = (name: 'room'|'sky') => {
     const picture = new Image();
     picture.alt = '';
-    picture.src = `welcome/${name}.webp`;
+    picture.src = `welcome/${name}.jpg`;
     place.append(picture);
     void picture.decode().then(() => picture.animate([{opacity: 0}, {opacity: 1}], {duration: 150}).finished).then(() => {
       while (place.firstElementChild !== picture) {
