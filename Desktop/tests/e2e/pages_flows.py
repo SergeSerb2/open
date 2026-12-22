@@ -268,6 +268,8 @@ def update(p):
     assert p.eval(row["id"], "document.title") == f"What’s new in Open {version}"
     p.picture("news")
     p.call("tab.close", tab=row["id"])
+    wait_until(lambda: all(t["id"] != row["id"] for t in p.tabs()),
+               timeout=10, what="closed news tab left the sidebar")
     # The same version again, also in a second window: nothing opens.
     p.browser.quit()
     assert p.last_version() == version

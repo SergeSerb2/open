@@ -1021,7 +1021,6 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
   placeholder_tab_.clear();
   const bool replaced_hold = std::exchange(crash_hold_, false);
   if (replaced_hold) {
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   auto* browser = tab->GetBrowserWindowInterface();
@@ -1031,7 +1030,6 @@ void WindowSpaces::Selected(tabs::TabInterface* tab) {
     // afterwards so it cannot keep a window alive after its last real tab.
     PostDiscardUnusedBlank(browser);
   }
-  CrashLoop::OnTabActivated(browser->GetProfile());
   if (data.kind() == TabKind::kEssential) {
     if (!data.Visible(*this)) {
       auto match =
@@ -1085,6 +1083,8 @@ ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
                            const ExtraData& extra_data) {
+  // The start page that a restore replaces is not a part of the session.
+  empty_selection_ = false;
   const auto record = ReadWindowRecord(extra_data);
   if (!record.has_value()) {
     if (record.error() == NoRecord::kMalformed) {
@@ -1133,7 +1133,6 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
   const bool hold_loads = CrashLoop::HoldLoads(window->GetProfile());
   if (hold_loads) {
     crash_hold_ = true;
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   if (empty_selection_ || HasLockedSpace() || hold_loads)
@@ -1384,7 +1383,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
                  .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   const std::string insertion_space = space_;
-  lock_tab_ = tab.GetContents()->GetUserData(kLockTab) != nullptr;
+  lock_tab_ = IsLockTab(tab.GetContents());
   if (lock_tab_)
     space_.clear();
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
@@ -1702,6 +1701,10 @@ std::unique_ptr<content::WebContents> OpenTabData::CreateLockTab(
   blank->SetUserData(kLockTab,
                      std::make_unique<base::SupportsUserData::Data>());
   return blank;
+}
+
+bool OpenTabData::IsLockTab(const content::WebContents* contents) {
+  return contents->GetUserData(kLockTab) != nullptr;
 }
 
 bool OpenTabData::Locked(const WindowSpaces& spaces) const {

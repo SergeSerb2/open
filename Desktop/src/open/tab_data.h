@@ -146,17 +146,10 @@ class WindowSpaces {
   bool restoring() const { return restoring_; }
   bool restoring_blank() const { return restoring_blank_; }
   bool crash_hold() const { return crash_hold_; }
-  bool show_crash_notice() const { return show_crash_notice_; }
   const std::string& crash_hold_tab() const { return crash_hold_tab_; }
   void SetCrashHoldTab(std::string id) { crash_hold_tab_ = std::move(id); }
-  void ShowCrashNotice() {
-    show_crash_notice_ = true;
-    changed_.Notify();
-  }
-  void DismissCrashNotice() { show_crash_notice_ = false; }
   void ClearCrashHold() {
     crash_hold_ = false;
-    show_crash_notice_ = false;
     crash_hold_tab_.clear();
   }
   bool synced() const { return synced_; }
@@ -339,7 +332,6 @@ class WindowSpaces {
   bool restoring_ = false;
   bool restoring_blank_ = false;
   bool crash_hold_ = false;
-  bool show_crash_notice_ = false;
   std::string crash_hold_tab_;
   bool empty_selection_ = false;
   base::RepeatingClosureList changed_;
@@ -431,6 +423,7 @@ class OpenTabData {
   void SetGrid(tabs::TabInterface* tab, bool grid);
   // Shared non-session blank. Check WindowSpaces::Locked for lock policy.
   static std::unique_ptr<content::WebContents> CreateLockTab(Profile* profile);
+  static bool IsLockTab(const content::WebContents* contents);
   bool lock_tab() const { return lock_tab_; }
   bool Locked(const WindowSpaces& spaces) const;
   bool BlocksSelection(const WindowSpaces& spaces) const;

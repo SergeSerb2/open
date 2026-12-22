@@ -93,13 +93,6 @@ void CrashLoop::MarkClean(base::SupportsUserData* profile) {
   }
 }
 
-// static
-void CrashLoop::OnTabActivated(base::SupportsUserData* profile) {
-  if (auto* guard = Get(profile)) {
-    guard->tab_activated_.Notify();
-  }
-}
-
 CrashLoop::CrashLoop(base::FilePath path, int quick_crashes)
     : path_(std::move(path)),
       quick_crashes_(quick_crashes),
@@ -112,11 +105,6 @@ CrashLoop::CrashLoop(base::FilePath path, int quick_crashes)
 
 CrashLoop::~CrashLoop() {
   ResetCount();
-}
-
-base::CallbackListSubscription CrashLoop::ObserveTabActivated(
-    base::RepeatingClosure callback) {
-  return tab_activated_.Add(std::move(callback));
 }
 
 void CrashLoop::ResetCount() {

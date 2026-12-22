@@ -81,7 +81,15 @@ section:not([hidden]) {
 }
 
 section[data-kind='crash-hold']:not([hidden]) {
+  align-items: start;
   background: transparent;
+}
+
+/* Under the line of the start page. See src/open/start_page.cc. */
+section[data-kind='crash-hold'] article {
+  margin-top: calc(
+    max(40px, (100vh - 432px) / 2) + 33px + 34px - var(--page-top)
+  );
 }
 
 article {
