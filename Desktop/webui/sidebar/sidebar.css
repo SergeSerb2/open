@@ -11,7 +11,8 @@
  *   src/zen/tabs/zen-tabs/vertical-tabs.css   (tabs, Essentials, separator,
  *                                              New Tab, close / reset /
  *                                              reset-pin buttons, footer)
- *   src/zen/spaces/zen-workspaces.css          (Space header, switcher)
+ *   src/zen/spaces/zen-workspaces.css,
+ *   src/zen/spaces/overflow-icons.inc.css      (Space header, switcher)
  *   src/zen/split-view/zen-split-group.inc.css (split groups)
  *   src/zen/folders/zen-folders.css            (folders, live folders)
  *   src/zen/folders/zen-folder-icon.inc.css    (folder icon motion)
@@ -84,14 +85,92 @@ svg[filled] {
   padding: 0 var(--open-sidebar-padding) var(--open-sidebar-padding);
   color: var(--open-text);
   user-select: none;
+  position: relative;
+  isolation: isolate;
 }
 
-/* Essentials and the Space page span the column to its end edge
-   (#zen-essentials, #zen-tabs-wrapper: vertical-tabs.css:515-523,1233-1237).
-   capture:default tabs_wrapper and essentials_container x 2-186. */
-[data-open='essentials'],
-[data-open='space'] {
-  margin-inline: calc(var(--open-tab-margin) - var(--open-sidebar-padding)) calc(-1 * var(--open-sidebar-padding));
+/* The colors of the Spaces, one opaque layer each (space-pager.ts). The
+   Compact Mode card has its own surface. */
+[data-open='space-themes'] {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+
+  [data-open='compact-card'] & {
+    display: none;
+  }
+}
+
+[data-open='space-theme'] {
+  position: absolute;
+  inset: 0;
+  background: var(--open-window-bg);
+}
+
+/* The Space pager (space-pager.ts): pages side by side, one empty page at
+   each end. It spans the column from edge to edge. */
+[data-open='space-pager'] {
+  flex: 1;
+  min-height: 0;
+  margin-inline: calc(-1 * var(--open-sidebar-padding));
+  container-type: inline-size;
+  overflow: auto hidden;
+  overscroll-behavior-x: none;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  will-change: scroll-position;
+
+  &[single] {
+    overflow-x: hidden;
+  }
+}
+
+[data-open='space-strip'] {
+  display: flex;
+  width: max-content;
+  height: 100%;
+
+  &::before,
+  &::after {
+    content: '';
+    flex: none;
+    width: 100cqw;
+  }
+
+  [single] > &::before,
+  [single] > &::after {
+    display: none;
+  }
+}
+
+[data-open='space-page'] {
+  flex: none;
+  width: 100cqw;
+  height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+/* Essentials stay in place while the pages move. First in the strip, before
+   the empty page, so they also stay in a pull past the first Space. */
+[data-open='essentials-layer'] {
+  position: sticky;
+  left: 0;
+  order: -1;
+  z-index: 1;
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  align-items: start;
+  width: 100cqw;
+  margin-inline-end: -100cqw;
+  overflow: clip;
+  pointer-events: none;
+
+  & > * {
+    grid-area: 1 / 1;
+    pointer-events: auto;
+  }
 }
 
 /* ==========================================================================
@@ -105,7 +184,11 @@ svg[filled] {
   grid-template-columns: repeat(auto-fit, minmax(max(23.7%, var(--open-essential-min-width)), 1fr));
   gap: 4px;
   min-height: 2px;
-  padding: 0 var(--open-sidebar-padding);
+  /* Essentials and the Space page span the column to its end edge
+     (#zen-essentials, #zen-tabs-wrapper: vertical-tabs.css:515-523,
+     1233-1237). capture:default tabs_wrapper and essentials_container
+     x 2-186. As padding, so both boxes are as wide as a pager page. */
+  padding: 0 var(--open-sidebar-padding) 0 calc(var(--open-tab-margin) + var(--open-sidebar-padding));
   overflow: hidden;
 
   &:not(:empty) {
@@ -119,8 +202,8 @@ svg[filled] {
    ========================================================================== */
 
 [data-open='space'] {
-  flex: 1;
-  min-height: 0;
+  height: 100%;
+  padding: var(--open-essentials-height) 0 0 var(--open-tab-margin);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -218,6 +301,11 @@ svg[filled] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+
+  /* A diagonal swipe goes to the pager (space-pager.ts). */
+  [swiping] & {
+    pointer-events: none;
+  }
 
   &[overflowing] {
     overflow-y: auto;
@@ -362,11 +450,12 @@ svg[filled] {
   border-radius: var(--open-radius-item);
   overflow: hidden;
 
-  [data-open='tab']:is(:hover, [hover]):not([selected], [multiselected]) > & {
+  [data-open='tab']:is(:hover, [hover]):not([selected], [resumes], [multiselected]) > & {
     background: var(--open-hover-bg);
   }
 
-  [data-open='tab']:is([selected], [multiselected]) > & {
+  /* [resumes]: selected as soon as its Space is active. */
+  [data-open='tab']:is([selected], [resumes], [multiselected]) > & {
     background: var(--open-selected-bg);
     box-shadow: var(--open-selected-shadow);
   }
@@ -1012,6 +1101,13 @@ svg[filled] {
   scrollbar-width: none;
   font-size: x-small;
 
+  /* More icons than fit: they shrink to dots, and the row scrolls
+     (zen-workspaces.css:115-139, overflow-icons.inc.css). */
+  &[icons-overflow] {
+    gap: 0;
+    justify-content: safe center;
+  }
+
   /* One Space: no switcher (capture:default workspaces_button display none). */
   &[space-count='1'] {
     display: none;
@@ -1023,8 +1119,8 @@ svg[filled] {
   display: flex;
   justify-content: center;
   align-items: center;
-  flex: none;
-  width: 30px;
+  flex: 0 1 30px;
+  min-width: 16px;
   height: 30px;
   border-radius: var(--open-radius-button);
   font-size: 12px;
@@ -1054,10 +1150,56 @@ svg[filled] {
     border-radius: 50%;
     background: var(--open-contrast-40);
   }
+
+  [icons-overflow] > & {
+    flex: 0 0 16px;
+    background: transparent;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      width: 4px;
+      height: 4px;
+      margin: auto;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--open-accent) 10%, var(--open-contrast-40) 90%);
+      filter: saturate(140%) brightness(110%);
+      opacity: 0;
+      transition: opacity 150ms ease-in-out;
+    }
+
+    &::before,
+    & > [data-open='space-button-icon'] {
+      transition: opacity 150ms ease-in-out, scale 150ms ease-in-out;
+    }
+  }
+
+  [icons-overflow] > &:not([active], :hover),
+  [icons-overflow]:has(> :hover) > &[active]:not(:hover) {
+    &::after {
+      opacity: 1;
+    }
+
+    &::before,
+    & > [data-open='space-button-icon'] {
+      opacity: 0;
+      scale: 0;
+    }
+  }
 }
 
-/* The standalone WebUI occupies the whole Views host. */
-:root:has(> body > aside[aria-label='Sidebar']) {
+/* Reduced motion: the pager cross-fades (space-pager.ts kFadeMs). */
+::view-transition-group(root),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: linear;
+}
+
+/* The standalone WebUI occupies the whole Views host. An attribute, because
+   a :has() here would restyle the page for every new tab title. */
+:root[docked] {
   height: 100%;
   background: var(--open-window-bg);
 
@@ -1213,11 +1355,7 @@ svg[filled] {
   pointer-events: none;
 }
 
-[data-open='tab']:has(.calendar-countdown) {
-  position: relative;
-}
-
-[data-open='tab'][essential]:has(.calendar-countdown) [data-open='tab-icon'] {
+[data-open='tab'][essential][countdown] [data-open='tab-icon'] {
   transform: translateY(-6px);
 }
 
@@ -1743,7 +1881,7 @@ svg[filled] {
     transition: background-color 105ms ease-out, box-shadow 150ms ease-out;
   }
 
-  [data-open='tab'][selected] > [data-open='tab-background'] {
+  [data-open='tab']:is([selected], [resumes]) > [data-open='tab-background'] {
     animation: tab-select 190ms cubic-bezier(.24, .82, .28, 1.15);
   }
 

@@ -26,6 +26,10 @@ std::unique_ptr<content::WebContents> MakeUnloaded(
     const ImportedTab& item);
 tabs::TabInterface* InsertUnloaded(BrowserWindowInterface* window,
                                    const ImportedTab& item);
+// `record` is an OpenTabData::Record().
+tabs::TabInterface* InsertRecord(BrowserWindowInterface* window,
+                                 std::unique_ptr<content::WebContents> contents,
+                                 const base::DictValue& record);
 std::optional<base::DictValue> ImportBookmarks(BrowserWindowInterface* window,
                                                const base::ListValue& tree);
 std::optional<base::DictValue> ImportArcSidebar(BrowserWindowInterface* window,

@@ -101,6 +101,29 @@ export interface MediaBarState {
   readonly cards: readonly MediaCard[];
 }
 
+// The colors of one Space as CSS colors, one per color scheme. The browser
+// resolves them, so the window frame paints the same values.
+export interface SpaceTheme {
+  readonly light: string;
+  readonly dark: string;
+  readonly accentLight: string;
+  readonly accentDark: string;
+}
+
+// The list of one Space for the pager.
+export interface SpacePage {
+  readonly id: string;
+  // null: the default theme.
+  readonly theme: SpaceTheme | null;
+  // Spaces with the same key show the same Essentials.
+  readonly essentials: string;
+  // The tab a switch to this Space selects; its row looks selected already.
+  readonly resumeTab: string | null;
+  // Unused for the active Space: SidebarModel has its rows.
+  readonly pinned: readonly Item[];
+  readonly tabs: readonly Tab[];
+}
+
 export interface SidebarModel {
   // Essentials of the active Space's profile container, in grid order.
   readonly essentials: readonly Tab[];
@@ -115,6 +138,13 @@ export interface SidebarModel {
   readonly tabs: readonly Tab[];
   // Media and WebRTC sharing control cards at the bottom of the sidebar.
   readonly media?: MediaBarState;
+  // One entry per Space. An entry that did not change is the same object as
+  // in the last model, so its page is left alone.
+  readonly pages?: readonly SpacePage[];
+  // The Essentials of the keys that the active Space does not show.
+  readonly otherEssentials?: ReadonlyMap<string, readonly Tab[]>;
+  // The URL field makes a new tab: New Tab shows the selection.
+  readonly urlbarNewtab?: boolean;
   readonly showNewTab?: boolean;
   readonly newTabTop?: boolean;
 }
@@ -134,6 +164,10 @@ export interface SidebarActions {
   toggleFolder(folderId: string): void;
   unloadFolder(folderId: string): void;
   switchSpace(spaceId: string): void;
+  // mojom Sidebar.SettleSpace: a swipe came to rest on this Space.
+  settleSpace?(spaceId: string): Promise<void>;
+  // mojom Sidebar.BlendSpaces: the window frame follows the colors.
+  blendSpaces?(from: string, to: string, progress: number): void;
   requestSpaceUnlock?(): void;
   openSpaceMenu(spaceId: string): void;
   openLibrary(): void;
