@@ -397,6 +397,7 @@ class Server : public ChromeBrowserMainExtraParts,
 #if BUILDFLAG(IS_WIN)
   void Listen(bool first) {
     listener_ = CreateAutomationPipe(path_.value(), first);
+    PCHECK(listener_.is_valid());
     auto* op = accept_.Begin(listener_.get(), base::BindOnce(
         &Server::Accept, base::Unretained(this)));
     if (!::ConnectNamedPipe(listener_.get(), op)) {

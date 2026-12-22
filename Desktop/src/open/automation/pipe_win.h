@@ -60,6 +60,7 @@ class PipeOperation : public base::win::ObjectWatcher::Delegate {
   base::OnceCallback<void(DWORD)> done_;
 };
 
+// Not valid if Windows refuses, for example when `first` is not the first.
 inline base::win::ScopedHandle CreateAutomationPipe(const std::wstring& path,
                                                    bool first,
                                                    int instances = 3) {
@@ -79,7 +80,6 @@ inline base::win::ScopedHandle CreateAutomationPipe(const std::wstring& path,
                         (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
       PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, instances, 65536, 65536, 0,
       &attributes));
-  PCHECK(pipe.is_valid());
   return pipe;
 }
 
