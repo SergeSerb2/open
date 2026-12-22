@@ -1018,7 +1018,8 @@ class Host : public views::View,
   void OnMouseEvent(ui::MouseEvent* event) override {
     if (event->type() != ui::EventType::kMousePressed &&
         event->type() != ui::EventType::kMouseMoved &&
-        event->type() != ui::EventType::kMouseDragged)
+        event->type() != ui::EventType::kMouseDragged &&
+        event->type() != ui::EventType::kMouseExited)
       return;
     auto point = event->root_location();
     auto* native = GetWidget()->GetNativeWindow();
@@ -1054,6 +1055,7 @@ class Host : public views::View,
       queued.clear();
       CancelKey();
       DismissOnBlur();
+      reveal.PointerLost();
     } else {
       if (caller_activation_ != browser_activation)
         return_focus_.Reset();
@@ -1230,7 +1232,9 @@ class Host : public views::View,
       if (auto* little = panels.Find("little"))
         little->Update();
     }
-    reveal.SetHold(Hold::kEditing, field && field->Contains(now) && !bar());
+    // The omnibox keeps the keyboard for an open command bar, off-screen too.
+    reveal.SetHold(Hold::kEditing,
+                   view_->top_container()->Contains(now) && !bar());
 
     // Native focus can pass through null on the way to the page. Null by
     // itself also occurs on window deactivation, which keeps the popup open.
@@ -1297,12 +1301,6 @@ class Host : public views::View,
   void SyncZOrder() {
     if (!view_)
       return;
-    if (auto* top = view_->top_container()) {
-      if (!top->layer()) {
-        top->SetPaintToLayer();
-        top->layer()->SetFillsBoundsOpaquely(false);
-      }
-    }
     view_->ReorderChildView(this, view_->children().size() - 1);
 #if BUILDFLAG(IS_MAC)
     // On macOS, NativeViewHostMac attaches each WebView's NSView directly to

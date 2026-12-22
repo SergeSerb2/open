@@ -55,6 +55,7 @@ base::OnceClosure CaptureLittleCaller() {
 
 bool HandleOverlayEvent(NSEvent* event) {
   if (event.type != NSEventTypeKeyDown && event.type != NSEventTypeMouseMoved &&
+      event.type != NSEventTypeMouseExited &&
       event.type != NSEventTypeLeftMouseDown &&
       event.type != NSEventTypeRightMouseDown &&
       event.type != NSEventTypeLeftMouseDragged) {
@@ -72,6 +73,11 @@ bool HandleOverlayEvent(NSEvent* event) {
                       input::NativeWebKeyboardEvent(gfx::NativeEvent(event)));
   }
   NSView* client = event.window.contentView;
+  // Views inside the window have tracking areas of their own.
+  if (event.type == NSEventTypeMouseExited &&
+      ![client.trackingAreas containsObject:event.trackingArea]) {
+    return false;
+  }
   auto point = [client convertPoint:event.locationInWindow fromView:nil];
   gfx::Point local(
       point.x, client.isFlipped ? point.y : NSHeight(client.bounds) - point.y);
