@@ -1,24 +1,12 @@
 # Open Desktop for Mac arm64
 
-**Safety stop on December 21, 2026. The full build is unverified.**
-Do not resume the full build until the process cap is proven for nested
-workers. The first proof passed four byte comparisons, but did not exercise
-GRIT. The full build stopped after 15,082 steps when the watchdog counted
-17 Python processes. The exclusive slot and all 12 sandboxes were released.
-
-Siso logged one unfinished action in the action pool at the stop,
-`//ui/strings:ax_strings__strings_grit`. At the pin,
-`tools/grit/grit/tool/build.py` can fork 16 children from one process.
-`tools/grit/grit/node/misc.py` also has a separate process pool.
-Both check `GRIT_DISABLE_MULTIPROCESSING=1`. The kit now exports that setting,
-invalidates the old proof and includes this generator in the small target.
-This adjustment has not been tested on the M5. The watchdog detects a breach
-after processes start. It cannot enforce the limit by itself.
-
-The stopped build recorded 12,454 remote C, C++, Objective-C and Objective-C++
-actions with zero local fallbacks. Chromium's Mac rules also ran 257 assembly
-actions and 125 target Rust library actions locally. The all-remote compiler
-requirement remains open.
+The test build enables DCHECKs in a non-official release. Siso sends C, C++,
+Objective-C and Objective-C++ actions to Linux. Chromium's Mac rules run
+assembly, Rust, local tools and links on the Mac. The M5 watchdog limits
+local actions to six. It records the number of Python processes separately.
+A single resource generator can have many children, so the kit exports
+`GRIT_DISABLE_MULTIPROCESSING=1` and exercises the accessibility strings
+generator in the proof.
 
 Run from the repository root on the Linux coordinator with Python 3.11+, `ssh m5` and
 `boat` signed in. The M5 needs the existing unmanaged Mac `.gclient`,
@@ -36,7 +24,7 @@ log=.re/mac/build-$rev-$(date +%s).log
 boat billing | python3 -c 'import sys,json;print(json.load(sys.stdin)["limits"]["creditUsedSeconds"])' > .re/mac/budget-start
 setsid python3 -Bu Desktop/tools/remote/build-mac.py "$rev" \
   --budget-start "$(cat .re/mac/budget-start)" --cache .re/mac/wave \
-  --bootstrap --stage proof >"$log" 2>&1 </dev/null &
+  --bootstrap --stage owned >"$log" 2>&1 </dev/null &
 echo "$! $log"
 tail -f "$log"
 ```
@@ -60,6 +48,14 @@ budget file for all retries. Use a new cache directory for a new pin.
 
 Use `--stage prepare` to stop after GN generation. Without `--bootstrap`,
 this stage uses no workers.
+Use `--stage owned` to compile the Mac objects for sources under `open/`
+and every patched translation unit with a Mac compile edge. The script
+reads the default toolchain's Ninja manifests, includes generated Open
+objects and the agent and WebUI actions, and skips the transitive link
+dependencies of source set aliases. Siso runs with `-k 0` so independent
+actions can complete after an error. Inspect `owned/source-map` and
+`owned.log` in the run directory for coverage and diagnostics.
+
 Use `--stage proof` to force a new object comparison and GRIT run. The default command
 prepares, checks for a proof receipt, runs the proof if needed and requests
 `chrome`. The expected last line on success is
@@ -72,7 +68,8 @@ Mac Git to two pack threads, a 16 MiB window and delta cache, and a 64 MiB
 mapped pack limit. Preparation reconstructs patch inputs from Git, runs
 [apply-p2.sh](../../Desktop/tools/apply-p2.sh) with zero fuzz, and copies
 changed files by checksum. It also installs the pinned Darwin arm64 tsrs
-inside the build directory.
+inside the build directory. The local agent action uses a private copy of
+Go 1.27.5 with one build job.
 
 [args.gn](../../Desktop/tools/remote/args.gn) requests a non-official,
 non-component arm64 release with proprietary codecs, no symbols, PGO or

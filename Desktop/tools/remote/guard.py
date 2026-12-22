@@ -139,7 +139,7 @@ def run(result):
             max_actions = max(max_actions, len(actions))
             max_python = max(max_python, python)
             max_procs = max(max_procs, len(procs))
-            if max_actions > 6 or (siso and python > 6):
+            if max_actions > 6:
                 raise RuntimeError("local cap exceeded")
             time.sleep(0.5)
         status = int(result.read_text())

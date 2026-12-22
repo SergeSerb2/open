@@ -23,13 +23,20 @@ if [[ ! -x climb/tsrs/tsrs ]]; then
   tar -xzf climb/tsrs.tgz -C climb/tsrs --strip-components=1
 fi
 tsrs --version
+# The Open agent GN action builds a local, dependency-free Go executable.
+if [[ ! -x climb/go/bin/go ]]; then
+  curl -fsSL --retry 3 https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz -o climb/go.tgz
+  echo "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0  climb/go.tgz" | shasum -a 256 -c -
+  tar -xzf climb/go.tgz -C climb go
+fi
+climb/go/bin/go version | grep 'go1.27.5 darwin/arm64'
 # Recreate just the patch inputs from the pinned Git objects. Keep unchanged
 # build inputs (including their mtimes) across Open revisions.
 stage=$(mktemp -d "$PWD/climb/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 paths=(chrome/VERSION)
 while IFS= read -r path; do paths+=("$path"); done < <(
-  sed -n 's|^--- a/||p' "$desktop"/patches/00*-p2-*.patch | sort -u
+  sed -n 's|^--- a/||p' "$desktop"/patches/[0-9]*-p2-*.patch | sort -u
 )
 git -C src archive HEAD -- "${paths[@]}" | tar -xf - -C "$stage"
 GIT_DIR="$PWD/src/.git" bash "$desktop/tools/apply-p2.sh" "$stage"

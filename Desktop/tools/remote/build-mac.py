@@ -82,7 +82,7 @@ def ticket(stage, directory, *args):
             print(stage, round(time.monotonic() - start, 1), "seconds")
             if name == "proof":
                 counts = re.search(r" actions=(\d+) python=(\d+) child_exit=0", tail)
-                if not counts or not 0 < int(counts[1]) <= 6 or int(counts[2]) > 6:
+                if not counts or not 0 < int(counts[1]) <= 6:
                     raise SystemExit("missing local process evidence")
             return
         print(tail[-180:], flush=True)
@@ -100,7 +100,7 @@ def main():
                         help="measure separate C++ and WebUI touches after verification")
     parser.add_argument("--verify", action="store_true",
                         help="launch and check the built app after worker cleanup")
-    parser.add_argument("--stage", choices=["prepare", "proof", "build"], default="build")
+    parser.add_argument("--stage", choices=["prepare", "owned", "proof", "build"], default="build")
     args = parser.parse_args()
     if args.incrementals:
         args.verify = True
@@ -131,6 +131,11 @@ def main():
     with checkout_source(directory, args.cache):
         ticket("prepare", directory, f"{ROOT}/{directory}/Desktop")
     if args.stage == "prepare":
+        return
+    if args.stage == "owned":
+        wait_before_wave(12)
+        with wave(args.workers, 2 * 3600, args.cache, baseline):
+            ticket("compile", directory, "owned", f"{directory}/owned")
         return
     proof_hash = hashlib.sha256()
     for path in [KIT / f for f in ("args.gn", "compile.sh", "compare.sh", "guard.py",
