@@ -631,6 +631,51 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command) {
   return true;
 }
 
+std::string SplitWithNewTab(Panes panes, std::string_view layout) {
+  if (panes.empty())
+    return "invalid-split";
+  auto* source = panes.front();
+  auto* window = source->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(window);
+  const auto& place = OpenTabData::From(source);
+  if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      spaces.little())
+    return "popup";
+  // Reject before NewTab: it replaces a Space blank and changes the selection.
+  for (auto* pane : panes) {
+    const auto& data = OpenTabData::From(pane);
+    if (pane->GetBrowserWindowInterface() != window || !data.Visible(spaces) ||
+        data.parent() || data.kind() != place.kind() ||
+        data.space() != place.space() || data.folder() != place.folder())
+      return "incompatible-tabs";
+  }
+  if (panes.size() >= 4) {
+    spaces.ShowSplitLimit();
+    return "split-limit";
+  }
+  const TabKind kind = place.kind();
+  if (kind == TabKind::kEssential) {
+    if (panes.size() != 1)
+      return "incompatible-tabs";
+    panes = {CopyToSpace(source)};
+  }
+  const auto folder = place.folder();
+  auto* strip = window->GetTabStripModel();
+  auto space_guard = spaces.SetInsertionSpace(
+      kind == TabKind::kEssential ? spaces.active() : place.space());
+  auto* before = strip->GetActiveTab();
+  chrome::NewTab(window, NewTabTypes::kNewTabCommand);
+  auto* created = strip->GetActiveTab();
+  if (!created || created == before || std::ranges::contains(panes, created))
+    return "no-new-tab";
+  if (folder)
+    MoveTabToFolder(created, spaces.FindFolder(*folder));
+  else if (kind == TabKind::kPinned)
+    SetTabKind(created, TabKind::kPinned);
+  panes.push_back(created);
+  return CreateSplit(std::move(panes), layout);
+}
+
 void ToggleSplit(tabs::TabInterface* tab) {
   if (OpenTabData::From(tab).parent()) {
     return;

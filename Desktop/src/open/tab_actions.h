@@ -81,6 +81,9 @@ std::string CreateSplit(
     Panes panes,
     std::string_view layout,
     std::optional<split_tabs::SplitTabId> restore = std::nullopt);
+// Splits `panes` with a new tab. The new tab joins their section and folder. An
+// Essential stays where it is, and its copy in the Space is split.
+std::string SplitWithNewTab(Panes panes, std::string_view layout);
 enum class GlanceCommand { kClose, kExpand, kSplit };
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 // The Peek becomes a normal tab next to its source.

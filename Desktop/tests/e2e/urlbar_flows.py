@@ -364,6 +364,33 @@ class Flows(BrowserFlows):
         assert {p["tab"] for p in split["panes"]} == {t["id"] for t in flatten_tree_tabs(self.tree())}
         assert any(p["tab"] == self.root for p in split["panes"]), split
 
+    def check_split_from_kept_tabs(self):
+        """A pinned tab and a tab in a folder split with a new tab next to them. An Essential splits its copy."""
+        def split(tab):
+            self.call("tab.activate", window=self.window, tab=tab)
+            self.key("Accel+Alt+V")
+            state = wait_until(self.state_split, timeout=5, what="split")
+            panes = [p["tab"] for p in state["panes"]]
+            assert state["layout"] == "vsep" and len(panes) == 2, state
+            return panes, [self.call("tab.get", tab=t) for t in panes]
+
+        for place in ("pinned", "folder"):
+            tab = self.page(f"split-{place}")
+            self.call("tab.set_kind", tab=tab, kind="pinned")
+            folder = self.call("folder.create", tabs=[tab], name="Work")["folder"] if place == "folder" else None
+            panes, tabs = split(tab)
+            assert panes[0] == tab, (place, panes)
+            assert [(t["kind"], t["folder"]) for t in tabs] == [("pinned", folder)] * 2, (place, tabs)
+        essential = self.page("split-essential")
+        self.call("tab.set_kind", tab=essential, kind="essential")
+        panes, tabs = split(essential)
+        assert essential not in panes and {t["kind"] for t in tabs} == {"normal"}, tabs
+        original = self.call("tab.get", tab=essential)
+        assert original["kind"] == "essential" and original["split"] is None, original
+
+    def state_split(self):
+        return self.state()["split"]
+
     def selection(self, newtab):
         def ready():
             state = self.call("page.eval", target={"surface": "sidebar", "window": self.window}, js="""({

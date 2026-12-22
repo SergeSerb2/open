@@ -491,20 +491,7 @@ void RunTabMenuItem(BrowserView* browser_view,
         }
       }
       if (panes.size() < 2) {
-        auto space_guard = spaces.SetInsertionSpace(
-            OpenTabData::From(tab).space());
-        chrome::NewTab(browser, NewTabTypes::kNewTabCommand);
-        auto* created = strip->GetActiveTab();
-        if (created && created != tab) {
-          if (tab->IsPinned()) {
-            if (const auto& folder_id = OpenTabData::From(tab).folder()) {
-              MoveTabToFolder(created, spaces.FindFolder(*folder_id));
-            } else {
-              SetTabKind(created, TabKind::kPinned);
-            }
-          }
-          panes = {tab, created};
-        }
+        SplitWithNewTab({tab}, "vsep");
       }
       if (panes.size() >= 2) {
         CreateSplit(std::move(panes), "vsep");
@@ -2312,25 +2299,12 @@ bool RunAction(Window* window, std::string_view id) {
         panes.push_back(tab);
     if (active->IsSplit())
       panes = SplitPanes(active);
-    if (panes.size() == 1 || id == "new-empty-split-view") {
-      // A Space blank is a strip selection but cannot participate in a
-      // split. Reject it before NewTab replaces it and changes the selection.
-      const auto& spaces = WindowSpaces::From(window);
-      if (window->GetType() != Window::TYPE_NORMAL || panes.empty() ||
-          panes.size() >= 4 || std::ranges::any_of(panes, [&](auto* pane) {
-            const auto& data = OpenTabData::From(pane);
-            return !data.Visible(spaces) || pane->IsPinned() || data.parent();
-          }))
-        return false;
-      chrome::NewTab(window, NewTabTypes::kNewTabCommand);
-      auto* created = strip->GetActiveTab();
-      if (!created || std::ranges::contains(panes, created))
-        return false;
-      panes.push_back(created);
-    }
-    return CreateSplit(panes, id == "split-view-grid"         ? "grid"
-                              : id == "split-view-horizontal" ? "hsep"
-                                                              : "vsep")
+    const auto* layout = id == "split-view-grid"         ? "grid"
+                         : id == "split-view-horizontal" ? "hsep"
+                                                         : "vsep";
+    return (panes.size() == 1 || id == "new-empty-split-view"
+                ? SplitWithNewTab(std::move(panes), layout)
+                : CreateSplit(std::move(panes), layout))
         .empty();
   }
   if (id == "compact-mode-toggle")
