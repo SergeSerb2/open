@@ -30,6 +30,8 @@ export async function openDemo(query, options = {}) {
   return page;
 }
 
+const running = new Set();
+process.on('exit', () => running.forEach(chrome => chrome.kill('SIGKILL')));
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(1));
 
 export async function openPage(path, {root = kRoot, width = 186, height = 700, scale = 1, reducedMotion = false, media = {}} = {}) {
@@ -42,12 +44,15 @@ export async function openPage(path, {root = kRoot, width = 186, height = 700, s
   const profile = mkdtempSync(join(tmpdir(), 'open-webui-'));
   const chrome = spawn(process.env.CHROME, [
     '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run',
+    // Chrome drops a key that comes before the page has drawn its first frame.
+    '--allow-pre-commit-input',
     '--no-default-browser-check', '--no-sandbox', '--use-mock-keychain',
     `--window-size=${Math.max(width, 500)},${height + 100}`,
     ...(process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean), 'about:blank',
   ], {stdio: ['ignore', 'ignore', 'pipe']});
   // A stopped test takes its Chrome along.
-  process.on('exit', () => chrome.kill('SIGKILL'));
+  running.add(chrome);
+  chrome.on('exit', () => running.delete(chrome));
   const exited = new Promise(resolve => chrome.on('exit', resolve));
   const endpoint = await new Promise((resolve, reject) => {
     let log = '';
