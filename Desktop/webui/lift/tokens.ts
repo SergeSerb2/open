@@ -22,6 +22,8 @@ export const DYE = {
 };
 // The stripes before a person picks a color.
 export const STRIPES = [DYE.sky, DYE.sun, DYE.cream, DYE.navy, DYE.red, DYE.green, DYE.cream, DYE.orange];
+// The same balloon in the evening.
+export const EVENING = [DYE.teal, DYE.cream, DYE.violet, DYE.cream, DYE.teal, DYE.sun, DYE.cream, DYE.violet];
 export const CORD = linear('#f3e7cf');
 export const LINE = linear('#f0e2c6');
 export const BRASS = linear('#ffb648');

@@ -1,0 +1,12 @@
+{
+  "mac": {
+    "version": "",
+    "date": "",
+    "bytes": 0,
+    "sha256": "",
+    "needs": "macOS 13 or later on a Mac with Apple silicon",
+    "url": ""
+  },
+  "windows": {"version": "", "date": "", "bytes": 0, "sha256": "", "needs": "", "url": ""},
+  "linux": {"version": "", "date": "", "bytes": 0, "sha256": "", "needs": "", "url": ""}
+}
