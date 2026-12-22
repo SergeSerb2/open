@@ -59,6 +59,9 @@ document.querySelector('#update').onclick = () => setTimeout(() => {
 }, 25);
 </script>"""
 PAGES = {"/next": NEXT, "/paging": PAGING, "/limit": LIMIT, "/dynamic": DYNAMIC,
+         # After a moment the page answers nobody for longer than the wait.
+         "/busy": "<p>steady</p><script>setTimeout(() => { const x = new XMLHttpRequest();"
+                  " x.open('GET', '/hold', false); x.send(); }, 700)</script>",
          "/label": '<button>' + 'x' * 99 + '🦊</button>'}
 
 
@@ -67,6 +70,16 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/hold":
+            time.sleep(12)
+        if self.path == "/slow":
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<p>first part</p>" + b" " * 2000)
+            self.wfile.flush()
+            return time.sleep(22)
         body = PAGES.get(self.path.partition("?")[0], HOME).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -137,6 +150,13 @@ def verify(cli, origin, tmp):
           "snapshot split a surrogate pair")
     check(stream("/limit", ["wait", "outside"], ["wait", "missing"], code=1) ==
           [{"ok": True}, {"error": "wait_timeout"}], "wait in a long page")
+
+    began = time.monotonic()
+    check(stream("/busy", ["wait", "never"], code=1) == [{"error": "wait_timeout"}], "wait on a busy page")
+    check(time.monotonic() - began < 11, "a wait of 5 seconds passed its limit")
+    slow = invoke("--isolated", "run", data=json.dumps(["open", origin + "/slow"]) + '\n["read"]\n').splitlines()
+    check([json.loads(line) for line in slow] == [{"origin": origin, "loading": True}, {"text": "first part"}],
+          f"slow page: {slow}")
 
     update = (["snapshot"], ["click", "@1"], ["wait", "Updated"])
     stale = {"error": "stale_ref"}

@@ -12,9 +12,11 @@ import (
 // them keep their references, and finds what really changed.
 
 var controlEnd = regexp.MustCompile(`\]\(@\d+\)`)
+var hasWords = regexp.MustCompile(`[\pL\pN]`)
 
 // Says what a line is without references and states. `loose` also leaves out
-// everything after its first piece, such as a price.
+// everything after its first piece, such as a price, if that piece names the
+// row. The label of a button does not: every row can have an "Accept".
 type trait struct {
 	key, loose string
 	head       string // Which row it is.
@@ -27,24 +29,33 @@ func (o *outline) traits() []trait {
 		controls[o.controls[i].ref] = &o.controls[i]
 	}
 	out := make([]trait, len(o.lines))
+	above := "" // The nearest line with words of its own.
 	for i, l := range o.lines {
 		t, place, names := &out[i], "", ""
-		text := l.text
+		text, words, sure := l.text, l.text, true
 		for _, end := range controlEnd.FindAllString(l.text, -1) {
 			c := controls[end[2:len(end)-1]]
 			t.refs = append(t.refs, c.ref)
 			if place == "" {
 				place = c.place
 			}
-			names += "\x00" + c.role + " " + c.name
+			names += "\x00" + c.role + " " + c.name + " " + c.target
+			sure = sure && c.target != ""
 			if c.text != "" {
+				words = strings.Replace(words, c.text, "", 1)
 				text = strings.Replace(text, c.text, "["+c.role+" "+c.name+"]", 1)
 			}
 		}
 		text = bare(text)
-		t.key = place + "\x00" + text
 		t.head = place + "\x00" + head(text)
-		if t.head != t.key {
+		t.key = place + "\x00" + text + names
+		if hasWords.MatchString(words) {
+			above = text
+		} else if !sure {
+			t.key += "\x00" + above
+		}
+		first := strings.HasPrefix(strings.TrimPrefix(text, "- "), "[")
+		if head(text) != text && (!first || len(t.refs) > 0 && controls[t.refs[0]].target != "") {
 			t.loose = t.head + names
 		}
 	}
@@ -167,8 +178,9 @@ func (o *outline) inherit(old *outline) map[string]string {
 		for _, l := range o.lines {
 			if len(l.items) > 1 {
 				for _, end := range controlEnd.FindAllString(l.text, -1) {
-					c := controls[end[2:len(end)-1]]
-					ids, refs = append(ids, c.place+"\x00"+c.role+" "+c.name), append(refs, c.ref)
+					if c := controls[end[2:len(end)-1]]; c.target != "" {
+						ids, refs = append(ids, c.place+"\x00"+c.role+" "+c.name+" "+c.target), append(refs, c.ref)
+					}
 				}
 			}
 		}

@@ -24,6 +24,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "open/agents/guard.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
@@ -51,7 +52,7 @@ constexpr Command kCommands[] = {
     {"close", Level::kRead},     {"tree", Level::kRead},
     {"node", Level::kRead},      {"value", Level::kRead},
     {"scroll", Level::kRead},    {"shot", Level::kRead},
-    {"site", Level::kRead},      {"click", Level::kInteract},
+    {"site", Level::kInteract},  {"click", Level::kInteract},
     {"type", Level::kInteract},  {"key", Level::kInteract},
     {"select", Level::kInteract}, {"download", Level::kInteract},
     {"upload", Level::kInteract}, {"call", Level::kInteract},
@@ -100,8 +101,16 @@ class Arrival : public content::WebContentsObserver {
   Arrival(content::WebContents* contents, Done done)
       : content::WebContentsObserver(contents), done_(std::move(done)) {
     limit_.Start(FROM_HERE, base::Seconds(20),
-                 base::BindOnce(&Arrival::Finish, base::Unretained(this),
-                                std::string()));
+                 base::BindOnce(&Arrival::OnLimit, base::Unretained(this)));
+  }
+
+  // A page that still loads is useful to the agent. Describe() says so.
+  void OnLimit() {
+    if (committed_) {
+      return Finish("");
+    }
+    web_contents()->Stop();  // The tab stays where it was.
+    Finish("navigation_failed");
   }
 
   void DidFinishNavigation(content::NavigationHandle* handle) override {
@@ -158,10 +167,14 @@ void Session::OnLine(std::string line) {
   if (ended_) {
     return;
   }
-  if (waiting_.size() >= kMaxWaiting) {
+  auto request = base::JSONReader::ReadDict(line, base::JSON_PARSE_RFC);
+  if (!request || waiting_.size() >= kMaxWaiting) {
     return End();
   }
-  waiting_.push_back(std::move(line));
+  if (Text(*request, "cmd") == "cancel") {
+    return Cancel(request->FindInt("id").value_or(0), /*pressed=*/false);
+  }
+  waiting_.push_back(std::move(*request));
   Next();
 }
 
@@ -169,17 +182,16 @@ void Session::Next() {
   if (busy_ || ended_ || waiting_.empty()) {
     return;
   }
-  auto request =
-      base::JSONReader::ReadDict(waiting_.front(), base::JSON_PARSE_RFC);
+  const Dict request = std::move(waiting_.front());
   waiting_.pop_front();
-  const auto id = request ? request->FindInt("id") : std::nullopt;
-  const auto* command = request ? request->FindString("cmd") : nullptr;
+  const auto id = request.FindInt("id");
+  const auto* command = request.FindString("cmd");
   if (!id || !command) {
     return End();
   }
   busy_ = true;
   command_ = *id;
-  const auto* given = request->FindDict("args");
+  const auto* given = request.FindDict("args");
   const Dict args = given ? given->Clone() : Dict();
   Reply reply =
       base::BindOnce(&Session::Respond, weak_.GetWeakPtr(), *id);
@@ -192,7 +204,47 @@ void Session::Next() {
   }
 }
 
+// Nobody waits for the running command any more. This only takes back: it
+// closes the command's question and refuses what waited for the answer.
+void Session::Cancel(int id, bool pressed) {
+  if (!Runs(id)) {
+    return;
+  }
+  if (greeting_) {
+    ClosePrompt();
+    return std::move(greeting_).Run(base::unexpected("cancelled"));
+  }
+  if (!allowed_) {
+    return;  // The person just said yes. The answer has the key.
+  }
+  const auto page = pages_.find(target_);
+  if (page != pages_.end() && page->second->pressing() && !pressed) {
+    // What reached the page is not undone, so the button also goes up.
+    content::GetUIThreadTaskRunner({})->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&Session::Cancel, weak_.GetWeakPtr(), id,
+                       /*pressed=*/true),
+        base::Milliseconds(100));
+    return;
+  }
+  if (auto* tab = FindTab(target_)) {
+    // Another agent's question in this tab stays.
+    auto* control = Control::FromWebContents(tab->GetContents());
+    if (control && control->AsksFor(*this)) {
+      control->Refuse("cancelled");
+      TakeRefusal();  // The next command has nothing to do with it.
+    }
+  }
+  if (page != pages_.end()) {
+    page->second->Fail("cancelled");
+  }
+  Respond(id, base::unexpected("cancelled"));
+}
+
 void Session::Respond(int id, State result) {
+  if (!Runs(id)) {
+    return;  // It was cancelled.
+  }
   Dict message;
   message.Set("id", id);
   if (result.has_value()) {
@@ -238,12 +290,30 @@ void Session::Hello(const Dict& args, Reply reply) {
     return End();
   }
   greeting_ = std::move(reply);
-  const std::string key = Text(args, "key");
-  const std::string hash = key.empty() ? "" : HashKey(key);
-  for (Profile* profile :
-       g_browser_process->profile_manager()->GetLoadedProfiles()) {
+  // A greeting without an answer can come before this one.
+  id_.clear();
+  profile_.reset();
+  // Each profile gave its own key.
+  std::vector<std::string> hashes;
+  if (const auto* keys = args.FindList("keys")) {
+    for (const auto& key : *keys) {
+      if (key.is_string()) {
+        hashes.push_back(HashKey(key.GetString()));
+      }
+    }
+  }
+  auto* window = FindWindow(nullptr);
+  auto profiles = g_browser_process->profile_manager()->GetLoadedProfiles();
+  if (window) {
+    // An agent can have a key for each profile. The one in front counts.
+    std::ranges::stable_partition(profiles, [&](Profile* profile) {
+      return profile == window->GetProfile();
+    });
+  }
+  for (Profile* profile : profiles) {
     for (const auto& entry : LoadAll(profile)) {
-      if (entry.blocked() || entry.key != hash) {
+      if (entry.blocked() ||
+          !std::ranges::contains(hashes, entry.key)) {
         continue;
       }
       if (entry.level == Level::kOff) {
@@ -260,16 +330,23 @@ void Session::Hello(const Dict& args, Reply reply) {
       return Enqueue(base::BindOnce(&Session::Ask, weak_.GetWeakPtr()));
     }
   }
-  auto* window = FindWindow(nullptr);
   if (!window) {
     return std::move(greeting_).Run(base::unexpected("no_window"));
   }
   profile_ = window->GetProfile()->GetWeakPtr();
   const std::string program = link_->program().AsUTF8Unsafe();
   const std::string parent = link_->parent_program().AsUTF8Unsafe();
+  // Many agents run in the same program, such as node. One refusal blocks one
+  // name there, and a second one blocks them all.
+  // Without both paths nobody knows which program it is.
+  int refusals = 0;
   for (const auto& entry : LoadAll(profile_.get())) {
-    if (entry.blocked() && entry.program == program &&
-        entry.parent == parent) {
+    if (entry.blocked() && !program.empty() && !parent.empty() &&
+        entry.program == program && entry.parent == parent &&
+        (LookAlike(entry.name, name_) ||
+         // Without the number that Ask() gives to a name in use.
+         LookAlike(entry.name.substr(0, entry.name.rfind(" (")), name_) ||
+         ++refusals == 2)) {
       return std::move(greeting_).Run(base::unexpected("not_allowed"));
     }
   }
@@ -281,6 +358,9 @@ void Session::Hello(const Dict& args, Reply reply) {
 }
 
 void Session::Ask(base::ScopedClosureRunner turn) {
+  if (!greeting_) {
+    return;  // It was cancelled.
+  }
   auto* window = Window();
   if (!window) {
     return std::move(greeting_).Run(base::unexpected("no_window"));
@@ -335,7 +415,13 @@ void Session::Ask(base::ScopedClosureRunner turn) {
 }
 
 void Session::OnAnswer(Answer answer) {
+  if (!greeting_) {
+    return;  // It was cancelled.
+  }
   ClosePrompt();
+  if (!profile_) {
+    return End();
+  }
   if (!answer.given) {
     return std::move(greeting_).Run(base::unexpected("no_answer"));
   }
@@ -354,8 +440,15 @@ void Session::OnAnswer(Answer answer) {
   if (!key.empty()) {
     entry.key = HashKey(key);
   }
-  Save(profile_.get(), entry);
+  // Without both paths, a block would hit any other unknown program.
+  if (answer.allowed || known ||
+      (!entry.program.empty() && !entry.parent.empty())) {
+    Save(profile_.get(), entry);
+  }
   if (answer.allowed) {
+    if (entry.level > Level::kRead) {
+      RestartWorkers(profile_.get());
+    }
     id_ = entry.id;
     return Welcome(key, std::move(greeting_));
   }
@@ -367,9 +460,7 @@ void Session::OnAnswer(Answer answer) {
 
 void Session::ClosePrompt() {
   if (prompt_) {
-    // The dialog can be on the stack.
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(prompt_));
+    Prompt::End(std::move(prompt_));
     turn_.RunAndReset();
   }
 }
@@ -480,6 +571,12 @@ std::vector<Control*> Session::Paused() const {
   return paused;
 }
 
+void Session::Lower() {
+  for (const auto& page : pages_) {
+    page.second->Fail(MayAct() ? "needs_full" : "needs_interact");
+  }
+}
+
 void Session::Continue() {
   for (auto* control : Paused()) {
     control->Continue();
@@ -533,14 +630,15 @@ void Session::Dispatch(const std::string& command,
   if (std::string refusal = TakeRefusal(); !refusal.empty()) {
     return std::move(reply).Run(base::unexpected(std::move(refusal)));
   }
+  const std::string id = Text(args, "tab");
+  target_ = id;
   if (command == "tabs") {
     return ListTabs(std::move(reply));
   }
-  if (command == "open") {
-    return Open(args, std::move(reply));
-  }
-  const std::string id = Text(args, "tab");
   auto* tab = FindTab(id);
+  if (command == "open" && id.empty()) {
+    return Open(nullptr, args, std::move(reply));
+  }
   if (!tab) {
     return std::move(reply).Run(base::unexpected("no_tab"));
   }
@@ -548,12 +646,24 @@ void Session::Dispatch(const std::string& command,
     return std::move(reply).Run(Describe(tab));
   }
   auto* contents = tab->GetContents();
-  // The agent does nothing else in a tab that waits for the person.
-  if (auto& control = Control::For(contents); control.asking()) {
-    ShowWaiting();
-    return control.WhenAnswered(base::BindOnce(
-        &Session::Dispatch, weak_.GetWeakPtr(), command, args.Clone(),
+  // Nothing else happens in a tab that waits for the person, or where another
+  // agent's command runs.
+  if (auto& control = Control::For(contents); control.Busy(*this)) {
+    if (control.asking()) {
+      ShowWaiting();
+    }
+    return control.WhenFree(base::BindOnce(
+        [](base::WeakPtr<Session> session, int id, std::string command,
+           Dict args, Reply reply) {
+          if (session && session->Runs(id)) {
+            session->Dispatch(command, args, std::move(reply));
+          }
+        },
+        weak_.GetWeakPtr(), command_, command, args.Clone(),
         std::move(reply)));
+  }
+  if (command == "open") {
+    return Open(tab, args, std::move(reply));
   }
   auto& page = pages_[id];
   if (!page || page->web_contents() != contents) {
@@ -581,15 +691,23 @@ void Session::Dispatch(const std::string& command,
                   }
                   std::move(reply).Run(std::move(result));
                 },
-                weak_.GetWeakPtr(), id, known->level == Level::kInteract,
+                // What a page tool returns is something to read.
+                weak_.GetWeakPtr(), id,
+                known->level == Level::kInteract && command != "call",
                 std::move(reply)));
 }
 
-Dict Session::Describe(ModelTab* tab) const {
+Session::State Session::Describe(ModelTab* tab) const {
   auto* contents = tab->GetContents();
+  if (!IsWebPage(contents->GetLastCommittedURL()) &&
+      !contents->GetLastCommittedURL().IsAboutBlank()) {
+    return base::unexpected("unsupported_page");
+  }
   Dict state;
   state.Set("tab", OpenTabData::Id(tab));
-  state.Set("url", contents->GetVisibleURL().spec());
+  // Never the address of a page that is still on its way.
+  const GURL& url = contents->GetLastCommittedURL();
+  state.Set("url", url.IsAboutBlank() ? std::string() : url.spec());
   state.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
   state.Set("loading", contents->IsLoading());
   const auto& space = OpenTabData::From(tab).space();
@@ -608,25 +726,23 @@ void Session::ListTabs(Reply reply) {
       if (!InScope(tab)) {
         continue;
       }
-      if (IsWebPage(tab->GetContents()->GetVisibleURL())) {
-        list.Append(Describe(tab));
+      if (!IsWebPage(tab->GetContents()->GetVisibleURL())) {
+        continue;
+      }
+      if (State state = Describe(tab); state.has_value()) {
+        list.Append(std::move(*state));
       }
     }
   }
   std::move(reply).Run(Dict().Set("tabs", std::move(list)));
 }
 
-void Session::Open(const Dict& args, Reply reply) {
+void Session::Open(ModelTab* tab, const Dict& args, Reply reply) {
   const std::string text = Text(args, "url");
   const GURL url(text);
   if (!url.is_valid() || !IsWebPage(url) || text.size() > kMaxUrl ||
       url.has_username() || url.has_password()) {
     return std::move(reply).Run(base::unexpected("blocked_url"));
-  }
-  const std::string id = Text(args, "tab");
-  ModelTab* tab = nullptr;
-  if (!id.empty() && !(tab = FindTab(id))) {
-    return std::move(reply).Run(base::unexpected("no_tab"));
   }
   if (tab && !Control::For(tab->GetContents()).Take(*this)) {
     return std::move(reply).Run(base::unexpected("paused"));

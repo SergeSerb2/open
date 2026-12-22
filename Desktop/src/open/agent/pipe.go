@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -30,6 +33,22 @@ type pipe struct {
 	messages      chan message
 	id            int
 	event         func(message)
+	job           job
+}
+
+// A job is one call of a tool. The client can cancel it.
+type job struct {
+	context.Context
+	end time.Time // One limit for all its requests. Zero: each has its own.
+}
+
+var noJob = job{Context: context.Background()}
+
+func (j job) limit(usual time.Duration) time.Duration {
+	if j.end.IsZero() {
+		return usual
+	}
+	return time.Until(j.end)
 }
 
 func launch(event func(message)) (*pipe, error) {
@@ -44,7 +63,7 @@ func launch(event func(message)) (*pipe, error) {
 	if err != nil {
 		return nil, fault{code: "profile_unavailable"}
 	}
-	p := &pipe{dir: dir, event: event, messages: make(chan message, 64)}
+	p := &pipe{dir: dir, event: event, messages: make(chan message, 64), job: noJob}
 	started := false
 	defer func() {
 		if !started {
@@ -78,7 +97,7 @@ func launch(event func(message)) (*pipe, error) {
 		defer close(p.messages)
 		in := bufio.NewReaderSize(read, 1<<16)
 		for {
-			data, err := in.ReadBytes(0)
+			data, err := readTo(in, 0, mostBytes)
 			if err != nil {
 				return
 			}
@@ -90,6 +109,24 @@ func launch(event func(message)) (*pipe, error) {
 		}
 	}()
 	return p, nil
+}
+
+// The longest message of a browser. The biggest real pages stay far below it.
+const mostBytes = 256 << 20
+
+// Reads up to the end mark, which is a part of the result.
+func readTo(in *bufio.Reader, end byte, limit int) ([]byte, error) {
+	var parts [][]byte
+	for size := 0; ; {
+		part, err := in.ReadSlice(end)
+		if size += len(part); size > limit {
+			return nil, errors.New("message too long")
+		}
+		if err != bufio.ErrBufferFull {
+			return slices.Concat(append(parts, part)...), err
+		}
+		parts = append(parts, bytes.Clone(part))
+	}
 }
 
 func (p *pipe) close() error {
@@ -130,8 +167,13 @@ func (p *pipe) send(session, method string, params object) (int, error) {
 	return p.id, nil
 }
 
-// Handles events until done reports true or the time is over.
+// Handles events until done reports true, the time is over, or the client
+// cancels the call.
 func (p *pipe) wait(limit time.Duration, done func(*message) bool) error {
+	return p.await(p.job, limit, done)
+}
+
+func (p *pipe) await(j job, limit time.Duration, done func(*message) bool) error {
 	timeout := time.NewTimer(limit)
 	defer timeout.Stop()
 	for {
@@ -147,7 +189,9 @@ func (p *pipe) wait(limit time.Duration, done func(*message) bool) error {
 				return nil
 			}
 		case <-timeout.C:
-			return fault{code: "timeout"}
+			return errTimeout
+		case <-j.Done():
+			return errCancelled
 		}
 	}
 }
@@ -164,8 +208,16 @@ func (p *pipe) fetch(session, method string, params object, result any) error {
 	if err != nil {
 		return err
 	}
-	ok := false
-	err = p.wait(20*time.Second, func(m *message) bool {
+	j, ok := p.job, false
+	if session == "" {
+		// The browser itself answers at once. Without the answer a new tab
+		// would be lost.
+		j = noJob
+	}
+	err = p.await(j, j.limit(20*time.Second), func(m *message) bool {
+		if m.Method == "Target.detachedFromTarget" && str(m.Params, "sessionId") == session {
+			return true // The page closed. No answer comes.
+		}
 		if m.ID != id {
 			return false
 		}

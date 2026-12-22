@@ -8,7 +8,7 @@
  #include "base/base_switches.h"
  #include "base/byte_size.h"
  #include "base/check.h"
-@@ -5928,6 +5929,7 @@
+@@ -5928,6 +5929,7 @@ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
    open_desktop::MaybeAddSpaceRoutingThrottle(registry);
@@ -16,7 +16,18 @@
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -7082,6 +7084,8 @@
+@@ -6552,6 +6554,10 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
+     result.push_back(std::move(contextual_tasks_throttle));
+   }
+ 
++  if (auto agent_throttle = open_desktop::agents::MaybeStopFetchLater(
++          browser_context, frame_tree_node_id)) {
++    result.push_back(std::move(agent_throttle));
++  }
+   return result;
+ }
+ 
+@@ -7082,6 +7088,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
      bool is_for_network_service) {
@@ -25,6 +36,42 @@
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+@@ -7258,6 +7266,9 @@ ChromeContentBrowserClient::
+ bool ChromeContentBrowserClient::WillInterceptWebSocket(
+     content::RenderFrameHost* frame,
+     content::BrowserContext* browser_context) {
++  if (open_desktop::agents::ChecksConnections(frame)) {
++    return true;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   if (!frame) {
+     return false;
+@@ -7300,6 +7311,9 @@ void ChromeContentBrowserClient::CreateWebSocket(
+     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+         handshake_client,
+     content::ContentBrowserClient::WebSocketOptions options) {
++  if (open_desktop::agents::StopsConnection(frame, url)) {
++    return;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   // TODO(crbug.com/40195467): Request w/o a frame also should be proxied.
+   if (!frame) {
+@@ -7324,6 +7338,15 @@ void ChromeContentBrowserClient::WillCreateWebTransport(
+     mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
+         handshake_client,
+     WillCreateWebTransportCallback callback) {
++  if (open_desktop::agents::StopsConnection(
++          content::RenderFrameHost::FromID(process_id, frame_routing_id),
++          url)) {
++    std::move(callback).Run(
++        std::move(handshake_client),
++        network::mojom::WebTransportError::New(net::ERR_BLOCKED_BY_CLIENT, 0,
++                                               std::string(), false));
++    return;
++  }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+   // TODO(crbug.com/40195467): Add a unit test which calls
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
 @@ -3,6 +3,7 @@
@@ -35,7 +82,7 @@
  #include "open/tab_actions.h"
  #include "open/space_routing.h"
  #include "open/little_window.h"
-@@ -705,6 +706,8 @@
+@@ -705,6 +706,8 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
    TRACE_EVENT1("navigation", "chrome::Navigate", "disposition",
                 params->disposition);
    CHECK(params);
