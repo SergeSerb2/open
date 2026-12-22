@@ -6,6 +6,7 @@ Run downloads_flows.py --open-binary /path/to/chrome [flow ...].
 from __future__ import annotations
 
 import argparse
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
 import sys
@@ -74,6 +75,7 @@ class DownloadFixtureServer:
         self._gates: dict[str, DownloadGate] = {}
         self._fail_hits: dict[str, int] = {}
         self._retry_hits: dict[str, int] = {}
+        self.allow_retry = threading.Event()
         self._fast_completed: set[str] = set()
         outer = self
 
@@ -255,6 +257,11 @@ class DownloadFixtureServer:
                     with outer._lock:
                         hits = outer._retry_hits.get(key, 0) + 1
                         outer._retry_hits[key] = hits
+                    # Chromium automatically resumes a truncated response.
+                    # Refuse those requests until the test clicks Retry.
+                    if hits > 1 and not outer.allow_retry.is_set():
+                        self.send_error(403)
+                        return
                     if hits == 1:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/octet-stream")
@@ -396,11 +403,16 @@ class Flows:
 
         def new_window():
             for row in self.call("window.list"):
-                if row["id"] not in before and row.get("active_tab"):
+                if row["id"] not in before:
                     return row["id"]
             return None
 
         private = wait_until(new_window, timeout=10, what="Private window open")
+        wait_until(
+            lambda: self.call("ui.state", window=private)["start_page"]["private_note"],
+            timeout=10,
+            what="Private start page",
+        )
         wait_until(
             lambda: self.call("ui.state", window=private)["sidebar"]["visible"],
             timeout=10,
@@ -641,7 +653,7 @@ class Flows:
 
     def check_failure_retry_and_seen_while_open(self):
         """Item 7: failure dot, retry acknowledges failed item, results while Downloads open count as seen."""
-        self.start_download("/retryable/flaky", "flaky.bin")
+        tab = self.start_download("/retryable/flaky", "flaky.bin")
         failed = wait_until(
             lambda: (s := self.read_library())
             and s["ring"] is None
@@ -679,6 +691,7 @@ class Flows:
             timeout=10,
             what="retry button visible",
         )
+        self.dl.allow_retry.set()
         self.call(
             "input.click",
             window=self.window,
@@ -701,12 +714,26 @@ class Flows:
         assert after_retry["badge"] is None, after_retry
 
         # A new failure that arrives while Downloads is visible also counts as seen.
-        self.start_download("/fail/seenfail", "seenfail.bin")
+        # Switching tabs dismisses the Library. Use the same fixture page.
+        self.call("downloads.allow_automatic", window=self.window, url=self.dl.origin)
+        self.call(
+            "page.eval",
+            target={"tab": tab},
+            js="""(() => {
+              const link = document.getElementById('dl');
+              link.href = '/fail/seenfail';
+              link.download = 'seenfail.bin';
+              link.click();
+              return true;
+            })()""",
+        )
         wait_until(
             lambda: self.call(
                 "page.eval",
                 target={"surface": "library", "window": self.window},
-                js="document.body.innerText.includes('seenfail.bin')",
+                js="""[...document.querySelectorAll('.download-row')].some(row =>
+                      row.innerText.includes('seenfail.bin') &&
+                      row.querySelector('.dl-badge')?.dataset.state === 'interrupted')""",
             ),
             timeout=15,
             what="seenfail row appeared in open Downloads",
@@ -1303,10 +1330,19 @@ def main() -> int:
         browser = OpenBackend(
             args.open_binary,
             extra_args=extra_args,
+            # The unknown-size test checks the real 1.2 s CSS animation.
+            omit_args=("--force-prefers-reduced-motion",) if name == "unknown_size" else (),
             fixture_origin=fixtures.origin,
             log_dir=args.out_dir / name,
         )
         try:
+            downloads = browser.profile_dir / "TestDownloads"
+            downloads.mkdir()
+            prefs = browser.profile_dir / "Default" / "Preferences"
+            prefs.parent.mkdir(exist_ok=True)
+            with prefs.open("x") as f:
+                json.dump({"download": {"default_directory": str(downloads),
+                                       "prompt_for_download": False}}, f)
             browser.launch()
             flow(Flows(browser, fixtures, dl_server))
             print(name, "PASS", flush=True)
