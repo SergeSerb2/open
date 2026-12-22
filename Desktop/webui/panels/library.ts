@@ -229,7 +229,6 @@ const localCollapsedFolders = new Map<string, boolean>();
 let routingQuery = '';
 let routingDraft: RoutingDraft | null = null;
 let confirmAction: (() => void) | null = null;
-let creatingSpaceOpen = false;
 let renamingSpaceId = '';
 let draggingTabId = '';
 let draggingSpaceId = '';
@@ -300,9 +299,8 @@ document.addEventListener('keydown', (ev) => {
     renderSection(true);
     return;
   }
-  if (creatingSpaceOpen || renamingSpaceId) {
+  if (renamingSpaceId) {
     ev.preventDefault();
-    creatingSpaceOpen = false;
     renamingSpaceId = '';
     renderSection(true);
     return;
@@ -1413,34 +1411,10 @@ function buildSpacesShell(): void {
   const newBtn = el('button', 'pill-btn primary-btn', '+ New Space');
   newBtn.id = 'spaces-new-btn';
   newBtn.type = 'button';
-  newBtn.addEventListener('click', () => {
-    creatingSpaceOpen = !creatingSpaceOpen;
-    updateSpacesView();
-  });
+  newBtn.addEventListener('click', () => void runCommand(handler, 'spaces.new', {}));
   titleRow.appendChild(newBtn);
 
-  const createRow = el('form', 'search-row');
-  createRow.id = 'spaces-create-form';
-  createRow.hidden = true;
-  const createInput = document.createElement('input');
-  createInput.id = 'spaces-create-input';
-  createInput.className = 'form-input';
-  createInput.placeholder = 'New Space name';
-  const createSave = el('button', 'pill-btn primary-btn', 'Create');
-  createSave.id = 'spaces-create-save';
-  createSave.type = 'submit';
-  createRow.append(createInput, createSave);
-  createRow.addEventListener('submit', (ev) => {
-    ev.preventDefault();
-    const name = createInput.value.trim();
-    if (!name)
-      return;
-    creatingSpaceOpen = false;
-    createInput.value = '';
-    void runCommand(handler, 'spaces.create', {name});
-  });
-
-  header.append(titleRow, createRow);
+  header.append(titleRow);
 
   const board = el('div', 'spaces-board');
   board.id = 'spaces-board';
@@ -1598,10 +1572,6 @@ function renderSpacePinnedNode(
 function updateSpacesView(): void {
   if (!currentPayload?.spaces)
     return;
-  const createForm = document.getElementById('spaces-create-form');
-  if (createForm)
-    createForm.hidden = !creatingSpaceOpen;
-
   const board = document.getElementById('spaces-board');
   if (!board)
     return;

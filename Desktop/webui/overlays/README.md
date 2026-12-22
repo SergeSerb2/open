@@ -24,7 +24,7 @@ asset, or Nucleo icon is copied; all SVG glyphs are our own.
 | Path | License | Purpose |
 | --- | --- | --- |
 | `urlbar/{urlbar.css,main.ts,model.ts,render.ts}` | Open | Panel, words and glyphs, DOM renderer with row reuse. |
-| `toast/toast.css` | MPL-2.0 | Corner toast container, gradient pill, shortcut keycap badge, raised action button, enter/reuse/exit keyframes (`zen-popup.css`, `zen-buttons.css`, `zen-tokens.css`, `ZenToasts.mjs`). |
+| `toast/toast.css` | MPL-2.0 | Corner toast container, pill, shortcut keycap badge, raised action button, enter/reuse/exit keyframes (`zen-popup.css`, `zen-buttons.css`, `zen-tokens.css`, `ZenToasts.mjs`). |
 | `toast/{model,render,demo}.ts`, `demo.{html,css}`, `tsconfig.json` | Open | Toast model, DOM renderer with in-place reuse pulse, standalone fixture demo. |
 
 ## Browser integration on macOS

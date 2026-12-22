@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "open/space_theme.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/models/image_model.h"
 
@@ -35,13 +36,20 @@ inline constexpr int kSplitPaneHeaderHeight = 34;
 inline constexpr float kContentCardRadius = 5.0f;
 
 bool IsDarkTheme(const ui::NativeTheme* theme);
+SkColor ThemeColor(const space_theme::Role& role,
+                   bool dark,
+                   double strength = 1);
 SkColor WindowBgColor(bool dark);
+// Text and icons that are not the main thing to read.
+SkColor QuietInkColor(bool dark);
 // The window fill: the active Space's color, or the step of the sidebar's
 // current Space swipe. `changed` runs when it changes.
 SkColor FrameColor(BrowserWindowInterface* window, bool dark);
 base::CallbackListSubscription ObserveFrameColor(BrowserWindowInterface* window,
                                                  base::RepeatingClosure changed);
-SkColor UrlbarPillColor(bool dark, bool hovered);
+SkColor UrlbarPillColor(BrowserWindowInterface* window,
+                        bool dark,
+                        bool hovered);
 SkColor SplitActiveOutlineColor(bool dark);
 
 std::unique_ptr<views::Background> CreateWindowFrameBackground(

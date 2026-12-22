@@ -231,6 +231,12 @@ class SidebarUI::Handler
     }
   }
 
+  void NewSpace() {
+    if (page_.is_bound()) {
+      page_->EditSpace(nullptr);
+    }
+  }
+
   void BeginTabEdit(const std::string& id, bool new_folder) {
     if (page_.is_bound())
       page_->BeginTabEdit(id, new_folder);
@@ -1102,17 +1108,17 @@ class SidebarUI::Handler
     std::move(done).Run(delegate != nullptr);
   }
 
-  void CreateNew() override {
-    if (page_.is_bound()) {
-      page_->EditSpace(nullptr);
-    }
-  }
+  void CreateNew() override { NewSpace(); }
 
   void CreateSpace(const std::string& name,
-                   const std::optional<std::string>& icon) override {
+                   const std::optional<std::string>& icon,
+                   uint32_t color) override {
     if (window_ && ValidSpace(name, icon) && !Refuses() &&
         !window_->GetProfile()->IsOffTheRecord()) {
       auto id = spaces().Create(window_.get(), name, icon);
+      auto* space = spaces().Find(id);
+      space->theme_json = SpaceTheme(color);
+      spaces().UpdateSpace(window_.get(), *space);
       SwitchSpace(id);
     }
   }
@@ -1349,6 +1355,11 @@ void SidebarUI::SetPresentation(bool card, bool concealed) {
   if (handler_) {
     handler_->SetPresentation(card, concealed);
   }
+}
+
+void SidebarUI::NewSpace() {
+  if (handler_)
+    handler_->NewSpace();
 }
 
 void SidebarUI::BeginTabEdit(const std::string& id, bool new_folder) {

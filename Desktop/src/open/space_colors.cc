@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "open/tab_data.h"
@@ -40,6 +41,18 @@ std::optional<space_theme::Colors> SpaceColors(const Space& space) {
         channels, theme->FindDouble("opacity").value_or(0.5), kMinOpacity);
   }
   return std::nullopt;
+}
+
+std::string SpaceTheme(uint32_t rgb) {
+  auto color = base::DictValue().Set("isPrimary", true).Set(
+      "c", base::ListValue()
+               .Append(static_cast<int>(rgb >> 16 & 255))
+               .Append(static_cast<int>(rgb >> 8 & 255))
+               .Append(static_cast<int>(rgb & 255)));
+  return base::WriteJson(
+             base::DictValue().Set("gradientColors",
+                                   base::ListValue().Append(std::move(color))))
+      .value();
 }
 
 }  // namespace open_desktop

@@ -66,3 +66,27 @@
  
    shadow_frame_ = AddChildView(std::make_unique<ShadowFrameView>(
        kExpandOnHoverShadowElevation, kExpandOnHoverShadowAlpha));
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -1560,6 +1560,11 @@
+ void LocationBarView::RefreshBackground() {
+   if (browser_ && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+       !is_popup_mode_) {
++    if (!open_frame_color_) {
++      open_frame_color_ = open_desktop::ObserveFrameColor(
++          browser_, base::BindRepeating(&LocationBarView::RefreshBackground,
++                                        base::Unretained(this)));
++    }
+     const bool dark = open_desktop::IsDarkTheme(GetNativeTheme());
+     const bool floating = open_desktop::IsFloatingUrlbarOpen(browser_);
+     const bool hovered = open_hovered_ && !floating;
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -640,6 +640,7 @@
+ 
+   raw_ptr<views::View> open_trailing_controls_ = nullptr;
+   bool open_hovered_ = false;
++  base::CallbackListSubscription open_frame_color_;
+ 
+   // Animation to change whole location bar background color on hover.
+   gfx::SlideAnimation hover_animation_{this};
