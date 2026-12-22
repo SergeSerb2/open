@@ -479,15 +479,8 @@ class TabMenu : public MenuBase {
     } else if (id == "bookmark") {
       ActivateInWindow(browser, tab);
       chrome::ExecuteCommand(browser, IDC_BOOKMARK_THIS_TAB);
-    } else if (id == "move-start" && owner_index != TabStripModel::kNoTab) {
-      int to = owner_spaces.ConstrainIndex(*owner_strip, tab, 0, owner_index);
-      if (to != owner_index)
-        owner_strip->MoveWebContentsAt(owner_index, to, false);
-    } else if (id == "move-end" && owner_index != TabStripModel::kNoTab) {
-      int to = owner_spaces.ConstrainIndex(*owner_strip, tab,
-                                           owner_strip->count(), owner_index);
-      if (to != owner_index)
-        owner_strip->MoveWebContentsAt(owner_index, to, false);
+    } else if (id == "move-start" || id == "move-end") {
+      MoveToEdge(tab, /*first=*/id == "move-start");
     } else if (id == "move-new-window") {
       if (auto* created = chrome::OpenEmptyWindow(browser->GetProfile(), false)) {
         ActivateInWindow(created, tab);

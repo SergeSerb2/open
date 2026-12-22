@@ -80,6 +80,7 @@
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/shortcuts.h"
+#include "open/sidebar_store.h"
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
@@ -190,6 +191,8 @@ constexpr Command kCommands[] = {
     {"extensions.open_popup", "id:s window:i"},
     {"tab.set_kind", "tab:s kind:s"},
     {"tab.move", "tab:s space:s"},
+    {"sidebar.move",
+     "window:i ids:l section:s space:s? folder:s? neighbor:s? before:b?"},
     {"split.create", "tabs:l layout:s"},
     {"space.create", "window:i name:s icon:s? container:s?"},
     {"space.activate", "window:i space:s"},
@@ -1772,6 +1775,37 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "window.list") {
     return std::move(reply).Run(Success(Value(Windows())));
   }
+  if (cmd == "sidebar.move") {
+    auto* window = FindWindow(*args.FindInt("window"));
+    if (!window)
+      return std::move(reply).Run(Error("no_such_window", "sidebar.move"));
+    std::vector<std::string> ids;
+    for (const auto& id : *args.FindList("ids")) {
+      if (!id.is_string())
+        return std::move(reply).Run(Error("invalid_args", "Invalid ID"));
+      ids.push_back(id.GetString());
+    }
+    auto text = [&](std::string_view key) {
+      const auto* value = args.FindString(key);
+      return value ? *value : std::string();
+    };
+    const auto section = text("section");
+    if (section != "essential" && section != "pinned" && section != "normal")
+      return std::move(reply).Run(Error("invalid_args", "Invalid section"));
+    auto reason = MoveItems(
+        window, ids,
+        {.section = section == "essential" ? TabKind::kEssential
+                    : section == "pinned"  ? TabKind::kPinned
+                                           : TabKind::kNormal,
+         .space = text("space"),
+         .folder = text("folder"),
+         .neighbor = text("neighbor"),
+         .before = args.FindBool("before").value_or(false)});
+    return std::move(reply).Run(
+        reason.empty() ? Success()
+                       : Error("rejected", "Cannot move items",
+                               Dict().Set("reason", reason)));
+  }
   if (cmd == "folder.create") {
     return std::move(reply).Run(CreateFolderCommand(args));
   }
@@ -2097,6 +2131,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           candidate->GetType() != Window::TYPE_NORMAL ||
           !WindowSpaces::From(candidate).synced())
         continue;
+      // Pins that are still missing would look like pins the user deleted.
+      if (!SidebarStore::For(candidate->GetProfile())->ready()) {
+        return std::move(reply).Run(
+            Error("rejected", "The sidebar is still loading",
+                  Dict().Set("reason", "sidebar-loading")));
+      }
       auto result =
           cmd == "device_sync.project"
               ? ProjectSidebar(candidate, uploaded)

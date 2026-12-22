@@ -114,6 +114,16 @@ struct SidebarRegion {
 
 enum Kind { kNormal, kPinned, kEssential };
 
+// A place in the sidebar. An Essential has no Space, and only pins have a
+// folder. Without a neighbor, the browser selects the default position.
+struct MoveTarget {
+  Kind section;
+  string? space;
+  string? folder;
+  string? neighbor;
+  bool before;
+};
+
 interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
@@ -133,6 +143,8 @@ interface Sidebar {
   DropLink(string id, string url) => (bool accepted);
   SetKind(string id, Kind kind) => (bool accepted);
   Move(string id, string space_id);
+  // Moves any set of tabs, or one folder. Returns why they cannot move.
+  MoveItems(array<string> ids, MoveTarget target) => (string? error);
   NewTab();
   DismissUrlbar();
   CloseUnpinned();
