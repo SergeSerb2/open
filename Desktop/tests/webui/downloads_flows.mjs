@@ -261,10 +261,11 @@ const flows = {
     assert.equal(cleared.dotOpacity, 0);
     assert.equal(cleared.ariaLabel, 'Library');
     assert.equal(cleared.title, null);
-    assert.deepEqual(await page.evaluate('demo.log.library'), [{downloads: true}]);
+    assert.deepEqual(await page.evaluate('demo.log.library'), [{target: 'downloads'}]);
   },
 
-  // State 4: Needs an answer or failed shows 6px warning dot until seen.
+  // State 4: Failed dot clears on Downloads click; unresolved warning routes to
+  // the warning bubble and stays until Keep/Discard removes it.
   async state_4_warning(page) {
     await setDownloads(page, dl({
       badge: 'warning',
@@ -289,12 +290,13 @@ const flows = {
     await sleep(1000);
     assert.equal((await readButton(page)).dlBadge, 'warning');
 
-    // Click sees it and clears dot.
+    // Click sees failed dot (opens Downloads) and clears it.
     await page.evaluate(`$('library').click()`);
     await sleep(220);
     assert.equal((await readButton(page)).dlBadge, null);
 
-    // Needs an answer (dangerous/insecure file).
+    // Needs an answer (dangerous/insecure file): click opens warning bubble
+    // (not Library) and warning dot stays until resolved.
     await setDownloads(page, dl({
       badge: 'warning',
       needsAnswer: true,
@@ -309,25 +311,88 @@ const flows = {
     assert.equal(warn.dotBg, warn.flameColor);
     assert.equal(warn.ariaLabel, 'Library, download needs attention: installer.dmg');
     assert.equal(warn.statusText, 'Download needs attention: installer.dmg');
+
+    await page.evaluate(`$('library').click()`);
+    await sleep(220);
+    assert.equal((await readButton(page)).dlBadge, 'warning', 'unresolved warning dot stays on click');
+    assert.deepEqual(await page.evaluate('demo.log.library'), [
+      {target: 'downloads'},
+      {target: 'warning'},
+    ]);
+
+    // Keeping or discarding clears the warning to null (idle).
+    await setDownloads(page, null);
+    await sleep(220);
+    const resolved = await readButton(page);
+    assert.equal(resolved.dlBadge, null);
+    assert.equal(resolved.ariaLabel, 'Library');
   },
 
-  // State 6: Click routes to Downloads while running/paused/dot, normal when idle.
+  // State 6: Click routes to warning bubble for unresolved warnings, Downloads
+  // while running/paused/seen dot, and default Library when idle.
   async state_6_click_routing(page) {
     await page.evaluate(`$('library').click()`);
     await setDownloads(page, dl({ring: 'running', progress: 0.4, activeCount: 1}));
     await page.evaluate(`$('library').click()`);
     await setDownloads(page, dl({ring: 'paused', progress: 0.4, activeCount: 1}));
     await page.evaluate(`$('library').click()`);
+    await setDownloads(page, dl({badge: 'warning', needsAnswer: true, filename: 'bad.dmg'}));
+    await page.evaluate(`$('library').click()`);
     await setDownloads(page, dl({badge: 'done', filename: 'a.pdf', completeSeq: 1, justCompleted: false}));
     await page.evaluate(`$('library').click()`);
     await page.evaluate(`$('library').click()`);
     assert.deepEqual(await page.evaluate('demo.log.library'), [
-      {downloads: false},
-      {downloads: true},
-      {downloads: true},
-      {downloads: true},
-      {downloads: false},
+      {target: 'default'},
+      {target: 'downloads'},
+      {target: 'downloads'},
+      {target: 'warning'},
+      {target: 'downloads'},
+      {target: 'default'},
     ]);
+  },
+
+  // Null idle updates and filename fallback when a newer notice is removed.
+  async idle_null_and_notice_order(page) {
+    await page.evaluate(`(() => {
+      window.statusMutations = 0;
+      const node = document.querySelector("[data-open='download-status']");
+      new MutationObserver(() => { window.statusMutations += 1; })
+          .observe(node, {childList: true, characterData: true, subtree: true});
+    })()`);
+    await setDownloads(page, dl({
+      badge: 'done',
+      filename: 'second.pdf',
+      completeSeq: 2,
+      justCompleted: false,
+      eventSeq: 2,
+      eventKind: 'finished',
+      eventFilename: 'second.pdf',
+    }));
+    await sleep(60);
+    assert.equal((await readButton(page)).ariaLabel, 'Library, download finished: second.pdf');
+    // Removing second.pdf falls back to first.pdf without re-announcing.
+    await setDownloads(page, dl({
+      badge: 'done',
+      filename: 'first.pdf',
+      completeSeq: 2,
+      justCompleted: false,
+      eventSeq: 0,
+      eventKind: 'none',
+    }));
+    await sleep(60);
+    assert.equal((await readButton(page)).ariaLabel, 'Library, download finished: first.pdf');
+    assert.equal(await page.evaluate('window.statusMutations'), 1);
+    // Returning to null (idle) clears all indicator state and does not announce.
+    await setDownloads(page, null);
+    await setDownloads(page, null);
+    await sleep(220);
+    const idle = await readButton(page);
+    assert.equal(idle.dlRing, null);
+    assert.equal(idle.dlBadge, null);
+    assert.equal(idle.dlCheck, false);
+    assert.equal(idle.ariaLabel, 'Library');
+    assert.deepEqual(idle.animations, []);
+    assert.equal(await page.evaluate('window.statusMutations'), 1);
   },
 
   // Light and dark themes use the right tokens and render stills of states 1..4.

@@ -810,7 +810,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     AttachDownloads();
     if (section_ == "downloads") {
       if (auto* tracker = DownloadTracker::For(profile_)) {
-        tracker->MarkSeen();
+        tracker->SetDownloadsViewVisible(this, true);
       }
     }
     if (owner()) {
@@ -852,6 +852,11 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
 }
 
 Panel::~Panel() {
+  if (kind_ == "library") {
+    if (auto* tracker = DownloadTracker::For(profile_)) {
+      tracker->SetDownloadsViewVisible(this, false);
+    }
+  }
   if (restore_)
     restore_->RemoveObserver(this);
   if (download_manager_)
@@ -977,16 +982,38 @@ void Panel::SelectSection(const std::string& section) {
   section_ = section;
   query_.clear();
   if (kind_ == "library") {
+    if (auto* tracker = DownloadTracker::For(profile_)) {
+      tracker->SetDownloadsViewVisible(this, section_ == "downloads");
+    }
     if (section_ == "history") {
       history_limit_ = 100;
       QueryHistory();
     } else if (section_ == "media") {
       ScanMedia();
-    } else if (section_ == "downloads") {
-      if (auto* tracker = DownloadTracker::For(profile_)) {
-        tracker->MarkSeen();
-      }
     }
+  }
+  Update();
+}
+
+void Panel::ShowSectionTemporarily(const std::string& section) {
+  if (kind_ != "library" || !HasSection(section))
+    return;
+  if (!prefs()->GetList(kHidden).contains(section)) {
+    SelectSection(section);
+    return;
+  }
+  // Open a hidden section for this visit only, without changing hidden_tabs
+  // or last_tab preferences.
+  section_ = section;
+  query_.clear();
+  if (auto* tracker = DownloadTracker::For(profile_)) {
+    tracker->SetDownloadsViewVisible(this, section_ == "downloads");
+  }
+  if (section_ == "history") {
+    history_limit_ = 100;
+    QueryHistory();
+  } else if (section_ == "media") {
+    ScanMedia();
   }
   Update();
 }
@@ -2598,6 +2625,9 @@ void Panel::HandleLibraryCommand(const std::string& action,
       }
       item->Remove();
     } else if (action == "downloads.retry") {
+      if (auto* tracker = DownloadTracker::For(profile_)) {
+        tracker->AcknowledgeItem(*guid);
+      }
       const GURL url = item->GetURL();
       if (url.is_valid() && browser) {
         auto* web = browser->GetTabStripModel()->GetActiveWebContents();
@@ -4242,7 +4272,7 @@ void Panels::ShowImport() {
     Show("welcome")->ImportOnly();
 }
 
-bool Panels::ToggleLibrary(const std::string& section) {
+bool Panels::ToggleLibrary(const std::string& section, bool allow_hidden) {
   CloseTabContextMenu(owner_);
   auto* browser = owner_->browser();
   auto* prefs = browser->GetProfile()->GetPrefs();
@@ -4256,8 +4286,13 @@ bool Panels::ToggleLibrary(const std::string& section) {
   }
   if (!panel)
     panel = Show("library");
-  if (!section.empty())
-    panel->SelectSection(section);
+  if (!section.empty()) {
+    if (allow_hidden) {
+      panel->ShowSectionTemporarily(section);
+    } else {
+      panel->SelectSection(section);
+    }
+  }
   return true;
 }
 

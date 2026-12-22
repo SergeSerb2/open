@@ -35,6 +35,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -47,6 +48,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -62,6 +64,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -1174,10 +1177,27 @@ class Host : public views::View,
   }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }
-  void ToggleLibrary(const std::string& section) override {
+  void ToggleLibrary(const std::string& section, bool allow_hidden) override {
     CloseMenu();
     DismissUrlbar();
-    panels.ToggleLibrary(section);
+    panels.ToggleLibrary(section, allow_hidden);
+  }
+  void OpenDownloadWarningBubble(const std::string& guid) override {
+    CloseMenu();
+    DismissUrlbar();
+    auto* controller = DownloadToolbarUIController::From(window());
+    if (!controller)
+      return;
+    if (controller->IsShowingDetails()) {
+      controller->HideDetails();
+      return;
+    }
+    auto* manager = view_->GetProfile()->GetDownloadManager();
+    auto* item = manager ? manager->GetDownloadByGuid(guid) : nullptr;
+    if (!item)
+      return;
+    controller->OpenSecurityDialog(
+        OfflineItemUtils::GetContentIdForDownload(item));
   }
   void DismissUrlbar() override {
     if (bar())
@@ -2493,7 +2513,7 @@ bool RunAction(Window* window, std::string_view id) {
                             OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
-    host->ToggleLibrary("");
+    host->ToggleLibrary("", /*allow_hidden=*/false);
     return true;
   }
   if (id == "glance-expand" || id == "glance-split")

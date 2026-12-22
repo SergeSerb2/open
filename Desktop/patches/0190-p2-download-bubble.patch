@@ -1,6 +1,43 @@
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1091,7 +1091,6 @@
+       "//open/welcome_import.cc",
+       "//open/welcome_import.h",
+       "//open/little_downloads.cc",
+-      "//open/little_downloads.h",
+       "//open/sidebar_reveal.cc",
+       "//open/sidebar_reveal.h",
+       "//open/start_page.cc",
+@@ -1563,6 +1562,7 @@
+   if (is_mac || is_linux || is_win) {
+     deps += [
+       "//open/agents:page_script",
++      "//open:downloads_header",
+       "//open:menu_bar_header",
+       "//open:sidebar_drop",
+       "//chrome/browser/autocomplete",
 --- a/chrome/browser/download/bubble/download_bubble_ui_controller.cc
 +++ b/chrome/browser/download/bubble/download_bubble_ui_controller.cc
-@@ -176,10 +176,11 @@
+@@ -1,6 +1,8 @@
+ // Copyright 2022 The Chromium Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
++
++#include <algorithm>
+ 
+ #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
+ 
+@@ -70,8 +72,7 @@
+   // An off-the-record `profile` should match only the off-the-record browsers,
+   // but a regular `profile` should match both the regular and off-the-record
+   // browsers.
+-  if (browser->GetProfile() != profile &&
+-      browser->GetProfile()->GetOriginalProfile() != profile) {
++  if (browser->GetProfile() != profile) {
+     return false;
+   }
+ 
+@@ -176,10 +177,11 @@
  
  void DownloadBubbleUIController::OnOfflineItemUpdated(const OfflineItem& item) {
    OfflineItemModel model(offline_manager_, item);
@@ -13,10 +50,15 @@
    bool is_done = model.IsDone() ||
                   (model.GetState() == download::DownloadItem::IN_PROGRESS &&
                    !IsModelInProgress(&model));
-@@ -192,10 +193,11 @@
+@@ -192,9 +194,15 @@
  
  void DownloadBubbleUIController::OnDownloadItemUpdated(
      download::DownloadItem* item) {
++  if (Profile::FromBrowserContext(
++          content::DownloadItemUtils::GetBrowserContext(item)) !=
++      profile_.get()) {
++    return;
++  }
    DownloadItemModel model(item);
 +  const bool needs_answer = model.IsDangerous() || model.IsInsecure();
    bool may_show_details =
@@ -25,8 +67,64 @@
        browser_ == GetLastActiveBrowserForDownloadBubble(profile_.get());
    // Consider dangerous in-progress downloads to be completed.
    bool is_done = item->IsDone() ||
-                  (item->GetState() == download::DownloadItem::IN_PROGRESS &&
-                   !IsItemInProgress(item));
+@@ -240,15 +246,23 @@
+ 
+ std::vector<DownloadUIModelPtr> DownloadBubbleUIController::GetPartialView() {
+   base::Time now = base::Time::Now();
+-  if (last_partial_view_shown_time_.has_value() &&
+-      now - *last_partial_view_shown_time_ < kShowPartialViewMinInterval) {
+-    return {};
+-  }
+-  if (!download::IsDownloadBubblePartialViewEnabled(profile_)) {
+-    return {};
+-  }
+   std::vector<DownloadUIModelPtr> list =
+       GetDownloadUIModels(/*is_main_view=*/false);
++  // Dangerous and insecure warnings open regardless of the 15-second partial
++  // view cooldown or the partial view pref.
++  const bool has_warning = std::any_of(
++      list.begin(), list.end(), [](const DownloadUIModelPtr& model) {
++        return model->IsDangerous() || model->IsInsecure();
++      });
++  if (!has_warning) {
++    if (last_partial_view_shown_time_.has_value() &&
++        now - *last_partial_view_shown_time_ < kShowPartialViewMinInterval) {
++      return {};
++    }
++    if (!download::IsDownloadBubblePartialViewEnabled(profile_)) {
++      return {};
++    }
++  }
+   if (!list.empty()) {
+     last_primary_view_was_partial_ = true;
+     last_partial_view_shown_time_ = std::make_optional(now);
+--- a/chrome/browser/download/bubble/download_bubble_update_service.cc
++++ b/chrome/browser/download/bubble/download_bubble_update_service.cc
+@@ -366,21 +366,9 @@
+   // original profile's DownloadBubbleUpdateService does become Initialize()'d,
+   // in the 'else' block below (which will trigger re-intialization of the
+   // download item cache).
+-  if (profile_->IsOffTheRecord()) {
+-    DownloadBubbleUpdateService* original_update_service =
+-        DownloadBubbleUpdateServiceFactory::GetForProfile(original_profile_);
+-    content::DownloadManager* original_download_manager =
+-        original_update_service ? original_update_service->GetDownloadManager()
+-                                : nullptr;
+-    if (original_download_manager) {
+-      InitializeOriginalNotifier(original_download_manager);
+-    }
+-  } else {
+-    for (Profile* otr_profile : profile_->GetAllOffTheRecordProfiles()) {
+-      DownloadBubbleUpdateServiceFactory::GetForProfile(otr_profile)
+-          ->InitializeOriginalNotifier(manager);
+-    }
+-  }
++  // Open Desktop keeps Private windows isolated from the normal profile: never
++  // mirror the original profile's DownloadManager into an off-the-record
++  // DownloadBubbleUpdateService.
+   download_item_notifier_ =
+       std::make_unique<download::AllDownloadItemNotifier>(manager, this);
+   // As long as we have a notifier for this profile, we can initialize the cache
 --- a/chrome/browser/download/bubble/download_display_controller.cc
 +++ b/chrome/browser/download/bubble/download_display_controller.cc
 @@ -61,12 +61,6 @@
@@ -61,38 +159,43 @@
        "//components/safe_browsing/core/common:features",
        "//components/safe_browsing/core/common:safe_browsing_policy_handler",
        "//components/safe_browsing/core/common:safe_browsing_prefs",
-+      "//open:download_bubble_header",
++      "//open:downloads_header",
        "//ui/strings:ui_strings_grit",
      ]
      if (is_mac) {
 --- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
 +++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
-@@ -8,6 +8,7 @@
+@@ -8,8 +8,10 @@
  
  DEFINE_USER_DATA(DownloadToolbarUIController);
  
 +#include <algorithm>
  #include <optional>
  #include <string>
++#include <utility>
  
-@@ -52,6 +53,7 @@
+ #include "base/functional/bind.h"
+ #include "base/i18n/rtl.h"
+@@ -52,6 +53,8 @@
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/browser_accessibility_state.h"
  #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/download_item_utils.h"
 +#include "open/download_bubble.h"
  #include "ui/accessibility/ax_mode.h"
  #include "ui/base/interaction/element_tracker.h"
  #include "ui/base/l10n/l10n_util.h"
-@@ -250,7 +252,7 @@
+@@ -250,7 +253,8 @@
  
  void DownloadToolbarUIController::AnnounceAccessibleAlertNow(
      const std::u16string& alert_text) {
 -  if (auto* button = GetDownloadsButton(browser_view_)) {
-+  if (auto* button = GetDownloadsButton(browser_view_); button && button->IsDrawn()) {
++  if (auto* button = GetDownloadsButton(browser_view_);
++      button && button->IsShowing()) {
      button->AnnounceAccessibleAlert(alert_text);
    }
  }
-@@ -310,12 +312,15 @@
+@@ -310,12 +314,15 @@
    if (bubble_delegate_ || pending_bubble_) {
      return;
    }
@@ -114,16 +217,28 @@
    }
    ShowBubble(DownloadBubbleMode::kPartial);
  }
-@@ -535,7 +540,7 @@
+@@ -449,7 +456,9 @@
+     ShowBubble(DownloadBubbleMode::kComplete, content_id);
+     return;
+   }
+-  ShowSecurityPage(content_id);
++  if (bubble_contents_ && bubble_contents_->info().GetDownloadModel(content_id)) {
++    ShowSecurityPage(content_id);
++  }
+ }
+ 
+ void DownloadToolbarUIController::ShowSecurityPage(
+@@ -535,7 +544,8 @@
      return;
    }
    // Animation cleans itself up after it's done.
 -  if (auto* button = GetDownloadsButton(browser_view_)) {
-+  if (auto* button = GetDownloadsButton(browser_view_); button && button->IsDrawn()) {
++  if (auto* button = GetDownloadsButton(browser_view_);
++      button && button->IsShowing()) {
      new DownloadBubbleStartedAnimationViews(
          web_contents, button->GetBoundsInScreen(),
          button->GetColor(kColorDownloadToolbarButtonAnimationForeground),
-@@ -630,6 +635,12 @@
+@@ -630,6 +640,12 @@
      return;
    }
  
@@ -136,22 +251,38 @@
    auto* container = GetPinnedToolbarActions(browser_view_);
    if (!container) {
      return;
-@@ -655,6 +666,14 @@
-   if (primary_view_models.empty()) {
+@@ -651,10 +667,30 @@
+   if (!anchor.has_value()) {
      return;
    }
++  std::optional<ContentId> security_id =
++      std::exchange(pending_security_content_, std::nullopt);
+   std::vector<DownloadUIModel::DownloadUIModelPtr> primary_view_models =
+       GetPrimaryViewModels();
++  if (browser_view_) {
++    Profile* const profile = browser_view_->GetProfile();
++    std::erase_if(primary_view_models, [profile](const auto& model) {
++      auto* item = model->GetDownloadItem();
++      return item &&
++             Profile::FromBrowserContext(
++                 content::DownloadItemUtils::GetBrowserContext(item)) !=
++                 profile;
++    });
++  }
+   if (primary_view_models.empty()) {
+     return;
++  }
 +  const open_desktop::DownloadBubbleAnchor open_anchor =
 +      open_desktop::GetDownloadBubbleAnchor(browser_view_);
-+  if (open_anchor.valid && !pending_security_content_.has_value() &&
++  if (open_anchor.valid && !security_id.has_value() &&
 +      !std::ranges::any_of(primary_view_models, [](const auto& model) {
 +        return model->IsDangerous() || model->IsInsecure();
 +      })) {
 +    return;
-+  }
+   }
  
    // If we are in immersive fullscreen, reveal the toolbar to show the bubble.
-   if (browser_view_) {
-@@ -669,16 +688,31 @@
+@@ -669,16 +704,31 @@
    // --app windows). Anchoring to it would place the bubble at the window's
    // origin, extending past the window's leading edge, so anchor to the top
    // trailing corner of the contents area instead.
@@ -193,3 +324,15 @@
    }
    bubble_delegate->SetOwnedByWidget(
        views::WidgetDelegate::OwnedByWidgetPassKey());
+@@ -754,8 +804,9 @@
+ 
+   UpdateIconDormant();
+ 
+-  if (pending_security_content_.has_value()) {
+-    ShowSecurityPage(*pending_security_content_);
++  if (security_id.has_value() &&
++      bubble_contents_->info().GetDownloadModel(*security_id)) {
++    ShowSecurityPage(*security_id);
+   }
+ }
+ 

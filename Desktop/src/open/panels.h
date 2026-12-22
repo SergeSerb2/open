@@ -90,6 +90,7 @@ class Panel : public PanelBase,
   bool customizing() const { return customizing_; }
   bool copied() const { return copied_.IsRunning(); }
   bool HasSection(const std::string& section) const;
+  void ShowSectionTemporarily(const std::string& section);
   bool ChangeHidden(const std::string& section, bool hidden);
   bool SetLayout(const std::string& layout);
   void SetRecommended(bool enabled);
@@ -286,7 +287,7 @@ class Panels {
   Panel* overlay() const { return overlay_; }
   int LibraryWidth() const;
   void Dismiss();
-  bool ToggleLibrary(const std::string& section);
+  bool ToggleLibrary(const std::string& section, bool allow_hidden = false);
   void MaybeWelcome();
   bool Escape();
   void LayoutChanged();

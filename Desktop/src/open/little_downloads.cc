@@ -10,6 +10,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/download_item_utils.h"
 #include "open/panels.h"
+#include "open/tab_actions.h"
 
 namespace open_desktop {
 namespace {
@@ -38,6 +39,20 @@ bool NeedsAnswer(const download::DownloadItem* item) {
          insecure == download::DownloadItem::InsecureDownloadStatus::BLOCK;
 }
 
+bool IsLittleWindowDownload(download::DownloadItem* item) {
+  auto* contents = content::DownloadItemUtils::GetWebContents(item);
+  auto* tab =
+      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  auto* browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  return browser && WindowSpaces::From(browser).little();
+}
+
+bool IsResumableHistoryItem(const download::DownloadItem* item) {
+  return item->CanResume() ||
+         item->GetState() == download::DownloadItem::IN_PROGRESS ||
+         item->GetState() == download::DownloadItem::INTERRUPTED;
+}
+
 // Quantize progress to 0.5% steps so byte-by-byte noise does not schedule
 // redundant repaints.
 double QuantizeProgress(int64_t received, int64_t total) {
@@ -58,6 +73,22 @@ DownloadSnapshot& DownloadSnapshot::operator=(const DownloadSnapshot&) =
     default;
 DownloadSnapshot& DownloadSnapshot::operator=(DownloadSnapshot&&) = default;
 DownloadSnapshot::~DownloadSnapshot() = default;
+
+// static
+void DownloadTracker::UpsertNotice(std::vector<NoticeEntry>& list,
+                                   const std::string& guid,
+                                   const std::string& filename) {
+  std::erase_if(list, [&](const NoticeEntry& e) { return e.guid == guid; });
+  list.push_back({.guid = guid, .filename = filename});
+}
+
+// static
+bool DownloadTracker::EraseNotice(std::vector<NoticeEntry>& list,
+                                  const std::string& guid) {
+  return std::erase_if(list,
+                       [&](const NoticeEntry& e) { return e.guid == guid; }) >
+         0;
+}
 
 // static
 DownloadTracker* DownloadTracker::For(Profile* profile) {
@@ -81,21 +112,35 @@ DownloadTracker::DownloadTracker(Profile* profile) {
     content::DownloadManager::DownloadVector existing;
     manager->GetAllDownloads(&existing);
     for (Item* item : existing) {
-      if (item->IsTransient() ||
-          item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
+      if (item->IsTransient()) {
         continue;
       }
-      const bool active =
-          item->GetState() == Item::IN_PROGRESS || NeedsAnswer(item);
+      const std::string guid = item->GetGuid();
+      if (IsLittleWindowDownload(item)) {
+        little_guids_.insert(guid);
+        continue;
+      }
+      if (item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
+        if (IsResumableHistoryItem(item)) {
+          items_.AddObservation(item);
+          dormant_restored_.insert(guid);
+        }
+        continue;
+      }
+      const bool needs_answer = NeedsAnswer(item);
+      const bool active = item->GetState() == Item::IN_PROGRESS || needs_answer;
       if (!active) {
         continue;
       }
       items_.AddObservation(item);
-      tracked_[item->GetGuid()] = {
+      tracked_[guid] = {
           .state = item->GetState(),
           .paused = item->IsPaused(),
-          .needs_answer = NeedsAnswer(item),
+          .needs_answer = needs_answer,
       };
+      if (needs_answer) {
+        UpsertNotice(active_attention_, guid, ItemFilename(item));
+      }
     }
   }
 }
@@ -123,14 +168,26 @@ void DownloadTracker::RecordEvent(mojom::DownloadEventKind kind,
 
 void DownloadTracker::OnDownloadCreated(content::DownloadManager*, Item* item) {
   item_events_.Notify(ItemEvent::kCreated, item);
-  if (item->IsTransient() ||
-      item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
+  if (item->IsTransient()) {
+    return;
+  }
+  const std::string guid = item->GetGuid();
+  if (IsLittleWindowDownload(item)) {
+    little_guids_.insert(guid);
+    return;
+  }
+  if (item->GetDownloadCreationType() == Item::TYPE_HISTORY_IMPORT) {
+    if (IsResumableHistoryItem(item)) {
+      if (!items_.IsObservingSource(item)) {
+        items_.AddObservation(item);
+      }
+      dormant_restored_.insert(guid);
+    }
     return;
   }
   if (!items_.IsObservingSource(item)) {
     items_.AddObservation(item);
   }
-  const std::string guid = item->GetGuid();
   const TrackedState curr{
       .state = item->GetState(),
       .paused = item->IsPaused(),
@@ -138,21 +195,23 @@ void DownloadTracker::OnDownloadCreated(content::DownloadManager*, Item* item) {
   };
   tracked_[guid] = curr;
   const std::string filename = ItemFilename(item);
+  const bool downloads_open = !downloads_viewers_.empty();
   if (curr.needs_answer) {
-    seen_attention_.erase(guid);
-    last_attention_filename_ = filename;
+    UpsertNotice(active_attention_, guid, filename);
     RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
   } else if (curr.state == Item::IN_PROGRESS) {
     RecordEvent(mojom::DownloadEventKind::kStarted, filename);
   } else if (curr.state == Item::COMPLETE) {
-    unseen_done_.insert(guid);
-    last_done_filename_ = filename;
-    ++complete_seq_;
-    last_complete_time_ = base::TimeTicks::Now();
+    if (!downloads_open) {
+      UpsertNotice(unseen_done_, guid, filename);
+      ++complete_seq_;
+      last_complete_time_ = base::TimeTicks::Now();
+    }
     RecordEvent(mojom::DownloadEventKind::kFinished, filename);
   } else if (curr.state == Item::INTERRUPTED) {
-    unseen_failed_.insert(guid);
-    last_failed_filename_ = filename;
+    if (!downloads_open) {
+      UpsertNotice(unseen_failed_, guid, filename);
+    }
     RecordEvent(mojom::DownloadEventKind::kFailed, filename);
   }
   Notify(/*immediate=*/true);
@@ -163,9 +222,11 @@ void DownloadTracker::ManagerGoingDown(content::DownloadManager*) {
   items_.RemoveAllObservations();
   manager_.Reset();
   tracked_.clear();
+  dormant_restored_.clear();
+  little_guids_.clear();
   unseen_done_.clear();
   unseen_failed_.clear();
-  seen_attention_.clear();
+  active_attention_.clear();
   item_events_.Notify(ItemEvent::kCleared, nullptr);
   changed_.Notify();
 }
@@ -173,6 +234,36 @@ void DownloadTracker::ManagerGoingDown(content::DownloadManager*) {
 void DownloadTracker::OnDownloadUpdated(Item* item) {
   item_events_.Notify(ItemEvent::kUpdated, item);
   const std::string guid = item->GetGuid();
+  if (little_guids_.contains(guid)) {
+    return;
+  }
+
+  // Restored history downloads stay silent until the user resumes them.
+  if (dormant_restored_.contains(guid)) {
+    if (item->GetState() == Item::CANCELLED) {
+      dormant_restored_.erase(guid);
+      return;
+    }
+    if (item->GetState() == Item::IN_PROGRESS && !item->IsPaused()) {
+      dormant_restored_.erase(guid);
+      const TrackedState curr{
+          .state = item->GetState(),
+          .paused = false,
+          .needs_answer = NeedsAnswer(item),
+      };
+      tracked_[guid] = curr;
+      const std::string filename = ItemFilename(item);
+      if (curr.needs_answer) {
+        UpsertNotice(active_attention_, guid, filename);
+        RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
+      } else {
+        RecordEvent(mojom::DownloadEventKind::kStarted, filename);
+      }
+      Notify(/*immediate=*/true);
+    }
+    return;
+  }
+
   auto it = tracked_.find(guid);
   if (it == tracked_.end()) {
     return;
@@ -189,32 +280,42 @@ void DownloadTracker::OnDownloadUpdated(Item* item) {
   it->second = curr;
 
   const std::string filename = ItemFilename(item);
+  const bool downloads_open = !downloads_viewers_.empty();
   if (!prev.needs_answer && curr.needs_answer) {
-    seen_attention_.erase(guid);
-    last_attention_filename_ = filename;
+    UpsertNotice(active_attention_, guid, filename);
     RecordEvent(mojom::DownloadEventKind::kNeedsAnswer, filename);
   } else if (prev.needs_answer && !curr.needs_answer) {
-    seen_attention_.erase(guid);
+    EraseNotice(active_attention_, guid);
+  } else if (curr.needs_answer) {
+    // Keep the filename up to date if it resolves after creation.
+    for (auto& entry : active_attention_) {
+      if (entry.guid == guid) {
+        entry.filename = filename;
+        break;
+      }
+    }
   }
 
   if (prev.state != Item::COMPLETE && curr.state == Item::COMPLETE) {
-    unseen_failed_.erase(guid);
-    unseen_done_.insert(guid);
-    last_done_filename_ = filename;
-    ++complete_seq_;
-    last_complete_time_ = base::TimeTicks::Now();
+    EraseNotice(unseen_failed_, guid);
+    if (!downloads_open) {
+      UpsertNotice(unseen_done_, guid, filename);
+      ++complete_seq_;
+      last_complete_time_ = base::TimeTicks::Now();
+    }
     RecordEvent(mojom::DownloadEventKind::kFinished, filename);
   } else if (prev.state != Item::INTERRUPTED &&
              curr.state == Item::INTERRUPTED) {
-    unseen_failed_.insert(guid);
-    last_failed_filename_ = filename;
+    if (!downloads_open && !curr.needs_answer) {
+      UpsertNotice(unseen_failed_, guid, filename);
+    }
     RecordEvent(mojom::DownloadEventKind::kFailed, filename);
   } else if (prev.state != Item::CANCELLED && curr.state == Item::CANCELLED) {
-    unseen_failed_.erase(guid);
-    seen_attention_.erase(guid);
+    EraseNotice(unseen_failed_, guid);
+    EraseNotice(active_attention_, guid);
   } else if (prev.state == Item::INTERRUPTED &&
              curr.state == Item::IN_PROGRESS && !curr.needs_answer) {
-    unseen_failed_.erase(guid);
+    EraseNotice(unseen_failed_, guid);
     RecordEvent(mojom::DownloadEventKind::kStarted, filename);
   }
 
@@ -231,11 +332,13 @@ void DownloadTracker::OnDownloadDestroyed(Item* item) {
     items_.RemoveObservation(item);
   }
   const std::string guid = item->GetGuid();
+  little_guids_.erase(guid);
+  dormant_restored_.erase(guid);
   const bool had = tracked_.erase(guid) > 0;
-  unseen_done_.erase(guid);
-  unseen_failed_.erase(guid);
-  seen_attention_.erase(guid);
-  if (had) {
+  const bool removed_done = EraseNotice(unseen_done_, guid);
+  const bool removed_failed = EraseNotice(unseen_failed_, guid);
+  const bool removed_attention = EraseNotice(active_attention_, guid);
+  if (had || removed_done || removed_failed || removed_attention) {
     Notify(/*immediate=*/true);
   }
 }
@@ -254,16 +357,27 @@ void DownloadTracker::MarkSeen() {
     last_complete_time_ = base::TimeTicks();
     modified = true;
   }
-  for (const auto& source : items_.sources()) {
-    const Item* item = source.get();
-    if (tracked_.contains(item->GetGuid()) && NeedsAnswer(item)) {
-      if (seen_attention_.insert(item->GetGuid()).second) {
-        modified = true;
-      }
-    }
-  }
+  // Unresolved dangerous/insecure warnings stay until Keep/Discard or removal.
   if (modified) {
     Notify(/*immediate=*/true);
+  }
+}
+
+void DownloadTracker::AcknowledgeItem(const std::string& guid) {
+  const bool removed_failed = EraseNotice(unseen_failed_, guid);
+  const bool removed_done = EraseNotice(unseen_done_, guid);
+  if (removed_failed || removed_done) {
+    Notify(/*immediate=*/true);
+  }
+}
+
+void DownloadTracker::SetDownloadsViewVisible(const void* viewer,
+                                              bool visible) {
+  if (visible) {
+    downloads_viewers_.insert(viewer);
+    MarkSeen();
+  } else {
+    downloads_viewers_.erase(viewer);
   }
 }
 
@@ -281,9 +395,6 @@ DownloadSnapshot DownloadTracker::Snapshot() const {
   int64_t paused_received = 0;
   int64_t paused_total = 0;
 
-  bool has_unseen_attention = false;
-  std::string attention_filename;
-
   for (const auto& source : items_.sources()) {
     const Item* item = source.get();
     const std::string guid = item->GetGuid();
@@ -291,12 +402,6 @@ DownloadSnapshot DownloadTracker::Snapshot() const {
       continue;
     }
     if (NeedsAnswer(item)) {
-      if (!seen_attention_.contains(guid)) {
-        has_unseen_attention = true;
-        if (attention_filename.empty()) {
-          attention_filename = ItemFilename(item);
-        }
-      }
       continue;
     }
     if (item->GetState() != Item::IN_PROGRESS) {
@@ -348,18 +453,18 @@ DownloadSnapshot DownloadTracker::Snapshot() const {
         paused_unknown ? -1.0 : QuantizeProgress(paused_received, paused_total);
   }
 
-  if (has_unseen_attention) {
+  if (!active_attention_.empty()) {
     snap.badge = mojom::DownloadBadge::kWarning;
     snap.needs_answer = true;
-    snap.filename = !last_attention_filename_.empty() ? last_attention_filename_
-                                                     : attention_filename;
+    snap.attention_guid = active_attention_.back().guid;
+    snap.filename = active_attention_.back().filename;
   } else if (!unseen_failed_.empty()) {
     snap.badge = mojom::DownloadBadge::kWarning;
     snap.needs_answer = false;
-    snap.filename = last_failed_filename_;
+    snap.filename = unseen_failed_.back().filename;
   } else if (!unseen_done_.empty()) {
     snap.badge = mojom::DownloadBadge::kDone;
-    snap.filename = last_done_filename_;
+    snap.filename = unseen_done_.back().filename;
   }
 
   snap.complete_seq = complete_seq_;

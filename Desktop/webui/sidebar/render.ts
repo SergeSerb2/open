@@ -650,8 +650,11 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
       case "library": {
         const dl = current?.downloads;
+        if (dl?.needsAnswer) {
+          return actions.openLibrary("warning");
+        }
         const openDownloads = Boolean(dl && (dl.ring !== "none" || dl.badge !== "none"));
-        return actions.openLibrary(openDownloads);
+        return actions.openLibrary(openDownloads ? "downloads" : undefined);
       }
       case "update-ready": return actions.restartToUpdate?.();
       case "create-new": return actions.createNew();

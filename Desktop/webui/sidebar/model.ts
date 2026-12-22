@@ -251,7 +251,7 @@ export interface SidebarActions {
   stopAgent?(spaceId: string): void;
   continueAgent?(spaceId: string): void;
   openSpaceMenu(spaceId: string): void;
-  openLibrary(downloads?: boolean): void;
+  openLibrary(target?: "downloads" | "warning"): void;
   restartToUpdate?(): void;
   createNew(): void;
   toggleMute?(tabId: string): void;

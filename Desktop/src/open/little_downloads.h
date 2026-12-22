@@ -39,6 +39,7 @@ struct DownloadSnapshot {
   int32_t remaining_seconds = -1;
   std::string filename;
   bool needs_answer = false;
+  std::string attention_guid;
   uint32_t complete_seq = 0;
   bool just_completed = false;
   uint32_t event_seq = 0;
@@ -72,6 +73,8 @@ class DownloadTracker : public base::SupportsUserData::Data,
   DownloadSnapshot Snapshot() const;
   bool HasIndicator() const;
   void MarkSeen();
+  void AcknowledgeItem(const std::string& guid);
+  void SetDownloadsViewVisible(const void* viewer, bool visible);
 
  private:
   using Item = download::DownloadItem;
@@ -80,6 +83,11 @@ class DownloadTracker : public base::SupportsUserData::Data,
     Item::DownloadState state = Item::IN_PROGRESS;
     bool paused = false;
     bool needs_answer = false;
+  };
+
+  struct NoticeEntry {
+    std::string guid;
+    std::string filename;
   };
 
   void OnDownloadCreated(content::DownloadManager*, Item* item) override;
@@ -92,17 +100,27 @@ class DownloadTracker : public base::SupportsUserData::Data,
   void Notify(bool immediate);
   void Emit();
 
+  static void UpsertNotice(std::vector<NoticeEntry>& list,
+                           const std::string& guid,
+                           const std::string& filename);
+  static bool EraseNotice(std::vector<NoticeEntry>& list,
+                          const std::string& guid);
+
   base::ScopedObservation<content::DownloadManager,
                           content::DownloadManager::Observer>
       manager_{this};
   base::ScopedMultiSourceObservation<Item, Item::Observer> items_{this};
   std::map<std::string, TrackedState> tracked_;
-  std::set<std::string> unseen_done_;
-  std::set<std::string> unseen_failed_;
-  std::set<std::string> seen_attention_;
-  std::string last_done_filename_;
-  std::string last_failed_filename_;
-  std::string last_attention_filename_;
+  // Resumable downloads restored from history; stay silent until resumed.
+  std::set<std::string> dormant_restored_;
+  // Downloads started in a Little window; excluded from the sidebar indicator.
+  std::set<std::string> little_guids_;
+  // Ordered per-download notices (newest at back) so removals fall back to the
+  // next remaining file name accurately.
+  std::vector<NoticeEntry> unseen_done_;
+  std::vector<NoticeEntry> unseen_failed_;
+  std::vector<NoticeEntry> active_attention_;
+  std::set<const void*> downloads_viewers_;
   uint32_t complete_seq_ = 0;
   base::TimeTicks last_complete_time_;
   uint32_t event_seq_ = 0;

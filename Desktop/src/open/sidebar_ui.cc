@@ -299,7 +299,7 @@ class SidebarUI::Handler
     update_changes_ = updates::Observe(base::BindRepeating(
         &Handler::ScheduleUpdate, base::Unretained(this)));
     if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
-      initial_download_event_seq_ = downloads->Snapshot().event_seq;
+      sent_download_event_seq_ = downloads->Snapshot().event_seq;
       download_changes_ = downloads->Observe(base::BindRepeating(
           &Handler::ScheduleUpdate, base::Unretained(this)));
     }
@@ -404,7 +404,10 @@ class SidebarUI::Handler
     model->update_overdue = update.overdue;
     if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
       const DownloadSnapshot snap = downloads->Snapshot();
-      const bool announce = snap.event_seq > initial_download_event_seq_;
+      const bool announce = snap.event_seq > sent_download_event_seq_;
+      if (announce) {
+        sent_download_event_seq_ = snap.event_seq;
+      }
       if (snap.ring != mojom::DownloadRing::kNone ||
           snap.badge != mojom::DownloadBadge::kNone || announce) {
         auto progress = mojom::DownloadProgress::New();
@@ -1156,8 +1159,16 @@ class SidebarUI::Handler
                 : nullptr;
     if (delegate) {
       auto* downloads = DownloadTracker::For(window_->GetProfile());
-      const bool open_downloads = downloads && downloads->HasIndicator();
-      delegate->ToggleLibrary(open_downloads ? "downloads" : "");
+      const DownloadSnapshot snap =
+          downloads ? downloads->Snapshot() : DownloadSnapshot();
+      if (snap.needs_answer && !snap.attention_guid.empty()) {
+        delegate->OpenDownloadWarningBubble(snap.attention_guid);
+      } else if (snap.ring != mojom::DownloadRing::kNone ||
+                 snap.badge != mojom::DownloadBadge::kNone) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true);
+      } else {
+        delegate->ToggleLibrary("", /*allow_hidden=*/false);
+      }
     }
     std::move(done).Run(delegate != nullptr);
   }
@@ -1339,7 +1350,7 @@ class SidebarUI::Handler
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
   uint32_t serial_ = 0;
-  uint32_t initial_download_event_seq_ = 0;
+  uint32_t sent_download_event_seq_ = 0;
   bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.

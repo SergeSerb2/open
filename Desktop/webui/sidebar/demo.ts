@@ -432,7 +432,7 @@ export const log = {
   settled: [] as string[],
   blends: [] as Array<[string, string, number]>,
   locked: [] as string[],
-  library: [] as Array<{ downloads: boolean }>,
+  library: [] as Array<{ target: "default" | "downloads" | "warning" }>,
 };
 
 function color(id: string): string {
@@ -662,10 +662,10 @@ export const actions: SidebarActions = {
   openSpaceMenu(id) {
     console.info(`sidebar demo: Space menu for ${id}`);
   },
-  openLibrary(downloads = false) {
-    log.library.push({ downloads });
-    if (downloads && fixture.downloads && fixture.downloads.badge !== "none") {
-      fixture.downloads = {
+  openLibrary(target?: "downloads" | "warning") {
+    log.library.push({ target: target ?? "default" });
+    if (target === "downloads" && fixture.downloads && fixture.downloads.badge !== "none" && !fixture.downloads.needsAnswer) {
+      fixture.downloads = fixture.downloads.ring === "none" ? null : {
         ...fixture.downloads,
         badge: "none",
         justCompleted: false,

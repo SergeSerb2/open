@@ -27,6 +27,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":downloads_header",
     ":space_theme",
     ":tab_actions",
     "//base",
@@ -39,7 +40,6 @@ source_set("ui") {
     "//chrome/browser/ui/webui:favicon_source",
     "//chrome/browser/ui:browser_commands",
     "//components/browser_apis/tab_strip:service",
-    "//components/download/public/common:public",
     "//components/favicon_base",
     "//components/prefs",
     "//components/tabs:public",
@@ -109,12 +109,18 @@ source_set("agents_header") {
   public_deps = [ "//base" ]
 }
 
-# Declarations only. //chrome/browser defines them and
-# //chrome/browser/ui/views/download calls them.
-source_set("download_bubble_header") {
-  public = [ "download_bubble.h" ]
+# Declarations only. //chrome/browser:core defines them and //open:ui,
+# //chrome/browser:core, and //chrome/browser/ui/views/download include them.
+source_set("downloads_header") {
+  public = [
+    "download_bubble.h",
+    "little_downloads.h",
+  ]
   public_deps = [
+    ":mojom",
     "//base",
+    "//components/download/public/common:public",
+    "//content/public/browser",
     "//ui/gfx/geometry",
     "//ui/views",
   ]
