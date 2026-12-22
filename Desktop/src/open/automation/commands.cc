@@ -778,8 +778,8 @@ void Layout(Window* window, Reply reply) {
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
 #if BUILDFLAG(IS_MAC)
-  reply_layout.Set("buttons", WindowButtonFrames(view))
-      .Set("fullscreen", view->IsFullscreen());
+  reply_layout.Set("buttons", WindowButtonFrames(view));
+  reply_layout.Set("fullscreen", view->IsFullscreen());
 #endif
   auto* ui = SidebarUI::ForContents(sidebar->web_contents());
   if (!ui) {
