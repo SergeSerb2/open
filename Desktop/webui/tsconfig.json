@@ -18,6 +18,8 @@
     "sidebar/folder-icon.ts",
     "sidebar/media.ts",
     "sidebar/space-pager.ts",
+    "sidebar/drag-layout.ts",
+    "sidebar/drag.ts",
     "sidebar/render.ts",
     "sidebar/calendar.ts",
     "sidebar/reveal.ts",

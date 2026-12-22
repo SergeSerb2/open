@@ -149,14 +149,52 @@ export interface SidebarModel {
   readonly newTabTop?: boolean;
 }
 
+// mojom MoveTarget: a place in the sidebar. Without a neighbor the browser
+// selects the default position.
+export interface MoveTarget {
+  readonly section: "essential" | "pinned" | "normal";
+  // null for Essentials, which belong to no Space.
+  readonly space: string | null;
+  readonly folder: string | null;
+  readonly neighbor: string | null;
+  readonly before: boolean;
+}
+
+// mojom DragOffer: the tab drag that the browser runs, for a sidebar that the
+// pointer entered.
+export interface DragOffer {
+  readonly ids: readonly string[];
+  readonly folder: boolean;
+  readonly split: boolean;
+}
+
+// The dragged row on screen, for the picture that the browser draws.
+export interface DragPicture {
+  // The pointer in the page, and its offset in the row.
+  readonly x: number;
+  readonly y: number;
+  readonly grabX: number;
+  readonly grabY: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 // User actions the sidebar sends back to the browser. The browser validates
 // every id against the window (sidebar_ui.cc Find()).
 export interface SidebarActions {
   activate(tabId: string, toggleSplit?: boolean): void; // mojom Sidebar.Activate
   close(tabId: string): void; // mojom Sidebar.Close
-  // mojom Sidebar.DropLink: a link dropped on a tab loads in it. Resolves to
-  // false when the browser rejects the tab or the URL.
-  dropLink(tabId: string, url: string): Promise<boolean>;
+  // mojom Sidebar.MoveItems: any set of tabs, or one folder. Resolves to why
+  // the browser refuses, or null.
+  moveItems(ids: readonly string[], target: MoveTarget): Promise<string | null>;
+  // mojom Sidebar.OpenDropped: links, text or files from outside. The browser
+  // reads them from its own copy of the drop.
+  openDropped(target: MoveTarget, data: DataTransfer): Promise<string | null>;
+  // mojom Sidebar.DragOut: the pointer left the sidebar, and the browser takes
+  // the drag over. Resolves at its end, to true when the user canceled it.
+  dragOut?(ids: readonly string[], picture: DragPicture): Promise<boolean>;
+  // mojom Sidebar.GetDrag: null when this window cannot take the drag.
+  dragOffer?(): Promise<DragOffer | null>;
   newTab(): void;
   closeUnpinned(): void;
   resetPinnedTab(tabId: string, duplicate: boolean): void;
