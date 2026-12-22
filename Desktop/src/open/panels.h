@@ -61,7 +61,7 @@ class Panel : public PanelBase,
  public:
   Panel(Profile* profile, BrowserView* view, std::string kind);
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
-  void Observe(mojo::PendingRemote<mojom::PanelPage> page) override;
+  void OnRevealed() override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
@@ -197,7 +197,7 @@ class Panel : public PanelBase,
   std::string accent_;
 
   raw_ptr<Profile> profile_;
-  std::vector<RenderReply> awaiting_page_;
+  std::vector<RenderReply> awaiting_reveal_;
   const std::string kind_;
   std::string section_;
   std::string query_;

@@ -1,9 +1,12 @@
 #ifndef OPEN_FLOATING_VIEW_H_
 #define OPEN_FLOATING_VIEW_H_
 
+#include <optional>
+#include <vector>
+
+#include "open/overlay_surface.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
-#include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_targeter_delegate.h"
 
 class BrowserView;
@@ -11,8 +14,8 @@ class Profile;
 
 namespace open_desktop {
 
-class FloatingView : public views::WebView, public views::ViewTargeterDelegate {
-  METADATA_HEADER(FloatingView, views::WebView)
+class FloatingView : public OverlaySurface, public views::ViewTargeterDelegate {
+  METADATA_HEADER(FloatingView, OverlaySurface)
 
  public:
   explicit FloatingView(BrowserView* owner);
@@ -26,12 +29,11 @@ class FloatingView : public views::WebView, public views::ViewTargeterDelegate {
  protected:
   // The page's report of its solid areas. The first one also reveals it.
   void UpdateRects(const std::vector<mojom::SolidRectPtr>& rects);
-  void Conceal();
   void Remove();
-  void PrimaryMainFrameRenderProcessGone(
-      base::TerminationStatus status) override;
 
  private:
+  std::optional<std::vector<gfx::RectF>> InputRects() const override;
+
   raw_ptr<BrowserView> owner_;
   std::vector<gfx::RectF> rects_;
 };
