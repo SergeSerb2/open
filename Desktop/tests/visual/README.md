@@ -42,6 +42,7 @@ FAIL means that the picture shows a fault, not that Open is worse: compare with 
 ## Limits
 
 - `window-resize` sets the window frame at each refresh. It is not the system's live resize with a held mouse button.
+- `drag` stays in the sidebar. Past its edge the app starts a system drag, which follows the real mouse. The manual steps are in `Desktop/tests/e2e/drag_flows.py`.
 - Zen shows its drag feedback for `tab-drag`, but a Marionette drag does not finish the drop.
 - In `split-view` the page edges belong to two pages. When one border is clipped for a refresh in a resize step, the detector reads the other page's edge and reports a `reverse` of hundreds of points. Look at the frame; the real effect is a few points. Steps with `grows`, `shrinks` or `moves` do not judge `reverse` on page edges; for a preview they judge how much of its card is covered.
 - `band` does not check the top of a split pane, because a pane can have its own address row there.

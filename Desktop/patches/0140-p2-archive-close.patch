@@ -1,0 +1,20 @@
+--- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_tab_strip_model_delegate.h"
++#include "open/archive.h"
+ #include "open/tab_data.h"
+ 
+ #include <stddef.h>
+@@ -232,7 +233,8 @@
+ 
+ std::optional<SessionID> BrowserTabStripModelDelegate::CreateHistoricalTab(
+     content::WebContents* contents) {
+-  if (!BrowserSupportsHistoricalEntries()) {
++  if (!BrowserSupportsHistoricalEntries() ||
++      !open_desktop::Archive::TabClosing(contents)) {
+     return std::nullopt;
+   }
+ 

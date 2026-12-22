@@ -9,7 +9,7 @@
  #include "base/debug/dump_without_crashing.h"
  #include "build/build_config.h"
  #include "chrome/browser/ui/color/chrome_color_id.h"
-@@ -137,6 +139,21 @@ bool ContentsWebView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+@@ -137,6 +139,21 @@ bool ContentsWebView::GetNeedsNotificati
    return true;
  }
  
@@ -33,14 +33,14 @@
    // bubble as an optimization since it's expensive on some platform.
 --- a/chrome/browser/ui/views/frame/contents_web_view.h
 +++ b/chrome/browser/ui/views/frame/contents_web_view.h
-@@ -47,11 +47,17 @@ class ContentsWebView : public views::WebView,
+@@ -47,11 +47,17 @@ class ContentsWebView : public views::We
  
    void SetIsAnimatingBounds(bool is_animating, bool is_origin_changing);
  
-+  // The next resize also moves the page. The browser's frame then waits a few
-+  // refreshes for the page's new frame, so that the old picture never shows at
-+  // the new place.
-+  void SyncNextResize() { sync_next_resize_ = true; }
++  // Whether the next resize also moves the page. The browser's frame then waits
++  // a few refreshes for the page's new frame, so that the old picture never
++  // shows at the new place.
++  void SetSyncNextResize(bool sync) { sync_next_resize_ = sync; }
 +
    // Update the blocked state based on the tab's modal dialog status.
    void UpdateIsBlockedByModal();
@@ -51,7 +51,7 @@
    void OnVisibleBoundsChanged() override;
    void OnThemeChanged() override;
    void RenderViewReady() override;
-@@ -81,6 +87,7 @@ class ContentsWebView : public views::WebView,
+@@ -81,6 +87,7 @@ class ContentsWebView : public views::We
  
    bool background_visible_ = true;
    bool is_animating_bounds_ = false;
@@ -250,7 +250,15 @@
        banner.set_origin(contents_layout.bounds.origin());
 --- a/chrome/browser/ui/views/frame/multi_contents_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
-@@ -411,11 +411,21 @@ void MultiContentsView::SetTargetContentBounds(
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <cstdlib>
++#include <utility>
+ 
+ #include "base/check_deref.h"
+ #include "base/notreached.h"
+@@ -411,11 +412,20 @@ void MultiContentsView::SetTargetContent
    if (target_content_bounds_ == target_content_bounds) {
      return;
    }
@@ -264,15 +272,27 @@
  }
  
 +void MultiContentsView::SyncNextResize() {
-+  for (auto& contents_container_view : contents_container_views_) {
-+    contents_container_view->contents_view()->SyncNextResize();
-+  }
++  sync_next_resize_ = true;
++  InvalidateLayout(/*avoid_propagate_during_layout=*/true);
 +}
 +
  void MultiContentsView::SetIsAnimatingContent(bool is_animating,
                                                bool is_origin_changing) {
    for (auto& contents_container_view : contents_container_views_) {
-@@ -624,7 +634,8 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -617,6 +627,12 @@ views::ProposedLayout MultiContentsView:
+ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+   UpdateTopSeparatorLayer(layout);
+ 
++  // A layout that changes no size leaves nothing for a later one.
++  const bool sync = std::exchange(sync_next_resize_, false);
++  for (auto& contents : contents_container_views_) {
++    contents->contents_view()->SetSyncNextResize(sync);
++  }
++
+   if (!target_content_bounds_) {
+     for (auto& contents : contents_container_views_) {
+       contents->SetTargetContentBounds(std::nullopt);
+@@ -624,7 +640,8 @@ void MultiContentsView::BeforeApplyLayou
      return;
    }
  
@@ -282,7 +302,7 @@
      const auto outsets = -target_content_bounds_->clipped_area.ToOutsets();
      GetActiveContentsContainerView()->SetTargetContentBounds(outsets);
      GetInactiveContentsContainerView()->SetTargetContentBounds(std::nullopt);
-@@ -675,6 +686,20 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -675,6 +692,20 @@ void MultiContentsView::BeforeApplyLayou
  
    first->SetTargetContentBounds(first_outsets);
    second->SetTargetContentBounds(second_outsets);
@@ -305,12 +325,23 @@
  void MultiContentsView::UpdateTopSeparatorLayer(
 --- a/chrome/browser/ui/views/frame/multi_contents_view.h
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.h
-@@ -161,6 +161,8 @@ class MultiContentsView
+@@ -161,6 +161,9 @@ class MultiContentsView
  
      bool operator==(const TargetContentBounds&) const = default;
    };
-+  // See ContentsWebView::SyncNextResize().
++  // For the resize of the next layout, if it has one. See
++  // ContentsWebView::SetSyncNextResize().
 +  void SyncNextResize();
    void SetTargetContentBounds(
        std::optional<TargetContentBounds> target_content_bounds);
  
+@@ -339,6 +342,9 @@ class MultiContentsView
+   // See `SetTargetContentBounds()`.
+   std::optional<TargetContentBounds> target_content_bounds_;
+ 
++  // See `SyncNextResize()`.
++  bool sync_next_resize_ = false;
++
+   // Initial size of `start_contents_.contents_view_` along the resize axis when
+   // a resize action began. Nullopt if not currently resizing.
+   std::optional<int> initial_start_size_on_resize_;

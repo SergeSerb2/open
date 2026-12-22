@@ -21,6 +21,7 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "content/public/browser/web_contents.h"
 #include "open/chrome_views.h"
+#include "open/overlay_surface.h"
 #include "open/sidebar_ui.h"
 #include "open/surfaces.h"
 #include "ui/compositor/layer.h"
@@ -135,10 +136,8 @@ void SidebarReveal::SetCompact(bool compact) {
     card_ = false;
   } else if (revealed()) {
     // The sidebar is on screen and stays there.
-    if (!moving()) {
-      phase_ = Phase::kRevealing;
+    if (!moving())
       Finish();
-    }
     if (phase_ != Phase::kHiding)
       return;
   }
@@ -160,6 +159,9 @@ void SidebarReveal::SetHold(Hold hold, bool enabled) {
 }
 
 void SidebarReveal::Slide(bool shown, Curve curve) {
+  // Views lose the focus and popovers close while the window goes away.
+  if (!widgets_.IsObservingAnySource())
+    return;
   const bool from_hidden = phase_ == Phase::kHidden;
   const SidebarPlacement before = placement();
   phase_ = shown ? Phase::kRevealing : Phase::kHiding;
@@ -189,10 +191,9 @@ void SidebarReveal::Slide(bool shown, Curve curve) {
 void SidebarReveal::Resolve() {
   frame_.Reset();
   start_.reset();
-  if (phase_ == Phase::kRevealing)
-    phase_ = compact_ ? Phase::kShown : Phase::kDocked;
-  else if (phase_ == Phase::kHiding)
-    phase_ = Phase::kHidden;
+  phase_ = !revealed() ? Phase::kHidden
+           : compact_  ? Phase::kShown
+                       : Phase::kDocked;
   card_ = compact_;
 }
 
@@ -228,6 +229,12 @@ void SidebarReveal::Layout() {
 }
 
 void SidebarReveal::Apply() {
+  // BrowserView destroys the header's layer when it takes the header back from
+  // immersive fullscreen.
+  if (auto* header = view_->top_container(); !header->layer()) {
+    header->SetPaintToLayer();
+    header->layer()->SetFillsBoundsOpaquely(false);
+  }
   const auto transform = gfx::Transform::MakeTranslation(
       view_->IsFullscreen() ? 0 : offset_, 0);
   for (views::View* view :
@@ -320,14 +327,23 @@ void SidebarReveal::Pointer(gfx::Point point) {
   Track();
 }
 
+void SidebarReveal::PointerLost() {
+  poll_.Stop();
+  SetHovered(false);
+  Leave();
+}
+
 void SidebarReveal::Poll() {
   if (!hovered_ && !Holds(Hold::kHover))
     return poll_.Stop();
-  // No window event arrives once the pointer has left the window. A cursor
-  // that did not move has nothing to add to the last event.
   const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
-  if (cursor_ == cursor)
+  if (cursor_ == cursor) {
+    // A cursor that rests in the window sends an event when it moves again,
+    // also when it leaves. Outside the window only this timer sees it.
+    if (view_->GetBoundsInScreen().Contains(cursor))
+      poll_.Stop();
     return;
+  }
   cursor_ = cursor;
   gfx::Point point = cursor;
   views::View::ConvertPointFromScreen(view_, &point);
@@ -354,15 +370,21 @@ void SidebarReveal::Track() {
     if (edge || near || inside()) {
       leave_.Stop();
       SetHold(Hold::kHover, true);
-    } else if (Holds(Hold::kHover) && !leave_.IsRunning()) {
-      leave_.Start(FROM_HERE, kLeaveDelay,
-                   base::BindOnce(&SidebarReveal::SetHold,
-                                  base::Unretained(this), Hold::kHover, false));
+    } else {
+      Leave();
     }
   }
   SetHovered(inside());
   if (!poll_.IsRunning() && (hovered_ || Holds(Hold::kHover)))
     poll_.Start(FROM_HERE, kPollInterval, this, &SidebarReveal::Poll);
+}
+
+void SidebarReveal::Leave() {
+  if (Holds(Hold::kHover) && !leave_.IsRunning()) {
+    leave_.Start(FROM_HERE, kLeaveDelay,
+                 base::BindOnce(&SidebarReveal::SetHold, base::Unretained(this),
+                                Hold::kHover, false));
+  }
 }
 
 void SidebarReveal::SetHovered(bool hovered) {
@@ -422,20 +444,32 @@ void SidebarReveal::OnWidgetVisibilityChanged(views::Widget* widget,
                                               bool visible) {
   if (widget == view_->GetWidget())
     return;
-  if (widget->widget_delegate() &&
-      widget->widget_delegate()->AsBubbleDialogDelegate()) {
-    if (visible)
+  if (visible) {
+    if (widget->widget_delegate() &&
+        widget->widget_delegate()->AsBubbleDialogDelegate()) {
       bubbles_.insert(widget);
-    else
-      bubbles_.erase(widget);
-    UpdateBubbles();
-  } else if (!visible) {
-    menus_.erase(widget);
-    UpdateMenus();
+      UpdateBubbles();
+    }
+    return;
   }
+  // The owner of a bubble can delete its delegate before the widget.
+  if (bubbles_.erase(widget))
+    UpdateBubbles();
+  if (menus_.erase(widget))
+    UpdateMenus();
 }
 
 void SidebarReveal::OnWidgetDestroying(views::Widget* widget) {
+  if (widget == view_->GetWidget()) {
+    poll_.Stop();
+    leave_.Stop();
+    frame_.Reset();
+    menu_tracking_.RunAndReset();
+    bubbles_.clear();
+    menus_.clear();
+    widgets_.RemoveAllObservations();
+    return;
+  }
   widgets_.RemoveObservation(widget);
   if (bubbles_.erase(widget))
     UpdateBubbles();
@@ -447,9 +481,10 @@ void SidebarReveal::UpdateBubbles() {
   // The sidebar is the anchor of every bubble below it or its header.
   SetHold(Hold::kBubble,
           std::ranges::any_of(bubbles_, [&](views::Widget* widget) {
-            const auto* anchor = widget->widget_delegate()
-                                     ->AsBubbleDialogDelegate()
-                                     ->GetAnchorView();
+            auto* delegate = widget->widget_delegate();
+            const auto* anchor =
+                delegate ? delegate->AsBubbleDialogDelegate()->GetAnchorView()
+                         : nullptr;
             return anchor && (strip()->Contains(anchor) ||
                               view_->top_container()->Contains(anchor));
           }));

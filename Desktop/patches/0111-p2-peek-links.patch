@@ -157,3 +157,99 @@
    registry->RegisterBooleanPref(prefs::kTabSearchPinnedToTabstrip, true);
    registry->RegisterBooleanPref(prefs::kOrganizerPanelPinnedToTabstrip, true);
    registry->RegisterBooleanPref(prefs::kEverythingMenuPinnedToTabstrip, true);
+--- a/third_party/blink/public/mojom/window_features/window_features.mojom
++++ b/third_party/blink/public/mojom/window_features/window_features.mojom
+@@ -33,6 +33,9 @@
+     bool is_popup = false;
+     bool always_on_top = false;
+ 
++    // The window is for the answer to a form.
++    bool is_form_submission = false;
++
+     // Split tab hints, from the "split", "splitposition", and "splitsize"
+     // window features. These may only be set when the WindowOpenSplitTab
+     // feature is enabled, and `split_position` and `split_size` may only be
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -5705,6 +5705,7 @@
+   params->referrer = blink::mojom::Referrer::New(
+       blink::WebStringToGURL(info->url_request.ReferrerString()),
+       info->url_request.GetReferrerPolicy());
++  params->is_form_submission = !info->form.IsNull();
+   params->disposition = NavigationPolicyToDisposition(policy);
+   params->triggering_event_info = info->triggering_event_info;
+   params->blob_url_token = CloneBlobURLToken(info->blob_url_token);
+@@ -6675,6 +6676,7 @@
+         request.GetReferrerPolicy());
+   }
+   params->features = ConvertWebWindowFeaturesToMojoWindowFeatures(features);
++  params->features->is_form_submission = request.IsFormSubmission();
+ 
+   params->is_form_submission = request.IsFormSubmission();
+   params->consumes_user_activation =
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -10793,7 +10793,8 @@
+       params->disposition, params->should_replace_current_entry,
+       params->user_gesture, params->triggering_event_info,
+       params->href_translate, std::move(blob_url_loader_factory),
+-      params->has_rel_opener, params->started_by_ad);
++      params->has_rel_opener, params->started_by_ad,
++      params->is_form_submission);
+ }
+ 
+ void RenderFrameHostImpl::GetAssociatedInterface(
+--- a/content/browser/renderer_host/navigator.h
++++ b/content/browser/renderer_host/navigator.h
+@@ -141,7 +141,8 @@
+       const std::string& href_translate,
+       scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+       bool has_rel_opener,
+-      bool started_by_ad);
++      bool started_by_ad,
++      bool is_form_submission = false);
+ 
+   // Called when a document requests a navigation in another document through a
+   // `blink::RemoteFrame`. If `method` is "POST", then `post_body` needs to
+--- a/content/browser/renderer_host/navigator.cc
++++ b/content/browser/renderer_host/navigator.cc
+@@ -1061,7 +1061,8 @@
+     const std::string& href_translate,
+     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+     bool has_rel_opener,
+-    bool started_by_ad) {
++    bool started_by_ad,
++    bool is_form_submission) {
+   // Note: This can be called for subframes (even when OOPIFs are not possible)
+   // if the disposition calls for a different window.
+ 
+@@ -1116,6 +1117,7 @@
+   params.initiator_frame_token = base::OptionalFromPtr(initiator_frame_token);
+   params.initiator_process_id = initiator_process_id;
+   params.started_by_ad = started_by_ad;
++  params.is_form_submission = is_form_submission;
+ 
+   // RequestOpenURL is used only for local frames, so we can get here only if
+   // the navigation is initiated by a frame in the same SiteInstance as this
+--- a/content/public/browser/page_navigator.h
++++ b/content/public/browser/page_navigator.h
+@@ -177,6 +177,9 @@
+   // Indicates whether this navigation was started by an ad.
+   bool started_by_ad = false;
+ 
++  // Indicates whether this navigation submits a form.
++  bool is_form_submission = false;
++
+   // Whether the call to OpenURL was triggered by an Event, and what the
+   // isTrusted flag of the event was.
+   blink::mojom::TriggeringEventInfo triggering_event_info =
+--- a/chrome/browser/ui/navigator/browser_navigator_params.cc
++++ b/chrome/browser/ui/navigator/browser_navigator_params.cc
+@@ -85,6 +85,7 @@
+   this->internal_scroll_to_text_fragment =
+       params.internal_scroll_to_text_fragment;
+   this->started_by_ad = params.started_by_ad;
++  this->window_features.is_form_submission = params.is_form_submission;
+   this->navigation_ui_data =
+       params.navigation_ui_data
+           ? ChromeNavigationUIData::CloneUnboundOrNew(

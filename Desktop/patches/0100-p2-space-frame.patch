@@ -1,13 +1,13 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1048,6 +1048,7 @@ source_set("core") {
-     sources += [
-       "//open/chrome_views.cc",
-       "//open/chrome_views.h",
-+      "//open/space_theme.h",
-       "//open/boosts.cc",
-       "//open/boosts.h",
-       "//open/floating_view.h",
+@@ -1534,6 +1534,7 @@ source_set("core") {
+   if (is_mac || is_linux || is_win) {
+     deps += [
+       "//open:menu_bar_header",
++      "//open:space_theme",
+       "//open:surfaces",
+       "//open:tab_actions",
+       "//open:ui",
 --- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
 @@ -4,6 +4,8 @@

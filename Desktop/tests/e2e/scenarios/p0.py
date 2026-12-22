@@ -2207,12 +2207,18 @@ def p0_24_default_shortcut_table(b: Any, fx: FixtureServer, ctx: ScenarioContext
         expected["new-little-window"]["chords"] = ["Accel+Alt+N"]
         expected["focusURLBar2"]["chords"] = []
         expected["key_openAddons"]["chords"] = ["Accel+Shift+A"]
+        expected["library-toggle"]["chords"] = ["Accel+Shift+L"]
         ctx.assert_eq(present, expected, "[spec/macOS] kbs_table")
     elif ctx.is_open() and sys.platform == "win32":
         expected = {k: dict(v) for k, v in ctx.existing_refs["kbs_table"].items()}
         expected["key_openAddons"]["chords"] = ["Accel+Shift+A"]
         expected["key_quitApplication"]["chords"] = ["Accel+Shift+Q"]
+        expected["library-toggle"]["chords"] = ["Accel+Shift+L"]
         ctx.assert_eq(present, expected, "[spec/Windows] kbs_table")
+    elif ctx.is_open():
+        expected = {k: dict(v) for k, v in ctx.existing_refs["kbs_table"].items()}
+        expected["library-toggle"]["chords"] = ["Accel+Shift+L"]
+        ctx.assert_eq(present, expected, "[spec/Linux] kbs_table")
     else:
         ctx.ref("kbs_table", present)
 

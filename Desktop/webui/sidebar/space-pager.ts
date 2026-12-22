@@ -165,6 +165,12 @@ export class SpacePager {
     return this.pages.findIndex(page => page.id === id);
   }
 
+  // Blink can round a target to the pixel where the pager already rests. It
+  // then sends no `scrollend`.
+  private restsAt(index: number): boolean {
+    return Math.abs(this.position() - index) * this.width <= 1;
+  }
+
   private scrollTo(index: number, behavior: ScrollBehavior): void {
     this.element.scrollTo({ left: this.pages.length < 2 ? 0 : (index + 1) * this.width, behavior });
   }
@@ -181,7 +187,7 @@ export class SpacePager {
   private follow(id: string): void {
     const from = this.target;
     this.target = id;
-    if (!this.width || document.hidden || this.position() === this.indexOf(id)) {
+    if (!this.width || document.hidden || this.restsAt(this.indexOf(id))) {
       this.jump();
     } else if (reducedMotion.matches) {
       this.crossFade(from, id);
@@ -235,11 +241,15 @@ export class SpacePager {
   }
 
   private onScrollEnd(): void {
-    const position = this.position();
-    const index = Math.round(position);
+    const index = Math.round(this.position());
     const page = this.pages[index];
     // A new input can end a slide between two pages; its own end follows.
-    if (this.fade || !this.width || !page || Math.abs(position - index) * this.width > 1) {
+    if (this.fade || !this.width || !page || !this.restsAt(index)) {
+      return;
+    }
+    if (this.sliding && page.id !== this.target) {
+      // The late end of the slide before this one.
+      this.scrollTo(this.indexOf(this.target), "smooth");
       return;
     }
     this.blend(index);

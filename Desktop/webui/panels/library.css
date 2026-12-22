@@ -968,37 +968,7 @@ body {
   margin-bottom: 8px;
 }
 
-/* Context menu & Dialog */
-.context-menu {
-  position: fixed;
-  z-index: 60;
-  min-width: 160px;
-  padding: 5px;
-  border-radius: 10px;
-  background: var(--lib-bg);
-  border: 1px solid var(--lib-border);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.context-menu button {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--lib-text);
-  text-align: start;
-  padding: 7px 10px;
-  border-radius: 7px;
-  font: inherit;
-  cursor: pointer;
-}
-
-.context-menu button:hover {
-  background: var(--lib-pill-hover);
-}
-
+/* Dialog */
 .confirm-dialog {
   border: 1px solid var(--lib-border);
   border-radius: 12px;
@@ -1047,4 +1017,240 @@ body {
 
 .space-card.drop-after {
   box-shadow: inset -3px 0 0 var(--lib-accent);
+}
+
+/* Archive. Row and heading heights match archive.ts. */
+.archive-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.archive-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.section-view[data-section-view='archive'] .pill-select {
+  flex: 1 1 0;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.archive-list {
+  padding: 0;
+  overflow-anchor: none;
+}
+
+.archive-list[data-empty='true'] {
+  display: grid;
+  place-items: center;
+}
+
+.archive-list .empty-state {
+  max-width: 300px;
+  padding: 24px 20px 72px;
+}
+
+.archive-list .empty-state p {
+  margin: 0;
+}
+
+.archive-empty-icon {
+  color: var(--lib-muted);
+  opacity: 0.7;
+  line-height: 0;
+}
+
+.archive-canvas {
+  position: relative;
+}
+
+.archive-day {
+  position: absolute;
+  inset-inline: 0;
+}
+
+.archive-heading.group-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 32px;
+  margin: 0;
+  padding: 11px 20px 0;
+  background: var(--lib-bg);
+}
+
+.archive-row {
+  position: absolute;
+  inset-inline: 8px;
+  height: 46px;
+  padding: 0 10px 0 4px;
+  gap: 6px;
+  /* A thin gap between selected rows. */
+  border-block: 1px solid transparent;
+  background-clip: padding-box;
+  transition: none;
+}
+
+.archive-row:hover {
+  background-color: var(--lib-card-bg);
+  background-clip: padding-box;
+}
+
+.archive-row:focus-within {
+  background-color: var(--lib-card-bg);
+}
+
+.archive-row[data-selected='true'] {
+  background-color: color-mix(in srgb, var(--lib-accent) 16%, transparent);
+}
+
+.archive-row-loading::before {
+  content: '';
+  width: 55%;
+  height: 10px;
+  margin-inline-start: 38px;
+  border-radius: 5px;
+  background: var(--lib-pill-bg);
+}
+
+.archive-row .row-main {
+  align-self: stretch;
+  justify-content: center;
+  outline: none;
+}
+
+.archive-row:has(.row-main:focus-visible) {
+  outline: 2px solid var(--lib-accent);
+  outline-offset: -2px;
+}
+
+.archive-check {
+  appearance: none;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.archive-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+}
+
+/* The icon turns into a check box when a person points at it. */
+.archive-box {
+  display: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--lib-muted);
+  border-radius: 5px;
+  place-items: center;
+}
+
+.archive-box svg {
+  visibility: hidden;
+}
+
+.archive-check:hover .archive-icon,
+.archive-canvas[data-selecting='true'] .archive-icon {
+  display: none;
+}
+
+.archive-check:hover .archive-box,
+.archive-canvas[data-selecting='true'] .archive-box {
+  display: grid;
+}
+
+.archive-check[aria-checked='true'] .archive-box {
+  background: var(--lib-accent);
+  border-color: var(--lib-accent);
+  color: #fff;
+}
+
+.archive-check[aria-checked='true'] .archive-box svg {
+  visibility: visible;
+}
+
+.archive-sub {
+  display: flex;
+  min-width: 0;
+}
+
+.archive-where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archive-meta {
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.archive-meta::before {
+  content: '\00a0· ';
+}
+
+.archive-row mark {
+  background: none;
+  color: var(--lib-accent);
+  font-weight: 600;
+}
+
+.archive-time {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The button covers the end of the row. The text makes room for it. */
+.archive-row .row-actions {
+  position: absolute;
+  inset-inline-end: 6px;
+  visibility: hidden;
+}
+
+.archive-row:hover .row-main,
+.archive-row:focus-within .row-main {
+  padding-inline-end: 26px;
+}
+
+.archive-row:hover .row-actions,
+.archive-row:focus-within .row-actions {
+  visibility: visible;
+}
+
+#archive-bar {
+  min-height: 54px;
+}
+
+.archive-hint {
+  font-size: 11.5px;
+}
+
+.archive-selected {
+  flex: 1;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.archive-bar-actions {
+  display: flex;
+  gap: 6px;
 }

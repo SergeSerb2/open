@@ -16,6 +16,7 @@ import contextlib
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -162,10 +163,11 @@ class Agent:
         return text
 
     def ref(self, name, **args):
-        text = self.call("snapshot", **args)
-        line = next((line for line in text.splitlines() if name in line and "@" in line), None)
-        assert line, f"{name} is not in {text}"
-        return "@" + line.split("@", 1)[1].split()[0]
+        """The reference right after a control's name."""
+        text = self.call("read", after=0, **args)
+        found = re.search(r'\[(?:\w+ ")?' + re.escape(name) + r'[^\]\n]*\]\((@\d+)\)', text)
+        assert found, f"{name} is not in {text}"
+        return found[1]
 
     def click(self, name, **args):
         return self.call("click", ref=self.ref(name), **args)
@@ -276,11 +278,11 @@ class AgentFlows(Flows):
             agent = self.agent(level="read")
             row = self.row("Agent One")
             assert row["working"] and row["program"] and time.time() - row["last"] / 1000 < 60, row
-            assert "Home" in agent.call("open", url=home, then="read")
+            assert "Home" in agent.call("open", url=home)
             button = agent.ref("Press")
             agent.fail("needs_interact", "click", ref=button)
             self.set_level("Agent One", "interact")
-            assert "clicked true" in agent.call("click", ref=button, then="read")
+            assert "clicked true" in agent.call("click", ref=button)
             agent.fail("needs_full", "cookies")
             self.set_level("Agent One", "full")
             assert SECRET in agent.call("cookies")
@@ -325,7 +327,7 @@ class AgentFlows(Flows):
             browser.call("tab.activate", window=self.window, tab=mine)
 
             agent = self.agent(level="interact")
-            agent.call("open", url=self.site.url("/evil"), then="read")
+            agent.call("open", url=self.site.url("/evil"))
             space = self.space_named("Agent One")
             assert space, self.tree()["spaces"]
             assert browser.call("tab.get", tab=self.tab("Allow all")["id"])["space"] == space["id"]
@@ -334,10 +336,13 @@ class AgentFlows(Flows):
                 "The agent must not move the person"
 
             assert SECRET not in agent.call("tabs") and "Mine" not in agent.call("tabs")
+            raw = self.raw("Agent One")
             for tab in (mine, essential, hidden, self.start_tab, "nonsense"):
-                for tool, args in (("read", {}), ("snapshot", {}), ("screenshot", {}), ("tabs", {"close": tab}),
-                                   ("open", {"url": self.site.url("/")}), ("open", {"go": "reload"})):
-                    agent.fail("no_tab", tool, **({} if tool == "tabs" else {"tab": tab}), **args)
+                agent.fail("no_tab", "read", tab=tab)
+                agent.fail("no_tab", "tabs", close=tab)
+                for command, args in (("shot", {}), ("open", {"url": self.site.url("/")}), ("go", {"to": "reload"})):
+                    assert raw.call(command, tab=tab, **args)["error"] == "no_tab", command
+            raw.close()
 
             # The person hands over a tab by moving it to the agent's Space.
             browser.call("tab.move", tab=mine, space=space["id"])
@@ -346,7 +351,7 @@ class AgentFlows(Flows):
             agent.fail("no_tab", "read", tab=mine)
 
             self.set_level("Agent One", "full")
-            assert SECRET in agent.call("read", tab=mine)
+            assert SECRET in agent.call("read", tab=mine, after=0)
             for tab in (essential, hidden):
                 agent.fail("no_tab", "read", tab=tab)
             self.set_level("Agent One", "interact")
@@ -369,7 +374,7 @@ class AgentFlows(Flows):
                 assert browser.call("tab.get", tab=mine, window=self.window)["active"]
                 # The new tab is not visible, and trusted input still works.
                 button = agent.ref("Press", tab=tab)
-                assert "clicked true" in agent.call("click", ref=button, then="read")
+                assert "clicked true" in agent.call("click", ref=button)
                 agent.call("tabs", close=tab)
 
     def check_secrets(self):
@@ -377,14 +382,14 @@ class AgentFlows(Flows):
         with self.start("agent-secrets") as browser:
             agent = self.agent(level="interact")
             agent.call("open", url=self.site.url("/secrets"))
-            text = agent.call("snapshot") + agent.call("read")
+            text = agent.call("read", after=0)
             assert "Secret" in text and SECRET not in text, text
             secret, toggled, code = agent.ref("Secret"), agent.ref("Toggled"), agent.ref("Code")
             for ref in (secret, toggled, code):
                 agent.fail("protected_field", "read", ref=ref)
-                agent.fail("protected_field", "type", ref=ref, text="x")
+                agent.fail("protected_field", "fill", fields=[{"ref": ref, "value": "x"}])
             agent.click("Show")
-            assert SECRET not in agent.call("snapshot") + agent.call("read"), "A shown password must stay hidden"
+            assert SECRET not in agent.call("read", after=0), "A shown password must stay hidden"
             agent.fail("protected_field", "read", ref=agent.ref("Toggled"))
             agent.fail("needs_full", "cookies")
             tab = self.tab("Secrets")["id"]
@@ -405,7 +410,7 @@ class AgentFlows(Flows):
                 for way in ("Send", "Script send", "Late send", "Enter"):
                     agent.call("open", url=self.site.url(path))
                     if way == "Enter":
-                        agent.send("type", ref=agent.ref("Query"), text="y", key="Enter")
+                        agent.send("fill", fields=[{"ref": agent.ref("Query"), "value": "y"}], submit="Enter")
                     else:
                         agent.send("click", ref=agent.ref(way))
                     text, error = agent.result()
@@ -456,7 +461,7 @@ class AgentFlows(Flows):
 
             button = agent.ref("Press")
             agent.call("click", ref=button)
-            assert "clicked" in agent.call("read"), "The agent's own click must not count as the person's"
+            assert "clicked" in agent.call("read", after=0), "The agent's own click must not count as the person's"
             browser.call("input.click", window=self.window, target={"tab": tab, "selector": "h1"})
             wait_until(lambda: "You have control" in self.sidebar("document.body.textContent"), what="take-over")
             agent.fail("paused", "click", ref=button)
@@ -464,7 +469,9 @@ class AgentFlows(Flows):
             # A second connection, or a new process, does not undo it.
             second = self.agent()
             second.fail("paused", "read", tab=tab)
-            second.fail("paused", "open", tab=tab, url=self.site.url("/evil"))
+            raw = self.raw("Agent One")
+            assert raw.call("open", tab=tab, url=self.site.url("/evil"))["error"] == "paused"
+            raw.close()
             agent.close()
             self.agents.remove(agent)
             second.fail("paused", "read", tab=tab)
@@ -571,11 +578,25 @@ class AgentFlows(Flows):
                              target={"surface": "sidebar", "selector": '[data-open="space-header"]'})
                 choose_menu(browser.call, self.window, item)
             wait_until(lambda: browser.call("ui.state", window=self.window)["space_lock"]["locked"], what="locked Space")
-            for tool in ("read", "snapshot", "screenshot"):
-                agent.fail("no_tab", tool, tab=mine)
+            agent.fail("no_tab", "read", tab=mine)
+            agent.fail("no_tab", "screenshot")  # The tab that it read last.
             assert SECRET not in agent.call("tabs")
             # Control: the agent's own Space is open.
-            assert "Home" in agent.call("open", url=self.site.url("/"), then="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"))
+
+    def check_archive(self):
+        """NOT VERIFIED yet. An unused tab stays while an agent works in it. A same-age tab leaves."""
+        with self.start("agent-archive") as browser:
+            agent = self.agent(level="read")
+            assert "Home" in agent.call("open", url=self.site.url("/"))
+            tab = wait_until(lambda: next((t["id"] for t in flatten_tree_tabs(self.tree())
+                                           if t["url"] == self.site.url("/")), None), what="agent tab")
+            control = self.person_opens("/mine", foreground=False)
+            browser.call("tab.activate", window=self.window, tab=self.start_tab)
+            browser.call("archive.advance", seconds=13 * 3600)
+            wait_until(lambda: control not in {t["id"] for t in flatten_tree_tabs(self.tree())}, what="control leaves")
+            assert browser.call("archive.keeps", tab=tab)["reason"] == "agent"
+            assert tab in {t["id"] for t in flatten_tree_tabs(self.tree())}
 
 
 def main():

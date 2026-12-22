@@ -2,8 +2,11 @@
 #define OPEN_SIDEBAR_UI_H_
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "base/callback_list.h"
+#include "base/functional/callback_forward.h"
 #include "base/supports_user_data.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config.h"
@@ -19,6 +22,8 @@
 class BrowserWindowInterface;
 
 namespace open_desktop {
+
+struct MoveTarget;
 
 // Only the embedded WebContents is given a pipe, and only for its own
 // surface. A regular tab loading a chrome:// URL cannot bind a handler.
@@ -59,6 +64,12 @@ class SidebarOverlayDelegate {
   virtual void SidebarPageAttached() = 0;
   virtual void SetSidebarHold(mojom::SidebarHold hold, bool enabled) = 0;
   virtual void DismissSidebar() = 0;
+  // See tab_drag.h.
+  virtual void DragOut(std::vector<std::string> ids,
+                       mojom::DragPicturePtr picture,
+                       base::OnceCallback<void(mojom::DragEnd)> done) = 0;
+  virtual mojom::DragOfferPtr CurrentDrag() = 0;
+  virtual std::string OpenDropped(const MoveTarget& target) = 0;
   virtual void BindMenu(
       mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
       content::WebContents* page) = 0;
@@ -76,6 +87,9 @@ class SidebarUI : public ui::MojoWebUIController {
   static SidebarUI* ForContents(content::WebContents* contents);
   static void Attach(content::WebContents* contents,
                      BrowserWindowInterface* window);
+  // Lets a page that is not a sidebar open native menus in this window.
+  static void AllowMenus(content::WebContents* contents,
+                         BrowserWindowInterface* window);
   void RevealFolder(const std::string& id);
   void SetImplicitHover(bool hovered);
   void SetPresentation(bool card, bool concealed);

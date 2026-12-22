@@ -1,3 +1,4 @@
+import("//build/config/ui.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
 mojom("mojom") {
@@ -18,6 +19,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":space_theme",
     ":tab_actions",
     "//base",
     "//chrome/app:command_ids",
@@ -38,6 +40,16 @@ source_set("ui") {
     "//net",
     "//services/network/public/cpp",
     "//third_party/re2",
+  ]
+}
+
+# The page's drop hook uses this file, so it must not depend on that code.
+source_set("sidebar_drop") {
+  public = [ "sidebar_drop.h" ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
   ]
 }
 
@@ -82,6 +94,8 @@ source_set("menu_bar_header") {
 
 source_set("surfaces") {
   sources = [
+    "overlay_surface.cc",
+    "overlay_surface.h",
     "pane_motion.cc",
     "pane_motion.h",
     "surfaces.cc",
@@ -109,6 +123,13 @@ source_set("surfaces") {
     "//ui/views",
     "//ui/views/controls/webview",
   ]
+  if (use_aura) {
+    deps += [ "//ui/aura" ]
+  }
+  if (is_mac) {
+    sources += [ "overlay_surface_mac.mm" ]
+    frameworks = [ "AppKit.framework" ]
+  }
 }
 
 # The profile target reads this file, so it must not depend on Chromium code.
@@ -122,6 +143,7 @@ source_set("sidebar_file") {
 
 source_set("tab_data") {
   sources = [
+    "peek_stack.h",
     "sidebar_store.h",
     "space_lock.h",
     "tab_data.cc",
@@ -149,8 +171,22 @@ source_set("tab_data") {
   ]
 }
 
+source_set("space_theme") {
+  sources = [
+    "space_colors.cc",
+    "space_colors.h",
+    "space_theme.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ ":tab_data" ]
+}
+
 source_set("tab_actions") {
   sources = [
+    "archive.cc",
+    "archive.h",
+    "archive_database.cc",
+    "archive_database.h",
     "sidebar_import.cc",
     "sidebar_import.h",
     "sidebar_store.cc",
@@ -158,6 +194,7 @@ source_set("tab_actions") {
     "device_sync.h",
     "peek.cc",
     "peek.h",
+    "peek_stack.cc",
     "share.cc",
     "share.h",
     "shortcuts.cc",
@@ -174,31 +211,40 @@ source_set("tab_actions") {
     "zen_profile.cc",
     "zen_profile.h",
   ]
-  public_deps = [ ":tab_data" ]
-  deps = [
-    "//chrome/browser/lifetime",
-    "//chrome/common",
+  public_deps = [
+    ":tab_data",
+    "//components/history/core/browser",
+    "//components/prefs",
     "//components/sessions",
+    "//skia",
+    "//sql",
+  ]
+  deps = [
+    "//base:i18n",
+    "//chrome/browser/history",
+    "//chrome/browser/lifetime",
+    "//chrome/browser/media/webrtc",
+    "//chrome/browser/prefs:util",
+    "//chrome/browser/ui:browser_tabrestore",
+    "//components/download/public/common:public",
+    "//components/performance_manager",
+    "//components/url_formatter",
+    "//chrome/common",
     "//components/split_tabs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
-    "//chrome/browser/profiles:profile",
     "//crypto",
     "//chrome/browser/ui:simple_message_box_headers",
     "//chrome/browser/bookmarks",
     "//chrome/browser/favicon",
-    "//chrome/browser/history",
     "//components/bookmarks/browser",
     "//components/favicon/content",
     "//components/favicon/core",
     "//components/favicon_base",
-    "//components/history/core/browser",
-    "//sql",
     "//url",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui:browser_commands",
-    "//components/prefs",
     "//components/tabs:public",
     "//content/public/browser",
     "//third_party/re2",

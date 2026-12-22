@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <set>
 #include <utility>
 
@@ -73,7 +72,7 @@ using Kind = mojom::ResultKind;
 using Mode = mojom::SearchMode;
 using Scheme = ThemeService::BrowserColorScheme;
 using Window = BrowserWindowInterface;
-using Row = mojom::UrlbarResultPtr;
+using Row = UrlbarRow;
 using Event = blink::WebInputEvent;
 using Words = std::vector<std::u16string>;
 
@@ -333,7 +332,7 @@ bool StartsWords(const Words& query, std::u16string_view text) {
 }
 
 Row NewRow(Kind kind, std::string id, std::string title) {
-  auto row = mojom::UrlbarResult::New();
+  Row row{.shown = mojom::UrlbarResult::New()};
   row->kind = kind;
   row->id = std::move(id);
   row->title = std::move(title);
@@ -536,20 +535,6 @@ ToolbarActionViewModel* EnabledExtension(Window* window,
 
 // Commands mode finds letters anywhere. Mixed results need whole word starts,
 // because two letters occur in most titles.
-// Bindings keep Blink's modifier bits. Views uses other values.
-ui::Accelerator NativeKey(const Binding& binding) {
-  int flags = ui::EF_NONE;
-  for (auto [blink, native] :
-       {std::pair(Event::kShiftKey, ui::EF_SHIFT_DOWN),
-        std::pair(Event::kControlKey, ui::EF_CONTROL_DOWN),
-        std::pair(Event::kAltKey, ui::EF_ALT_DOWN),
-        std::pair(Event::kMetaKey, ui::EF_COMMAND_DOWN)}) {
-    if (binding.modifiers & blink)
-      flags |= native;
-  }
-  return ui::Accelerator(static_cast<ui::KeyboardCode>(binding.code), flags);
-}
-
 std::vector<Row> ActionRows(Window* window,
                             const std::u16string& text,
                             bool commands) {
@@ -605,7 +590,7 @@ std::vector<Row> ActionRows(Window* window,
       id = "new-little-window";
     if (auto binding = std::ranges::find(bindings, id, &Binding::action);
         binding != bindings.end())
-      key = NativeKey(*binding);
+      key = binding->Key();
     else if (action.command)
       GetAcceleratorForCommandId(action.command, &key);
     if (key.key_code() != ui::VKEY_UNKNOWN)
@@ -988,11 +973,9 @@ Urlbar::Urlbar(BrowserView* owner, bool newtab) : UrlbarBase(owner) {
       client->CreateAutocompleteProviderClient(),
       AutocompleteControllerConfig{
           .provider_types = AutocompleteClassifier::DefaultOmniboxProviders()});
-  autocomplete_->AddObserver(this);
+  autocomplete_observation_.Observe(autocomplete_.get());
 }
-Urlbar::~Urlbar() {
-  autocomplete_->RemoveObserver(this);
-}
+Urlbar::~Urlbar() = default;
 OmniboxView* Urlbar::field() const {
   return owner()->GetLocationBarView()->GetOmniboxView();
 }
@@ -1075,7 +1058,6 @@ void Urlbar::Search(bool complete) {
       text.clear();
       break;
   }
-  matches_.clear();
   // Both calls below publish results through OnResultChanged at once, and
   // those can still belong to the previous query. Build the rows after them.
   base::AutoReset<bool> starting(&starting_, true);
@@ -1097,7 +1079,7 @@ void Urlbar::Search(bool complete) {
 }
 
 void Urlbar::OnResultChanged(AutocompleteController*, bool) {
-  if (!starting_ && !retired_)
+  if (!starting_)
     Refresh();
 }
 
@@ -1156,7 +1138,7 @@ std::vector<Row> Urlbar::Suggestions() {
         row->favicons.push_back(Favicon(url));
     }
     row->url = url.spec();
-    matches_.insert_or_assign(row->id, match);
+    row.match = std::make_unique<AutocompleteMatch>(match);
     rows.push_back(std::move(row));
   }
   return rows;
@@ -1246,7 +1228,7 @@ void Urlbar::Refresh() {
   if (!new_query_) {
     // Rows down to the selection stay as they are while the user reads them.
     // Below it, known rows keep their order and new rows go to the end.
-    auto& old = model_->results;
+    auto& old = rows_;
     auto selected = std::ranges::find(old, selected_, &mojom::UrlbarResult::id);
     const size_t keep = selected == old.end() ? 0 : selected - old.begin() + 1;
     std::vector<Row> merged;
@@ -1276,9 +1258,9 @@ void Urlbar::Refresh() {
       typed_.empty() || autocomplete_->done() ? kMaxRows : kMaxFirstRows;
   if (!list && rows.size() > limit)
     rows.resize(limit);
-  model_->results = std::move(rows);
-  if (select_first_ && !model_->results.empty()) {
-    selected_ = model_->results.front()->id;
+  rows_ = std::move(rows);
+  if (select_first_ && !rows_.empty()) {
+    selected_ = rows_.front()->id;
     select_first_ = false;
   }
   Complete();
@@ -1288,10 +1270,10 @@ void Urlbar::Refresh() {
 
 void Urlbar::Complete() {
   if (!std::exchange(complete_, false) || model_->mode != Mode::kNone ||
-      model_->results.empty())
+      rows_.empty())
     return;
   const auto* match = autocomplete_->result().default_match();
-  const auto& first = *model_->results.front();
+  const auto& first = *rows_.front();
   if (match && !match->inline_autocompletion.empty() && first.url &&
       PageKey(GURL(*first.url)) == PageKey(match->destination_url))
     field()->OnInlineAutocompleteTextMaybeChanged(typed_,
@@ -1388,9 +1370,12 @@ void Urlbar::SearchSite() {
   Search(false);
 }
 
+void Urlbar::DropCompletion() {
+  if (field()->GetText() != typed_)
+    field()->OnInlineAutocompleteTextMaybeChanged(typed_, {});
+}
+
 void Urlbar::Update() {
-  if (retired_)
-    return;
   const auto text = field()->GetText();
   const auto range = field()->GetSelectionBounds();
   // Moving the caret accepts an inline completion.
@@ -1412,14 +1397,18 @@ void Urlbar::Update() {
           : std::string();
   // The hint belongs to the first result. After another choice, Tab moves on.
   model_->tab_site.clear();
-  if (!model_->results.empty() && model_->results.front()->id == selected_) {
+  if (!rows_.empty() && rows_.front()->id == selected_) {
     if (auto site = FindSite())
       model_->tab_site = base::UTF16ToUTF8(site->name);
   }
-  for (auto& row : model_->results)
+  for (auto& row : rows_)
     row->selected = row->id == selected_;
-  if (page_)
-    page_->Update(model_.Clone());
+  if (!page_)
+    return;
+  auto model = model_.Clone();
+  for (const auto& row : rows_)
+    model->results.push_back(row.shown.Clone());
+  page_->Update(std::move(model));
 }
 void Urlbar::FocusField(uint32_t start, uint32_t end) {
   if (start > end || end > field()->GetText().size())
@@ -1443,13 +1432,13 @@ void Urlbar::RunEditMenu(const gfx::Point& screen) {
       screen, ui::mojom::MenuSourceType::kMouse);
 }
 void Urlbar::SelectResult(const std::string& id) {
-  if (!std::ranges::contains(model_->results, id, &mojom::UrlbarResult::id))
+  if (!std::ranges::contains(rows_, id, &mojom::UrlbarResult::id))
     return;
   selected_ = id;
   select_first_ = false;
   // The completion names the first result. Another choice drops it.
-  if (id != model_->results.front()->id && field()->GetText() != typed_)
-    field()->OnInlineAutocompleteTextMaybeChanged(typed_, {});
+  if (id != rows_.front()->id)
+    DropCompletion();
   Update();
 }
 void Urlbar::ClearSearchMode() {
@@ -1462,18 +1451,17 @@ void Urlbar::ClearSearchMode() {
 }
 
 bool Urlbar::DeleteSelected() {
-  auto match = matches_.find(selected_);
-  if (match == matches_.end() || !match->second.SupportsDeletion())
+  auto row = std::ranges::find(rows_, selected_, &mojom::UrlbarResult::id);
+  if (row == rows_.end() || !row->match || !row->match->SupportsDeletion())
     return false;
-  auto& rows = model_->results;
-  auto row = std::ranges::find(rows, selected_, &mojom::UrlbarResult::id);
-  row = rows.erase(row);
-  if (row == rows.end() && !rows.empty())
+  const auto deleted = std::move(row->match);
+  row = rows_.erase(row);
+  if (row == rows_.end() && !rows_.empty())
     --row;
-  selected_ = rows.empty() ? std::string() : (*row)->id;
-  const auto deleted = match->second;
-  matches_.erase(match);
-  autocomplete_->DeleteMatch(deleted);
+  selected_ = rows_.empty() ? std::string() : (*row)->id;
+  // It can name the deleted address.
+  DropCompletion();
+  autocomplete_->DeleteMatch(*deleted);
   Refresh();
   return true;
 }
@@ -1481,7 +1469,7 @@ bool Urlbar::DeleteSelected() {
 void Urlbar::ExplainOnce() {
   auto* profile = window()->GetProfile();
   // A Private window cannot remember that it showed this.
-  if (model_->results.empty() || profile->IsOffTheRecord() ||
+  if (rows_.empty() || profile->IsOffTheRecord() ||
       profile->GetPrefs()->GetBoolean(kExplained))
     return;
   profile->GetPrefs()->SetBoolean(kExplained, true);
@@ -1542,9 +1530,8 @@ bool Urlbar::Key(int code, int mods) {
       SearchSite();
       return true;
     }
-    auto row =
-        std::ranges::find(model_->results, selected_, &mojom::UrlbarResult::id);
-    if (row != model_->results.end() && (*row)->kind == Kind::kSearchWord) {
+    auto row = std::ranges::find(rows_, selected_, &mojom::UrlbarResult::id);
+    if (row != rows_.end() && (*row)->kind == Kind::kSearchWord) {
       Accept(selected_, 0);
       return true;
     }
@@ -1568,7 +1555,7 @@ bool Urlbar::Key(int code, int mods) {
               (mods == Event::kControlKey && code == ui::VKEY_P);
   if (next || prev ||
       (code == ui::VKEY_TAB && (!mods || mods == Event::kShiftKey))) {
-    auto& rows = model_->results;
+    auto& rows = rows_;
     if (!rows.empty()) {
       auto it = std::ranges::find(rows, selected_, &mojom::UrlbarResult::id);
       if (prev || mods == Event::kShiftKey) {
@@ -1595,11 +1582,16 @@ void Urlbar::PickResult(const std::string& id, bool background) {
 }
 
 void Urlbar::Accept(const std::string& id, int mods) {
-  auto it = std::ranges::find_if(model_->results,
-                                 [&](const Row& row) { return row->id == id; });
-  if (it == model_->results.end())
+  auto it = std::ranges::find(rows_, id, &mojom::UrlbarResult::id);
+  if (it == rows_.end())
     return;
-  auto picked = (*it).Clone();
+  // The bar can end before the action runs, so copy the row.
+  auto copy = [](const Row& row) {
+    return Row{row.shown.Clone(),
+               row.match ? std::make_unique<AutocompleteMatch>(*row.match)
+                         : nullptr};
+  };
+  auto picked = copy(*it);
   auto* browser = window();
   auto* view = owner();
   const bool newtab = model_->newtab;
@@ -1632,10 +1624,10 @@ void Urlbar::Accept(const std::string& id, int mods) {
       picked->kind = Kind::kHistory;
     } else if (IsAction(picked->kind)) {
       auto destination = std::ranges::find_if(
-          model_->results, [](const Row& r) { return r->url && !r->tab_id; });
-      if (destination == model_->results.end())
+          rows_, [](const Row& r) { return r->url && !r->tab_id; });
+      if (destination == rows_.end())
         return;
-      picked = (*destination).Clone();
+      picked = copy(*destination);
     }
   }
   const bool page =
@@ -1643,7 +1635,7 @@ void Urlbar::Accept(const std::string& id, int mods) {
       picked->kind == Kind::kSearch || picked->kind == Kind::kPage;
   if (model_->mode == Mode::kNone || typed_.size() > 1) {
     ScopedDictPrefUpdate learned(prefs, "open.action_scores");
-    for (const auto& row : model_->results) {
+    for (const auto& row : rows_) {
       if (!IsAction(row->kind))
         continue;
       int value = std::clamp(learned->FindInt(row->id).value_or(0) +
@@ -1671,24 +1663,9 @@ void Urlbar::Accept(const std::string& id, int mods) {
       background   ? ui::mojom::WindowOpenDisposition::kNewBackgroundTab
       : create_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
                    : ui::mojom::WindowOpenDisposition::kCurrentTab;
-  if (page) {
-    if (!CanOpen(browser, create_tab))
-      return;
-    if (auto match = matches_.find(picked->id); match != matches_.end()) {
-      transition = match->second.transition;
-      auto* client =
-          view->GetLocationBarView()->GetOmniboxController()->client();
-      const auto* engine =
-          match->second.GetTemplateURL(client->GetTemplateURLService());
-      if (engine && engine->type() == TemplateURL::OMNIBOX_API_EXTENSION) {
-        client->ProcessExtensionMatch(typed_, engine, match->second,
-                                      disposition);
-        if (!background)
-          CloseUrlbar(view, UrlbarClose::kDiscard);
-        return;
-      }
-    }
-  }
+  if (page && !CanOpen(browser, create_tab))
+    return;
+  const auto text = typed_;
   if (page && background) {
     // Keep the bar for the next pick. The whole query is selected, so typing
     // starts a new one.
@@ -1697,8 +1674,19 @@ void Urlbar::Accept(const std::string& id, int mods) {
   } else {
     CloseUrlbar(view, UrlbarClose::kDiscard);
   }
-  // Only browser-owned state and the copied row are used from here on.
+  // Only browser-owned state and the copies are used from here on. The match
+  // points to a provider that lives until the view goes, in a later task.
   auto& spaces = WindowSpaces::From(browser);
+  if (page && picked.match) {
+    transition = picked.match->transition;
+    auto* client = view->GetLocationBarView()->GetOmniboxController()->client();
+    const auto* engine =
+        picked.match->GetTemplateURL(client->GetTemplateURLService());
+    if (engine && engine->type() == TemplateURL::OMNIBOX_API_EXTENSION) {
+      client->ProcessExtensionMatch(text, engine, *picked.match, disposition);
+      return;
+    }
+  }
   if (page) {
     NavigateParams params(browser, url, transition);
     params.disposition = disposition;
@@ -1723,25 +1711,31 @@ void Urlbar::Accept(const std::string& id, int mods) {
 void Urlbar::Retire() {
   // A new bar takes this ID while the exit still plays.
   SetID(0);
-  retired_ = true;
+  weak_.InvalidateWeakPtrs();
   spaces_changed_ = {};
+  autocomplete_observation_.Reset();
   autocomplete_->Stop(AutocompleteStopReason::kClobbered);
+  owner()->GetLocationBarView()->omnibox_view()->CloseContextMenu();
   OverlayPipe<mojom::UrlbarHandler>::Detach(web_contents());
-  // A bar that was never drawn has nothing to fade, and must stay unseen.
-  const bool drawn = layer()->opacity() == 1.f;
+  rows_.clear();
+  buttons_.clear();
+  // A bar that was never drawn has nothing to fade. Hide it, because its first
+  // frame can still arrive and would show it.
+  const bool drawn = !concealed();
   if (drawn)
     UpdateRects({});
   else
-    Conceal();
+    SetVisible(false);
   if (page_)
     page_->Close();
+  page_.reset();
   exit_.Start(FROM_HERE, drawn ? kExit : base::TimeDelta(),
               base::BindOnce(&Urlbar::Remove, base::Unretained(this)));
 }
 
 base::DictValue Urlbar::State() const {
   base::ListValue results;
-  for (const auto& row : model_->results) {
+  for (const auto& row : rows_) {
     results.Append(
         base::DictValue()
             .Set("title", row->title)

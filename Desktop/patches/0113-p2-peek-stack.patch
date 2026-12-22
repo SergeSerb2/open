@@ -1,38 +1,38 @@
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -4999,11 +4999,20 @@ bool TabStripModel::CloseWebContentses(
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "open/peek_stack.h"
+ #include "open/tab_data.h"
+ 
+ #include <algorithm>
+@@ -5014,11 +5015,12 @@
  
    // The indices of WebContents prior to any modification of the internal state.
    std::map<WebContents*, int> initial_indices;
 +  // A Peek closes with its source tab, on every level of the stack and also
 +  // while it waits for Undo.
-+  auto peeks_of = [this](const tabs::TabInterface* source) {
-+    std::vector<tabs::TabInterface*> peeks;
-+    for (tabs::TabInterface* tab : *this) {
-+      if (open_desktop::OpenTabData::From(tab).parent() == source) {
-+        peeks.push_back(tab);
-+      }
-+    }
-+    return peeks;
-+  };
    for (auto* contents : items) {
 -    if (auto* preview =
 -            open_desktop::OpenTabData::From(GetTabForWebContents(contents))
 -                .glance()) {
 -      initial_indices.emplace(preview->GetContents(), GetIndexOfTab(preview));
-+    for (auto* peek : peeks_of(GetTabForWebContents(contents))) {
++    for (auto* peek :
++         open_desktop::PeekStack::All(GetTabForWebContents(contents))) {
 +      initial_indices.emplace(peek->GetContents(), GetIndexOfTab(peek));
      }
    }
    std::vector<int> original_indices;
-@@ -5047,8 +5056,14 @@ bool TabStripModel::CloseWebContentses(
+@@ -5062,8 +5064,14 @@
          (close_types & TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
      // Cascade only after the parent's unload gate has passed. Use the same
      // detach batch so observers never see a second, reentrant strip close.
 -    if (auto* preview = data.glance();
 -        preview && !std::ranges::contains(items, preview->GetContents())) {
 +    // The active Peek goes last, when only the source tab can follow it.
-+    auto peeks = peeks_of(tab_model);
++    auto peeks = open_desktop::PeekStack::All(tab_model);
 +    std::ranges::stable_partition(
 +        peeks, [](auto* peek) { return !peek->IsActivated(); });
 +    for (auto* preview : peeks) {
@@ -42,15 +42,23 @@
        const int preview_index = GetIndexOfTab(preview);
        auto* child = GetTabModelAtIndex(preview_index);
        if (child->IsActivated()) {
-@@ -5886,7 +5901,7 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+@@ -5895,14 +5903,9 @@
+       tab_to_remove->GetGroup();
+   std::optional<int> next_selected_index =
+       DetermineNewSelectedIndex(tab_to_remove);
+-  auto& data = open_desktop::OpenTabData::From(tab_to_remove);
+-  if (auto* parent = data.parent()) {
+-    next_selected_index = GetTabIndexAfterClosing(GetIndexOfTab(parent),
++  if (auto* next = open_desktop::PeekStack::WillRemove(tab_to_remove)) {
++    next_selected_index = GetTabIndexAfterClosing(GetIndexOfTab(next),
                                                    gfx::Range(index, index + 1));
-     data.Detach();
-   }
+-    data.Detach();
+-  }
 -  if (auto* preview = data.glance()) {
-+  for (auto* preview : data.peeks()) {
-     open_desktop::OpenTabData::From(preview).Detach();
+-    open_desktop::OpenTabData::From(preview).Detach();
    }
    const auto old_split = tab_to_remove->GetSplit();
+   std::vector<tabs::TabInterface*> survivors;
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -1519,7 +1519,7 @@

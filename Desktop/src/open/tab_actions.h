@@ -43,9 +43,18 @@ struct MoveTarget {
 };
 // The one way to move tabs or a folder in the sidebar. Checks everything first
 // and returns why it cannot move them, or an empty string.
+// Both return why the move is not possible, or an empty string.
+std::string CheckTarget(BrowserWindowInterface* window,
+                        const MoveTarget& target);
+// Takes tabs of windows with other Spaces too, but not their folders.
 std::string MoveItems(BrowserWindowInterface* window,
                       const std::vector<std::string>& ids,
                       const MoveTarget& target);
+// Brings a tab, or its split, to a window with other Spaces. The window that
+// loses it stays in its Space, and closes without a tab.
+void TakeTab(BrowserWindowInterface* window,
+             tabs::TabInterface* tab,
+             const Space& space);
 void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);
@@ -64,9 +73,8 @@ std::string CreateSplit(
     std::optional<split_tabs::SplitTabId> restore = std::nullopt);
 enum class GlanceCommand { kClose, kExpand, kSplit };
 bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
-bool UndoPeek(BrowserWindowInterface* window, const std::string& id);
-// Closes the Peeks that wait for Undo now.
-void CloseDismissedPeeks(BrowserWindowInterface* window);
+// The Peek becomes a normal tab next to its source.
+void ExpandPeek(tabs::TabInterface* peek);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
 void ActivateTab(tabs::TabInterface* tab);
