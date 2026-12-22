@@ -1,0 +1,8 @@
+*
+!Desktop/site
+!Desktop/webui/tsconfig.json
+!Desktop/webui/lift
+!brand/lift/mark/favicon.ico
+!Desktop/tools/installers/branding/mac
+Desktop/site/node_modules
+Desktop/site/dist

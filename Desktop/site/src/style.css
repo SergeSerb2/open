@@ -207,6 +207,11 @@ code { font: 500 .92em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; 
   }
   .panel h2 { font-size: clamp(44px, 6vw, 92px); }
 }
+@media (min-width: 900px) and (min-height: 600px) and (max-height: 760px) {
+  .panel { gap: 11px; padding-bottom: 9%; font-size: 15px; }
+  .panel h2 { font-size: 46px; }
+  .none { padding: 12px 18px; }
+}
 
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 30px; padding: 20px var(--gutter) 26px; font-size: 15px; font-weight: 500; }
 footer a + a { margin-left: 16px; }
@@ -217,12 +222,25 @@ footer a + a { margin-left: 16px; }
   .arrival { place-items: center start; align-content: center; gap: 30px; padding-top: 92px; }
   .window { width: min(100%, (100svh - 122px) * 1.6); }
 }
+/* Low and wide, like a phone on its side: picture and words side by side. */
+@media (min-aspect-ratio: 9/10) and (max-width: 899px), (min-aspect-ratio: 5/4) and (max-height: 599px) {
+  .stop:not(.inside, .middle) .words p { max-width: 31vw; }
+  .arrival { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: center; align-items: center; }
+  .window { width: min(100%, (100svh - 122px) * 1.6); }
+  .panel { gap: 12px; padding: 20px 22px; border-radius: 13px; background: rgb(255 252 244 / .94); }
+}
 @media (max-aspect-ratio: 9/10) {
   .right .words { padding-left: var(--gutter); }
   .words, .middle .words { justify-content: flex-end; padding-right: var(--gutter); padding-bottom: max(34px, env(safe-area-inset-bottom)); }
   .act .get { padding-inline: 20px; font-size: 1.06em; white-space: nowrap; }
   .stop:not(.inside) h2 { max-width: 9em; }
   .stop:not(.inside) .words::before { content: ""; position: absolute; z-index: -1; inset: 44% 0 0; background: linear-gradient(to top, rgb(252 244 234 / .96) 30%, rgb(252 244 234 / .78) 62%, transparent); pointer-events: none; }
+}
+
+@media (max-width: 379px) {
+  .words, .landing { font-size: 16px; }
+  .act .get { white-space: normal; }
+  .stop h1 { font-size: 34px; }
 }
 
 /* No scene: still pictures, one for each section. --------------------------- */
