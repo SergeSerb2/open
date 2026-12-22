@@ -1,0 +1,76 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -1646,7 +1646,8 @@
+     const bool in_sidebar =
+         !open_desktop::GetFrameMode(browser_view_).horizontal ||
+         open_desktop::GetSidebarPlacement(browser_view_).card;
+-    const int margin = in_sidebar ? 2 : 1;
++    // On Mac the horizontal row already follows the page edges.
++    const int margin = in_sidebar ? 2 : (BUILDFLAG(IS_MAC) ? 0 : 1);
+     const int left = in_sidebar ? 2 * margin : margin;
+     place(location_bar_view_, left, 0, std::max(0, addr_w - left - margin),
+           row_height + 1, true);
+@@ -1971,7 +1972,16 @@
+     }
+   }
+
++#if BUILDFLAG(IS_MAC)
++  // In Open's two-row toolbar the app menu is a leading control, never
++  // extended into the trailing window margin.
++  const bool leading_menu =
++      location_bar_view_ && location_bar_view_->parent() != this;
++  GetAppMenuControl()->SetIsMaximizedOrFullscreen(is_maximized_or_fullscreen &&
++                                                 !leading_menu);
++#else
+   GetAppMenuControl()->SetIsMaximizedOrFullscreen(is_maximized_or_fullscreen);
++#endif
+
+   if (toolbar_divider_ && extensions_container_) {
+     views::ManualLayoutUtil(layout_manager_)
+--- a/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
++++ b/chrome/browser/ui/views/toolbar/browser_app_menu_button.cc
+@@ -220,7 +220,12 @@
+     SetLayoutInsets(::GetLayoutInsets(BROWSER_APP_MENU_CHIP_PADDING));
+     SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+   } else {
++#if BUILDFLAG(IS_MAC)
++    // Leave room for the complete centered image in a 28-point slot.
++    SetLayoutInsets(gfx::Insets());
++#else
+     SetLayoutInsets(::GetLayoutInsets(TOOLBAR_BUTTON));
++#endif
+     SetHorizontalAlignment(gfx::ALIGN_CENTER);
+   }
+ }
+--- a/chrome/browser/ui/exclusive_access/exclusive_access_manager.cc
++++ b/chrome/browser/ui/exclusive_access/exclusive_access_manager.cc
+@@ -96,13 +96,6 @@
+
+ ExclusiveAccessBubbleType
+ ExclusiveAccessManager::GetExclusiveAccessExitBubbleType() const {
+-  // In kiosk and exclusive app mode we always want to be fullscreen and do not
+-  // want to show exit instructions for browser mode fullscreen.
+-  bool app_mode = false;
+-#if !BUILDFLAG(IS_MAC)  // App mode (kiosk) is not available on Mac yet.
+-  app_mode = IsRunningInAppMode();
+-#endif
+-
+   if (fullscreen_controller_.IsWindowFullscreenForTabOrPending()) {
+     if (!fullscreen_controller_.IsTabFullscreen()) {
+       return EXCLUSIVE_ACCESS_BUBBLE_TYPE_FULLSCREEN_EXIT_INSTRUCTION;
+@@ -132,9 +125,14 @@
+     return EXCLUSIVE_ACCESS_BUBBLE_TYPE_EXTENSION_FULLSCREEN_EXIT_INSTRUCTION;
+   }
+
+-  if (fullscreen_controller_.IsControllerInitiatedFullscreen() && !app_mode) {
++#if !BUILDFLAG(IS_MAC)
++  // AppKit owns browser window fullscreen. Leave the higher-priority tab,
++  // keyboard, pointer and extension instructions above intact on every OS.
++  if (fullscreen_controller_.IsControllerInitiatedFullscreen() &&
++      !IsRunningInAppMode()) {
+     return EXCLUSIVE_ACCESS_BUBBLE_TYPE_BROWSER_FULLSCREEN_EXIT_INSTRUCTION;
+   }
++#endif
+
+   return EXCLUSIVE_ACCESS_BUBBLE_TYPE_NONE;
+ }

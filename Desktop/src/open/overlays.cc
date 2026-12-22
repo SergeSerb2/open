@@ -50,6 +50,7 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -81,6 +82,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/hit_test.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -926,6 +928,7 @@ class Host : public views::View,
                               base::Unretained(this)),
           u"×"));
       close_field_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+      close_field_->SetID(kLittleCloseId);
       close_field_->SetTextSubpixelRenderingEnabled(false);
       close_field_->SetTooltipText(u"Close Little Open");
       close_field_->SetVisible(false);
@@ -1241,8 +1244,12 @@ class Host : public views::View,
   }
   bool DoesIntersectRect(const views::View*,
                          const gfx::Rect& rect) const override {
-    return std::ranges::any_of(children(), [&](const auto& child) {
-      return child->HitTestRect(rect);
+    // A floating surface can start after the native caption buttons. Match
+    // ViewTargeterDelegate's child selection and use each child's coordinates.
+    return std::ranges::any_of(children(), [&](views::View* child) {
+      return child->GetVisible() && child->GetCanProcessEventsWithinSubtree() &&
+             child->HitTestRect(
+                 views::View::ConvertRectToTarget(this, child, rect));
     });
   }
   Window* window() const { return view_->browser(); }
@@ -1962,6 +1969,33 @@ Panels* GetPanels(Window* window) {
   return host ? &host->panels : nullptr;
 }
 
+#if BUILDFLAG(IS_MAC)
+int SurfaceHitTest(BrowserView* view, const gfx::Point& point) {
+  auto* host = Get(view);
+  if (!host || !host->IsDrawn() || !view->GetLocalBounds().Contains(point))
+    return HTNOWHERE;
+
+  // Only solid controls win over caption space. A transparent part of a
+  // WebView must still let a click reach the address field or drag the frame.
+  if (host->HitTestPoint(views::View::ConvertPointToTarget(view, host, point)))
+    return HTCLIENT;
+
+  auto* toolbar = view->toolbar();
+  if (!toolbar || !toolbar->IsDrawn() ||
+      !toolbar->GetCanProcessEventsWithinSubtree())
+    return HTNOWHERE;
+  const auto local = views::View::ConvertPointToTarget(view, toolbar, point);
+  if (!toolbar->HitTestPoint(local))
+    return HTNOWHERE;
+  if (!toolbar->IsPositionInWindowCaption(local))
+    return HTCLIENT;
+
+  // Both kinds of Little window have a native close control, hidden on a
+  // page. They have no visible tab strip to claim the remaining background.
+  return host->close_field_ ? HTCAPTION : HTNOWHERE;
+}
+#endif
+
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   auto* host = Get(view);
   if (!host)
@@ -1982,12 +2016,19 @@ FrameMode GetFrameMode(views::View* view) {
   const bool single =
       expanded && prefs->GetBoolean("open.view.use_single_toolbar");
   auto* setup = host->panels.Find("welcome");
-  return {prefs->GetBoolean("open.sidebar.on_right"),
-          !single,
-          WindowSpaces::From(host->window()).little(),
-          setup && !setup->settled(),
-          WindowSpaces::From(host->window()).urlbar_only(),
-          host->panels.LibraryWidth()};
+  FrameMode mode{prefs->GetBoolean("open.sidebar.on_right"),
+                 !single,
+                 WindowSpaces::From(host->window()).little(),
+                 setup && !setup->settled(),
+                 WindowSpaces::From(host->window()).urlbar_only(),
+                 host->panels.LibraryWidth()};
+#if BUILDFLAG(IS_MAC)
+  if (auto* little = host->panels.Find("little")) {
+    mode.little_back = little->little_back();
+    mode.little_actions = little->little_actions();
+  }
+#endif
+  return mode;
 }
 
 void ResizeLittleField(Window* window, int height) {

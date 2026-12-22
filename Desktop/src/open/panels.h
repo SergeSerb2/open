@@ -73,6 +73,10 @@ class Panel : public PanelBase,
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
   int library_width() const { return library_width_; }
+#if BUILDFLAG(IS_MAC)
+  bool little_back() const { return little_back_; }
+  int little_actions() const { return little_actions_; }
+#endif
   ~Panel() override;
   void Start();
   // Turns the welcome surface into the import step alone.
@@ -223,6 +227,10 @@ class Panel : public PanelBase,
   bool customizing_ = false;
   bool keep_open_ = false;
   int library_width_ = 0;
+#if BUILDFLAG(IS_MAC)
+  bool little_back_ = false;
+  int little_actions_ = 0;
+#endif
   struct ContainerDeletion {
     std::string id;
     std::string token;

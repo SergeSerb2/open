@@ -32,6 +32,7 @@ struct NativeWebKeyboardEvent;
 }
 
 namespace open_desktop {
+inline constexpr int kLittleCloseId = 819534;
 class PageSurface;
 class WindowDrag;
 PageSurface* GetPageSurface(BrowserView* view);
@@ -44,6 +45,10 @@ struct FrameMode {
   bool welcome;
   bool urlbar_only;
   int library_width = 0;
+#if BUILDFLAG(IS_MAC)
+  bool little_back = false;
+  int little_actions = 0;
+#endif
 };
 FrameMode GetFrameMode(views::View* view);
 // A Mac browser fullscreen window keeps its sidebar. Content fullscreen
@@ -52,6 +57,8 @@ bool UsesSidebarLayout(BrowserView* view);
 #if BUILDFLAG(IS_MAC)
 views::NativeWidget* CreateMacDialogWidget(views::Widget* widget);
 int DialogTitlebarHeight(views::Widget* widget);
+// In BrowserView coordinates. HTNOWHERE leaves the decision to Chromium.
+int SurfaceHitTest(BrowserView* view, const gfx::Point& point);
 int CaptionWidth(BrowserView* view);
 int FullscreenTopInset(views::View* view);
 base::ListValue WindowButtonFrames(views::Widget* widget);

@@ -52,6 +52,10 @@ base::DictValue SendClickNative(gfx::NativeWindow native,
 base::DictValue MacScreenGeometry(BrowserView* view);
 base::DictValue MacDialogGeometry(views::Widget* widget);
 void ClickMacCloseButton(views::Widget* widget);
+base::DictValue SetMacMenubarProgress(BrowserWindowInterface* window,
+                                      int percent);
+base::DictValue DragMacCaption(BrowserWindowInterface* window,
+                               const base::DictValue& args);
 // Send a window-local move through the sidebar's native event handler.
 base::DictValue MoveInWindow(BrowserWindowInterface* window, gfx::Point point);
 // Chooses "new-tab" or "settings" in the application's menu bar.

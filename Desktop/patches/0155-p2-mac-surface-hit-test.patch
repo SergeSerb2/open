@@ -1,0 +1,18 @@
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4650,6 +4650,15 @@
+   views::View::ConvertPointToTarget(parent(), this,
+                                     &point_in_browser_view_coords);
+
++#if BUILDFLAG(IS_MAC)
++  // The Open toolbar and floating controls can cover caption space in the
++  // vertical strip. Route the same regions as the native content view.
++  const int surface_hit =
++      open_desktop::SurfaceHitTest(this, point_in_browser_view_coords);
++  if (surface_hit != HTNOWHERE)
++    return surface_hit;
++#endif
++
+   // Check if the point is in the web_app_frame_toolbar_. Because this toolbar
+   // can entirely be within the window controls overlay area, this check needs
+   // to be done before the window controls overlay area check below.

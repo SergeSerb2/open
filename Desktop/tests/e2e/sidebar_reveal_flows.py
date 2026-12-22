@@ -8,6 +8,7 @@ a case that must fail, so a check that sees nothing cannot pass.
 """
 
 import argparse
+import math
 import sys
 import tempfile
 import time
@@ -193,6 +194,30 @@ class Reveal:
         wide = row()
         assert all(wide[k]["width"] == 28 for k in ("toggle", "back", "forward", "reload")), wide
 
+    def menu_dots(self, name):
+        """Count the painted dots after the menu returns to a narrow or fullscreen row."""
+        path = (self.out / (name + ".png")).resolve()
+
+        def painted():
+            frame = self.call("ui.layout", window=self.window)
+            menu = frame["regions"]["menu"]
+            assert menu["visible"], frame
+            self.call("capture.window", window=self.window, path=str(path))
+            with Image.open(path) as image:
+                scale = image.width / frame["client"]["width"]
+                x = (menu["x"] + menu["width"] / 2) * scale
+                y = (menu["y"] + menu["height"] / 2) * scale
+                icon = image.crop((round(x - 10 * scale), round(y - 3 * scale),
+                                   round(x + 10 * scale), round(y + 3 * scale))).convert("L")
+            # Collapse the center band into columns. Each dot contrasts with
+            # the local background, independent of theme or display scale.
+            background = icon.getpixel((0, 0))
+            ink = [any(abs(icon.getpixel((i, j)) - background) > 45 for j in range(icon.height))
+                   for i in range(icon.width)]
+            return sum(on and (i == 0 or not ink[i - 1]) for i, on in enumerate(ink)) == 3
+
+        wait_until(painted, what=f"three app menu dots in {path}")
+
     def window_buttons(self):
         layout = lambda: self.call("ui.layout", window=self.window)
 
@@ -217,7 +242,12 @@ class Reveal:
             controls = [regions[k] for k in keys]
             assert all(c["visible"] and c["width"] >= 16 for c in controls), frame
             if regions["menu"]["visible"]:
+                assert regions["menu"]["inner_width"] >= 20, frame
                 controls.insert(0, regions["menu"])
+            if horizontal:
+                page = regions["content"]
+                for control in (regions["urlbar"], regions["reload"]):
+                    assert control["x"] + control["width"] == page["x"] + page["width"], frame
             assert all(a["x"] + a["width"] <= b["x"]
                        for a, b in zip(controls, controls[1:])), frame
             if fullscreen:
@@ -254,6 +284,8 @@ class Reveal:
             wait_until(lambda: (layout()["regions"]["sidebar"]["x"] > 100) == right,
                        what="sidebar side")
             check(menu=right, right=right)
+            if right:
+                self.menu_dots("narrow-right")
             self.compact()
             check(hidden=True)
             self.key(SHOW)
@@ -269,6 +301,8 @@ class Reveal:
             self.key("Ctrl+Accel+F")
             self.wait_fullscreen(full)
             check(fullscreen=full, menu=full)
+            if full:
+                self.menu_dots("narrow-fullscreen")
 
     def wait_fullscreen(self, full):
         def ready():
@@ -305,8 +339,10 @@ class Reveal:
             strip, pill, page = r["sidebar"], r["urlbar"], r["content"]
             assert frame["fullscreen"] and frame["toolbar_in_window"] and frame["anchors_in_window"], frame
             assert not any(b["visible"] for b in frame["buttons"]), frame
-            inset = frame["screen"]["reveal_inset"]
-            assert inset > 0 and strip["visible"] and strip["y"] >= inset, frame
+            inset = frame["screen"]["titlebar_offset"]
+            assert frame["screen"]["reveal_inset"] > 0 and strip["visible"], frame
+            assert strip["y"] - inset in (0, 4), frame  # Docked or floating.
+            assert r["menu"]["inner_width"] >= 20, frame
             assert (strip["x"] > frame["client"]["width"] / 2) == right, frame
             assert pill["visible"] and r["sidebar_body"]["visible"], frame
             keys = ["menu", "toggle"] if split else ["menu", "toggle", "back", "forward", "reload"]
@@ -318,6 +354,8 @@ class Reveal:
             if horizontal:
                 assert pill["width"] > strip["width"] and page["y"] >= pill["y"] + pill["height"], frame
                 assert r["sidebar_body"]["y"] <= strip["y"] + 2, frame
+                for control in (pill, r["reload"]):
+                    assert control["x"] + control["width"] == page["x"] + page["width"], frame
             else:
                 for item in [pill, *controls]:
                     assert strip["x"] <= item["x"] and item["x"] + item["width"] <= strip["x"] + strip["width"], frame
@@ -328,6 +366,38 @@ class Reveal:
 
         def move(x):
             self.call("input.sidebar_move", window=self.window, x=x, y=layout()["client"]["height"] // 2)
+
+        def slide(*, right=False, horizontal=False, split=False, click=False):
+            # Feed the same progress method as the AppKit notification.
+            # No cursor movement or system event injection.
+            def progress(percent):
+                self.call("input.menubar_progress", window=self.window, percent=percent)
+                frame = layout()
+                expected = math.ceil(frame["screen"]["reveal_inset"] * percent / 100)
+                assert frame["screen"]["titlebar_offset"] == expected, frame
+                check(frame, right=right, horizontal=horizontal, split=split)
+                return frame["regions"], expected
+
+            rest, _ = progress(0)
+            assert rest["sidebar"]["y"] == initial["regions"]["sidebar"]["y"], rest
+            moving = ["menu", "toggle", "urlbar", "sidebar", "sidebar_body"]
+            if split:
+                moving.extend(k for k in rest if k.startswith("header:") and rest[k]["visible"])
+                assert len(moving) == 7, rest
+            for percent in (25, 50, 100, 50, 0):
+                now, offset = progress(percent)
+                assert now["content"] == rest["content"], (rest, now)
+                for name in moving:
+                    assert now[name] == dict(rest[name], y=rest[name]["y"] + offset), (name, rest, now)
+                for name in rest:
+                    if name.startswith("pane:"):
+                        assert now[name] == rest[name], (name, rest, now)
+                if click and percent == 100:
+                    self.call("input.click", window=self.window,
+                              target={"surface": "urlbar", "tab": self.tab})
+                    wait_until(lambda: state()["focus"]["area"] == "urlbar", what="moved address hit")
+                    self.key("Escape")
+                    wait_until(lambda: not state()["urlbar"]["open"], what="moved address closed")
 
         def compact_edges(right):
             self.compact()
@@ -358,7 +428,10 @@ class Reveal:
         self.click_page("#editor")
         editor = "document.activeElement.id === 'editor' && document.hasFocus()"
         wait_until(lambda: self.page(editor), what="page input focus")
-        check(transition(True))
+        entry = transition(True)
+        check(entry)
+        assert not entry["exit_notice"], entry
+        self.menu_dots("fullscreen")
         assert self.page(editor)
         self.key("Accel+L")
         wait_until(lambda: state()["urlbar"]["open"], what="fullscreen address editor")
@@ -378,15 +451,18 @@ class Reveal:
             wait_until(lambda: (layout()["regions"]["sidebar"]["x"] > 100) == right,
                        what="sidebar side")
             check(layout(), right=right)
+            slide(right=right, click=not right)
             compact_edges(right)
             self.call("pref.set", name="view.use_single_toolbar", value=False)
             wait_until(lambda: layout()["regions"]["urlbar"]["width"] > width,
                        what="horizontal toolbar")
             check(layout(), right=right, horizontal=True)
+            slide(right=right, horizontal=True)
             compact_edges(right)
             self.call("pref.set", name="view.sidebar_expanded", value=False)
             wait_until(lambda: layout()["regions"]["sidebar"]["width"] <= 56, what="collapsed rail")
             check(layout(), right=right, horizontal=True)
+            slide(right=right, horizontal=True)
             compact_edges(right)
             self.call("pref.set", name="view.sidebar_expanded", value=True)
             wait_until(lambda: layout()["regions"]["sidebar"]["width"] == width, what="expanded sidebar")
@@ -402,6 +478,7 @@ class Reveal:
             self.click_page("#video")
             wait_until(lambda: self.page("!!document.fullscreenElement"), what="DOM fullscreen")
             self.wait_fullscreen(True)
+            wait_until(lambda: layout()["exit_notice"], what="page fullscreen exit notice")
             frame = wait_until(lambda: (f := layout()) and not f["regions"]["sidebar"]["visible"] and f,
                                what="page alone")
             assert not frame["regions"]["urlbar"]["visible"] and not self.reveal()["takes_input"], frame
@@ -422,9 +499,7 @@ class Reveal:
         wait_until(lambda: state()["split"], what="two panes")
         frame = transition(True)
         check(frame, split=True)
-        for tab in (self.tab, other):
-            pane = frame["regions"][f"pane:{tab}"]
-            assert pane["visible"] and pane["y"] >= frame["screen"]["reveal_inset"], frame
+        slide(split=True)
         transition(False)
         assert len(state()["split"]["panes"]) == 2
         self.key("Accel+Alt+U")

@@ -125,8 +125,8 @@ int FullscreenTopInset(views::View* view) {
   auto* widget = view->GetWidget();
   if (!widget || widget->IsClosed() || !widget->IsFullscreen())
     return 0;
-  // Use the same two distances as BrowserFrameViewMac::TopUIFullscreenYOffset,
-  // at full reveal. The tracking fraction must never move our controls.
+  // Full travel before the frame applies the live AppKit reveal fraction.
+  // A notched display already reserves the menu bar above the window.
   NSScreen* screen = widget->GetNativeWindow().GetNativeNSWindow().screen;
   const CGFloat menu = screen.safeAreaInsets.top > 0
                            ? 0
