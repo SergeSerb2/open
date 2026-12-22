@@ -373,13 +373,13 @@ class MissingContainerThrottle : public content::NavigationThrottle {
   ThrottleCheckResult Check() {
     auto* tab = tabs::TabInterface::MaybeGetFromContents(
         navigation_handle()->GetWebContents());
-    if (!tab || !OpenTabData::From(tab).MissingContainer())
+    if (!tab || !OpenTabData::From(tab).MissingContainer(tab))
       return PROCEED;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](base::WeakPtr<tabs::TabInterface> weak) {
                          if (weak && OpenTabData::From(weak.get())
-                                         .MissingContainer())
+                                         .MissingContainer(weak.get()))
                            HoldMissingContainer(weak.get());
                        },
                        tab->GetWeakPtr()));

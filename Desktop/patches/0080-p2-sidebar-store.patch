@@ -114,7 +114,55 @@
      PruneWindows(windows);
  
      if (windows->empty()) {
-@@ -1111,6 +1135,13 @@
+@@ -885,8 +909,11 @@
+         counts->app_windows++;
+       }
+ 
++      // A window with its own sidebar and one that shares it never mix.
+       if (is_first_window && is_normal_window &&
+-          ShouldRestoreToExistingBrowser()) {
++          ShouldRestoreToExistingBrowser() &&
++          open_desktop::WindowSpaces::Synced(window->extra_data) ==
++              open_desktop::WindowSpaces::From(browser_).synced()) {
+         // The first set of tabs is added to the existing browser.
+         browser = browser_;
+       } else {
+@@ -960,17 +987,16 @@
+           new_group_ids;
+ 
+       auto& spaces = open_desktop::WindowSpaces::From(browser);
+-      auto saved = window->extra_data.find(open_desktop::kWindowKey);
+-      if (saved != window->extra_data.end()) {
+-        spaces.BeginRestore(browser, saved->second);
++      const bool restores_sidebar =
++          is_normal_window ||
++          window->extra_data.contains(open_desktop::kWindowKey);
++      if (restores_sidebar) {
++        spaces.BeginRestore(browser, window->extra_data);
+       }
+       bool did_show_browser = false;
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+                            browser == browser_to_activate, restored_tabs,
+                            &new_group_ids, did_show_browser);
+-      if (saved != window->extra_data.end()) {
+-        spaces.FinishRestore(browser);
+-      }
+       // Newly created browsers should be shown by RestoreTabsToBrowser. If they
+       // aren't shown, they are likely to be never shown.
+       if (browser != browser_) {
+@@ -995,6 +1021,11 @@
+       //    Note, this may delete some of the WebContents created earlier.
+       RestoreTabGroupMetadata(browser, new_group_ids, window->tab_groups);
+ 
++      // Until here, nothing that changes in the strip is a change by the user.
++      if (restores_sidebar) {
++        spaces.FinishRestore(browser);
++      }
++
+       // 8. Restore the focused tab group for the window if one was previously
+       //    focused.
+       RestoreFocusedTabGroup(browser, new_group_ids);
+@@ -1111,6 +1142,13 @@
        restorable.push_back(tab.get());
      }
      if (restorable.empty()) {
@@ -128,7 +176,7 @@
        return;
      }
      if (selection < 0) {
-@@ -1668,6 +1699,12 @@
+@@ -1668,6 +1706,12 @@
    // are being restored.
    bool web_app_registry_ready_ = false;
  
@@ -162,7 +210,7 @@
  
 +  const auto* spaces = open_desktop::WindowSpaces::MaybeFrom(&*browser_);
 +  if (spaces && !spaces->synced() && !spaces->little()) {
-+    data[open_desktop::kWindowKey] = spaces->Serialize(&*browser_);
++    data.merge(spaces->Serialize(&*browser_));
 +  }
 +
    return data;
@@ -197,15 +245,13 @@
          tab.user_agent_override, tab.extra_data,
          /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
    }
-@@ -593,6 +606,13 @@
+@@ -593,6 +606,11 @@
            std::move(*create_params),
            waap::NewWindowCreationSource::kSessionRestore);
  
 +  // Before the first tab, so that no pin of the shared sidebar comes in.
-+  if (auto it = extra_data.find(open_desktop::kWindowKey);
-+      it != extra_data.end() &&
-+      !open_desktop::WindowSpaces::Synced(it->second)) {
-+    open_desktop::WindowSpaces::From(browser).Reopen(browser, it->second);
++  if (!open_desktop::WindowSpaces::Synced(extra_data)) {
++    open_desktop::WindowSpaces::From(browser).Reopen(browser, extra_data);
 +  }
 +
    return BrowserLiveTabContext::From(browser);
