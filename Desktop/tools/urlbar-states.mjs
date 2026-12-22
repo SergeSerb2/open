@@ -480,6 +480,25 @@ async function behavior(host, url) {
   check('hint and mode buttons', hint.some(c => c[0] === 'searchSite') &&
       chip.some(c => c[0] === 'clearSearchMode'), {hint, chip});
 
+  // A right click anywhere gives the keyboard back. Only the text has a menu.
+  await page.update(kStates['empty-tabs']());
+  await sleep(200);
+  await page.run(`window.blocked = [];
+      window.addEventListener('contextmenu', event => blocked.push(event.defaultPrevented))`);
+  const menus = {};
+  for (const name of ['urlbar-input', 'urlbar-row', 'urlbar-lead', 'urlbar-view']) {
+    const [x, y] = name === 'urlbar-view' ? await page.run(`(r => [r.x + 3, r.bottom - 3])(document.querySelector('[data-open=urlbar-view]').getBoundingClientRect())`) : await at(name);
+    await page.run('calls.length = blocked.length = 0');
+    // Without the release, because a native menu can take it.
+    await mouse('mousePressed', x, y, {button: 'right', clickCount: 1});
+    await sleep(50);
+    menus[name] = [await page.run('blocked.join()'),
+                   ...await page.run('calls.map(c => c[0]).filter(c => c !== "selectResult")')].join(' ');
+    await mouse('mouseReleased', x, y, {button: 'right', clickCount: 1});
+  }
+  check('right click keeps the keyboard', menus['urlbar-input'] === 'true focusField showEditMenu' &&
+      ['urlbar-row', 'urlbar-lead', 'urlbar-view'].every(name => menus[name] === 'true focusField'), menus);
+
   // Only the Tab hint may stand at the right of the field.
   const right = `Array.from(document.querySelector('[data-open=urlbar-field]').parentElement.children)
       .filter(n => n.checkVisibility() && n.getBoundingClientRect().left >= document.querySelector('[data-open=urlbar-field]').getBoundingClientRect().right - 1)

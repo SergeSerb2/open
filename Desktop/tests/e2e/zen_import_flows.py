@@ -203,7 +203,7 @@ class Flows:
         wait_until(store.exists, timeout=8, what="the first file")
         self.browser.quit()
         newer = json.loads(store.read_text())
-        newer["version"] = 1 if self.negative else 2
+        newer["version"] = 2 if self.negative else 3
         store.write_text(json.dumps(newer))
         text = store.read_bytes()
         self.browser.relaunch()
@@ -249,6 +249,25 @@ class Flows:
         self.target((state["message"], state["payload"].get("stage")),
                     ("Could not read this profile. Nothing was imported.", None), "message")
         assert self.tree() == before
+
+    def check_no_history(self):
+        """Without a History database the rest is imported, and the result says so."""
+        self.browser.quit()
+        if not self.negative:
+            for part in self.default.glob("History*"):
+                part.unlink()
+            # Chromium replaces a damaged file, but it cannot replace this folder.
+            (self.default / "History" / "blocked").mkdir(parents=True)
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        before = self.tree()
+        found = self.review()["payload"]
+        self.surface("advance")
+        result = wait_until(lambda: (p := self.surface()["payload"])["stage"] == "result" and p,
+                            timeout=60, what="result")
+        assert result["added"]["spaces"] == found["sidebar"]["spaces"], result
+        assert len(self.tree()["pages"]) > len(before["pages"])
+        self.target(result["failed"], ["history"], "failed parts")
 
     def check_big(self):
         """The browser answers while it adds 1,000 tabs and 100,000 pages."""

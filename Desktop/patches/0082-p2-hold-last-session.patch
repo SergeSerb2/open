@@ -19,9 +19,38 @@
  }
  
  SessionService::~SessionService() {
+@@ -264,7 +269,10 @@
+ }
+ 
+ void SessionService::DeleteLastSession() {
+-  command_storage_manager()->DeleteLastSession();
++  // Deleting the history must not delete a sidebar that has no other copy.
++  if (!DeleteAfterHold()) {
++    command_storage_manager()->DeleteLastSession();
++  }
+   ++count_delete_last_session_for_testing_;
+ }
+ 
 --- a/chrome/browser/sessions/session_service_base.cc
 +++ b/chrome/browser/sessions/session_service_base.cc
-@@ -1054,6 +1054,17 @@
+@@ -801,10 +801,12 @@
+           browser->GetSessionID(),
+           browser->GetTabStripModel()->active_index()));
+ 
+-  command_storage_manager()->AppendRebuildCommand(
+-      sessions::CreateAddWindowExtraDataCommand(
+-          browser->GetSessionID(), open_desktop::kWindowKey,
+-          open_desktop::WindowSpaces::From(browser).Serialize(browser)));
++  for (const auto& [key, piece] :
++       open_desktop::WindowSpaces::From(browser).Serialize(browser)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(), key,
++                                                  piece));
++  }
+ 
+   // Set the visual data for each tab group.
+   TabStripModel* tab_strip = browser->GetTabStripModel();
+@@ -1054,6 +1056,25 @@
  }
  
  void SessionServiceBase::SetSavingEnabled(bool enabled) {
@@ -31,7 +60,15 @@
 +
 +void SessionServiceBase::HoldLastSession(bool hold) {
 +  last_session_held_ = hold;
++  if (!hold && std::exchange(delete_after_hold_, false)) {
++    command_storage_manager()->DeleteLastSession();
++  }
 +  UpdateSavingEnabled();
++}
++
++bool SessionServiceBase::DeleteAfterHold() {
++  delete_after_hold_ = last_session_held_;
++  return delete_after_hold_;
 +}
 +
 +void SessionServiceBase::UpdateSavingEnabled() {
@@ -39,19 +76,23 @@
    if (is_saving_enabled_ == enabled) {
      return;
    }
-@@ -1065,7 +1076,8 @@
+@@ -1065,8 +1086,12 @@
      // commands the previous session is going to be lost on exit).
      CHECK(!did_save_commands_at_least_once_, base::NotFatalUntil::M163);
      command_storage_manager()->ClearPendingCommands();
 -  } else {
 +  } else if (!ProfileBrowserCollection::GetForProfile(profile())->IsEmpty()) {
-+    // Without a window, a reset would replace the last session with nothing.
      ScheduleResetCommands();
++  } else {
++    // Without a window, a reset would replace the last session with nothing.
++    // The first save after this needs all commands.
++    rebuild_on_next_save_ = true;
    }
  }
+ 
 --- a/chrome/browser/sessions/session_service_base.h
 +++ b/chrome/browser/sessions/session_service_base.h
-@@ -75,6 +75,11 @@
+@@ -75,6 +75,14 @@
  
    Profile* profile() const { return profile_; }
  
@@ -60,10 +101,13 @@
 +  // hold can only start before the first command is saved.
 +  void HoldLastSession(bool hold);
 +
++  // Returns true during a hold. The last session is then deleted at its end.
++  bool DeleteAfterHold();
++
    bool is_saving_enabled() const { return is_saving_enabled_; }
  
    // Sets whether the window is visible on all workspaces or not.
-@@ -396,7 +401,12 @@
+@@ -396,7 +404,13 @@
    // emitted a metric since the last rebuild.
    base::flat_set<SessionID> untracked_windows_recorded_;
  
@@ -73,6 +117,220 @@
 +  // The two reasons to save nothing are independent of each other.
 +  bool saving_allowed_ = true;
 +  bool last_session_held_ = false;
++  bool delete_after_hold_ = false;
  
    bool did_save_commands_at_least_once_ = false;
+ 
+--- a/components/sessions/core/command_storage_backend.cc
++++ b/components/sessions/core/command_storage_backend.cc
+@@ -365,8 +365,9 @@
+     }
+   }
+ 
++  // The writer stopped before its first full save.
+   return IsCommandStorageReadError(result.status) ? result.status
+-                                                  : ReadStatus::kFileInvalid;
++                                                  : ReadStatus::kInvalidCommand;
+ }
+ 
+ SessionFileReader::ReadResult SessionFileReader::ReadCommand() {
+@@ -390,7 +391,9 @@
+   // Make sure there is enough in the buffer for the size of the next command.
+   if (!total_size) {
+     if (!FillBuffer()) {
+-      if (available_count_ == 0) {
++      if (read_status_ != ReadStatus::kSuccess) {
++        result.status = read_status_;
++      } else if (available_count_ == 0) {
+         result.status = ReadStatus::kSuccess;
+       } else {
+         result.status = ReadStatus::kInvalidCommand;
+@@ -416,7 +419,9 @@
+     if (!FillBuffer() || *total_size > available_count_) {
+       // Again, assume the file was ok, and just the last chunk was lost.
+       VLOG(1) << "SessionFileReader::ReadCommand, last chunk lost";
+-      result.status = ReadStatus::kInvalidCommand;
++      result.status = read_status_ == ReadStatus::kSuccess
++                          ? ReadStatus::kInvalidCommand
++                          : read_status_;
+       return result;
+     }
+   }
+@@ -455,6 +460,8 @@
+             << base::File::ErrorToString(base::File::GetLastFileError())
+             << "\nRead " << bytes_read_
+             << " bytes successfully from file before error.";
++    // A file that cannot be read has not ended.
++    read_status_ = ReadStatus::kFileInvalid;
+     return false;
+   }
+   if (read_count == 0) {
+@@ -561,6 +568,12 @@
+     second_to_last_path_with_valid_marker_ =
+         std::move(last_or_current_path_with_valid_marker_);
+     last_or_current_path_with_valid_marker_ = open_file_->path;
++    // The first saved session replaces the files of all earlier runs, except
++    // the last session. Until then, a file that could not be read stays.
++    if (!deleted_old_files_) {
++      deleted_old_files_ = true;
++      DeleteOldSessionFiles();
++    }
+   }
+ 
+   if (!open_file_ && status == WriteStatus::kUnknown) {
+@@ -634,7 +647,10 @@
+ 
+   CommandStorageBackend::ReadCommandsResult result;
+   result.commands = std::move(read_result.commands);
+-  result.status = read_result.status;
++  // These commands are complete, but a newer session is not in them.
++  result.status = IsCommandStorageReadError(read_result.status)
++                      ? read_result.status
++                      : unread_file_status_.value_or(read_result.status);
+   return result;
+ }
+ 
+@@ -664,6 +680,8 @@
+     base::DeleteFile(last_session_info_->path);
+   }
+   last_session_info_ = base::unexpected(CommandStorageReadStatus::kNoFile);
++  unread_file_status_.reset();
++  DeleteOldSessionFiles();
+ }
+ 
+ void CommandStorageBackend::MoveCurrentSessionToLastSession() {
+@@ -729,9 +747,6 @@
+ 
+   // TODO(sky): this is expensive. See if it can be delayed.
+   last_session_info_ = FindLastSessionFile();
+-
+-  // Best effort delete all sessions except the current & last.
+-  DeleteLastSessionFiles();
+ }
+ 
+ // static
+@@ -832,7 +847,7 @@
+ }
+ 
+ base::expected<CommandStorageBackend::SessionInfo, CommandStorageReadStatus>
+-CommandStorageBackend::FindLastSessionFile() const {
++CommandStorageBackend::FindLastSessionFile() {
+   // Determine the session with the most recent timestamp. This is called
+   // at startup, before a file has been opened for writing.
+   DCHECK(!open_file_);
+@@ -852,19 +867,27 @@
+     if (invalid_file_status == CommandStorageReadStatus::kNoFile) {
+       invalid_file_status = marker_status;
+     }
++    // Other errors are normal after a crash. These say that the file can hold
++    // a whole session.
++    if (!unread_file_status_ &&
++        (marker_status == CommandStorageReadStatus::kFileInvalid ||
++         marker_status == CommandStorageReadStatus::kUnsupportedVersion ||
++         marker_status == CommandStorageReadStatus::kDecryptionUnavailable)) {
++      unread_file_status_ = marker_status;
++    }
+   }
+   base::UmaHistogramCounts100(
+       GetHistogramName("FindLastSessionFile", "NotFound", "FilesRead"),
+       files_read);
+-  return base::unexpected(invalid_file_status);
++  return base::unexpected(unread_file_status_.value_or(invalid_file_status));
+ }
+ 
+-void CommandStorageBackend::DeleteLastSessionFiles() const {
+-  // Delete session files whose paths do not match the last session path. This
+-  // is called at startup, before a file has been opened for writing.
+-  DCHECK(!open_file_);
++void CommandStorageBackend::DeleteOldSessionFiles() const {
+   for (const SessionInfo& session : GetSessionFilesSortedByReverseTimestamp()) {
+-    if (!last_session_info_ || session.path != last_session_info_->path) {
++    if ((!last_session_info_ || session.path != last_session_info_->path) &&
++        (!open_file_ || session.path != open_file_->path) &&
++        session.path != last_or_current_path_with_valid_marker_ &&
++        session.path != second_to_last_path_with_valid_marker_) {
+       base::DeleteFile(session.path);
+     }
+   }
+--- a/components/sessions/core/command_storage_backend.h
++++ b/components/sessions/core/command_storage_backend.h
+@@ -220,12 +220,11 @@
+ 
+   // Gets data for the last session file, or the reason no usable file was
+   // found.
+-  base::expected<SessionInfo, CommandStorageReadStatus> FindLastSessionFile()
+-      const;
++  base::expected<SessionInfo, CommandStorageReadStatus> FindLastSessionFile();
+ 
+   // Attempt to delete all sessions besides the current and last. This is a
+   // best effort operation.
+-  void DeleteLastSessionFiles() const;
++  void DeleteOldSessionFiles() const;
+ 
+   // Gets all sessions files.
+   std::vector<SessionInfo> GetSessionFilesSortedByReverseTimestamp() const {
+@@ -291,6 +290,12 @@
+   base::expected<SessionInfo, CommandStorageReadStatus> last_session_info_ =
+       base::unexpected(CommandStorageReadStatus::kUnknown);
+ 
++  // Why a file newer than the last session could not be read. That file can
++  // hold a whole session, so the last session is then not complete.
++  std::optional<CommandStorageReadStatus> unread_file_status_;
++
++  bool deleted_old_files_ = false;
++
+   // Paths of the two most recently written files with a valid marker (the
+   // first of which may be the currently open file). When a new file is
+   // successfully opened and the initial set of commands is written,
+--- a/components/sessions/core/command_storage_manager.cc
++++ b/components/sessions/core/command_storage_manager.cc
+@@ -112,6 +112,17 @@
+       "Session.CommandStorageManager.EncryptedReadMatch", comparison_result);
+ }
+ 
++// Reports `result`. An error of the other backend counts too, because what
++// that one could not read is not in `result`.
++void RunWithReadError(CommandStorageManager::GetCommandsCallback callback,
++                      CommandStorageReadStatus other_status,
++                      CommandStorageBackend::ReadCommandsResult result) {
++  const bool use_other = !IsCommandStorageReadError(result.status) &&
++                         IsCommandStorageReadError(other_status);
++  std::move(callback).Run(std::move(result.commands),
++                          use_other ? other_status : result.status);
++}
++
+ // Called when the encrypted backend has finished reading the commands, and the
+ // encrypted backend is preferred.
+ // Args:
+@@ -147,15 +158,13 @@
+ 
+   // Fallback to the cleartext backend.
+   if (cleartext_result) {
+-    if (!IsCommandStorageReadError(cleartext_result->data.status)) {
+-      std::move(callback).Run(std::move(cleartext_result->data.commands),
+-                              cleartext_result->data.status);
++    auto& cleartext = cleartext_result->data;
++    if (!IsCommandStorageReadError(cleartext.status) &&
++        !cleartext.commands.empty()) {
++      std::move(callback).Run(std::move(cleartext.commands), cleartext.status);
+     } else {
+-      // The cleartext read failed and the encrypted read produced no usable
+-      // commands. In prefer-encrypted mode the encrypted store is the primary
+-      // target, so report its status. Note this can be a non-error status
+-      // (e.g. kNoFile) even though the cleartext read failed.
+-      std::move(callback).Run(std::move(result.commands), result.status);
++      RunWithReadError(std::move(callback), cleartext.status,
++                       std::move(result));
+     }
+   } else {
+     // Fallback to cleartext in stage kWriteEncryptedReadPreferEncrypted.
+@@ -163,8 +172,7 @@
+         FROM_HERE,
+         base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+                        backend.get()),
+-        base::BindOnce(&OnBackendReadFinished, /*saved_result=*/nullptr,
+-                       std::move(callback)));
++        base::BindOnce(&RunWithReadError, std::move(callback), result.status));
+   }
+ }
  

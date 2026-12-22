@@ -67,7 +67,7 @@ constexpr Binding kBindings[] = {
      "New Empty Split View", "ask", false, 0},
     {"toggle-sidebar", ui::VKEY_UNKNOWN, 0, "Toggle Sidebar", "ask", false,
      IDC_TOGGLE_VERTICAL_TABS_COLLAPSE},
-    {"library-toggle", ui::VKEY_L, kAlt | kShift, "Library Toggle", "website",
+    {"library-toggle", ui::VKEY_L, kAccel | kShift, "Library Toggle", "website",
      false, 0},
     {"glance-expand", ui::VKEY_O, kAccel, "Peek Expand", "ask", false, 0},
     {"glance-split", ui::VKEY_UNKNOWN, 0, "Peek Split", "browser", false, 0},

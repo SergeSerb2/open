@@ -71,7 +71,7 @@ class ZenImporter {
   void FinishSidebar();
   void AddBookmarks();
   void AddHistory();
-  void HistoryAdded(int added, int present);
+  void HistoryAdded(bool complete, int added, int present);
   void Finish();
   void Advance(int count);
 

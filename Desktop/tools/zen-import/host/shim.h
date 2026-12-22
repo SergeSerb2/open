@@ -647,6 +647,18 @@ struct SupportsUserData {
     virtual ~Data() = default;
   };
 };
+// Only so that sidebar_file.h compiles. The reader uses one constant of it.
+using OnceClosure = std::function<void()>;
+using RepeatingClosure = std::function<void()>;
+struct SequencedTaskRunner {};
+struct OnTaskRunnerDeleter {
+  void operator()(const void*) const {}
+};
+struct OneShotTimer {};
+template <typename T>
+struct WeakPtrFactory {
+  explicit WeakPtrFactory(T*) {}
+};
 }  // namespace base
 template <typename T>
 using scoped_refptr = std::shared_ptr<T>;

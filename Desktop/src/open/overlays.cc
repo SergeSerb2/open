@@ -24,6 +24,7 @@
 #endif
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -41,6 +42,7 @@
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
@@ -59,6 +61,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
+#include "open/archive.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -169,13 +172,14 @@ class Toasts : public ToastBase {
   void Show(std::string id,
             std::string message,
             std::string keys,
-            base::OnceClosure undo = {}) {
+            base::OnceClosure undo = {},
+            int undo_ms = 5000) {
     auto& entry = entries_[id];
     entry.undo = std::move(undo);
     auto item = mojom::ToastItem::New();
     item->id = id;
     item->can_undo = !entry.undo.is_null();
-    item->timeout_ms = item->can_undo ? 5000 : 3000;
+    item->timeout_ms = item->can_undo ? undo_ms : 3000;
     item->revision = ++revision_;
     item->phase = entry.item ? Phase::kReusing : Phase::kEntering;
     if (!keys.empty())
@@ -893,6 +897,7 @@ class Host : public views::View,
              public views::ViewTargeterDelegate,
              public views::FocusChangeListener,
              public views::WidgetObserver,
+             public TabStripModelObserver,
              public SidebarOverlayDelegate,
              public PeekUndoHost,
              public mojom::ContextMenuHandler,
@@ -917,6 +922,7 @@ class Host : public views::View,
     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
     focus_.Observe(view_->GetFocusManager());
     widget_.Observe(view_->GetWidget());
+    window()->GetTabStripModel()->AddObserver(this);
     if (WindowSpaces::From(window()).little()) {
       close_field_ = AddChildView(std::make_unique<views::LabelButton>(
           base::BindRepeating([](Host* host) { host->GetWidget()->Close(); },
@@ -945,6 +951,10 @@ class Host : public views::View,
             &Host::Toast, base::Unretained(this), std::string("split-limit"),
             std::string("Can't add more panels to the split view!"),
             std::string()));
+    if (auto* archive = Archive::For(window()->GetProfile())) {
+      archive_changes_ = archive->Observe(base::BindRepeating(
+          &Host::ShowArchiveNote, base::Unretained(this)));
+    }
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -1021,6 +1031,7 @@ class Host : public views::View,
           !window()->GetProfile()->IsOffTheRecord())
         LittleShortcut::Get().SetProfile(window()->GetProfile());
 #endif
+      ShowArchiveNote();
     }
   }
   void OnWidgetClosing(views::Widget* widget) override {
@@ -1140,16 +1151,34 @@ class Host : public views::View,
                 int32_t x,
                 int32_t y,
                 ShowMenuCallback callback) override {
-    OpenMenu(items, SidebarPoint(x, y),
+    OpenMenu(items, PagePoint(menu_pages_.current_context().get(), x, y),
              base::BindOnce(&ReplyWithGesture, menu_pages_.current_context(),
                             mojo::WrapCallbackWithDefaultInvokeIfNotRun(
                                 std::move(callback), std::string())));
+  }
+  // The menu opens in the Library or in the sidebar.
+  gfx::Point PagePoint(content::WebContents* page, int x, int y) {
+    for (views::View* child : children()) {
+      auto* surface = views::AsViewClass<FloatingView>(child);
+      if (surface && surface->web_contents() == page) {
+        gfx::Point point(x, y);
+        views::View::ConvertPointToScreen(surface, &point);
+        return point;
+      }
+    }
+    return SidebarPoint(x, y);
   }
   gfx::Point SidebarPoint(int x, int y) {
     gfx::Point point(x, y);
     if (auto* sidebar = VisibleSidebar(view_))
       views::View::ConvertPointToScreen(sidebar, &point);
     return point;
+  }
+  // The window closes. TabChanged() does not run without a tab, and there is no
+  // page that could get the focus back.
+  void TabStripEmpty() override {
+    if (auto* open = bar())
+      open->Retire();
   }
   void OnFocusManagerDestroying(views::FocusManager*) override {
     focus_.Reset();
@@ -1356,6 +1385,33 @@ class Host : public views::View,
     if (toasts())
       toasts()->Hide("peek-closed:" + tab);
   }
+  // The only message about archived tabs. It waits for a window in use, so
+  // nobody misses it.
+  void ShowArchiveNote() {
+    auto* archive = Archive::For(window()->GetProfile());
+    if (!archive || !archive->HasNote() || !GetWidget() ||
+        !GetWidget()->IsActive() || WindowSpaces::From(window()).little())
+      return;
+    auto ids = archive->TakeNote();
+    const std::string text =
+        ids.size() == 1
+            ? "An unused tab moved to the Archive in the Library."
+            : base::NumberToString(ids.size()) +
+                  " unused tabs moved to the Archive in the Library.";
+    // Nobody saw this note before. Give time to read it and to decide.
+    EnsureToasts().Show(
+        "archived", text, {},
+        base::BindOnce(
+            [](base::WeakPtr<Window> window, std::vector<std::string> ids) {
+              if (window) {
+                Archive::For(window->GetProfile())
+                    ->Restore(window.get(), std::move(ids), {},
+                              /*select=*/false, base::DoNothing());
+              }
+            },
+            window()->GetWeakPtr(), std::move(ids)),
+        /*undo_ms=*/12000);
+  }
   void CloseSiteControl() {
     if (auto* site = site_control::SiteControlController::From(window()))
       site->Close();
@@ -1390,7 +1446,13 @@ class Host : public views::View,
     auto value = newtab  ? saved_query
                  : blank ? std::u16string()
                          : base::UTF8ToUTF16(url.spec());
-    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), 0)
+    // Below the other surfaces, but above a bar that still plays its exit.
+    size_t position = 0;
+    for (size_t i = 0; i < children().size(); ++i) {
+      if (views::IsViewClass<Urlbar>(children()[i]))
+        position = i + 1;
+    }
+    AddChildViewAt(std::make_unique<Urlbar>(view_, newtab), position)
         ->SetID(kHost + 1);
     bar()->SetBoundsRect(GetLocalBounds());
     bar()->Open(value);
@@ -1816,6 +1878,7 @@ class Host : public views::View,
   base::flat_set<PopoverOwner> popover_holds_;
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
+  base::CallbackListSubscription archive_changes_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2093,10 +2156,10 @@ void CloseUrlbar(BrowserView* view, UrlbarClose reason) {
   // A draft that stays in the address pill keeps only what the user typed.
   if (retain && field->GetText() != host->bar()->typed())
     field->SetUserText(host->bar()->typed(), false);
+  auto* bar = host->bar();
+  bar->Retire();
   if (reason == UrlbarClose::kReplace) {
-    auto removed = host->RemoveChildViewT(host->bar());
-  } else {
-    host->bar()->Retire();
+    auto removed = host->RemoveChildViewT(bar);
   }
   if (newtab)
     WindowSpaces::From(host->window()).NotifyChanged();

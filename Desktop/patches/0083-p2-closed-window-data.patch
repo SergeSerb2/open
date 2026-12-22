@@ -1,0 +1,45 @@
+--- a/components/sessions/core/tab_restore_service_impl.cc
++++ b/components/sessions/core/tab_restore_service_impl.cc
+@@ -130,6 +130,8 @@
+ const SessionCommand::id_type kCommandAddTabExtraData = 14;
+ const SessionCommand::id_type kCommandCreateSplit = 15;
+ const SessionCommand::id_type kCommandSetTabSplitData = 16;
++// Far from the numbers that upstream will use next.
++const SessionCommand::id_type kCommandAddWindowExtraData = 100;
+ 
+ // Number of entries (not commands) before we clobber the file and write
+ // everything.
+@@ -960,6 +962,11 @@
+         kCommandSetWindowUserTitle, window.id, window.user_title));
+   }
+ 
++  for (const auto& [key, data] : window.extra_data) {
++    command_storage_manager_->ScheduleCommand(CreateAddExtraDataCommand(
++        kCommandAddWindowExtraData, window.id, key, data));
++  }
++
+   ScheduleCommandsForTabs(window.tabs);
+ }
+ 
+@@ -1602,6 +1609,21 @@
+         break;
+       }
+ 
++      case kCommandAddWindowExtraData: {
++        if (!current_window.has_value()) {
++          // Should be in a window when we get this.
++          return;
++        }
++        SessionID window_id = SessionID::InvalidValue();
++        std::string key;
++        std::string data;
++        if (!RestoreAddExtraDataCommand(command, &window_id, &key, &data)) {
++          return;
++        }
++        current_window->first->extra_data[key] = std::move(data);
++        break;
++      }
++
+       case kCommandSetTabSplitData: {
+         if (!current_tab) {
+           // Should be in a tab when we get this.
