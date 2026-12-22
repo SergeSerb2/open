@@ -198,10 +198,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
+  gap: 5px;
   min-height: 28px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 9px;
+  white-space: nowrap;
   margin: 0;
   border: 1px solid light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.25));
   border-radius: 0;

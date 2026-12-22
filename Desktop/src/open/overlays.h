@@ -80,6 +80,8 @@ bool OpenTabContextMenu(BrowserView* view,
                         int y);
 // The open context menu's items, or no value when none is open.
 std::optional<base::ListValue> ReadMenu(BrowserView* view);
+// Presses the button of a visible toast, as a click does.
+bool RunToastAction(BrowserView* view, const std::string& id);
 // Runs an enabled item of the open menu and closes it.
 bool ChooseMenuItem(BrowserView* view, const std::string& id);
 void CloseTabContextMenu(BrowserView* view);

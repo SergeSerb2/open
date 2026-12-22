@@ -1,7 +1,7 @@
 // Open Desktop toast notification overlay demo.
 //
 //   ?theme=light (default) | dark
-//   ?state=copy (default) | shortcut | button | zoom | description | left
+//   ?state=copy (default) | shortcut | button | zoom | description | left | archive
 //
 // Fixtures match Zen 1.26b toast captures (copy URL, P0-25 shortcut-blocked,
 // Compact Mode background-tab opened with Switch button).
@@ -11,7 +11,7 @@ import type { ToastActions, ToastItem, ToastModel } from "./model.js";
 
 const kOptions = {
   theme: ["light", "dark"],
-  state: ["copy", "shortcut", "button", "zoom", "description", "left"],
+  state: ["copy", "shortcut", "button", "zoom", "description", "left", "archive"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -85,6 +85,20 @@ const kFixtures: Record<State, () => ToastModel> = {
         description: "Matched Space Routing rule",
         button: null,
         timeoutMs: 2500,
+        revision: 1,
+        phase: "visible",
+      },
+    ],
+  }),
+  archive: () => ({
+    side: "right",
+    toasts: [
+      {
+        id: "archived",
+        segments: [{ kind: "text", text: "3 unused tabs moved to the Archive in the Library." }],
+        description: null,
+        button: { id: "action", label: "Undo", icon: "undo" },
+        timeoutMs: 12000,
         revision: 1,
         phase: "visible",
       },

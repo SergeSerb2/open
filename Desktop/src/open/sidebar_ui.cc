@@ -68,6 +68,7 @@ DEFINE_USER_DATA(SidebarOverlayDelegate);
 namespace {
 
 constexpr char kHostKey[] = "open.sidebar.window";
+constexpr char kMenuHostKey[] = "open.menu.window";
 
 // A rename survives navigation in the sidebar. A switch suggestion for
 // that label must still refer to the page the user named.
@@ -1175,6 +1176,11 @@ void SidebarUI::Attach(content::WebContents* contents,
   contents->SetUserData(kHostKey, std::make_unique<Host>(window));
 }
 
+void SidebarUI::AllowMenus(content::WebContents* contents,
+                           BrowserWindowInterface* window) {
+  contents->SetUserData(kMenuHostKey, std::make_unique<Host>(window));
+}
+
 void SidebarUI::RevealFolder(const std::string& id) {
   if (handler_)
     handler_->RevealFolder(id);
@@ -1259,6 +1265,8 @@ void SidebarUI::BindInterface(
     mojo::PendingReceiver<mojom::ContextMenuHandler> receiver) {
   auto* page = web_ui()->GetWebContents();
   auto* host = static_cast<Host*>(page->GetUserData(kHostKey));
+  if (!host)
+    host = static_cast<Host*>(page->GetUserData(kMenuHostKey));
   auto* delegate = host && host->window
                        ? SidebarOverlayDelegate::Get(
                              host->window->GetUnownedUserDataHost())

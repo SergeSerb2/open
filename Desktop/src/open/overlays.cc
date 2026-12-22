@@ -24,6 +24,7 @@
 #endif
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -59,6 +60,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
+#include "open/archive.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -208,11 +210,19 @@ class Toasts : public ToastBase {
   METADATA_HEADER(Toasts, FloatingView)
  public:
   explicit Toasts(BrowserView* owner) : ToastBase(owner) {}
-  void Show(std::string id, std::string message, std::string keys) {
+  void Show(std::string id,
+            std::string message,
+            std::string keys,
+            std::string action = {},
+            base::OnceClosure run = {}) {
     auto& entry = entries_[id];
     auto item = mojom::ToastItem::New();
     item->id = id;
-    item->timeout_ms = 3000;
+    // A person needs time to read the note and to decide.
+    item->timeout_ms = run ? 12000 : 3000;
+    if (run)
+      item->action = std::move(action);
+    entry.run = std::move(run);
     item->revision = ++revision_;
     item->phase = entry.item ? Phase::kReusing : Phase::kEntering;
     if (!keys.empty())
@@ -248,8 +258,20 @@ class Toasts : public ToastBase {
         else
           toast.Set("text", segment->get_text());
       }
+      if (entry.item->action)
+        toast.Set("action", *entry.item->action);
       list.Append(std::move(toast));
     }
+  }
+  void RunAction(const std::string& id) override { Press(id); }
+  bool Press(const std::string& id) {
+    auto it = entries_.find(id);
+    if (it == entries_.end() || !it->second.run)
+      return false;
+    auto run = std::move(it->second.run);
+    Hide(id);
+    std::move(run).Run();
+    return true;
   }
 
  private:
@@ -301,6 +323,7 @@ class Toasts : public ToastBase {
   }
   struct Entry {
     mojom::ToastItemPtr item;
+    base::OnceClosure run;
     base::OneShotTimer timer;
     bool hovered = false;
   };
@@ -964,6 +987,10 @@ class Host : public views::View,
             &Host::Toast, base::Unretained(this), std::string("split-limit"),
             std::string("Can't add more panels to the split view!"),
             std::string()));
+    if (auto* archive = Archive::For(window()->GetProfile())) {
+      archive_changes_ = archive->Observe(base::BindRepeating(
+          &Host::ShowArchiveNote, base::Unretained(this)));
+    }
   }
   ~Host() override { CancelKey(); }
 #if defined(USE_AURA)
@@ -1038,6 +1065,7 @@ class Host : public views::View,
           !window()->GetProfile()->IsOffTheRecord())
         LittleShortcut::Get().SetProfile(window()->GetProfile());
 #endif
+      ShowArchiveNote();
     }
   }
   void OnWidgetClosing(views::Widget* widget) override {
@@ -1156,10 +1184,22 @@ class Host : public views::View,
                 int32_t x,
                 int32_t y,
                 ShowMenuCallback callback) override {
-    OpenMenu(items, SidebarPoint(x, y),
+    OpenMenu(items, PagePoint(menu_pages_.current_context().get(), x, y),
              base::BindOnce(&ReplyWithGesture, menu_pages_.current_context(),
                             mojo::WrapCallbackWithDefaultInvokeIfNotRun(
                                 std::move(callback), std::string())));
+  }
+  // The menu opens in the Library or in the sidebar.
+  gfx::Point PagePoint(content::WebContents* page, int x, int y) {
+    for (views::View* child : children()) {
+      auto* surface = views::AsViewClass<FloatingView>(child);
+      if (surface && surface->web_contents() == page) {
+        gfx::Point point(x, y);
+        views::View::ConvertPointToScreen(surface, &point);
+        return point;
+      }
+    }
+    return SidebarPoint(x, y);
   }
   gfx::Point SidebarPoint(int x, int y) {
     gfx::Point point(x, y);
@@ -1350,11 +1390,40 @@ class Host : public views::View,
     surface->SetBoundsRect(GetLocalBounds());
     return surface;
   }
-  void Toast(std::string id, std::string text, std::string keys) override {
+  void LoadToasts() {
     if (!toasts())
       Add<Toasts>(kHost + 3, children().size())
           ->Load(GURL("chrome://open-sidebar/overlays/toast/toast.html"));
+  }
+  void Toast(std::string id, std::string text, std::string keys) override {
+    LoadToasts();
     toasts()->Show(id, text, keys);
+  }
+  // The only message about archived tabs. It waits for a window in use, so
+  // nobody misses it.
+  void ShowArchiveNote() {
+    auto* archive = Archive::For(window()->GetProfile());
+    if (!archive || !archive->HasNote() || !GetWidget() ||
+        !GetWidget()->IsActive() || WindowSpaces::From(window()).little())
+      return;
+    auto ids = archive->TakeNote();
+    const std::string text =
+        ids.size() == 1
+            ? "An unused tab moved to the Archive in the Library."
+            : base::NumberToString(ids.size()) +
+                  " unused tabs moved to the Archive in the Library.";
+    LoadToasts();
+    toasts()->Show("archived", text, {}, "Undo",
+                   base::BindOnce(
+                       [](base::WeakPtr<Window> window,
+                          std::vector<std::string> ids) {
+                         if (window) {
+                           Archive::For(window->GetProfile())
+                               ->Restore(window.get(), std::move(ids), {},
+                                         /*select=*/false, base::DoNothing());
+                         }
+                       },
+                       window()->GetWeakPtr(), std::move(ids)));
   }
   void CloseSiteControl() {
     if (auto* site = site_control::SiteControlController::From(window()))
@@ -1804,6 +1873,7 @@ class Host : public views::View,
   base::flat_set<PopoverOwner> popover_holds_;
   bool webui_popup_hold_ = false;
   base::CallbackListSubscription split_limit_sub_;
+  base::CallbackListSubscription archive_changes_;
   base::OneShotTimer flash;
   std::u16string saved_query;
   base::OneShotTimer clear_query;
@@ -2017,6 +2087,11 @@ std::optional<base::ListValue> ReadMenu(BrowserView* view) {
     return std::nullopt;
   return host->menu_->Describe();
 }
+bool RunToastAction(BrowserView* view, const std::string& id) {
+  auto* host = Get(view);
+  return host && host->toasts() && host->toasts()->Press(id);
+}
+
 bool ChooseMenuItem(BrowserView* view, const std::string& id) {
   auto* host = Get(view);
   return host && host->ChooseMenuItem(id);

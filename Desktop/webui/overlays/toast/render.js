@@ -86,8 +86,9 @@ function updateToast(refs, item) {
             refs.root.append(refs.button);
         }
         refs.button.dataset["buttonId"] = item.button.id;
-        refs.button.setAttribute("aria-label", item.button.label);
-        refs.button.replaceChildren(buttonGlyph(item.button.icon));
+        const label = el("span", "toast-button-label");
+        label.textContent = item.button.label;
+        refs.button.replaceChildren(buttonGlyph(item.button.icon), label);
         refs.root.setAttribute("has-button", "");
     }
     else if (refs.button) {

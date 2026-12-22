@@ -96,6 +96,8 @@ enum ToastPhase { kEntering, kReusing, kExiting };
 struct ToastItem {
   string id;
   array<ToastSegment> segments;
+  // The label of a button that runs one action, for example "Undo".
+  string? action;
   uint32 timeout_ms;
   uint32 revision;
   ToastPhase phase;
@@ -107,6 +109,7 @@ interface ToastHandler {
   Observe(pending_remote<ToastPage> page);
   SetHovered(string id, bool hovered);
   DismissComplete(string id, uint32 revision);
+  RunAction(string id);
   SetSolidRects(array<SolidRect> rects);
 };
 
