@@ -925,6 +925,15 @@ class AgentFlows(Flows):
             browser.call("page.eval", target={"tab": self.tab("Attack")["id"]}, js="navigator.sendBeacon('/sent', 'a')")
             wait_until(lambda: self.site.sent() == 1, what="the beacon of the page")
 
+            # The browser keeps the page before for Back. The question names this page, never that one.
+            for _ in range(8):
+                fresh(host="localhost")
+                fresh()
+                agent.send("click", ref=agent.ref("Buy now"))
+                asked = self.decide("cancel", "spend money", "fixture.test")
+                assert "localhost" not in json.dumps(asked), asked
+                self.told(agent)
+
             # One Yes for a control covers one destination and no deletion.
             for name, word, host in (("Buy one", "delete something on", "fixture.test"), ("Buy two", "send data to", "alt.test")):
                 fresh()
@@ -962,7 +971,7 @@ class AgentFlows(Flows):
                 nothing_left(name)
             # The focus is in a closed shadow root, so the page's control says something else.
             fresh()
-            browser.call("page.eval", target={"tab": self.tab("Attack")["id"]}, js="hidden.firstChild.focus(); true")
+            self.script(self.tab("Attack")["id"], "hidden.firstChild.focus(); true")
             agent.send("press", key="Enter")
             self.decide("cancel", "hides a part")
             self.told(agent)
@@ -974,7 +983,9 @@ class AgentFlows(Flows):
             self.no_prompt()
             nothing_left("Zoom")
             fresh()
-            agent.send("fill", fields=[{"ref": agent.ref("Finder"), "value": ""}], submit="Enter")
+            # `fill` clears the field with a key, so it would move the focus too early.
+            self.script(self.tab("Attack")["id"], "document.querySelector('[aria-label=Finder]').focus(); true")
+            agent.send("press", key="Enter")
             agent.result()
             self.no_prompt()
             nothing_left("Finder")
@@ -1423,15 +1434,15 @@ class AgentFlows(Flows):
                 text, error = agent.result()
                 assert error == (button == "cancel") and ("ran" in text) == (button == "accept"), text
             assert "Tools" in agent.call("tabs"), "The page's `tabs` must not replace ours"
+            has = lambda tab: browser.call("page.eval", target={"tab": tab}, js="!!document.modelContext")
+            assert has(self.tab("Tools")["id"])
+            assert not has(self.person_opens("/tools", "localhost", space=self.space))
             # A frame without a site has no permission to keep.
             self.visit(agent, "/box", "localhost")
             wait_until(lambda: "lookup" in agent.call("site"), what="the tool of a frame")
             agent.send("site", tool=re.search(r"^(p\d+) ", agent.call("site"), re.M)[1], input={})
             assert "remember" not in self.decide("cancel", "lookup"), "permission for an unknown site"
             agent.result()
-            has = lambda tab: browser.call("page.eval", target={"tab": tab}, js="!!document.modelContext")
-            assert has(self.tab("Tools")["id"])
-            assert not has(self.person_opens("/tools", "localhost", space=self.space))
 
     def raw(self, name):
         """A raw peer with the real key, so only the rules of the browser remain."""
