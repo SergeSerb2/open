@@ -27,6 +27,7 @@ source_set("ui") {
     "//ui/webui",
   ]
   deps = [
+    ":downloads_header",
     ":space_theme",
     ":tab_actions",
     "//base",
@@ -106,6 +107,23 @@ source_set("menu_bar_header") {
 source_set("agents_header") {
   public = [ "agents/agents.h" ]
   public_deps = [ "//base" ]
+}
+
+# Declarations only. //chrome/browser:core defines them and //open:ui,
+# //chrome/browser:core, and //chrome/browser/ui/views/download include them.
+source_set("downloads_header") {
+  public = [
+    "download_bubble.h",
+    "little_downloads.h",
+  ]
+  public_deps = [
+    ":mojom",
+    "//base",
+    "//components/download/public/common:public",
+    "//content/public/browser",
+    "//ui/gfx/geometry",
+    "//ui/views",
+  ]
 }
 
 source_set("content_card") {

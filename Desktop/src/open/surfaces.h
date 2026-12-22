@@ -24,6 +24,7 @@ class WebView;
 namespace open_desktop {
 
 inline constexpr int kSidebarViewId = 819501;
+inline constexpr int kLibraryAnchorId = 819535;
 // Linux single-toolbar layout in DIPs. The WebUI starts below both rows.
 inline constexpr int kAddressToolbarHeight = 37;
 inline constexpr int kSidebarHeaderHeight = 41 + kAddressToolbarHeight;

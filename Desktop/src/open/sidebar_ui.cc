@@ -12,6 +12,7 @@
 #include "net/url_request/redirect_info.h"
 #include "open/agents/agents.h"
 #include "open/basics.h"
+#include "open/little_downloads.h"
 #include "open/live_folders.h"
 #include "open/media_controls.h"
 #include "open/news.h"
@@ -297,6 +298,11 @@ class SidebarUI::Handler
     }
     update_changes_ = updates::Observe(base::BindRepeating(
         &Handler::ScheduleUpdate, base::Unretained(this)));
+    if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
+      sent_download_event_seq_ = downloads->Snapshot().event_seq;
+      download_changes_ = downloads->Observe(base::BindRepeating(
+          &Handler::ScheduleUpdate, base::Unretained(this)));
+    }
     pref_registrar_.Init(window_->GetProfile()->GetPrefs());
     auto on_pref = base::BindRepeating(&Handler::ScheduleUpdate,
                                        base::Unretained(this));
@@ -340,6 +346,7 @@ class SidebarUI::Handler
     changes_ = {};
     move_selected_ = {};
     media_changes_ = {};
+    download_changes_ = {};
     weak_.InvalidateWeakPtrs();
     receiver_.reset();
     scheduled_ = false;
@@ -395,6 +402,32 @@ class SidebarUI::Handler
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
+    if (auto* downloads = DownloadTracker::For(window_->GetProfile())) {
+      const DownloadSnapshot snap = downloads->Snapshot();
+      const bool announce = snap.event_seq > sent_download_event_seq_;
+      if (announce) {
+        sent_download_event_seq_ = snap.event_seq;
+      }
+      if (snap.ring != mojom::DownloadRing::kNone ||
+          snap.badge != mojom::DownloadBadge::kNone || announce) {
+        auto progress = mojom::DownloadProgress::New();
+        progress->ring = snap.ring;
+        progress->badge = snap.badge;
+        progress->progress = snap.progress;
+        progress->active_count = snap.active_count;
+        progress->remaining_seconds = snap.remaining_seconds;
+        progress->filename = snap.filename;
+        progress->needs_answer = snap.needs_answer;
+        progress->complete_seq = snap.complete_seq;
+        progress->just_completed = snap.just_completed;
+        progress->event_seq = announce ? snap.event_seq : 0;
+        progress->event_kind =
+            announce ? snap.event_kind : mojom::DownloadEventKind::kNone;
+        progress->event_filename =
+            announce ? snap.event_filename : std::string();
+        model->downloads = std::move(progress);
+      }
+    }
     auto panel = CalendarPanel(window_.get(), "");
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
@@ -1124,8 +1157,25 @@ class SidebarUI::Handler
     auto* delegate =
         window_ ? SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())
                 : nullptr;
-    if (delegate)
-      delegate->ToggleLibrary();
+    if (delegate) {
+      auto* downloads = DownloadTracker::For(window_->GetProfile());
+      const DownloadSnapshot snap =
+          downloads ? downloads->Snapshot() : DownloadSnapshot();
+      if (snap.needs_answer && !snap.attention_guid.empty() &&
+          delegate->OpenDownloadWarningBubble(snap.attention_guid)) {
+        // Opened (or closed) Chromium's warning bubble for this item.
+      } else if (snap.needs_answer) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/true);
+      } else if (snap.ring != mojom::DownloadRing::kNone ||
+                 snap.badge != mojom::DownloadBadge::kNone) {
+        delegate->ToggleLibrary("downloads", /*allow_hidden=*/true,
+                                /*keep_open=*/false);
+      } else {
+        delegate->ToggleLibrary("", /*allow_hidden=*/false,
+                                /*keep_open=*/false);
+      }
+    }
     std::move(done).Run(delegate != nullptr);
   }
 
@@ -1306,6 +1356,7 @@ class SidebarUI::Handler
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
   uint32_t serial_ = 0;
+  uint32_t sent_download_event_seq_ = 0;
   bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.
@@ -1315,6 +1366,7 @@ class SidebarUI::Handler
   base::CallbackListSubscription media_changes_;
   base::CallbackListSubscription move_selected_;
   base::CallbackListSubscription update_changes_;
+  base::CallbackListSubscription download_changes_;
   PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<tabs_api::TabStripService,
                           tabs_api::observation::TabStripApiBatchedObserver>

@@ -13,6 +13,8 @@
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
+#include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
@@ -326,6 +328,47 @@ void PanelCommand(std::string_view cmd,
   auto* panels = GetPanels(window);
   if (!panels)
     return std::move(reply).Run(Rejected("unsupported-window"));
+  if (cmd == "downloads.allow_automatic") {
+    const GURL origin(*args.FindString("url"));
+    if (!origin.is_valid())
+      return std::move(reply).Run(Error("invalid_args", "Invalid URL"));
+    HostContentSettingsMapFactory::GetForProfile(profile)
+        ->SetContentSettingDefaultScope(
+            origin, GURL(), ContentSettingsType::AUTOMATIC_DOWNLOADS,
+            CONTENT_SETTING_ALLOW);
+    return std::move(reply).Run(Success(Value(Dict().Set("allowed", true))));
+  }
+  if (cmd == "downloads.bubble_state") {
+    auto* controller = DownloadToolbarUIController::From(window);
+    const bool open = controller && controller->IsShowingDetails();
+    auto* contents = open ? controller->bubble_contents_for_testing() : nullptr;
+    List guids;
+    std::string security_guid;
+    bool security_page = false;
+    if (contents) {
+      security_page =
+          contents->VisiblePage() == DownloadBubbleContentsView::Page::kSecurity;
+      if (const auto& id = contents->info().security_view_info().content_id();
+          id.has_value()) {
+        security_guid = id->id;
+      }
+      for (const auto& row : contents->info().row_list_view_info().rows()) {
+        if (auto* model = row.model()) {
+          if (auto* item = model->GetDownloadItem()) {
+            guids.Append(item->GetGuid());
+          } else {
+            guids.Append(model->GetContentId().id);
+          }
+        }
+      }
+    }
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("open", open)
+            .Set("security_page", security_page)
+            .Set("security_guid", std::move(security_guid))
+            .Set("guids", std::move(guids)))));
+  }
   if (cmd.starts_with("library."))
     return LibraryCommand(cmd, window, args, std::move(reply));
   auto* view = BrowserView::GetBrowserViewForBrowser(window);

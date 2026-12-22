@@ -24,6 +24,8 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/download/download_commands.h"
+#include "chrome/browser/download/download_item_model.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "open/little_downloads.h"
@@ -960,6 +962,11 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
 }
 
 Panel::~Panel() {
+  if (kind_ == "library") {
+    if (auto* tracker = DownloadTracker::For(profile_)) {
+      tracker->SetDownloadsViewVisible(this, false);
+    }
+  }
   if (select_folder_dialog_) {
     select_folder_dialog_->ListenerDestroyed();
     select_folder_dialog_ = nullptr;
@@ -1050,8 +1057,51 @@ void Panel::Start() {
       CheckForUpdate();
     }
   }
+  started_ = true;
+  SyncDownloadsViewer();
   if (kind_ != "little")
     RequestFocus();
+}
+
+void Panel::VisibilityChanged(views::View* starting_from, bool is_visible) {
+  PanelBase::VisibilityChanged(starting_from, is_visible);
+  SyncDownloadsViewer();
+}
+
+void Panel::AddedToWidget() {
+  PanelBase::AddedToWidget();
+  SyncDownloadsViewer();
+}
+
+void Panel::RemovedFromWidget() {
+  PanelBase::RemovedFromWidget();
+  SyncDownloadsViewer();
+}
+
+void Panel::SyncDownloadsViewer() {
+  if (kind_ != "library")
+    return;
+  auto* tracker = DownloadTracker::For(profile_);
+  if (!tracker)
+    return;
+  views::Widget* widget = GetWidget();
+  const bool visible = started_ && !concealed() && section_ == "downloads" &&
+                       IsDrawn() && widget && widget->IsVisible() &&
+                       !widget->IsMinimized();
+  tracker->SetDownloadsViewVisible(this, visible);
+}
+
+void Panel::PrepareInitialSection(const std::string& section,
+                                  bool allow_hidden) {
+  if (kind_ != "library" || section.empty() || !HasSection(section))
+    return;
+  const bool hidden = prefs()->GetList(kHidden).contains(section);
+  if (hidden && !allow_hidden)
+    return;
+  if (!hidden)
+    prefs()->SetString(kLast, section);
+  section_ = section;
+  query_.clear();
 }
 
 PanelItems Panel::Navigation() const {
@@ -1089,12 +1139,34 @@ void Panel::SelectSection(const std::string& section) {
   section_ = section;
   query_.clear();
   if (kind_ == "library") {
+    SyncDownloadsViewer();
     if (section_ == "history") {
       history_limit_ = 100;
       QueryHistory();
     } else if (section_ == "media") {
       ScanMedia();
     }
+  }
+  Update();
+}
+
+void Panel::ShowSectionTemporarily(const std::string& section) {
+  if (kind_ != "library" || !HasSection(section))
+    return;
+  if (!prefs()->GetList(kHidden).contains(section)) {
+    SelectSection(section);
+    return;
+  }
+  // Open a hidden section for this visit only, without changing hidden_tabs
+  // or last_tab preferences.
+  section_ = section;
+  query_.clear();
+  SyncDownloadsViewer();
+  if (section_ == "history") {
+    history_limit_ = 100;
+    QueryHistory();
+  } else if (section_ == "media") {
+    ScanMedia();
   }
   Update();
 }
@@ -1616,6 +1688,15 @@ std::string Panel::BuildLibraryPayload() const {
                   !item->GetFileExternallyRemoved());
         d.Set("open_when_complete", item->GetOpenWhenComplete());
         d.Set("can_resume", item->CanResume());
+        const auto insecure = item->GetInsecureDownloadStatus();
+        const bool needs_answer =
+            item->GetState() != download::DownloadItem::CANCELLED &&
+            (item->IsDangerous() ||
+             insecure ==
+                 download::DownloadItem::InsecureDownloadStatus::WARN ||
+             insecure ==
+                 download::DownloadItem::InsecureDownloadStatus::BLOCK);
+        d.Set("needs_answer", needs_answer);
         d.Set("file_group", FileGroupForName(filename));
         items.Append(std::move(d));
       }
@@ -2399,6 +2480,11 @@ void Panel::OnRevealed() {
   for (auto& reply : awaiting_reveal_)
     page_->ReadRendered(std::move(reply));
   awaiting_reveal_.clear();
+  SyncDownloadsViewer();
+}
+
+void Panel::OnConcealed() {
+  SyncDownloadsViewer();
 }
 
 void Panel::ReadRendered(RenderReply reply) {
@@ -2844,7 +2930,14 @@ void Panel::HandleLibraryCommand(const std::string& action,
         return;
       }
       item->Remove();
+    } else if (action == "downloads.discard") {
+      DownloadItemModel model(item);
+      DownloadCommands(model.GetWeakPtr())
+          .ExecuteCommand(DownloadCommands::DISCARD);
     } else if (action == "downloads.retry") {
+      if (auto* tracker = DownloadTracker::For(profile_)) {
+        tracker->AcknowledgeItem(*guid);
+      }
       const GURL url = item->GetURL();
       if (url.is_valid() && browser) {
         auto* web = browser->GetTabStripModel()->GetActiveWebContents();
@@ -4734,7 +4827,9 @@ Panel* Panels::Find(const std::string& kind) const {
   return overlay_ && overlay_->kind() == kind ? overlay_.get() : nullptr;
 }
 
-Panel* Panels::Show(const std::string& kind) {
+Panel* Panels::Show(const std::string& kind,
+                    const std::string& initial_section,
+                    bool allow_hidden) {
   if (auto* site = site_control::SiteControlController::From(owner_->browser()))
     site->Close();
   if (kind == "settings" || kind == "about") {
@@ -4848,6 +4943,8 @@ Panel* Panels::Show(const std::string& kind) {
                                  IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, false);
   overlay_ = host_->AddChildView(std::move(panel));
   overlay_->SetBoundsRect(host_->GetLocalBounds());
+  if (kind == "library" && !initial_section.empty())
+    overlay_->PrepareInitialSection(initial_section, allow_hidden);
   if (kind == "app-menu")
     PinPopover(owner_, PopoverOwner::kAppMenu, true);
   if (kind == "welcome")
@@ -4893,22 +4990,41 @@ void Panels::ShowImport() {
     Show("welcome")->ImportOnly();
 }
 
-bool Panels::ToggleLibrary(const std::string& section) {
+bool Panels::ToggleLibrary(const std::string& section,
+                           bool allow_hidden,
+                           bool keep_open) {
   CloseTabContextMenu(owner_);
   auto* browser = owner_->browser();
   auto* prefs = browser->GetProfile()->GetPrefs();
-  if (!prefs->GetBoolean("open.library.enabled") ||
-      WindowSpaces::From(browser).little() || Find("welcome"))
+  if (WindowSpaces::From(browser).little() || Find("welcome"))
     return false;
+  if (!prefs->GetBoolean("open.library.enabled")) {
+    if (keep_open) {
+      chrome::ExecuteCommand(browser, IDC_SHOW_DOWNLOADS);
+      return true;
+    }
+    return false;
+  }
   auto* panel = Find("library");
   if (panel && (section.empty() || panel->section() == section)) {
+    if (keep_open) {
+      panel->Update();
+      return true;
+    }
     Dismiss();
     return true;
   }
-  if (!panel)
-    panel = Show("library");
-  if (!section.empty())
-    panel->SelectSection(section);
+  if (!panel) {
+    panel = Show("library", section, allow_hidden);
+    return true;
+  }
+  if (!section.empty()) {
+    if (allow_hidden) {
+      panel->ShowSectionTemporarily(section);
+    } else {
+      panel->SelectSection(section);
+    }
+  }
   return true;
 }
 

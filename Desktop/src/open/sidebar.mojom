@@ -95,6 +95,32 @@ struct Space {
   SpaceAgent? agent;
 };
 
+enum DownloadRing { kNone, kRunning, kPaused };
+enum DownloadBadge { kNone, kDone, kWarning };
+enum DownloadEventKind { kNone, kStarted, kFinished, kFailed, kNeedsAnswer };
+
+struct DownloadProgress {
+  DownloadRing ring;
+  DownloadBadge badge;
+  // 0..1 when total bytes are known; negative when any active download has
+  // unknown size.
+  double progress;
+  uint32 active_count;
+  // Estimated seconds remaining across active downloads; negative when unknown.
+  int32 remaining_seconds;
+  // Filename for done/failed/needs-answer labels.
+  string filename;
+  // True when badge is kWarning because a download needs an answer.
+  bool needs_answer;
+  // Increments on each completion; just_completed is true within 900 ms.
+  uint32 complete_seq;
+  bool just_completed;
+  // Increments once per start, finish, failure, or attention event.
+  uint32 event_seq;
+  DownloadEventKind event_kind;
+  string event_filename;
+};
+
 struct SidebarModel {
   bool urlbar_newtab;
   string? reveal_folder;
@@ -130,6 +156,9 @@ struct SidebarModel {
   bool update_ready;
   // It is a security update that has waited for 7 days.
   bool update_overdue;
+  // Profile-wide (or Private-profile-only) download progress for the Library
+  // button indicator.
+  DownloadProgress? downloads;
 };
 
 // One opaque window fill per color scheme, as 0xRRGGBB. The browser resolves

@@ -1,4 +1,5 @@
 #include "open/overlays.h"
+#include "open/download_bubble.h"
 #include "open/page_surface.h"
 #include "open/share.h"
 #include "open/sidebar_reveal.h"
@@ -26,6 +27,7 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/rtl.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -33,6 +35,8 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
+#include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -45,6 +49,8 @@
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
+#include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
@@ -60,6 +66,8 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -1045,14 +1053,22 @@ class Host : public views::View,
     menu_.reset();
     widget_.Reset();
   }
+  void OnWidgetVisibilityChanged(views::Widget*, bool) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
+  }
   void OnWidgetBoundsChanged(views::Widget* widget,
                              const gfx::Rect& bounds) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
     if (!panels.Find("little") || widget->IsMaximized() ||
         widget->IsMinimized() || widget->IsFullscreen())
       return;
     little_size_ = bounds.size();
   }
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
+    if (auto* lib = panels.Find("library"))
+      lib->SyncDownloadsViewer();
     if (!active) {
       // A waiting shortcut must not run in the background. The queue can also
       // be draining here, with nothing pending.
@@ -1172,10 +1188,48 @@ class Host : public views::View,
   }
   bool IsNewTabOpen() override { return bar() && bar()->newtab(); }
   bool IsSetupOpen() override { return panels.Find("welcome"); }
-  void ToggleLibrary() override {
+  void ToggleLibrary(const std::string& section,
+                     bool allow_hidden,
+                     bool keep_open) override {
     CloseMenu();
     DismissUrlbar();
-    panels.ToggleLibrary("");
+    panels.ToggleLibrary(section, allow_hidden, keep_open);
+  }
+  bool OpenDownloadWarningBubble(const std::string& guid) override {
+    CloseMenu();
+    DismissUrlbar();
+    auto* controller = DownloadToolbarUIController::From(window());
+    auto* manager = view_->GetProfile()->GetDownloadManager();
+    auto* item = manager ? manager->GetDownloadByGuid(guid) : nullptr;
+    auto* bubble = controller ? controller->bubble_controller() : nullptr;
+    if (!controller || !item || !bubble)
+      return false;
+    const auto content_id = OfflineItemUtils::GetContentIdForDownload(item);
+    if (controller->IsShowingDetails()) {
+      auto* contents = controller->bubble_contents_for_testing();
+      if (contents &&
+          contents->VisiblePage() == DownloadBubbleContentsView::Page::kSecurity &&
+          contents->info().security_view_info().content_id() == content_id) {
+        controller->HideDetails();
+        return true;
+      }
+    }
+    auto models = bubble->GetMainView();
+    const bool in_bubble =
+        std::ranges::any_of(models, [&](const auto& model) {
+          return model && model->GetContentId() == content_id;
+        });
+    if (!in_bubble) {
+      if (controller->IsShowingDetails())
+        controller->HideDetails();
+      return false;
+    }
+    if (controller->IsShowingDetails()) {
+      if (auto* contents = controller->bubble_contents_for_testing())
+        contents->info().UpdateModels(std::move(models));
+    }
+    controller->OpenSecurityDialog(content_id);
+    return true;
   }
   void DismissUrlbar() override {
     if (bar())
@@ -2199,6 +2253,139 @@ void ShowSiteOverlay(BrowserView* view, std::unique_ptr<FloatingView> overlay) {
   host->SyncZOrder();
 }
 
+void UpdateLibraryAnchor(BrowserView* view) {
+  auto* strip = view ? view->vertical_tab_strip_region_view_for_testing()
+                     : nullptr;
+  auto* sidebar = view ? VisibleSidebar(view) : nullptr;
+  if (!strip || !sidebar) {
+    return;
+  }
+  auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+  if (!anchor) {
+    return;
+  }
+  const int w = sidebar->width();
+  const int h = sidebar->height();
+  constexpr int kButton = 28;
+  const int x =
+      w < 72 ? (w - kButton) / 2 : (base::i18n::IsRTL() ? w - 7 - kButton : 7);
+  const int y = std::max(0, h - 5 - kButton);
+  const gfx::Rect local(x, y, kButton, kButton);
+  anchor->SetBoundsRect(views::View::ConvertRectToTarget(sidebar, strip, local));
+}
+
+DownloadBubbleAnchor GetDownloadBubbleAnchor(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  if (!host) {
+    return {};
+  }
+  const bool sidebar_shown =
+      UsesSidebarLayout(view) && (!IsCompact(view) || host->reveal.revealed());
+  if (sidebar_shown) {
+    auto* strip = view->vertical_tab_strip_region_view_for_testing();
+    auto* sidebar = VisibleSidebar(view);
+    if (strip && sidebar && strip->IsDrawn() && sidebar->width() > 0 &&
+        sidebar->height() > 0) {
+      auto* anchor = strip->GetViewByID(kLibraryAnchorId);
+      if (!anchor) {
+        auto created = std::make_unique<views::View>();
+        created->SetID(kLibraryAnchorId);
+        created->SetProperty(views::kViewIgnoredByLayoutKey, true);
+        created->SetCanProcessEventsWithinSubtree(false);
+        created->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+        anchor = strip->AddChildView(std::move(created));
+      }
+      UpdateLibraryAnchor(view);
+      return {
+          .anchor_view = anchor,
+          .anchor_rect = anchor->GetAnchorBoundsInScreen(),
+          .arrow = GetFrameMode(view).right ? views::BubbleBorder::BOTTOM_RIGHT
+                                            : views::BubbleBorder::BOTTOM_LEFT,
+          .valid = true,
+      };
+    }
+  }
+  // Compact Mode with hidden sidebar (or a window without a sidebar): anchor
+  // to the page's bottom left with no sidebar anchor view so SidebarReveal
+  // does not move the sidebar.
+  const gfx::Rect contents = view->contents_container()->GetBoundsInScreen();
+  return {
+      .anchor_view = nullptr,
+      .anchor_rect = gfx::Rect(contents.x() + 12, contents.bottom() - 12, 0, 0),
+      .arrow = views::BubbleBorder::BOTTOM_LEFT,
+      .valid = true,
+  };
+}
+
+namespace {
+struct AutoShownWarningData : public base::SupportsUserData::Data {
+  download::DownloadDangerType danger_type =
+      download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+  download::DownloadItem::InsecureDownloadStatus insecure_status =
+      download::DownloadItem::InsecureDownloadStatus::UNKNOWN;
+};
+int kAutoShownWarningKey = 0;
+}  // namespace
+
+bool CanAutoShowDownloadBubble(BrowserView* view, download::DownloadItem* item) {
+  if (!view || !item)
+    return false;
+  auto* widget = view->GetWidget();
+  if (!widget || !widget->IsVisible() || widget->IsMinimized())
+    return false;
+  auto* profile = Profile::FromBrowserContext(
+      content::DownloadItemUtils::GetBrowserContext(item));
+  if (view->GetProfile() != profile)
+    return false;
+
+  auto* contents = content::DownloadItemUtils::GetWebContents(item);
+  auto* tab =
+      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  auto* item_browser = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  const bool from_little =
+      item_browser && WindowSpaces::From(item_browser).little();
+
+  BrowserWindowInterface* best = nullptr;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface* browser) {
+        if (!browser || browser->GetProfile() != profile)
+          return true;
+        const bool is_little = WindowSpaces::From(browser).little();
+        if (from_little ? (browser != item_browser) : is_little)
+          return true;
+        auto* bv = BrowserView::GetBrowserViewForBrowser(browser);
+        auto* w = bv ? bv->GetWidget() : nullptr;
+        if (!bv || !w || !w->IsVisible() || w->IsMinimized())
+          return true;
+        best = browser;
+        return false;
+      });
+  return best == view->browser();
+}
+
+bool WasDownloadWarningAutoShown(const download::DownloadItem* item) {
+  if (!item)
+    return false;
+  auto* data = static_cast<const AutoShownWarningData*>(
+      item->GetUserData(&kAutoShownWarningKey));
+  return data && data->danger_type == item->GetDangerType() &&
+         data->insecure_status == item->GetInsecureDownloadStatus();
+}
+
+void MarkDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (!item)
+    return;
+  auto data = std::make_unique<AutoShownWarningData>();
+  data->danger_type = item->GetDangerType();
+  data->insecure_status = item->GetInsecureDownloadStatus();
+  item->SetUserData(&kAutoShownWarningKey, std::move(data));
+}
+
+void ClearDownloadWarningAutoShown(download::DownloadItem* item) {
+  if (item)
+    item->RemoveUserData(&kAutoShownWarningKey);
+}
+
 void LayoutOverlays(BrowserView* view) {
   if (auto* host = Get(view)) {
     host->SetBoundsRect(view->GetLocalBounds());
@@ -2212,6 +2399,7 @@ void LayoutOverlays(BrowserView* view) {
       surface->Position();
     }
     host->reveal.Layout();
+    UpdateLibraryAnchor(view);
     host->SyncZOrder();
   }
 }
@@ -2426,7 +2614,7 @@ bool RunAction(Window* window, std::string_view id) {
                             OpenTabData::From(active).container()) != nullptr;
   }
   if (id == "library-toggle" || id == "library") {
-    host->ToggleLibrary();
+    host->ToggleLibrary("", /*allow_hidden=*/false, /*keep_open=*/false);
     return true;
   }
   if (id == "glance-expand" || id == "glance-split")

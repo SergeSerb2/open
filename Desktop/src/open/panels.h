@@ -71,6 +71,7 @@ class Panel : public PanelBase,
   Panel(Profile* profile, BrowserView* view, std::string kind);
   using RenderReply = mojom::PanelPage::ReadRenderedCallback;
   void OnRevealed() override;
+  void OnConcealed() override;
   void ReadRendered(RenderReply reply);
   bool filtering() const { return !query_.empty(); }
   bool keep_open() const { return keep_open_; }
@@ -92,6 +93,9 @@ class Panel : public PanelBase,
   bool customizing() const { return customizing_; }
   bool copied() const { return copied_.IsRunning(); }
   bool HasSection(const std::string& section) const;
+  void PrepareInitialSection(const std::string& section, bool allow_hidden);
+  void ShowSectionTemporarily(const std::string& section);
+  void SyncDownloadsViewer();
   bool ChangeHidden(const std::string& section, bool hidden);
   bool SetLayout(const std::string& layout);
   void SetRecommended(bool enabled);
@@ -101,6 +105,9 @@ class Panel : public PanelBase,
                       bool background = false);
 
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
+  void VisibilityChanged(views::View* starting_from, bool is_visible) override;
+  void AddedToWidget() override;
+  void RemovedFromWidget() override;
 
   // mojom::PanelHandler
   void Dismiss() override;
@@ -296,6 +303,7 @@ class Panel : public PanelBase,
   uint64_t media_scan_generation_ = 0;
   MediaScanResult media_scan_;
   std::set<std::string> scanned_media_paths_;
+  bool started_ = false;
   bool is_default_browser_ = false;
   base::CallbackListSubscription spaces_sub_;
   base::CallbackListSubscription update_changes_;
@@ -311,13 +319,17 @@ class Panels {
  public:
   Panels(BrowserView* owner, views::View* host);
   ~Panels();
-  Panel* Show(const std::string& kind);
+  Panel* Show(const std::string& kind,
+              const std::string& initial_section = "",
+              bool allow_hidden = false);
   void ShowImport();
   Panel* Find(const std::string& kind) const;
   Panel* overlay() const { return overlay_; }
   int LibraryWidth() const;
   void Dismiss();
-  bool ToggleLibrary(const std::string& section);
+  bool ToggleLibrary(const std::string& section,
+                     bool allow_hidden = false,
+                     bool keep_open = false);
   void MaybeWelcome();
   bool Escape();
   void LayoutChanged();

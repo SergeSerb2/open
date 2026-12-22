@@ -9,11 +9,11 @@
 // Window-scoped Mojo adapter for the production sidebar.
 import {Calendar} from './calendar.js';
 import {clothPicker, cloths} from './cloths.js';
-import type {Folder, Item, LiveFolderState, MediaCard, MoveTarget, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
+import type {DownloadProgress, Folder, Item, LiveFolderState, MediaCard, MoveTarget, SidebarActions, SpacePage, SpaceTheme, Tab} from './model.js';
 import {mountSidebar} from './render.js';
 import {watchHolds} from './reveal.js';
-import type {Item as WireItem, MediaCard as WireMediaCard, MoveTarget as WireMoveTarget, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
-import {DragEnd, Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
+import type {DownloadProgress as WireDownloadProgress, Item as WireItem, MediaCard as WireMediaCard, MoveTarget as WireMoveTarget, Row, Space, SpaceTheme as WireSpaceTheme} from '../sidebar.mojom-webui.js';
+import {DownloadBadge, DownloadEventKind, DownloadRing, DragEnd, Kind, Sidebar, SidebarPageCallbackRouter} from '../sidebar.mojom-webui.js';
 import type {ContextMenuHandlerRemote, ContextMenuItem} from '../overlays.mojom-webui.js';
 import {ContextMenuHandler, MenuItemKind} from '../overlays.mojom-webui.js';
 
@@ -130,6 +130,33 @@ function spaceTheme(data: WireSpaceTheme): SpaceTheme {
     dark: css(data.dark),
     accentLight: css(data.accentLight),
     accentDark: css(data.accentDark),
+  };
+}
+
+function downloadProgress(data: WireDownloadProgress): DownloadProgress {
+  const ring = data.ring === DownloadRing.kRunning ? 'running' :
+      data.ring === DownloadRing.kPaused ? 'paused' : 'none';
+  const badge = data.badge === DownloadBadge.kDone ? 'done' :
+      data.badge === DownloadBadge.kWarning ? 'warning' : 'none';
+  const eventKind =
+      data.eventKind === DownloadEventKind.kStarted ? 'started' :
+      data.eventKind === DownloadEventKind.kFinished ? 'finished' :
+      data.eventKind === DownloadEventKind.kFailed ? 'failed' :
+      data.eventKind === DownloadEventKind.kNeedsAnswer ? 'needs-answer' :
+                                                          'none';
+  return {
+    ring,
+    badge,
+    progress: data.progress,
+    activeCount: data.activeCount,
+    remainingSeconds: data.remainingSeconds,
+    filename: data.filename,
+    needsAnswer: data.needsAnswer,
+    completeSeq: data.completeSeq,
+    justCompleted: data.justCompleted,
+    eventSeq: data.eventSeq,
+    eventKind,
+    eventFilename: data.eventFilename,
   };
 }
 
@@ -480,6 +507,7 @@ page.showSidebar.addListener(model => {
     loading: model.loading,
     notice: model.notice,
     update: model.updateOverdue ? "overdue" : model.updateReady ? "ready" : undefined,
+    downloads: model.downloads ? downloadProgress(model.downloads) : null,
   });
   if (model.revealFolder) {
     const label = root.querySelector(

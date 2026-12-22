@@ -23,13 +23,14 @@
 // Clicks change the fixture and render again, as browser snapshots would.
 
 import { mountSidebar } from "./render.js";
-import type { Item, MoveAnswer, MoveTarget, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
+import type { DownloadProgress, Item, MoveAnswer, MoveTarget, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
 
 const kOptions = {
   theme: ["light", "dark"],
   state: ["default", "essentials", "pinned", "pinned-changed", "hover", "essentials-selected", "peek", "folders", "spaces", "pager", "drag", "cloths"],
   side: ["left", "right"],
   frame: ["default", "mac"],
+  rail: ["0", "1"],
 } as const;
 type Param = keyof typeof kOptions;
 type State = (typeof kOptions.state)[number];
@@ -98,6 +99,7 @@ interface Fixture {
   activeSpaceId: string;
   // Title of the row drawn hovered (static stand-in for :hover).
   hover?: string;
+  downloads?: DownloadProgress | null;
 }
 
 function oneSpace(pinned: Item[], tabs: Tab[], essentials: Tab[] = []): Fixture {
@@ -310,6 +312,9 @@ if (!isState(state)) {
 }
 document.documentElement.setAttribute("scheme", read("theme"));
 document.documentElement.setAttribute("side", read("side"));
+if (read("rail") === "1") {
+  document.documentElement.setAttribute("rail", "1");
+}
 
 if (read("frame") === "mac") {
   document.documentElement.setAttribute("frame", "mac");
@@ -375,6 +380,7 @@ function model(): SidebarModel {
     activeSpaceId: fixture.activeSpaceId,
     pinned: space.space.locked ? conceal(allTabs(space.pinned)) : space.pinned,
     tabs: space.space.locked ? conceal(space.tabs) : space.tabs,
+    ...(fixture.downloads !== undefined ? { downloads: fixture.downloads } : {}),
   };
 }
 
@@ -422,7 +428,12 @@ function enterSpace(id: string): void {
 }
 
 // What the front end reported, for Desktop/tests/webui.
-export const log = { settled: [] as string[], blends: [] as Array<[string, string, number]>, locked: [] as string[] };
+export const log = {
+  settled: [] as string[],
+  blends: [] as Array<[string, string, number]>,
+  locked: [] as string[],
+  library: [] as Array<{ target: "default" | "downloads" | "warning" }>,
+};
 
 function color(id: string): string {
   const theme = fixture.spaces.find(data => data.space.id === id)!.theme;
@@ -651,7 +662,16 @@ export const actions: SidebarActions = {
   openSpaceMenu(id) {
     console.info(`sidebar demo: Space menu for ${id}`);
   },
-  openLibrary() {
+  openLibrary(target?: "downloads" | "warning") {
+    log.library.push({ target: target ?? "default" });
+    if (target === "downloads" && fixture.downloads && fixture.downloads.badge !== "none" && !fixture.downloads.needsAnswer) {
+      fixture.downloads = fixture.downloads.ring === "none" ? null : {
+        ...fixture.downloads,
+        badge: "none",
+        justCompleted: false,
+      };
+      update();
+    }
     console.info("sidebar demo: Library");
   },
   createNew() {

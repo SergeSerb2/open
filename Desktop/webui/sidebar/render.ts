@@ -13,7 +13,7 @@ import { setIcon } from "./favicon.js";
 import { TabDrag } from "./drag.js";
 import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
-import type { Folder, Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
+import type { DownloadProgress, Folder, Item, SidebarActions, SidebarModel, Space, SpacePage, SpaceTheme, Tab } from "./model.js";
 import { place, SpacePager } from "./space-pager.js";
 
 const kSvgNs = "http://www.w3.org/2000/svg";
@@ -52,6 +52,75 @@ const kLibraryPaths = [
   "M10.25 2.75a1.25 1.25 0 1 0 2.5 0a1.25 1.25 0 1 0-2.5 0Z",
   "M13 5.25v3.5l3-1.75Z",
 ];
+const kCheckPath = "M3.25 8.5 6.5 11.75 12.75 4.75";
+const kDoneCheckMs = 900;
+
+function createDownloadRing(): SVGSVGElement {
+  const svg = document.createElementNS(kSvgNs, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.dataset["open"] = "library-ring";
+  for (const name of ["library-ring-track", "library-ring-arc"]) {
+    const circle = document.createElementNS(kSvgNs, "circle");
+    circle.setAttribute("cx", "12");
+    circle.setAttribute("cy", "12");
+    circle.setAttribute("r", "11");
+    circle.dataset["open"] = name;
+    svg.append(circle);
+  }
+  return svg;
+}
+
+function formatRemaining(seconds: number): string {
+  if (seconds < 60) {
+    const count = Math.max(1, Math.round(seconds));
+    return `${count} ${count === 1 ? "second" : "seconds"} left`;
+  }
+  if (seconds < 3600) {
+    const count = Math.round(seconds / 60);
+    return `${count} ${count === 1 ? "minute" : "minutes"} left`;
+  }
+  const count = Math.round(seconds / 3600);
+  return `${count} ${count === 1 ? "hour" : "hours"} left`;
+}
+
+function formatLibraryLabel(dl: DownloadProgress | null | undefined): string {
+  if (!dl) {
+    return "Library";
+  }
+  if (dl.ring === "running") {
+    const count = dl.activeCount === 1 ? "1 download" : `${dl.activeCount} downloads`;
+    const time = dl.remainingSeconds >= 0 ? `, ${formatRemaining(dl.remainingSeconds)}` : "";
+    return `Library, ${count}${time}`;
+  }
+  if (dl.ring === "paused") {
+    const count = dl.activeCount === 1 ? "1 download" : `${dl.activeCount} downloads`;
+    return `Library, ${count} paused`;
+  }
+  if (dl.badge === "done") {
+    return dl.filename ? `Library, download finished: ${dl.filename}` : "Library, download finished";
+  }
+  if (dl.badge === "warning") {
+    const reason = dl.needsAnswer ? "download needs attention" : "download failed";
+    return dl.filename ? `Library, ${reason}: ${dl.filename}` : `Library, ${reason}`;
+  }
+  return "Library";
+}
+
+function formatDownloadAnnouncement(dl: DownloadProgress): string {
+  switch (dl.eventKind) {
+    case "started":
+      return dl.eventFilename ? `Download started: ${dl.eventFilename}` : "Download started";
+    case "finished":
+      return dl.eventFilename ? `Download finished: ${dl.eventFilename}` : "Download finished";
+    case "failed":
+      return dl.eventFilename ? `Download failed: ${dl.eventFilename}` : "Download failed";
+    case "needs-answer":
+      return dl.eventFilename ? `Download needs attention: ${dl.eventFilename}` : "Download needs attention";
+    default:
+      return "";
+  }
+}
 
 function el(tag: string, name: string, attrs: Record<string, string> = {}): HTMLElement {
   const element = document.createElement(tag);
@@ -387,18 +456,30 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   update.lastElementChild!.textContent = "Restart";
 
   const library = el("button", "library", { "aria-label": "Library" });
-  library.append(glyph(kLibraryPaths, "0 0 20 20", true));
+  const libraryIcon = glyph(kLibraryPaths, "0 0 20 20", true);
+  libraryIcon.dataset["open"] = "library-icon";
+  const libraryCheck = glyph([kCheckPath], "0 0 16 16", false);
+  libraryCheck.dataset["open"] = "library-check";
+  const libraryRing = createDownloadRing();
+  const libraryDot = el("span", "library-dot", { "aria-hidden": "true" });
+  library.append(libraryIcon, libraryCheck, libraryRing, libraryDot);
   const switcher = el("div", "space-switcher", { role: "toolbar", "aria-label": "Spaces" });
   const createNew = el("button", "create-new", { "aria-label": "Create new" });
   createNew.append(glyph([kPlusPath]));
   const footer = el("div", "sidebar-footer");
   footer.append(library, switcher, createNew);
 
+  const downloadStatus = el("div", "download-status", {
+    role: "status",
+    "aria-live": "polite",
+    "aria-atomic": "true",
+  });
+
   const notice = el("div", "store-notice", { role: "status" });
   const noticeText = el("span", "store-notice-text");
   notice.append(noticeText);
 
-  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer);
+  sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus);
 
   const splitRows = new Map<string, HTMLElement>();
   const tabRows = new Map<string, HTMLElement>();
@@ -411,7 +492,91 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   // What each row shows.
   const drawn = new WeakMap<HTMLElement, string>();
   let drawnMedia: string | undefined = "";
+  let drawnDownloads = "";
+  let doneCheckTimer: number | undefined;
+  let doneCheckActive = false;
+  let lastCompleteSeq = 0;
+  let lastAnnouncedSeq = 0;
   let current: SidebarModel | null = null;
+
+  function applyDownloadAttrs(dl: DownloadProgress | null | undefined): void {
+    const ring = dl?.ring ?? "none";
+    const badge = dl?.badge ?? "none";
+    const checking = ring === "none" && badge === "done" && doneCheckActive;
+    const indeterminate = ring !== "none" && (dl?.progress ?? -1) < 0;
+
+    if (ring === "none") {
+      library.removeAttribute("data-dl-ring");
+    } else {
+      setAttr(library, "data-dl-ring", ring);
+    }
+    toggle(library, "data-dl-indeterminate", indeterminate);
+    toggle(library, "data-dl-check", checking);
+
+    const shownBadge = badge === "done" && checking ? "none" : badge;
+    if (shownBadge === "none") {
+      library.removeAttribute("data-dl-badge");
+    } else {
+      setAttr(library, "data-dl-badge", shownBadge);
+    }
+
+    if (checking) {
+      library.style.setProperty("--dl-progress", "1");
+    } else if (ring !== "none" && !indeterminate && dl) {
+      const clamped = Math.max(0, Math.min(1, dl.progress));
+      library.style.setProperty("--dl-progress", String(clamped));
+    } else if (library.style.getPropertyValue("--dl-progress")) {
+      library.style.removeProperty("--dl-progress");
+    }
+
+    const label = formatLibraryLabel(dl);
+    setAttr(library, "aria-label", label);
+    if (label === "Library") {
+      library.removeAttribute("title");
+    } else {
+      setAttr(library, "title", label);
+    }
+  }
+
+  function updateDownloads(dl: DownloadProgress | null | undefined): void {
+    const key = JSON.stringify(dl ?? null);
+    if (key === drawnDownloads) {
+      return;
+    }
+    drawnDownloads = key;
+
+    if (dl && dl.eventSeq > lastAnnouncedSeq && dl.eventKind !== "none") {
+      lastAnnouncedSeq = dl.eventSeq;
+      const text = formatDownloadAnnouncement(dl);
+      if (text) {
+        setText(downloadStatus, text);
+      }
+    }
+
+    const ring = dl?.ring ?? "none";
+    const badge = dl?.badge ?? "none";
+    if (ring === "none" && badge === "done" && dl && dl.justCompleted && dl.completeSeq > lastCompleteSeq) {
+      lastCompleteSeq = dl.completeSeq;
+      doneCheckActive = true;
+      window.clearTimeout(doneCheckTimer);
+      doneCheckTimer = window.setTimeout(() => {
+        doneCheckTimer = undefined;
+        doneCheckActive = false;
+        applyDownloadAttrs(current?.downloads ?? null);
+      }, kDoneCheckMs);
+    } else if (ring !== "none" || badge !== "done") {
+      if (doneCheckTimer !== undefined) {
+        window.clearTimeout(doneCheckTimer);
+        doneCheckTimer = undefined;
+      }
+      doneCheckActive = false;
+      if (dl && dl.completeSeq > lastCompleteSeq) {
+        lastCompleteSeq = dl.completeSeq;
+      }
+    }
+
+    applyDownloadAttrs(dl);
+  }
 
   // Zen's implicit sidebar hover: URL field buttons and "Clear" show while
   // the pointer is anywhere in the sidebar.
@@ -483,7 +648,14 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       case "agent-continue": return actions.continueAgent?.(current!.activeSpaceId);
       case "space-actions": return actions.openSpaceMenu(current!.activeSpaceId);
       case "space-button": return actions.switchSpace(button.dataset["id"]!);
-      case "library": return actions.openLibrary();
+      case "library": {
+        const dl = current?.downloads;
+        if (dl?.needsAnswer) {
+          return actions.openLibrary("warning");
+        }
+        const openDownloads = Boolean(dl && (dl.ring !== "none" || dl.badge !== "none"));
+        return actions.openLibrary(openDownloads ? "downloads" : undefined);
+      }
       case "update-ready": return actions.restartToUpdate?.();
       case "create-new": return actions.createNew();
     }
@@ -783,6 +955,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       drawnMedia = media;
       mediaControls.render(model.media);
     }
+    updateDownloads(model.downloads);
 
     place(switcher, model.spaces.map(item => {
       let button = spaceButtons.get(item.id);
