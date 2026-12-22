@@ -44,6 +44,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/path_service.h"
@@ -2112,6 +2113,18 @@ void Panel::ReadRendered(RenderReply reply) {
     awaiting_reveal_.push_back(std::move(read));
   else
     page_->ReadRendered(std::move(read));
+}
+
+void Panel::FlushHandler(base::OnceClosure done) {
+  if (!page_.is_bound()) {
+    std::move(done).Run();
+    return;
+  }
+  page_->Flush(mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(done)));
+}
+
+void Panel::Sync(SyncCallback callback) {
+  std::move(callback).Run();
 }
 
 void Panel::SetSolidRects(std::vector<mojom::SolidRectPtr> rects) {

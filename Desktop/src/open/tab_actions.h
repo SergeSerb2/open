@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/types/expected.h"
 #include "base/values.h"
@@ -28,8 +29,11 @@ std::vector<std::string> SidebarItems(BrowserWindowInterface* window,
 // Saves the current order. Call before a tab changes strips, because its new
 // strip position does not say where it was.
 void SettleOrder(BrowserWindowInterface* window);
-// Moves the tabs of every strip into this order.
-void ApplyOrder(BrowserWindowInterface* window, std::vector<std::string> order);
+// Moves the tabs of every strip into this order. Tabs in `moved` are preferred
+// when choosing which out-of-order tabs to relocate.
+void ApplyOrder(BrowserWindowInterface* window,
+                std::vector<std::string> order,
+                const base::flat_set<std::string>& moved = {});
 
 // For each container, or for all when the Spaces share them.
 inline constexpr size_t kEssentialsLimit = 12;
@@ -123,6 +127,10 @@ struct PinnedItem {
 };
 std::vector<PinnedItem> PinnedItems(BrowserWindowInterface* window,
                                     const std::string& space);
+std::vector<PinnedItem> PinnedItemsFromOrder(
+    BrowserWindowInterface* window,
+    const std::string& space,
+    const std::vector<std::string>& order);
 void ResetPin(tabs::TabInterface* tab, bool unload);
 
 // A tab of a deleted container does not load until the user agrees to open it
