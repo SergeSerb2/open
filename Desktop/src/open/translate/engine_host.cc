@@ -1,5 +1,8 @@
 #include "open/translate/engine_host.h"
 
+#include <algorithm>
+#include <cmath>
+#include <string_view>
 #include <utility>
 
 #include "base/containers/span.h"
@@ -31,14 +34,50 @@ namespace {
 
 constexpr base::TimeDelta kIdleTeardownDelay = base::Seconds(60);
 
-// Justified by PROOF.md measurements on Chrome 160 sandboxed WASM+SIMD:
-// - Cold WASM init takes 17-38 ms (renderer + WebUI launch ~300 ms); 10 s gives
-//   >25x headroom before treating an unresponsive engine page as crashed.
-// - A 16-piece micro-batch takes ~0.3 s single-hop (3.45 s / 200 pcs) and
-//   ~0.7 s 2-hop pivot including sequential leg swap (7.12 s / 200 pcs + 100 ms);
-//   15 s gives >20x headroom even on slower or contended CPUs.
+// Justified by real-paragraph (300-600 char) measurements on Chrome 160
+// sandboxed WASM+SIMD with a 1,500-char batch cap:
+// - Cold WASM init takes 17-38 ms (WebUI launch ~300 ms); 10 s covers >10x
+//   slower hardware before treating an unresponsive engine page as crashed.
+// - Model load from disk takes 128-330 ms on M5; model disk reads are timed
+//   separately (15 s I/O cap) and each loaded leg adds 10 s WASM init budget
+//   (+ 5 s on cold WASM init) outside the batch compute budget.
+// - Translation speed on real 300-600 char paragraphs on M5 is ~1,840-1,890
+//   chars/s per leg (6x SIGSTOP/SIGCONT throttle: 238 chars/s direct, 112
+//   chars/s 2-leg pivot). Assuming a computer 10x slower than M5 with 1.5x
+//   headroom gives 120 chars/s per leg plus a 5 s fixed batch floor:
+//   ~18 s for a 1,500-char direct batch and ~30 s for a 2-leg English pivot,
+//   counted strictly from when the engine starts that batch (never while
+//   queued behind another tab).
 constexpr base::TimeDelta kEngineReadyTimeout = base::Seconds(10);
-constexpr base::TimeDelta kBatchTimeout = base::Seconds(15);
+constexpr base::TimeDelta kModelLoadTimeout = base::Seconds(15);
+constexpr base::TimeDelta kWasmInitAllowance = base::Seconds(5);
+constexpr base::TimeDelta kModelInitAllowance = base::Seconds(10);
+constexpr base::TimeDelta kBatchBaseFloor = base::Seconds(5);
+constexpr double kSlowDeviceCharsPerSecPerLeg = 120.0;
+
+size_t CountUtf8Chars(std::string_view text) {
+  size_t count = 0;
+  for (unsigned char ch : text) {
+    if ((ch & 0xC0) != 0x80) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+base::TimeDelta ComputeBatchBudget(const std::vector<std::string>& legs,
+                                   const std::vector<std::string>& pieces) {
+  size_t total_chars = 0;
+  for (const std::string& piece : pieces) {
+    total_chars += CountUtf8Chars(piece);
+  }
+  const size_t leg_count = std::max<size_t>(1, legs.size());
+  const double compute_seconds =
+      (static_cast<double>(total_chars) * static_cast<double>(leg_count)) /
+      kSlowDeviceCharsPerSecPerLeg;
+  return kBatchBaseFloor +
+         base::Seconds(static_cast<int64_t>(std::ceil(compute_seconds)));
+}
 
 struct EngineContentsLock : public base::SupportsUserData::Data {
   bool initial_navigation_consumed = false;
@@ -189,11 +228,8 @@ uint64_t TranslateEngineHost::TranslateBatch(
   req.html_mode = html_mode;
   req.callback = std::move(callback);
 
-  if (engine_remote_.is_bound() && engine_remote_.is_connected()) {
-    DispatchToEngine(std::move(req));
-  } else {
-    pending_.push_back(std::move(req));
-  }
+  pending_.push_back(std::move(req));
+  MaybeDispatchNext();
   return id;
 }
 
@@ -210,17 +246,17 @@ void TranslateEngineHost::CancelRequest(uint64_t request_id) {
     }
   }
 
-  auto it = in_flight_.find(request_id);
-  if (it != in_flight_.end()) {
-    auto cb = std::move(it->second.callback);
-    in_flight_.erase(it);
+  if (active_.has_value() && active_->request_id == request_id) {
+    auto cb = std::move(active_->callback);
+    active_.reset();
+    StopBatchTimers();
     if (engine_remote_.is_bound() && engine_remote_.is_connected()) {
       engine_remote_->Cancel(request_id);
     }
     if (cb) {
       std::move(cb).Run(MakeCancelledResult());
     }
-    ArmBatchTimerIfBusy();
+    MaybeDispatchNext();
     ArmIdleTimerIfQuiet();
   }
 }
@@ -234,16 +270,14 @@ void TranslateEngineHost::CancelAll() {
     }
   }
 
-  auto active = std::move(in_flight_);
-  in_flight_.clear();
-  batch_timer_.Stop();
+  std::optional<PendingRequest> current = std::move(active_);
+  active_.reset();
+  StopBatchTimers();
   if (engine_remote_.is_bound() && engine_remote_.is_connected()) {
     engine_remote_->CancelAll();
   }
-  for (auto& [_, req] : active) {
-    if (req.callback) {
-      std::move(req.callback).Run(MakeCancelledResult());
-    }
+  if (current.has_value() && current->callback) {
+    std::move(current->callback).Run(MakeCancelledResult());
   }
   ArmIdleTimerIfQuiet();
 }
@@ -251,7 +285,7 @@ void TranslateEngineHost::CancelAll() {
 void TranslateEngineHost::TeardownNow() {
   idle_timer_.Stop();
   ready_timer_.Stop();
-  batch_timer_.Stop();
+  StopBatchTimers();
   CancelAll();
   if (engine_remote_.is_bound() && engine_remote_.is_connected()) {
     engine_remote_->Unload();
@@ -280,7 +314,7 @@ void TranslateEngineHost::Ready(
   engine_remote_.set_disconnect_handler(base::BindOnce(
       &TranslateEngineHost::OnEngineDisconnected, weak_factory_.GetWeakPtr()));
   engine_remote_->Configure(AllowDualModelsInWorker());
-  FlushPending();
+  MaybeDispatchNext();
 }
 
 void TranslateEngineHost::FetchWasm(FetchWasmCallback callback) {
@@ -290,6 +324,10 @@ void TranslateEngineHost::FetchWasm(FetchWasmCallback callback) {
   if (raw.empty()) {
     std::move(callback).Run(std::nullopt);
     return;
+  }
+  if (active_.has_value()) {
+    PauseComputeTimer();
+    ResumeComputeTimer(kWasmInitAllowance);
   }
   mojo_base::BigBuffer buffer(base::as_byte_span(raw));
   std::move(callback).Run(std::move(buffer));
@@ -306,7 +344,34 @@ void TranslateEngineHost::FetchModelFiles(const std::string& pair,
     std::move(callback).Run(nullptr);
     return;
   }
-  store->ReadInstalledModel(pair, std::move(callback));
+  if (active_.has_value()) {
+    ++active_model_fetches_;
+    PauseComputeTimer();
+    model_load_timer_.Start(FROM_HERE, kModelLoadTimeout,
+                            base::BindOnce(&TranslateEngineHost::OnModelLoadTimeout,
+                                           weak_factory_.GetWeakPtr()));
+  }
+  store->ReadInstalledModel(
+      pair, base::BindOnce(&TranslateEngineHost::OnModelFilesRead,
+                           weak_factory_.GetWeakPtr(), engine_generation_,
+                           std::move(callback)));
+}
+
+void TranslateEngineHost::OnModelFilesRead(
+    uint64_t generation,
+    FetchModelFilesCallback callback,
+    mojom::TranslateModelBuffersPtr buffers) {
+  std::move(callback).Run(std::move(buffers));
+  if (generation != engine_generation_) {
+    return;
+  }
+  if (active_model_fetches_ > 0) {
+    --active_model_fetches_;
+  }
+  if (active_model_fetches_ == 0) {
+    model_load_timer_.Stop();
+    ResumeComputeTimer(kModelInitAllowance);
+  }
 }
 
 void TranslateEngineHost::PrimaryMainFrameRenderProcessGone(
@@ -407,15 +472,15 @@ void TranslateEngineHost::EnsureWebContents() {
                                     weak_factory_.GetWeakPtr()));
 }
 
-void TranslateEngineHost::FlushPending() {
-  while (!pending_.empty() && engine_remote_.is_bound() &&
-         engine_remote_.is_connected()) {
-    PendingRequest req = std::move(pending_.front());
-    pending_.pop_front();
-    DispatchToEngine(std::move(req));
+void TranslateEngineHost::MaybeDispatchNext() {
+  if (active_.has_value() || pending_.empty() || !engine_remote_.is_bound() ||
+      !engine_remote_.is_connected()) {
+    ArmIdleTimerIfQuiet();
+    return;
   }
-  ArmBatchTimerIfBusy();
-  ArmIdleTimerIfQuiet();
+  PendingRequest req = std::move(pending_.front());
+  pending_.pop_front();
+  DispatchToEngine(std::move(req));
 }
 
 void TranslateEngineHost::DispatchToEngine(PendingRequest req) {
@@ -423,32 +488,39 @@ void TranslateEngineHost::DispatchToEngine(PendingRequest req) {
   std::vector<std::string> legs = req.legs;
   std::vector<std::string> pieces = req.pieces;
   const bool html_mode = req.html_mode;
-  in_flight_.emplace(id, std::move(req));
+  const base::TimeDelta budget = ComputeBatchBudget(legs, pieces);
+  active_ = std::move(req);
+  active_model_fetches_ = 0;
+  model_load_timer_.Stop();
+  batch_remaining_budget_ = budget;
+  ResumeComputeTimer(base::TimeDelta());
   engine_remote_->TranslateBatch(
       id, std::move(legs), std::move(pieces), html_mode,
       base::BindOnce(&TranslateEngineHost::OnBatchFinished,
                      weak_factory_.GetWeakPtr(), id));
-  ArmBatchTimerIfBusy();
 }
 
 void TranslateEngineHost::OnBatchFinished(
     uint64_t request_id,
     mojom::TranslateBatchResultPtr result) {
-  auto it = in_flight_.find(request_id);
-  if (it == in_flight_.end()) {
+  if (!active_.has_value() || active_->request_id != request_id) {
     return;
   }
-  auto cb = std::move(it->second.callback);
-  in_flight_.erase(it);
+  auto cb = std::move(active_->callback);
+  active_.reset();
+  StopBatchTimers();
   if (cb) {
     std::move(cb).Run(std::move(result));
   }
-  ArmBatchTimerIfBusy();
-  ArmIdleTimerIfQuiet();
+  MaybeDispatchNext();
 }
 
 void TranslateEngineHost::OnReadyTimeout() {
   HandleEngineFailure("Translation engine did not become ready in time.");
+}
+
+void TranslateEngineHost::OnModelLoadTimeout() {
+  HandleEngineFailure("Translation model load timed out.");
 }
 
 void TranslateEngineHost::OnBatchTimeout() {
@@ -475,10 +547,10 @@ void TranslateEngineHost::HandleEngineFailure(const std::string& error) {
     }
   };
 
-  auto active = std::move(in_flight_);
-  in_flight_.clear();
-  for (auto& [_, req] : active) {
-    classify(std::move(req));
+  if (active_.has_value()) {
+    PendingRequest current = std::move(*active_);
+    active_.reset();
+    classify(std::move(current));
   }
 
   auto queued = std::move(pending_);
@@ -497,21 +569,45 @@ void TranslateEngineHost::HandleEngineFailure(const std::string& error) {
   }
 }
 
-void TranslateEngineHost::ArmBatchTimerIfBusy() {
-  if (in_flight_.empty()) {
-    batch_timer_.Stop();
+void TranslateEngineHost::PauseComputeTimer() {
+  if (!batch_timer_.IsRunning()) {
     return;
   }
-  batch_timer_.Start(FROM_HERE, kBatchTimeout,
+  const base::TimeDelta elapsed =
+      base::TimeTicks::Now() - batch_timer_started_at_;
+  if (elapsed < batch_timer_budget_) {
+    batch_remaining_budget_ = batch_timer_budget_ - elapsed;
+  } else {
+    batch_remaining_budget_ = base::TimeDelta();
+  }
+  batch_timer_.Stop();
+}
+
+void TranslateEngineHost::ResumeComputeTimer(base::TimeDelta extra_allowance) {
+  if (!active_.has_value() || active_model_fetches_ > 0) {
+    return;
+  }
+  batch_remaining_budget_ += extra_allowance;
+  batch_timer_budget_ = batch_remaining_budget_;
+  batch_timer_started_at_ = base::TimeTicks::Now();
+  batch_timer_.Start(FROM_HERE, batch_timer_budget_,
                      base::BindOnce(&TranslateEngineHost::OnBatchTimeout,
                                     weak_factory_.GetWeakPtr()));
+}
+
+void TranslateEngineHost::StopBatchTimers() {
+  active_model_fetches_ = 0;
+  model_load_timer_.Stop();
+  batch_timer_.Stop();
+  batch_timer_budget_ = base::TimeDelta();
+  batch_remaining_budget_ = base::TimeDelta();
 }
 
 void TranslateEngineHost::ArmIdleTimerIfQuiet() {
   if (!web_contents_) {
     return;
   }
-  if (in_flight_.empty() && pending_.empty()) {
+  if (!active_.has_value() && pending_.empty()) {
     idle_timer_.Start(FROM_HERE, kIdleTeardownDelay,
                       base::BindOnce(&TranslateEngineHost::OnIdleTimeout,
                                      weak_factory_.GetWeakPtr()));
@@ -519,7 +615,7 @@ void TranslateEngineHost::ArmIdleTimerIfQuiet() {
 }
 
 void TranslateEngineHost::OnIdleTimeout() {
-  if (!in_flight_.empty() || !pending_.empty()) {
+  if (active_.has_value() || !pending_.empty()) {
     return;
   }
   if (engine_remote_.is_bound() && engine_remote_.is_connected()) {
@@ -529,9 +625,10 @@ void TranslateEngineHost::OnIdleTimeout() {
 }
 
 void TranslateEngineHost::DestroyWebContents() {
+  ++engine_generation_;
   idle_timer_.Stop();
   ready_timer_.Stop();
-  batch_timer_.Stop();
+  StopBatchTimers();
   engine_remote_.reset();
   if (web_contents_) {
     TranslateEngineUI::DetachHost(web_contents_.get());

@@ -20,6 +20,17 @@ namespace open_desktop::translate {
 namespace {
 
 constexpr size_t kMaxMicroBatchPieces = 16;
+constexpr size_t kMaxMicroBatchChars = 1500;
+
+size_t CountUtf8Chars(std::string_view text) {
+  size_t count = 0;
+  for (unsigned char ch : text) {
+    if ((ch & 0xC0) != 0x80) {
+      ++count;
+    }
+  }
+  return count;
+}
 
 ModelBackendFactory g_model_backend_factory = nullptr;
 EngineBackendFactory g_engine_backend_factory = nullptr;
@@ -289,17 +300,19 @@ void TranslateController::OnPageBatch(uint64_t session_id,
   // Enforce the 8-16 piece micro-batch ceiling so cancel stays fast.
   size_t offset = 0;
   while (offset < pieces.size()) {
-    const size_t count =
-        std::min(kMaxMicroBatchPieces, pieces.size() - offset);
     std::vector<uint32_t> ids;
     std::vector<std::string> texts;
-    ids.reserve(count);
-    texts.reserve(count);
-    for (size_t i = 0; i < count; ++i) {
-      ids.push_back(pieces[offset + i].id);
-      texts.push_back(std::move(pieces[offset + i].text));
+    size_t batch_chars = 0;
+    while (offset < pieces.size() && ids.size() < kMaxMicroBatchPieces) {
+      const size_t piece_chars = CountUtf8Chars(pieces[offset].text);
+      if (!ids.empty() && batch_chars + piece_chars > kMaxMicroBatchChars) {
+        break;
+      }
+      ids.push_back(pieces[offset].id);
+      texts.push_back(std::move(pieces[offset].text));
+      batch_chars += piece_chars;
+      ++offset;
     }
-    offset += count;
     DispatchSubBatch(session_id, batch_id, std::move(ids), std::move(texts),
                      html_mode);
   }

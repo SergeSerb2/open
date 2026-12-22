@@ -4,6 +4,28 @@
 // < 16 GiB runs leg 1 then tears down and loads leg 2 sequentially).
 
 export const MAX_MICRO_BATCH_PIECES = 16;
+export const MAX_MICRO_BATCH_CHARS = 1500;
+
+function sliceBatches(pieces: string[]): string[][] {
+  const out: string[][] = [];
+  let cur: string[] = [];
+  let curChars = 0;
+  for (const piece of pieces) {
+    if (cur.length > 0 &&
+        (cur.length >= MAX_MICRO_BATCH_PIECES ||
+         curChars + piece.length > MAX_MICRO_BATCH_CHARS)) {
+      out.push(cur);
+      cur = [];
+      curChars = 0;
+    }
+    cur.push(piece);
+    curChars += piece.length;
+  }
+  if (cur.length > 0) {
+    out.push(cur);
+  }
+  return out;
+}
 
 export interface ModelBuffers {
   model: ArrayBuffer;
@@ -291,12 +313,10 @@ export class TranslateEngineRunner {
       throw new Error('Cancelled');
     }
     const outputs: string[] = [];
-    for (let offset = 0; offset < inputs.length;
-         offset += MAX_MICRO_BATCH_PIECES) {
+    for (const chunk of sliceBatches(inputs)) {
       if (req.cancelled) {
         throw new Error('Cancelled');
       }
-      const chunk = inputs.slice(offset, offset + MAX_MICRO_BATCH_PIECES);
       const res = await client.call<{outputs: string[]}>(
           'translate', {legs: [leg], pieces: chunk, htmlMode: req.htmlMode});
       for (const out of res.outputs) {
@@ -348,13 +368,10 @@ export class TranslateEngineRunner {
         return {ok: false, cancelled: true, outputs: [], error: ''};
       }
       const outputs: string[] = [];
-      for (let offset = 0; offset < req.pieces.length;
-           offset += MAX_MICRO_BATCH_PIECES) {
+      for (const chunk of sliceBatches(req.pieces)) {
         if (req.cancelled) {
           return {ok: false, cancelled: true, outputs: [], error: ''};
         }
-        const chunk =
-            req.pieces.slice(offset, offset + MAX_MICRO_BATCH_PIECES);
         const res = await client.call<{outputs: string[]}>(
             'translate',
             {legs: [leg0, leg1], pieces: chunk, htmlMode: req.htmlMode});

@@ -3,14 +3,15 @@
 
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -159,15 +160,21 @@ class TranslateEngineHost : public EngineBackend,
   };
 
   void EnsureWebContents();
-  void FlushPending();
+  void MaybeDispatchNext();
   void DispatchToEngine(PendingRequest req);
+  void OnModelFilesRead(uint64_t generation,
+                        FetchModelFilesCallback callback,
+                        mojom::TranslateModelBuffersPtr buffers);
   void OnBatchFinished(uint64_t request_id,
                        mojom::TranslateBatchResultPtr result);
   void OnReadyTimeout();
+  void OnModelLoadTimeout();
   void OnBatchTimeout();
   void OnEngineDisconnected();
   void HandleEngineFailure(const std::string& error);
-  void ArmBatchTimerIfBusy();
+  void PauseComputeTimer();
+  void ResumeComputeTimer(base::TimeDelta extra_allowance);
+  void StopBatchTimers();
   void ArmIdleTimerIfQuiet();
   void OnIdleTimeout();
   void DestroyWebContents();
@@ -177,10 +184,16 @@ class TranslateEngineHost : public EngineBackend,
   SilentDialogManager dialog_manager_;
   mojo::Remote<mojom::TranslateEngine> engine_remote_;
 
+  uint64_t engine_generation_ = 0;
   uint64_t next_request_id_ = 1;
   std::deque<PendingRequest> pending_;
-  std::map<uint64_t, PendingRequest> in_flight_;
+  std::optional<PendingRequest> active_;
+  size_t active_model_fetches_ = 0;
+  base::TimeTicks batch_timer_started_at_;
+  base::TimeDelta batch_timer_budget_;
+  base::TimeDelta batch_remaining_budget_;
   base::OneShotTimer ready_timer_;
+  base::OneShotTimer model_load_timer_;
   base::OneShotTimer batch_timer_;
   base::OneShotTimer idle_timer_;
   base::WeakPtrFactory<TranslateEngineHost> weak_factory_{this};

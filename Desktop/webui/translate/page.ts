@@ -21,8 +21,8 @@
     sourceLang: string;
     targetLang: string;
     htmlMode?: boolean;
-    minBatch?: number;
     maxBatch?: number;
+    maxBatchChars?: number;
     maxPieceChars?: number;
   }
 
@@ -299,8 +299,8 @@
   let targetLang = '';
   let targetDir: 'ltr' | 'rtl' = 'ltr';
   let htmlMode = true;
-  let minBatch = 8;
   let maxBatch = 16;
+  let maxBatchChars = 1500;
   let maxPieceChars = 600;
 
   let nextPieceId = 0;
@@ -717,8 +717,16 @@
     if (readyQueue.length === 0) {
       return;
     }
-    const count = Math.min(maxBatch, readyQueue.length);
-    const batch = readyQueue.splice(0, count);
+    const batch: BatchPiece[] = [];
+    let totalChars = 0;
+    while (readyQueue.length > 0 && batch.length < maxBatch) {
+      const nextLen = readyQueue[0]!.text.length;
+      if (batch.length > 0 && totalChars + nextLen > maxBatchChars) {
+        break;
+      }
+      batch.push(readyQueue.shift()!);
+      totalChars += nextLen;
+    }
     const resolve = pendingNextResolve;
     const session = pendingNextSession;
     pendingNextResolve = null;
@@ -742,9 +750,13 @@
       flushBatchNow();
       return;
     }
-    if (readyQueue.length >= minBatch && visibleWorkQueue.length === 0) {
-      flushBatchNow();
-      return;
+    let queuedChars = 0;
+    for (const piece of readyQueue) {
+      queuedChars += piece.text.length;
+      if (queuedChars >= maxBatchChars) {
+        flushBatchNow();
+        return;
+      }
     }
     if (readyQueue.length > 0 && batchFlushTimer === null) {
       batchFlushTimer = setTimeout(() => {
@@ -2473,8 +2485,8 @@
     targetLang = options.targetLang.trim();
     targetDir = isRtlLang(targetLang) ? 'rtl' : 'ltr';
     htmlMode = options.htmlMode !== false;
-    minBatch = Math.max(1, Math.min(16, options.minBatch ?? 8));
-    maxBatch = Math.max(minBatch, Math.min(16, options.maxBatch ?? 16));
+    maxBatch = Math.max(1, Math.min(16, options.maxBatch ?? 16));
+    maxBatchChars = Math.max(400, Math.min(4000, options.maxBatchChars ?? 1500));
     maxPieceChars = Math.max(100, Math.min(2000, options.maxPieceChars ?? 600));
     nextBatchId = 0;
 

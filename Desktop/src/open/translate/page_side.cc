@@ -21,14 +21,24 @@ namespace open_desktop::translate {
 namespace {
 
 constexpr uint64_t kMaxSafeInteger = 9007199254740991ULL;
-constexpr size_t kMinBatchPieces = 8;
 constexpr size_t kMaxBatchPieces = 16;
+constexpr size_t kMaxBatchChars = 1500;
 constexpr size_t kMaxPieceChars = 600;
 constexpr size_t kMaxPieceBytes = 4096;
-constexpr size_t kMaxBatchBytes = 32768;
+constexpr size_t kMaxBatchBytes = 6144;
 constexpr uint32_t kMaxPieceId = 1000000;
 constexpr uint32_t kMaxTotalPieces = 100000;
 constexpr size_t kMaxErrorBytes = 256;
+
+size_t CountUtf8Chars(std::string_view text) {
+  size_t count = 0;
+  for (unsigned char ch : text) {
+    if ((ch & 0xC0) != 0x80) {
+      ++count;
+    }
+  }
+  return count;
+}
 
 base::Value ToJsonNumber(uint64_t value) {
   if (value <= static_cast<uint64_t>(std::numeric_limits<int>::max())) {
@@ -166,8 +176,8 @@ void PageSide::Start(uint64_t session_id,
   options.Set("sourceLang", source_lang);
   options.Set("targetLang", target_lang);
   options.Set("htmlMode", html_mode);
-  options.Set("minBatch", static_cast<int>(kMinBatchPieces));
   options.Set("maxBatch", static_cast<int>(kMaxBatchPieces));
+  options.Set("maxBatchChars", static_cast<int>(kMaxBatchChars));
   options.Set("maxPieceChars", static_cast<int>(kMaxPieceChars));
 
   std::string options_json = base::WriteJson(options).value_or("");
@@ -456,6 +466,7 @@ void PageSide::OnNextResult(uint64_t session_id,
   pieces.reserve(raw_pieces->size());
   std::set<uint32_t> seen_ids;
   size_t total_bytes = 0;
+  size_t total_chars = 0;
   for (const base::Value& item : *raw_pieces) {
     if (!item.is_dict()) {
       FailSession(session_id, mojom::TranslateErrorCode::kUnknown,
@@ -477,7 +488,9 @@ void PageSide::OnNextResult(uint64_t session_id,
       return;
     }
     total_bytes += text->size();
-    if (total_bytes > kMaxBatchBytes) {
+    total_chars += CountUtf8Chars(*text);
+    if (total_bytes > kMaxBatchBytes ||
+        (raw_pieces->size() > 1 && total_chars > kMaxBatchChars)) {
       FailSession(session_id, mojom::TranslateErrorCode::kUnknown,
                   "Translation batch exceeds size limit.");
       return;
