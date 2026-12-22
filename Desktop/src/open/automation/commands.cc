@@ -2435,12 +2435,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
       return Archive::For(profile)->FindReasons(
           std::move(ids),
           base::BindOnce(
-              [](Dict result, Archive::Reasons reasons) {
+              [](Dict projection, Archive::Reasons found) {
                 Dict archived;
-                for (const auto& [id, reason] : reasons)
-                  archived.Set(id, static_cast<int>(reason));
-                result.Set("archived", std::move(archived));
-                return Success(Value(std::move(result)));
+                for (const auto& [tab, why] : found)
+                  archived.Set(tab, static_cast<int>(why));
+                projection.Set("archived", std::move(archived));
+                return Success(Value(std::move(projection)));
               },
               std::move(result))
               .Then(std::move(reply)));

@@ -85,7 +85,7 @@ std::set<content::WebContents*> Downloading(Profile* profile) {
   content::DownloadManager::DownloadVector items;
   profile->GetDownloadManager()->GetAllDownloads(&items);
   std::set<content::WebContents*> tabs;
-  for (auto* item : items) {
+  for (download::DownloadItem* item : items) {
     if (item->GetState() == download::DownloadItem::IN_PROGRESS)
       tabs.insert(content::DownloadItemUtils::GetOriginalWebContents(item));
   }

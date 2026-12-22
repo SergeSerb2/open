@@ -352,9 +352,9 @@ std::vector<ArchiveEntry> ArchiveDatabase::Load(
     // History can lose pages, so the number is not the index. A damaged file
     // can lose the page that was open. The entry still has its address.
     bool shown = false;
-    auto show = [&](bool found) {
+    auto show = [&](bool stored) {
       entry.page = static_cast<int>(entry.pages.size());
-      if (!found)
+      if (!stored)
         entry.pages.push_back({entry.url, entry.time, std::string()});
       shown = true;
     };
