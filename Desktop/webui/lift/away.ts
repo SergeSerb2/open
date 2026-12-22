@@ -44,6 +44,7 @@ export function* build(device: Device, rope: Program, cord: Grid, quad: Grid, ta
   const {gl} = device;
   const weave = sail(tall);
   const cloth = new Cloth(device, 'sail', weave);
+  cloth.wake();
   yield;
   const height = device.program('cloud height', FULL, CLOUD_HEIGHT);
   yield;

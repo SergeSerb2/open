@@ -72,7 +72,7 @@ export function arrival(t: number, square: Eye): {weather: Partial<Weather>, eye
 // change, the burner fires, and the sail becomes the window.
 export const PLAY = 11.4, BURN = 21.6, LANDED = BURN + 15.2;
 export const MORNING = STRIPES;
-export const EVENING = ['#0f8f8c', '#fff3dc', '#e8487a', '#fff3dc', '#0f8f8c', '#ffb52b', '#fff3dc', '#e8487a'];
+export const EVENING = ['#0f8f8c', '#fff3dc', '#5a48b8', '#fff3dc', '#0f8f8c', '#ffb52b', '#fff3dc', '#5a48b8'];
 
 export function journey(t: number, square: Eye) {
   return t < BURN ? opening(t) : arrival(t - BURN, square);

@@ -97,6 +97,8 @@ export interface Grid {
   count: number;
 }
 
+export const nextFrame = () => new Promise(requestAnimationFrame);
+
 export class Device {
   readonly parallel;
   private textures: WebGLTexture[] = [];
@@ -241,6 +243,18 @@ export class Device {
 
   ready(): boolean {
     return this.programs.every(p => p.ready(this.parallel));
+  }
+
+  // The drawing is done, and the browser had two frames to bring it out.
+  async drawn() {
+    const {gl} = this;
+    const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)!;
+    do {
+      await nextFrame();
+    } while (gl.clientWaitSync(mark, 0, 0) === gl.TIMEOUT_EXPIRED);
+    gl.deleteSync(mark);
+    await nextFrame();
+    await nextFrame();
   }
 
   dispose() {

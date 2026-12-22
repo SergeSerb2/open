@@ -22,14 +22,19 @@ export const STEP = 1 / 120;
 export class Cloth {
   readonly rest: WebGLTexture;
   private states: Target[];
-  private move: Program;
-  private relax: Program;
+  private move: Program|undefined;
+  private relax: Program|undefined;
 
-  constructor(private device: Device, name: string, readonly weave: Weave) {
+  constructor(private device: Device, private name: string, readonly weave: Weave) {
     const {gl} = device, {columns, rows} = weave;
     this.rest = device.texture(rows, 1, gl.RGBA32F, gl.NEAREST, gl.CLAMP_TO_EDGE, weave.rest);
     this.states = Array.from({length: 4}, () =>
         device.target(columns, rows, gl.RGBA32F, gl.NEAREST, gl.CLAMP_TO_EDGE));
+  }
+
+  // Builds the two passes that move the cloth. A still picture does without.
+  wake() {
+    const {device, name, weave} = this;
     this.move = device.program(name + ' move', FULL, neighbours(weave) + `
 uniform sampler2D uBefore;
 out vec4 outPoint;
@@ -95,12 +100,12 @@ void main() {
     const {device} = this;
     const [now, before, a, b] = this.states as [Target, Target, Target, Target];
     device.into(a);
-    this.move.use({...values, uNow: now.texture, uBefore: before.texture, uRest: this.rest});
+    this.move!.use({...values, uNow: now.texture, uBefore: before.texture, uRest: this.rest});
     device.fill();
     let from = a, to = b;
     for (let i = 0; i < rounds; i++) {
       device.into(to);
-      this.relax.use({uNow: from.texture, uRest: this.rest});
+      this.relax!.use({uNow: from.texture, uRest: this.rest});
       device.fill();
       [from, to] = [to, from];
     }

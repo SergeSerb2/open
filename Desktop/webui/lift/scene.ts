@@ -5,7 +5,7 @@ import {build} from './away.js';
 import type {Away, Look} from './away.js';
 import {Cloth, STEP, surface} from './cloth.js';
 import {ENVELOPE, PLACE, RIPPLES, SWELLS, crown, room} from './envelope.js';
-import {Device, FULL} from './gl.js';
+import {Device, FULL, nextFrame} from './gl.js';
 import type {Grid, Program, Target} from './gl.js';
 import {CLOTH, CROWN, CROWN_VERTEX, HAZE, ROPE, ROPE_VERTEX, WORDS, WORDS_VERTEX, clothVertex} from './interior.js';
 import {letters} from './letters.js';
@@ -55,7 +55,6 @@ export function pixels(width: number, height: number, ratio: number): [number, n
   return [Math.round(width * k), Math.round(height * k)];
 }
 
-const nextFrame = () => new Promise(requestAnimationFrame);
 
 export class Lift {
   readonly weather: Weather = {
@@ -73,7 +72,7 @@ export class Lift {
   private hazePass: Program;
   private clothPass: Program;
   private crownPass: Program;
-  private ropePass: Program;
+  private ropePass: Program|undefined;
   private wordsPass: Program|undefined;
   private away: Away|undefined;
   private gone = false;
@@ -108,7 +107,6 @@ export class Lift {
     this.hazePass = device.program('haze', clothVertex(drape), HAZE);
     this.clothPass = device.program('cloth', clothVertex(drape), CLOTH);
     this.crownPass = device.program('crown', CROWN_VERTEX, CROWN);
-    this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
     this.quad = device.grid(1, 1);
     this.sheet = device.grid(CELLS[0], CELLS[1]);
     this.farSheet = device.grid(FAR_CELLS[0], FAR_CELLS[1]);
@@ -129,7 +127,9 @@ export class Lift {
   }
 
   // The first picture needs only the passes of the closed room. Each pass costs
-  // time on a computer that never drew it before, so the rest comes later.
+  // time on a computer that never drew it before, so the rest comes later. This
+  // comes back when the display has the picture: work that starts earlier would
+  // stand in front of it.
   async begin() {
     const {device} = this;
     while (!device.ready()) {
@@ -143,13 +143,19 @@ export class Lift {
     device.fill();
     device.mips(this.creases.texture);
     this.cloth.begin(this.place, this.air());
-    this.frame(STEP);
+    this.drawInside();
+    await device.drawn();
   }
 
   // Builds the world outside, one piece in each frame. The driver makes a pass
   // ready when it draws for the first time. That happens here, not in the film.
   async complete() {
     const {canvas, device, weather} = this;
+    this.cloth.wake();
+    await nextFrame();
+    this.ropePass = device.program('rope', ROPE_VERTEX, ROPE);
+    this.frame(STEP);
+    await nextFrame();
     const work = build(device, this.ropePass, this.cord, this.quad, WIDE * canvas.height / canvas.width);
     let made = work.next();
     while (!made.done) {
@@ -362,8 +368,10 @@ export class Lift {
     device.draw(this.sheet);
     this.crownPass.use(inner);
     device.draw(this.disc);
-    this.ropePass.use({...inner, uKnots: this.line(at), uCord: CORD});
-    device.draw(this.cord);
+    if (this.ropePass) {
+      this.ropePass.use({...inner, uKnots: this.line(at), uCord: CORD});
+      device.draw(this.cord);
+    }
     if (this.shown && this.wordsPass) {
       const {eye} = this, f = unit(sub(eye.look, eye.at)), side = unit(cross(f, eye.up)), top = cross(side, f);
       gl.disable(gl.DEPTH_TEST);
