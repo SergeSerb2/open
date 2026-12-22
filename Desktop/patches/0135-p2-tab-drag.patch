@@ -1,6 +1,6 @@
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1075,6 +1075,8 @@ source_set("core") {
+@@ -1090,6 +1090,8 @@ source_set("core") {
        "//open/little_downloads.h",
        "//open/sidebar_reveal.cc",
        "//open/sidebar_reveal.h",
@@ -9,9 +9,9 @@
        "//open/protected_media.cc",
        "//open/protected_media.h",
        "//open/site_control.cc",
-@@ -1535,6 +1537,7 @@ source_set("core") {
-   if (is_mac || is_linux || is_win) {
+@@ -1556,6 +1558,7 @@ source_set("core") {
      deps += [
+       "//open/agents:page_script",
        "//open:menu_bar_header",
 +      "//open:sidebar_drop",
        "//open:surfaces",

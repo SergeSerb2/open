@@ -75,6 +75,8 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "open/agents/agents.h"
+#include "open/agents/prompt.h"
 #include "open/automation/extensions.h"
 #include "open/boosts.h"
 #include "open/chrome_views.h"
@@ -260,6 +262,8 @@ constexpr Command kCommands[] = {
     {"protected_media.state", "tab:s"},
     {"protected_media.respond", "tab:s button:s"},
     {"protected_media.set_enabled", "enabled:b"},
+    {"agents.state", ""},
+    {"agents.respond", "button:s level:s?"},
     {"media.state", "window:i"},
     {"media.action", "window:i tab:s action:s"},
     {"essentials.list", "window:i"},
@@ -2210,6 +2214,23 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                 Dict().Set("reason", "unsupported")));
     protected_media::SetEnabled(*args.FindBool("enabled"));
     return std::move(reply).Run(Success(Value(protected_media::ReadModule())));
+  }
+  if (cmd == "agents.state") {
+    return std::move(reply).Run(Success(Value(
+        Dict()
+            .Set("prompt", agents::Prompt::Read())
+            .Set("agents",
+                 agents::List(ProfileManager::GetLastUsedProfile())))));
+  }
+  if (cmd == "agents.respond") {
+    const auto* level = args.FindString("level");
+    if (!agents::Prompt::Respond(
+            *args.FindString("button"),
+            agents::ParseLevel(level ? *level : "read")
+                .value_or(agents::Level::kOff)))
+      return std::move(reply).Run(
+          Error("no_such_element", "No such answer in the prompt", Dict()));
+    return std::move(reply).Run(Success(Value(Dict())));
   }
   if (cmd == "dialog.list") {
     List dialogs;
