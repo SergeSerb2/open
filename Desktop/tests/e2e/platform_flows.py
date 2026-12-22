@@ -11,6 +11,7 @@ import select
 import socket
 import socketserver
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -204,6 +205,73 @@ class Flows:
             window = restart()
             assert cookie(window, "") == ""
             assert cookie(window, jar) == ""
+
+    def check_native_messaging(self):
+        """Hosts that apps installed for Chrome or Chromium also work in Open."""
+        if sys.platform == "win32":
+            print("native_messaging: Windows reads the registry, not folders", flush=True)
+            return
+        with tempfile.TemporaryDirectory(prefix="open-e2e-hosts-") as temp:
+            root = Path(temp)
+            # Point the per-user folder of other browsers at a temporary one.
+            if sys.platform == "darwin":
+                config = root / "Library" / "Application Support"
+                env, chrome = {"CFFIXED_USER_HOME": temp}, "Google/Chrome"
+            else:
+                config = root / "config"
+                env, chrome = {"XDG_CONFIG_HOME": str(config)}, "google-chrome"
+            chromium = "Chromium" if sys.platform == "darwin" else "chromium"
+            extension_dir = root / "extension"
+            extension_dir.mkdir()
+            (extension_dir / "manifest.json").write_text(json.dumps({
+                "manifest_version": 3, "name": "Native host probe", "version": "1",
+                "permissions": ["nativeMessaging"]}))
+            (extension_dir / "probe.html").write_text("<!doctype html><script src='probe.js'></script>")
+            (extension_dir / "probe.js").write_text("""
+                chrome.runtime.sendNativeMessage(location.hash.slice(1), {}, reply => {
+                  document.documentElement.dataset.reply =
+                      reply ? reply.from : 'error: ' + chrome.runtime.lastError.message;
+                });""")
+            with self.open("native-messaging", env=env) as (browser, fixtures):
+                window, _, _ = bootstrap_start(browser, fixtures)
+                extension = browser.call("extensions.load_unpacked", path=str(extension_dir))["id"]
+
+                def add_host(folder, name):
+                    folder = folder / "NativeMessagingHosts"
+                    folder.mkdir(parents=True, exist_ok=True)
+                    script = folder / f"{name}.py"
+                    script.write_text(f"#!{sys.executable}\n" + f"""
+import json, struct, sys
+sys.stdin.buffer.read(struct.unpack("=I", sys.stdin.buffer.read(4))[0])
+reply = json.dumps({{"from": {folder.parent.name!r}}}).encode()
+sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
+""")
+                    script.chmod(0o755)
+                    (folder / f"{name}.json").write_text(json.dumps({
+                        "name": name, "description": "Probe", "path": str(script), "type": "stdio",
+                        "allowed_origins": [f"chrome-extension://{extension}/"]}))
+
+                def ask(name):
+                    url = f"chrome-extension://{extension}/probe.html#{name}"
+                    tab = browser.call("tab.open", window=window, url=url)["tab"]
+                    browser.wait_for_load(tab, expected_url=url)
+                    return wait_until(lambda: browser.call(
+                        "page.eval", target={"tab": tab}, js="document.documentElement.dataset.reply"),
+                        timeout=15, what=f"reply from {name}")
+
+                add_host(config / chrome, "test.only_chrome")
+                add_host(config / chromium, "test.only_chromium")
+                add_host(config / chromium, "test.both")
+                add_host(config / chrome, "test.both")
+                add_host(browser.profile_dir, "test.own")
+                add_host(config / chrome, "test.own")
+                add_host(config / "Unknown Browser", "test.unsearched")
+                assert ask("test.only_chrome") == Path(chrome).name
+                assert ask("test.only_chromium") == chromium
+                assert ask("test.both") == Path(chrome).name
+                assert ask("test.own") == browser.profile_dir.name
+                # Negative control: a folder that Open does not search.
+                assert "not found" in ask("test.unsearched")
 
 
 def main():
