@@ -103,6 +103,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
 #include "open/little_window.h"
@@ -157,7 +158,7 @@ constexpr Label kPanes[] = {
     {"tabs", "Tabs"},         {"containers", "Containers"},
     {"links", "Links"},       {"search", "Search"},
     {"language", "Language"}, {"shortcuts", "Shortcuts"},
-    {"advanced", "Advanced"}};
+    {"agents", "Agents"},     {"advanced", "Advanced"}};
 constexpr auto kWelcome =
     std::to_array<Label>({{"splash", "Welcome to Open"},
                           {"import", "Make yourself at home"},
@@ -250,6 +251,7 @@ constexpr Setting kSettings[] = {
     {"search", "search", "Manage search engines"},
     {"language", "app-language", "Browser language"},
     {"language", "languages", "Website languages"},
+    {"agents", "agents", "Agents that can use Open"},
     {"advanced", "window-drag", "Drag window from top content area",
      "open.window_drag.enabled"},
     {"advanced", "loading-indicator", "Show top loading progress indicator",
@@ -612,6 +614,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch(kContainersPref);
     watch(kContainersMetaPref);
     watch(kContainersEnabledPref);
+    watch(agents::kAgentsPref);
     // A prompt can authorize only the edit shown against these preferences.
     auto shortcuts_changed = base::BindRepeating(
         [](Panel* panel) {
@@ -1578,6 +1581,7 @@ std::string Panel::BuildSettingsPayload() const {
                           .Set("tab_count", c.tab_count));
   }
   payload.Set("containers", std::move(containers));
+  payload.Set("agents", agents::List(profile_));
 
   // Search engines
   List engines;
@@ -2763,6 +2767,22 @@ void Panel::HandleSettingsCommand(const std::string& action,
 
   if (action == "settings.retry_protected_media") {
     protected_media::Retry();
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.agents.level") {
+    const auto* name = data.FindString("name");
+    const auto* level = data.FindString("level");
+    if (!name || !level || !agents::SetLevel(profile_, *name, *level))
+      return std::move(callback).Run(JsonError("invalid-args"));
+    return std::move(callback).Run(JsonOk());
+  }
+
+  if (action == "settings.agents.remove") {
+    const auto* name = data.FindString("name");
+    if (!name)
+      return std::move(callback).Run(JsonError("invalid-args"));
+    agents::Remove(profile_, *name);
     return std::move(callback).Run(JsonOk());
   }
 
