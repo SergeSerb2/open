@@ -109,6 +109,7 @@
 #include "open/overlays.h"
 #include "open/shortcuts.h"
 #include "open/space_routing.h"
+#include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "ui/base/accelerators/accelerator.h"
@@ -1995,7 +1996,7 @@ void Panel::Command(const std::string& action,
 // A row can outlive its model. Only resolve tabs still on this Library's
 // board, including synced peers but excluding Essentials and transient tabs.
 tabs::TabInterface* Panel::FindLibraryTab(const std::string* id) const {
-  auto* tab = id ? OpenTabData::Find(*id) : nullptr;
+  auto* tab = id ? OpenTabData::Find(profile_, *id) : nullptr;
   auto* source = tab ? tab->GetBrowserWindowInterface() : nullptr;
   if (!source || source->GetProfile() != profile_ ||
       !std::ranges::contains(SidebarTabs(window()), tab)) {
@@ -2436,6 +2437,12 @@ void Panel::HandleLibraryCommand(const std::string& action,
         !IsLibrarySection(profile_, "spaces"))
       return std::move(callback).Run(JsonError("no-browser"));
     auto& spaces = WindowSpaces::From(browser);
+    if (action == "spaces.create" || action == "spaces.rename" ||
+        action == "spaces.remove" || action == "spaces.move_tab" ||
+        action == "spaces.reorder") {
+      if (auto reason = SidebarRefusal(browser); !reason.empty())
+        return std::move(callback).Run(JsonError(reason));
+    }
     if (action == "spaces.activate") {
       const auto* id = data.FindString("id");
       auto* space = id ? spaces.Find(*id) : nullptr;
@@ -2800,11 +2807,19 @@ void Panel::HandleSettingsCommand(const std::string& action,
     // Compare identities even when a replacement leaves the count unchanged.
     auto pending = std::exchange(pending_deletion_, std::nullopt);
     const auto* token = data.FindString("confirmation");
+    const auto* pins = data.FindString("pins");
+    if (pins && *pins != "remove" && *pins != "keep")
+      return std::move(callback).Run(JsonError("invalid-pins"));
+    const int pinned = CountContainerPins(profile_, *id);
+    auto* store = SidebarStore::For(profile_);
+    if (pinned && store && !store->Refusal().empty())
+      return std::move(callback).Run(JsonError(store->Refusal()));
     auto tabs = ContainerTabIds(profile_, *id);
     const bool matches = token && pending && pending->id == *id &&
                          pending->token == *token && pending->tab_ids == tabs;
     const bool confirming = token || data.FindBool("confirmed").value_or(false);
-    if (!matches && (confirming || !tabs.empty())) {
+    // The user decides about the pins. Nothing removes them by default.
+    if ((!matches && (confirming || !tabs.empty())) || (pinned && !pins)) {
       pending_deletion_ = ContainerDeletion{
           *id, base::Uuid::GenerateRandomV4().AsLowercaseString(),
           std::move(tabs)};
@@ -2815,10 +2830,12 @@ void Panel::HandleSettingsCommand(const std::string& action,
                               .Set("ok", false)
                               .Set("error", "confirm-required")
                               .Set("tab_count", count)
+                              .Set("pinned_count", pinned)
                               .Set("confirmation", pending_deletion_->token))
               .value());
     }
-    if (!DeleteContainer(profile_, *id)) {
+    if (!(pins && *pins == "keep" ? DeleteContainerAndKeepPins(profile_, *id)
+                                   : DeleteContainer(profile_, *id))) {
       Update();
       return std::move(callback).Run(JsonError("close-vetoed"));
     }
@@ -3245,7 +3262,8 @@ void Panel::Activate(const std::string& id) {
                               "gradientColors",
                               base::ListValue().Append(std::move(primary))))
               .value();
-      spaces.UpdateSpace(browser, *space);
+      if (SidebarRefusal(browser).empty())
+        spaces.UpdateSpace(browser, *space);
       accent_ = "#" + id;
     } else if (section_ == "block-ads" && (id == "block" || id == "allow")) {
       block_ads_ = id == "block";
@@ -3275,6 +3293,11 @@ void Panel::Activate(const std::string& id) {
 }
 
 void Panel::FinishImport(std::optional<base::DictValue> data) {
+  auto* store = SidebarStore::For(window()->GetProfile());
+  if (store && !store->Settled()) {
+    return store->WhenSettled(base::BindOnce(
+        &Panel::FinishImport, weak_.GetWeakPtr(), std::move(data)));
+  }
   importing_ = false;
   if (data) {
     if (sources_[*source_].format == ImportSource::kSidebar) {

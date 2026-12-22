@@ -150,6 +150,7 @@ const containerDelDialog = document.getElementById('container-delete-dialog') as
 const containerDelTitle = document.getElementById('container-delete-title') as HTMLElement;
 const containerDelMsg = document.getElementById('container-delete-msg') as HTMLElement;
 const containerDelCancel = document.getElementById('container-delete-cancel') as HTMLButtonElement;
+const containerDelKeep = document.getElementById('container-delete-keep') as HTMLButtonElement;
 const containerDelConfirm = document.getElementById('container-delete-confirm') as HTMLButtonElement;
 
 const searchAddDialog = document.getElementById('search-add-dialog') as HTMLDialogElement;
@@ -361,13 +362,15 @@ containerForm.addEventListener('submit', async (ev) => {
 
 containerDelCancel.addEventListener('click', () => containerDelDialog.close());
 
-async function deleteContainer(c: ContainerItem, confirmation?: string): Promise<void> {
+async function deleteContainer(
+    c: ContainerItem, confirmation?: string, pins?: 'remove'|'keep'): Promise<void> {
   if (deletePending)
     return;
   deletePending = true;
   containerDelConfirm.disabled = true;
+  containerDelKeep.disabled = true;
   try {
-    const res = await runCommand(handler, 'settings.containers.delete', {id: c.id, confirmation});
+    const res = await runCommand(handler, 'settings.containers.delete', {id: c.id, confirmation, pins});
     if (res.ok || res.error === 'no-such-container') {
       containerDelDialog.close();
       return;
@@ -375,18 +378,30 @@ async function deleteContainer(c: ContainerItem, confirmation?: string): Promise
     if (confirmation && !containerDelDialog.open)
       return;
     const count = res['tab_count'];
+    const pinned = Number(res['pinned_count'] ?? 0);
     const token = res['confirmation'];
     containerDelTitle.textContent = `Delete "${c.name}"?`;
     if (res.error === 'confirm-required' && typeof count === 'number' && typeof token === 'string') {
       const changed = confirmation ? 'The open tabs changed. ' : '';
       const impact = count === 0 ? 'No tabs will close.' :
           `Deleting this Container will close ${count} open tab${count === 1 ? '' : 's'}.`;
-      containerDelMsg.textContent = changed + impact;
+      const question = pinned === 0 ? '' : pinned === 1 ?
+          ' 1 pinned tab uses it. Remove it, or keep it without a Container. You will be signed out there.' :
+          ` ${pinned} pinned tabs use it. Remove them, or keep them without a Container. You will be signed out there.`;
+      containerDelMsg.textContent = changed + impact + question;
+      containerDelConfirm.textContent = pinned ? 'Remove pins' : 'Delete';
       containerDelConfirm.disabled = false;
-      containerDelConfirm.onclick = () => void deleteContainer(c, token);
+      containerDelConfirm.onclick = () => void deleteContainer(c, token, pinned ? 'remove' : undefined);
+      containerDelKeep.hidden = !pinned;
+      containerDelKeep.disabled = false;
+      containerDelKeep.onclick = () => void deleteContainer(c, token, 'keep');
     } else {
+      containerDelKeep.hidden = true;
       containerDelMsg.textContent = res.error === 'close-vetoed' ?
-          'Some tabs are still open. Close them and try again.' : 'Could not delete this Container.';
+          'Some tabs are still open. Close them and try again.' :
+          res.error?.startsWith('sidebar-') ?
+          'The sidebar cannot change now, so its pinned tabs keep this Container.' :
+          'Could not delete this Container.';
     }
     if (!containerDelDialog.open)
       containerDelDialog.showModal();
