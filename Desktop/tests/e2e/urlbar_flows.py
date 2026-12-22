@@ -462,7 +462,11 @@ class Flows(BrowserFlows):
                           timeout=5, what=what)
 
     def visit(self, url):
-        # Typed addresses rank above followed links, so the bar completes them.
+        # HistoryURLProvider requires two typed visits for a URL with a path.
+        # Seed one and navigate away so Enter selects the URL, not Switch to Tab.
+        for address in (url, self.fixtures.url("p/start")):
+            self.call("tab.navigate", tab=self.root, url=address)
+            self.browser.wait_for_load(self.root, expected_url=address)
         self.key("Accel+T")
         self.type(url)
         self.key("Enter")
@@ -524,7 +528,8 @@ class Flows(BrowserFlows):
         # Backspace on an empty query leaves the site and gives the text back.
         self.key("Accel+A")
         self.key("Backspace")
-        assert self.bar()["search_mode"] == "site"
+        bar = self.bar()
+        assert bar["search_mode"] == "site" and bar["query"] == "", bar
         self.key("Backspace")
         bar = self.bar()
         assert bar["search_mode"] is None and bar["query"] == "wikipedia", bar
