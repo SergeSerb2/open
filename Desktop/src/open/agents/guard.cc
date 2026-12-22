@@ -178,12 +178,8 @@ class HoldingThrottle : public content::NavigationThrottle {
     if (!control_->MustAsk(change)) {
       return PROCEED;
     }
-    // The answer can come inside Ask().
-    content::GetUIThreadTaskRunner({})->PostTask(
-        FROM_HERE,
-        base::BindOnce(&Control::Ask, control_, std::move(change),
-                       base::BindOnce(&HoldingThrottle::OnAnswer,
-                                      weak_.GetWeakPtr())));
+    control_->Ask(std::move(change), base::BindOnce(&HoldingThrottle::OnAnswer,
+                                                    weak_.GetWeakPtr()));
     return DEFER;
   }
 

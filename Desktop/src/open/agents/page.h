@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -128,6 +129,22 @@ class Page : public content::DevToolsAgentHostClient,
   auto Then(Method method, Args&&... args) {
     return base::BindOnce(method, running_.GetWeakPtr(),
                           std::forward<Args>(args)...);
+  }
+  // The same for a small step without a name: [](Page* page, ...) { ... }.
+  // Do not give a WeakPtr to a lambda. That does not cancel it.
+  template <typename Step, typename... Args>
+    requires(std::is_class_v<Step>)
+  auto Then(Step step, Args&&... args) {
+    return Bind(step, +step, std::forward<Args>(args)...);
+  }
+  template <typename Step, typename... All, typename... Args>
+  auto Bind(Step step, void (*)(Page*, All...), Args&&... args) {
+    return base::BindOnce(&Page::Do<Step, All...>, running_.GetWeakPtr(),
+                          step, std::forward<Args>(args)...);
+  }
+  template <typename Step, typename... All>
+  void Do(Step step, All... args) {
+    step(this, std::move(args)...);
   }
 
   void ListFrames(base::OnceClosure next);

@@ -5,9 +5,15 @@
 // It never returns markup, a link target or the value of a protected field.
 // A string result is an error code. See errors.go.
 function openAgent(command, arg) {
-  const protectedHint = /password|one-time-code|\bcc-/;
-  const isPassword = el => el instanceof HTMLInputElement &&
-      (el.type === 'password' || protectedHint.test(el.autocomplete));
+  // A password, a code or card data. Once such a field, always such a field: a
+  // "show password" button only changes the type. The browser also knows fields
+  // that changed before this script saw them. See 0118.
+  const secrets = globalThis.openAgentSecrets ??= new WeakSet();
+  const isSecret = el => {
+    if (el.matches('input,select,textarea') && (el.type === 'password' ||
+        /password|one-time-code|cc-/i.test(el.getAttribute('autocomplete')))) secrets.add(el);
+    return secrets.has(el);
+  };
   // Where a control leads. A change between the snapshot and the action means
   // that the agent chose something else.
   const target = el => {
@@ -59,7 +65,7 @@ function openAgent(command, arg) {
       for (const id of (n.getAttribute('aria-labelledby') ?? '').split(/\s+/)) {
         if (id) names.add(cut(n.getRootNode().getElementById?.(id)?.textContent));
       }
-      if (n instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(n.type)) names.add(cut(n.value));
+      if (n instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(n.type) && !isSecret(n)) names.add(cut(n.value));
       for (const label of n.labels ?? []) names.add(cut(label.innerText));
     };
     path.forEach(name);
@@ -87,7 +93,6 @@ function openAgent(command, arg) {
         top instanceof HTMLInputElement && ['checkbox', 'radio'].includes(top.type)) &&
         Array.from(own(top.form, 'elements')).some(f => f.type === 'submit' || f.type === 'image');
     const action = form && ((button?.hasAttribute('formaction') && button.formAction) || own(form, 'action'));
-    const secret = f => isPassword(f) || /\bcc-/.test(f.autocomplete ?? '');
     const money = /(?:R?\$|[€£¥₹₩]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)\s?\d[\d.,]*|\d[\d.,]*\s?(?:[€£¥₹₩元円원]|\b(?:USD|EUR|GBP|JPY|INR|KRW|CNY|CHF|CAD|AUD|BRL)\b)/g;
     let amount = '';
     for (let n = top, i = 0; n && i < 8 && !amount; n = up(n), ++i) {
@@ -105,7 +110,7 @@ function openAgent(command, arg) {
           .flatMap(f => Array.from(f.selectedOptions).filter(o => !o.defaultSelected && o.index > 0))
           .slice(0, 8).map(o => cut(o.label)),
       field: isField,
-      plain: method === 'get' && !fields.some(secret),
+      plain: method === 'get' && !fields.some(isSecret),
       fields: fields.filter(f => f.checkVisibility() && f.type !== 'submit' && f.localName !== 'button')
           .map(f => cut(f.labels?.[0]?.innerText || f.getAttribute('aria-label') || f.placeholder || f.name)
               .slice(0, 40)).filter(Boolean).slice(0, 8),
@@ -119,6 +124,7 @@ function openAgent(command, arg) {
     const visit = root => {
       for (const el of root.querySelectorAll('*')) {
         if (el.matches('a,button,input')) seen.set(el, target(el));
+        isSecret(el);
         if (el.shadowRoot) visit(el.shadowRoot);
       }
     };
@@ -142,7 +148,7 @@ function openAgent(command, arg) {
     return {files: Array.from(el.files, f => f.name), multiple: el.multiple};
   }
   if (command === 'value') {
-    if (isPassword(el)) return 'protected_field';
+    if (isSecret(el)) return 'protected_field';
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
         el instanceof HTMLSelectElement) return {text: el.value};
     return el.isContentEditable ? {text: el.innerText} : 'wrong_control';
@@ -163,6 +169,7 @@ function openAgent(command, arg) {
   if (disabled) return 'disabled';
   if (command === 'select') {
     if (!(el instanceof HTMLSelectElement)) return 'wrong_control';
+    if (isSecret(el)) return 'protected_field';
     const wanted = arg.map(name => Array.from(el.options).find(o =>
         !o.disabled && (o.label.trim() === name || o.value === name)));
     if (wanted.includes(undefined) || (wanted.length > 1 && !el.multiple)) return 'no_option';
@@ -172,7 +179,7 @@ function openAgent(command, arg) {
     return {ok: true};
   }
   if (command === 'type') {
-    if (isPassword(el)) return 'protected_field';
+    if (isSecret(el)) return 'protected_field';
     if (el.readOnly) return 'disabled';
     if (el instanceof HTMLInputElement) {
       if (['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'].includes(el.type)) {

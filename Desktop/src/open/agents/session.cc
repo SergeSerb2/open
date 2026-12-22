@@ -51,7 +51,7 @@ constexpr Command kCommands[] = {
     {"close", Level::kRead},     {"tree", Level::kRead},
     {"node", Level::kRead},      {"value", Level::kRead},
     {"scroll", Level::kRead},    {"shot", Level::kRead},
-    {"site", Level::kRead},      {"click", Level::kInteract},
+    {"site", Level::kInteract},  {"click", Level::kInteract},
     {"type", Level::kInteract},  {"key", Level::kInteract},
     {"select", Level::kInteract}, {"download", Level::kInteract},
     {"upload", Level::kInteract}, {"call", Level::kInteract},
@@ -238,6 +238,9 @@ void Session::Hello(const Dict& args, Reply reply) {
     return End();
   }
   greeting_ = std::move(reply);
+  // A greeting without an answer can come before this one.
+  id_.clear();
+  profile_.reset();
   const std::string key = Text(args, "key");
   const std::string hash = key.empty() ? "" : HashKey(key);
   for (Profile* profile :
@@ -336,6 +339,9 @@ void Session::Ask(base::ScopedClosureRunner turn) {
 
 void Session::OnAnswer(Answer answer) {
   ClosePrompt();
+  if (!profile_) {
+    return End();
+  }
   if (!answer.given) {
     return std::move(greeting_).Run(base::unexpected("no_answer"));
   }
@@ -367,9 +373,7 @@ void Session::OnAnswer(Answer answer) {
 
 void Session::ClosePrompt() {
   if (prompt_) {
-    // The dialog can be on the stack.
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(prompt_));
+    Prompt::End(std::move(prompt_));
     turn_.RunAndReset();
   }
 }
@@ -478,6 +482,12 @@ std::vector<Control*> Session::Paused() const {
     }
   }
   return paused;
+}
+
+void Session::Lower() {
+  for (const auto& page : pages_) {
+    page.second->Fail(MayAct() ? "needs_full" : "needs_interact");
+  }
 }
 
 void Session::Continue() {

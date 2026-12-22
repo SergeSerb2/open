@@ -61,6 +61,8 @@ Control::Control(content::WebContents* contents)
 
 Control::~Control() {
   std::erase(Controls(), this);
+  // Nothing stays behind that waits for an answer.
+  Drop("no_answer");
 }
 
 Control& Control::For(content::WebContents* contents) {
@@ -87,7 +89,7 @@ Control* Control::ForWorker(content::BrowserContext* context,
 void Control::RefuseAll(const std::string& agent) {
   for (Control* control : Controls()) {
     if (control->agent_ == agent) {
-      control->Refuse("stopped");
+      control->Refuse("stopped");  // Runs no code of others. See Drop().
     }
   }
 }
@@ -192,7 +194,8 @@ bool Control::MustAsk(const Change& change) const {
 
 void Control::Ask(Change change, base::OnceCallback<void(bool)> done) {
   if (action_->refused) {
-    return std::move(done).Run(false);  // The person said no to this action.
+    // The person said no to this action.
+    return Later(base::BindOnce(std::move(done), false));
   }
   waiting_.push_back({std::move(change), std::move(done)});
   if (session_) {
@@ -235,8 +238,7 @@ void Control::ShowQuestion(base::ScopedClosureRunner turn) {
 }
 
 void Control::OnAnswer(Answer answer) {
-  // The dialog can be on the stack.
-  content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(prompt_));
+  Prompt::End(std::move(prompt_));
   turn_.RunAndReset();
   if (!answer.allowed) {
     return Refuse(answer.given ? "refused" : "no_answer");
@@ -254,7 +256,7 @@ void Control::OnAnswer(Answer answer) {
     if (MustAsk(item.change)) {
       left.push_back(std::move(item));
     } else {
-      std::move(item.done).Run(true);
+      Later(base::BindOnce(std::move(item.done), true));
     }
   }
   waiting_ = std::move(left);
@@ -279,8 +281,7 @@ void Control::Refuse(std::string code) {
 
 void Control::Drop(std::string code) {
   if (prompt_) {
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(prompt_));
+    Prompt::End(std::move(prompt_));
     turn_.RunAndReset();
   }
   if (waiting_.empty()) {
@@ -289,8 +290,9 @@ void Control::Drop(std::string code) {
   if (session_) {
     session_->SetRefusal(std::move(code));
   }
+  // An answer can close this tab, so it runs later.
   for (auto& item : std::exchange(waiting_, {})) {
-    std::move(item.done).Run(false);
+    Later(base::BindOnce(std::move(item.done), false));
   }
   for (auto& next : std::exchange(next_, {})) {
     Later(std::move(next));
@@ -334,8 +336,10 @@ void Control::DidStartNavigation(content::NavigationHandle* handle) {
 }
 
 void Control::ReadyToCommitNavigation(content::NavigationHandle* handle) {
-  // Page tools (WebMCP) are off for the person's own pages.
-  if (held() && !handle->IsSameDocument()) {
+  // Page tools (WebMCP) are off for the person's own pages, and for an agent
+  // that cannot use them.
+  if (held() && !handle->IsSameDocument() && session_ &&
+      session_->MayAct()) {
     handle->GetMutableRuntimeFeatureStateContext().SetWebMCPEnabled(true);
   }
 }

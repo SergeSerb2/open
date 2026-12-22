@@ -67,6 +67,13 @@ const ListValue& Items(const Dict& dict, std::string_view key) {
   return list ? *list : *empty;
 }
 
+// 0118 gives one dot, and Blink gives dots, for the text of a field that ever
+// was a password field, or that is for a code or a card.
+bool IsProtected(const Dict& node) {
+  const auto text = base::UTF8ToUTF16(Text(Child(node, "value"), "value"));
+  return !text.empty() && base::ContainsOnlyChars(text, u"\u2022");
+}
+
 std::string Node(int document, const Dict& node, std::string_view key) {
   return base::StrCat({base::NumberToString(document), ".",
                        base::NumberToString(node.FindInt(key).value_or(0))});
@@ -113,7 +120,7 @@ bool IsWebPage(const GURL& url) {
 class Page::Download : public content::DownloadManager::Observer,
                        public download::DownloadItem::Observer {
  public:
-  explicit Download(Page* page) : page_(page) {
+  explicit Download(Page* page) : page_(page->running_.GetWeakPtr()) {
     manager_.Observe(
         page->web_contents()->GetBrowserContext()->GetDownloadManager());
   }
@@ -123,8 +130,9 @@ class Page::Download : public content::DownloadManager::Observer,
  private:
   void OnDownloadCreated(content::DownloadManager*,
                          download::DownloadItem* item) override {
-    if (!started() && content::DownloadItemUtils::GetWebContents(item) ==
-                          page_->web_contents()) {
+    if (page_ && !started() &&
+        content::DownloadItemUtils::GetWebContents(item) ==
+            page_->web_contents()) {
       item_.Observe(item);
     }
   }
@@ -133,7 +141,9 @@ class Page::Download : public content::DownloadManager::Observer,
   }
 
   void OnDownloadUpdated(download::DownloadItem* item) override {
-    // Finish() and Fail() destroy this object.
+    if (!page_) {
+      return;
+    }
     if (item->IsDangerous()) {
       return page_->Fail("download_held");
     }
@@ -150,10 +160,14 @@ class Page::Download : public content::DownloadManager::Observer,
     }
   }
   void OnDownloadDestroyed(download::DownloadItem*) override {
-    page_->Fail("download_failed");
+    item_.Reset();
+    if (page_) {
+      page_->Fail("download_failed");
+    }
   }
 
-  const raw_ptr<Page> page_;
+  // Null after the command. This object lives a moment longer.
+  const base::WeakPtr<Page> page_;
   base::ScopedObservation<content::DownloadManager,
                           content::DownloadManager::Observer>
       manager_{this};
@@ -252,8 +266,8 @@ void Page::AgentHostClosed(content::DevToolsAgentHost*) {
 void Page::WebContentsDestroyed() {
   if (host_) {
     std::exchange(host_, nullptr)->DetachClient(this);
-    AgentHostClosed(nullptr);
   }
+  AgentHostClosed(nullptr);
 }
 
 void Page::PrimaryPageChanged(content::Page&) {
@@ -269,6 +283,9 @@ void Page::Handle(Dict message) {
       return;
     }
     Call call = std::move(found.mapped());
+    if (call.next.IsCancelled()) {
+      return;  // An answer to an earlier command.
+    }
     if (message.contains("error") && !call.error.empty()) {
       return Fail(std::move(call.error));
     }
@@ -413,8 +430,8 @@ void Page::Start(std::string command, Dict args) {
     Send("", "Network.getCookies",
          Dict().Set("urls", ListValue().Append(
                                 web_contents()->GetLastCommittedURL().spec())),
-         base::BindOnce(
-             [](base::WeakPtr<Page> page, Dict result) {
+         Then(
+             [](Page* page, Dict result) {
                ListValue cookies;
                for (const auto& item : Items(result, "cookies")) {
                  cookies.Append(Dict()
@@ -423,8 +440,7 @@ void Page::Start(std::string command, Dict args) {
                                          Text(item.GetDict(), "value")));
                }
                page->Finish(Dict().Set("cookies", std::move(cookies)));
-             },
-             running_.GetWeakPtr()));
+             }));
   } else if (command == "key") {
     std::string name = Text(args, "key");
     const bool shift = name.starts_with("Shift+");
@@ -453,13 +469,12 @@ void Page::Start(std::string command, Dict args) {
     } else if (command == "type") {
       Resolve(node, Then(&Page::Type, Text(args, "text")));
     } else if (command == "scroll") {
-      Resolve(node, base::BindOnce(
-                        [](base::WeakPtr<Page> page, Target control) {
+      Resolve(node, Then(
+                        [](Page* page, Target control) {
                           page->Script(control, "show", base::Value(),
                                        /*by_value=*/true,
                                        page->Then(&Page::Finish));
-                        },
-                        running_.GetWeakPtr()));
+                        }));
     } else if (command == "select") {
       Resolve(node, Then(&Page::Select, Items(args, "options").Clone()));
     } else if (command == "download") {
@@ -609,7 +624,7 @@ void Page::OnTree(size_t index, Dict result) {
     const bool drop = hidden.contains(Text(node, "nodeId")) ||
                       Text(Child(node, "role"), "value") == "InlineTextBox";
     Dict kept = Trim(node, number);
-    if (drop || Text(kept, "editable") == "plaintext") {
+    if (drop || Text(kept, "editable") == "plaintext" || IsProtected(node)) {
       // The text of a field is inside it. See `value`.
       for (const auto& child : Items(node, "childIds")) {
         hidden.insert(child.GetString());
@@ -631,8 +646,8 @@ void Page::OpenDocument(size_t index, base::OnceCallback<void(Target)> next) {
   const Frame& frame = frames_[index];
   Send(frame.session, "Page.createIsolatedWorld",
        Dict().Set("frameId", frame.id).Set("worldName", "OpenAgent"),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, std::string session,
+       Then(
+           [](Page* page, std::string session,
               base::OnceCallback<void(Target)> next, Dict world) {
              page->Send(
                  session, "Runtime.evaluate",
@@ -640,31 +655,30 @@ void Page::OpenDocument(size_t index, base::OnceCallback<void(Target)> next) {
                      .Set("expression", "document")
                      .Set("contextId",
                           world.FindInt("executionContextId").value_or(0)),
-                 base::BindOnce(
-                     [](std::string session,
+                 page->Then(
+                     [](Page*, std::string session,
                         base::OnceCallback<void(Target)> next, Dict result) {
                        std::move(next).Run(
                            {session,
                             Text(Child(result, "result"), "objectId")});
                      },
                      session, std::move(next)));
-           },
-           running_.GetWeakPtr(), frame.session, std::move(next)));
+           }, frame.session, std::move(next)));
 }
 
 // The agent is about to see where each control leads, so page.js notes it.
 void Page::MarkFrame(size_t index) {
   OpenDocument(index,
-               base::BindOnce(
-                   [](base::WeakPtr<Page> page, size_t index, Target document) {
+               Then(
+                   [](Page* page, size_t index, Target document) {
                      page->Script(document, "mark", base::Value(),
                                   /*by_value=*/true,
-                                  base::BindOnce(
-                                      [](base::WeakPtr<Page> page, size_t index,
-                                         Dict) { page->OnMarked(index); },
-                                      page, index));
-                   },
-                   running_.GetWeakPtr(), index));
+                                  page->Then(
+                                      [](Page* page, size_t index, Dict) {
+                                        page->OnMarked(index);
+                                      },
+                                      index));
+                   }, index));
 }
 
 void Page::OnMarked(size_t index) {
@@ -748,24 +762,25 @@ void Page::OnNode(Dict args, Dict result) {
   }
   const std::string node = Text(args, "node");
   const auto& found = nodes.front().GetDict();
-  if (!args.FindBool("read").value_or(false)) {
+  const bool read = args.FindBool("read").value_or(false);
+  if (read && found.FindBool("ignored").value_or(false)) {
+    return Fail("stale_ref");  // Nobody can see this field any more.
+  }
+  if (!read) {
     int id = 0;
     const auto dot = node.find('.');
     base::StringToInt(node.substr(0, dot), &id);
     return Finish(Trim(found, id));
   }
-  // Blink gives dots for a field that ever was a password field.
-  const auto text = base::UTF8ToUTF16(Text(Child(found, "value"), "value"));
-  if (!text.empty() && base::ContainsOnlyChars(text, u"\u2022")) {
+  if (IsProtected(found)) {
     return Fail("protected_field");
   }
-  Resolve(node, base::BindOnce(
-                    [](base::WeakPtr<Page> page, Target control) {
+  Resolve(node, Then(
+                    [](Page* page, Target control) {
                       page->Script(control, "value", base::Value(),
                                    /*by_value=*/true,
                                    page->Then(&Page::Finish));
-                    },
-                    running_.GetWeakPtr()));
+                    }));
 }
 
 void Page::Shoot(Dict metrics) {
@@ -781,11 +796,10 @@ void Page::Shoot(Dict metrics) {
                             .Set("width", width)
                             .Set("height", Number(view, "clientHeight"))
                             .Set("scale", std::min(1.0, 1024 / width))),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, Dict result) {
+       Then(
+           [](Page* page, Dict result) {
              page->Finish(Dict().Set("image", Text(result, "data")));
-           },
-           running_.GetWeakPtr()));
+           }));
 }
 
 // --- Acting ---
@@ -799,16 +813,16 @@ void Page::Resolve(const std::string& node,
   }
   Send(document->session, "Page.createIsolatedWorld",
        Dict().Set("frameId", document->frame).Set("worldName", "OpenAgent"),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, std::string session, int id,
+       Then(
+           [](Page* page, std::string session, int id,
               base::OnceCallback<void(Target)> next, Dict world) {
              page->Send(
                  session, "DOM.resolveNode",
                  Dict().Set("backendNodeId", id).Set(
                      "executionContextId",
                      world.FindInt("executionContextId").value_or(0)),
-                 base::BindOnce(
-                     [](std::string session,
+                 page->Then(
+                     [](Page*, std::string session,
                         base::OnceCallback<void(Target)> next, Dict result) {
                        std::move(next).Run(
                            {session,
@@ -816,8 +830,7 @@ void Page::Resolve(const std::string& node,
                      },
                      session, std::move(next)),
                  "stale_ref");
-           },
-           running_.GetWeakPtr(), document->session, id, std::move(next)),
+           }, document->session, id, std::move(next)),
        "stale_ref");
 }
 
@@ -835,8 +848,8 @@ void Page::Script(const Target& on,
                     .Append(Dict().Set("value", command))
                     .Append(Dict().Set("value", std::move(argument))))
            .Set("returnByValue", by_value),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, bool by_value, Next next,
+       Then(
+           [](Page* page, bool by_value, Next next,
               Dict result) {
              auto* object = result.FindDict("result");
              if (!object || result.contains("exceptionDetails")) {
@@ -850,21 +863,19 @@ void Page::Script(const Target& on,
              }
              auto* value = object->FindDict("value");
              std::move(next).Run(value ? std::move(*value) : Dict());
-           },
-           running_.GetWeakPtr(), by_value, std::move(next)));
+           }, by_value, std::move(next)));
 }
 
 void Page::Click(Button button, Target control) {
   Script(control, download_ ? "download" : "click", base::Value(),
          /*by_value=*/false,
-         base::BindOnce(
-             [](base::WeakPtr<Page> page, Button button, Target control,
+         Then(
+             [](Page* page, Button button, Target control,
                 Dict aim) {
                page->Send(control.session, "DOM.getContentQuads",
                           Dict().Set("objectId", Text(aim, "objectId")),
                           page->Then(&Page::Aim, button, control), "hidden");
-             },
-             running_.GetWeakPtr(), button, control));
+             }, button, control));
 }
 
 void Page::Aim(Button button, Target control, Dict quads) {
@@ -874,13 +885,12 @@ void Page::Aim(Button button, Target control, Dict quads) {
   }
   // The page notices the pointer before the press.
   Watch("clicked ", control,
-        base::BindOnce(
-            [](base::WeakPtr<Page> page, Button button, Target control,
+        Then(
+            [](Page* page, Button button, Target control,
                gfx::PointF at) {
               page->aim_until_ = base::TimeTicks::Now() + base::Seconds(1);
               page->Point(button, control, at);
-            },
-            running_.GetWeakPtr(), button, control, *at));
+            }, button, control, *at));
 }
 
 // The frame's own session takes the frame's own coordinates. The browser finds
@@ -888,14 +898,13 @@ void Page::Aim(Button button, Target control, Dict quads) {
 // than the scroll. So press only when the pointer has arrived.
 void Page::Point(Button button, Target control, gfx::PointF at) {
   Mouse(control.session, "mouseMoved", at, Dict(),
-        base::BindOnce(
-            [](base::WeakPtr<Page> page, Button button, Target control,
+        Then(
+            [](Page* page, Button button, Target control,
                gfx::PointF at, Dict) {
               page->Script(control, "over", base::Value(true),
                            /*by_value=*/true,
                            page->Then(&Page::OnPointed, button, control, at));
-            },
-            running_.GetWeakPtr(), button, control, at));
+            }, button, control, at));
 }
 
 void Page::OnPointed(Button button, Target control, gfx::PointF at, Dict over) {
@@ -904,8 +913,8 @@ void Page::OnPointed(Button button, Target control, gfx::PointF at, Dict over) {
     return Send(
         control.session, "Accessibility.getPartialAXTree",
         Dict().Set("objectId", control.object).Set("fetchRelatives", false),
-        base::BindOnce(
-            [](base::WeakPtr<Page> page, Button button, Target control,
+        Then(
+            [](Page* page, Button button, Target control,
                gfx::PointF at, Dict over, Dict tree) {
               for (const auto& node : Items(tree, "nodes")) {
                 over.EnsureList("names")->Insert(
@@ -916,8 +925,7 @@ void Page::OnPointed(Button button, Target control, gfx::PointF at, Dict over) {
                   page->Judge("click ", "clicked ", over, /*enter=*/false),
                   page->Then(&Page::Press, button, control.session, at, 0),
                   page->Then(&Page::Click, button, control));
-            },
-            running_.GetWeakPtr(), button, control, at, std::move(over)),
+            }, button, control, at, std::move(over)),
         "stale_ref");
   }
   if (base::TimeTicks::Now() > aim_until_) {
@@ -946,12 +954,11 @@ void Page::Press(Button button, std::string session, gfx::PointF at, int step) {
         Dict()
             .Set("button", button.right ? "right" : "left")
             .Set("clickCount", step / 2 + 1),
-        base::BindOnce(
-            [](base::WeakPtr<Page> page, Button button, std::string session,
+        Then(
+            [](Page* page, Button button, std::string session,
                gfx::PointF at, int step, Dict) {
               page->Press(button, session, at, step);
-            },
-            running_.GetWeakPtr(), button, session, at, step + 1));
+            }, button, session, at, step + 1));
 }
 
 void Page::Mouse(const std::string& session,
@@ -970,8 +977,8 @@ void Page::Watch(std::string_view done,
                  Target control,
                  base::OnceClosure next) {
   Script(control, "facts", base::Value(), /*by_value=*/true,
-         base::BindOnce(
-             [](base::WeakPtr<Page> page, std::string done,
+         Then(
+             [](Page* page, std::string done,
                 base::OnceClosure next, Dict facts) {
                const Step step = page->Judge("", done, facts, /*enter=*/false);
                if (step.field) {
@@ -981,8 +988,7 @@ void Page::Watch(std::string_view done,
                                        /*approved=*/false);
                }
                std::move(next).Run();
-             },
-             running_.GetWeakPtr(), std::string(done), std::move(next)));
+             }, std::string(done), std::move(next)));
 }
 
 Page::Step Page::Judge(std::string_view ask,
@@ -1103,13 +1109,12 @@ void Page::Decide(Step step, base::OnceClosure next, base::OnceClosure again) {
   question.text.push_back(step.reason);
   std::ranges::move(control().TypedText(), std::back_inserter(question.text));
   AskPerson(std::move(question),
-            base::BindOnce(
-                [](base::WeakPtr<Page> page, Step step, base::OnceClosure again,
+            Then(
+                [](Page* page, Step step, base::OnceClosure again,
                    Answer) {
                   page->allowed_ = std::move(step);
                   std::move(again).Run();
-                },
-                running_.GetWeakPtr(), std::move(step), std::move(again)));
+                }, std::move(step), std::move(again)));
 }
 
 void Page::AskPerson(Question question, base::OnceCallback<void(Answer)> next) {
@@ -1148,9 +1153,7 @@ void Page::OnAnswer(base::OnceCallback<void(Answer)> next, Answer answer) {
 void Page::ClosePrompt() {
   asking_ = false;
   if (prompt_) {
-    // The dialog can be on the stack.
-    content::GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE,
-                                                   std::move(prompt_));
+    Prompt::End(std::move(prompt_));
     turn_.RunAndReset();
   }
 }
@@ -1158,25 +1161,24 @@ void Page::ClosePrompt() {
 void Page::Select(ListValue options, Target control) {
   // An option can say "Delete".
   Script(control, "facts", base::Value(options.Clone()), /*by_value=*/true,
-         base::BindOnce(
-             [](base::WeakPtr<Page> page, ListValue options, Target control,
+         Then(
+             [](Page* page, ListValue options, Target control,
                 Dict facts) {
                auto again = page->Then(&Page::Select, options.Clone(), control);
                page->Decide(
                    page->Judge("choose an option in ", "chose an option in ",
                                facts, /*enter=*/false),
-                   base::BindOnce(
-                       [](base::WeakPtr<Page> page, ListValue options,
+                   page->Then(
+                       [](Page* page, ListValue options,
                           Target control) {
                          page->Script(control, "select",
                                       base::Value(std::move(options)),
                                       /*by_value=*/true,
                                       page->Then(&Page::Settle));
                        },
-                       page, std::move(options), control),
+                       std::move(options), control),
                    std::move(again));
-             },
-             running_.GetWeakPtr(), std::move(options), control));
+             }, std::move(options), control));
 }
 
 void Page::Type(std::string text, Target control) {
@@ -1187,8 +1189,8 @@ void Page::Type(std::string text, Target control) {
 void Page::Focus(std::string text, Target control) {
   this->control().AddTyped(text);
   Script(control, "type", base::Value(text), /*by_value=*/true,
-         base::BindOnce(
-             [](base::WeakPtr<Page> page, std::string text, std::string session,
+         Then(
+             [](Page* page, std::string text, std::string session,
                 Dict result) {
                if (result.FindBool("ok").value_or(false)) {
                  return page->Settle(Dict());  // A date has no text to select.
@@ -1199,8 +1201,7 @@ void Page::Focus(std::string text, Target control) {
                               .Set("commands",
                                    ListValue().Append("selectAll")),
                           page->Then(&Page::Insert, text, session));
-             },
-             running_.GetWeakPtr(), text, control.session));
+             }, text, control.session));
 }
 
 // Replaces the selected text as an input method would.
@@ -1223,14 +1224,13 @@ void Page::FindFocus(std::string name, int modifiers) {
     return Fail("covered");
   }
   OpenDocument(frame - frames_.begin(),
-               base::BindOnce(
-                   [](base::WeakPtr<Page> page, std::string name, int modifiers,
+               Then(
+                   [](Page* page, std::string name, int modifiers,
                       Target document) {
                      page->Script(document, "focus", base::Value(name),
                                   /*by_value=*/true,
                                   page->Then(&Page::OnFocus, name, modifiers));
-                   },
-                   running_.GetWeakPtr(), name, modifiers));
+                   }, name, modifiers));
 }
 
 void Page::OnFocus(std::string name, int modifiers, Dict facts) {
@@ -1273,12 +1273,11 @@ void Page::Key(const std::string& session, std::string name, int modifiers) {
   }
   pressing_ = true;
   Send(session, "Input.dispatchKeyEvent", std::move(event),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, std::string session, Dict up, Dict) {
+       Then(
+           [](Page* page, std::string session, Dict up, Dict) {
              page->Send(session, "Input.dispatchKeyEvent", std::move(up),
                         page->Then(&Page::Done));
-           },
-           running_.GetWeakPtr(), session, std::move(up)));
+           }, session, std::move(up)));
 }
 
 void Page::Scroll(Dict args) {
@@ -1290,23 +1289,22 @@ void Page::Scroll(Dict args) {
     return;
   }
   // Turn the wheel over this control, to scroll the list that holds it.
-  Resolve(node, base::BindOnce(
-                    [](base::WeakPtr<Page> page, std::string to,
+  Resolve(node, Then(
+                    [](Page* page, std::string to,
                        Target control) {
                       page->Send(
                           control.session, "DOM.getContentQuads",
                           Dict().Set("objectId", control.object),
-                          base::BindOnce(
-                              [](base::WeakPtr<Page> page, std::string to,
+                          page->Then(
+                              [](Page* page, std::string to,
                                  Target control, Dict quads) {
                                 page->Send("", "Page.getLayoutMetrics", Dict(),
                                            page->Then(&Page::Wheel, to, control,
                                                       std::move(quads)));
                               },
-                              page, to, control),
+                              to, control),
                           "hidden");
-                    },
-                    running_.GetWeakPtr(), to));
+                    }, to));
 }
 
 void Page::Wheel(std::string to, Target over, Dict quads, Dict metrics) {
@@ -1398,12 +1396,11 @@ void Page::SetFiles(const std::vector<ui::SelectedFileInfo>& files) {
        Dict()
            .Set("objectId", field_.object)
            .Set("files", std::move(paths)),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, Dict) {
+       Then(
+           [](Page* page, Dict) {
              page->Script(page->field_, "files", base::Value(),
                           /*by_value=*/true, page->Then(&Page::Settle));
-           },
-           running_.GetWeakPtr()),
+           }),
        "stale_ref");
 }
 
@@ -1471,16 +1468,15 @@ void Page::CallTool(std::string id, base::Value input) {
         base::StrCat({"Allow this tool on ", site, " for this session"});
   }
   AskPerson(std::move(question),
-            base::BindOnce(
-                [](base::WeakPtr<Page> page, std::string grant, std::string id,
+            Then(
+                [](Page* page, std::string grant, std::string id,
                    base::Value input, Answer answer) {
                   auto* session = page->control().session();
                   if (answer.remember && session) {
                     session->Allow(grant);
                   }
                   page->StartTool(std::move(id), std::move(input));
-                },
-                running_.GetWeakPtr(), grant, std::move(id),
+                }, grant, std::move(id),
                 std::move(input)));
 }
 
@@ -1497,11 +1493,10 @@ void Page::StartTool(std::string id, base::Value input) {
            .Set("frameId", Text(tool->second, "frameId"))
            .Set("toolId", id)
            .Set("input", std::move(input)),
-       base::BindOnce(
-           [](base::WeakPtr<Page> page, Dict started) {
+       Then(
+           [](Page* page, Dict started) {
              page->invocation_ = Text(started, "invocationId");
-           },
-           running_.GetWeakPtr()),
+           }),
        "no_page_tool");
 }
 

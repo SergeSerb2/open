@@ -52,6 +52,9 @@ class Session {
   const std::string& id() const { return id_; }
   const std::string& name() const { return name_; }
   bool allowed() const { return allowed_; }
+  bool MayAct() const { return profile_ && level() > Level::kRead; }
+  // The person gave a lower level. Ends what still runs.
+  void Lower();
   bool WorksIn(const std::string& space) const;
   bool WorksOn(tabs::TabInterface* tab) const;
   bool InScope(tabs::TabInterface* tab) const;

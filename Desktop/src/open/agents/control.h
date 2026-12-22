@@ -96,8 +96,8 @@ class Control : public content::WebContentsObserver,
   std::vector<std::string> TypedText() const;
 
   bool MustAsk(const Change& change) const;
-  // Runs `done` with the person's answer. Nothing runs it if the tab goes away,
-  // so a request must hold no other way out.
+  // Runs `done` later with the person's answer, or with false if the tab or its
+  // page goes away. A request must hold no other way out.
   void Ask(Change change, base::OnceCallback<void(bool)> done);
   bool asking() const { return !waiting_.empty(); }
   void WhenAnswered(base::OnceClosure next);
