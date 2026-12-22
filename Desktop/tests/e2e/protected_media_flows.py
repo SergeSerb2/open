@@ -146,10 +146,10 @@ class UpdateService:
 class Page:
     """One tab on a local site. localhost and 127.0.0.1 are two secure sites."""
 
-    def __init__(self, browser, window, fixtures, host):
+    def __init__(self, browser, window, fixtures, host, tab=None):
         self.browser, self.window = browser, window
         self.url = f"http://{host}:{fixtures.port}/p/protected"
-        self.tab = browser.call("tab.open", window=window, url=self.url)["tab"]
+        self.tab = tab or browser.call("tab.open", window=window, url=self.url)["tab"]
         browser.wait_for_load(self.tab, expected_url=self.url)
 
     def eval(self, js):
@@ -371,6 +371,49 @@ class ProtectedMediaFlows(Flows):
             page = Page(browser, self.private_window(browser, window), fixtures, "localhost")
             assert page.answer() == "NotSupportedError"
             page.prompt()
+
+    def check_small_windows(self):
+        """A popup shows the prompt. Picture-in-picture refuses without one."""
+        with self.start("protected-media-windows") as (browser, fixtures, window, _, _):
+            opener = Page(browser, window, fixtures, "localhost")
+
+            def click(script):
+                """Runs the script in a real click and returns the window that it opens."""
+                before = {item["id"] for item in browser.call("window.list")}
+                opener.eval("document.body.innerHTML = '<button id=\"b\">open</button>';"
+                            "document.querySelector('#b').onclick = async () => {" + script + "}; true")
+                browser.call("input.click", window=window, target={"tab": opener.tab, "selector": "#b"})
+                return wait_until(lambda: [item for item in browser.call("window.list")
+                                           if item["id"] not in before and item["active_tab"]],
+                                  what="small window")[0]
+
+            address = opener.url.replace("localhost", "127.0.0.1")
+            small = click(f"window.open('{address}', '', 'popup,width=500,height=400')")
+            assert small["kind"] == "popup", small
+            popup = Page(browser, small["id"], fixtures, "127.0.0.1", tab=small["active_tab"])
+            assert popup.answer() == "NotSupportedError"
+            assert popup.prompt()["buttons"] == ["Allow", "Not now"]
+            popup.respond("cancel")
+            popup.no_prompt()
+            # The window goes away with its prompt open.
+            popup.browser.call("site_control.set_permission", tab=popup.tab,
+                               permission="protected-media", state="allow")
+            popup.prompt()
+            browser.call("window.close", window=small["id"])
+            wait_until(lambda: small["id"] not in {item["id"] for item in browser.call("window.list")},
+                       what="closed popup")
+
+            small = click("const pip = await documentPictureInPicture.requestWindow();"
+                          "pip.navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{"
+                          "initDataTypes: ['cenc'], videoCapabilities: [{"
+                          f"contentType: {json.dumps(MP4)}, robustness: 'SW_SECURE_CRYPTO'}}]}}])"
+                          ".then(() => 'granted', error => error.name)"
+                          ".then(answer => document.documentElement.dataset.answer = answer);")
+            assert wait_until(lambda: opener.eval("document.documentElement.dataset.answer"),
+                              what="answer in picture-in-picture") == "NotSupportedError"
+            time.sleep(1)
+            state = browser.call("protected_media.state", tab=small["active_tab"])
+            assert not state["prompt"]["visible"], state
 
     def check_direct_request(self):
         """Without the test service, the request goes to Google and to nobody else."""

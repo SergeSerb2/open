@@ -1,0 +1,38 @@
+--- a/ui/views/cocoa/drag_drop_client_mac.mm
++++ b/ui/views/cocoa/drag_drop_client_mac.mm
+@@ -10,6 +10,7 @@
+ #import "components/remote_cocoa/app_shim/bridged_content_view.h"
+ #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "components/remote_cocoa/app_shim/window_move_loop.h"
++#include "ui/base/clipboard/clipboard_format_type.h"
+ #include "ui/base/cocoa/drag_coordinator.h"
+ #include "ui/base/dragdrop/drag_drop_types.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+@@ -94,6 +95,16 @@ void DragDropClientMac::StartDragAndDrop(
+       NSMakeRect(event.locationInWindow.x - image.size.width / 2,
+                  event.locationInWindow.y - image.size.height / 4,
+                  image.size.width, image.size.height);
++  // Open drags sidebar tabs with this type. The page showed the row under the
++  // pointer until now, so the image takes over at the same place.
++  const bool is_tab_drag = exchange_data_->HasCustomFormat(
++      ui::ClipboardFormatType::DataTransferCustomType());
++  if (is_tab_drag) {
++    const gfx::Vector2d pointer = provider_mac.GetDragImageOffset();
++    dragging_frame.origin.x = event.locationInWindow.x - pointer.x();
++    dragging_frame.origin.y =
++        event.locationInWindow.y - image.size.height + pointer.y();
++  }
+   for (NSUInteger i = 0; i < drag_items.count; ++i) {
+     if (i == 0) {
+       [drag_items[i] setDraggingFrame:dragging_frame contents:image];
+@@ -113,6 +124,10 @@ void DragDropClientMac::StartDragAndDrop(
+     // FB24907244.) In that case, bail.
+     return;
+   }
++  if (is_tab_drag) {
++    // A drop outside all windows opens a window there, so nothing slides back.
++    session.animatesToStartingPositionsOnCancelOrFail = NO;
++  }
+ 
+   // Since Drag and drop is asynchronous on the Mac, spin a nested run loop for
+   // consistency with other platforms.

@@ -43,6 +43,16 @@ source_set("ui") {
   ]
 }
 
+# The page's drop hook uses this file, so it must not depend on that code.
+source_set("sidebar_drop") {
+  public = [ "sidebar_drop.h" ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+  ]
+}
+
 config("sparkle_headers") {
   include_dirs = [ "third_party" ]
 }
@@ -71,6 +81,7 @@ source_set("updates") {
       "AppKit.framework",
       "Foundation.framework",
       "Security.framework",
+      "ServiceManagement.framework",
     ]
   }
 }
@@ -80,6 +91,13 @@ source_set("updates") {
 source_set("menu_bar_header") {
   public = [ "menu_bar.h" ]
   public_deps = [ "//ui/gfx:native_ui_types" ]
+}
+
+# Declarations only. //chrome/browser defines them and depends on :tab_actions,
+# which calls them.
+source_set("agents_header") {
+  public = [ "agents/agents.h" ]
+  public_deps = [ "//base" ]
 }
 
 source_set("surfaces") {
@@ -210,13 +228,16 @@ source_set("tab_actions") {
     "//sql",
   ]
   deps = [
+    ":agents_header",
     "//base:i18n",
     "//chrome/browser/history",
     "//chrome/browser/lifetime",
     "//chrome/browser/media/webrtc",
+    "//chrome/browser/performance_manager",
     "//chrome/browser/prefs:util",
     "//chrome/browser/ui:browser_tabrestore",
     "//components/download/public/common:public",
+    "//components/keyed_service/core",
     "//components/performance_manager",
     "//components/url_formatter",
     "//chrome/common",
@@ -241,9 +262,12 @@ source_set("tab_actions") {
     "//ui/base",
     "//chrome/app:command_ids",
     "//third_party/blink/public/common",
+    "//third_party/blink/public/mojom:mojom_core_headers",
     "//ui/events:events_base",
     "//ui/base/idle",
     "//net",
+    "//ui/gfx",
+    "//ui/gfx/codec",
     "//ui/gfx/geometry",
   ]
   if (is_mac) {

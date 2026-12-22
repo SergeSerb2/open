@@ -376,6 +376,16 @@ void SpaceLock::Complete(base::WeakPtr<Window> window,
   const bool current = !spaces.closing() && state.waiting_for == id;
   state.waiting_for.clear();
   if (result == SpaceAuthResult::kVerified && current) {
+    // Nobody could use these tabs until now, so they are not old.
+    for (auto* other : GetAllBrowserWindowInterfaces()) {
+      const auto* locked = WindowSpaces::MaybeFrom(other);
+      if (!locked || other->GetProfile() != profile_)
+        continue;
+      for (auto* tab : *other->GetTabStripModel()) {
+        if (auto& data = OpenTabData::From(tab); data.Locked(*locked))
+          data.Use(tab);
+      }
+    }
     for (const auto [key, value] : profile_->GetPrefs()->GetDict(kProtected))
       unlocked_.insert(key);
     if (disable)

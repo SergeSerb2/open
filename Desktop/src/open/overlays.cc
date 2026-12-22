@@ -72,6 +72,7 @@
 #include "open/space_routing.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
+#include "open/tab_drag.h"
 #include "open/urlbar.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom.h"
@@ -1281,6 +1282,18 @@ class Host : public views::View,
     reveal.SetHold(Hold::kUserShow, false);
     reveal.SetHold(Hold::kHover, false);
   }
+  void DragOut(std::vector<std::string> ids,
+               mojom::DragPicturePtr picture,
+               base::OnceCallback<void(mojom::DragEnd)> done) override {
+    open_desktop::DragOut(view_, std::move(ids), std::move(picture),
+                          std::move(done));
+  }
+  mojom::DragOfferPtr CurrentDrag() override {
+    return open_desktop::CurrentDrag(view_);
+  }
+  std::string OpenDropped(const MoveTarget& target) override {
+    return open_desktop::OpenDropped(view_, target);
+  }
   void SyncZOrder() {
     if (!view_)
       return;
@@ -1950,6 +1963,8 @@ Panels* GetPanels(Window* window) {
 
 void PinPopover(BrowserView* view, PopoverOwner owner, bool pinned) {
   auto* host = Get(view);
+  if (!host)
+    return;  // Popups and web app windows have no sidebar to keep open.
   if (pinned)
     host->popover_holds_.insert(owner);
   else

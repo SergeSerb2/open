@@ -28,8 +28,10 @@ start; About still checks.
    a leave prompt can stop it.
 2. When nothing can stop the exit any more, `updates_mac.mm` checks the waiting
    update again. If one byte changed, it drops the update.
-3. Sparkle takes over the start of the new version, and Chromium's own relaunch
-   is switched off. Two starts would race the swap.
+3. One owner starts the app. If Sparkle confirms within 10 seconds, Sparkle
+   does it, and Chromium's own relaunch is switched off. If not, Chromium does
+   it. The updater then locks the app and stops Sparkle's installer, so that a
+   late installer cannot swap the app or start it a second time.
 4. Chromium's `kWasRestarted` stays set, so the next start restores the session.
 
 A normal quit installs the waiting update too, but does not start the app.
@@ -49,6 +51,24 @@ cause. It is a guess, not a proof: we do not have the reporter's Mac.
 Our updater checks the waiting app as deep as `codesign --verify --deep
 --strict`, against the requirement of the running app: when the update gets
 ready, again at the exit, and once more in the new version.
+
+## The lock
+
+Sparkle's installer is a separate process. It swaps the app as soon as the app
+has gone, also after a crash, and Sparkle has no way to hold it back. So a check
+at the exit is not enough. The updater locks the installed app instead: it sets
+the access rule `everyone deny delete` on the app's folder. macOS then refuses
+to move, swap or delete the app, whoever tries.
+
+| Moment | Lock |
+| --- | --- |
+| Before Sparkle starts its installer | On |
+| Our check passed, the update is ready | Off |
+| Our check failed, or the app crashed before its end | Stays on |
+| The next check reads the feed: no installer runs any more | Off, and the old unpacked app is deleted |
+
+The rule lives on the disk. It holds after a crash, a force quit and a shutdown.
+See it with `ls -lde "/Applications/Open Desktop.app"`.
 
 ## Do this once
 
@@ -108,6 +128,16 @@ A clean result means that the patches apply, not that the browser compiles.
 
 ## Known limits
 
+- After a crash during our check or after a refused update, Finder does not delete
+  the app, or asks for a password, until the next check. `chmod -N` on the app also
+  removes the lock.
+- A waiting update passed our check already. If something damages it later and
+  the app then crashes, the installer swaps it. The new version finds the damage
+  at its first start and says so.
+- If the swap itself fails after Sparkle took over the restart, the old app
+  stays, but nobody starts it.
+- Only the macOS user who owns the app can update it. Others are asked to move
+  it, which makes their own copy.
 - While an update waits, Open Desktop does not look for a newer one. The
   person gets the newer one after the next start.
 - If the app and the home folder are on different disks, the swap can take

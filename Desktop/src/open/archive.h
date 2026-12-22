@@ -1,6 +1,7 @@
 #ifndef OPEN_ARCHIVE_H_
 #define OPEN_ARCHIVE_H_
 
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -16,7 +17,6 @@
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "base/timer/wall_clock_timer.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "components/history/core/browser/history_service.h"
@@ -43,7 +43,8 @@ inline constexpr int kArchiveHours[] = {0, 12, 24, 7 * 24, 30 * 24};
 inline constexpr char kArchiveNotedPref[] = "open.archive.noted";
 
 // Keeps the closed tabs of one profile, and closes the tabs that nobody used
-// for a while. A tab that is open is never in the Archive.
+// for a while. An entry stays when its tab opens again, so no crash can lose the
+// tab. It is hidden while the tab is open and replaced when the tab closes.
 class Archive : public base::SupportsUserData::Data,
                 public ProfileObserver,
                 public TabStripModelObserver,
@@ -51,7 +52,8 @@ class Archive : public base::SupportsUserData::Data,
                 public history::HistoryServiceObserver,
                 public sessions::TabRestoreServiceObserver {
  public:
-  // Null for private and guest windows, which never write to the Archive.
+  // Null for private and guest windows, which never write to the Archive, and
+  // for a profile that is going away.
   static Archive* For(Profile* profile);
 
   explicit Archive(Profile* profile);
@@ -64,8 +66,15 @@ class Archive : public base::SupportsUserData::Data,
   void Watch(BrowserWindowInterface* window);
   // These tabs are about to close because a person cleared the Space.
   void Clearing(const Panes& tabs);
-  // Why this tab stays in the sidebar at any age, or an empty string.
+  // The one rule for a tab that is in use: why it stays in the sidebar at any
+  // age, or an empty string. The answer right before the close decides.
   static std::string_view Keeps(tabs::TabInterface* tab);
+  // Another device archived this tab, and it closes here too.
+  void File(tabs::TabInterface* tab, ArchiveReason reason);
+  // The reasons of the tabs that are in the Archive.
+  using Reasons = std::map<std::string, ArchiveReason>;
+  void FindReasons(std::vector<std::string> ids,
+                   base::OnceCallback<void(Reasons)> done);
 
   void Query(ArchiveQuery query,
              BrowserWindowInterface* window,
@@ -74,8 +83,11 @@ class Archive : public base::SupportsUserData::Data,
     int count = 0;
     // Their Space is gone, so the caller must choose one.
     std::vector<std::string> homeless;
+    // Nothing in the entry can be opened. It stays in the Archive.
+    std::vector<std::string> damaged;
   };
-  // Puts tabs back where they were, or at the top of `space` if it is set.
+  // Puts tabs back where they were, or at the top of `space` if it is set. They
+  // open in `window` if it has their Space, or else in one that does.
   void Restore(BrowserWindowInterface* window,
                std::vector<std::string> ids,
                std::string space,
@@ -86,6 +98,8 @@ class Archive : public base::SupportsUserData::Data,
              base::Time begin,
              base::OnceClosure done);
   void ForgetSite(const std::string& domain);
+  // Clear Data for browsing history.
+  void ForgetHistory(base::Time begin, base::Time end, base::OnceClosure done);
   // A person removed a recently closed tab or window.
   void ForgetClosedEntry(SessionID id);
 
@@ -94,8 +108,9 @@ class Archive : public base::SupportsUserData::Data,
   bool HasNote() const { return !more_ && writing_.empty() && !note_.empty(); }
   std::vector<std::string> TakeNote();
 
-  // Moves the clock forward and does what is due.
-  void AdvanceForTesting(base::TimeDelta delta);
+  // Lets time pass and does what is due. With `jump`, somebody set the clock
+  // instead.
+  void AdvanceForTesting(base::TimeDelta delta, bool jump);
 
   // base::PowerSuspendObserver
   void OnSuspend() override;
@@ -119,11 +134,17 @@ class Archive : public base::SupportsUserData::Data,
   ArchiveEntry Capture(tabs::TabInterface* tab, ArchiveReason reason);
   void Opened(tabs::TabInterface* tab);
   std::vector<std::string> LockedSpaces(BrowserWindowInterface* window);
+  Panes OpenTabs() const;
   // Looks at the tabs after `delay`, and not before the quiet time is over.
   void WaitFor(base::TimeDelta delay);
+  void StartQuiet();
+  // Keeps the age of the tabs when the wall clock was set.
+  void FollowClock();
   // True if these panes can go now. Otherwise lowers `when` to the time to
   // look again.
-  bool Due(const Panes& panes, base::Time* when) const;
+  bool Due(const Panes& panes,
+           const std::set<content::WebContents*>& downloading,
+           base::Time* when) const;
   void Sweep();
   void Written(std::vector<std::vector<tabs::TabHandle>> groups,
                base::TimeDelta next,
@@ -133,30 +154,35 @@ class Archive : public base::SupportsUserData::Data,
               bool select,
               base::OnceCallback<void(Restored)> done,
               std::vector<ArchiveEntry> entries);
+  // `window`, or another one that can show `space`. Null if there is none.
+  BrowserWindowInterface* WindowFor(BrowserWindowInterface* window,
+                                    const std::string& space) const;
+  // Null if nothing in the entry can be opened.
   tabs::TabInterface* Reopen(BrowserWindowInterface* window,
                              const ArchiveEntry& entry,
                              const std::string& space);
+  // Call this right before the database removes entries, and pass it the result.
+  base::OnceCallback<void(std::vector<std::string>)> Removing();
   // A tab that left the Archive must not come back with Cmd+Shift+T.
   void Removed(std::vector<std::string> ids);
   void ForgetClosed(const std::vector<std::string>& ids);
-  void DropReopened();
 
   const raw_ptr<Profile> profile_;
   base::SequenceBound<ArchiveDatabase> database_;
   PrefChangeRegistrar prefs_;
-  base::WallClockTimer sweep_;
-  // Nothing leaves the sidebar before this time.
-  base::Time quiet_until_;
+  base::OneShotTimer sweep_;
+  // Nothing leaves the sidebar before this time. Nobody can set this clock.
+  base::TimeTicks quiet_until_;
+  // UseClock() and the ticks at the same moment. They move together unless
+  // somebody sets the clock.
+  base::Time clock_;
+  base::TimeTicks clock_ticks_;
   // Tabs that are on their way to the database. One that is used or moved in
   // the meantime leaves this set and stays open.
   std::set<std::string> writing_;
   // Tabs that the Archive is closing now.
   std::set<std::string> closing_;
   std::set<std::string> clearing_;
-  // Open tabs whose entries still exist. Deleting an entry waits until the
-  // session file has the tab, so a crash cannot lose it.
-  std::set<std::string> reopened_;
-  base::OneShotTimer drop_reopened_;
   // Removed before the recently closed tabs were loaded.
   std::set<std::string> forget_closed_;
   // The last sweep left some tabs for the next one.

@@ -177,6 +177,23 @@ struct MoveTarget {
   bool before;
 };
 
+// The dragged row on screen: the pointer in the page, and in the row.
+struct DragPicture {
+  double x;
+  double y;
+  double grab_x;
+  double grab_y;
+  double width;
+  double height;
+};
+
+// The tabs, the split (its first pane) or the folder of the drag under way.
+struct DragOffer {
+  array<string> ids;
+  bool folder;
+  bool split;
+};
+
 interface SidebarPage {
   ShowSidebar(SidebarModel model);
   SetImplicitHover(bool hovered);
@@ -187,6 +204,8 @@ interface SidebarPage {
   BeginTabEdit(string id, bool new_folder);
   EditTab(string id, string text, bool commit) => (bool accepted);
   GetRowBounds() => (array<SidebarRegion>? rows);
+  // Moves the selected tabs one place in their list, and says so.
+  MoveSelected(bool down);
 
   // Space pager. `pages` holds only the pages that changed; `essentials` is
   // null when no group changed. A ShowSidebar call always follows.
@@ -195,6 +214,10 @@ interface SidebarPage {
 
 // Page states that keep the Compact Mode sidebar open.
 enum SidebarHold { kPopup, kRenaming, kDragging };
+
+// How a system drag ended. The reply can overtake the drop event, which comes
+// on another pipe, so kDropped tells the page to wait for that event.
+enum DragEnd { kBack, kMoved, kDropped };
 
 // Only the WebContents embedded in the vertical strip can bind this endpoint.
 interface Sidebar {
@@ -210,6 +233,13 @@ interface Sidebar {
   Move(string id, string space_id);
   // Moves any set of tabs, or one folder. Returns why they cannot move.
   MoveItems(array<string> ids, MoveTarget target) => (string? error);
+  // Opens the links, text or files of the drop that the page just received.
+  OpenDropped(MoveTarget target) => (string? error);
+  // The pointer left the sidebar with these items: a system drag takes over.
+  // Replies at its end.
+  DragOut(array<string> ids, DragPicture picture) => (DragEnd end);
+  // Null without a drag of tabs, or when this window cannot take it.
+  GetDrag() => (DragOffer? offer);
   NewTab();
   DismissUrlbar();
   CloseUnpinned();

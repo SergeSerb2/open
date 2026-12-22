@@ -29,6 +29,11 @@ privacy = {
 }
 
 
+# The plists that carry our identity. Sparkle in our framework has its own.
+OWN = [app / "Contents", framework / "Resources",
+       *(helper / "Contents" for helper in (framework / "Helpers").glob("*.app"))]
+
+
 def write(path, data):
     path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
 
@@ -86,14 +91,15 @@ def verify():
     if sparkle.exists() != bool(updates) or (updates and (sparkle / "Versions/Current").readlink() != Path("B")):
         sys.exit("Sparkle does not match the update settings")
     icons = 0
-    for file in app.rglob("Info.plist"):
+    for contents in OWN:
+        file = contents / "Info.plist"
         data = plistlib.loads(file.read_bytes())
         if not data.get("CFBundleDisplayName", product).startswith(product):
             sys.exit(f"Wrong display name: {file}")
         if "CFBundleIconName" in data or "CFBundleIcons" in data:
             sys.exit(f"Icon override: {file}")
         if "CFBundleIconFile" in data:
-            if (file.parent / "Resources" / data["CFBundleIconFile"]).read_bytes() != artwork.read_bytes():
+            if (contents / "Resources" / data["CFBundleIconFile"]).read_bytes() != artwork.read_bytes():
                 sys.exit(f"Icon mismatch: {file}")
             icons += 1
     if icons != 2 or any(app.rglob("Assets.car")):
@@ -109,10 +115,8 @@ def verify():
 
 
 if mode == "write":
-    brand(app / "Contents")
-    brand(framework / "Resources")
-    for helper in (framework / "Helpers").glob("*.app"):
-        brand(helper / "Contents")
+    for contents in OWN:
+        brand(contents)
 elif mode == "verify":
     verify()
 else:

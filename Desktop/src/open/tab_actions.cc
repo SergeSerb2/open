@@ -904,11 +904,44 @@ std::string MoveToEdge(tabs::TabInterface* tab, bool first) {
              : MoveItems(window, {OpenTabData::Id(tab)}, target);
 }
 
-std::string MoveItems(BrowserWindowInterface* window,
-                      const std::vector<std::string>& ids,
-                      const MoveTarget& target) {
+namespace {
+
+// True for a tab of a window that has its own Spaces. Tabs of a private window
+// are in another profile.
+bool CanTake(BrowserWindowInterface* window, tabs::TabInterface* tab) {
+  auto* source = tab->GetBrowserWindowInterface();
+  const auto& data = OpenTabData::From(tab);
+  return source->GetProfile() == window->GetProfile() &&
+         source->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+         !std::ranges::contains(Owners(window), source) && !data.parent() &&
+         !data.lock_tab() && !data.Locked(WindowSpaces::From(source));
+}
+
+}  // namespace
+
+void TakeTab(BrowserWindowInterface* window,
+             tabs::TabInterface* tab,
+             const Space& space) {
+  auto* source = tab->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(source);
+  const auto panes = tab->IsSplit() ? SplitPanes(tab) : Panes{tab};
+  spaces.KeepSpace(source, panes);
+  for (auto* pane : panes) {
+    auto& data = OpenTabData::From(pane);
+    data.SetDetachedSpace(space);
+    if (auto* preview = data.glance())
+      OpenTabData::From(preview).SetDetachedSpace(space);
+  }
+  ActivateInWindow(window, tab, /*exchange_active=*/false);
+  // The tab does not come back when its old window gets the focus.
+  spaces.ClearPlaceholder(source);
+  if (!spaces.synced() && SidebarTabs(source).empty())
+    source->GetWindow()->Close();
+}
+
+std::string CheckTarget(BrowserWindowInterface* window,
+                        const MoveTarget& target) {
   auto& spaces = WindowSpaces::From(window);
-  const auto* profile = window->GetProfile();
   const bool essential = target.section == TabKind::kEssential;
   if (auto refusal = SidebarRefusal(window); !refusal.empty())
     return refusal;
@@ -927,11 +960,23 @@ std::string MoveItems(BrowserWindowInterface* window,
     if (parent->is_live_folder)
       return "live-folder";
   }
+  return {};
+}
+
+std::string MoveItems(BrowserWindowInterface* window,
+                      const std::vector<std::string>& ids,
+                      const MoveTarget& target) {
+  if (auto error = CheckTarget(window, target); !error.empty())
+    return error;
+  auto& spaces = WindowSpaces::From(window);
+  const auto* profile = window->GetProfile();
+  const bool essential = target.section == TabKind::kEssential;
+  const Folder* parent = spaces.FindFolder(target.folder);
 
   // Collect the tabs that move, and everything that keeps its place.
   const auto items = SidebarItems(window);
   const Folder* folder = ids.size() == 1 ? spaces.FindFolder(ids[0]) : nullptr;
-  Panes tabs;
+  Panes tabs, taken;
   if (folder) {
     if (target.section != TabKind::kPinned)
       return "unsupported-section";
@@ -961,18 +1006,26 @@ std::string MoveItems(BrowserWindowInterface* window,
     std::set<std::string> wanted;
     for (const auto& id : ids) {
       auto* tab = OpenTabData::Find(profile, id);
-      if (!tab || !std::ranges::contains(items, id))
+      const bool here = std::ranges::contains(items, id);
+      if (!tab || (!here && !CanTake(window, tab)))
         return "unknown-tab";
-      for (auto* pane : tab->IsSplit() ? SplitPanes(tab) : Panes{tab})
-        wanted.insert(OpenTabData::Id(pane));
+      for (auto* pane : tab->IsSplit() ? SplitPanes(tab) : Panes{tab}) {
+        if (here)
+          wanted.insert(OpenTabData::Id(pane));
+        else
+          taken.push_back(pane);
+      }
     }
     for (auto* tab : SidebarTabs(window)) {
       if (wanted.contains(OpenTabData::Id(tab)))
         tabs.push_back(tab);
     }
+    tabs.insert(tabs.end(), taken.begin(), taken.end());
     if (tabs.empty())
       return "unknown-tab";
   }
+  auto candidates = SidebarTabs(window);
+  candidates.insert(candidates.end(), taken.begin(), taken.end());
   for (auto* tab : tabs) {
     const auto& data = OpenTabData::From(tab);
     if (data.Locked(spaces) || (data.kind() == TabKind::kEssential &&
@@ -992,7 +1045,7 @@ std::string MoveItems(BrowserWindowInterface* window,
         data.container() != spaces.Find(spaces.active())->container)
       return "container-mismatch";
     size_t count = 0;
-    for (auto* other : SidebarTabs(window)) {
+    for (auto* other : candidates) {
       const auto& candidate = OpenTabData::From(other);
       count += (candidate.kind() == TabKind::kEssential ||
                 std::ranges::contains(tabs, other)) &&
@@ -1023,6 +1076,8 @@ std::string MoveItems(BrowserWindowInterface* window,
   std::vector<std::string> order, block;
   for (const auto& id : items)
     (moves(id) ? block : order).push_back(id);
+  for (auto* tab : taken)
+    block.push_back(OpenTabData::Id(tab));
   auto place = order.end();
   if (!target.neighbor.empty()) {
     place = std::ranges::find(order, target.neighbor);
@@ -1046,7 +1101,13 @@ std::string MoveItems(BrowserWindowInterface* window,
   }
   order.insert(place, block.begin(), block.end());
 
-  // Nothing can fail from here. A tab that leaves the Space on screen must not
+  // Nothing can fail from here.
+  for (auto* tab : taken) {
+    if (tab->GetBrowserWindowInterface() != window)
+      TakeTab(window, tab, *spaces.Find(essential ? spaces.active()
+                                                  : target.space));
+  }
+  // A tab that leaves the Space on screen must not
   // take the window with it.
   for (auto* tab : tabs) {
     auto* owner = tab->GetBrowserWindowInterface();

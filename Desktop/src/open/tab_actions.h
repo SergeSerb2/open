@@ -43,9 +43,18 @@ struct MoveTarget {
 };
 // The one way to move tabs or a folder in the sidebar. Checks everything first
 // and returns why it cannot move them, or an empty string.
+// Both return why the move is not possible, or an empty string.
+std::string CheckTarget(BrowserWindowInterface* window,
+                        const MoveTarget& target);
+// Takes tabs of windows with other Spaces too, but not their folders.
 std::string MoveItems(BrowserWindowInterface* window,
                       const std::vector<std::string>& ids,
                       const MoveTarget& target);
+// Brings a tab, or its split, to a window with other Spaces. The window that
+// loses it stays in its Space, and closes without a tab.
+void TakeTab(BrowserWindowInterface* window,
+             tabs::TabInterface* tab,
+             const Space& space);
 void ActivateInWindow(BrowserWindowInterface* window,
                       tabs::TabInterface* tab,
                       bool exchange_active = true);

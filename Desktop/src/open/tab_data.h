@@ -194,6 +194,13 @@ class WindowSpaces {
   void ShowSplitLimit();
   base::CallbackListSubscription ObserveSplitLimit(
       base::RepeatingClosure callback);
+  // The sidebar page has the selection, so it answers the keyboard commands
+  // that move the selected tabs one place.
+  void MoveSelected(bool down) { move_selected_callbacks_.Notify(down); }
+  base::CallbackListSubscription ObserveMoveSelected(
+      base::RepeatingCallback<void(bool)> callback) {
+    return move_selected_callbacks_.Add(std::move(callback));
+  }
   bool transferring() const { return transferring_; }
   bool closing() const { return closing_; }
   void BeginClose() { closing_ = true; }
@@ -297,6 +304,7 @@ class WindowSpaces {
 
   void CompleteSidebarWait(bool completed);
   base::RepeatingClosureList split_limit_callbacks_;
+  base::RepeatingCallbackList<void(bool)> move_selected_callbacks_;
   base::OneShotTimer sidebar_timeout_;
   base::OnceCallback<void(bool)> sidebar_wait_;
   std::string sidebar_action_;
@@ -375,6 +383,7 @@ class OpenTabData {
   // The last time that a person selected this tab or did something in it.
   base::Time last_used() const { return last_used_; }
   void Use(tabs::TabInterface* tab);
+  void SetLastUsed(tabs::TabInterface* tab, base::Time time);
   void PrepareForInsertion(WindowSpaces& spaces);
   void SetDetachedSpace(const Space& space) {
     space_ = space.id;
