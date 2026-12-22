@@ -49,6 +49,8 @@ const pages = {
     <div>${Array.from({length: 12}, (_, i) => `<div><div>Lamp ${i}</div><div>€${i + 5}</div><button onclick="say('lamp ${i}')">Buy</button></div>`).join('')}</div>
     <pre>one\ntwo</pre><label>Mail <input id=m aria-label=Mail></label><label>City <select id=c><option>Oslo<option>Turin</select></label>
     <label><input type=checkbox id=k>News</label><label>Fixed <input readonly value=x></label><button id=send onclick="send()">Send</button>
+    <div role=combobox tabindex=0 aria-label=Fruit onclick="fr.hidden=false">Plum</div><ul id=fr role=listbox hidden>${['Apple', 'Pear'].map(f => `<li role=option onclick="say('took ${f}')">${f}</li>`).join('')}</ul>
+    <select multiple aria-label=Extras><option>Salt<option>Oil<option>Rice</select>
     <button onclick="d.showModal()">Ask</button><button onclick="setTimeout(() => l.innerHTML = '<li>late one<li>late two', 300)">Late</button><ul id=l></ul>
     <button id=ed onclick="this.textContent = this.textContent === 'Edit' ? 'Remove' : 'Edit'">Edit</button><p id=o></p><p id=e></p>
     <dialog id=d><p>Sure?</p><button onclick="d.close()">Yes</button></dialog></main><script>const say = t => o.textContent = t;
@@ -188,6 +190,14 @@ try {
     const part = await raw('fill', {fields: [{ref: 'Mail', value: 'x'}, {ref: 'Fixed', value: 'y'}, {ref: 'City', value: 'Oslo'}]});
     assert(part.isError && /^disabled: Fixed stopped it\. Fields done: 1 of 3\./.test(part.content[0].text), part.content[0].text);
     assert(shot.includes('"Fixed" filled read-only'), shot);
+  });
+  await flow('a list that the page draws itself', async () => {
+    await home('/app');
+    assert.match(shot, /\[combobox "Fruit" = Plum\]\(@\d+\)/);
+    await fails('wrong_control', 'fill', {fields: [{ref: 'Fruit', value: 'Pear'}]});
+    assert.match(await ok('click', {ref: 'Fruit'}), /\[option "Pear"\]\(@\d+\)/);
+    assert.match(await ok('click', {ref: 'Pear'}), /took Pear/);
+    assert.match(await ok('fill', {fields: [{ref: 'Extras', value: 'Salt | Rice'}]}), /\[listbox "Extras" = Salt \| Rice \(Salt \| Oil \| Rice\)\]/);
   });
   await flow('protected fields give and take nothing', async () => {
     await home();

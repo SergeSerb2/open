@@ -503,15 +503,29 @@ func (o *outline) mainFirst() {
 }
 
 func (o *outline) list(role string, n object, nodes map[string]object) {
-	var options []string
+	var options, chosen []string
+	own := false // A list that the page draws itself. Its options are controls.
 	var find func(object)
 	find = func(child object) {
-		if str(child, "role") == "option" {
+		if role := str(child, "role"); role == "option" {
 			options = append(options, str(child, "name"))
+			if child["selected"] == true {
+				chosen = append(chosen, str(child, "name"))
+			}
+		} else if role == "StaticText" {
+			own = true
 		}
 		each(child, nodes, find)
 	}
 	each(n, nodes, find)
+	if own && o.ref != nil && (len(options) > 0 || str(n, "value") == "") {
+		o.control(role, n)
+		o.children(n, nodes)
+		return
+	}
+	if role == "listbox" && len(chosen) > 0 {
+		n["value"] = strings.Join(chosen, " | ")
+	}
 	if len(options) > 0 {
 		shown := options
 		if len(shown) > 12 {

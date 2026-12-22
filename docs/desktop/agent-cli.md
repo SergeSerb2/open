@@ -30,24 +30,52 @@ the agent.
 
 | Tool | Use |
 | --- | --- |
-| `tabs` | List the agent's tabs, or `close` one |
-| `open` | Go to `url`, or `go` back, forward, reload. `new` opens a tab |
-| `read` | Page text, 4,000 characters at a time. With `ref`, the text of one field |
-| `snapshot` | Controls with references, 80 at a time, frames and shadow roots included. `find` keeps the lines with a text |
-| `click` | Press a control. `button`, `double` |
-| `type` | Replace the text of a field, then press `key`. Or only press a key |
-| `select` | Choose `options` of a list by label |
-| `scroll` | Move the page or a list, or bring `ref` into view |
-| `wait` | Wait until `text` shows or `gone` is gone |
+| `open` | Load `url`, or `go` back, forward, reload. `new` opens a tab. Returns the page |
+| `read` | The page, part by part (`after`). `find` returns only the lines with the words. `ref` returns one menu, footer, field or list. `tab` switches tabs |
+| `click` | Press a control. `how`: `double`, `right`, or `save` to keep the file that it sends |
+| `fill` | Fill any number of `fields`, then press `submit`: a control or a key |
+| `press` | Press a key |
+| `scroll` | Load more of a list, or bring a control into view |
+| `wait` | Wait until `text` shows or `gone` is gone, or some `seconds` |
 | `screenshot` | A picture of the visible part |
-| `download` | Click `ref` and save the file it sends |
-| `upload` | Fill a file field. The person picks the files |
+| `tabs` | List the agent's tabs, or `close` one |
 | `site` | List or call the tools that the page itself offers |
-| `cookies` | Cookies of the open page. Full only, never in isolated mode |
+| `upload` | Fill a file field. The person picks the files. Isolated: only with `--file` |
+| `cookies` | Cookies of the open page. Connected mode and the level Full only |
 
-`read` and `snapshot` take `after` for the next part and `changed` for only
-the new lines. Actions take `then: "read"` or `"snapshot"` and return what
-changed. An error starts with a code and says what to do next.
+### What a page looks like
+
+```text
+https://example.org/shop "Kitchen"
+[navigation "Main": Kitchen, Bath, Garden, Sale](@9)
+# Kitchen
+[combobox "Sort by" = Popular (Popular | Newest)](@11)
+[Elm Kettle](@12) | €26.90 | In stock | [button "Add to cart"](@13)
+[Alder Kettle](@14) | €24.90 | Sold out | [button "Add to cart" disabled](@15)
+```
+
+Text and controls are one view. A reference stands right after its control.
+`ref` also takes the exact name of a control, if only one control has it. The
+state is in words: `disabled`, `checked`, `selected`, `filled`, `error`,
+`read-only`. The value of a text field is never in the page. Page text cannot
+imitate a reference.
+
+Rules that save tokens. Each cut says what is missing and how to get it.
+
+- **Actions return what changed.** They wait until late content arrives, so
+  the agent needs no second call. Limits: 0.4 seconds without a change, and 3
+  seconds for a page that says it is loading.
+- **Menus** with six or more controls show only their names, and after that
+  only "as before". `read` with their `ref` gives everything.
+- **Sidebars** in front of the main part come after it.
+- **Cards** are one line each, also when the page builds them from plain boxes.
+- **Long pages.** A page of up to 6,000 characters comes whole. A longer one
+  starts with 3,000. The note names the next part and the headings below.
+- **The same page** is not sent twice. `open` with the address of the open page
+  does not load it again, because that would lose what the agent did.
+- **Tools** that cannot work in a mode are not in the list.
+
+An error starts with a code, says what to do next, and shows what changed.
 
 ## Use the command line
 
@@ -73,6 +101,7 @@ one JSON line before the next command. It stops on the first error.
 | --- | --- |
 | `["open",URL]` | Waits for the page. Returns only the final origin |
 | `["read"]`, `["read","4000"]` | `text`, and `next` when there is more. Pass `next` back as a string |
+| `["find",WORDS]` | Only the lines with these words, with references |
 | `["changes"]` | The first part, or `{"unchanged":true}` |
 | `["snapshot"]`, `["snapshot","80"]` | `controls` with `ref`, `role`, `name`. `next` when there is more |
 | `["fill",REF,TEXT]` | Replaces the text of a field. At most 4,096 bytes |
@@ -129,7 +158,8 @@ references, timings and output bytes. The other tests:
 | Test | Covers |
 | --- | --- |
 | `node Desktop/tests/e2e/agent_mcp.mjs CLI NPM_DIR` | Every tool through the official MCP client library, isolated |
-| `node Desktop/tests/e2e/agent_measure.mjs CLI OLD_CLI CHROME NPM_DIR` | Calls and tokens for five tasks, next to an older CLI and Playwright MCP |
+| `node Desktop/tests/e2e/agent_bench/run.mjs --subject new=CLI ...` | A real model does 26 tasks on local copies of common sites. Counts success, turns and all tokens. See the head of the file |
+| `node Desktop/tests/e2e/agent_measure.mjs CLI OLD_CLI CHROME NPM_DIR` | Calls and tokens of five fixed scripts, next to an older CLI and Playwright MCP |
 | `python3 Desktop/tests/e2e/agent_flows.py --open-binary BROWSER` | Connected mode and the attacks of the threat model. Needs a real build. It opens windows, so hold the screen lock on a shared Mac |
 
 Record the browser build and host with each result. A run against stock

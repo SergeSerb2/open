@@ -393,6 +393,9 @@ func (a *agent) settle(tab string, last *outline) (*outline, error) {
 		if o.loading(last) {
 			continue
 		}
+		if last != nil && spent > 1500*time.Millisecond {
+			return o, nil // A page that never rests.
+		}
 		quiet := 400 * time.Millisecond // Most answers of a server need less.
 		if last == nil || last.doc != o.doc {
 			quiet = 0
@@ -422,12 +425,17 @@ func (o *outline) loading(last *outline) bool {
 	} else if len(o.visible()) > 15 {
 		return false
 	}
+	fresh, signs := 0, 0
 	for _, l := range o.visible() {
-		if !old[l.text] && len([]rune(l.text)) < 40 && (strings.HasSuffix(l.text, "…") || strings.HasSuffix(l.text, "...")) {
-			return true
+		if old[l.text] {
+			continue
+		}
+		fresh++
+		if len([]rune(l.text)) < 40 && (strings.HasSuffix(l.text, "…") || strings.HasSuffix(l.text, "...")) {
+			signs++
 		}
 	}
-	return false
+	return signs > 0 && (last == nil || fresh <= 3) // Teasers end in "…" too.
 }
 
 func (o *outline) visible() []*line {
