@@ -31,6 +31,7 @@ page.update.addListener(model => {
   Object.assign(document.body.style, {
     left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
   });
+  document.body.style.setProperty('--page-top', top + 'px');
   progress.classList.toggle('loading', loading);
   progress.toggleAttribute('long-load', longLoad);
   const showShare = Boolean(shareType) && shareType !== 'split-view';

@@ -238,7 +238,7 @@ bool PageSurface::ImportAndClose() {
     ShowToast(BrowserView::GetBrowserViewForBrowser(target), "share-imported",
               "Import complete");
     if (target == source && only_tab && strip->GetActiveTab() == tab)
-      chrome::NewTab(source, NewTabTypes::kNoUserAction);
+      ShowStart(source);
     strip->CloseTab(handle, CLOSE_NONE);
     return true;
   }

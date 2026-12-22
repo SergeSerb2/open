@@ -35,6 +35,7 @@
 #include "content/public/browser/web_contents.h"
 #include "open/sidebar_file.h"
 #include "open/sidebar_import.h"
+#include "open/start_page.h"
 #include "open/tab_actions.h"
 
 namespace open_desktop {
@@ -1089,7 +1090,8 @@ void SidebarStore::Reconcile(SessionWindows* windows) {
       std::rotate(windows->begin(), first, std::next(first));
   }
 
-  // A session can hold only blank windows. The sidebar still needs one.
+  // A session can hold only blank windows. The sidebar still needs one. A tab
+  // without a page restores as the start page.
   if (windows->empty() || synced_window)
     return;
   auto window = std::make_unique<sessions::SessionWindow>();
@@ -1100,10 +1102,12 @@ void SidebarStore::Reconcile(SessionWindows* windows) {
   tab->window_id = window->window_id;
   tab->tab_id = SessionID::NewUnique();
   tab->current_navigation_index = 0;
-  sessions::SerializedNavigationEntry entry;
-  entry.set_index(0);
-  entry.set_virtual_url(GURL(chrome::kChromeUINewTabURL));
-  tab->navigations.push_back(std::move(entry));
+  if (!OwnsNewTab(profile_)) {
+    sessions::SerializedNavigationEntry entry;
+    entry.set_index(0);
+    entry.set_virtual_url(GURL(chrome::kChromeUINewTabURL));
+    tab->navigations.push_back(std::move(entry));
+  }
   window->tabs.push_back(std::move(tab));
   windows->push_back(std::move(window));
 }

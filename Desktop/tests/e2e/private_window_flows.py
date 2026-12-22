@@ -142,13 +142,12 @@ class Flows:
         before = {row["id"] for row in self.call("window.list")}
         self.call("command.run", window=self.normal, action="key_privatebrowsing")
 
-        def new_window():
-            for row in self.call("window.list"):
-                if row["id"] not in before and row.get("active_tab"):
-                    return row["id"]
-            return None
-
-        private = wait_until(new_window, timeout=10, what="Private window to open")
+        private = wait_until(lambda: {row["id"] for row in self.call("window.list")} - before,
+                             timeout=10, what="Private window to open").pop()
+        # The samples need the frame around a page. The start page has none.
+        url = self.fixtures.url("p/private")
+        tab = self.call("tab.open", window=private, url=url)["tab"]
+        self.browser.wait_for_load(tab, expected_url=url)
         wait_until(
             lambda: self.call("ui.state", window=private)["sidebar"]["visible"],
             timeout=10,

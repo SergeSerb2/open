@@ -107,12 +107,17 @@
 #include "open/sidebar_ui.h"
 #include "open/site_control.h"
 #include "open/space_routing.h"
+#include "open/start_page.h"
 #include "open/surfaces.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
 #include "open/tab_drag.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/accessibility/ax_enum_util.h"
+#include "ui/accessibility/ax_node_data.h"
+#include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -128,6 +133,8 @@
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
@@ -207,6 +214,7 @@ constexpr Command kCommands[] = {
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
+    {"ui.accessible", "window:i"},
     {"urlbar.notify", "window:i title:s description:s buttons:l"},
     {"migration.import_bookmarks", "window:i tree:l"},
     {"migration.import_arc_sidebar", "window:i sidebar_json:d profile_id:s?"},
@@ -730,6 +738,34 @@ Dict Tree(Window* window) {
       .Set("essentials", std::move(essentials));
 }
 
+// What the system gives to a screen reader, from `native` down.
+Dict AccessibleTree(gfx::NativeViewAccessible native) {
+  Dict tree;
+  auto* node = ui::AXPlatformNode::FromNativeViewAccessible(native);
+  if (!node)
+    return tree;
+  auto* delegate = node->GetDelegate();
+  const auto& data = delegate->GetData();
+  tree.Set("role", ui::ToString(data.role));
+  for (const auto& [key, attribute] :
+       {std::pair("name", ax::mojom::StringAttribute::kName),
+        std::pair("description", ax::mojom::StringAttribute::kDescription),
+        std::pair("keys", ax::mojom::StringAttribute::kKeyShortcuts)}) {
+    if (data.HasStringAttribute(attribute))
+      tree.Set(key, data.GetStringAttribute(attribute));
+  }
+  List children;
+  for (size_t i = 0; i < delegate->GetChildCount(); ++i) {
+    auto child = delegate->ChildAtIndex(i);
+    auto* child_node = ui::AXPlatformNode::FromNativeViewAccessible(child);
+    // A hidden view stays in the tree, and a screen reader skips it.
+    if (child_node && !child_node->GetDelegate()->IsInvisibleOrIgnored())
+      children.Append(AccessibleTree(child));
+  }
+  tree.Set("children", std::move(children));
+  return tree;
+}
+
 gfx::Rect ClientBounds(BrowserView* view, views::View* child) {
   auto bounds = child->GetBoundsInScreen();
   bounds.Offset(
@@ -1095,6 +1131,7 @@ Dict State(Window* window) {
   }
   state.Set("bubbles", std::move(bubbles));
   ReadOverlays(view, state);
+  ReadStartPage(view, state);
   auto* split_tab = parent ? parent : active;
   if (split_tab && split_tab->IsSplit()) {
     List panes;
@@ -1514,6 +1551,28 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "Address bar hidden"));
     return std::move(reply).Run(
         SendClick(window, ClientBounds(view, bar).CenterPoint(), args));
+  } else if (surface == "start") {
+    auto* pane = PageTarget(view, tab);
+    auto* line = pane ? pane->GetViewByID(kStartLineId) : nullptr;
+    if (!line || !line->IsDrawn())
+      return std::move(reply).Run(Error("not_visible", "No start page"));
+    return std::move(reply).Run(
+        SendClick(window, ClientBounds(view, line).CenterPoint(), args));
+  } else if (surface == "bubble") {
+    // The default button of a native bubble.
+    for (views::Widget* owned : views::Widget::GetAllOwnedWidgets(
+             view->GetWidget()->GetNativeView())) {
+      auto* bubble = owned->IsVisible() && owned->widget_delegate()
+                         ? owned->widget_delegate()->AsBubbleDialogDelegate()
+                         : nullptr;
+      if (!bubble || !bubble->GetOkButton())
+        continue;
+      auto bounds = bubble->GetOkButton()->GetBoundsInScreen();
+      bounds.Offset(-owned->GetClientAreaBoundsInScreen().OffsetFromOrigin());
+      return std::move(reply).Run(SendClickNative(owned->GetNativeWindow(),
+                                                  bounds.CenterPoint(), args));
+    }
+    return std::move(reply).Run(Error("not_visible", "No bubble"));
   } else if (surface == "little-close") {
     auto* close = view->GetViewByID(kLittleCloseId);
     if (!close || !close->IsDrawn())
@@ -3047,6 +3106,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "ui.state") {
     return std::move(reply).Run(Success(Value(State(window))));
   }
+  if (cmd == "ui.accessible") {
+    auto* root = BrowserView::GetBrowserViewForBrowser(window)
+                     ->GetWidget()
+                     ->GetRootView();
+    return std::move(reply).Run(
+        Success(Value(AccessibleTree(root->GetNativeViewAccessible()))));
+  }
   if (cmd == "tab.open") {
     return std::move(reply).Run(OpenTab(window, args));
   }
@@ -3582,12 +3648,16 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
                                 std::move(reply));
     }
     if (!Valid(*target,
-               cmd == "page.eval" ? "tab:s" : "surface:s tab:s selector:s?")) {
+               cmd == "page.eval" ? "tab:s" : "surface:s tab:s? selector:s?")) {
       return std::move(reply).Run(Error("invalid_args", "Invalid target"));
     }
   }
-  const auto& id = *(target ? *target : args).FindString("tab");
-  auto* tab = FindTab(window, id);
+  // Without a tab a click is in the selected one, which can be the blank of an
+  // empty Space.
+  const auto* named = (target ? *target : args).FindString("tab");
+  const std::string id = named ? *named : std::string();
+  auto* tab =
+      named ? FindTab(window, id) : window->GetTabStripModel()->GetActiveTab();
   if (!tab) {
     return std::move(reply).Run(
         Error("no_such_tab", cmd, Dict().Set("tab", id)));

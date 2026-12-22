@@ -24,7 +24,7 @@ Two pages belong to the browser itself: "Open basics" and "What's new". Both liv
 
 - The words come from `Desktop/site/content/releases.json`, the file of the landing page. The build packs it into the app. The app drops notes of versions newer than itself.
 - It opens by itself once, after an update to a version with a `feature` entry that the person has not had yet. A first launch, a `fix` or `security` update, a Private window and a second start of the same version open nothing. An update that waits is still the quiet row of [updates.md](updates.md).
-- It waits until the last session is back. It never takes the place of a page. If the window starts with an unused new tab, the page opens there. If not, it opens in the background, and its row in the sidebar has a dot until somebody looks at it.
+- It waits until the last session is back. It never takes the place of a page. If the window shows the [start page](start.md), the page opens there. If not, it opens in the background, and its row in the sidebar has a dot until somebody looks at it.
 - Settings > General > "Open What's new after an update" turns it off (`open.news.after_update`). The setting belongs to a profile. The last version whose page opened by itself is `open.news.version` in Local State, for all profiles. It is on disk before the page loads, and it never goes back to an older version.
 - It opens from Help, from About and from Settings at any time. While the file has no release, these open the releases on the web, and the address itself shows a short message with the link.
 - The flight stops drawing in a hidden tab. Reduce Motion, a computer without WebGL2, a slow one and the energy saver of the system get still pictures. The person keeps the stop when that changes.

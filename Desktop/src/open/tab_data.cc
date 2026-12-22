@@ -1083,6 +1083,8 @@ ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
                            const ExtraData& extra_data) {
+  // The start page that a restore replaces is not a part of the session.
+  empty_selection_ = false;
   const auto record = ReadWindowRecord(extra_data);
   if (!record.has_value()) {
     if (record.error() == NoRecord::kMalformed) {
@@ -1381,7 +1383,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
                  .TakeInsertionSpace()),
       registration_(tab.GetUnownedUserDataHost(), *this) {
   const std::string insertion_space = space_;
-  lock_tab_ = tab.GetContents()->GetUserData(kLockTab) != nullptr;
+  lock_tab_ = IsLockTab(tab.GetContents());
   if (lock_tab_)
     space_.clear();
   auto restored = tab.GetContents()->TakeUserData(kTabKey);
@@ -1699,6 +1701,10 @@ std::unique_ptr<content::WebContents> OpenTabData::CreateLockTab(
   blank->SetUserData(kLockTab,
                      std::make_unique<base::SupportsUserData::Data>());
   return blank;
+}
+
+bool OpenTabData::IsLockTab(const content::WebContents* contents) {
+  return contents->GetUserData(kLockTab) != nullptr;
 }
 
 bool OpenTabData::Locked(const WindowSpaces& spaces) const {

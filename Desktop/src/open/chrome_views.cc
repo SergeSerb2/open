@@ -515,6 +515,8 @@ class WindowFrameBackground : public FrameBackground {
       return;
     }
 
+    if (GetFrameMode(browser_view_).start_page)
+      return;
     PaintSoftCardShadow(canvas, multi->bounds(), kContentCardRadius, shadow,
                         3.f, 8.f);
   }
@@ -543,6 +545,7 @@ class UrlbarTrailingControls : public views::View {
   }
 
   void SetShown(bool show, bool invalidate) {
+    copy_button_->SetEnabled(!LacksPageFor(browser_, IDC_COPY_URL));
     if (GetVisible() != show) {
       SetVisible(show);
       if (invalidate && parent())
@@ -1386,7 +1389,7 @@ class TopRowControls : public views::View {
       forward_->SetEnabled(contents &&
                            contents->GetController().CanGoForward());
 #endif
-      reload_->SetEnabled(contents != nullptr);
+      reload_->SetEnabled(contents && !LacksPageFor(browser_, IDC_RELOAD));
     }
     DeprecatedLayoutImmediately();
     SchedulePaint();

@@ -15,6 +15,14 @@ from protocol import choose_menu, wait_until
 from scenarios.p0 import NEXT_SPACE_CHORD, bootstrap_start, find_space, flatten_tree_tabs, wait_durable
 
 
+def open_first(browser, fixtures, window):
+    """A new window starts without a tab."""
+    url = fixtures.url("p/first")
+    tab = browser.call("tab.open", window=window, url=url)["tab"]
+    browser.wait_for_load(tab, expected_url=url)
+    return tab
+
+
 def check_empty(call, window, space, expected):
     tree = call("sidebar.tree", window=window)
     selected = find_space(tree, space)
@@ -60,7 +68,7 @@ def close_with_locked_sibling(browser, fixtures):
     window = call("window.new", synced=False)["window"]
     tree = call("sidebar.tree", window=window)
     home = tree["active_space"]
-    [original] = flatten_tree_tabs(tree)
+    original = open_first(browser, fixtures, window)
     protected = call("space.create", window=window, name="Protected")["space"]
     url = fixtures.url("p/private")
     private = call("tab.open", window=window, space=protected, url=url)["tab"]
@@ -76,7 +84,7 @@ def close_with_locked_sibling(browser, fixtures):
     lock_menu(call, window, "now")
     wait_until(lambda: lock()["locked"] and lock()["blank"], what="locked sibling")
     call("space.activate", window=window, space=home)
-    assert call("ui.state", window=window)["content"]["tab"] == original["id"]
+    assert call("ui.state", window=window)["content"]["tab"] == original
 
     def close_last():
         call("command.run", window=window, action="close-tab")
@@ -89,7 +97,7 @@ def close_with_locked_sibling(browser, fixtures):
     # The concealed blank looks identical. Only an empty selection routes
     # current-tab navigation to a new tab and lets Close Tab close the window.
     opened = navigate_url(browser, window, "Accel+L", fixtures.url("p/reopened"))
-    assert opened["space"] == home and opened["id"] != original["id"], opened
+    assert opened["space"] == home and opened["id"] != original, opened
     close_last()
     call("command.run", window=window, action="close-tab")
     wait_until(lambda: all(w["id"] != window for w in call("window.list")),
@@ -200,14 +208,13 @@ def exercise(browser, fixtures):
     # a window alive after its last real tab closes.
     for leave_empty in (True, False):
         peer = call("window.new", synced=False)["window"]
-        before = call("sidebar.tree", window=peer)
-        [original] = flatten_tree_tabs(before)
+        original = open_first(browser, fixtures, peer)
         target = call("space.create", window=peer, name="Empty")["space"]
         call("space.activate", window=peer, space=target)
-        check_empty(call, peer, target, [original["id"]])
+        check_empty(call, peer, target, [original])
         if not leave_empty:
-            call("tab.activate", window=peer, tab=original["id"])
-            assert call("ui.state", window=peer)["content"]["tab"] == original["id"]
+            call("tab.activate", window=peer, tab=original)
+            assert call("ui.state", window=peer)["content"]["tab"] == original
         call("command.run", window=peer, action="close-tab")
         wait_until(lambda: [w["id"] for w in call("window.list")] == [window],
                    timeout=8, what="unsynced window closed")

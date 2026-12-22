@@ -179,11 +179,15 @@ def exercise(browser, fixtures):
             js="({title: document.querySelector('h1')?.textContent, "
                "body: document.querySelector('p')?.textContent, "
                "button: document.querySelector('button')?.textContent, "
-               "text: document.body.innerText})",
+               "text: document.body.innerText, "
+               "top: document.querySelector('article')?.getBoundingClientRect().top})",
         )
         assert dom["title"] == EXPECTED_TITLE, dom
         assert dom["body"] == EXPECTED_BODY, dom
         assert dom["button"] == EXPECTED_BUTTON, dom
+        # The message stands under the line of the start page.
+        start = f_state["start_page"]
+        assert start["line"] and dom["top"] > start["line_center"]["y"] + 14, (start, dom)
         lower = dom["text"].lower()
         assert "zen" not in lower and "arc" not in lower, dom
         return f_win, b_win
