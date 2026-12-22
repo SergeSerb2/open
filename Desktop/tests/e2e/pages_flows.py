@@ -2,9 +2,9 @@
 
 Run pages_flows.py --open-binary /path/to/chrome [--out-dir DIR] [flow ...].
 
-The flow `setup` needs a graphics card and a screen: without them the setup has
-no balloon and so no picture of the window. The flows with an update need a
-build with DCHECKs, because only such a build reads --open-test-releases.
+The `setup` flow needs a screen and a graphics card to draw the balloon.
+On macOS, `menus` also needs a screen. The update flows need a build with
+DCHECKs because only such a build reads --open-test-releases.
 """
 
 import argparse
@@ -381,12 +381,13 @@ def main():
         fixtures = FixtureServer()
         out = args.out_dir / name
         out.mkdir(parents=True, exist_ok=True)
-        # The balloon needs the graphics card, and it flies only with motion.
-        live = name == "setup"
+        # The balloon needs a GPU and motion. The Mac menu bar needs an
+        # active browser window for its commands to be enabled.
+        live = name == "setup" or (name == "menus" and sys.platform == "darwin")
         browser = OpenBackend(
             args.open_binary, fixture_origin=fixtures.origin, log_dir=out, dark_mode=args.dark,
             extra_args=[] if live else ["--headless", "--screen-info={1600x1000}"],
-            omit_args=("--force-prefers-reduced-motion",) if live else ())
+            omit_args=("--force-prefers-reduced-motion",) if name == "setup" else ())
         try:
             FLOWS[name](Pages(browser, fixtures, out))
             print(name, "PASS", flush=True)
