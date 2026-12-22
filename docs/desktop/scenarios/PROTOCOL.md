@@ -403,6 +403,9 @@ For the six surfaces below with a `rendered` field, a closed surface reports `fa
 | --- | --- | --- |
 | `welcome.state` | `window` | `{active, stage, page_id, back_enabled, seen_pref, chrome_hidden, title_text, rendered}` |
 | `welcome.advance` | `window, [select_essentials]` | `{stage, page_id, active}`. Advances the onboarding splash or wizard step (optionally selecting starter Essentials by index) |
+| `welcome.import` | `window` | Opens the import step alone, as Settings does. Every `welcome.*` reply also has `{busy, message, items, payload}`; `payload` is the JSON that the import page gets |
+| `welcome.activate` | `window, id` | Selects a source, a profile or a part to import |
+| `welcome.back` | `window` | Goes back one step, or closes the import step |
 
 ### 12.9 Settings
 

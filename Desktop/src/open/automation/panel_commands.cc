@@ -342,6 +342,17 @@ void PanelCommand(std::string_view cmd,
       }
       welcome->Advance(selected);
       welcome = panels->Find("welcome");
+    } else if (cmd == "welcome.import") {
+      panels->ShowImport();
+      welcome = panels->Find("welcome");
+    } else if (cmd == "welcome.activate" || cmd == "welcome.back") {
+      if (!welcome)
+        return std::move(reply).Run(Rejected("welcome-closed"));
+      if (cmd == "welcome.back")
+        welcome->Back();
+      else
+        welcome->Activate(*args.FindString("id"));
+      welcome = panels->Find("welcome");
     }
     view->GetWidget()->LayoutRootViewIfNecessary();
     auto model = welcome ? welcome->Model() : nullptr;
@@ -370,6 +381,20 @@ void PanelCommand(std::string_view cmd,
         !view->top_container()->IsDrawn() &&
             !view->vertical_tab_strip_region_view_for_testing()->IsDrawn());
     result.Set("title_text", model ? model->title : "");
+    result.Set("busy", model && model->busy);
+    result.Set("message", model ? model->message : "");
+    result.Set("payload", model ? model->payload : "");
+    List items;
+    if (model) {
+      for (const auto& item : model->items) {
+        items.Append(Dict()
+                         .Set("id", item->id)
+                         .Set("label", item->label)
+                         .Set("detail", item->detail)
+                         .Set("selected", item->selected));
+      }
+    }
+    result.Set("items", std::move(items));
     return ReplyAfterRender(welcome, std::move(result), std::move(reply));
   } else {
     auto* site = site_control::SiteControlController::From(window);

@@ -706,6 +706,8 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
                 return;
               panel->sources_ = std::move(sources);
               panel->detecting_ = false;
+              if (panel->import_only_ && !panel->sources_.empty())
+                panel->source_ = 0;
               if (panel->section_ == "import")
                 panel->Update();
             },
@@ -1767,7 +1769,8 @@ mojom::PanelModelPtr Panel::Model() {
   model->customizing = customizing_;
   model->closed_tabs = prefs()->GetBoolean(kClosed);
   model->copied = copied();
-  model->back_enabled = step_ > 1;
+  model->back_enabled = !importing_ && !(import_only_ && imported_) &&
+                        (step_ > 1 || zen_ || import_only_);
   const auto tokens =
       base::SplitString(base::ToLowerASCII(query_), base::kWhitespaceASCII,
                         base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -1840,10 +1843,18 @@ mojom::PanelModelPtr Panel::Model() {
     if (section_ == "import") {
       model->busy = detecting_ || importing_;
       model->message = import_error_;
-      if (imported_) {
+      model->payload = ImportPayload();
+      if (import_only_)
+        model->title = "Import from another browser";
+      if (zen_ || zen_importer_ || zen_result_) {
+        // The payload has this stage.
+      } else if (imported_) {
         model->message = "Import complete";
       } else {
-        add("fresh", "Start fresh", "", !source_);
+        if (!import_only_)
+          add("fresh", "Start fresh", "", !source_);
+        else if (!detecting_ && sources_.empty())
+          model->message = "No other browser was found on this computer.";
         for (size_t i = 0; i < sources_.size(); ++i)
           add(base::NumberToString(i), sources_[i].label, sources_[i].profile,
               source_ == i);
@@ -3081,6 +3092,15 @@ void Panel::HandleSettingsCommand(const std::string& action,
     return std::move(callback).Run(JsonOk());
   }
 
+  if (action == "settings.open_import") {
+    if (auto* target = DialogTarget(profile_)) {
+      Dismiss();
+      target->GetWindow()->Activate();
+      GetPanels(target)->ShowImport();
+    }
+    return std::move(callback).Run(JsonOk());
+  }
+
   if (action == "settings.open_little") {
     if (auto* target = DialogTarget(profile_)) {
       auto* tab = target->GetTabStripModel()->GetActiveTab();
@@ -3304,6 +3324,14 @@ void Panel::Activate(const std::string& id) {
     } else if (section_ == "block-ads" && (id == "block" || id == "allow")) {
       block_ads_ = id == "block";
       Update();
+    } else if (section_ == "import" && zen_) {
+      if (id == "sidebar" && zen_->sidebar)
+        zen_parts_.sidebar = !zen_parts_.sidebar;
+      else if (id == "bookmarks" && zen_->bookmark_bar)
+        zen_parts_.bookmarks = !zen_parts_.bookmarks;
+      else if (id == "history" && zen_->history)
+        zen_parts_.history = !zen_parts_.history;
+      Update();
     } else if (section_ == "import" && !importing_ && !imported_) {
       unsigned i;
       if (id == "fresh")
@@ -3345,12 +3373,159 @@ void Panel::FinishImport(std::optional<base::DictValue> data) {
     Update();
     return;
   }
-  Advance({});
+  if (import_only_)
+    Update();
+  else
+    Advance({});
+}
+
+void Panel::ImportOnly() {
+  import_only_ = true;
+  step_ = 1;
+  section_ = kWelcome[step_].id;
+  Update();
+}
+
+bool Panel::ZenSource() const {
+  return source_ && sources_[*source_].format == ImportSource::kZen;
+}
+
+bool Panel::ZenSidebarAdded() const {
+  return zen_result_ && zen_parts_.sidebar && !zen_result_->sidebar_failed;
+}
+
+void Panel::ReviewZen(std::optional<ZenProfile> profile) {
+  importing_ = false;
+  if (!profile || (!profile->sidebar && !profile->bookmark_bar &&
+                   !profile->history)) {
+    import_error_ = "Could not read this profile. Nothing was imported.";
+  } else {
+    zen_parts_ = {.sidebar = profile->sidebar.has_value(),
+                  .bookmarks = profile->bookmark_bar.has_value(),
+                  .history = profile->history.has_value()};
+    zen_ = std::move(profile);
+  }
+  Update();
+}
+
+void Panel::ZenProgress(int done, int total) {
+  const int percent = static_cast<int>(int64_t{100} * done / total);
+  if (percent == zen_percent_)
+    return;
+  zen_percent_ = percent;
+  Update();
+}
+
+void Panel::FinishZen(ZenImportResult result) {
+  importing_ = false;
+  imported_ = true;
+  zen_result_ = std::move(result);
+  zen_importer_.reset();
+  Update();
+}
+
+std::string Panel::ImportPayload() const {
+  Dict payload;
+  payload.Set("only", import_only_);
+  payload.Set("review", ZenSource());
+  if (zen_) {
+    payload.Set("stage", "found");
+    if (const auto& sidebar = zen_->sidebar) {
+      payload.Set("sidebar",
+                  Dict()
+                      .Set("on", zen_parts_.sidebar)
+                      .Set("older", zen_->older_sidebar)
+                      .Set("spaces", static_cast<int>(sidebar->spaces.size()))
+                      .Set("folders", static_cast<int>(sidebar->folders.size()))
+                      .Set("essentials", sidebar->essentials)
+                      .Set("pins", static_cast<int>(sidebar->pins.size()) -
+                                       sidebar->essentials)
+                      .Set("tabs", static_cast<int>(sidebar->tabs.size()))
+                      .Set("splits", sidebar->splits)
+                      .Set("containers",
+                           static_cast<int>(sidebar->containers.size())));
+    }
+    if (zen_->bookmark_bar) {
+      payload.Set("bookmarks", Dict()
+                                   .Set("on", zen_parts_.bookmarks)
+                                   .Set("count", zen_->bookmark_count));
+    }
+    if (zen_->history) {
+      payload.Set("history",
+                  Dict()
+                      .Set("on", zen_parts_.history)
+                      .Set("count", static_cast<int>(zen_->history->size())));
+    }
+  } else if (zen_importer_) {
+    payload.Set("stage", "progress");
+    payload.Set("percent", zen_percent_);
+  } else if (zen_result_) {
+    const auto& result = *zen_result_;
+    payload.Set("stage", "result");
+    payload.Set("added", Dict()
+                             .Set("spaces", result.spaces)
+                             .Set("folders", result.folders)
+                             .Set("essentials", result.essentials)
+                             .Set("pins", result.pins)
+                             .Set("tabs", result.tabs)
+                             .Set("bookmarks", result.bookmarks)
+                             .Set("history", result.history));
+    payload.Set("present", result.present);
+    base::ListValue failed, skipped;
+    if (result.sidebar_failed)
+      failed.Append("sidebar");
+    if (result.bookmarks_failed)
+      failed.Append("bookmarks");
+    if (result.history_failed)
+      failed.Append("history");
+    for (const auto& item : result.skipped)
+      skipped.Append(Dict().Set("what", item.what).Set("count", item.count));
+    payload.Set("failed", std::move(failed));
+    payload.Set("skipped", std::move(skipped));
+  }
+  return base::WriteJson(payload).value();
+}
+
+void Panel::Leave() {
+  auto* browser = window();
+  const auto id = zen_result_ ? zen_result_->space : std::string();
+  GetPanels(browser)->Dismiss();
+  if (const auto* space = WindowSpaces::From(browser).Find(id))
+    ActivateSpace(browser, *space);
 }
 
 void Panel::Advance(const std::vector<uint32_t>& essentials) {
   if (kind_ != "welcome" || importing_)
     return;
+  if (section_ == "import" && zen_) {
+    if (!zen_parts_.sidebar && !zen_parts_.bookmarks && !zen_parts_.history)
+      return;
+    importing_ = true;
+    zen_percent_ = 0;
+    // The importer is a member, so its callbacks cannot outlive this.
+    zen_importer_ = std::make_unique<ZenImporter>(
+        window(), std::move(*zen_), zen_parts_,
+        base::BindRepeating(&Panel::ZenProgress, base::Unretained(this)),
+        base::BindOnce(&Panel::FinishZen, base::Unretained(this)));
+    zen_.reset();
+    Update();
+    zen_importer_->Start();
+    return;
+  }
+  if (section_ == "import" && ZenSource() && !imported_) {
+    importing_ = true;
+    import_error_.clear();
+    Update();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ReadZenProfile, sources_[*source_].file.DirName()),
+        base::BindOnce(&Panel::ReviewZen, weak_.GetWeakPtr()));
+    return;
+  }
+  if (import_only_ && (imported_ || !source_)) {
+    Leave();
+    return;
+  }
   if (section_ == "import" && source_ && !imported_) {
     importing_ = true;
     Update();
@@ -3374,7 +3549,11 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
         essentials_.push_back(index);
   }
   if (step_ + 1 < std::size(kWelcome)) {
-    section_ = kWelcome[++step_].id;
+    // The imported Spaces have their own colors and favorites.
+    do {
+      section_ = kWelcome[++step_].id;
+    } while (ZenSidebarAdded() &&
+             (section_ == "colors" || section_ == "essentials"));
     Update();
     return;
   }
@@ -3422,16 +3601,24 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
     data.ApplyIdentity(essential, url, app.text, data.container(),
                        "data:image/svg+xml;base64," + base::Base64Encode(svg));
   }
-  if (starter && !starter->IsPinned())
+  if (starter && !starter->IsPinned() && !ZenSidebarAdded())
     (void)CreateFolder(browser, {starter}, "Open basics", nullptr);
-  GetPanels(browser)->Dismiss();
+  Leave();
 }
 
 void Panel::Back() {
   if (kind_ == "little") {
     chrome::ExecuteCommand(window(), IDC_BACK);
+  } else if (kind_ == "welcome" && zen_) {
+    zen_.reset();
+    Update();
+  } else if (kind_ == "welcome" && !importing_ && import_only_) {
+    Leave();
   } else if (kind_ == "welcome" && !importing_ && step_ > 1) {
-    section_ = kWelcome[--step_].id;
+    do {
+      section_ = kWelcome[--step_].id;
+    } while (ZenSidebarAdded() &&
+             (section_ == "colors" || section_ == "essentials"));
     Update();
   }
 }
@@ -3439,6 +3626,8 @@ void Panel::Back() {
 void Panel::Dismiss() {
   if (kind_ == "settings" || kind_ == "about")
     GetWidget()->Close();
+  else if (import_only_ && !importing_)
+    Leave();
   else if (kind_ != "welcome" && kind_ != "little")
     GetPanels(window())->Dismiss();
 }
@@ -3602,6 +3791,11 @@ void Panels::Dismiss() {
   owner_->InvalidateLayout();
   if (auto* tab = owner_->browser()->GetTabStripModel()->GetActiveWebContents())
     tab->Focus();
+}
+
+void Panels::ShowImport() {
+  if (!Find("welcome"))
+    Show("welcome")->ImportOnly();
 }
 
 bool Panels::ToggleLibrary(const std::string& section) {

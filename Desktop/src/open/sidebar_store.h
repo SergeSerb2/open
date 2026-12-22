@@ -71,6 +71,14 @@ class SidebarStore : public base::SupportsUserData::Data,
   // Called after a window can no longer refuse to close and before any of its
   // tabs move or close.
   void WindowClosing(BrowserWindowInterface* window);
+  // Adds the rows of `items` (Spaces, folders, pins and their order) in one
+  // write and shows the new Spaces and folders. Returns false and changes
+  // nothing if the sidebar cannot take them. The caller then inserts the tabs,
+  // in as many steps as it needs, and calls FinishAdd(). Until then no snapshot
+  // can drop the pins that are not live yet.
+  bool Add(BrowserWindowInterface* window, const base::DictValue& items);
+  // Without `complete`, the store inserts the pins that are missing.
+  void FinishAdd(bool complete);
   // Makes a saved session agree with the store before windows are restored.
   void Reconcile(SessionWindows* windows);
   // Pins stay in the sidebar, so they are not recently closed tabs.
@@ -94,6 +102,7 @@ class SidebarStore : public base::SupportsUserData::Data,
   base::OneShotTimer timer_;
   // See ready(). Until then a snapshot would drop the pins that are missing.
   bool seeded_ = false;
+  bool adding_ = false;
   bool asked_ = false;
   bool waiting_for_session_ = false;
   base::WeakPtrFactory<SidebarStore> weak_{this};
