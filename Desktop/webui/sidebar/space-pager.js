@@ -242,22 +242,29 @@ export class SpacePager {
             this.events.blend(from.id, to.id, progress);
         }
     }
+    // Moves the pager by `x` pixels at once. Without snap for that moment, or it
+    // would jump to a page.
+    drag(x) {
+        this.element.style.scrollSnapType = "none";
+        this.element.scrollTo({ left: this.element.scrollLeft + x, behavior: "instant" });
+        requestAnimationFrame(() => requestAnimationFrame(() => this.element.style.scrollSnapType = ""));
+    }
     // Chromium runs a smooth scroll to its end, whatever the fingers do. Stop
-    // it where it is; without snap for that moment, or it would jump to a page.
+    // it where it is.
     stopSlide(event) {
         if (this.sliding && event.cancelable && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
             this.sliding = false;
-            this.element.style.scrollSnapType = "none";
-            this.element.scrollTo({ left: this.element.scrollLeft, behavior: "instant" });
-            requestAnimationFrame(() => requestAnimationFrame(() => this.element.style.scrollSnapType = ""));
+            this.drag(0);
         }
     }
     // Chromium gives a scroll to the innermost box that can use either axis of
     // its first event, so a swipe that starts a little diagonal would scroll
-    // the list. Take the list out of hit testing until the scroll has started.
+    // the list. Take the list out of hit testing, and move the pager from here
+    // until the compositor starts the scroll.
     lockDirection(event) {
         if (this.element.hasAttribute("locking")) {
             event.preventDefault();
+            this.drag(event.deltaX);
             return;
         }
         const x = Math.abs(event.deltaX);
@@ -270,6 +277,7 @@ export class SpacePager {
             return;
         }
         event.preventDefault();
+        this.drag(event.deltaX);
         this.element.setAttribute("swiping", "");
         this.element.setAttribute("locking", "");
         // The compositor knows the new hit-test area after two frames.

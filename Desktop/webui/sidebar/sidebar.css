@@ -151,10 +151,12 @@ svg[filled] {
   scroll-snap-stop: always;
 }
 
-/* Essentials stay in place while the pages move. */
+/* Essentials stay in place while the pages move. First in the strip, before
+   the empty page, so they also stay in a pull past the first Space. */
 [data-open='essentials-layer'] {
   position: sticky;
   left: 0;
+  order: -1;
   z-index: 1;
   flex: none;
   align-self: flex-start;
