@@ -98,19 +98,41 @@ function confirmProfile(id: string, name: string) {
   sheet.querySelector('button')!.focus();
 }
 
+function stripIcon(path: string) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  icon.setAttribute('viewBox', '0 0 16 16');
+  icon.setAttribute('aria-hidden', 'true');
+  const line = document.createElementNS(ns, 'path');
+  line.setAttribute('d', path);
+  icon.append(line);
+  return icon;
+}
+
 function little(model: PanelModel) {
+  const mac = model.platform === 'mac';
   if (model.backEnabled) {
-    const back = button('←', () => handler.back(), 'back-button');
+    const back = button(mac ? '' : '←', () => handler.back(), 'back-button');
     back.ariaLabel = 'Back';
+    if (mac) {
+      back.append(stripIcon('M13.75 8H2.25M7 3.25 2.25 8 7 12.75'));
+    }
     root.append(back);
   }
   const containers = model.navigation.filter(item => item.id.startsWith('container:'));
   const profiles = model.navigation.filter(item => item.id.startsWith('profile:'));
   const container = containers.find(item => item.selected);
-  if (container) {
+  const named = container?.id !== 'container:';
+  if (container && (!mac || named || containers.length > 1 || profiles.length)) {
     const list = element('div', '', 'picker containers');
     list.popover = 'auto';
-    const pill = button(container.label, () => list.togglePopover(), 'container');
+    const showName = !mac || named;
+    const pill = button(showName ? container.label : '', () => list.togglePopover(),
+                        showName ? 'container' : 'choose-container');
+    if (mac) {
+      pill.prepend(stripIcon('M2 5 8 2l6 3-6 3zM2 8l6 3 6-3M2 11l6 3 6-3'));
+      pill.title = showName ? container.label : 'Choose container';
+    }
     pill.ariaLabel = 'Container ' + container.label;
     for (const item of containers) {
       const option = button(item.label, () => {
@@ -169,12 +191,17 @@ function little(model: PanelModel) {
   const promote = button(label, () => handler.activate(''));
   promote.ariaLabel = active ? 'Open in Space ' + name : name;
   promote.className = 'promote';
-  promote.append(element('kbd', model.title));
+  if (model.title) {
+    promote.append(element('kbd', model.title));
+  }
   root.append(promote);
   if (active) {
     const picker = element('div', '', 'picker');
     picker.popover = 'auto';
-    const toggle = button('⌄', () => picker.togglePopover());
+    const toggle = button(mac ? '' : '⌄', () => picker.togglePopover());
+    if (mac) {
+      toggle.append(stripIcon('M4 6 8 10 12 6'));
+    }
     toggle.ariaLabel = 'Choose Space';
     promote.title = active.label;
     for (const item of model.items) {

@@ -1,0 +1,164 @@
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout_params.h
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_params.h
+@@ -94,6 +94,9 @@
+   // draw in.
+   BrowserLayoutExclusionArea trailing_exclusion;
+
++  // Portion of the Mac menu and title bars currently covering the window.
++  int open_titlebar_offset = 0;
++
+   bool operator==(const BrowserLayoutParams&) const = default;
+
+   // Is the visual area empty?
+--- a/chrome/browser/ui/views/frame/browser_frame_view_mac.h
++++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.h
+@@ -40,6 +40,8 @@
+   BrowserFrameViewMac& operator=(const BrowserFrameViewMac&) = delete;
+
+   ~BrowserFrameViewMac() override;
++
++  void SetMenubarProgressForTesting(double fraction);
+
+   // BrowserFrameView:
+   void OnFullscreenStateChanged() override;
+--- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+@@ -227,6 +227,10 @@
+          (direction == NSUserInterfaceLayoutDirectionRightToLeft);
+ }
+
++void BrowserFrameViewMac::SetMenubarProgressForTesting(double fraction) {
++  [[fullscreen_toolbar_controller_ menubarTracker] setMenubarProgress:fraction];
++}
++
+ BrowserLayoutParams BrowserFrameViewMac::GetBrowserLayoutParams() const {
+   auto params = BrowserFrameView::GetBrowserLayoutParams();
+   if (GetBrowserView()->IsFullscreen()) {
+@@ -239,6 +243,12 @@
+     params.leading_exclusion.horizontal_padding = 0;
+     params.trailing_exclusion.content.set_width(0);
+     params.trailing_exclusion.horizontal_padding = 0;
++    if (GetBrowserView()->GetIsNormalType() && !ShouldHideTopUIInFullscreen()) {
++      const CGFloat fraction =
++          [[fullscreen_toolbar_controller_ menubarTracker] menubarFraction];
++      params.open_titlebar_offset = base::ClampCeil(
++          fraction * open_desktop::FullscreenTopInset(GetBrowserView()));
++    }
+   }
+   return params;
+ }
+--- a/chrome/browser/ui/views/frame/contents_container_view.h
++++ b/chrome/browser/ui/views/frame/contents_container_view.h
+@@ -146,6 +146,7 @@
+   void SetRoundedCorners(const gfx::RoundedCornersF& corner_radii);
+
+   views::View* GetToastAnchorView() { return toast_anchor_view_; }
++  views::View* split_pane_header() const { return split_pane_header_; }
+
+  private:
+   void UpdateContentsClip();
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -65,6 +65,8 @@
+ #include "chrome/browser/ui/fullscreen_util_mac.h"
+ #endif
+ #include "open/overlays.h"
++#include "ui/gfx/geometry/transform.h"
++#include "ui/views/widget/widget.h"
+ #include "open/surfaces.h"
+
+ namespace {
+@@ -1397,11 +1399,13 @@
+                              rim, width, client.height() - 2 * rim);
+     strip.visibility = !mode.little && !mode.welcome;
+ #if BUILDFLAG(IS_MAC)
+-    const int reveal_inset =
+-        mode.little ? 0 : open_desktop::FullscreenTopInset(views().browser_view);
+-    if (reveal_inset)
+-      strip.bounds.Inset(gfx::Insets::TLBR(reveal_inset, 0, 0, 0));
+-    else if (horizontal && !mode.right)
++    const auto* open_widget = views().browser_view->GetWidget();
++    const bool fullscreen = open_widget && open_widget->IsFullscreen();
++    const int reveal_inset = mode.little ? 0 : browser_params.open_titlebar_offset;
++    // Move the native host with its WebUI. Its viewport stays the same size
++    // and the window clips the part below the screen.
++    strip.bounds.Offset(0, reveal_inset);
++    if (!fullscreen && horizontal && !mode.right)
+       strip.bounds.Inset(gfx::Insets::TLBR(base::ClampCeil(caption.height()),
+                                            0, 0, 0));
+ #endif
+@@ -1459,17 +1463,11 @@
+       page.Inset(gfx::Insets::TLBR(y, mode.right ? outer : sidebar, kGap,
+                                    mode.right ? sidebar : outer));
+       if (horizontal)
+-        page.Inset(gfx::Insets::TLBR(top.bounds.bottom(), 0, 0, 0));
++        page.Inset(gfx::Insets::TLBR(top.bounds.height(), 0, 0, 0));
+ #if BUILDFLAG(IS_MAC)
+-      else if (reveal_inset) {
+-        // Leave a plain page at its normal edge. Protect pane headers and
+-        // side panel controls from the system title bar when it slides in.
+-        if (split || horizontal_layout.has_side_panel())
+-          page.Inset(gfx::Insets::TLBR(reveal_inset, 0, 0, 0));
+-      }
+       // The caption stays on the left when the sidebar is on the right.
+       // Reserve its own title strip above both page and side panel.
+-      else if (mode.right && !mode.welcome)
++      else if (!fullscreen && mode.right && !mode.welcome)
+         page.Inset(gfx::Insets::TLBR(base::ClampCeil(caption.height()), 0, 0, 0));
+ #endif
+       if (mode.little) {
+@@ -1502,6 +1500,10 @@
+       gfx::Rect& final_panel = frame.final_panel;
+       panel = gfx::Rect(0, panel_top, panel_width,
+                         page.bottom() + kGap - panel_top);
++#if BUILDFLAG(IS_MAC)
++      if (!horizontal)
++        panel.Offset(0, reveal_inset);
++#endif
+       final_panel = panel;
+       if (side_panel_leading) {
+         final_panel.set_x(page.x() - outset);
+@@ -1531,6 +1533,13 @@
+     // A strip that expands on hover covers the page and does not push it.
+     const int strip_width = horizontal_layout.vertical_tab_strip_width;
+     const PageFrame frame = page_frame(strip_width);
++#if BUILDFLAG(IS_MAC)
++    if (horizontal && !mode.little) {
++      top.bounds.SetHorizontalBounds(frame.page.x(),
++                                     frame.page.right() - (split ? kSplitRight : 0));
++      top.children.at(views().toolbar).bounds = gfx::Rect(top.bounds.size());
++    }
++#endif
+     contents_layout.bounds = frame.contents;
+     contents_layout.bounds.Offset(library_offset(strip_width), 0);
+     // The page keeps its largest size from the first to the last frame of a
+@@ -1840,6 +1849,29 @@
+
+ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     const BrowserLayoutParams& params) {
++#if BUILDFLAG(IS_MAC)
++  if (views().multi_contents_view) {
++    const auto mode = open_desktop::GetFrameMode(views().browser_view);
++    const bool horizontal =
++        mode.horizontal &&
++        !open_desktop::GetSidebarPlacement(views().browser_view).over_page;
++    // Move only the controls. A normal Views transform also maps hit tests.
++    // The panes and their native page hosts retain their size and origin.
++    const auto shift = gfx::Transform::MakeTranslation(
++        0, horizontal || mode.little ? 0 : params.open_titlebar_offset);
++    auto* multi = views().multi_contents_view.get();
++    for (const auto& pane : multi->contents_container_views()) {
++      if (auto* header = pane->split_pane_header();
++          header && header->GetTransform() != shift)
++        header->SetTransform(shift);
++    }
++    // A Little window has no visible strip and can skip the glass pass.
++    // Use the same card policy as the normal window in either case.
++    if (mode.little && !in_glass_mode() &&
++        !is_fullscreen(layout_data_->window_state))
++      multi->SetBackgroundRadii(gfx::RoundedCornersF());
++  }
++#endif
+   // If the window goes out of glass mode, these changes won't hurt anything.
+   if (in_glass_mode()) {
+     gfx::RoundedCornersF content_corners;

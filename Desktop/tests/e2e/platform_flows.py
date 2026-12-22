@@ -21,7 +21,8 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import PINNED_EXTENSION, wait_until
 from scenarios.p0 import bootstrap_start
-from scenarios.p1 import open_site, panel_read, set_click, set_element, site_click
+from scenarios.p1 import (active_tab_id, open_site, panel_click, panel_read, set_click,
+                          set_element, site_click)
 
 HEADLESS = ["--headless", "--screen-info={3200x2000}"]
 # Components and extensions share these hosts. The gvt1.com hosts serve files.
@@ -103,6 +104,93 @@ class Flows:
         finally:
             browser.close()
             fixtures.close()
+
+    def mac_little_clicks(self):
+        """Exercise the real field, Views caption and inset Little WebUI."""
+        with self.open("mac_little_clicks", headless=False) as (browser, fixtures):
+            regular, _, _ = bootstrap_start(browser, fixtures)
+            call = browser.call
+            work = call("space.create", window=regular, name="Work")["space"]
+            box = call("container.create", name="Reading")["container"]
+
+            def closed(window):
+                wait_until(lambda: all(w["id"] != window for w in call("window.list")),
+                           what="Little window closed")
+
+            field = call("little_window.open")["window"]
+            size = call("little_window.state", window=field)
+            assert (size["width"], size["height"]) == (490, 66), size
+            call("input.click", window=field, target={
+                "surface": "little-close", "tab": active_tab_id(browser, field)})
+            closed(field)
+
+            url = fixtures.url("p/little-controls")
+            window = call("little_window.open", url=url)["window"]
+            tab = active_tab_id(browser, window)
+            browser.wait_for_load(tab, expected_url=url)
+
+            def read(js):
+                return panel_read(browser, window, "little", js)
+
+            def click(selector):
+                panel_click(browser, window, "little", selector)
+
+            click(".intro button")
+            wait_until(lambda: read("!document.querySelector('.intro')"), what="intro dismissed")
+            assert read("!document.querySelector('.container')"), "Default has no pill"
+            assert read("document.querySelector('kbd').textContent") == "⌘O"
+            frame = call("ui.layout", window=window)
+            assert frame["page_corners"] == [10] * 4, frame
+            regions = frame["regions"]
+            assert regions["content"]["y"] == 52, frame
+            address = regions["urlbar"]
+            assert max(b["x"] + b["width"] for b in frame["buttons"]) <= address["x"], frame
+            # In the gap between the field and the action group, away from
+            # the resize edge. The socket supplies the window manager delta.
+            drag = call("input.caption_drag", window=window,
+                        x=address["x"] + address["width"] + 2,
+                        y=address["y"] + address["height"] // 2, dx=-10, dy=8)
+            assert drag == {"dx": -10, "dy": 8}, drag
+            call("input.click", window=window, target={"surface": "urlbar", "tab": tab})
+            wait_until(lambda: call("ui.state", window=window)["focus"]["area"] == "urlbar",
+                       what="address field focus")
+            call("input.key", window=window, chord="Escape")
+
+            call("input.click", window=window,
+                 target={"surface": "page", "tab": tab, "selector": "#next"})
+            browser.wait_for_load(tab, expected_url=url + "-2")
+            click(".back-button")
+            browser.wait_for_load(tab, expected_url=url)
+            click(".choose-container")
+            click(f'.containers:popover-open [data-id="container:{box}"]')
+            wait_until(lambda: active_tab_id(browser, window) != tab, what="container changed")
+            tab = active_tab_id(browser, window)
+            browser.wait_for_load(tab, expected_url=url)
+            click(".container")
+            click('.containers:popover-open [data-id="container:"]')
+            wait_until(lambda: active_tab_id(browser, window) != tab, what="default restored")
+            tab = active_tab_id(browser, window)
+            browser.wait_for_load(tab, expected_url=url)
+            choose = '[aria-label="Choose Space"]'
+            read("""document.addEventListener('dblclick', e => {
+                window.spaceDoubleClick = !!e.target.closest('[aria-label="Choose Space"]');
+            }, {once: true}); true""")
+            call("input.click", window=window, count=2,
+                 target={"surface": "little", "tab": tab, "selector": choose})
+            wait_until(lambda: read("window.spaceDoubleClick === true"), what="Space double click")
+            if not read("!!document.querySelector('.picker:popover-open [data-space]')"):
+                click(choose)
+            click(f'.picker:popover-open [data-space="{work}"]')
+            closed(window)
+            browser.wait_for_load(active_tab_id(browser, regular), expected_url=url)
+
+            # Promotion is a separate terminating action.
+            last = fixtures.url("p/little-promote")
+            window = call("little_window.open", url=last)["window"]
+            browser.wait_for_load(active_tab_id(browser, window), expected_url=last)
+            click(".promote")
+            closed(window)
+            browser.wait_for_load(active_tab_id(browser, regular), expected_url=last)
 
     def mac_dialogs(self):
         """Compare rendered WebUI and AppKit bounds on the same desktop and fullscreen Space."""
@@ -537,6 +625,7 @@ sys.stdout.buffer.write(struct.pack("=I", len(reply)) + reply)
 def main():
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
     if sys.platform == "darwin":
+        flows["mac_little_clicks"] = Flows.mac_little_clicks
         flows["mac_dialogs"] = Flows.mac_dialogs
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-binary", required=True, type=Path)

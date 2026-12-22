@@ -38,6 +38,9 @@
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/view_ids.h"
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.h"
+#endif
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -195,6 +198,8 @@ constexpr Command kCommands[] = {
 #if BUILDFLAG(IS_MAC)
     {"sidebar.minimum_width", "window:i restore:b?"},
     {"input.sidebar_move", "window:i x:i y:i"},
+    {"input.menubar_progress", "window:i percent:i"},
+    {"input.caption_drag", "window:i x:i y:i dx:i dy:i"},
 #endif
     {"ui.reveal_frames", "window:i"},
     {"ui.state", "window:i"},
@@ -761,7 +766,10 @@ void Layout(Window* window, Reply reply) {
 #if BUILDFLAG(IS_MAC)
   auto* toolbar = view->toolbar();
   add("sidebar_body", sidebar);
-  add("menu", toolbar->GetViewByID(VIEW_ID_APP_MENU));
+  if (auto* menu = toolbar->GetViewByID(VIEW_ID_APP_MENU)) {
+    add("menu", menu);
+    regions.FindDict("menu")->Set("inner_width", menu->GetContentsBounds().width());
+  }
   add("toggle", toolbar->GetViewByID(kToggleButtonId));
   add("back", toolbar->GetViewByID(kBackButtonId));
   add("forward", toolbar->GetViewByID(kForwardButtonId));
@@ -776,6 +784,11 @@ void Layout(Window* window, Reply reply) {
       views::View* container =
           pane->parent() ? pane->parent() : static_cast<views::View*>(pane);
       add("pane:" + OpenTabData::Id(contents), container);
+#if BUILDFLAG(IS_MAC)
+      if (auto* pane_container =
+              view->multi_contents_view()->GetContentsContainerViewFor(contents))
+        add("header:" + OpenTabData::Id(contents), pane_container->split_pane_header());
+#endif
     }
   }
   auto reply_layout =
@@ -786,9 +799,20 @@ void Layout(Window* window, Reply reply) {
                              .Set("height", client.height()))
           .Set("regions", std::move(regions));
 #if BUILDFLAG(IS_MAC)
+  if (auto* page = view->multi_contents_view()->GetActiveContentsView();
+      page && page->layer()) {
+    const auto& radii = page->GetBackgroundRadii();
+    reply_layout.Set("page_corners", List()
+                                         .Append(radii.upper_left())
+                                         .Append(radii.upper_right())
+                                         .Append(radii.lower_right())
+                                         .Append(radii.lower_left()));
+  }
   reply_layout.Set("buttons", WindowButtonFrames(widget));
   reply_layout.Set("fullscreen", view->IsFullscreen());
   reply_layout.Set("screen", MacScreenGeometry(view));
+  if (auto* access = BrowserViewExclusiveAccessContext::From(window))
+    reply_layout.Set("exit_notice", access->IsExclusiveAccessBubbleDisplayed());
   reply_layout.Set("toolbar_in_window", view->toolbar()->GetWidget() == widget);
   reply_layout.Set("anchors_in_window", view->GetWidgetForAnchoring() == widget);
 #endif
@@ -1469,6 +1493,12 @@ void Click(Window* window,
       return std::move(reply).Run(Error("not_visible", "Address bar hidden"));
     return std::move(reply).Run(
         SendClick(window, ClientBounds(view, bar).CenterPoint(), args));
+  } else if (surface == "little-close") {
+    auto* close = view->GetViewByID(kLittleCloseId);
+    if (!close || !close->IsDrawn())
+      return std::move(reply).Run(Error("not_visible", "No field close button"));
+    return std::move(reply).Run(
+        SendClick(window, ClientBounds(view, close).CenterPoint(), args));
   } else if (surface == "site-button") {
     auto* bar = view->GetLocationBarView();
     bar->OnOmniboxHovered(true);
@@ -2947,6 +2977,13 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     return std::move(reply).Run(Success(Value(Tree(window))));
   }
 #if BUILDFLAG(IS_MAC)
+  if (cmd == "input.menubar_progress") {
+    return std::move(reply).Run(
+        SetMacMenubarProgress(window, *args.FindInt("percent")));
+  }
+  if (cmd == "input.caption_drag") {
+    return std::move(reply).Run(DragMacCaption(window, args));
+  }
   if (cmd == "input.sidebar_move") {
     return std::move(reply).Run(MoveInWindow(
         window, gfx::Point(*args.FindInt("x"), *args.FindInt("y"))));

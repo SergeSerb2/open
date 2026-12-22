@@ -130,6 +130,28 @@ export const surfaces = [
   {name: 'about', ...panels, size: [280, 398], sent: [panel('about', 'ready', {titlebarHeight: 28, title: 'Open Desktop', message: 'An update is ready.', navigation: [item('restart', 'Restart', '', true)],
     items: [item('copy', '1.0 (arm64)', 'Chromium 160.0.8195.19'), item('community', 'Community'), item('notes', 'Release notes'), item('donate', 'Donate'),
       item('issue', 'Report an issue'), item('license', 'Licenses'), item('rights', 'Rights'), item('privacy', 'Privacy policy')]})]},
+  ...[false, true].map(named => ({
+    name: named ? 'little-strip-work' : 'little-strip-default', ...panels, size: [700, 148],
+    sent: [panel('little', '', {title: '⌘O', backEnabled: named,
+      navigation: [item('container:', 'Default', '', !named), item('container:c1', 'Work', '', named)],
+      items: [item('s1', 'Morning', '', true), item('s2', 'Work')]})],
+    // Stand-ins for the Views address field and page beside the real WebUI.
+    act: `
+      const group = document.querySelector('main').getBoundingClientRect();
+      const back = document.querySelector('.back-button')?.getBoundingClientRect();
+      const frame = document.createElement('div');
+      frame.id = 'backdrop';
+      frame.style.cssText = 'position:fixed;inset:0;z-index:-1;background:var(--open-window-bg)';
+      const field = document.createElement('div');
+      field.style.cssText = 'position:absolute;top:7px;height:38px;border-radius:14px;padding:0 12px;line-height:38px;background:var(--open-element-bg);color:var(--open-text-quiet)';
+      field.style.left = (back ? back.right + 6 : 0) + 'px';
+      field.style.right = (innerWidth - group.left + 6) + 'px';
+      field.textContent = 'example.org/coast';
+      const page = document.createElement('div');
+      page.style.cssText = 'position:absolute;inset:52px 8px -10px 0;border-radius:10px;background:light-dark(#fff,#17191c);box-shadow:var(--open-lifted-shadow)';
+      frame.append(field, page);
+      document.body.append(frame);`,
+  })),
   {name: 'little-window', ...panels, size: [700, 420], sent: [panel('little', '', {title: '⌘O', intro: true, backEnabled: true,
     downloads: [item('1', 'flight-plan.pdf', '44% of 9.6 MB')], navigation: [item('container:c1', 'Work', '', true), item('container:c2', 'Bank')],
     items: [item('s1', 'Morning', '', true), item('s2', 'Work')]})], act: `document.querySelector('.promote + button')?.click()`},
