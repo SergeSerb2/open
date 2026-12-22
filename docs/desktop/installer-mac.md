@@ -91,6 +91,11 @@ heavy="$HOME/Library/Caches/OpenRE/scripts/heavy.sh"
      --agent open-agent --webui webui/resources --dest out
    ```
 
+   Add `--sparkle Sparkle-2.10.1.tar.xz` for an app that updates itself. It
+   needs an update key, from `OPEN_DESKTOP_UPDATE_KEY` or `--update-key`, and a
+   real `--identity`. Without them the app has no updater, and the script says
+   so. See [updates-mac.md](updates-mac.md).
+
    `repack-pak.py` finds each resource by `resource_path` in the build's
    `resources.grd` and by ID in `open_desktop_resources.h`. It replaces an
    entry only when the entry holds exactly the build's input for that path.
