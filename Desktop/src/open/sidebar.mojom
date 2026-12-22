@@ -97,6 +97,8 @@ struct SidebarModel {
   bool urlbar_newtab;
   string? reveal_folder;
   uint32 revision;
+  // Counts the models that this sidebar got.
+  uint32 serial;
   array<Row> essentials;
   array<Space> spaces;
   string active_space_id;
@@ -179,12 +181,12 @@ struct MoveTarget {
 
 // The dragged row on screen: the pointer in the page, and in the row.
 struct DragPicture {
-  double x;
-  double y;
-  double grab_x;
-  double grab_y;
-  double width;
-  double height;
+  int32 x;
+  int32 y;
+  int32 grab_x;
+  int32 grab_y;
+  int32 width;
+  int32 height;
 };
 
 // The tabs, the split (its first pane) or the folder of the drag under way.
@@ -231,10 +233,13 @@ interface Sidebar {
   DropLink(string id, string url) => (bool accepted);
   SetKind(string id, Kind kind) => (bool accepted);
   Move(string id, string space_id);
-  // Moves any set of tabs, or one folder. Returns why they cannot move.
-  MoveItems(array<string> ids, MoveTarget target) => (string? error);
+  // Moves any set of tabs, or one folder. Returns why they cannot move. Without
+  // an error a model always follows, also when nothing changed. `shown` is the
+  // serial of the first one that has the result.
+  MoveItems(array<string> ids, MoveTarget target)
+      => (string? error, uint32 shown);
   // Opens the links, text or files of the drop that the page just received.
-  OpenDropped(MoveTarget target) => (string? error);
+  OpenDropped(MoveTarget target) => (string? error, uint32 shown);
   // The pointer left the sidebar with these items: a system drag takes over.
   // Replies at its end.
   DragOut(array<string> ids, DragPicture picture) => (DragEnd end);

@@ -1291,8 +1291,9 @@ class Host : public views::View,
   mojom::DragOfferPtr CurrentDrag() override {
     return open_desktop::CurrentDrag(view_);
   }
-  std::string OpenDropped(const MoveTarget& target) override {
-    return open_desktop::OpenDropped(view_, target);
+  void OpenDropped(const MoveTarget& target,
+                   base::OnceCallback<void(std::string)> done) override {
+    open_desktop::OpenDropped(view_, target, std::move(done));
   }
   void SyncZOrder() {
     if (!view_)

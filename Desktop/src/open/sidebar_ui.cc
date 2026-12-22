@@ -351,6 +351,7 @@ class SidebarUI::Handler
     }
     auto model = mojom::SidebarModel::New();
     model->revision = spaces().requested_revision();
+    model->serial = ++serial_;
     if (auto* delegate =
             SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost()))
       model->urlbar_newtab = delegate->IsNewTabOpen();
@@ -822,12 +823,13 @@ class SidebarUI::Handler
             .before = target.before};
   }
 
-  // An empty error is success.
-  static void Report(
-      std::string error,
-      base::OnceCallback<void(const std::optional<std::string>&)> done) {
-    std::move(done).Run(error.empty() ? std::nullopt
-                                      : std::make_optional(std::move(error)));
+  // An empty error is success. Then a model follows, also when nothing changed,
+  // so that the page knows when it shows the result.
+  void Report(MoveItemsCallback done, std::string error) {
+    if (!error.empty())
+      return std::move(done).Run(std::move(error), 0);
+    ScheduleUpdate();
+    std::move(done).Run(std::nullopt, serial_ + 1);
   }
 
   static TabKind LocalKind(mojom::Kind kind) {
@@ -848,10 +850,10 @@ class SidebarUI::Handler
   void MoveItems(const std::vector<std::string>& ids,
                  mojom::MoveTargetPtr target,
                  MoveItemsCallback done) override {
-    if (!window_)
-      return std::move(done).Run("no-window");
-    Report(open_desktop::MoveItems(window_.get(), ids, LocalTarget(*target)),
-           std::move(done));
+    Report(std::move(done),
+           window_ ? open_desktop::MoveItems(window_.get(), ids,
+                                             LocalTarget(*target))
+                   : "no-window");
   }
 
   void OpenDropped(mojom::MoveTargetPtr target,
@@ -859,8 +861,12 @@ class SidebarUI::Handler
     auto* delegate = window_ ? SidebarOverlayDelegate::Get(
                                    window_->GetUnownedUserDataHost())
                              : nullptr;
-    Report(delegate ? delegate->OpenDropped(LocalTarget(*target)) : "no-window",
-           std::move(done));
+    if (!delegate)
+      return Report(std::move(done), "no-window");
+    delegate->OpenDropped(LocalTarget(*target),
+                          base::BindOnce(&Handler::Report,
+                                         replies_.GetWeakPtr(),
+                                         std::move(done)));
   }
 
   void DragOut(const std::vector<std::string>& ids,
@@ -939,11 +945,12 @@ class SidebarUI::Handler
   }
 
   void ToggleFolder(const std::string& id, ToggleFolderCallback done) override {
-    const auto* folder = FindFolder(id);
-    if (folder) {
+    // A drag closes the folders that it opened, also from another Space.
+    const auto* folder = window_ ? spaces().FindFolder(id) : nullptr;
+    const bool accepted = folder && !spaces().Locked(folder->space);
+    if (accepted)
       spaces().SetFolderCollapsed(window_.get(), id, !folder->collapsed);
-    }
-    std::move(done).Run(!!folder);
+    std::move(done).Run(accepted);
   }
 
   void UnloadFolder(const std::string& id) override {
@@ -1276,6 +1283,7 @@ class SidebarUI::Handler
 
   const base::WeakPtr<BrowserWindowInterface> window_;
   bool scheduled_ = false;
+  uint32_t serial_ = 0;
   bool updates_started_ = false;
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.
@@ -1294,6 +1302,7 @@ class SidebarUI::Handler
   base::ScopedClosureRunner end_blend_;
   base::WeakPtrFactory<Handler> weak_{this};
   base::WeakPtrFactory<Handler> settled_{this};
+  base::WeakPtrFactory<Handler> replies_{this};
 };
 
 WEB_UI_CONTROLLER_TYPE_IMPL(SidebarUI)

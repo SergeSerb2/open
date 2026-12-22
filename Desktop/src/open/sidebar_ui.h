@@ -69,7 +69,8 @@ class SidebarOverlayDelegate {
                        mojom::DragPicturePtr picture,
                        base::OnceCallback<void(mojom::DragEnd)> done) = 0;
   virtual mojom::DragOfferPtr CurrentDrag() = 0;
-  virtual std::string OpenDropped(const MoveTarget& target) = 0;
+  virtual void OpenDropped(const MoveTarget& target,
+                           base::OnceCallback<void(std::string)> done) = 0;
   virtual void BindMenu(
       mojo::PendingReceiver<mojom::ContextMenuHandler> receiver,
       content::WebContents* page) = 0;

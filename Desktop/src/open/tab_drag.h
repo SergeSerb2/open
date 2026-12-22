@@ -32,9 +32,11 @@ void DragOut(BrowserView* view,
 // The items of that drag, when this window can take them.
 mojom::DragOfferPtr CurrentDrag(BrowserView* view);
 
-// Opens what was last dropped on the sidebar of this window. Returns why it
+// Opens what was last dropped on the sidebar of this window. Reports why it
 // cannot, or an empty string.
-std::string OpenDropped(BrowserView* view, const MoveTarget& target);
+void OpenDropped(BrowserView* view,
+                 const MoveTarget& target,
+                 base::OnceCallback<void(std::string)> done);
 
 // Marks the place of this pane until the result goes away.
 std::unique_ptr<views::Widget> ShowPlace(views::View* pane);
