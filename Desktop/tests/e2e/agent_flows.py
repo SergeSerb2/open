@@ -695,11 +695,12 @@ class AgentFlows(Flows):
         """One `fill` with `submit` costs the person one question, at the submit, with the form's destination."""
         with self.start("agent-fill") as browser:
             agent = self.agent(level="interact")
+            destination = "The form goes to: " + self.site.url("", host="alt.test")
             for button in ("cancel", "accept"):
                 self.visit(agent, "/form")
                 values = (("City", "Oslo"), ("Street", "Main"), ("Subscribe to news", "true"), ("Task", "Delete draft"))
                 agent.send("fill", fields=[{"ref": agent.ref(name), "value": value} for name, value in values], submit=agent.ref("Next"))
-                self.decide(button, "click “Next”", "The form goes to: alt.test", "City", "Oslo")
+                self.decide(button, "click “Next”", destination, "City", "Oslo")
                 text, error = agent.result()
                 self.no_prompt()
                 assert error == (button == "cancel"), text
@@ -714,7 +715,7 @@ class AgentFlows(Flows):
                 agent.send("fill", fields=[{"ref": agent.ref(name), "value": "x"} for name in ("City", "Street")], submit=agent.ref("Next"))
                 for _ in range(1 if remember else 2):
                     self.decide("accept", "send data to", "fixture.test", remember=remember)
-                self.decide("cancel", "The form goes to: alt.test")
+                self.decide("cancel", destination)
                 assert agent.result()[1] and self.site.seen.count("POST /check") == 2, self.site.seen
 
     def check_names(self):
@@ -783,7 +784,8 @@ class AgentFlows(Flows):
             # Control: the person takes over, and the page is theirs again.
             browser.call("space.activate", window=self.window, space=self.space_named("Agent One")["id"])
             browser.call("tab.activate", window=self.window, tab=tab["tab"])
-            browser.call("input.click", window=self.window, target={**tab, "selector": "#o"})
+            browser.call("input.click", window=self.window,
+                         target={"surface": "page", **tab, "selector": "#o"})
             browser.call("page.eval", target=tab, js="send(); true")
             wait_until(lambda: self.site.sent() == 1, what="the person's request")
             self.press_sidebar("agent-continue")

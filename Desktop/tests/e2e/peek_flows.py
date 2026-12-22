@@ -8,6 +8,7 @@ What the movement looks like is judged by Desktop/tests/visual.
 
 import argparse
 import json
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -570,8 +571,11 @@ def main():
     results = {}
     for name in args.flows or flows:
         fixtures = FixtureServer()
+        # On macOS a headless window cannot answer the beforeunload dialog.
+        native_dialog = sys.platform == "darwin" and name == "page_asks"
         browser = OpenBackend(
-            args.open_binary, extra_args=["--headless", f"--screen-info={{{SCREEN[0] * 2}x{SCREEN[1] * 2}}}"],
+            args.open_binary,
+            extra_args=[] if native_dialog else ["--headless", f"--screen-info={{{SCREEN[0] * 2}x{SCREEN[1] * 2}}}"],
             omit_args=("--force-prefers-reduced-motion",), fixture_origin=fixtures.origin, log_dir=args.out_dir / name)
         try:
             browser.launch()
